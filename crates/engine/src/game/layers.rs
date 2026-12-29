@@ -1031,8 +1031,10 @@ pub fn prune_upkeep_step_casting_permissions(state: &mut GameState, active_playe
 /// CR 611.2a: Remove transient `UntilNextTurnOf` effects whose deadline is
 /// the start of the upcoming turn — `Controller` when the effect's controller's
 /// turn is starting, and the resolution-time `SpecificPlayer { id }` snapshot
-/// when that player's turn is starting. Called from `turns.rs::begin_next_turn`
-/// after both turn-skip gates commit, so a skipped untap step still ends them
+/// when that player's turn is starting. Called from
+/// `turns.rs::finish_enter_phase` at natural entry to the Untap phase, after
+/// the outgoing cleanup step's unspent mana has emptied (CR 500.5) and
+/// including after a paused drain, so a skipped untap step still ends them
 /// (CR 702.26m). A step an effect adds (CR 500.8–500.10) begins no turn.
 ///
 /// CR 514.2 + CR 611.2a: also arms `UntilEndOfNextTurnOf` effects when their

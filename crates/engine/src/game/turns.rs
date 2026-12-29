@@ -1723,6 +1723,22 @@ fn scan_step_end_mana_handlers(
 /// per-step draw counter (bookkeeping for `ExceptFirstDrawInDrawStep`
 /// condition machinery — not a CR rule itself), and emits `PhaseChanged`.
 fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameEvent>) {
+    // CR 500.5 + CR 611.2a + CR 702.26m + CR 603.7b: The empty-mana drain above
+    // is the outgoing cleanup step's step-end mana loss, and it has now resolved
+    // (including after a CR 616.1 pause). A natural entry to the Untap phase is
+    // the committed turn start, so the old turn's unspent mana has emptied
+    // BEFORE the new turn retires `UntilNextTurnOf` transient effects
+    // (Controller and snapshot SpecificPlayer), clears goad/detain for the
+    // active player, and expires `WheneverEvent { UntilControllersNextTurn,
+    // ends: Start }` delayed triggers. Gating on `!in_added_unit` excludes an
+    // untap step an effect added (CR 500.8–500.10), which begins no turn; a
+    // skipped untap step still enters Untap and reaches this completion
+    // (CR 702.26m). Journaled in the new turn after the journal reset in
+    // `begin_next_turn`.
+    if next == Phase::Untap && !in_added_unit(state) {
+        super::layers::prune_until_next_turn_effects(state, state.active_player);
+        expire_until_controllers_next_turn_start_delayed_triggers(state);
+    }
     // CR 703.4: a resume point belongs to the step entry that paused; a new entry ends it.
     state.step_entry_resume = None;
     for player in state.players.iter_mut() {
@@ -2448,15 +2464,6 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 106.4). Truncating here bounds journal growth to one turn until the
     // CR 734 settlement consumer defines the real retention window.
     state.reset_resolved_rules_journal();
-    // CR 611.2a + CR 702.26m + CR 603.7b: the committed turn start (after both
-    // turn-skip gates) retires `UntilNextTurnOf` transient effects (Controller
-    // and snapshot SpecificPlayer), clears goad/detain for the active player, and
-    // expires `WheneverEvent { UntilControllersNextTurn, ends: Start }` delayed
-    // triggers. Running here instead of at the untap step lets a skipped untap
-    // step (Stasis, SkipNextStep) still end them while phasing stays gated on an
-    // actual untap step. Journaled in this turn after the reset above.
-    super::layers::prune_until_next_turn_effects(state, state.active_player);
-    expire_until_controllers_next_turn_start_delayed_triggers(state);
     // CR 514.2 + CR 500.7 + CR 805.4a: the turn has committed here (both turn-skip
     // gates returned above). Arm "until the end of that player's next turn"
     // prohibitions and casting permissions now, not at the untap step: a skipped
@@ -2923,8 +2930,8 @@ pub(crate) fn perform_untap_step_turn_based_actions(
         // Player phasing is not formally governed by CR 702.26 (permanent-only);
         // this mirrors the permanent behaviour. CR 702.26m: like permanent
         // phasing below, it runs only in an actual untap step, not a skipped one.
-        // `UntilNextTurnOf` deadlines retire at committed turn start in
-        // `begin_next_turn`, not here.
+        // `UntilNextTurnOf` deadlines retire at natural untap entry in
+        // `finish_enter_phase` (after the outgoing cleanup's mana drain), not here.
         super::phasing::execute_untap_step_player_phase_in(state, events);
     }
 
@@ -2937,8 +2944,8 @@ pub(crate) fn perform_untap_step_turn_based_actions(
     if begins_turn {
         // CR 500.4 + CR 702.26m: only untap-seam expiry remains here; turn-start
         // retirement of `UntilNextTurnOf` effects, goad/detain and the
-        // `ends: Start` delayed trigger lives in `begin_next_turn`, so a skipped
-        // untap step still commits it.
+        // `ends: Start` delayed trigger lives in `finish_enter_phase` at natural
+        // Untap entry, so a skipped untap step still commits it.
         expire_next_turn_durations(state, active);
     } else {
         // CR 500.4: a duration that lasts until the untap step still ends in
@@ -3148,8 +3155,9 @@ fn delayed_trigger_controller_turn(
 /// effect adds: CR 500.8–500.10): casting permissions, live replacement
 /// definitions, shields and restrictions. Turn-start retirement of
 /// `UntilNextTurnOf` transient effects and `UntilControllersNextTurn` start
-/// delayed triggers lives in `begin_next_turn` so a skipped untap step still
-/// ends them (CR 702.26m).
+/// delayed triggers lives in `finish_enter_phase` at natural Untap entry (after
+/// the outgoing cleanup's mana drain) so a skipped untap step still ends them
+/// (CR 702.26m).
 fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
     // CR 500.4 + CR 611.2a: the opening untap expires casting permissions
     // that last until the next turn or until the next untap step.
@@ -3175,8 +3183,9 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
 /// CR 611.2a + CR 603.7b + CR 805.4: A `WheneverEvent` delayed trigger with a
 /// stated "until your next turn" duration ends at the START of its controller's
 /// next turn (before priority), not at cleanup (CR 514.2). Called from
-/// `begin_next_turn` after both turn-skip gates, so a skipped untap step still
-/// ends it; the controller match is team-aware (`delayed_trigger_controller_turn`).
+/// `finish_enter_phase` at a natural Untap entry after the outgoing cleanup's
+/// mana drain (so a skipped untap step still ends it; an added untap step does
+/// not); the controller match is team-aware (`delayed_trigger_controller_turn`).
 /// The trigger survives the creating turn's cleanup via the retain disjunct in
 /// `execute_cleanup`; it expires once `turn_number` is strictly past the
 /// stamped creation floor.
@@ -6241,6 +6250,23 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.turn_number = 1;
         state
+    }
+
+    /// Cross a committed cleanup→Untap turn boundary through the production
+    /// transition (`start_next_turn` + `enter_phase`/`finish_enter_phase`),
+    /// which drains the outgoing turn's mana before retiring turn-start
+    /// deadlines. Tests that stage the turn's phase as cleanup use this instead
+    /// of calling `start_next_turn` alone, which performs only the turn reset
+    /// and never completes the new turn's first phase entry.
+    fn cross_turn_boundary(state: &mut GameState, events: &mut Vec<GameEvent>) {
+        state.phase = Phase::Cleanup;
+        assert!(
+            matches!(
+                advance_phase_once(state, events),
+                AdvancePhaseOnce::Entry(_)
+            ),
+            "the cleanup→Untap boundary must enter the next turn's Untap phase"
+        );
     }
 
     #[test]
@@ -13180,7 +13206,7 @@ card into your hand at the beginning of your next end step.";
         // opposing turn; the controller's deadline has not arrived yet, so both
         // boundaries remain.
         let first_turn = state.turn_number + 1;
-        start_next_turn(state, &mut events);
+        cross_turn_boundary(state, &mut events);
         assert_ne!(
             state.active_player, controller,
             "reach guard: the first committed turn is the opponent's, not the controller's"
@@ -13195,7 +13221,7 @@ card into your hand at the beginning of your next end step.";
         // The second committed transition starts the controller's (shared) turn:
         // the `Start` boundary expires while `End` waits for cleanup (CR 514.2).
         let second_turn = state.turn_number + 1;
-        start_next_turn(state, &mut events);
+        cross_turn_boundary(state, &mut events);
         assert!(
             delayed_trigger_controller_turn(state, controller, state.active_player),
             "reach guard: the controller's next (possibly shared) turn began"
@@ -13394,10 +13420,11 @@ card into your hand at the beginning of your next end step.";
     /// the next untap step still ends there.
     ///
     /// The added-untap arm keeps no turn-start retirement or arming — only the
-    /// untap-step permission prune. The natural arm drives the committed turn
-    /// transition (`start_next_turn`), which retires the TCE, goad/detain and
-    /// delayed trigger and arms both end-of-next-turn markers; the opening untap
-    /// then expires the untap-seam deadlines (replacements, shields,
+    /// untap-step permission prune. The natural arm crosses the committed turn
+    /// boundary (`cross_turn_boundary`), whose `finish_enter_phase` retires the
+    /// TCE, goad/detain and delayed trigger and arms both end-of-next-turn
+    /// markers after the outgoing cleanup's mana drain; the opening untap then
+    /// expires the untap-seam deadlines (replacements, shields,
     /// `UntilPlayerNextTurn` restrictions and stale permissions) while leaving
     /// the armed `EndOfTurn` marker and armed permission.
     #[test]
@@ -13438,10 +13465,10 @@ card into your hand at the beginning of your next end step.";
         );
 
         let (mut natural, foe, exiled) = next_turn_durations_board();
-        // The board is set on P0's turn; hand the turn to P1 so
-        // `start_next_turn` commits P0's next real turn (CR 500.7).
+        // The board is set on P0's turn; hand the turn to P1 so crossing the
+        // cleanup→Untap boundary commits P0's next real turn (CR 500.7).
         natural.active_player = PlayerId(1);
-        start_next_turn(&mut natural, &mut Vec::new());
+        cross_turn_boundary(&mut natural, &mut Vec::new());
         assert_eq!(
             natural.active_player,
             PlayerId(0),
@@ -13730,7 +13757,7 @@ card into your hand at the beginning of your next end step.";
             "reach guard: both turn-start deadlines installed"
         );
 
-        start_next_turn(&mut state, &mut Vec::new());
+        cross_turn_boundary(&mut state, &mut Vec::new());
         assert_eq!(
             state.active_player,
             PlayerId(0),
@@ -13756,7 +13783,7 @@ card into your hand at the beginning of your next end step.";
             "a skipped turn must leave the casting permission unarmed"
         );
 
-        start_next_turn(&mut state, &mut Vec::new());
+        cross_turn_boundary(&mut state, &mut Vec::new());
         assert_eq!(
             state.active_player,
             PlayerId(1),
@@ -13764,7 +13791,7 @@ card into your hand at the beginning of your next end step.";
         );
         assert!(
             state.transient_continuous_effects.is_empty(),
-            "CR 611.2a: P1's real turn start retires both turn-start deadlines"
+            "CR 611.2a: P1's real turn's natural Untap entry retires both turn-start deadlines"
         );
         assert_eq!(
             specific_player_expiries(&state, PlayerId(1)),
@@ -13780,11 +13807,11 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    /// CR 611.2a: `begin_next_turn` retires target-scoped `UntilNextTurnOf`
-    /// transient effects at the named player's turn start — not at the caster's
-    /// or a third player's turn — in a 3-player game.
+    /// CR 611.2a: `finish_enter_phase` retires target-scoped `UntilNextTurnOf`
+    /// transient effects at the named player's natural Untap entry — not at the
+    /// caster's or a third player's turn — in a 3-player game.
     #[test]
-    fn begin_next_turn_retires_target_scoped_turn_duration_on_targets_turn() {
+    fn turn_start_retires_target_scoped_turn_duration_on_targets_turn() {
         use crate::types::format::FormatConfig;
 
         let mut state = GameState::new(FormatConfig::free_for_all(), 3, 42);
@@ -13838,7 +13865,7 @@ card into your hand at the beginning of your next end step.";
                 .collect::<Vec<_>>()
         };
 
-        start_next_turn(&mut state, &mut Vec::new());
+        cross_turn_boundary(&mut state, &mut Vec::new());
         assert_eq!(
             (state.active_player, state.turn_number),
             (PlayerId(1), 2),
@@ -13850,7 +13877,7 @@ card into your hand at the beginning of your next end step.";
             "P1's turn start retires the P1 snapshot; P0's controller deadline and P2's snapshot survive"
         );
 
-        start_next_turn(&mut state, &mut Vec::new());
+        cross_turn_boundary(&mut state, &mut Vec::new());
         assert_eq!(
             (state.active_player, state.turn_number),
             (PlayerId(2), 3),
@@ -13862,7 +13889,7 @@ card into your hand at the beginning of your next end step.";
             "P2's turn start retires the P2 snapshot; P0's controller deadline survives"
         );
 
-        start_next_turn(&mut state, &mut Vec::new());
+        cross_turn_boundary(&mut state, &mut Vec::new());
         assert_eq!(
             (state.active_player, state.turn_number),
             (PlayerId(0), 4),
@@ -13875,11 +13902,12 @@ card into your hand at the beginning of your next end step.";
     }
 
     /// CR 611.2a + CR 702.26m + CR 502.1 + CR 603.7b: a skipped untap step still
-    /// commits turn-start retirement at the turn's beginning — the target-scoped
-    /// `UntilNextTurnOf` TCE, goad/detain by the active player, and the active
-    /// player's `ends: Start` delayed trigger all end — while phasing (permanent
-    /// and player) and untapping stay gated on an actual untap step. The
-    /// identical fixture without the skip phases in and untaps.
+    /// commits turn-start retirement at natural Untap entry (after the outgoing
+    /// cleanup's mana drain) — the target-scoped `UntilNextTurnOf` TCE,
+    /// goad/detain by the active player, and the active player's `ends: Start`
+    /// delayed trigger all end — while phasing (permanent and player) and
+    /// untapping stay gated on an actual untap step. The identical fixture
+    /// without the skip phases in and untaps.
     #[test]
     fn skipped_untap_still_retires_turn_start_durations_without_phasing_in() {
         use crate::game::game_object::PhaseOutCause;
@@ -13979,7 +14007,7 @@ card into your hand at the beginning of your next end step.";
         );
         assert!(
             skipped.transient_continuous_effects.is_empty(),
-            "CR 611.2a: committed turn start retires the target-scoped TCE even before a skipped untap"
+            "CR 611.2a: natural Untap entry retires the target-scoped TCE even before a skipped untap"
         );
         assert!(
             skipped.objects[&tapped].goaded_by.is_empty()
@@ -16971,7 +16999,7 @@ card into your hand at the beginning of your next end step.";
         enqueue_extra_turn(&mut state, PlayerId(0), PlayerId(0), &mut Vec::new());
 
         let mut events = Vec::new();
-        start_next_turn(&mut state, &mut events);
+        cross_turn_boundary(&mut state, &mut events);
 
         // The extra turn was popped and skipped; recursion fell through to
         // a natural turn for the next seat.
@@ -17008,12 +17036,12 @@ card into your hand at the beginning of your next end step.";
             "the skipped extra turn must leave the casting permission unarmed"
         );
 
-        start_next_turn(&mut state, &mut Vec::new());
+        cross_turn_boundary(&mut state, &mut Vec::new());
         assert_eq!(state.active_player, PlayerId(0));
         assert_eq!(state.players[0].turns_taken, starting_p0_turns_taken + 1);
         assert!(
             state.transient_continuous_effects.is_empty(),
-            "CR 611.2a: P0's natural turn start retires both P0 turn-start deadlines"
+            "CR 611.2a: P0's natural turn's Untap entry retires both P0 turn-start deadlines"
         );
         assert_eq!(
             state.objects[&exiled].casting_permissions[0]
@@ -18191,15 +18219,16 @@ mod object_sweep_sharing_tests {
     /// Call-site pin (S7): the untap-seam expiry authority still expires live
     /// "until that player's next turn" replacement definitions, while the
     /// turn-start retirement of `UntilNextTurnOf` transient effects, goad/detain
-    /// and the `ends: Start` delayed trigger has moved to `begin_next_turn`
-    /// (CR 611.2a + CR 702.26m) and must not run here.
+    /// and the `ends: Start` delayed trigger has moved to `finish_enter_phase`
+    /// at natural Untap entry after the cleanup mana drain (CR 611.2a +
+    /// CR 702.26m) and must not run here.
     #[test]
     fn next_turn_duration_expiry_expires_until_next_turn_replacements() {
         let (mut state, ids) = battlefield_fixture();
         state.turn_number = 2;
         push_live(&mut state, ids[0], until_next_turn_of(P0));
-        // CR 611.2a: a deadline keyed to P0's next turn, which only the
-        // committed turn start retires — not this untap-seam expiry.
+        // CR 611.2a: a deadline keyed to P0's next turn, which only a natural
+        // Untap entry's completion retires — not this untap-seam expiry.
         assert!(
             state
                 .add_transient_continuous_effect(

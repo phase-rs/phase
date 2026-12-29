@@ -26,13 +26,15 @@ use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::{
     player_has_cant_gain_life, player_has_cant_lose_life, player_has_protection_from_everything,
+    player_unspent_mana_loss_causes_life_loss,
 };
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{Effect, TargetRef};
+use engine::types::ability::{Duration, Effect, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaExpiry, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -195,10 +197,12 @@ fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {
     panic!("pass_priority_to: priority never reached {player:?}");
 }
 
-/// Production priority passing to `expected`'s next precombat main phase. Nobody attacks or
-/// blocks; any other prompt panics (so a Stasis upkeep poll is never driven through this helper).
-fn next_turn(runner: &mut GameRunner, expected: PlayerId) {
+/// Production priority passing to `expected`'s next precombat main phase, returning every event the
+/// driven actions emitted. Nobody attacks or blocks; any other prompt panics (so a Stasis upkeep
+/// poll is never driven through this helper).
+fn next_turn_with_events(runner: &mut GameRunner, expected: PlayerId) -> Vec<GameEvent> {
     let from = runner.state().turn_number;
+    let mut events = Vec::new();
     for _ in 0..400 {
         {
             let state = runner.state();
@@ -207,12 +211,12 @@ fn next_turn(runner: &mut GameRunner, expected: PlayerId) {
                 && state.phase == Phase::PreCombatMain
                 && matches!(state.waiting_for, WaitingFor::Priority { .. })
             {
-                return;
+                return events;
             }
         }
         match runner.state().waiting_for.clone() {
             WaitingFor::Priority { .. } => {
-                runner.pass_holding_team().expect("pass priority");
+                events.extend(runner.pass_holding_team().expect("pass priority"));
             }
             WaitingFor::DeclareAttackers { .. } => {
                 runner.declare_attackers(&[]).expect("declare no attackers");
@@ -228,6 +232,12 @@ fn next_turn(runner: &mut GameRunner, expected: PlayerId) {
         }
     }
     panic!("next_turn: {expected:?}'s precombat main never arrived");
+}
+
+/// Production priority passing to `expected`'s next precombat main phase. Nobody attacks or
+/// blocks; any other prompt panics (so a Stasis upkeep poll is never driven through this helper).
+fn next_turn(runner: &mut GameRunner, expected: PlayerId) {
+    let _ = next_turn_with_events(runner, expected);
 }
 
 /// Drive the game until `payer` is polled by an unless-payment prompt (e.g. Stasis's upkeep).
@@ -1192,6 +1202,133 @@ fn reproach_skipped_untap_ends_protection_and_life_lock_but_phases_in_at_next_ac
         runner.state().objects[&stasis].zone,
         Zone::Graveyard,
         "Stasis remains in the graveyard"
+    );
+}
+
+/// F1 regression (two-player): a target-scoped "until your next turn" life lock must survive the
+/// outgoing cleanup step's mana drain. P0 controls Yurlok of Scorch Thrash ("A player losing
+/// unspent mana causes that player to lose that much life."); P1 controls Birgi, God of
+/// Storytelling, whose cast trigger adds {R} with until-end-of-turn retention. P1 casts Teferi's
+/// Protection on P0's turn, so P1 holds that unspent {R} and has a life lock until P1's next turn.
+/// The {R} empties as P0's cleanup step ends (CR 500.5), while the life lock must still be active
+/// (CR 611.2a) so P1 loses 0 life (CR 119.8); the lock retires only once the drain has completed
+/// and is gone in P1's turn.
+#[test]
+fn protection_life_lock_survives_cleanup_mana_drain_against_yurlok() {
+    let db = db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    seed_libraries(&mut scenario, &[P0, P1]);
+    let yurlok = scenario.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+    let birgi = scenario.add_real_card(P1, "Birgi, God of Storytelling", Zone::Battlefield, db);
+    let protection = scenario.add_real_card(P1, "Teferi's Protection", Zone::Hand, db);
+    scenario.with_mana_pool(P1, pool(&[(ManaType::White, 1), (ManaType::Colorless, 2)]));
+    let mut runner = scenario.build();
+
+    assert_eq!(
+        runner.state().objects[&yurlok].zone,
+        Zone::Battlefield,
+        "reach guard: P0 controls Yurlok"
+    );
+    assert_eq!(
+        runner.state().objects[&birgi].zone,
+        Zone::Battlefield,
+        "reach guard: P1 controls Birgi"
+    );
+    assert_eq!(
+        runner.state().objects[&protection].zone,
+        Zone::Hand,
+        "reach guard: P1 holds Teferi's Protection"
+    );
+    assert!(
+        player_unspent_mana_loss_causes_life_loss(runner.state(), P1),
+        "reach guard: Yurlok's static makes P1 lose life for unspent mana"
+    );
+    assert_unshielded(&runner, P1);
+    let p1_life_before = runner.life(P1);
+
+    // P1 casts Teferi's Protection on P0's turn. Birgi's cast trigger adds {R}
+    // with until-end-of-turn retention, then Protection installs the life lock
+    // and protection and phases out P1's permanents (including Birgi).
+    pass_priority_to(&mut runner, P1);
+    runner.cast(protection).resolve();
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        runner.state().objects[&protection].zone,
+        Zone::Exile,
+        "reach guard: Teferi's Protection resolved and exiled itself"
+    );
+    assert!(
+        runner.state().objects[&birgi].is_phased_out(),
+        "reach guard: Teferi's Protection phased out P1's Birgi"
+    );
+    assert_shielded(&runner, P1);
+    assert!(
+        player_unspent_mana_loss_causes_life_loss(runner.state(), P1),
+        "reach guard: Yurlok still observes P1's unspent-mana loss"
+    );
+    let red_expiries: Vec<_> = runner.state().players[P1.0 as usize]
+        .mana_pool
+        .units()
+        .filter(|unit| unit.color == ManaType::Red)
+        .map(|unit| unit.expiry)
+        .collect();
+    assert_eq!(
+        red_expiries,
+        vec![Some(ManaExpiry::EndOfTurn)],
+        "reach guard: Birgi's cast trigger added exactly one retained {{R}} to P1's pool"
+    );
+    assert_eq!(runner.life(P1), p1_life_before);
+
+    // Cross P0's cleanup step into P1's turn through production actions.
+    let cast_turn = runner.state().turn_number;
+    let boundary_events = next_turn_with_events(&mut runner, P1);
+    assert_eq!(
+        runner.state().active_player,
+        P1,
+        "reach guard: P1's turn began"
+    );
+    assert!(
+        runner.state().turn_number > cast_turn,
+        "reach guard: the turn number advanced past P0's turn"
+    );
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(
+        runner.state().players[P1.0 as usize].mana_pool.total(),
+        0,
+        "reach guard: P1's unspent {{R}} emptied as P0's cleanup step ended"
+    );
+    assert_eq!(
+        boundary_events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                GameEvent::ManaPoolEmptied {
+                    player_id,
+                    color: ManaType::Red,
+                    ..
+                } if *player_id == P1
+            ))
+            .count(),
+        1,
+        "reach guard: the cleanup-boundary mana drain emitted P1's {{R}} empty event: \
+         {boundary_events:?}"
+    );
+    assert_eq!(
+        runner.life(P1),
+        p1_life_before,
+        "CR 500.5 + CR 611.2a + CR 119.8: Teferi's Protection's life lock must still apply while \
+         P1's unspent mana empties at the end of P0's cleanup step, so Yurlok's loss changes no life"
+    );
+    assert_unshielded(&runner, P1);
+    assert!(
+        runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .all(|effect| !matches!(effect.duration, Duration::UntilNextTurnOf { .. })),
+        "CR 611.2a: P1's until-next-turn effects retired once the cleanup drain completed"
     );
 }
 

@@ -52684,7 +52684,7 @@ fn valgavoth_alternative_cost_zeroes_mana_but_additional_keeps_it() {
 mod flash_timing_grant_seam {
     use super::*;
     use crate::game::effects::effect::resolve as resolve_effect;
-    use crate::game::turns::{execute_untap, start_next_turn};
+    use crate::game::turns::{advance_phase, execute_untap};
     use crate::game::zones::move_to_zone;
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{Duration, PlayerScope, ResolvedAbility, StaticDefinition};
@@ -52844,7 +52844,8 @@ mod flash_timing_grant_seam {
     }
 
     /// (c) The grant expires at the grantee's next turn start (CR 611.2a:
-    /// `UntilNextTurnOf { Controller }` is pruned by `begin_next_turn`). It
+    /// `UntilNextTurnOf { Controller }` is pruned by `finish_enter_phase` at
+    /// natural Untap entry, after the outgoing cleanup's mana drain). It
     /// survives the opponent's turn and the opponent's untap step and is pruned
     /// when the controller's next turn begins.
     #[test]
@@ -52856,9 +52857,11 @@ mod flash_timing_grant_seam {
         grant_teferi_flash(&mut state, PlayerId(0), teferi);
         assert!(sorcery_has_flash(&state, PlayerId(0), sorcery));
 
-        // P1's turn begins: the P0-controlled grant survives.
+        // P1's turn begins through the committed cleanup→Untap boundary: the
+        // P0-controlled grant survives.
         let mut events = Vec::new();
-        start_next_turn(&mut state, &mut events);
+        state.phase = Phase::Cleanup;
+        advance_phase(&mut state, &mut events);
         assert_eq!(
             state.active_player,
             PlayerId(1),
@@ -52874,9 +52877,11 @@ mod flash_timing_grant_seam {
             "grant must survive the opponent's untap step"
         );
 
-        // P0's next turn begins: `begin_next_turn` prunes the UntilNextTurnOf grant.
+        // P0's next turn begins: natural Untap entry's `finish_enter_phase`
+        // prunes the UntilNextTurnOf grant after the cleanup drain.
         let mut events = Vec::new();
-        start_next_turn(&mut state, &mut events);
+        state.phase = Phase::Cleanup;
+        advance_phase(&mut state, &mut events);
         assert_eq!(
             state.active_player,
             PlayerId(0),
