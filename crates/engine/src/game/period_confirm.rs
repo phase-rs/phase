@@ -1,8 +1,8 @@
 //! CR 733.2a: the confirmer. It replays a candidate period the play trace names, twice, from the
 //! priority frame it is asked at, on the proposer's own information set, and certifies the
-//! replay's frames through the recurrence cover and the sign check. A period that spends
-//! something of its proposer's own is not shown to repeat; it is counted by replaying it until a
-//! repetition is refused.
+//! replay's frames through the recurrence cover and the sign check. A period that lowers a
+//! player's mana pool or spends something of its proposer's own is not shown to repeat; it is
+//! counted by replaying it until a repetition is refused.
 //!
 //! The trace (`play_trace`) records and names; this module decides whether a named span is a
 //! period a shortcut may repeat.
@@ -5310,8 +5310,9 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         Some(floors),
         Some(&executed),
     );
-    // CR 733.2a: one count per offer. Something of its proposer's own falling makes the period
-    // the counting replay's; any other period with a loss axis is the threshold authority's.
+    // CR 733.2a: one count per offer. A player's mana pool, or something of its proposer's own,
+    // falling makes the period the counting replay's; any other period with a loss axis is the
+    // threshold authority's.
     // A spend verdict asks the sign check only for its refusals.
     let sign = match (&verdict, verdict.certifies()) {
         (ObjectGrowthVerdict::Spend, _) => {

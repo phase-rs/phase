@@ -208,7 +208,8 @@ pub struct LoopCertificate {
 }
 
 impl LoopCertificate {
-    /// CR 118.3: whether one repetition leaves less floating mana of some type than it found.
+    /// CR 118.3: whether one repetition leaves less mana of some type in some player's pool than
+    /// it found.
     pub(crate) fn spends_mana(&self) -> bool {
         self.per_cycle
             .as_ref()

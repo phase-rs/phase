@@ -8525,7 +8525,8 @@ pub(crate) fn relieved_period_delta(
 }
 
 /// The sign check on a period's frame pair: progress for the caster, or no axis; then whether
-/// something of the caster's own falls, whether anyone has a loss axis, or neither.
+/// any player's mana pool or something of the caster's own falls, whether anyone has a loss axis,
+/// or neither.
 /// `library_cost` is a play of the period whose cost moves a library card.
 pub(crate) fn period_sign_check(
     s_n1: &GameState,

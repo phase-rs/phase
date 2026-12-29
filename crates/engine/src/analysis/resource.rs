@@ -15524,14 +15524,7 @@ mod tests {
         };
         assert!(draw.progress_for(pid(0)) && !draw.mana_falls());
         assert!(draw.net_progress_for(pid(0)));
-        for paid in [
-            ManaType::White,
-            ManaType::Blue,
-            ManaType::Black,
-            ManaType::Red,
-            ManaType::Green,
-            ManaType::Colorless,
-        ] {
+        for paid in ManaType::ALL {
             let mut spent = draw.clone();
             spent.mana.insert((pid(0), paid), -4);
             assert!(spent.progress_for(pid(0)) && spent.mana_falls());
