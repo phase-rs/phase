@@ -46,7 +46,10 @@ vi.mock("../../../hooks/useCardImage", () => ({
 vi.mock("../../../hooks/useDeckCardData", () => ({
   useDeckCardData: () => ({ cardDataCache: mocks.cache, cacheCards: mocks.cacheCards }),
 }));
-vi.mock("../../../hooks/useDecks", () => ({ loadPreconDeckMap: async () => ({}) }));
+vi.mock("../../../hooks/useDecks", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../hooks/useDecks")>(),
+  loadPreconDeckMap: async () => ({}),
+}));
 vi.mock("../../../hooks/useBracketEstimate", () => ({ useBracketEstimate: () => ({ estimate: null, unsupported: true }) }));
 vi.mock("../../../hooks/useDeckSignals", () => ({ useDeckSignals: () => ({ signals: null }) }));
 vi.mock("../../../services/deckCompatibility", () => ({ evaluateDeckCompatibility: async () => { throw new Error("Engine unavailable in editor test"); } }));

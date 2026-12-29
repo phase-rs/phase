@@ -32,4 +32,19 @@ describe("savePreconDeck", () => {
     const persisted = JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + name) ?? "{}");
     expect(persisted.main).toEqual([{ name: "Forest", count: 40 }]);
   });
+
+  it.each([
+    ["Duel Deck", "Freeform"],
+    ["Commander Deck", undefined],
+  ])("tags a saved %s with format %s", async (type, format) => {
+    const precon: DeckEntry = {
+      name: "Precon", code: "SET", type, coveragePct: 100, mainBoard: [{ name: "Forest", count: 60 }],
+    };
+
+    await savePreconDeck("Copy", precon, { type: "keep" });
+
+    const persisted = JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + "Copy") ?? "{}");
+    expect(persisted.main).toEqual([{ name: "Forest", count: 60 }]);
+    expect(persisted.format).toBe(format);
+  });
 });

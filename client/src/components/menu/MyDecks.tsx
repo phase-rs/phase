@@ -77,6 +77,7 @@ import { RandomPoolTree } from "./RandomPoolTree";
 import { ImportDeckModal, type ImportDeckLaunchRequest } from "./ImportDeckModal";
 import { PreconDeckModal } from "./PreconDeckModal";
 import type { ImportSession } from "./importSession";
+import { isDuelDeck } from "../../services/duelDecks";
 import { PRECON_DECK_PREFIX, savePreconDeck } from "../../services/preconDecks";
 import type { DeckEntry as PreconDeckEntry } from "../../hooks/useDecks";
 import { MenuPanel } from "./MenuShell";
@@ -297,7 +298,7 @@ const DeckTile = memo(function DeckTile({ deckName, isActive, compatibility, onC
   const colors = compatibility?.color_identity
     ?? feedDeckOverride?.colors
     ?? (preconDeckOverride
-      ? getPreconColorIdentity(preconDeckOverride)
+      ? isDuelDeck(preconDeckOverride) ? null : getPreconColorIdentity(preconDeckOverride)
       : getDeckColorIdentity(deckName));
   const colorPips = getDeckColorIdentityPips(colors);
   const count = feedDeckOverride
@@ -1526,7 +1527,9 @@ export function MyDecks({
       const candidate = deckCandidatesByName.get(name) ?? legalPreconByName.get(name);
       if (!candidate || pendingCoverage.current.has(name)) return [];
 
-      if (candidate.coveragePct != null) {
+      // Commander precons are read from the catalog without an engine call. Duel Decks are
+      // evaluated: their basic lands do not always give their color identity.
+      if (candidate.coveragePct != null && !(candidate.preconDeck && isDuelDeck(candidate.preconDeck))) {
         completedCoverage.current.add(name);
         syntheticResults[name] = {
           standard: { compatible: candidate.knownFormat === "Standard", reasons: [] },

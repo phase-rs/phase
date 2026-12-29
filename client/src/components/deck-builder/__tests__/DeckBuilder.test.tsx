@@ -88,7 +88,8 @@ vi.mock("../../../hooks/useDeckCardData", () => ({
   useDeckCardData: () => ({ cardDataCache: commanderCardData, cacheCards: cacheCardsMock }),
 }));
 
-vi.mock("../../../hooks/useDecks", () => ({
+vi.mock("../../../hooks/useDecks", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../hooks/useDecks")>(),
   loadPreconDeckMap: vi.fn(),
 }));
 
@@ -797,6 +798,45 @@ describe("DeckBuilder", () => {
         localStorage.getItem("phase-deck:Orphan Precon (ORF)") ?? "{}",
       );
       expect(persisted.commander).toEqual(["Card 1"]);
+    });
+  });
+
+  it("opens and saves an unsaved Duel Deck in its own format, under its listed name", async () => {
+    const user = userEvent.setup();
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      Elves_DD1: {
+        code: "DD1",
+        name: "Elves",
+        product: "Elves vs. Goblins",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Forest", count: 60 }],
+      },
+    });
+    localStorage.clear();
+    // The page owns the format, and My Decks opens the builder without one: Standard.
+    function Page() {
+      const [format, setFormat] = useState<GameFormat>("Standard");
+      return (
+        <DeckBuilder
+          format={format}
+          onFormatChange={setFormat}
+          initialDeckName="[Pre-built] Elves vs. Goblins - Elves (DD1)"
+          searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+          onSearchFiltersChange={vi.fn()}
+          onResetSearch={vi.fn()}
+        />
+      );
+    }
+    render(<Page />);
+
+    const saveButton = await screen.findByRole("button", { name: "Save" });
+    await waitFor(() => expect(saveButton).not.toBeDisabled());
+    await user.click(saveButton);
+
+    await waitFor(() => {
+      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}Elves vs. Goblins - Elves (DD1)`);
+      expect(JSON.parse(saved ?? "{}").format).toBe("Freeform");
     });
   });
 

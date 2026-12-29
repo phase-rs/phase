@@ -32,7 +32,7 @@ import {
 import { SavedDeckChangedError, withSavedDeckLibrary } from "../../services/savedDeckTransaction";
 import { canonicalizeDeckNames } from "../../services/canonicalCardNames";
 import { attemptSavedDeckWrite } from "../../services/savedDeckWriteFailure";
-import { loadPreconDeckMap } from "../../hooks/useDecks";
+import { loadPreconDeckMap, preconFormat } from "../../hooks/useDecks";
 import { PRECON_DECK_PREFIX, preconDeckEntryToParsedDeck, preconDisplayName } from "../../services/preconDecks";
 import { useDeckCardData } from "../../hooks/useDeckCardData";
 import type { CardSearchFilters } from "./CardSearch";
@@ -880,11 +880,15 @@ export function useDeckBuilder({
       const resolved = repairParsedDeck(preconDeckEntryToParsedDeck(deckEntry));
       const changedAfterPrecon = editorChangedSince(captured);
       if (changedAfterPrecon.reloaded || changedAfterPrecon.edited) return false;
-      applyDeckToEditor(resolved);
+      // Like a saved deck's tag: without it the editor keeps the format it was opened in,
+      // and Save would tag the copy with that.
+      const deckFormat = preconFormat(deckEntry);
+      applyDeckToEditor(resolved, deckFormat);
       setActiveSurface("deck");
       deckIdentityRevision.current += 1;
       setDirty(false);
-      setDeckName(`${deckEntry.name} (${deckEntry.code})`);
+      if (deckFormat) onFormatChange(deckFormat);
+      setDeckName(preconDisplayName(deckEntry));
       savedDeckRef.current = null;
       setSleeve(undefined);
       pendingSleeve.current = undefined;

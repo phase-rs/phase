@@ -5,7 +5,7 @@ import { useDecks, type DeckEntry } from "../../hooks/useDecks";
 import { duelDeckMatchups, type DuelDeckHalf, type DuelDeckMatchup } from "../../services/duelDecks";
 import { ModalPanelShell } from "../ui/ModalPanelShell";
 import { menuButtonClass } from "./buttonStyles";
-import { coverageTone } from "./deckHelpers";
+import { coverageTone, mainBoardCount } from "./deckHelpers";
 
 interface DuelDeckPickerProps {
   open: boolean;
@@ -130,14 +130,13 @@ function MatchupRow({
 function DeckListColumn({ deck }: { deck: DeckEntry }) {
   const { t } = useTranslation("menu");
   const unsupported = new Set(deck.unsupported);
-  const total = deck.mainBoard.reduce((sum, card) => sum + card.count, 0);
 
   return (
     <section aria-label={deck.name}>
       <h4 className="text-sm font-medium text-white">
         {deck.name}
         <span className="ml-2 text-xs font-normal text-slate-500">
-          {t("precon.cardCount", { count: total })}
+          {t("precon.cardCount", { count: mainBoardCount(deck) })}
         </span>
       </h4>
       <ul className="mt-1.5 flex flex-col gap-0.5 text-xs text-slate-300">

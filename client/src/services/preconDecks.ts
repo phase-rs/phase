@@ -5,8 +5,9 @@ import {
   writeSavedDeckData,
   type SavedDeckSnapshot,
 } from "../constants/storage";
-import type { DeckEntry } from "../hooks/useDecks";
+import { preconFormat, type DeckEntry } from "../hooks/useDecks";
 import type { ParsedDeck } from "./deckParser";
+import { isDuelDeck } from "./duelDecks";
 import { withSavedDeckLibrary } from "./savedDeckTransaction";
 
 /** Prefix of the saved copy made when a precon is picked straight from a deck selector. */
@@ -59,13 +60,16 @@ export function savePreconDeck(
   onExisting: ExistingDeckPolicy,
 ): Promise<"saved" | "kept-existing"> {
   const parsed = preconDeckEntryToParsedDeck(deck);
+  // A Commander precon is recognized by its commander; nothing in a Duel Deck's list says
+  // what it is played in, and an untagged deck opens in the builder as Standard.
+  const format = isDuelDeck(deck) ? preconFormat(deck) : undefined;
   return withSavedDeckLibrary((txn) => {
     if (onExisting.type === "keep") {
       if (localStorage.getItem(STORAGE_KEY_PREFIX + savedName) !== null) return "kept-existing";
     } else if (onExisting.expected && !savedDeckUnchanged(txn, onExisting.expected)) {
       return "kept-existing";
     }
-    writeSavedDeckData(txn, savedName, JSON.stringify(parsed));
+    writeSavedDeckData(txn, savedName, JSON.stringify({ ...parsed, format }));
     clearDeckAutosaveMarker(txn, savedName);
     return "saved";
   });

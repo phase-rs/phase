@@ -6,7 +6,7 @@ import { preconDisplayName, preconExists, preconTitle, savePreconDeck } from "..
 import { attemptSavedDeckWrite, notifySavedDeckChanged } from "../../services/savedDeckWriteFailure";
 import { captureSavedDeck } from "../../constants/storage";
 import { menuButtonClass } from "./buttonStyles";
-import { coverageTone } from "./deckHelpers";
+import { coverageTone, mainBoardCount } from "./deckHelpers";
 import { MenuSelect } from "../ui/MenuSelect";
 import { useImportSession, type ImportSession } from "./importSession";
 
@@ -28,10 +28,6 @@ function matchesQuery(deck: DeckEntry, q: string): boolean {
     deck.code.toLowerCase().includes(q) ||
     deck.type.toLowerCase().includes(q)
   );
-}
-
-function mainBoardCount(deck: DeckEntry): number {
-  return deck.mainBoard.reduce((n, c) => n + c.count, 0);
 }
 
 export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalProps) {

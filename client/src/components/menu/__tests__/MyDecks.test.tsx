@@ -805,6 +805,38 @@ describe("MyDecks", () => {
     expect(screen.queryByText("Secrets of Strixhaven (SOS)")).not.toBeInTheDocument();
   });
 
+  it("shows a Duel Deck's color identity from the engine, not from its basic lands", async () => {
+    // Merfolk (DDT) runs only Islands beside the green-blue Cold-Eyed Selkie.
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      Merfolk_DDT: {
+        code: "DDT",
+        name: "Merfolk",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Cold-Eyed Selkie", count: 1 }, { name: "Island", count: 59 }],
+      },
+    });
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks, options) => {
+      const result: DeckCompatibilityResult = {
+        standard: { compatible: false, reasons: [] },
+        commander: { compatible: false, reasons: [] },
+        bo3_ready: false,
+        unknown_cards: [],
+        selected_format_compatible: true,
+        selected_format_reasons: [],
+        color_identity: ["U", "G"],
+        color_distribution: [],
+      };
+      for (const { name } of decks) options.onResult?.(name, result);
+      return Object.fromEntries(decks.map(({ name }) => [name, result]));
+    });
+    render(<MyDecks mode="select" selectedFormat="Freeform" activeDeckName={null} onSelectDeck={vi.fn()} />);
+
+    expect(await screen.findByText("Merfolk (DDT)")).toBeInTheDocument();
+    expect(await screen.findByAltText("G")).toBeInTheDocument();
+    expect(screen.getByAltText("U")).toBeInTheDocument();
+  });
+
   it("reads a saved copy of a Duel Deck from the library, not from the published list", async () => {
     vi.mocked(loadPreconDeckMap).mockResolvedValue({
       Elves_DD1: {
