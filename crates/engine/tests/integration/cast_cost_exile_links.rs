@@ -554,7 +554,7 @@ fn kept_tracked_pile_does_not_join_the_new_cast_cost_pile() {
     assert_eq!(zone(&runner, a), Zone::Exile);
 }
 
-/// R10. CR 733.1 + CR 607.2q: cancelling an activation of the permanent leaves
+/// R10. CR 734.1 + CR 607.2q: cancelling an activation of the permanent leaves
 /// the permanent's cast-cost pile in place; only an undone spell cast ends one.
 #[test]
 fn cancelled_activation_keeps_the_permanents_cast_cost_pile() {
@@ -599,7 +599,7 @@ fn cancelled_activation_keeps_the_permanents_cast_cost_pile() {
     assert_eq!(
         linked_pile(&runner, keeper),
         vec![a],
-        "CR 733.1: an activation cancel does not undo the permanent's cast"
+        "CR 734.1: an activation cancel does not undo the permanent's cast"
     );
 }
 
@@ -880,7 +880,7 @@ fn murktide_recast_from_exile_without_delve_has_no_counters() {
     assert_eq!(plus_counters(runner, murktide), 0);
 }
 
-/// G6. CR 733.1: a cancelled Gorex cast's cost exile is not a cost of the
+/// G6. CR 734.1: a cancelled Gorex cast's cost exile is not a cost of the
 /// spell cast after it.
 #[test]
 fn cancelled_gorex_cast_pile_does_not_reach_the_next_cast() {
@@ -927,12 +927,12 @@ fn cancelled_gorex_cast_pile_does_not_reach_the_next_cast() {
     runner.cast(gorex).decline_optional().resolve();
     // Reach guard: the recast resolved into a permanent that attacks.
     assert_eq!(zone(&runner, gorex), Zone::Battlefield);
-    // CR 733.1: the cancel reverses the cast and cancels its payments, so A is
+    // CR 734.1: the cancel reverses the cast and cancels its payments, so A is
     // back in the graveyard and no cost link survives for the recast.
     assert_eq!(zone(&runner, a), Zone::Graveyard);
     assert!(
         linked_pile(&runner, gorex).is_empty(),
-        "CR 733.1: the cancelled cast's cost link does not reach the recast permanent"
+        "CR 734.1: the cancelled cast's cost link does not reach the recast permanent"
     );
 
     attack_with(&mut runner, gorex);

@@ -3606,6 +3606,53 @@ pub(crate) fn parse_block_shadow_as_though(
     )
 }
 
+/// CR 509.1a + CR 609.4: the predicate "can block[ as though they were untapped]",
+/// through the end of the line.
+fn parse_can_block_while_tapped_predicate(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("can block"),
+            opt(tag(" as though they were untapped")),
+            opt(tag(".")),
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 509.1a + CR 609.4: the subject of a "tapped <creatures> can block[ as though
+/// they were untapped]" line. The leading "tapped " is required, so another
+/// subject's bare "can block" never matches.
+fn split_can_block_while_tapped_subject(lower: &str) -> Option<&str> {
+    peek(tag::<_, _, OracleError<'_>>("tapped "))
+        .parse(lower)
+        .ok()?;
+    let (subject, (), _) =
+        nom_primitives::scan_preceded(lower, parse_can_block_while_tapped_predicate)?;
+    Some(subject)
+}
+
+/// CR 509.1a + CR 609.4: parse "Tapped creatures you control can block as though
+/// they were untapped" (Masako the Humorless) and "Tapped creatures can block"
+/// (Siege Elemental) into `StaticMode::CanBlockWhileTapped` on the subject.
+pub(crate) fn parse_can_block_while_tapped(
+    tp: &TextPair<'_>,
+    description: &str,
+) -> Option<StaticDefinition> {
+    let subject = split_can_block_while_tapped_subject(tp.lower)?;
+    let affected = parse_rule_static_subject_filter(tp.original[..subject.len()].trim())?;
+    Some(
+        StaticDefinition::new(StaticMode::CanBlockWhileTapped)
+            .affected(affected)
+            .description(description.to_string()),
+    )
+}
+
+pub(crate) fn is_can_block_while_tapped_static(lower: &str) -> bool {
+    split_can_block_while_tapped_subject(lower.trim())
+        .is_some_and(|subject| parse_rule_static_subject_filter(subject.trim()).is_some())
+}
+
 /// CR 508.1d / CR 509.1c: Parse subject-scoped "attack/block each combat if able" patterns.
 ///
 /// Handles "All creatures attack each combat if able", "Creatures you control attack each

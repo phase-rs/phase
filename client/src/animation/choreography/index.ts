@@ -12,6 +12,7 @@ import { isBoardFlightEvent, type BoardFlightTiming } from "../boardMotion.ts";
 import { resolvingSourceOf } from "../damageCause.ts";
 import type { GameState, ObjectId } from "../../adapter/types.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
+import { rememberCommanderReturn } from "../commanderReturn.ts";
 import { drawCancelled, presentationCancelEpoch } from "../presentationTail.ts";
 import type { DrawPresentation } from "../presenters/types.ts";
 import { getPlayerId } from "../../hooks/usePlayerId.ts";
@@ -37,6 +38,7 @@ import { showPreventionShield } from "./preventionShield.ts";
 import { burstForPreventedLead } from "./replyBurst.ts";
 import { presentLifeChanged } from "./lifeChanged.ts";
 import { presentMelded } from "./melded.ts";
+import { presentPileLoss } from "./pileLoss.ts";
 import { presentPowerToughnessChanged } from "./powerToughnessChanged.ts";
 import { presentBoardFlight } from "./spellCast.ts";
 import { presentTokenCreated } from "./tokenCreated.ts";
@@ -194,6 +196,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const counter = stackExit || event.type === "SpellCountered"
     ? counterTravel(context, useGameStore.getState().gameState) : undefined;
   const post = useAnimationStore.getState().animationNewState;
+  rememberCommanderReturn(event, post, context.snapshotSeq, context.reduceMotion === true);
   if (isBoardFlightEvent(event, post)) {
     const pre = useGameStore.getState().gameState;
     // Reduced motion zeroes the dispatcher's board pacing so nothing travels; the spec still has to
@@ -217,6 +220,8 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const stepEvents = stepEventsOf(context.stepEffects);
   const removal = quietRemovalFor(event, stepEvents, effect.quietRemoval);
   const removalPace = context.pace * (effect.quietRemovalPacing ?? 1);
+  const pileLoss = presentPileLoss(effect, context, removal !== undefined, removal ? removalPace : context.pace);
+  if (pileLoss !== null) return pileLoss;
   if (removal) {
     if (context.reduceMotion || skipsDrawMotion() || removalPace <= 0
       || usePreferencesStore.getState().animationSpeedMultiplier <= 0) return false;

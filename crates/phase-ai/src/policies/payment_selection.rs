@@ -304,7 +304,7 @@ fn station_activation_score(ctx: &PolicyContext<'_>) -> Option<f64> {
         return Some(-preservation_cost);
     };
 
-    // CR 721.2a-b: Station threshold abilities unlock at N+ charge counters.
+    // CR 722.2a-b: Station threshold abilities unlock at N+ charge counters.
     // Prefer the least sufficient creature for the next threshold instead of
     // spending excess power that has no additional threshold value.
     if contribution >= remaining {
@@ -374,7 +374,7 @@ fn station_trigger_condition_threshold(condition: &TriggerCondition) -> Option<u
             minimum,
             maximum: None,
         } if is_station_charge_counter(counters) => Some(*minimum),
-        // CR 721.2a: the parser reads a station trigger's gate at the event
+        // CR 722.2a: the parser reads a station trigger's gate at the event
         // (`EventTime`), conjoined with any printed condition. Never look
         // under `Or` / `Not`, where a counter test is no station milestone.
         TriggerCondition::EventTime { condition } => station_trigger_condition_threshold(condition),
@@ -476,6 +476,30 @@ fn payment_cost(
             }
         },
         PayCostKind::RemoveCounter { .. } => permanent_board_value(state, obj_id, penalties) * 0.5,
+        // CR 122.1a: a -1/-1 counter costs the chosen creature what the same Blight
+        // would (Lethal Sting). No printed cost that reaches this prompt, where the payer
+        // chooses a permanent they control, uses another kind.
+        PayCostKind::PutCounters {
+            counter_type,
+            count,
+        } => match counter_type {
+            CounterType::Minus1Minus1 => {
+                super::blight_value::blight_cost(state, obj_id, *count, penalties)
+            }
+            CounterType::Plus1Plus1
+            | CounterType::PowerToughness { .. }
+            | CounterType::Loyalty
+            | CounterType::Defense
+            | CounterType::Stun
+            | CounterType::Lore
+            | CounterType::Time
+            | CounterType::Fade
+            | CounterType::Age
+            | CounterType::Shield
+            | CounterType::Finality
+            | CounterType::Keyword(_)
+            | CounterType::Generic(_) => 0.0,
+        },
         // CR 701.26a/b: tapping a permanent costs its board value; untapping a
         // permanent you control restores value (reward higher-value own targets
         // because the selection score negates summed cost), while untapping an
@@ -731,7 +755,7 @@ mod tests {
                 .modifications(vec![ContinuousModification::AddType {
                     core_type: CoreType::Creature,
                 }])
-                .description(format!("CR 721.2b: Spacecraft unlocks at {threshold}+")),
+                .description(format!("CR 722.2b: Spacecraft unlocks at {threshold}+")),
         );
         id
     }
@@ -1556,6 +1580,43 @@ mod tests {
             tap_small > tap_large,
             "reach guard: the same fixture still prefers tapping the lower-value creature"
         );
+    }
+
+    /// CR 122.1a + CR 704.5f: of two creatures with the same power, Lethal Sting's
+    /// -1/-1 counter goes on the one that survives it.
+    #[test]
+    fn minus_counter_cost_prefers_the_creature_that_survives() {
+        let mut state = GameState::new_two_player(42);
+        let frail = make_creature(&mut state, "Frail", Zone::Battlefield, 2);
+        let sturdy = make_creature(&mut state, "Sturdy", Zone::Battlefield, 2);
+        state
+            .objects
+            .get_mut(&frail)
+            .unwrap()
+            .set_toughness(Some(1));
+        state
+            .objects
+            .get_mut(&sturdy)
+            .unwrap()
+            .set_toughness(Some(4));
+        let score = |id| {
+            score_for(
+                &state,
+                WaitingFor::PayCost {
+                    player: AI,
+                    kind: PayCostKind::PutCounters {
+                        counter_type: CounterType::Minus1Minus1,
+                        count: 1,
+                    },
+                    choices: vec![frail, sturdy],
+                    count: 1,
+                    min_count: 1,
+                    resume: CostResume::Spell { spell: pending() },
+                },
+                vec![id],
+            )
+        };
+        assert!(score(sturdy) > score(frail));
     }
 
     #[test]

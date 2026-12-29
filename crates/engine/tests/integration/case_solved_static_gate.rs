@@ -1,7 +1,7 @@
 //! CR 702.169b: for a static ability, "Solved — [Ability text]" means "As long
-//! as this Case is solved, [ability text]." CR 719.3b: solved is a designation
-//! of the permanent, gained through its "To solve" trigger (CR 719.3a) and kept
-//! until it leaves the battlefield. CR 719.3c: only then may the static ability
+//! as this Case is solved, [ability text]." CR 720.3b: solved is a designation
+//! of the permanent, gained through its "To solve" trigger (CR 720.3a) and kept
+//! until it leaves the battlefield. CR 720.3c: only then may the static ability
 //! affect the game.
 //!
 //! Each test builds a printed Case from its verbatim Oracle text, checks that
@@ -113,7 +113,7 @@ fn pass_to_p0_end_step_and_resolve(runner: &mut GameRunner) {
 /// Case of the Gateway Express: "Solved — Creatures you control get +1/+0."
 /// Two copies are on the battlefield. Neither is solved: no bonus. Then one has
 /// the designation and the other does not: the bonus applies once, from the
-/// solved permanent only (CR 719.3b: the designation belongs to the permanent,
+/// solved permanent only (CR 720.3b: the designation belongs to the permanent,
 /// not to the card text).
 ///
 /// The designation is set on the permanent directly, the one step here that is
@@ -201,7 +201,7 @@ fn case_of_the_locked_hothouse_lets_its_controller_look_only_once_solved() {
     pass_to_p0_end_step_and_resolve(&mut runner);
     assert!(
         is_solved(&runner, case),
-        "REACH-GUARD: seven lands solve the Case at its controller's end step (CR 719.3a)"
+        "REACH-GUARD: seven lands solve the Case at its controller's end step (CR 720.3a)"
     );
     // Nothing is marked here: P0 sees the card only if solving itself caused
     // the look permission to be re-derived.
@@ -279,7 +279,7 @@ fn case_of_the_gorgons_kiss_is_a_creature_only_once_solved() {
     pass_to_p0_end_step_and_resolve(&mut runner);
     assert!(
         is_solved(&runner, case),
-        "REACH-GUARD: the Case solves at its controller's end step (CR 719.3a)"
+        "REACH-GUARD: the Case solves at its controller's end step (CR 720.3a)"
     );
     // Nothing is marked here: the Case is a creature only if solving itself
     // caused its characteristics to be re-derived.
@@ -349,7 +349,7 @@ fn case_of_the_pilfered_proof_adds_a_clue_only_once_solved() {
     pass_to_p0_end_step_and_resolve(&mut runner);
     assert!(
         is_solved(&runner, case),
-        "REACH-GUARD: three Detectives solve the Case at its controller's end step (CR 719.3a)"
+        "REACH-GUARD: three Detectives solve the Case at its controller's end step (CR 720.3a)"
     );
 
     runner.cast(second_alarm).resolve();

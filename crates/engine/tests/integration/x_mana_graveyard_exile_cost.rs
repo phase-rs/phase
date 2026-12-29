@@ -1329,7 +1329,7 @@ fn necropolis_fiend_opens_the_mana_window_for_peat_bog() {
     assert_eq!(b.size(b.source), smaller(before, 1));
 }
 
-/// CR 712.8a: Treasure Cove is Treasure Map again in the graveyard, an artifact card. Squandered
+/// CR 712.6a: Treasure Cove is Treasure Map again in the graveyard, an artifact card. Squandered
 /// Resources: "Sacrifice a land: Add one mana of any type the sacrificed land could produce."
 #[test]
 fn winter_exiles_the_treasure_map_behind_treasure_cove() {
@@ -1410,7 +1410,7 @@ fn necropolis_fiend_does_not_count_himself() {
     assert_eq!(b.x_range(), (0, 0));
 }
 
-/// CR 730.3: a merged creature is put into the graveyard as each of its cards.
+/// CR 731.3: a merged creature is put into the graveyard as each of its cards.
 #[test]
 fn necropolis_fiend_exiles_both_cards_of_a_merged_creature() {
     let mana = [
@@ -1632,7 +1632,7 @@ fn ludevic_exiles_a_card_that_was_bestowed() {
     assert_eq!(b.zones(&cards), [Zone::Exile; 2]);
 }
 
-/// CR 730.3: Gemrazer on top of an Eldrazi Spawn token ("Sacrifice this token: Add {C}.") has the
+/// CR 731.3: Gemrazer on top of an Eldrazi Spawn token ("Sacrifice this token: Add {C}.") has the
 /// token's id and ability; the ability puts Gemrazer's card into the graveyard.
 #[test]
 fn taigam_exiles_a_card_merged_with_a_self_sacrificing_token() {
@@ -1778,7 +1778,7 @@ fn cancel(b: &mut Board) {
         .expect("the activation can be cancelled");
 }
 
-/// CR 601.2b + CR 733.1: announcing X again after a cancel reuses the range already searched for, also
+/// CR 601.2b + CR 734.1: announcing X again after a cancel reuses the range already searched for, also
 /// in a copy of the game.
 #[test]
 fn announcing_x_again_after_a_cancel_does_not_search_again() {

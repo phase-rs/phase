@@ -569,7 +569,7 @@ fn mutate_pre_stamp_reload_splits_into_the_original_cards() {
     // CR 702.140e: the pile still has Gemrazer on top.
     assert_face(&restored.state().objects[&bears], "Gemrazer");
     assert_pt(&restored.state().objects[&bears], 4, 4);
-    // CR 730.3: Unsummon returns each component as its own card.
+    // CR 731.3: Unsummon returns each component as its own card.
     restored
         .cast(bounce)
         .target_object(bears)
@@ -845,7 +845,7 @@ fn phased_out_gemrazer_top_merge_does_not_adopt_an_expired_copy_reference() {
     let pile = &runner.state().objects[&goblin];
     let merge_effect = pile.merge_layer_effect_id.unwrap();
     assert_eq!(pile.merged_components.as_slice(), &[gemrazer, goblin]);
-    // CR 730.2d: a card on top makes the merged permanent a nontoken.
+    // CR 731.2d: a card on top makes the merged permanent a nontoken.
     assert!(!pile.is_token);
     assert!(pile.base_printed_ref.is_none());
     assert_face(pile, "Gemrazer");
