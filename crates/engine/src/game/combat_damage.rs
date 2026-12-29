@@ -3179,7 +3179,7 @@ fn run_phase_c_legs(
             }
         }
         let leg = &legs[index];
-        let dealer = dealers.get(index).and_then(Option::as_ref);
+        let dealer = dealers.get(index);
         let before = state.resolution_stack.last_post_replacement_frame_id();
         let actual_amount = match leg.survivor.as_ref() {
             // CR 120.3 + CR 120.4b: Apply the post-replacement event WITHOUT
@@ -4894,7 +4894,7 @@ mod tests {
             0,
             rank2,
             &mut accums,
-            &mut ShownDamageDealers::new(),
+            &mut ShownDamageDealers::default(),
             &mut events,
         )
         .is_err());
@@ -4937,7 +4937,7 @@ mod tests {
             0,
             rank2,
             &mut accums,
-            &mut ShownDamageDealers::new(),
+            &mut ShownDamageDealers::default(),
             &mut events,
         )
         .is_ok());
@@ -4977,7 +4977,7 @@ mod tests {
                 0,
                 rank2,
                 &mut accums,
-                &mut ShownDamageDealers::new(),
+                &mut ShownDamageDealers::default(),
                 &mut events,
             );
             assert_eq!(paused.is_err(), !eliminated, "(d) eliminated={eliminated}");
@@ -5037,7 +5037,7 @@ mod tests {
                 0,
                 leg_rank,
                 &mut accums,
-                &mut ShownDamageDealers::new(),
+                &mut ShownDamageDealers::default(),
                 &mut events,
             );
             assert_eq!(paused.is_err(), expect_settled, "(c) leg at P{leg_player}");
@@ -5089,7 +5089,7 @@ mod tests {
             0,
             rank1,
             &mut accums,
-            &mut ShownDamageDealers::new(),
+            &mut ShownDamageDealers::default(),
             &mut events,
         )
         .is_ok());

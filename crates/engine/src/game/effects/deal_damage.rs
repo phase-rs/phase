@@ -4115,7 +4115,7 @@ fn run_damage_batch_phases(
                 .map(|(ctx, event)| (ctx.controller, Some(event))),
         )
     } else {
-        ShownDamageDealers::new()
+        ShownDamageDealers::default()
     };
     let mut single = attribution.for_recipients(state, 1);
     for (index, (ctx, event)) in replaced.iter().enumerate() {
@@ -4148,7 +4148,7 @@ fn run_damage_batch_phases(
             }
         }
         let before = state.resolution_stack.last_post_replacement_frame_id();
-        let dealer = dealers.get(index).and_then(Option::as_ref);
+        let dealer = dealers.get(index);
         let delivered = if lifelink.is_some() {
             apply_committed_split_damage(state, ctx, event, dealer, events)
         } else {

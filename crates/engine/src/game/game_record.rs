@@ -244,23 +244,27 @@ impl DamageAttribution {
         hits: impl Iterator<Item = (PlayerId, Option<&'a ProposedEvent>)>,
     ) -> ShownDamageDealers {
         if matches!(self, Self::Unnamed) || state.loss_notes.get().is_none() {
-            return ShownDamageDealers::new();
+            return ShownDamageDealers::default();
         }
-        hits.map(|(controller, event)| {
-            let event @ ProposedEvent::Damage {
-                target: TargetRef::Player(_),
-                amount,
-                ..
-            } = event?
-            else {
-                return None;
-            };
-            if *amount == 0 {
-                return None;
-            }
-            self.dealer(event, controller, *amount)?.read(state)
-        })
-        .collect()
+        let readings = hits
+            .enumerate()
+            .filter_map(|(index, (controller, event))| {
+                let event @ ProposedEvent::Damage {
+                    target: TargetRef::Player(_),
+                    amount,
+                    ..
+                } = event?
+                else {
+                    return None;
+                };
+                if *amount == 0 {
+                    return None;
+                }
+                let dealer = self.dealer(event, controller, *amount)?.read(state)?;
+                Some((index, dealer))
+            })
+            .collect();
+        ShownDamageDealers { readings }
     }
 
     pub(super) fn dealer(
@@ -368,8 +372,31 @@ impl DamageDealer<'_> {
     }
 }
 
-/// Indexed in final delivery order. A substitute can invalidate the unread tail.
-pub(super) type ShownDamageDealers = smallvec::SmallVec<[Option<ShownDamageDealer>; 2]>;
+/// Eligible readings in delivery order, indexed by delivery position.
+/// A substitute can invalidate the unread tail.
+#[derive(Default)]
+pub(super) struct ShownDamageDealers {
+    readings: smallvec::SmallVec<[(usize, ShownDamageDealer); 2]>,
+}
+
+impl ShownDamageDealers {
+    pub(super) fn get(&self, index: usize) -> Option<&ShownDamageDealer> {
+        let slot = self
+            .readings
+            .binary_search_by_key(&index, |(position, _)| *position)
+            .ok()?;
+        Some(&self.readings[slot].1)
+    }
+
+    pub(super) fn truncate(&mut self, index: usize) {
+        let keep = self.readings.partition_point(|(pos, _)| *pos < index);
+        self.readings.truncate(keep);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.readings.clear();
+    }
+}
 
 pub(super) enum DamageNoteDealer<'a> {
     /// Independent hits read at synchronous life settlement.
