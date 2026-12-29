@@ -109388,8 +109388,9 @@ fn repeat_directive_without_a_gate_or_with_successors_is_removed() {
 }
 
 /// CR 608.2c: a directive carrying its own "if you do" is valid only as the tail of
-/// an OPTIONAL parent. Hand-built chains: under a mandatory, ungated parent, or with
-/// a successor, it is replaced by a gap in its position.
+/// an OPTIONAL parent. Hand-built chains (synthetic; nearest printed card: Insatiable
+/// Frugivore): under a mandatory, ungated parent, or with a successor, it is replaced by
+/// a gap in its position.
 #[test]
 fn self_gated_repeat_directive_needs_an_optional_parent_and_the_tail() {
     let directive = || {
@@ -109562,7 +109563,8 @@ fn insatiable_frugivore_repeats_on_a_directive_gated_by_if_you_do() {
 /// Primal Surge is verbatim. The other rows are synthetic grammar probes (nearest
 /// printed card: Insatiable Frugivore; the "that many" count is Nefarious Lich's). The
 /// last row has no preceding instruction at all. Each of the others differs from the
-/// admitted control ("You may exile a card from your graveyard.") in one of these conjuncts of
+/// admitted control ("You may exile a card from your graveyard.", synthetic too) in one of
+/// these conjuncts of
 /// `is_performed_gate_antecedent_for_repeat`: the instruction is optional, its choice
 /// is made on resolution, its minimum is not zero ("any number of", "up to three"), its
 /// minimum is a fixed number ("that many"), it moves the card to exile, and it picks by

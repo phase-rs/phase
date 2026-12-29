@@ -44718,8 +44718,8 @@ mod tests {
         }
     }
 
-    /// CR 608.2c: no trigger context is invented for a resolution that had none, or
-    /// borrowed from another source's resolution.
+    /// Engine bookkeeping: no trigger context is invented for a resolution that had
+    /// none, or borrowed from another source's resolution.
     #[test]
     fn carried_trigger_context_is_absent_without_its_own_triggered_carrier() {
         for source_departed in [false, true] {
@@ -44747,7 +44747,7 @@ mod tests {
         }
     }
 
-    /// CR 608.2c: the wrapper binds the carried context only for its
+    /// Engine bookkeeping: the wrapper binds the carried context only for its
     /// closure. The caller's fields come back exactly, a die rolled inside survives,
     /// and a failed closure's publication does not.
     #[test]
