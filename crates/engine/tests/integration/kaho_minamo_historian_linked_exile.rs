@@ -26,6 +26,7 @@ use std::collections::VecDeque;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::game_state::{ExileLink, ExileLinkKind, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard};
@@ -172,6 +173,20 @@ fn accept_kaho_offer(runner: &mut GameRunner, kaho: ObjectId) {
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: true })
                     .expect("accept the cast");
+                // CR 608.2: the resolving activation lives in the resolution
+                // carrier while it resolves (never in `state.stack`) — the
+                // offer opens mid-resolution.
+                assert!(
+                    runner
+                        .state()
+                        .resolving_stack_entry
+                        .as_ref()
+                        .is_some_and(|entry| matches!(
+                            &entry.kind,
+                            StackEntryKind::ActivatedAbility { .. }
+                        ) && entry.source_id == kaho),
+                    "the still-resolving activation holds the carrier at the offer"
+                );
                 return;
             }
             other => panic!("unexpected prompt while driving Kaho: {other:?}"),
@@ -180,21 +195,23 @@ fn accept_kaho_offer(runner: &mut GameRunner, kaho: ObjectId) {
     panic!("the activation never reached its cast offer");
 }
 
-/// Assert the picked instant sits on the stack above the still-resolving
-/// activation (textless pile instants take no targets, so the stack is
-/// observable immediately after the pick).
-fn assert_pick_on_stack(runner: &GameRunner, kaho: ObjectId, pick: ObjectId) {
+/// Assert the picked instant sits alone on the stack with priority current.
+/// The still-resolving activation lives in the resolution carrier at the
+/// offer (asserted by `accept_kaho_offer`), never in `state.stack` — so the
+/// announced pick is the stack's only entry. `_kaho` keeps call sites
+/// naming the resolving activation. Textless pile instants take no targets,
+/// so the stack is observable immediately after the pick.
+fn assert_pick_on_stack(runner: &GameRunner, _kaho: ObjectId, pick: ObjectId) {
     let stack = &runner.state().stack;
-    assert_eq!(stack.len(), 2, "activation below, picked spell on top");
+    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(stack[0].id, pick, "the picked spell goes on the stack");
     assert!(
-        matches!(&stack[0].kind, StackEntryKind::ActivatedAbility { .. })
-            && stack[0].source_id == kaho,
-        "the still-resolving activation stays below"
-    );
-    assert_eq!(stack[1].id, pick, "the picked spell goes on top");
-    assert!(
-        matches!(&stack[1].kind, StackEntryKind::Spell { .. }),
+        matches!(&stack[0].kind, StackEntryKind::Spell { .. }),
         "the pick is a spell on the stack"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current after the announcement"
     );
 }
 
@@ -327,7 +344,7 @@ fn flickered_kaho_activation_still_casts_from_its_own_exile() {
     assert_eq!(
         cards,
         vec![board.pile],
-        "X=0 offer == exactly {MV-0 instant}"
+        "X=0 offer == exactly {{MV-0 instant}}"
     );
     board
         .runner
@@ -404,7 +421,7 @@ fn kaho_activation_ignores_the_returned_kahos_new_exile() {
     assert_eq!(
         cards,
         vec![board.pile],
-        "X=0 offer == exactly {MV-0 instant}"
+        "X=0 offer == exactly {{MV-0 instant}}"
     );
     board
         .runner
@@ -484,7 +501,7 @@ fn second_blink_does_not_hide_the_first_kahos_exile() {
     assert_eq!(
         cards,
         vec![board.pile],
-        "X=0 offer == exactly {MV-0 instant}"
+        "X=0 offer == exactly {{MV-0 instant}}"
     );
     board
         .runner
@@ -567,7 +584,7 @@ fn kaho_put_into_its_library_in_response_still_casts_from_its_exile() {
     assert_eq!(
         cards,
         vec![board.pile],
-        "X=0 offer == exactly {MV-0 instant}"
+        "X=0 offer == exactly {{MV-0 instant}}"
     );
     board
         .runner
@@ -612,15 +629,20 @@ fn kaho_x_two_offers_only_mv_two() {
     let kaho = board.kaho;
     activate_kaho(&mut board.runner, kaho, 2);
 
-    // Setup guard: {2} left the two Islands tapped.
+    // Setup guard: {2} left the two Islands tapped (Kaho herself taps for
+    // the {T}, so count lands only).
     let tapped_lands = board
         .runner
         .state()
         .objects
         .values()
-        .filter(|obj| obj.zone == Zone::Battlefield && obj.tapped)
+        .filter(|obj| {
+            obj.zone == Zone::Battlefield
+                && obj.tapped
+                && obj.card_types.core_types.contains(&CoreType::Land)
+        })
         .count();
-    assert_eq!(tapped_lands, 2, "the {2} tapped both Islands");
+    assert_eq!(tapped_lands, 2, "the {{2}} tapped both Islands");
 
     // The X=2 offer: exactly the MV-2 pile instant.
     accept_kaho_offer(&mut board.runner, kaho);
@@ -631,7 +653,7 @@ fn kaho_x_two_offers_only_mv_two() {
             board.runner.state().waiting_for
         );
     };
-    assert_eq!(cards, vec![board.t1], "X=2 offer == exactly {MV-2 T1}");
+    assert_eq!(cards, vec![board.t1], "X=2 offer == exactly {{MV-2 T1}}");
     board
         .runner
         .act(GameAction::SelectCards {
@@ -692,7 +714,7 @@ fn kaho_x_two_blink_still_offers_own_pile() {
             board.runner.state().waiting_for
         );
     };
-    assert_eq!(cards, vec![board.t1], "X=2 offer == exactly {MV-2 T1}");
+    assert_eq!(cards, vec![board.t1], "X=2 offer == exactly {{MV-2 T1}}");
     board
         .runner
         .act(GameAction::SelectCards {

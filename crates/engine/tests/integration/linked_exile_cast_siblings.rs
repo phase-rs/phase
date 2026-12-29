@@ -30,6 +30,7 @@
 use std::collections::BTreeSet;
 
 use engine::game::casting::spell_objects_available_to_cast;
+use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -45,7 +46,6 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use super::rules::run_combat;
 use crate::support::shared_card_db;
 
 const BUGGY_ORACLE: &str = "Hideaway 4 (When this artifact enters, look at the top four cards of your library, exile one face down, then put the rest on the bottom in a random order.)\nWhenever this Vehicle deals combat damage to a player, you may cast the exiled card without paying its mana cost. If you do, return this Vehicle to its owner's hand.\nCrew 2";
@@ -97,6 +97,98 @@ fn live_linked_exile_count(state: &GameState, source: ObjectId) -> usize {
         .count()
 }
 
+/// File-local combat driver: `main.rs`'s `rules::run_combat` is unavailable
+/// in this shard (shard_4 declares no `rules` module), so this follows the
+/// in-shard convention (Klaw `drive_combat_and_drain`,
+/// printed_damage_prevention `run_combat`): declare by hand from PreCombatMain
+/// priority, order any attack triggers, and — when no attack trigger fired —
+/// run through blockers to the damage step. Stops with triggers pending (an
+/// attack trigger on the stack, or damage `OrderTriggers`) for the
+/// accept-helper; unlike `rules::run_combat` it never drains an
+/// offer-bearing trigger. All call sites pass no blockers.
+fn run_combat(
+    runner: &mut GameRunner,
+    attacker_ids: Vec<ObjectId>,
+    blocker_assignments: Vec<(ObjectId, ObjectId)>,
+) {
+    // Pass into combat: some boards open a beginning-of-combat priority
+    // window, others land on DeclareAttackers directly — drive until the
+    // declare prompt (bounded; every pass is explicit so a stall panics
+    // loudly instead of declaring from the wrong window).
+    for _ in 0..8 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority into combat");
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ),
+        "combat opens at DeclareAttackers"
+    );
+    let attacks: Vec<_> = attacker_ids
+        .iter()
+        .map(|&id| (id, AttackTarget::Player(P1)))
+        .collect();
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks,
+            bands: vec![],
+        })
+        .expect("DeclareAttackers should succeed");
+    while matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. }) {
+        let n = if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+            triggers.len()
+        } else {
+            0
+        };
+        runner
+            .act(GameAction::OrderTriggers {
+                order: (0..n).collect(),
+            })
+            .expect("OrderTriggers should succeed");
+    }
+    if !runner.state().stack.is_empty() {
+        // An attack trigger waits on the stack; the accept-helper drives it.
+        return;
+    }
+    if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass attackers priority");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass attackers priority");
+    }
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { .. }
+    ) {
+        runner
+            .act(GameAction::DeclareBlockers {
+                assignments: blocker_assignments,
+            })
+            .expect("DeclareBlockers should succeed");
+    }
+    if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass blockers priority");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass blockers priority");
+    }
+    // Damage is dealt as the damage step begins (turn-based); damage
+    // triggers surface as OrderTriggers for the accept-helper.
+}
+
 /// Drive an attack/damage trigger from wherever `run_combat` left it to the
 /// cast offer and accept it. Returns with the `EffectZoneChoice` current.
 /// Panics on any other prompt — no silent prompt is ever skipped.
@@ -122,6 +214,20 @@ fn accept_attack_offer(runner: &mut GameRunner, player: PlayerId, source: Object
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: true })
                     .expect("accept the cast");
+                // CR 608.2: the resolving trigger lives in the resolution
+                // carrier while it resolves (never in `state.stack`) — the
+                // offer opens mid-resolution.
+                assert!(
+                    runner
+                        .state()
+                        .resolving_stack_entry
+                        .as_ref()
+                        .is_some_and(|entry| matches!(
+                            &entry.kind,
+                            StackEntryKind::TriggeredAbility { .. }
+                        ) && entry.source_id == source),
+                    "the still-resolving trigger holds the carrier at the offer"
+                );
                 return;
             }
             other => panic!("unexpected prompt while driving the attack: {other:?}"),
@@ -130,20 +236,22 @@ fn accept_attack_offer(runner: &mut GameRunner, player: PlayerId, source: Object
     panic!("the trigger never reached its cast offer");
 }
 
-/// Assert the picked spell sits on the stack above the still-resolving
-/// trigger.
-fn assert_pick_on_stack(runner: &GameRunner, source: ObjectId, pick: ObjectId) {
+/// Assert the picked spell sits alone on the stack with priority current.
+/// The still-resolving trigger lives in the resolution carrier at the
+/// offer (asserted by `accept_attack_offer`), never in `state.stack` — so
+/// the announced pick is the stack's only entry. `_source` keeps call
+/// sites naming the resolving trigger.
+fn assert_pick_on_stack(runner: &GameRunner, _source: ObjectId, pick: ObjectId) {
     let stack = &runner.state().stack;
-    assert_eq!(stack.len(), 2, "trigger below, picked spell on top");
+    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(stack[0].id, pick, "the picked spell goes on the stack");
     assert!(
-        matches!(&stack[0].kind, StackEntryKind::TriggeredAbility { .. })
-            && stack[0].source_id == source,
-        "the still-resolving trigger stays below"
-    );
-    assert_eq!(stack[1].id, pick, "the picked spell goes on top");
-    assert!(
-        matches!(&stack[1].kind, StackEntryKind::Spell { .. }),
+        matches!(&stack[0].kind, StackEntryKind::Spell { .. }),
         "the pick is a spell on the stack"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current after the announcement"
     );
 }
 
@@ -234,7 +342,16 @@ fn forgers_foundry_window_casts_during_resolution() {
         .iter()
         .position(|def| matches!(&*def.effect, Effect::CastFromZone { .. }))
         .expect("the Foundry has a cast-from-exile activated ability");
-    runner.activate(foundry, ability_index).resolve();
+    // Manual activation drive (Kaho `activate_kaho` pattern): `.resolve()`
+    // settles the activation synchronously, but the window must be driven
+    // by hand.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: foundry,
+            ability_index: ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the window ability");
     while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
         runner
             .act(GameAction::PassPriority)
@@ -521,7 +638,7 @@ fn skyway_robber_escape_pick_casts_during_resolution() {
         "offer == exactly {{Sol Ring, Bolt, Divination}}, got {cards:?}"
     );
 
-    // Pick Sol Ring (target-free): [trigger, Sol Ring] on the stack.
+    // Pick Sol Ring (target-free): [Sol Ring] on the stack with priority.
     runner
         .act(GameAction::SelectCards { cards: vec![ring] })
         .expect("pick Sol Ring");
@@ -645,7 +762,16 @@ fn accept_shell_sacrifice_offer(runner: &mut GameRunner, shell: ObjectId) {
         .iter()
         .position(|def| matches!(&*def.effect, Effect::CastFromZone { .. }))
         .expect("Shell has a sacrifice cast ability");
-    runner.activate(shell, sac_index).resolve();
+    // Manual activation drive (Kaho `activate_kaho` pattern): `.resolve()`
+    // settles the activation synchronously, but the offer must be driven
+    // by hand.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: shell,
+            ability_index: sac_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the sacrifice ability");
     while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
         runner
             .act(GameAction::PassPriority)
@@ -674,6 +800,20 @@ fn accept_shell_sacrifice_offer(runner: &mut GameRunner, shell: ObjectId) {
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: true })
                     .expect("accept the cast");
+                // CR 608.2: the resolving activation lives in the resolution
+                // carrier while it resolves (never in `state.stack`) — the
+                // offer opens mid-resolution.
+                assert!(
+                    runner
+                        .state()
+                        .resolving_stack_entry
+                        .as_ref()
+                        .is_some_and(|entry| matches!(
+                            &entry.kind,
+                            StackEntryKind::ActivatedAbility { .. }
+                        ) && entry.source_id == shell),
+                    "the still-resolving activation holds the carrier at the offer"
+                );
                 return;
             }
             other => panic!("unexpected prompt while driving Shell: {other:?}"),
@@ -702,9 +842,10 @@ fn shell_of_the_last_kappa_sacrifice_pick_casts_during_resolution() {
             runner.state().waiting_for
         );
     };
-    assert_eq!(cards, vec![bolt], "offer == exactly {Bolt}");
+    assert_eq!(cards, vec![bolt], "offer == exactly {{Bolt}}");
 
-    // Pick Bolt, target P1: [activation, Bolt] with Shell in the graveyard.
+    // Pick Bolt, target P1: [Bolt] with priority — Shell in the graveyard,
+    // the activation resolving from the carrier.
     runner
         .act(GameAction::SelectCards { cards: vec![bolt] })
         .expect("pick Bolt");
@@ -717,13 +858,16 @@ fn shell_of_the_last_kappa_sacrifice_pick_casts_during_resolution() {
         })
         .expect("target P1");
     let stack = &runner.state().stack;
-    assert_eq!(stack.len(), 2, "activation below, picked spell on top");
+    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(stack[0].id, bolt, "the picked spell goes on the stack");
     assert!(
-        matches!(&stack[0].kind, StackEntryKind::ActivatedAbility { .. })
-            && stack[0].source_id == shell,
-        "the still-resolving activation stays below"
+        matches!(&stack[0].kind, StackEntryKind::Spell { .. }),
+        "the pick is a spell on the stack"
     );
-    assert_eq!(stack[1].id, bolt, "the picked spell goes on top");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current after the announcement"
+    );
     assert_eq!(
         runner.state().objects[&shell].zone,
         Zone::Graveyard,
@@ -762,7 +906,15 @@ fn shell_of_the_last_kappa_declines_keep_bolt_exiled() {
         .iter()
         .position(|def| matches!(&*def.effect, Effect::CastFromZone { .. }))
         .expect("Shell has a sacrifice cast ability");
-    runner.activate(shell, sac_index).resolve();
+    // Manual activation drive (Kaho pattern — `.resolve()` settles
+    // synchronously, but the optional must be driven by hand).
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: shell,
+            ability_index: sac_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the sacrifice ability");
     while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
         runner
             .act(GameAction::PassPriority)
@@ -880,11 +1032,11 @@ fn smugglers_buggy_accept_pick_casts_and_bounces() {
             runner.state().waiting_for
         );
     };
-    assert_eq!(cards, vec![bolt], "offer == exactly {Bolt}");
+    assert_eq!(cards, vec![bolt], "offer == exactly {{Bolt}}");
     assert_eq!(min_count, 0, "the pick is skippable");
     assert!(up_to, "the pick is up-to");
 
-    // Pick Bolt, target P1: [trigger, Bolt] on the stack.
+    // Pick Bolt, target P1: [Bolt] on the stack with priority.
     runner
         .act(GameAction::SelectCards { cards: vec![bolt] })
         .expect("pick Bolt");
@@ -1141,8 +1293,8 @@ fn smirking_spelljacker_offer_decline_then_pick_one_of_two() {
         );
     }
 
-    // Attack 2 (next P0 turn): accept, pick Divination — [trigger,
-    // Divination] on the stack, Bolt still exiled and grantless.
+    // Attack 2 (next P0 turn): accept, pick Divination — [Divination] on
+    // the stack with priority, Bolt still exiled and grantless.
     to_next_p0_precombat_main(&mut runner);
     run_combat(&mut runner, vec![jacker], vec![]);
     accept_attack_offer(&mut runner, P0, jacker);
@@ -1253,6 +1405,20 @@ fn spell_queller_owner_gets_the_offer() {
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: true })
                     .expect("accept the cast");
+                // CR 608.2: the resolving LTB trigger lives in the
+                // resolution carrier while it resolves (never in
+                // `state.stack`) — the offer opens mid-resolution.
+                assert!(
+                    runner
+                        .state()
+                        .resolving_stack_entry
+                        .as_ref()
+                        .is_some_and(|entry| matches!(
+                            &entry.kind,
+                            StackEntryKind::TriggeredAbility { .. }
+                        ) && entry.source_id == queller),
+                    "the still-resolving trigger holds the carrier at the offer"
+                );
                 break;
             }
             other => panic!("unexpected prompt while driving the LTB: {other:?}"),
@@ -1272,22 +1438,29 @@ fn spell_queller_owner_gets_the_offer() {
         );
     };
     assert_eq!(player, P1, "the offer names the owner P1");
-    assert_eq!(cards, vec![divination], "offer == exactly {Divination}");
+    assert_eq!(cards, vec![divination], "offer == exactly {{Divination}}");
 
-    // P1 picks Divination (target-free): [LTB trigger, Divination].
+    // P1 picks Divination (target-free): [Divination] on the stack with
+    // priority.
     runner
         .act(GameAction::SelectCards {
             cards: vec![divination],
         })
         .expect("pick Divination");
     let stack = &runner.state().stack;
-    assert_eq!(stack.len(), 2, "trigger below, picked spell on top");
-    assert!(
-        matches!(&stack[0].kind, StackEntryKind::TriggeredAbility { .. })
-            && stack[0].source_id == queller,
-        "the still-resolving LTB trigger stays below"
+    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(
+        stack[0].id, divination,
+        "the picked spell goes on the stack"
     );
-    assert_eq!(stack[1].id, divination, "the picked spell goes on top");
+    assert!(
+        matches!(&stack[0].kind, StackEntryKind::Spell { .. }),
+        "the pick is a spell on the stack"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current after the announcement"
+    );
 
     // Post-resolution: the owner drew 2 (the owner actually cast it).
     runner.advance_until_stack_empty();
@@ -1331,6 +1504,13 @@ fn lore_board_with_exiled_bolt(
             .any(|link| link.exiled_id == bolt && link.source_id == lore),
         "Bolt is linked to Lore"
     );
+    // CDA-live scaffolding (measured): Lore's CDA reads the seeded link
+    // (Bolt MV 1 → 1/1), but the link is pushed after the build-time layer
+    // pass, so the stored P/T is a stale 0/0 and SBA kills her on the
+    // first pass. Force a full evaluation (the test-reserved path — a
+    // plain flush is a no-op on a clean lattice) so the CDA re-reads the
+    // link before combat.
+    engine::game::layers::evaluate_layers(runner.state_mut());
     (runner, lore, bolt)
 }
 
@@ -1367,7 +1547,10 @@ fn accept_lore_sacrifice(runner: &mut GameRunner, lore: ObjectId) {
 /// N9f: Lore hits, the sacrifice is accepted (Lore dies), the cast offer
 /// OPENS with decline, Bolt is picked and cast during resolution.
 /// Post-resolution P1 sits at 16 (Lore 1 via the live CDA on exiled MV 1
-/// + Bolt 3) and Lore sits in P0's graveyard.
+/// + Bolt 3) and Lore sits in P0's graveyard. The board forces a full
+/// layer evaluation after pushing the seed link so the CDA re-reads it
+/// (without it the stored P/T is a stale 0/0 and SBA kills her before
+/// combat).
 #[test]
 fn living_lore_sacrifice_offer_casts_during_resolution() {
     let Some(db) = shared_card_db() else {
@@ -1398,6 +1581,19 @@ fn living_lore_sacrifice_offer_casts_during_resolution() {
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("accept the cast");
+    // CR 608.2: Lore is sacrificed but its trigger still resolves from the
+    // carrier — the offer opens mid-resolution.
+    assert!(
+        runner
+            .state()
+            .resolving_stack_entry
+            .as_ref()
+            .is_some_and(
+                |entry| matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+                    && entry.source_id == lore
+            ),
+        "the still-resolving trigger holds the carrier at the offer"
+    );
 
     // The offer opens with decline (the old auto-cast opens no prompt).
     let WaitingFor::EffectZoneChoice {
@@ -1412,11 +1608,11 @@ fn living_lore_sacrifice_offer_casts_during_resolution() {
             runner.state().waiting_for
         );
     };
-    assert_eq!(cards, vec![bolt], "offer == exactly {Bolt}");
+    assert_eq!(cards, vec![bolt], "offer == exactly {{Bolt}}");
     assert_eq!(min_count, 0, "the pick is skippable");
     assert!(up_to, "the pick is up-to");
 
-    // Pick Bolt, target P1: [trigger, Bolt] on the stack.
+    // Pick Bolt, target P1: [Bolt] on the stack with priority.
     runner
         .act(GameAction::SelectCards { cards: vec![bolt] })
         .expect("pick Bolt");
@@ -1701,7 +1897,7 @@ fn allure_of_the_unknown_full_chain_diverts_to_library_route() {
     };
     assert_eq!(player, P0, "every prompt names P0 (measured)");
     assert_eq!(zone, Zone::Library, "the tail pick diverts to the library");
-    assert_eq!(cards, vec![shock], "the tail pick offers exactly {Shock}");
+    assert_eq!(cards, vec![shock], "the tail pick offers exactly {{Shock}}");
     runner
         .act(GameAction::SelectCards { cards: vec![] })
         .expect("decline the tail pick");

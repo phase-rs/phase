@@ -7,16 +7,18 @@
 //!
 //! (V7) Jeleva attacks with Divination + Bolt + Grizzly Bears exiled: the
 //!      offer is exactly {Divination, Bolt} (the type gate drops Bears);
-//!      picking Divination puts [trigger, Divination] on the stack. A
+//!      picking Divination puts [Divination] on the stack with priority. A
 //!      decline leg casts nothing later, and an all-land pile opens no
 //!      prompt at all.
-//! (V8) Kylox attacks paid: with {R} pooled, Shock + Divination are offered
-//!      (Bears ineligible), Shock is picked and paid, and post-resolution
-//!      Shock sits on the bottom of P0's library (the any-color rider).
+//! (V8) Kylox attacks paid: with a Mountain for Shock's {R}, Shock +
+//!      Divination are offered (Bears ineligible), Shock is picked and
+//!      paid, and post-resolution Shock sits on the bottom of P0's
+//!      library (the bottom-of-library rider).
 //! (V11) Kylox with a 1-card pile: the offer still OPENS (with decline) —
 //!      a 1-card pool is offered, never auto-cast.
 
 use engine::game::casting::spell_objects_available_to_cast;
+use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -25,17 +27,15 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{ExileLink, ExileLinkKind, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use super::rules::run_combat;
 use crate::support::shared_card_db;
 
 const JELEVA_ORACLE: &str = "Flying\nWhen Jeleva enters, each player exiles the top X cards of their library, where X is the amount of mana spent to cast Jeleva.\nWhenever Jeleva attacks, you may cast an instant or sorcery spell from among cards exiled with Jeleva without paying its mana cost.";
 
-const KYLOX_ORACLE: &str = "Flying, vigilance, haste\nKylox's Voltstrider can't be blocked by creatures with power 2 or less.\nCollect evidence 6: This vehicle becomes an artifact creature until end of turn. (To collect evidence 6, exile cards with total mana value 6 or greater from your graveyard.)\nWhenever Kylox's Voltstrider attacks, you may cast an instant or sorcery spell from among cards exiled with Kylox's Voltstrider, and mana of any type can be spent to cast it.\nCrew 2";
+const KYLOX_ORACLE: &str = "Collect evidence 6: This Vehicle becomes an artifact creature until end of turn.\nWhenever this Vehicle attacks, you may cast an instant or sorcery spell from among cards exiled with it. If that spell would be put into a graveyard, put it on the bottom of its owner's library instead.\nCrew 2";
 
 /// Seed `card` (already in exile) as linked to `source` via a face-up
 /// `TrackedBySource` link, and assert the link is live. Setup scaffolding:
@@ -70,6 +70,68 @@ fn live_linked_exile_count(state: &GameState, source: ObjectId) -> usize {
         .count()
 }
 
+/// File-local combat driver: `main.rs`'s `rules::run_combat` is unavailable
+/// in this shard (shard_4 declares no `rules` module), so this follows the
+/// in-shard convention (Klaw `drive_combat_and_drain`): declare by hand from
+/// PreCombatMain priority, order any attack triggers, and stop with the
+/// trigger on the stack for the accept-helper. Unlike `rules::run_combat` it
+/// never drains an offer-bearing trigger — blockers and damage never run
+/// here, and no test in this file needs them.
+fn run_combat(
+    runner: &mut GameRunner,
+    attacker_ids: Vec<ObjectId>,
+    _blocker_assignments: Vec<(ObjectId, ObjectId)>,
+) {
+    // Pass into combat: some boards open a beginning-of-combat priority
+    // window, others land on DeclareAttackers directly — drive until the
+    // declare prompt (bounded; every pass is explicit so a stall panics
+    // loudly instead of declaring from the wrong window).
+    for _ in 0..8 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority into combat");
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ),
+        "combat opens at DeclareAttackers"
+    );
+    let attacks: Vec<_> = attacker_ids
+        .iter()
+        .map(|&id| (id, AttackTarget::Player(P1)))
+        .collect();
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks,
+            bands: vec![],
+        })
+        .expect("DeclareAttackers should succeed");
+    while matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. }) {
+        let n = if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+            triggers.len()
+        } else {
+            0
+        };
+        runner
+            .act(GameAction::OrderTriggers {
+                order: (0..n).collect(),
+            })
+            .expect("OrderTriggers should succeed");
+    }
+    assert!(
+        !runner.state().stack.is_empty(),
+        "an attack trigger waits on the stack"
+    );
+}
+
 /// Drive an attack trigger from wherever `run_combat` left it to the cast
 /// offer and accept it. Returns with the `EffectZoneChoice` current. Panics
 /// on any other prompt — no silent prompt is ever skipped.
@@ -95,6 +157,20 @@ fn accept_attack_offer(runner: &mut GameRunner, player: PlayerId, source: Object
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: true })
                     .expect("accept the cast");
+                // CR 608.2: the resolving trigger lives in the resolution
+                // carrier while it resolves (never in `state.stack`) — the
+                // offer opens mid-resolution.
+                assert!(
+                    runner
+                        .state()
+                        .resolving_stack_entry
+                        .as_ref()
+                        .is_some_and(|entry| matches!(
+                            &entry.kind,
+                            StackEntryKind::TriggeredAbility { .. }
+                        ) && entry.source_id == source),
+                    "the still-resolving trigger holds the carrier at the offer"
+                );
                 return;
             }
             other => panic!("unexpected prompt while driving the attack: {other:?}"),
@@ -105,9 +181,9 @@ fn accept_attack_offer(runner: &mut GameRunner, player: PlayerId, source: Object
 
 /// V7: Jeleva attacks with Divination + Bolt + Grizzly Bears exiled. The
 /// offer is exactly {Divination, Bolt} — the type gate drops Bears — and
-/// picking the target-free Divination puts [trigger, Divination] on the
-/// stack. A typer-blind pool fails on Bears; a lingering driver fails on the
-/// stack (nothing is cast during resolution).
+/// picking the target-free Divination puts [Divination] on the stack with
+/// priority. A typer-blind pool fails on Bears; a lingering driver fails on
+/// the stack (nothing is cast during resolution).
 #[test]
 fn jeleva_attack_casts_during_resolution() {
     let Some(db) = shared_card_db() else {
@@ -154,23 +230,27 @@ fn jeleva_attack_casts_during_resolution() {
         "offer == exactly {{Divination, Bolt}}, got {cards:?}"
     );
 
-    // Pick Divination (target-free): [trigger, Divination] on the stack.
+    // Pick Divination (target-free): [Divination] on the stack with
+    // priority (the still-resolving trigger lives in the carrier —
+    // asserted at the offer — never in `state.stack`).
     runner
         .act(GameAction::SelectCards {
             cards: vec![divination],
         })
         .expect("pick Divination");
     let stack = &runner.state().stack;
-    assert_eq!(stack.len(), 2, "trigger below, picked spell on top");
-    assert!(
-        matches!(&stack[0].kind, StackEntryKind::TriggeredAbility { .. })
-            && stack[0].source_id == jeleva,
-        "the still-resolving trigger stays below"
+    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(
+        stack[0].id, divination,
+        "the picked spell goes on the stack"
     );
-    assert_eq!(stack[1].id, divination, "the picked spell goes on top");
     assert!(
-        matches!(&stack[1].kind, StackEntryKind::Spell { .. }),
+        matches!(&stack[0].kind, StackEntryKind::Spell { .. }),
         "the pick is a spell on the stack"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current after the announcement"
     );
 }
 
@@ -319,11 +399,11 @@ fn jeleva_ineligible_pile_opens_no_prompt() {
     );
 }
 
-/// V8: Kylox attacks paid. With {R} pooled, Shock + Divination are offered
-/// (Divination proves the sorcery leg is offered; Bears are ineligible);
-/// Shock is picked and paid, and post-resolution Shock sits on the bottom of
-/// P0's library — the any-color rider fires (a graveyard Shock would mean
-/// the rider was dropped).
+/// V8: Kylox attacks paid. With a Mountain for Shock's {R}, Shock +
+/// Divination are offered (Divination proves the sorcery leg is offered;
+/// Bears are ineligible); Shock is picked and paid, and post-resolution
+/// Shock sits on the bottom of P0's library — the bottom-of-library rider
+/// fires (a graveyard Shock would mean the rider was dropped).
 #[test]
 fn kylox_paid_pick_casts_during_resolution() {
     let Some(db) = shared_card_db() else {
@@ -340,10 +420,11 @@ fn kylox_paid_pick_casts_during_resolution() {
     let kylox = scenario
         .add_creature_from_oracle(P0, "Kylox's Voltstrider", 4, 4, KYLOX_ORACLE)
         .id();
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
-    );
+    // Red mana must survive into combat (a pool would empty on the way in),
+    // so Shock's {R} is paid by tapping this Mountain at ManaPayment.
+    let mountain = scenario
+        .add_land_from_oracle(P0, "V8 Mountain", "{T}: Add {R}.")
+        .id();
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     for card in [shock, divination, bears] {
@@ -360,7 +441,7 @@ fn kylox_paid_pick_casts_during_resolution() {
     run_combat(&mut runner, vec![kylox], vec![]);
     accept_attack_offer(&mut runner, P0, kylox);
 
-    // The paid offer: exactly the two payable spells — Bears ineligible.
+    // The paid offer: exactly the two spells — Bears ineligible.
     let WaitingFor::EffectZoneChoice { player, cards, .. } = runner.state().waiting_for.clone()
     else {
         panic!(
@@ -375,7 +456,8 @@ fn kylox_paid_pick_casts_during_resolution() {
         "offer == exactly {{Shock, Divination}}, got {cards:?}"
     );
 
-    // Pick Shock, target P1, pay {R}: [trigger, Shock] on the stack.
+    // Pick Shock, target P1, pay {R} by tapping the Mountain: [Shock] on
+    // the stack with priority (the trigger resolves from the carrier).
     runner
         .act(GameAction::SelectCards { cards: vec![shock] })
         .expect("pick Shock");
@@ -391,33 +473,41 @@ fn kylox_paid_pick_casts_during_resolution() {
             WaitingFor::ManaPayment { .. } => {
                 runner
                     .act(GameAction::PassPriority)
-                    .expect("pay {R} from the pool");
+                    .expect("tap the Mountain for Shock's {R}");
             }
-            WaitingFor::Priority { .. } if runner.state().stack.len() == 2 => break,
+            WaitingFor::Priority { .. } if runner.state().stack.len() == 1 => break,
             other => panic!("unexpected prompt while casting Shock: {other:?}"),
         }
     }
     assert!(
-        runner.state().players[0].mana_pool.is_empty(),
-        "Shock's {R} left the pool empty"
+        runner.state().objects[&mountain].tapped,
+        "Shock's red cost tapped the Mountain"
     );
     let stack = &runner.state().stack;
-    assert_eq!(stack.len(), 2, "trigger below, picked spell on top");
+    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(stack[0].id, shock, "the picked spell goes on the stack");
     assert!(
-        matches!(&stack[0].kind, StackEntryKind::TriggeredAbility { .. })
-            && stack[0].source_id == kylox,
-        "the still-resolving trigger stays below"
+        matches!(&stack[0].kind, StackEntryKind::Spell { .. }),
+        "the pick is a spell on the stack"
     );
-    assert_eq!(stack[1].id, shock, "the picked spell goes on top");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current after the announcement"
+    );
 
-    // Post-resolution: Shock dealt 2 after 4 combat, then bottomed itself
-    // via the any-color rider; Divination stays exiled and grantless.
+    // Post-resolution: Shock dealt 2 (no combat damage — the drive stops
+    // after the cast resolves), then bottomed itself via the
+    // bottom-of-library rider; Divination stays exiled and grantless.
     runner.advance_until_stack_empty();
     assert!(
         runner.state().stack.is_empty(),
         "resolution reaches an empty stack"
     );
-    assert_eq!(runner.life(P1), 14, "Shock resolved for 2 after 4 combat");
+    assert_eq!(
+        runner.life(P1),
+        18,
+        "Shock resolved for 2 (combat never reached damage)"
+    );
     assert_eq!(
         runner.state().library_of(P0).back(),
         Some(&shock),
