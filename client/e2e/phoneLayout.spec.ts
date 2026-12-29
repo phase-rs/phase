@@ -246,7 +246,7 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: nu
   }
 }
 
-for (const { width, height, badgeDepth, badgeWidth } of [...PHONES, { width: 320, height: 568, badgeWidth: 17, badgeDepth: 36 }, { width: 360, height: 740, badgeWidth: 17, badgeDepth: 36 }].filter(({ width, height }) => width < height)) {
+for (const { width, height, badgeDepth, badgeWidth } of [...PHONES, { width: 320, height: 568, badgeWidth: 17, badgeDepth: 43 }, { width: 360, height: 740, badgeWidth: 17, badgeDepth: 43 }].filter(({ width, height }) => width < height)) {
   test.describe(`badge taps ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
     for (const count of [1, 3]) {
