@@ -726,6 +726,40 @@ fn attack_until_bident_triggers(r: &mut GameRunner, attacker: ObjectId) {
     assert_eq!(r.state().stack.len(), 1, "{:?}", r.state().waiting_for);
 }
 
+// CR 708.5: only its controller may look at a face-down permanent.
+#[test]
+fn face_down_attacker_is_named_only_to_its_controller() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Island", "Forest"])
+        .with_library_top(P1, &["Mountain", "Forest"]);
+    card(&mut s, P0, BIDENT, Zone::Battlefield);
+    let ambusher = card(&mut s, P0, "Culvert Ambusher", Zone::Hand);
+    mana(&mut s, ManaType::Green, 3);
+    let mut r = build(s);
+    r.act(GameAction::PlayFaceDown {
+        object_id: ambusher,
+        card_id: r.state().objects[&ambusher].card_id,
+    })
+    .unwrap();
+    r.advance_until_stack_empty();
+    assert!(r.state().objects[&ambusher].face_down);
+    advance_to_next_p0_turn(&mut r);
+    attack_until_bident_triggers(&mut r, ambusher);
+    let trigger = r.state().stack.back().unwrap().id.0.to_string();
+    for (viewer, name) in [
+        (Some(P0), Some("Culvert Ambusher")),
+        (Some(P1), None),
+        (None, None),
+    ] {
+        assert_eq!(
+            wire(r.state(), viewer)["derived"]["stack_entry_details"][&trigger]["trigger_context"],
+            json!([{"event":combat_hit(name, 2),"object_id":ambusher,"player":P1}]),
+            "{viewer:?}"
+        );
+    }
+}
+
 #[test]
 fn bident_offers_a_draw_only_with_spirit_allowance_remaining() {
     for (start, drawn) in [(Phase::PreCombatMain, 0), (Phase::Upkeep, 1)] {
