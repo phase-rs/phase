@@ -216,7 +216,7 @@ export function useKeyboardShortcuts({
         pendingUndoId,
         viewerInteraction,
       } = useGameStore.getState();
-      // CR 723.5: the engine publishes whether this viewer's CancelAutoPass
+      // CR 724.5: the engine publishes whether this viewer's CancelAutoPass
       // would withdraw a turn-boundary request (its own, or one it installed
       // for a seat it controls). The viewer's filtered `auto_pass` carries only
       // its own entry, so it cannot answer that for a controller.
@@ -231,7 +231,7 @@ export function useKeyboardShortcuts({
       // `SetAutoPass` is not a preference action: the engine accepts it only
       // from an authorized submitter of the window. The viewer's interaction
       // carries that fact (`canSubmit` + `authorizedSubmitters`, as the pass
-      // admission reads it); a viewer a controller replaced (CR 723.5) cannot
+      // admission reads it); a viewer a controller replaced (CR 724.5) cannot
       // arm one, so Enter does nothing for it. With no interaction published
       // there is nothing to refuse on, and the engine decides as before.
       const mayArmPassTurn = viewerInteraction
@@ -302,7 +302,7 @@ export function useKeyboardShortcuts({
 
         case "Enter": {
           e.preventDefault();
-          if (e.repeat) break;
+          if (e.repeat || waitingFor?.type === "MulliganDecision" || waitingFor?.type === "OpeningHandBottomCards") break;
           // Toggle auto-pass: if the engine says a request can be cancelled,
           // cancel it; otherwise set an UntilTurnBoundary session ending at the
           // current turn's end.
@@ -471,14 +471,18 @@ export function useKeyboardShortcuts({
       // way: its own window listener closes it, and it can be pressed from the
       // search box, which `handler` ignores. Decided in the capture phase:
       // those window listeners may run first and close the dialog. A peeked
-      // viewer owns nothing. A FocusScope dialog (Settings, Troubleshooting) takes
-      // Escape in React and stops it before the window bubble, so its press is
-      // remembered here: its repeats outlive the dialog.
+      // viewer owns nothing. An open popover menu that owns its keys
+      // closes on Escape and stops the event in capture, so its press is
+      // recorded here before the menu leaves; other menus are not recorded here. A FocusScope
+      // dialog (Settings, Troubleshooting) takes Escape in React and stops it
+      // before the window bubble, so its press is remembered here: its repeats
+      // outlive the dialog.
       if (
         e.key === "Escape"
         && ((ui.schemesDialogOpen && !ui.schemesDialogPeeked)
           || ui.helpSheetOpen
-          || (target !== null && isInFocusScope(target)))
+          || (target !== null && isInFocusScope(target))
+          || document.querySelector('[data-popover-menu="owns-keys"][data-state="open"]') !== null)
       ) {
         suppressedKeys.add(e.code || e.key);
       }

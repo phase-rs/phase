@@ -249,8 +249,8 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
         },
       });
 
-    // CR 723.5 ("while controlling another player, a player makes all choices and decisions the
-    // controlled player is allowed to make") + CR 723.3 ("a player who's being controlled during
+    // CR 724.5 ("while controlling another player, a player makes all choices and decisions the
+    // controlled player is allowed to make") + CR 724.3 ("a player who's being controlled during
     // their turn is still the active player") — which together are why the local seat (0) stays
     // `turn_decision_controller` while the prompt's semantic player moves to seat 1. That is what
     // keeps `useCanActForWaitingState` (usePlayerId.ts:95) true, so ONE client answers both

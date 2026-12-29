@@ -8,6 +8,7 @@
 
 use crate::game::engine_replacement::OwedEntrySeat;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::layers::ExitLayersFlush;
 use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zones;
@@ -20,10 +21,10 @@ use crate::types::ability::{
 use crate::types::counter::CounterType;
 use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
 use crate::types::game_state::{
-    BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
-    ExileLinkKind, FaceState, GameState, GraveyardArrival, HeldDecisionPrompt,
-    HeldReplacementDecision, LibraryPlacementContinuation, LiminalEntrant, LiminalEntry,
-    LiminalEntryKind, LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome,
+    AbilityResolutionKey, BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan,
+    EnteringAuraAuthority, ExileLinkKind, FaceState, GameState, GraveyardArrival,
+    HeldDecisionPrompt, HeldReplacementDecision, LibraryPlacementContinuation, LiminalEntrant,
+    LiminalEntry, LiminalEntryKind, LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome,
     MassLibraryOrderBatch, MassLibraryOrderMember, MergedCardComponentRoute,
     PendingBatchDeliveries, PendingBatchZoneChangeCause, PendingBatchZoneMoveRequest,
     PendingComponentDeliveryParent, PendingCounterPostAction, PendingLiminalEntryResume,
@@ -76,6 +77,7 @@ pub(crate) fn propose_outside_game_card_entry(
     state.liminal_entries.insert(
         entry_ref,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             name: card.name.clone(),
             object: LiminalEntrant::Card(card),
@@ -432,7 +434,7 @@ pub enum ZoneChangeCause {
     PregameProcedure,
     /// CR 800.4a: owner left the game; all objects they own leave the game.
     PlayerLeftGame,
-    /// CR 730.3d + CR 903.9b-c: a merged permanent's physical components are
+    /// CR 731.3d + CR 903.9b-c: a merged permanent's physical components are
     /// delivered by the same pausable replacement-aware batch as other
     /// simultaneous moves. The special delivery shape preserves the component
     /// event's `from: None` observability without exempting it from replacement
@@ -480,7 +482,7 @@ impl ZoneChangeCause {
             | ZoneChangeCause::PregameProcedure
             | ZoneChangeCause::PlayerLeftGame
             | ZoneChangeCause::DebugCommand => true,
-            // CR 730.3d + CR 903.9c: component moves inherit the original
+            // CR 731.3d + CR 903.9c: component moves inherit the original
             // event's applied replacements, then consult any component-specific
             // replacement (including CR 903.9b) through the normal pipeline.
             ZoneChangeCause::MergedComponentRouting => false,
@@ -500,7 +502,7 @@ pub struct EntryMods {
     /// CR 508.4: A creature put onto the battlefield attacking joins combat
     /// without being declared as an attacker.
     pub enters_attacking: bool,
-    /// CR 712.14a. Genuinely two-valued (enters showing back face or not) — no
+    /// CR 712.11a. Genuinely two-valued (enters showing back face or not) — no
     /// Unspecified third state to preserve, unlike `enter_tapped`.
     pub enter_transformed: bool,
     /// CR 110.2a controller override ("enters under your control").
@@ -596,7 +598,7 @@ pub struct ZoneMoveRequest {
     /// `LibraryPosition` enum (`move_to_library_position` is its documented
     /// executor) rather than a parallel index convention.
     pub placement: Option<LibraryPosition>,
-    /// CR 701.24a + CR 730.3: `TerminalShuffle` when this move is the move
+    /// CR 701.24a + CR 731.3: `TerminalShuffle` when this move is the move
     /// component of a "shuffle [set] into [library]" operation, whose chained
     /// `Shuffle` randomizes the library afterwards. Carried onto the proposed
     /// event so a merged permanent's components share the transient placement.
@@ -962,7 +964,7 @@ impl ZoneMoveRequest {
         }
     }
 
-    /// CR 730.3d + CR 903.9b-c: Route one absorbed component through the
+    /// CR 731.3d + CR 903.9b-c: Route one absorbed component through the
     /// replacement pipeline. The delivery recognizes its split marker and
     /// preserves `ZoneChanged { from: None }`, so this is not an independent
     /// battlefield exit even though its would-move event is replaceable.
@@ -1006,7 +1008,7 @@ impl ZoneMoveRequest {
         self
     }
 
-    /// CR 712.14a: enters showing its back face.
+    /// CR 712.11a: enters showing its back face.
     pub fn transformed(mut self) -> Self {
         self.mods.enter_transformed = true;
         self
@@ -1341,6 +1343,23 @@ pub(crate) fn move_object(
     move_object_with_terminal(state, req, &[], events).into_zone_move_result()
 }
 
+/// CR 400.7 + CR 613.1f: one member of a multi-card action whose caller already
+/// flushed the real layers once before the group's first card leaves.
+pub(crate) fn move_object_with_prepared_exit_layers(
+    state: &mut GameState,
+    req: ZoneMoveRequest,
+    events: &mut Vec<GameEvent>,
+) -> ZoneMoveResult {
+    move_object_with_terminal_and_exit_layers(
+        state,
+        req,
+        ExitLayersFlush::GroupAlreadyFlushed,
+        &[],
+        events,
+    )
+    .into_zone_move_result()
+}
+
 #[cfg(feature = "test-support")]
 pub fn move_object_for_test(
     state: &mut GameState,
@@ -1355,7 +1374,7 @@ pub fn move_object_for_test(
 
 /// Whether `zones::move_to_zone` will reject moving `object` to `to` as one of
 /// its two object-level no-ops (below); its other rejections — CR 304.4 /
-/// CR 307.4 instants and sorceries, CR 712.14a a card with no back face put
+/// CR 307.4 instants and sorceries, CR 712.11a a card with no back face put
 /// onto the battlefield transformed, CR 614.17 "can't enter" statics — are
 /// decided at delivery. Its callers (below) run it before they build a
 /// proposal, so no replacement is consulted, consumed (`last_effect_count`,
@@ -1489,6 +1508,25 @@ pub(crate) fn move_object_with_terminal(
     move_object_with_attack_seat(state, req, attack_seat, event_members, events)
 }
 
+fn move_object_with_terminal_and_exit_layers(
+    state: &mut GameState,
+    req: ZoneMoveRequest,
+    exit_layers: ExitLayersFlush,
+    event_members: &[ObjectIncarnationRef],
+    events: &mut Vec<GameEvent>,
+) -> ZoneMoveTerminalResult {
+    let attack_seat = PausedEntryAttackSeat::seat_frame(state);
+    move_batch_member_with_terminal(
+        state,
+        req,
+        attack_seat,
+        None,
+        exit_layers,
+        event_members,
+        events,
+    )
+}
+
 pub(crate) fn move_object_with_attack_seat(
     state: &mut GameState,
     req: ZoneMoveRequest,
@@ -1496,10 +1534,18 @@ pub(crate) fn move_object_with_attack_seat(
     event_members: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
-    move_batch_member_with_terminal(state, req, attack_seat, None, event_members, events)
+    move_batch_member_with_terminal(
+        state,
+        req,
+        attack_seat,
+        None,
+        ExitLayersFlush::BeforeExit,
+        event_members,
+        events,
+    )
 }
 
-/// CR 730.3 + CR 603.10a: the logical owner that announced one member's move —
+/// CR 731.3 + CR 603.10a: the logical owner that announced one member's move —
 /// a `BatchDelivery` or a `ChangeZone` iteration, named by its group. A merged
 /// permanent's component batch links to this owner, which alone collects and
 /// records that departure.
@@ -1519,6 +1565,9 @@ fn move_batch_member_with_terminal(
     req: ZoneMoveRequest,
     attack_seat: PausedEntryAttackSeat,
     owner: Option<MemberDeliveryOwner>,
+    // CR 400.7 + CR 613.1f: whether this member still owes the real exit-layer
+    // flush or belongs to a group the caller already flushed once.
+    exit_layers: ExitLayersFlush,
     // CR 614.4 + CR 614.12: the announced members of the entry event this move belongs to.
     event_members: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
@@ -1615,7 +1664,13 @@ fn move_batch_member_with_terminal(
                     LibraryPosition::RandomWithinTop { .. } => None,
                 };
                 let delivery_start = events.len();
-                zones::move_to_library_at_index(state, req.object_id, index, events);
+                zones::move_to_library_at_index_with_exit_layers(
+                    state,
+                    req.object_id,
+                    index,
+                    events,
+                    exit_layers,
+                );
                 return ZoneMoveTerminalResult::Completed(zone_move_completion_from_delivery(
                     member,
                     &events[delivery_start..],
@@ -1660,6 +1715,7 @@ fn move_batch_member_with_terminal(
                         attack_seat,
                         None,
                         owner,
+                        exit_layers,
                         DeliveryAttachView::Unchecked,
                         events,
                     ) {
@@ -1738,6 +1794,7 @@ fn move_batch_member_with_terminal(
                     attack_seat,
                     None,
                     owner,
+                    exit_layers,
                     DeliveryAttachView::Unchecked,
                     events,
                 ) {
@@ -1882,6 +1939,7 @@ fn move_batch_member_with_terminal(
                 drain: PostReplacementDrainOwner::DeliveryTail,
             },
             owner,
+            exit_layers,
             events,
         ) {
             ZoneDeliveryResult::Done => ZoneMoveTerminalResult::Completed(
@@ -1928,6 +1986,7 @@ fn move_batch_member_with_terminal(
         },
         req.replacement_applied,
         owner,
+        exit_layers,
         events,
     )
 }
@@ -1941,7 +2000,7 @@ fn move_batch_member_with_terminal(
 /// are themselves replacement effects (CR 614.1c), installed here only because
 /// CR 306.5c / CR 310.4c make their counter count the permanent's loyalty /
 /// defense; the other intrinsic enters-with replacements — Ravenous
-/// (CR 702.156a) and Saga lore (CR 714.3a) — set no characteristic and stay
+/// (CR 702.156a) and Saga lore (CR 715.3a) — set no characteristic and stay
 /// skipped with the rest of the CR 614 consult.
 fn install_intrinsic_characteristic_counters(
     state: &mut GameState,
@@ -2312,7 +2371,7 @@ fn deliver_simultaneous_batch(
 ) -> BatchDeliveryResult {
     let event_start = events.len();
     let zone_change_record_start = state.zone_changes_this_turn.len();
-    // CR 730.3a: positional component moves need approval before their owner
+    // CR 731.3a: positional component moves need approval before their owner
     // can arrange the cards that will enter the library.
     // Ordinary staged populations retain their existing admission policy.
     let delegated = component_delivery_parent.is_some();
@@ -2355,7 +2414,7 @@ fn deliver_simultaneous_batch(
                 arrangement_seeds,
                 component_delivery_parent.as_ref(),
             )) {
-        // CR 401.4 + CR 730.3a: the rank seed is private. Only the insertion
+        // CR 401.4 + CR 731.3a: the rank seed is private. Only the insertion
         // slots may use it, never the order of consultations or public events.
         if !delegated
             && arrangement_seeds.iter().any(|arrangement| {
@@ -2422,7 +2481,7 @@ fn deliver_simultaneous_batch(
         .collect();
     let mut logical_zone_change_group =
         crate::game::triggers::allocate_logical_zone_change_group(state, &announced);
-    // CR 730.3: component routing delivers the exact surviving object's
+    // CR 731.3: component routing delivers the exact surviving object's
     // departure. Carry the observation from the parent or before the split.
     if let Some(snapshot) = departure_snapshot.filter(|snapshot| {
         logical_zone_change_group
@@ -2526,7 +2585,7 @@ fn deliver_simultaneous_batch(
                     .take_active_batch_delivery()
                     .expect("snapshot-owning batch frame must be the active owner");
             }
-            // CR 730.3 + CR 603.2c: a component batch that delivers for an
+            // CR 731.3 + CR 603.2c: a component batch that delivers for an
             // announcing owner leaves its events in that owner's slice; the
             // owner collects the one departure once. Only an unowned move's
             // component batch is its own collector.
@@ -2537,11 +2596,14 @@ fn deliver_simultaneous_batch(
                     &mut events[event_start..],
                 )
                 .expect("completed batch owns every terminal zone-change outcome");
+                // CR 603.6c + CR 603.7b: this group collected ordinary triggers
+                // only, so it claims for them alone. A delayed "leaves the
+                // battlefield" trigger still sees the departure, whatever zone
+                // it went to.
                 crate::game::triggers::mark_logical_zone_events_consumed_before_priority(
                     state,
                     &logical_zone_change_group,
                     &events[event_start..],
-                    crate::game::triggers::ConsumedTriggerEventScope::AllCollectors,
                 );
             }
             // CR 701.20d + CR 616.1: every member of this library placement is
@@ -2819,7 +2881,7 @@ pub(crate) fn simultaneous_entrants_of(state: &GameState, entrant: ObjectId) -> 
         .unwrap_or_default()
 }
 
-/// CR 603.2c + CR 730.3: retain one delivered segment on its logical owner and
+/// CR 603.2c + CR 731.3: retain one delivered segment on its logical owner and
 /// collect the occurrences selected by `collector` there. A component batch
 /// delivering for an announcing owner (`handback`) retains without collecting,
 /// regardless of occurrence policy; the announcing owner alone collects the
@@ -2839,7 +2901,7 @@ fn retain_batch_segment(
     }
 }
 
-/// CR 730.3 + CR 616.1: the boundary a paused member leaves on the logical owner
+/// CR 731.3 + CR 616.1: the boundary a paused member leaves on the logical owner
 /// that announced it. A merged member whose component batch parked is named by
 /// that child's link to this owner, so the owner parks the original member's
 /// boundary, never the component's. Otherwise the replacement record's boundary
@@ -2870,7 +2932,7 @@ pub(crate) fn parked_member_boundary(
 /// same logical owner flows into the parked record, which settles only after
 /// every requested move has a terminal result.
 ///
-/// CR 730.3 + CR 603.2c: `handback` names the logical owner a merged
+/// CR 731.3 + CR 603.2c: `handback` names the logical owner a merged
 /// permanent's component batch delivers for. That owner alone collects the
 /// departure's triggers, so a handed-back batch retains its segments without
 /// collecting them.
@@ -2898,6 +2960,10 @@ fn deliver_batch(
             events,
         );
     }
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        reqs.iter().map(|req| req.object_id),
+    );
     let segment_start = events.len();
     let mut entrants = SimultaneousEntrants::of(&logical_zone_change_group);
     let mut queue = reqs.into_iter();
@@ -2936,6 +3002,7 @@ fn deliver_batch(
                 req,
                 PausedEntryAttackSeat::ResumingOwner,
                 owner,
+                ExitLayersFlush::GroupAlreadyFlushed,
                 logical_zone_change_group.announced_members(),
                 events,
             )
@@ -3305,6 +3372,15 @@ fn sync_staged_requests(owner: &mut PendingBatchDeliveries) {
     };
     owner.requests = requests;
     owner.remaining = remaining;
+}
+
+/// CR 400.6: inspect the proposed move before any replacements apply.
+pub(super) fn single_move_proposal(
+    state: &GameState,
+    request: &ZoneMoveRequest,
+) -> Option<ProposedEvent> {
+    let member = ObjectIncarnationRef::from_object(state.objects.get(&request.object_id)?);
+    prepared_batch_member_event(state, request, &[member]).map(|event| event.proposed)
 }
 
 /// The exact proposal one admitted member is consulted with. Placement-origin
@@ -4618,7 +4694,7 @@ fn matches_physical_merge_proposal(event: &ProposedEvent, member: &StagedBatchMe
     )
 }
 
-/// CR 730.3c: only the exact staged consultation may carry a merge departure.
+/// CR 731.3c: only the exact staged consultation may carry a merge departure.
 /// A serial component move uses the successor stamped on the split card.
 fn validate_published_merge_proposal(state: &GameState) -> Result<(), String> {
     let Some(pending) = &state.pending_replacement else {
@@ -5683,7 +5759,7 @@ fn lead_with_merge_survivor(requests: &mut [ZoneMoveRequest], survivor: ObjectId
     requests[..=index].rotate_right(1);
 }
 
-/// CR 730.3d + CR 903.9c: approved logical departures expose physical
+/// CR 731.3d + CR 903.9c: approved logical departures expose physical
 /// consultations, not moves. The original group still owns the permanent
 /// departures; absorbed cards acquire no battlefield slot.
 fn admit_staged_components(state: &GameState, owner: &mut PendingBatchDeliveries) -> bool {
@@ -5882,7 +5958,7 @@ fn begin_staged_arrangement(state: &GameState, owner: &mut PendingBatchDeliverie
         return;
     };
     let groups = staged_arrangement_groups(staged, owner.completion.as_ref());
-    // CR 401.4 + CR 730.3a: outer seeds lose redirected members only after
+    // CR 401.4 + CR 731.3a: outer seeds lose redirected members only after
     // consultation. A linked child preserves the parent's full physical ranks.
     let mut arrangements = std::mem::take(&mut staged.arrangements);
     for arrangement in &mut arrangements {
@@ -5926,7 +6002,7 @@ fn begin_staged_arrangement(state: &GameState, owner: &mut PendingBatchDeliverie
             .iter()
             .map(|&index| &staged.members[index])
             .collect();
-        // CR 730.3a: without inherited ranks, the owner orders the physical
+        // CR 731.3a: without inherited ranks, the owner orders the physical
         // cards that remain after their replacement consultations.
         let component_group = announced.iter().any(|member| {
             matches!(
@@ -6276,10 +6352,19 @@ fn deliver_staged_members_inner(
     owner: &mut PendingBatchDeliveries,
     events: &mut Vec<GameEvent>,
 ) -> StagedStop {
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        owner.staged.as_ref().into_iter().flat_map(|staged| {
+            staged
+                .members
+                .iter()
+                .map(|member| member.identity.object_id)
+        }),
+    );
     let segment_start = events.len();
     if owner.paused_current.is_none()
         && owner.staged.as_ref().is_some_and(|staged| {
-            // CR 730.3: a component child has one departing permanent and keeps
+            // CR 731.3: a component child has one departing permanent and keeps
             // the observation its parent handed down.
             staged.cursor == 0
                 && (owner
@@ -6460,6 +6545,7 @@ fn deliver_staged_members_inner(
                 PausedEntryAttackSeat::ResumingOwner,
                 explicit_index,
                 delivery_owner,
+                ExitLayersFlush::GroupAlreadyFlushed,
                 events,
             )
         });
@@ -7008,7 +7094,7 @@ pub(crate) fn deliver_staged_change_zone_batch(
                 &events[event_start..],
                 crate::game::triggers::EntryOccurrenceCollector::AfterSimultaneousEntryEffects,
                 crate::game::triggers::ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                crate::game::triggers::DelayedDepartureHandoff::PinnedOnly,
+                crate::game::triggers::DelayedDepartureHandoff::AllButEntries,
             );
             StagedChangeZoneOutcome::Settled { group, members }
         }
@@ -7681,7 +7767,7 @@ pub(crate) fn reconcile_staged_batch_after_departure(
         return Ok(crate::game::engine_resolution_choices::DepartureSettlement::NotSettled);
     }
 
-    // CR 730.3 + CR 616.1: a component child still owes the parent's exact
+    // CR 731.3 + CR 616.1: a component child still owes the parent's exact
     // delivery outcome. Even if departure canceled the child's current
     // choice, the child must drain and hand back before the parent advances.
     if state.active_batch_delivery().is_some_and(|child| {
@@ -8127,7 +8213,7 @@ fn settled_batch_trigger_consumption(
     let delayed_handoff = if single_merged_destroy || is_state_based_death_batch(pending) {
         crate::game::triggers::DelayedDepartureHandoff::AllWatchers
     } else {
-        crate::game::triggers::DelayedDepartureHandoff::PinnedOnly
+        crate::game::triggers::DelayedDepartureHandoff::AllButEntries
     };
     (consumed_scope, delayed_handoff)
 }
@@ -8175,7 +8261,7 @@ mod settled_batch_trigger_consumption_tests {
     }
 
     /// A one-member staged batch owner settling `completion`; `prepare`
-    /// shapes the member (e.g. a merged permanent's departure, CR 730.3).
+    /// shapes the member (e.g. a merged permanent's departure, CR 731.3).
     fn staged_owner(
         prepare: impl FnOnce(&mut StagedBatchMember),
         completion: BatchCompletion,
@@ -8236,7 +8322,7 @@ mod settled_batch_trigger_consumption_tests {
             consumption(unmerged, settled_explore(Some(destroy.clone()))),
             (
                 ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                DelayedDepartureHandoff::PinnedOnly
+                DelayedDepartureHandoff::AllButEntries
             )
         );
         // A wrapped state-based death population offers its departures to
@@ -8259,7 +8345,7 @@ mod settled_batch_trigger_consumption_tests {
             consumption(unmerged, settled_explore(None)),
             (
                 ConsumedTriggerEventScope::AllCollectors,
-                DelayedDepartureHandoff::PinnedOnly
+                DelayedDepartureHandoff::AllButEntries
             ),
             "a settled explore alone reaches every collector"
         );
@@ -8310,7 +8396,7 @@ fn settle_batch_owner(
         ) => crate::game::triggers::EntryOccurrenceCollector::AfterSimultaneousEntryEffects,
         _ => crate::game::triggers::EntryOccurrenceCollector::Owner,
     };
-    // CR 730.3 + CR 603.2c: a component batch that delivers for an announcing
+    // CR 731.3 + CR 603.2c: a component batch that delivers for an announcing
     // owner leaves its events in that owner's slice; the owner collects the one
     // departure once. Only an unowned batch is its own collector.
     if component_delivery_parent.is_none() {
@@ -8411,7 +8497,7 @@ fn settle_batch_owner(
             ..
         } = &completion
         {
-            // CR 400.7j + CR 614.6 + CR 730.3c/e: publish the actual arrivals
+            // CR 400.7j + CR 614.6 + CR 731.3c/e: publish the actual arrivals
             // before the following instruction reads them. A merged permanent
             // can produce component arrivals with a different destination.
             let records =
@@ -8441,7 +8527,7 @@ fn settle_batch_owner(
         }
         let _ = run_batch_completion(state, completion, events);
     }
-    // CR 730.3 + CR 608.2c: the announcing owner resumes its own tail in this
+    // CR 731.3 + CR 608.2c: the announcing owner resumes its own tail in this
     // same drain — a batch's remaining members, or a ChangeZone iteration and
     // the instructions after it.
     if component_delivery_parent.is_some()
@@ -8921,7 +9007,7 @@ fn drain_staged_batch(
     }
 }
 
-/// CR 730.3 + CR 603.2c + CR 616.1: hand a merged permanent's departure back to
+/// CR 731.3 + CR 603.2c + CR 616.1: hand a merged permanent's departure back to
 /// the logical owner that announced it, now the top frame (a `BatchDelivery` or
 /// a `ChangeZone` iteration). The handed-back slice is exactly the component
 /// batch's retained delivery occurrences, so the owner collects the one
@@ -9230,7 +9316,14 @@ pub(crate) fn deliver(
     ctx: DeliveryCtx,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
-    deliver_batch_member(state, approved, ctx, None, events)
+    deliver_batch_member(
+        state,
+        approved,
+        ctx,
+        None,
+        ExitLayersFlush::BeforeExit,
+        events,
+    )
 }
 
 pub(crate) fn deliver_batch_member(
@@ -9238,6 +9331,7 @@ pub(crate) fn deliver_batch_member(
     approved: ApprovedZoneChange,
     ctx: DeliveryCtx,
     owner: Option<MemberDeliveryOwner>,
+    exit_layers: ExitLayersFlush,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
     let track_exiled_by_source = matches!(
@@ -9255,6 +9349,7 @@ pub(crate) fn deliver_batch_member(
         PausedEntryAttackSeat::DeliverySeat,
         None,
         owner,
+        exit_layers,
         DeliveryAttachView::Unchecked,
         events,
     )
@@ -9312,11 +9407,19 @@ pub(crate) fn deliver_resumed_zone_change(
             PausedEntryAttackSeat::DeliverySeat,
             None,
             owner,
+            ExitLayersFlush::BeforeExit,
             events,
         );
     }
     let delivery_start = events.len();
-    match deliver_batch_member(state, approved, ctx, owner, events) {
+    match deliver_batch_member(
+        state,
+        approved,
+        ctx,
+        owner,
+        ExitLayersFlush::BeforeExit,
+        events,
+    ) {
         ZoneDeliveryResult::Done => AuraAwareZoneDelivery::Completed(
             member.map_or(ZoneMoveCompletion::Remained, |member| {
                 zone_move_completion_from_delivery(member, &events[delivery_start..])
@@ -9324,6 +9427,18 @@ pub(crate) fn deliver_resumed_zone_change(
         ),
         ZoneDeliveryResult::NeedsChoice(player) => AuraAwareZoneDelivery::NeedsChoice(player),
     }
+}
+
+/// CR 614.1d: the functioning statics that add counters to permanents as they enter.
+pub(crate) fn entry_counter_statics(
+    state: &GameState,
+) -> impl Iterator<Item = (&GameObject, &StaticDefinition)> {
+    crate::game::functioning_abilities::game_active_statics(state).filter(|(_, def)| {
+        matches!(
+            def.mode,
+            crate::types::statics::StaticMode::EntersWithAdditionalCounters { .. }
+        )
+    })
 }
 
 /// CR 614.1c + CR 122.1: Collect the additional ETB counters that active
@@ -10071,7 +10186,7 @@ fn unhosted_aura_outcome(entrant: Option<&GameObject>, from: Zone) -> AuraHostPo
 /// creature" / "attached to enchanted creature" returns detect it before the
 /// entry (`effects::change_zone::resolve`) and keep such an Aura out of it.
 ///
-/// CR 614.12 + CR 712.14a: legality is judged on the Aura as it would exist
+/// CR 614.12 + CR 712.11a: legality is judged on the Aura as it would exist
 /// on the battlefield ([`aura_entry_view`]), back face up for a transformed
 /// entry. An Aura that is also a creature there can't enchant anything
 /// (CR 303.4d). An entrant with no Aura subtype or no enchant filter as it
@@ -10376,7 +10491,7 @@ pub(crate) fn consult_aura_host_post_replace(
 /// so the offer and the entry can't disagree. An entrant that isn't an Aura as
 /// it would enter (including one entering face down, CR 708.2a) never answers
 /// `true`. Replacement effects that would alter the entry are not simulated.
-pub(crate) fn aura_entry_lacks_legal_host(state: &GameState, mut event: ProposedEvent) -> bool {
+fn aura_entry_lacks_legal_host(state: &GameState, mut event: ProposedEvent) -> bool {
     matches!(
         consult_aura_host_post_replace(state, &mut event, None),
         AuraHostPostReplaceOutcome::Remained | AuraHostPostReplaceOutcome::UnhostedOwnersGraveyard
@@ -10647,7 +10762,10 @@ impl IndividuallyNamedCards {
             state
                 .ability_resolutions_this_turn
                 .keys()
-                .map(|(id, _)| *id),
+                .map(|key| match key {
+                    AbilityResolutionKey::Activated(usage) => usage.source,
+                    AbilityResolutionKey::Indexed { source, .. } => *source,
+                }),
         );
 
         // Cards that exiled others: most links outlive the source's entry.
@@ -10682,6 +10800,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
     attack_seat: PausedEntryAttackSeat,
     explicit_library_index: Option<usize>,
     mut owner: Option<MemberDeliveryOwner>,
+    exit_layers: ExitLayersFlush,
     events: &mut Vec<GameEvent>,
 ) -> AuraAwareZoneDelivery {
     let host = consult_aura_host_post_replace(state, &mut event, source_id);
@@ -10745,6 +10864,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
                     .with_replacement_applied(applied),
                 attack_seat,
                 owner,
+                exit_layers,
                 &[],
                 events,
             ) {
@@ -10779,6 +10899,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
         attack_seat,
         explicit_library_index,
         owner,
+        exit_layers,
         DeliveryAttachView::HostChecked(judged),
         events,
     ) {
@@ -10881,7 +11002,7 @@ pub(crate) enum EnteringAuraAttachment {
 ///
 /// Composed from [`entering_aura_hosts`] (decide) and
 /// [`apply_entering_aura_hosts`] (act), which a caller that must interpose an
-/// irreversible step between the two — the liminal token path, whose CR 733
+/// irreversible step between the two — the liminal token path, whose CR 734
 /// birth journal append is append-only and must not be written for a token CR
 /// 303.4g says isn't created — invokes separately.
 pub(crate) fn resolve_entering_aura_attachment(
@@ -11607,6 +11728,7 @@ mod entering_aura_attachment_tests {
                     approved_post_replacement: Some(drains),
                     inherited_arrangements: Vec::new(),
                 }),
+                ExitLayersFlush::BeforeExit,
                 &mut events,
             );
             if host_count == 0 {
@@ -12098,6 +12220,7 @@ mod entering_aura_attachment_tests {
             PausedEntryAttackSeat::DeliverySeat,
             None,
             None,
+            ExitLayersFlush::BeforeExit,
             events,
         )
     }
@@ -12303,6 +12426,7 @@ mod entering_aura_attachment_tests {
             PausedEntryAttackSeat::DeliverySeat,
             None,
             None,
+            ExitLayersFlush::BeforeExit,
             DeliveryAttachView::Unchecked,
             &mut events,
         );
@@ -12645,6 +12769,7 @@ mod entering_aura_attachment_tests {
                 PausedEntryAttackSeat::DeliverySeat,
                 None,
                 None,
+                ExitLayersFlush::BeforeExit,
                 &mut Vec::new(),
             );
             if with_co_entrants {
@@ -12871,13 +12996,13 @@ pub(crate) fn install_battlefield_entry_characteristics(
     }
 }
 
-/// CR 730.3e (second clause) + CR 730.2d + CR 614.6: compute the card-component
+/// CR 731.3e (second clause) + CR 731.2d + CR 614.6: compute the card-component
 /// routing override for a merged permanent's leave.
 ///
 /// `survivor_dest` is the merged permanent's already-consulted destination (the
 /// survivor's post-replacement `to`). For a NON-token survivor every component
-/// followed `survivor_dest` (clause 1, CR 730.3d) and this returns `None`. For a
-/// TOKEN survivor (CR 730.2d: token iff the topmost component is a token), a
+/// followed `survivor_dest` (clause 1, CR 731.3d) and this returns `None`. For a
+/// TOKEN survivor (CR 731.2d: token iff the topmost component is a token), a
 /// card-scoped (`NonToken`) `Moved` redirect did NOT match the survivor — so
 /// `survivor_dest` is the pre-replacement default zone — but it DOES move the
 /// merged permanent's CARD components. We discover where by running ONE
@@ -12920,7 +13045,7 @@ fn compute_merged_card_component_route(
     events: &mut Vec<GameEvent>,
 ) -> Option<MergedCardComponentRoute> {
     let survivor = state.objects.get(&survivor_id)?;
-    // Clause 1 (CR 730.3d) already routed every component to `survivor_dest`
+    // Clause 1 (CR 731.3d) already routed every component to `survivor_dest`
     // for a non-token survivor; only the token-survivor case needs the split.
     if !survivor.is_token || survivor.merged_components.is_empty() {
         return None;
@@ -13041,6 +13166,7 @@ pub(crate) fn deliver_replaced_zone_change(
         PausedEntryAttackSeat::DeliverySeat,
         None,
         None,
+        ExitLayersFlush::BeforeExit,
         DeliveryAttachView::Unchecked,
         events,
     )
@@ -13059,6 +13185,7 @@ fn deliver_replaced_batch_member(
     // Exact insertion index for a grouped fixed-position library member.
     explicit_library_index: Option<usize>,
     owner: Option<MemberDeliveryOwner>,
+    exit_layers: ExitLayersFlush,
     attach_view: DeliveryAttachView,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
@@ -13158,7 +13285,7 @@ fn deliver_replaced_batch_member(
         });
 
         if merged_permanent_leave {
-            // CR 730.3d + CR 903.9c: the merged permanent's already-approved
+            // CR 731.3d + CR 903.9c: the merged permanent's already-approved
             // event is expanded into a single pausable batch. Each component
             // inherits `applied`, so a replacement that affected the merged
             // event is not consulted again; the batch nevertheless consults
@@ -13214,12 +13341,9 @@ fn deliver_replaced_batch_member(
         // and skip a member delivered earlier in this same event (Deanna Troi returned with the
         // entrant by one Ever After).
         let enters_with_additional_counter_statics: Vec<_> = if to == Zone::Battlefield {
-            crate::game::functioning_abilities::game_active_statics(state)
-                .filter(|(source_obj, def)| {
-                    matches!(
-                        def.mode,
-                        crate::types::statics::StaticMode::EntersWithAdditionalCounters { .. }
-                    ) && !co_entrants
+            entry_counter_statics(state)
+                .filter(|(source_obj, _)| {
+                    !co_entrants
                         .as_deref()
                         .is_some_and(|co_entrants| co_entrants.entered_earlier(source_obj))
                 })
@@ -13266,7 +13390,7 @@ fn deliver_replaced_batch_member(
             })
             .flatten();
 
-        // CR 730.3e (second clause): if a TOKEN merged permanent leaves the
+        // CR 731.3e (second clause): if a TOKEN merged permanent leaves the
         // battlefield while a card-scoped (`NonToken`) `Moved` redirect is
         // active, the redirect did NOT match the token survivor (so `to` above
         // is the pre-replacement default zone for the survivor + its token
@@ -13326,7 +13450,7 @@ fn deliver_replaced_batch_member(
         let took_plain_zone_transfer;
         match (split_component_survivor, to, library_placement.as_ref()) {
             (Some(survivor_successor), _, position) => {
-                // CR 730.3 + CR 730.3c: an absorbed component arrives without
+                // CR 731.3 + CR 731.3c: an absorbed component arrives without
                 // independently leaving the battlefield; retain its successor
                 // link and sole incarnation bump in the existing component mover.
                 took_plain_zone_transfer = false;
@@ -13346,11 +13470,17 @@ fn deliver_replaced_batch_member(
             (None, Zone::Library, Some(position)) => {
                 took_plain_zone_transfer = false;
                 let index = explicit_library_index.or_else(|| library_position_index(position));
-                zones::move_to_library_at_index(state, object_id, index, events);
+                zones::move_to_library_at_index_with_exit_layers(
+                    state,
+                    object_id,
+                    index,
+                    events,
+                    exit_layers,
+                );
             }
             (None, _, _) => {
                 took_plain_zone_transfer = true;
-                // CR 712.14a: carry the effect-driven "enters transformed"
+                // CR 712.11a: carry the effect-driven "enters transformed"
                 // intent into the battlefield-entry guard so a non-permanent
                 // FRONT face (e.g. instant/sorcery) may enter as its PERMANENT
                 // back face. `should_transform` is destructured from
@@ -13377,6 +13507,7 @@ fn deliver_replaced_batch_member(
                     should_transform,
                     receiver,
                     merged_departure,
+                    exit_layers,
                 );
             }
         }
@@ -13384,7 +13515,7 @@ fn deliver_replaced_batch_member(
             zones::mark_face_down_in_exile(state, &mut events[delivery_start..], object_id);
             crate::game::exile_links::link_search_look(state, object_id, source_id);
         }
-        // CR 730.3e: the survivor split (inside `move_to_zone` above) has consumed
+        // CR 731.3e: the survivor split (inside `move_to_zone` above) has consumed
         // any clause-2 routing override; clear it so it never leaks into a later
         // unrelated move. Purely synchronous lifetime (set → consumed → cleared in
         // this one delivery), so it never crosses a pause.
@@ -13604,7 +13735,7 @@ fn deliver_replaced_batch_member(
                 crate::game::layers::mark_layers_full(state);
             }
         }
-        // CR 712.14a: A permanent put onto the battlefield transformed enters back face up.
+        // CR 712.11a: A permanent put onto the battlefield transformed enters back face up.
         if should_transform && to == Zone::Battlefield {
             if let Some(obj) = state.objects.get(&object_id) {
                 if obj.back_face.is_some() && !obj.transformed {
@@ -13639,7 +13770,7 @@ fn deliver_replaced_batch_member(
         // visible at ETB trigger fire-time (CR 603.4).
         if to == Zone::Battlefield {
             if let Some(src) = source_id {
-                // CR 733: route the stamp through its single authority so the
+                // CR 734: route the stamp through its single authority so the
                 // provenance is captured as a resolved command instead of written
                 // raw. The authority keeps the prior silent skip when the object
                 // is no longer present.
@@ -14156,66 +14287,6 @@ pub(crate) fn execute_zone_move(
     .into_zone_move_result()
 }
 
-/// Its callers are the single-pick branches of `change_zone::resolve`, which park
-/// no logical owner. The caller fixes `attack_seat` (CR 508.4): it captures the
-/// seat frame's boundary before the entry's Devour snapshot.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_zone_move_with_controller(
-    state: &mut GameState,
-    obj_id: ObjectId,
-    from_zone: Zone,
-    dest_zone: Zone,
-    source_id: ObjectId,
-    duration: Option<&Duration>,
-    enter_transformed: bool,
-    enter_tapped: EtbTapState,
-    enters_attacking: bool,
-    attack_seat: PausedEntryAttackSeat,
-    controller_override: Option<PlayerId>,
-    effect_enter_with_counters: &[(CounterType, u32)],
-    face_down_profile: Option<&crate::types::ability::FaceDownProfile>,
-    face_down_in_exile: ExileConcealment,
-    with_entry_effect: Option<&WithEntryEffect>,
-    track_exiled_by_source: bool,
-    library_placement: Option<LibraryPosition>,
-    library_shuffle: LibraryShuffleMode,
-    enter_attached_to: Option<AttachTarget>,
-    exile_controller: Option<PlayerId>,
-    actors: MoveActors,
-    events: &mut Vec<GameEvent>,
-) -> ZoneMoveResult {
-    execute_zone_move_with_terminal_and_controller(
-        state,
-        obj_id,
-        from_zone,
-        dest_zone,
-        source_id,
-        duration,
-        enter_transformed,
-        enter_tapped,
-        enters_attacking,
-        attack_seat,
-        controller_override,
-        effect_enter_with_counters,
-        face_down_profile,
-        face_down_in_exile,
-        with_entry_effect,
-        // Its single-pick callers name their entry's host or carry no restriction.
-        None,
-        // A raw mover belongs to no logical entry event.
-        &[],
-        track_exiled_by_source,
-        library_placement,
-        library_shuffle,
-        enter_attached_to,
-        exile_controller,
-        actors,
-        None,
-        events,
-    )
-    .into_zone_move_result()
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_zone_move_with_terminal(
     state: &mut GameState,
@@ -14264,6 +14335,7 @@ pub(crate) fn execute_zone_move_with_terminal(
         None,
         MoveActors::NONE,
         None,
+        ExitLayersFlush::BeforeExit,
         events,
     )
 }
@@ -14295,8 +14367,11 @@ pub(crate) fn execute_zone_move_with_terminal_and_controller(
     enter_attached_to: Option<AttachTarget>,
     exile_controller: Option<PlayerId>,
     actors: MoveActors,
-    // CR 730.3: the logical owner that announced this member's move, if any.
+    // CR 731.3: the logical owner that announced this member's move, if any.
     owner: Option<MemberDeliveryOwner>,
+    // CR 400.7 + CR 613.1f: whether this member still owes the real exit-layer
+    // flush or belongs to a group the caller already flushed once.
+    exit_layers: ExitLayersFlush,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     execute_zone_move_with_applied_terminal(
@@ -14326,6 +14401,7 @@ pub(crate) fn execute_zone_move_with_terminal_and_controller(
         actors,
         HashSet::new(),
         owner,
+        exit_layers,
         events,
     )
 }
@@ -14360,7 +14436,7 @@ pub(crate) fn execute_zone_move_with_terminal_and_controller(
 /// abilities") — the caller stamps it first, and delivery records the withheld
 /// kinds at zero.
 ///
-/// CR 712.14a + CR 712.18: A permanent entering transformed (e.g. a
+/// CR 712.11a + CR 712.15: A permanent entering transformed (e.g. a
 /// double-faced card exiled and returned with its back face up, like a
 /// creature-front // planeswalker-back DFC) will have its back face's
 /// characteristics on the battlefield. The physical face swap happens later in
@@ -14370,7 +14446,7 @@ pub(crate) fn execute_zone_move_with_terminal_and_controller(
 /// Without this a transforming planeswalker enters with 0 loyalty counters and
 /// dies immediately to CR 704.5i. Ravenous (front-face cast-time) does not
 /// apply to an effect-driven transformed entry, so only face counters are
-/// seeded. CR 714.3a: a back-face Saga's lore counter comes from its own
+/// seeded. CR 715.3a: a back-face Saga's lore counter comes from its own
 /// replacement via the CR 614.12 projection
 /// (`replacement::stage_transformed_entry_projection`), not from this seeding.
 pub(crate) fn seed_intrinsic_entry_counters(state: &GameState, proposed: &mut ProposedEvent) {
@@ -14389,7 +14465,7 @@ pub(crate) fn seed_intrinsic_entry_counters(state: &GameState, proposed: &mut Pr
     // CR 306.5b + CR 310.4b + CR 702.156a: intrinsic entry counters (loyalty,
     // defense, Ravenous) come from abilities; CR 611.2e + CR 613.1f: a
     // same-resolution "has no abilities" effect removes them before they apply.
-    // A Saga's CR 714.3a lore counter is its own replacement and is withheld by
+    // A Saga's CR 715.3a lore counter is its own replacement and is withheld by
     // the candidate gate in replacement.rs.
     if !EntrantAbilities::of(with_entry_effect.as_deref()).own_abilities_apply() {
         return;
@@ -14414,7 +14490,7 @@ pub(crate) fn seed_intrinsic_entry_counters(state: &GameState, proposed: &mut Pr
     enter_with_counters.extend(intrinsic);
 }
 
-/// CR 712.14a + CR 400.7 + CR 701.24c + CR 614.1 + CR 306.5b: build the exact
+/// CR 712.11a + CR 400.7 + CR 701.24c + CR 614.1 + CR 306.5b: build the exact
 /// pre-consult proposal for one effect-driven zone move. Shared by the legacy
 /// mover and the staged batch member so both apply the same guards, entry
 /// modifications, intrinsic loyalty/defense seeding and effect counters.
@@ -14448,7 +14524,7 @@ fn prepare_zone_move_proposal(
     event_members: &[ObjectIncarnationRef],
     chain_referent: crate::types::zones::ChainReferentIntent,
     library_placement: Option<LibraryPosition>,
-    // CR 701.24a + CR 730.3: whether `library_placement` is the transient
+    // CR 701.24a + CR 731.3: whether `library_placement` is the transient
     // position of a terminal-shuffle operation.
     library_shuffle: LibraryShuffleMode,
     enter_attached_to: Option<AttachTarget>,
@@ -14467,7 +14543,7 @@ fn prepare_zone_move_proposal(
     if entry_controller_has_left(state, object, dest_zone, controller_override) {
         return None;
     }
-    // CR 712.14a: A single-faced object instructed to enter transformed
+    // CR 712.11a: A single-faced object instructed to enter transformed
     // cannot enter the battlefield. A single-faced copy of a transforming
     // Saga therefore remains in exile after its final chapter resolves.
     if dest_zone == Zone::Battlefield
@@ -14535,7 +14611,7 @@ fn prepare_zone_move_proposal(
         *shuffle_mode = library_shuffle;
     }
 
-    // CR 712.14a: Set enter_transformed on the proposed event so replacement
+    // CR 712.11a: Set enter_transformed on the proposed event so replacement
     // effects preserve it through the pipeline.
     if enter_transformed {
         if let ProposedEvent::ZoneChange {
@@ -14700,7 +14776,7 @@ fn execute_zone_move_with_applied_terminal(
     chain_referent: crate::types::zones::ChainReferentIntent,
     track_exiled_by_source: bool,
     library_placement: Option<LibraryPosition>,
-    // CR 701.24a + CR 730.3: whether `library_placement` is the transient
+    // CR 701.24a + CR 731.3: whether `library_placement` is the transient
     // position of a terminal-shuffle operation.
     library_shuffle: LibraryShuffleMode,
     enter_attached_to: Option<AttachTarget>,
@@ -14710,6 +14786,7 @@ fn execute_zone_move_with_applied_terminal(
     actors: MoveActors,
     replacement_applied: HashSet<AppliedReplacementKey>,
     owner: Option<MemberDeliveryOwner>,
+    exit_layers: ExitLayersFlush,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     let Some(member) = state
@@ -14787,6 +14864,7 @@ fn execute_zone_move_with_applied_terminal(
                 attack_seat,
                 None,
                 owner,
+                exit_layers,
                 events,
             ) {
                 AuraAwareZoneDelivery::Completed(completion) => {
@@ -15084,6 +15162,7 @@ mod w3_library_placement_tests {
                     None,
                     MoveActors::NONE,
                     None,
+                    ExitLayersFlush::BeforeExit,
                     &mut Vec::new(),
                 ),
                 ZoneMoveTerminalResult::NeedsChoice(PlayerId(0))
@@ -15437,7 +15516,7 @@ mod w3_library_placement_tests {
                 side: crate::game::merge::MergeSide::Bottom,
             })
             .unwrap();
-        // CR 702.140c + CR 730.2c: the legal cast merged into the original host.
+        // CR 702.140c + CR 731.2c: the legal cast merged into the original host.
         assert_eq!(
             runner.state().objects[&bears].merged_components,
             vec![bears, octopus]
@@ -15455,7 +15534,7 @@ mod w3_library_placement_tests {
         record_start: usize,
         component_destination: Zone,
     ) {
-        // CR 730.3: only one permanent leaves; the absorbed card has no separate
+        // CR 731.3: only one permanent leaves; the absorbed card has no separate
         // battlefield departure, in both the emitted events and stored ledger.
         for (id, origin, destination) in [
             (survivor.object_id, Some(Zone::Battlefield), Zone::Library),
@@ -15484,7 +15563,7 @@ mod w3_library_placement_tests {
             assert_eq!(records[0].from_zone, origin);
             assert_eq!(records[0].to_zone, destination);
         }
-        // CR 400.7 + CR 730.3c: one new incarnation per component and a link to
+        // CR 400.7 + CR 731.3c: one new incarnation per component and a link to
         // the survivor's resulting object, including when destinations diverge.
         assert_eq!(
             state.objects[&survivor.object_id].incarnation,
@@ -15509,7 +15588,7 @@ mod w3_library_placement_tests {
         components: &[ObjectId],
         sentinels: &[ObjectId],
     ) {
-        // CR 730.3a: this helper checks component membership only; callers
+        // CR 731.3a: this helper checks component membership only; callers
         // separately assert that the owner can submit a private arrangement.
         let library: Vec<_> = state.players[0].library.iter().copied().collect();
         assert_eq!(&library[components.len()..], sentinels);
@@ -15530,7 +15609,7 @@ mod w3_library_placement_tests {
         let start = runner.state().zone_changes_this_turn.len();
         let outcome = runner.cast(lost).target_object(bears).resolve();
         let mut events = outcome.events().to_vec();
-        // CR 730.3 + CR 730.3a: the one departing permanent gives its owner
+        // CR 731.3 + CR 731.3a: the one departing permanent gives its owner
         // two cards to arrange privately as they enter the library.
         let WaitingFor::DigRestSplitChoice {
             player,
@@ -15783,7 +15862,7 @@ mod w3_library_placement_tests {
         assert!(events.is_empty());
     }
 
-    /// CR 701.24a + CR 730.3 + CR 616.1: a terminal-shuffle library delivery
+    /// CR 701.24a + CR 731.3 + CR 616.1: a terminal-shuffle library delivery
     /// keeps its mode through the parked batch request and onto the proposed
     /// event a resumed delivery replays, so a merged permanent's components
     /// still share the transient position after a replacement pause.
@@ -15916,6 +15995,7 @@ mod w3_library_placement_tests {
                 target_player: None,
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
             },
             vec![],
@@ -18347,7 +18427,7 @@ mod layers_incremental_flush_tests {
     }
 }
 
-/// CR 712.14a building-block tests for the effect-driven transformed battlefield
+/// CR 712.11a building-block tests for the effect-driven transformed battlefield
 /// entry (Esper Origins class). Both drive `execute_zone_move_with_terminal`
 /// directly (not the raw `zones::move_to_zone`), so the full
 /// `deliver_replaced_zone_change` plain-fallback wiring — including the
@@ -18366,14 +18446,14 @@ mod effect_driven_transformed_entry_tests {
     use crate::types::identifiers::CardId;
     use crate::types::keywords::Keyword;
 
-    /// CR 712.14a (2nd sentence) regression guard: a SINGLE-FACED object
+    /// CR 712.11a (2nd sentence) regression guard: a SINGLE-FACED object
     /// instructed to enter transformed cannot enter the battlefield — it remains
     /// in its origin zone (Exile).
     ///
     /// This guards the PRE-EXISTING belt-and-suspenders early-return inside
     /// `execute_zone_move_with_applied_terminal` (before the `zones.rs` SF1 guard
     /// is reached). It passes both before and after the fix; its role is to pin
-    /// the CR 712.14a-2nd-sentence path against the SF1 guard rewrite ever being
+    /// the CR 712.11a-2nd-sentence path against the SF1 guard rewrite ever being
     /// regressed to a front-face fallback on the full-pipeline route.
     #[test]
     fn single_faced_object_instructed_enter_transformed_remains() {
@@ -18416,7 +18496,7 @@ mod effect_driven_transformed_entry_tests {
                 result,
                 ZoneMoveTerminalResult::Completed(ZoneMoveCompletion::Remained)
             ),
-            "CR 712.14a 2nd sentence: a single-faced object instructed to enter \
+            "CR 712.11a 2nd sentence: a single-faced object instructed to enter \
              transformed must remain"
         );
         assert_eq!(
@@ -18426,7 +18506,7 @@ mod effect_driven_transformed_entry_tests {
         );
     }
 
-    /// CR 712.14a CONTROL: a DFC with a PERMANENT front face (Creature) and a
+    /// CR 712.11a CONTROL: a DFC with a PERMANENT front face (Creature) and a
     /// PERMANENT back face (Land) instructed to enter transformed still lands in
     /// Battlefield and ends up transformed. Passes before and after the fix — the
     /// entry-face rewrite must not be front-regressive, and `enter_back_face_up`
@@ -18513,7 +18593,7 @@ mod effect_driven_transformed_entry_tests {
         );
         assert!(
             obj.transformed,
-            "CR 712.14a: the DFC must be transformed (back face) after this entry"
+            "CR 712.11a: the DFC must be transformed (back face) after this entry"
         );
     }
 
@@ -20171,7 +20251,7 @@ mod staged_batch_tests {
         );
     }
 
-    /// CR 401.4 + CR 730.3a: preserving ordinary numbered insertion must not
+    /// CR 401.4 + CR 731.3a: preserving ordinary numbered insertion must not
     /// discard a merged population's owner-submitted physical rank authority.
     #[test]
     fn staged_numbered_owner_arrangement_preserves_component_interleaving() {
@@ -24640,6 +24720,7 @@ mod simultaneous_entry_tests {
             state.liminal_entries.insert(
                 b,
                 LiminalEntry {
+                    required_attack: None,
                     blocking_attacker: None,
                     copy_settlement: None,
                     object,
@@ -25351,7 +25432,13 @@ mod aura_entry_host_judge_tests {
         type Stage = fn(&mut GameState, ObjectId, ObjectId);
         let stages: [(&str, Stage); 9] = [
             ("ability resolution", |state, card, _| {
-                state.ability_resolutions_this_turn.insert((card, 0), 1);
+                state.ability_resolutions_this_turn.insert(
+                    AbilityResolutionKey::Indexed {
+                        source: card,
+                        ability_index: 0,
+                    },
+                    1,
+                );
             }),
             ("counters put on it", |state, card, _| {
                 state

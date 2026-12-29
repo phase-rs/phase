@@ -8,13 +8,13 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::AttackRelationReading;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, Effect, QuantityExpr, ResolvedAbility, TargetChoiceTiming,
-    TargetFilter, TargetRef, TriggerCondition,
+    AbilityCost, AbilityKind, Effect, QuantityExpr, ResolvedAbility, StackAbilityKind,
+    TargetChoiceTiming, TargetFilter, TargetRef, TriggerCondition,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{AbilityTargeter, GameEvent, Targeter};
 use engine::types::game_state::{GameState, StackEntry, StackEntryKind, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1997,7 +1997,7 @@ fn entropic_battlecruiser_each_opponent_nodes_act_on_nothing() {
     let ship = scenario
         .add_creature_from_oracle(P0, "Entropic Battlecruiser", 3, 10, ENTROPIC_BATTLECRUISER)
         .id();
-    // CR 721.2a: the attack trigger is printed in the 8+ striation.
+    // CR 722.2a: the attack trigger is printed in the 8+ striation.
     scenario.with_counter(ship, CounterType::Generic("charge".to_string()), 8);
     let mut runner = scenario.build();
     runner.pass_both_players();
@@ -2953,14 +2953,14 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
     for aimed_by_spell in [false, true] {
         let mut state = GameState::new_two_player(42);
         let warded = creature(&mut state, PlayerId(1));
-        let (aimer, aimed_entry) = if aimed_by_spell {
+        let (aimer, aimed_entry, targeter) = if aimed_by_spell {
             let spell = spell_object(&mut state, PlayerId(0));
             push_spell(
                 &mut state,
                 PlayerId(0),
                 node(Effect::NoOp, vec![TargetRef::Object(warded)], spell),
             );
-            (spell, spell)
+            (spell, spell, None)
         } else {
             let pinger = creature(&mut state, PlayerId(0));
             state.stack.push_back(StackEntry {
@@ -2972,7 +2972,11 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
                     ability: Box::new(node(Effect::NoOp, vec![TargetRef::Object(warded)], pinger)),
                 },
             });
-            (pinger, ObjectId(800))
+            let targeter = Targeter::Ability(AbilityTargeter {
+                kind: StackAbilityKind::Activated,
+                stack_entry: Some(ObjectId(800)),
+            });
+            (pinger, ObjectId(800), Some(targeter))
         };
         let ward = push_trigger(
             &mut state,
@@ -2983,18 +2987,15 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
                 target: TargetRef::Object(warded),
                 source_id: aimer,
                 source_controller: PlayerId(0),
-                targeter: None,
+                targeter,
             }),
         );
         let acted_on = reach(&state, ward)[0].2.clone();
-        if aimed_by_spell {
-            assert_eq!(acted_on, vec![TargetRef::Object(aimer)]);
-        } else {
-            assert!(
-                !acted_on.contains(&TargetRef::Object(aimer)),
-                "the source permanent is not what ward counters: {acted_on:?}"
-            );
-        }
+        assert_eq!(
+            acted_on,
+            vec![TargetRef::Object(aimed_entry)],
+            "ward counters the entry that targeted, not its source permanent (spell: {aimed_by_spell})"
+        );
         let runner = resolve_raw(state);
         assert!(
             !runner.state().stack.iter().any(|e| e.id == aimed_entry),
@@ -4456,4 +4457,118 @@ fn compel_brutality_planeswalker_mode_acts_on_a_recipient_that_prevents_its_dama
     let (recipient, acted_on, damage) = compel_brutality_planeswalker_mode(true);
     assert_eq!(acted_on, vec![TargetRef::Object(recipient)]);
     assert_eq!(damage, 0, "the engine's current result");
+}
+
+/// P0 casts a creature spell with two lands left open and `energy` P1 pays
+/// into Aether Spike; returns at P0's unless prompt.
+fn aether_spike_unless_prompt(energy: Option<u32>, generic: u32) -> (GameRunner, ObjectId) {
+    let (mut runner, bear_spell, _) = counter_board(
+        "Aether Spike",
+        AETHER_SPIKE,
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        },
+    );
+    for _ in 0..2 {
+        let card_id = CardId(runner.state().next_object_id);
+        let land = create_object(
+            runner.state_mut(),
+            card_id,
+            P0,
+            "Forest".to_string(),
+            Zone::Battlefield,
+        );
+        let object = runner.state_mut().objects.get_mut(&land).expect("land");
+        object.card_types.core_types.push(CoreType::Land);
+        object.card_types.subtypes.push("Forest".to_string());
+        object.base_card_types = object.card_types.clone();
+    }
+    runner.resolve_top();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect {
+            accept: energy.is_some(),
+        })
+        .expect("answer the optional payment");
+    if let Some(amount) = energy {
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::PayAmountChoice { player, max: 2, .. } if player == P1
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::SubmitPayAmount { amount })
+            .expect("pay energy");
+    }
+    match &runner.state().waiting_for {
+        WaitingFor::UnlessPayment { player, cost, .. } => {
+            assert_eq!(*player, P0);
+            assert_eq!(
+                *cost,
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(generic)
+                }
+            );
+        }
+        other => panic!("expected the unless prompt, got {other:?}"),
+    }
+    (runner, bear_spell)
+}
+
+fn untapped_lands(runner: &GameRunner, player: PlayerId) -> usize {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|o| {
+            o.controller == player && o.card_types.core_types.contains(&CoreType::Land) && !o.tapped
+        })
+        .count()
+}
+
+#[test]
+fn aether_spike_tax_is_the_energy_paid() {
+    for paid in [2, 1] {
+        let (mut runner, bear_spell) = aether_spike_unless_prompt(Some(paid), paid);
+        runner
+            .act(GameAction::PayUnlessCost { pay: false })
+            .expect("decline the tax");
+        assert_eq!(runner.state().objects[&bear_spell].zone, Zone::Graveyard);
+    }
+}
+
+#[test]
+fn aether_spike_tax_paid_keeps_the_spell() {
+    let (mut runner, bear_spell) = aether_spike_unless_prompt(Some(2), 2);
+    let before = untapped_lands(&runner, P0);
+    runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .expect("pay the tax");
+    assert_eq!(runner.state().objects[&bear_spell].zone, Zone::Stack);
+    assert_eq!(before - untapped_lands(&runner, P0), 2);
+}
+
+/// CR 118.5: a {0} tax, whether zero energy was paid or the payment declined.
+#[test]
+fn aether_spike_without_energy_paid_asks_for_zero() {
+    for energy in [Some(0), None] {
+        let (mut runner, bear_spell) = aether_spike_unless_prompt(energy, 0);
+        runner
+            .act(GameAction::PayUnlessCost { pay: true })
+            .expect("pay {0}");
+        assert_eq!(runner.state().objects[&bear_spell].zone, Zone::Stack);
+        assert_eq!(runner.state().players[P1.0 as usize].energy, 2);
+    }
 }

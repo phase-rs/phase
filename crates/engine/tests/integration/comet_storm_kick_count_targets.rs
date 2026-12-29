@@ -870,7 +870,7 @@ fn shivan_fire_with_casualty_and_no_kick_deals_two() {
     );
 }
 
-/// CR 733.1: cancelling restores the card, the mana and the kick declaration.
+/// CR 734.1: cancelling restores the card, the mana and the kick declaration.
 #[test]
 fn cancelling_a_kicked_comet_storm_forgets_the_kick() {
     for at_second_prompt in [true, false] {

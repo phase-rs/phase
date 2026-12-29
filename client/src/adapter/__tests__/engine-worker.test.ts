@@ -22,6 +22,7 @@ const wasm = vi.hoisted(() => ({
   local_game_position: vi.fn(),
   resume_restored_game_state: vi.fn(),
   resume_multiplayer_host_state: vi.fn(),
+  restore_game_state: vi.fn(),
   load_card_database: vi.fn(),
   initialize_draft_match_game: vi.fn(),
   initialize_draft_match_host_game: vi.fn(),
@@ -110,6 +111,31 @@ describe("engine worker — requests", () => {
       expect(wasm.get_legal_actions_for_viewer_js).toHaveBeenCalledWith(3);
       expect(wasm.get_legal_actions_js).not.toHaveBeenCalled();
       expect(fakeSelf.postMessage).toHaveBeenCalledWith({ type: "result", id, data: expected });
+    });
+  });
+
+  describe("a failed restore", () => {
+    const message = "Failed to restore GameState: RESTORE_INCOMPATIBLE_TAP_HISTORY: made by an earlier version";
+
+    afterEach(() => {
+      Object.values(wasm).forEach((fn) => fn.mockReset());
+    });
+
+    it.each([
+      [941, "resumeLocalGame", { stateJson: "{}", checkpoints: [], viewerId: 0 }, wasm.restore_game_state],
+      [942, "restoreState", { stateJson: "{}" }, wasm.restore_game_state],
+      [943, "resumeMultiplayerHostState", { stateJson: "{}", viewerId: 0 }, wasm.resume_multiplayer_host_state],
+    ])("%#: %s answers with the engine's code, never one read from its message", async (id, type, extra, restore) => {
+      const send = async (requestId: number) =>
+        (fakeSelf.onmessage as (e: unknown) => unknown)({ data: { type, id: requestId, ...extra } });
+
+      restore.mockImplementationOnce(() => { throw Object.assign(new Error(message), { code: "RESTORE_INCOMPATIBLE" }); });
+      await send(id);
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({ type: "error", id, message, restoreIncompatible: true });
+
+      restore.mockImplementationOnce(() => { throw message; });
+      await send(id + 1000);
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({ type: "error", id: id + 1000, message });
     });
   });
 

@@ -512,7 +512,7 @@ fn route_activated_modes(
                 source_id,
                 player,
                 Some(crate::types::events::Targeter::Ability(
-                    crate::types::ability::StackAbilityKind::Activated,
+                    crate::types::events::AbilityTargeter::announced_activation(),
                 )),
                 events,
             );
@@ -696,6 +696,9 @@ fn carry_trigger_provenance(
     }
     if let Some(snapshot) = &pending.cost_paid_object {
         chosen.set_cost_paid_object_recursive(snapshot.clone());
+    }
+    if let Some(snapshot) = &pending.sacrificed_object {
+        chosen.set_sacrificed_object_recursive(Some(snapshot));
     }
     if chosen.unless_pay.is_none() {
         chosen.unless_pay.clone_from(&pending.unless_pay);

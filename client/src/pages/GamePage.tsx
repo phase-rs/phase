@@ -83,6 +83,7 @@ import { useAudioContext } from "../audio/useAudioContext.ts";
 import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
 import { CardTurnLayer } from "../components/animation/CardTurnLayer.tsx";
+import { AttachLayer } from "../components/animation/AttachLayer.tsx";
 import { MeldPictureProbes } from "../components/animation/MeldPictureProbes.tsx";
 import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
 import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
@@ -435,7 +436,7 @@ export function GamePage() {
   const matchConfig = useMemo<MatchConfig>(
     () => ({
       match_type: matchParam?.toLowerCase() === "bo3" ? "Bo3" : "Bo1",
-      // CR 732.2a: combo (infinite-loop) detector opt-in carried from the local
+      // CR 733.2a: combo (infinite-loop) detector opt-in carried from the local
       // game-setup screen; immutable once the game starts (engine default Off).
       loop_detection: loopDetectionModeFromQuery(loopParam),
     }),
@@ -2784,6 +2785,8 @@ function GamePageContent({
           <TriggerTagLayer />
           {/* Transformed and turned-face-up cards turning over on the board */}
           <CardTurnLayer />
+          {/* Attachments showing themselves on their host, then sinking behind it */}
+          <AttachLayer />
           <MeldPictureProbes />
           <TargetsIllegalNoticeLayer />
           <PreventionShieldLayer />
@@ -2928,7 +2931,7 @@ function GamePageContent({
                 <TopOrBottomModal />
               )}
 
-            {/* CR 702.140c + CR 730.2a: mutate spell controller chooses top/bottom */}
+            {/* CR 702.140c + CR 731.2a: mutate spell controller chooses top/bottom */}
             {waitingFor?.type === "MutateMergeChoice" &&
               canActForWaitingState && (
                 <MutateMergeModal />
@@ -4915,6 +4918,7 @@ function OptionalEffectModal() {
   return (
     <OptionalEffectModalContent
       waitingFor={waitingFor}
+      submitter={derived?.unique_authorized_submitter}
       objects={objects}
       dispatch={dispatch}
       presentation={derived?.choice_presentation}
@@ -4951,7 +4955,7 @@ function TopOrBottomModal() {
   return <TopOrBottomChoiceModalContent waitingFor={waitingFor} objects={objects} dispatch={dispatch} />;
 }
 
-// ── Mutate Merge Choice Modal (CR 702.140c + CR 730.2a) ────────────────
+// ── Mutate Merge Choice Modal (CR 702.140c + CR 731.2a) ────────────────
 
 function MutateMergeModal() {
   const dispatch = useGameDispatch();
@@ -5787,6 +5791,8 @@ function MeldChoiceModal() {
     return (
       <ChoiceModal
         title={t("gamePage.meld.chooseAttackTarget")}
+        // Several added tokens can each owe this choice; name the one it is for.
+        subtitle={waitingFor.type === "EntryAttackTargetChoice" ? objects?.[waitingFor.data.object_id]?.name : undefined}
         options={targets.map((target, index) => {
           const label = target.type === "Player"
             ? t("gamePage.meld.player", { id: target.data })

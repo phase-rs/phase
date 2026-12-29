@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::game::engine::EngineError;
 use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
-use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
@@ -194,8 +193,9 @@ fn abandon_pending_casts(
         }
         let object_id = pending.object_id;
         dilemma_chooser = dilemma_chooser.or(pending.ability.context.mode_chooser);
-        // CR 800.4a + CR 701.68a: retire this cast's parked Blight placement
-        // with the cast, even if the borrowed recipient survives the caster.
+        // CR 800.4a: retire this cast's parked counter-cost placement (a Blight, or
+        // counters on a chosen permanent) with the cast, even if the borrowed
+        // recipient survives the caster.
         let boundary = state
             .pending_replacement
             .as_ref()
@@ -208,7 +208,7 @@ fn abandon_pending_casts(
                     placement: CounterPlacement::Object {
                         actor,
                         object_id,
-                        counter_type: CounterType::Minus1Minus1,
+                        counter_type: _,
                         cause: CounterCause::Other,
                         ability_tag: _,
                     },
@@ -231,7 +231,7 @@ fn abandon_pending_casts(
         }
     }
     // CR 104.3a + CR 800.4a + CR 603.2: the departure is not an undone action
-    // (CR 733.1), so the surviving chooser still faced a dilemma by choosing
+    // (CR 734.1), so the surviving chooser still faced a dilemma by choosing
     // modes for the abandoned announcement (CR 700.2e); placement never records it.
     if let Some(chooser) = dilemma_chooser {
         super::ability_utils::record_face_dilemma_history(state, chooser);
@@ -740,6 +740,8 @@ pub(crate) fn resolving_entry_is_restorable_to_stack(
 pub(crate) struct DepartureOutcome {
     pub(crate) resume: DepartureResume,
     pub(crate) looked_back: Option<LookedBackDeparture>,
+    /// CR 601.2h: a spell and its caster, if the departure left one of its costs unpayable.
+    pub(crate) unpayable_cast: Option<(PlayerId, Box<PendingCast>)>,
 }
 
 /// CR 603.10a + CR 603.2c: a departure's look-back collection, held by a caller
@@ -820,6 +822,7 @@ pub(crate) fn eliminate_players(
     events: &mut Vec<GameEvent>,
 ) -> DepartureOutcome {
     let mut resume = DepartureResume::Settled;
+    let mut unpayable_cast = None;
     let first_event = events.len();
     let first_record = state.zone_changes_this_turn.len();
     // CR 117.2e + CR 117.5: reconciliation may finish and retire an interrupted
@@ -834,7 +837,7 @@ pub(crate) fn eliminate_players(
         .is_some()
         .then(|| state.resolution_stack.active_zone_change_owner_pause())
         .flatten();
-    // CR 733: the CR 800.4a stack step is batch-scoped over the whole
+    // CR 734: the CR 800.4a stack step is batch-scoped over the whole
     // `leaving_set` (below), so each player's own leave node is collected here
     // — in elimination order, never via the `HashSet` — for
     // `remove_stack_objects_controlled_by_leaving_players` to re-install around
@@ -931,6 +934,10 @@ pub(crate) fn eliminate_players(
         state,
         &leaving_set,
     );
+    // CR 800.4a + CR 605.3b: so does a mana ability that already added its mana and waits
+    // in a later instruction. The prompt it was used from comes back first, so the code
+    // below treats the departure as one at that prompt.
+    super::mana_abilities::retire_departed_produced_activation(state, &leaving_set);
 
     // CR 800.4a: elimination can remove frozen stack entries and a session's
     // canonical representative. Restore the pre-overlay preferences before
@@ -1007,7 +1014,7 @@ pub(crate) fn eliminate_players(
         })
         .flatten();
 
-    // CR 800.4a + CR 725.4 (Matt R7-F3): the designation holder AT DEPARTURE,
+    // CR 800.4a + CR 726.4 (Matt R7-F3): the designation holder AT DEPARTURE,
     // captured before any `do_eliminate` runs succession. The control-effect
     // prune below judges a designation-anchored transient by the recipient it
     // was actually giving control to — reading the live designation after
@@ -1048,6 +1055,7 @@ pub(crate) fn eliminate_players(
         return DepartureOutcome {
             resume,
             looked_back: None,
+            unpayable_cast: None,
         };
     }
     mark_left_game_departures_simultaneous(state, events, first_event, first_record);
@@ -1263,6 +1271,10 @@ pub(crate) fn eliminate_players(
                 events,
             ) {
                 Ok(settlement) => settlement,
+                Err(EngineError::SpellCastReversed { player, pending }) => {
+                    unpayable_cast = Some((player, pending));
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
                 Err(error) => {
                     tracing::error!(%error, "parked replacement was not reconciled after a departure");
                     debug_assert!(
@@ -2316,6 +2328,7 @@ pub(crate) fn eliminate_players(
     DepartureOutcome {
         resume,
         looked_back,
+        unpayable_cast,
     }
 }
 
@@ -2686,7 +2699,7 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
 }
 
 /// CR 601.2c: only the controller's unpaid spell proposal may reopen elections.
-/// CR 733.1 + CR 800.4a: reverse only an unpaid proposal; departure retires
+/// CR 734.1 + CR 800.4a: reverse only an unpaid proposal; departure retires
 /// the leaving player's stack objects instead.
 pub(super) fn owns_unpaid_cast_proposal(
     state: &GameState,
@@ -2876,7 +2889,7 @@ fn reconcile_cast_announcing_election_after_departure(
         }
     }
 
-    // CR 601.2e + CR 733.1: reverse a proposal with no legal assignment.
+    // CR 601.2e + CR 734.1: reverse a proposal with no legal assignment.
     // A failed singleton tail also uses the existing completion-failure fallback;
     // the transaction restored the election before handing back the error.
     let pending_cast = state
@@ -2956,7 +2969,7 @@ fn keep_prompt_with_reelected_ability(
 /// caster's announcement. A rebuild that needs an announced X keeps the existing
 /// prompt (CR 107.3a). A rebuild whose required declaration has no legal target
 /// left cannot exist (CR 601.2c): the announcement is reversed the same way a
-/// `CancelCast` is (CR 733.1). A rebuilt walk with no slot left to answer — every
+/// `CancelCast` is (CR 734.1). A rebuilt walk with no slot left to answer — every
 /// declaration was optional and lost every target — completes through
 /// `complete_cast_target_selection` rather than publishing a dead prompt.
 fn rebuild_cast_target_selection_prompt_after_departure(
@@ -3088,7 +3101,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                         "cast target prompt could not be rebuilt after a departure"
                     );
                 }
-                // CR 601.2c + CR 601.2e + CR 733.1: a required declaration lost
+                // CR 601.2c + CR 601.2e + CR 734.1: a required declaration lost
                 // every legal target, so no rebuilt set exists and the illegal
                 // cast returns to the moment before it was proposed. Reverse it as
                 // a cancel would.
@@ -3311,7 +3324,36 @@ fn try_departure_announcement_tail(
     }
 }
 
-/// CR 601.2c + CR 601.2e + CR 733.1: reverse an announcement whose required
+/// CR 104.3a + CR 601.2h + CR 734.1: reverses the cast that a concession left unpayable
+/// ([`DepartureOutcome::unpayable_cast`]). `before` is the game before the concession, which
+/// isn't undone: the inverse of the cast is rebased on it first.
+pub(super) fn reverse_unpayable_cast(
+    state: &mut GameState,
+    before: &GameState,
+    leaver: PlayerId,
+    caster: PlayerId,
+    pending_cast: &PendingCast,
+    events: &mut Vec<GameEvent>,
+) -> DepartureResume {
+    try_departure_announcement_tail(state, events, |state, events| {
+        super::engine_casting::preserve_independent_cast_action(
+            state,
+            before,
+            leaver,
+            leaver,
+            crate::types::actions::GameAction::Concede { player_id: leaver },
+        )?;
+        super::engine_casting::prefer_whole_cast_inverse(state);
+        super::engine_casting::reverse_pending_cast(state, caster, pending_cast, events)
+    })
+    .unwrap_or_else(|error| {
+        // The payment stays paused, with its choice still open.
+        tracing::debug!(%error, "an unpayable cast could not be reversed after a concession");
+        DepartureResume::Settled
+    })
+}
+
+/// CR 601.2c + CR 601.2e + CR 734.1: reverse an announcement whose required
 /// target declaration has no legal target left on the surviving board. CR 601.2c
 /// cannot be satisfied, and CR 601.2e returns an illegal proposal to the moment
 /// before it was made; a departure reconciler cannot propagate the error without
@@ -3449,7 +3491,7 @@ fn exile_owned_objects_on_player_left_game(
         .and_then(|pending| pending.spell_pin)
         .filter(|pin| pin.is_current(state) && state.objects[&pin.object_id].zone == Zone::Stack)
         .map(|pin| pin.object_id);
-    // CR 730.3: a merged permanent's absorbed components still held by the
+    // CR 731.3: a merged permanent's absorbed components still held by the
     // active component batch (whether or not a frame announced the move) are on
     // no zone list until delivered: still "on the battlefield" as a component,
     // but not a battlefield permanent.
@@ -3510,7 +3552,7 @@ fn exile_owned_objects_on_player_left_game(
         .collect();
     to_exile.sort_by_key(|id| id.0);
     to_exile.dedup();
-    // CR 730.3: the still-merged permanent's exit routes its absorbed
+    // CR 731.3: the still-merged permanent's exit routes its absorbed
     // cards. Retire their pending moves, but don't deliver them a second time
     // or count them as independent battlefield departures.
     let absorbed: Vec<_> = held_components
@@ -3667,7 +3709,7 @@ fn end_control_effects_for_leaving_players(
             && e.modifications
                 .iter()
                 .any(|m| matches!(m, ContinuousModification::ChangeController));
-        // CR 800.4a + CR 611.2a + CR 725.5 (Matt R7-F3): a
+        // CR 800.4a + CR 611.2a + CR 726.5 (Matt R7-F3): a
         // designation-anchored TCE gives control to the LIVE holder (the layer
         // arm reads the designation, never `e.controller`), so departure
         // treatment keys on the holder AT DEPARTURE (captured before
@@ -3768,7 +3810,7 @@ fn abandon_pending_zone_change_member_for_player_left(
 ) {
     let mut abandoned_parent_group = None;
     let mut canceled_pauses = Vec::new();
-    // CR 730.3: under a merged permanent's component child this visits the
+    // CR 731.3: under a merged permanent's component child this visits the
     // child and the batch or ChangeZone owner that announced the departure.
     // CR 800.4a + CR 616.1: the exact live child boundary is canceled before
     // the member is abandoned; a staged owner then prunes the abandoned slot.
@@ -3776,6 +3818,17 @@ fn abandon_pending_zone_change_member_for_player_left(
         .resolution_stack
         .visit_active_zone_change_owners_mut(|owner| match owner {
             ZoneChangeOwnerMut::Batch(pending) => {
+                // CR 800.4a: a deferred remainder is not among the kept
+                // requests. Retire the departing card from both tails.
+                if let Some(crate::types::game_state::BatchCompletion::RevealRestPile {
+                    rest_cards,
+                    clear_markers,
+                    ..
+                }) = &mut pending.completion
+                {
+                    rest_cards.retain(|id| *id != identity.object_id);
+                    clear_markers.retain(|id| *id != identity.object_id);
+                }
                 pending.remaining.retain(|id| *id != identity.object_id);
                 pending
                     .requests
@@ -3888,7 +3941,7 @@ fn abandon_pending_zone_change_member_for_player_left(
 /// degrades to `entry.controller` (CR 113.8), so one predicate serves both
 /// steps.
 ///
-/// CR 733: each removal is journaled under the departing player's OWN leave
+/// CR 734: each removal is journaled under the departing player's OWN leave
 /// node, re-installed here around that player's sweep, so relocating the sweep
 /// out of `do_eliminate` does not re-attribute the removals to whatever rules
 /// work happens to be live. Iterated in elimination order over `leave_nodes`
@@ -3992,7 +4045,7 @@ fn remove_stack_objects_controlled_by_leaving_players(
 
 /// Perform the actual elimination of a single player (CR 800.4).
 ///
-/// Returns the CR 733 leave node opened for this player's departure, so the
+/// Returns the CR 734 leave node opened for this player's departure, so the
 /// batch-scoped CR 800.4a stack step
 /// (`remove_stack_objects_controlled_by_leaving_players`) can re-install it
 /// around that same player's later, relocated sweep.
@@ -4018,7 +4071,7 @@ fn do_eliminate(
     // longer function), for the logical owners their departure interrupts.
     let owned_after = super::triggers::departing_owner_after_authority(state, player);
 
-    // CR 733 + CR 800.4: open the leave's own execution node BEFORE the sweep, so
+    // CR 734 + CR 800.4: open the leave's own execution node BEFORE the sweep, so
     // every command it settles below — the owned-object exiles, the control
     // reversions — is attributed to the departure rather than to whatever rules
     // work happened to be live when the state-based action fired. The node stays
@@ -4053,7 +4106,7 @@ fn do_eliminate(
 
     crate::game::planechase::preserve_phenomenon_stack_abilities_for_handoff(state, planar_handoff);
 
-    // CR 800.4a + CR 800.4b: A control-another-player effect (CR 723, e.g.
+    // CR 800.4a + CR 800.4b: A control-another-player effect (CR 724, e.g.
     // Mindslaver / Secret of Bloodbending) ends when EITHER party leaves the
     // game — the leaving player's control effects end (CR 800.4a) and a player
     // can't be controlled by someone who has left (CR 800.4b). Drop every
@@ -4417,7 +4470,7 @@ fn do_eliminate(
     state.priority_passes.remove(&player);
     state.planar_die_actions_this_turn.remove(&player);
 
-    // CR 725.4: If the monarch leaves the game, the active player becomes the monarch.
+    // CR 726.4: If the monarch leaves the game, the active player becomes the monarch.
     // If the active player is also leaving, the next living player in turn order gets it.
     if state.monarch == Some(player) {
         let any_alive = state
@@ -4440,7 +4493,7 @@ fn do_eliminate(
                 player_id: new_monarch,
             });
         }
-        // CR 611.3a + CR 725.4 + CR 725.5: succession (or vacancy, when nobody
+        // CR 611.3a + CR 726.4 + CR 726.5: succession (or vacancy, when nobody
         // is left) can flip live monarch-reading statics — escalate iff any
         // such static is live. Covers both the `None` and the succession
         // branches above; the outer `if` already gates on the leaver having
@@ -4451,7 +4504,7 @@ fn do_eliminate(
         );
     }
 
-    // CR 726.4: If the player who has the initiative leaves the game,
+    // CR 727.4: If the player who has the initiative leaves the game,
     // the active player takes the initiative. If the active player is
     // also leaving, the next living player in turn order gets it.
     if state.initiative == Some(player) {
@@ -4473,7 +4526,7 @@ fn do_eliminate(
             events.push(GameEvent::InitiativeTaken {
                 player_id: new_holder,
             });
-            // CR 725.2: "Whenever a player takes the initiative, that player ventures
+            // CR 727.2: "Whenever a player takes the initiative, that player ventures
             // into Undercity." Push as a pending trigger so it goes on the stack.
             let source_id = crate::game::dungeon::dungeon_sentinel_id(new_holder);
             let venture_ability = crate::types::ability::ResolvedAbility::new(
@@ -4589,7 +4642,7 @@ fn retire_pending_zone_change_contexts_owned_by(
         });
 }
 
-/// CR 730.3: a linked component child holds occurrences its announcing owner
+/// CR 731.3: a linked component child holds occurrences its announcing owner
 /// has completed but not yet been handed.
 fn occurrences_held_by_component_child(
     state: &GameState,
@@ -4879,7 +4932,9 @@ fn abandon_source_bound_resolution_prompt(
     // the leaver's own Abundance, on a draw of a payment that left with them)
     // is torn down before the continuation beneath it, which the carrier's
     // abandonment expects on top.
-    if state.active_multi_draw_frame().is_some() {
+    if state.active_multi_draw_frame().is_some()
+        || state.resolution_stack.interrupted_draw().is_some()
+    {
         super::replacement::abandon_post_replacement_continuation(state);
     }
 
@@ -4979,6 +5034,18 @@ fn abandon_change_zone_family_for_controller(
     let _ = state
         .take_active_change_zone_frame()
         .expect("elimination cannot consume a buried ChangeZone frame");
+    // CR 800.4a + CR 121.6b: the leaver's move can be part of a substitute for one of a
+    // surviving player's draws, as in `abandon_source_bound_resolution_prompt`: only that
+    // substitute goes, and the survivor's other draws resume.
+    if state.resolution_stack.interrupted_draw().is_some()
+        && super::replacement::departed_choice_sits_in_surviving_work(state, leaving_set)
+    {
+        super::replacement::abandon_departed_substitute_continuation(state, leaving_set);
+        state.set_waiting_for(WaitingFor::Priority {
+            player: players::next_player(state, player),
+        });
+        return;
+    }
     finish_abandoned_source_bound_resolution_carrier(state, leaving_set, object_departure, events);
     state.set_waiting_for(WaitingFor::Priority {
         player: players::next_player(state, player),
@@ -5108,7 +5175,7 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
 /// winner — in a game between teams one member of the winning team, whose whole team
 /// [`game_winners`] reports. The single writer of
 /// the terminal result: it records it on [`GameState::game_end`], emits the one
-/// `GameEvent::GameOver`, parks the game on `WaitingFor::GameOver`, and ends every CR 723
+/// `GameEvent::GameOver`, parks the game on `WaitingFor::GameOver`, and ends every CR 724
 /// player-control effect. The record is what lets [`ensure_game_over_if_terminal`] restore
 /// that wait when a later step of the same action overwrites it; a result that
 /// `is_eliminated` cannot re-derive (the CR 104.4b mandatory-loop draw) would otherwise be
@@ -5957,7 +6024,7 @@ mod tests {
         assert_eq!(state.objects[&surviving].zone, Zone::Graveyard);
     }
 
-    /// CR 603.2c + CR 730.3: while a merged permanent's component child is
+    /// CR 603.2c + CR 731.3: while a merged permanent's component child is
     /// active, the announcing owner beneath it still holds the occurrences it
     /// collected for its own settlement. The retained-occurrence authority that
     /// the post-action scan and a concession's trigger pass share reaches that
@@ -6585,6 +6652,7 @@ mod tests {
                 )),
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
             },
             vec![TargetRef::Player(PlayerId(1))],
@@ -6655,6 +6723,7 @@ mod tests {
                     )),
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones,
                 },
                 vec![TargetRef::Player(PlayerId(1))],
@@ -7015,7 +7084,7 @@ mod tests {
         }
     }
 
-    /// A game carrying a CR 723 player-control effect: `latch` is the derived
+    /// A game carrying a CR 724 player-control effect: `latch` is the derived
     /// decision controller with its timestamp (a `None` timestamp is the
     /// legacy-save shape `active_control_identity` reads as zero), `afc` / `acc`
     /// are the two typed window identities, `entries` the schedule backing them.
@@ -7034,7 +7103,7 @@ mod tests {
         state
     }
 
-    /// CR 104.1 + CR 723.1: a game that has ended takes no further turn and no
+    /// CR 104.1 + CR 724.1: a game that has ended takes no further turn and no
     /// further combat phase, so no player-control effect survives it in any of
     /// the four places one is recorded. `clause` names the clause of `end_game`'s
     /// teardown the calling fixture discriminates.
@@ -7156,7 +7225,7 @@ mod tests {
         assert_no_control_survives(&state, "`active_full_turn_control = None`");
     }
 
-    /// A direct fixture, not a production board — the CR 723.2 mirror of
+    /// A direct fixture, not a production board — the CR 724.2 mirror of
     /// `end_game_clears_an_orphaned_full_turn_window`.
     #[test]
     fn end_game_clears_an_orphaned_combat_window() {
@@ -7188,7 +7257,7 @@ mod tests {
         assert_no_control_survives(&state, "`active_combat_phase_control = None`");
     }
 
-    /// CR 723.1a: two windows with different controllers, so the recompute must
+    /// CR 724.1a: two windows with different controllers, so the recompute must
     /// land on no controller rather than on the higher-timestamp survivor.
     #[test]
     fn end_game_clears_both_control_windows() {
@@ -7221,7 +7290,7 @@ mod tests {
         assert_no_control_survives(&state, "the `while` release loop, both windows");
     }
 
-    /// CR 723.1a: a save predating window-identity serialization restores as a
+    /// CR 724.1a: a save predating window-identity serialization restores as a
     /// latch with no timestamp, which `active_control_identity` reads as zero.
     #[test]
     fn end_game_clears_a_legacy_latch_with_no_serialized_timestamp() {
@@ -8790,7 +8859,7 @@ mod tests {
         assert!(state.eliminated_players.contains(&PlayerId(1)));
     }
 
-    // --- Monarch transfer on elimination (CR 725.4) ---
+    // --- Monarch transfer on elimination (CR 726.4) ---
 
     #[test]
     fn monarch_transfers_to_next_turn_order_player_when_active_leaving_and_reversed() {
@@ -8802,7 +8871,7 @@ mod tests {
 
         eliminate_player(&mut state, PlayerId(0), LossReason::Conceded, &mut events);
 
-        // CR 725.4 + CR 103.1: active player is leaving, so reversed turn
+        // CR 726.4 + CR 103.1: active player is leaving, so reversed turn
         // order gives the monarch designation to P2, not physical-next P1.
         assert_eq!(state.monarch, Some(PlayerId(2)));
         assert!(events.iter().any(|e| matches!(
@@ -8813,7 +8882,7 @@ mod tests {
         )));
     }
 
-    // --- Initiative transfer on elimination (CR 726.4) ---
+    // --- Initiative transfer on elimination (CR 727.4) ---
 
     #[test]
     fn initiative_transfers_on_elimination() {
@@ -8824,7 +8893,7 @@ mod tests {
 
         eliminate_player(&mut state, PlayerId(1), LossReason::Conceded, &mut events);
 
-        // CR 726.4: Active player (P0) takes the initiative.
+        // CR 727.4: Active player (P0) takes the initiative.
         assert_eq!(state.initiative, Some(PlayerId(0)));
         assert!(events.iter().any(|e| matches!(
             e,
@@ -8832,7 +8901,7 @@ mod tests {
                 player_id: PlayerId(0)
             }
         )));
-        // CR 725.2: Venture into Undercity should be on the stack.
+        // CR 727.2: Venture into Undercity should be on the stack.
         assert!(
             !state.stack.is_empty(),
             "venture trigger should be pushed to stack"
@@ -8848,7 +8917,7 @@ mod tests {
 
         eliminate_player(&mut state, PlayerId(0), LossReason::Conceded, &mut events);
 
-        // CR 726.4: Active player is leaving, so next living player in turn order gets it.
+        // CR 727.4: Active player is leaving, so next living player in turn order gets it.
         // P1 is next after P0 in a 3-player game.
         assert_eq!(state.initiative, Some(PlayerId(1)));
         assert!(events.iter().any(|e| matches!(
@@ -8868,7 +8937,7 @@ mod tests {
 
         eliminate_player(&mut state, PlayerId(0), LossReason::Conceded, &mut events);
 
-        // CR 726.4: P1 is still alive, so they get initiative (game ends immediately after).
+        // CR 727.4: P1 is still alive, so they get initiative (game ends immediately after).
         assert_eq!(state.initiative, Some(PlayerId(1)));
         assert!(matches!(
             state.waiting_for,
@@ -8888,7 +8957,7 @@ mod tests {
 
         eliminate_player(&mut state, PlayerId(0), LossReason::Conceded, &mut events);
 
-        // CR 726.4 + CR 103.1: active player is leaving, so reversed turn
+        // CR 727.4 + CR 103.1: active player is leaving, so reversed turn
         // order gives the initiative to P2, not physical-next P1.
         assert_eq!(state.initiative, Some(PlayerId(2)));
         assert!(events.iter().any(|e| matches!(
@@ -9259,7 +9328,7 @@ mod tests {
     }
 
     // CR 800.4a + CR 800.4b (test 7.4 — 4c controller leaves): a live control
-    // (CR 723) ends when the controlling player leaves the game. Eliminating the
+    // (CR 724) ends when the controlling player leaves the game. Eliminating the
     // controller clears `turn_decision_controller` and drops their scheduled
     // control, while an UNRELATED control by a different controller survives (the
     // non-vacuous reach-guard). Revert-to-red: without the `do_eliminate` control
@@ -9273,7 +9342,7 @@ mod tests {
         let other_controller = PlayerId(1);
         let other_owner = PlayerId(2);
         state.active_player = owner;
-        // C actively pilots O's turn (CR 723).
+        // C actively pilots O's turn (CR 724).
         state
             .scheduled_turn_controls
             .push(crate::types::game_state::ScheduledTurnControl {

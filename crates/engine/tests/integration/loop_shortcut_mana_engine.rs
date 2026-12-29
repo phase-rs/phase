@@ -1,5 +1,5 @@
 // engine-citation-gate: symbol anchors only
-//! P7 v3 (CR 732.2a): capture + drive a MULTI-ACTION mana-engine loop.
+//! P7 v3 (CR 733.2a): capture + drive a MULTI-ACTION mana-engine loop.
 //!
 //! Real-card acceptance: **Basalt Monolith + Power Artifact** — the canonical 2-card infinite-mana
 //! combo. Basalt's `{T}: Add {C}{C}{C}` (an off-stack mana ability, CR 605.3b) then its separate
@@ -155,7 +155,7 @@ fn activate_and_settle(runner: &mut GameRunner, source: ObjectId, ability_index:
 }
 
 /// Drive one full loop period: the off-stack mana beat, then the on-stack untap beat, settling
-/// each. Returns with the CR 732.2a offer surfaced (if the loop is detected).
+/// each. Returns with the CR 733.2a offer surfaced (if the loop is detected).
 pub(crate) fn drive_one_period(rig: &mut Rig, mana_idx: usize, untap_idx: usize) {
     activate_and_settle(&mut rig.runner, rig.basalt, mana_idx);
     activate_and_settle(&mut rig.runner, rig.basalt, untap_idx);
@@ -192,7 +192,7 @@ fn mana_engine_basalt_power_offers_mana_advantage_shortcut() {
             assert_eq!(*proposer, P0, "the loop's controller proposes the shortcut");
             assert_eq!(
                 certificate.unbounded,
-                vec![ResourceAxis::Mana(ManaType::Colorless)],
+                vec![ResourceAxis::Mana(P0, ManaType::Colorless)],
                 "the mana-engine certificate names exactly the colorless-mana axis"
             );
             assert_eq!(
@@ -201,7 +201,7 @@ fn mana_engine_basalt_power_offers_mana_advantage_shortcut() {
                 "a pure mana engine is an Advantage loop (no lethal/poison/decking axis)"
             );
         }
-        other => panic!("expected a CR 732.2a LoopShortcut offer, got {other:?}"),
+        other => panic!("expected a CR 733.2a LoopShortcut offer, got {other:?}"),
     }
 }
 
@@ -282,7 +282,7 @@ fn mana_engine_without_power_does_not_offer() {
     );
 }
 
-/// T-HET — CR 732.3: each play is traced under the seat that made it, so a window holding P0's and
+/// T-HET — CR 733.3: each play is traced under the seat that made it, so a window holding P0's and
 /// then P1's mana beat holds both, each under its own seat, and no offer stands for it.
 #[test]
 fn mana_engine_controller_change_resets_accumulator() {
@@ -448,7 +448,7 @@ fn mana_engine_interruptibility_defused_opponent_responds_no_grant() {
     );
 }
 
-/// CR 732.2c: the take of a Basalt Monolith + Power Artifact offer performs its `n` repetitions.
+/// CR 733.2c: the take of a Basalt Monolith + Power Artifact offer performs its `n` repetitions.
 /// Returns P0's colorless-pool and ability-activation deltas from the offer to the take, and the
 /// runner after it.
 fn accept_mana_engine(db: &CardDatabase, n: u32) -> (i64, u32, GameRunner) {
@@ -484,7 +484,7 @@ fn accept_mana_engine(db: &CardDatabase, n: u32) -> (i64, u32, GameRunner) {
     )
 }
 
-/// CR 732.2c + CR 106.4: each repetition taps Basalt for {C}{C}{C} and pays {1} to untap it
+/// CR 733.2c + CR 106.4: each repetition taps Basalt for {C}{C}{C} and pays {1} to untap it
 /// (Power Artifact's minimum of one), so a take of `n` adds 2n colorless and two activations per
 /// repetition. The Mana badge stands until the step ends, which empties the pool (CR 500.5).
 #[test]
@@ -520,7 +520,7 @@ fn mana_engine_accept_marks_infinite_mana_independent_of_count() {
 }
 
 /// DESIGN STEP 4 (∞-pile) — MANA-ENGINE PAIRED NEGATIVE: accepting a MANA loop marks the
-/// `Mana(_)` axis (reach-guard proving the accept genuinely materialized) but writes NO
+/// `Mana` axis (reach-guard proving the accept genuinely materialized) but writes NO
 /// `unbounded_loop_pile` — a mana engine reproduces no fodder token, so
 /// `derived_fodder_classes` returns `None` and no pile is registered.
 ///
@@ -559,8 +559,8 @@ fn mana_engine_accept_writes_no_pile_but_marks_mana() {
             .state()
             .unbounded_resources
             .get(&P0)
-            .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(_)))),
-        "the mana-engine accept must mark a Mana(_) axis (reach-guard)"
+            .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(..)))),
+        "the mana-engine accept must mark a Mana axis (reach-guard)"
     );
     // Fodder-gate discriminator: a mana engine reproduces no token ⇒ no ∞ pile.
     assert!(
@@ -602,7 +602,7 @@ fn mana_engine_off_mode_is_byte_identical() {
     );
 }
 
-/// CR 732.2a: what a save carries of a loop. The window's trace is transient and never crosses a
+/// CR 733.2a: what a save carries of a loop. The window's trace is transient and never crosses a
 /// save, while a standing offer's confirmed period does, since its take replays it.
 ///
 /// (a) a save at priority with a traced beat restores with no trace; (b) a save at the offer
@@ -760,7 +760,7 @@ fn cond_a_nontargeted_opponent_depletion_noops_at_exhaustion_not_abort() {
     );
 }
 
-/// CR 732.2a: a taken mana engine's `Mana(_)` ∞ row renders on the wire for every viewer.
+/// CR 733.2a: a taken mana engine's `Mana` ∞ row renders on the wire for every viewer.
 #[test]
 fn mana_engine_accept_still_renders_its_infinity_badge() {
     let Some(db) = shared_card_db() else { return };
@@ -793,21 +793,22 @@ fn mana_engine_accept_still_renders_its_infinity_badge() {
         state
             .unbounded_resources
             .get(&P0)
-            .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(_)))),
-        "reach-guard: the mana-engine accept marks a Mana(_) ∞ axis"
+            .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(..)))),
+        "reach-guard: the mana-engine accept marks a Mana ∞ axis"
     );
     // (2) DISCRIMINATOR — on the WIRE, the Mana row still renders for every viewer.
     for viewer in [None, Some(P0), Some(P1)] {
         let rows = engine::game::derived_views::derive_views(state, viewer).unbounded_resources;
         assert!(
-            rows.iter().any(|r| matches!(r.axis, ResourceAxis::Mana(_))),
+            rows.iter()
+                .any(|r| matches!(r.axis, ResourceAxis::Mana(..))),
             "the taken mana axis's ∞ row must \
              still render (viewer {viewer:?}), got {rows:?}"
         );
     }
 }
 
-/// CR 611.3a + CR 732.2a: Basalt Monolith + Power Artifact beside a Professor
+/// CR 611.3a + CR 733.2a: Basalt Monolith + Power Artifact beside a Professor
 /// Hojo that isn't on the battlefield, in `zone`. Drives one period and
 /// returns whether the mana-engine shortcut was offered. Reach guards: Hojo
 /// (its Oracle text) carries its once-per-turn modifier in that zone, and the
@@ -879,7 +880,7 @@ fn a_hidden_library_hojo_does_not_block_the_mana_engine_shortcut() {
     assert!(mana_engine_offered_beside_hojo_in(Zone::Library));
 }
 
-/// CR 611.3a + CR 732.2a: a REVEALED Hojo (in the graveyard, which the cover's
+/// CR 611.3a + CR 733.2a: a REVEALED Hojo (in the graveyard, which the cover's
 /// frames keep) is seen by the comparator, which does gate on the journal.
 /// Basalt's untap targets no creature, so no row qualifies for Hojo, the
 /// per-definition projection keeps none, and the shortcut is still offered.

@@ -50,6 +50,7 @@ import type {
   DamageStrikeSpec,
   DamageStrikeTarget,
   ExileDissolveSpec,
+  PileCardSpec,
 } from "../cardVfxSpecs.ts";
 import { cardVfxSpecFor } from "../cardVfxSpecs.ts";
 import { HIT_S } from "../damageStrike.ts";
@@ -2283,6 +2284,37 @@ describe("CardVfxLayer shatter", () => {
       if (loader) fireEvent.load(loader);
     });
   }
+
+  it("breaks a pile's departing card where its owner puts it, and veils nothing", async () => {
+    const { present } = await readyLayer();
+    const pile = anchor({ "data-permanent-card": String(X) }, 300, 400);
+    addFace(pile);
+    const ready = vi.fn<PileCardSpec["ready"]>();
+    const classic = present({ kind: "pileCard", look: "shatter", source: pile, face: face(X), pace: 1, owningStepMs: 500, ready });
+    await loadFace();
+    expect(classic).not.toHaveBeenCalled();
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(shatterRenders()).toHaveLength(0);
+
+    const rendersAtFirstFrame: number[] = [];
+    const onFirstFrame = vi.fn(() => void rendersAtFirstFrame.push(shatterRenders().length));
+    const onLost = vi.fn();
+    const onDone = vi.fn();
+    const [start] = ready.mock.calls[0];
+    expect(start({ x: 500, y: 200, w: 50, h: 70, angleDeg: 0 }, { onFirstFrame, onLost, onDone, cancelled: () => false })).toBe(true);
+    await frames(2);
+    // The canvas already shows the card when its copy may go.
+    expect(rendersAtFirstFrame).toEqual([1]);
+    const group = last(shatterRenders())?.children?.find((child) => child.name === "card-shatter");
+    expect(group?.position.slice(0, 2)).toEqual([500, -200]);
+    expect(veiled(X)).toBe(false);
+
+    act(() => {
+      canvas().dispatchEvent(new Event("webglcontextlost"));
+    });
+    expect(onLost).toHaveBeenCalledTimes(1);
+    expect(onDone).not.toHaveBeenCalled();
+  });
 
   it("V8-1: a destroyed permanent breaks where it lies, veiled until it has shattered and the commit has landed", async () => {
     const { present } = await readyLayer();

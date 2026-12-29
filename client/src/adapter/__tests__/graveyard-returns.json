@@ -1,0 +1,850 @@
+{
+  "Bloodghast": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "returns.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "card": {
+              "name": "Bloodghast",
+              "object_id": 1
+            },
+            "from": {
+              "player": {
+                "type": "You"
+              },
+              "type": "Graveyard"
+            },
+            "to": {
+              "controller": {
+                "type": "You"
+              },
+              "type": "Battlefield"
+            },
+            "type": "MoveCard"
+          },
+          "source": {
+            "name": "Bloodghast",
+            "object_id": 1
+          },
+          "trigger_events": [
+            {
+              "event": {
+                "data": {
+                  "card": {
+                    "data": "Forest",
+                    "type": "Named"
+                  },
+                  "from": "Hand",
+                  "to": "Battlefield"
+                },
+                "type": "ZoneChanged"
+              },
+              "object_id": 2,
+              "player": 0
+            }
+          ]
+        }
+      },
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "decision_subject_id": 1,
+        "description": "Whenever a land you control enters, you may return this card from your graveyard to the battlefield.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 0,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 1
+        },
+        "player": 0,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Bloodghast",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "DelegatedBloodghast": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "returns.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "card": {
+              "name": "Bloodghast",
+              "object_id": 3
+            },
+            "from": {
+              "player": {
+                "id": 1,
+                "type": "Player"
+              },
+              "type": "Graveyard"
+            },
+            "to": {
+              "controller": {
+                "id": 1,
+                "type": "Player"
+              },
+              "type": "Battlefield"
+            },
+            "type": "MoveCard"
+          },
+          "source": {
+            "name": "Bloodghast",
+            "object_id": 3
+          },
+          "trigger_events": [
+            {
+              "event": {
+                "data": {
+                  "card": {
+                    "data": "Forest",
+                    "type": "Named"
+                  },
+                  "from": "Hand",
+                  "to": "Battlefield"
+                },
+                "type": "ZoneChanged"
+              },
+              "object_id": 4,
+              "player": 1
+            }
+          ]
+        }
+      },
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "decision_subject_id": 3,
+        "description": "Whenever a land you control enters, you may return this card from your graveyard to the battlefield.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 0,
+                "object_id": 3
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 1,
+          "source_id": 3
+        },
+        "player": 1,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Bloodghast",
+        "source_id": 3
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "DelegatedInk": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "returns.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "card": {
+              "name": "Grizzly Bears",
+              "object_id": 4
+            },
+            "from": {
+              "player": {
+                "id": 2,
+                "type": "Player"
+              },
+              "type": "Graveyard"
+            },
+            "to": {
+              "controller": {
+                "id": 1,
+                "type": "Player"
+              },
+              "type": "Battlefield"
+            },
+            "type": "MoveCard"
+          },
+          "source": {
+            "name": "Ink-Eyes, Servant of Oni",
+            "object_id": 3
+          },
+          "trigger_events": [
+            {
+              "event": {
+                "data": {
+                  "amount": 5,
+                  "kind": "Combat",
+                  "recipient": {
+                    "type": "Player"
+                  },
+                  "source": "Ink-Eyes, Servant of Oni"
+                },
+                "type": "DamageDealt"
+              },
+              "object_id": 3,
+              "player": 2
+            }
+          ]
+        }
+      },
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "decision_subject_id": 4,
+        "description": "Whenever ~ deals combat damage to a player, you may put target creature card from that player's graveyard onto the battlefield under your control.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 3
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 1,
+          "source_id": 3
+        },
+        "player": 1,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Ink-Eyes, Servant of Oni",
+        "source_id": 3
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "DelegatedWitness": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "returns.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "card": {
+              "name": "Shock",
+              "object_id": 8
+            },
+            "from": {
+              "player": {
+                "id": 1,
+                "type": "Player"
+              },
+              "type": "Graveyard"
+            },
+            "to": {
+              "player": {
+                "id": 1,
+                "type": "Player"
+              },
+              "type": "Hand"
+            },
+            "type": "MoveCard"
+          },
+          "source": {
+            "name": "Eternal Witness",
+            "object_id": 7
+          },
+          "trigger_events": [
+            {
+              "event": {
+                "data": {
+                  "card": {
+                    "data": "Eternal Witness",
+                    "type": "Named"
+                  },
+                  "from": "Stack",
+                  "to": "Battlefield"
+                },
+                "type": "ZoneChanged"
+              },
+              "object_id": 7,
+              "player": 1
+            }
+          ]
+        }
+      },
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "decision_subject_id": 8,
+        "description": "When ~ enters, you may return target card from your graveyard to your hand.",
+        "player": 1,
+        "source_display_name": "Eternal Witness",
+        "source_id": 7
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Generic": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "returns.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "description": "When this card is put into your graveyard from your library, you may put it onto the battlefield.",
+            "type": "Generic"
+          },
+          "source": {
+            "name": "Narcomoeba",
+            "object_id": null
+          },
+          "trigger_events": [
+            {
+              "event": {
+                "data": {
+                  "card": {
+                    "data": "Narcomoeba",
+                    "type": "Named"
+                  },
+                  "from": "Library",
+                  "to": "Graveyard"
+                },
+                "type": "ZoneChanged"
+              },
+              "object_id": 1,
+              "player": 0
+            }
+          ]
+        }
+      },
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "decision_subject_id": 1,
+        "description": "When this card is put into your graveyard from your library, you may put it onto the battlefield.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 0,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 1
+        },
+        "player": 0,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Narcomoeba",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "HiddenWitness": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "graveyard.0.10",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "card": {
+              "name": "Shock",
+              "object_id": 3
+            },
+            "from": {
+              "player": {
+                "type": "You"
+              },
+              "type": "Graveyard"
+            },
+            "to": {
+              "player": {
+                "type": "You"
+              },
+              "type": "Hand"
+            },
+            "type": "MoveCard"
+          },
+          "source": null,
+          "trigger_events": [
+            {
+              "event": {
+                "data": {
+                  "card": {
+                    "type": "Unknown"
+                  },
+                  "from": "Stack",
+                  "to": "Battlefield"
+                },
+                "type": "ZoneChanged"
+              },
+              "player": 0
+            }
+          ]
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "decision_subject_id": 3,
+        "description": "When ~ enters, you may return target card from your graveyard to your hand.",
+        "player": 0,
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Ink": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "returns.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": {
+                "type": "AlwaysAccept"
+              },
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": {
+                "type": "AlwaysDecline"
+              },
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "card": {
+              "name": "Grizzly Bears",
+              "object_id": 2
+            },
+            "from": {
+              "player": {
+                "id": 1,
+                "type": "Player"
+              },
+              "type": "Graveyard"
+            },
+            "to": {
+              "controller": {
+                "type": "You"
+              },
+              "type": "Battlefield"
+            },
+            "type": "MoveCard"
+          },
+          "source": {
+            "name": "Ink-Eyes, Servant of Oni",
+            "object_id": 1
+          },
+          "trigger_events": [
+            {
+              "event": {
+                "data": {
+                  "amount": 5,
+                  "kind": "Combat",
+                  "recipient": {
+                    "type": "Player"
+                  },
+                  "source": "Ink-Eyes, Servant of Oni"
+                },
+                "type": "DamageDealt"
+              },
+              "object_id": 1,
+              "player": 1
+            }
+          ]
+        }
+      },
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "decision_subject_id": 2,
+        "description": "Whenever ~ deals combat damage to a player, you may put target creature card from that player's graveyard onto the battlefield under your control.",
+        "may_trigger_key": {
+          "origin": {
+            "definition_ref": {
+              "occurrence": {
+                "data": {
+                  "base_set": 1,
+                  "printed_index": 0
+                },
+                "type": "Printed"
+              },
+              "source": {
+                "incarnation": 1,
+                "object_id": 1
+              }
+            },
+            "type": "Definition"
+          },
+          "player": 0,
+          "source_id": 1
+        },
+        "player": 0,
+        "same_card_may_trigger_choice_available": true,
+        "source_display_name": "Ink-Eyes, Servant of Oni",
+        "source_id": 1
+      },
+      "type": "OptionalEffectChoice"
+    }
+  },
+  "Witness": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "returns.0.1",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "answer": {
+                  "type": "Accept"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "answer": {
+                  "type": "Decline"
+                },
+                "type": "MoveCard"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "card": {
+              "name": "Shock",
+              "object_id": 6
+            },
+            "from": {
+              "player": {
+                "type": "You"
+              },
+              "type": "Graveyard"
+            },
+            "to": {
+              "player": {
+                "type": "You"
+              },
+              "type": "Hand"
+            },
+            "type": "MoveCard"
+          },
+          "source": {
+            "name": "Eternal Witness",
+            "object_id": 5
+          },
+          "trigger_events": [
+            {
+              "event": {
+                "data": {
+                  "card": {
+                    "data": "Eternal Witness",
+                    "type": "Named"
+                  },
+                  "from": "Stack",
+                  "to": "Battlefield"
+                },
+                "type": "ZoneChanged"
+              },
+              "object_id": 5,
+              "player": 0
+            }
+          ]
+        }
+      },
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "decision_subject_id": 6,
+        "description": "When ~ enters, you may return target card from your graveyard to your hand.",
+        "player": 0,
+        "source_display_name": "Eternal Witness",
+        "source_id": 5
+      },
+      "type": "OptionalEffectChoice"
+    }
+  }
+}

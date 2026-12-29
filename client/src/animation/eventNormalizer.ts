@@ -8,7 +8,7 @@ import {
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
 import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, stackSlideCue } from "./boardMotion.ts";
 import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
-import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
+import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS, repeatDepartures } from "./quietRemoval.ts";
 import {
   type CombatStrikeBand,
   combatStrikeBandForEvent,
@@ -55,12 +55,13 @@ const NON_VISUAL_EVENTS = new Set([
   "PermanentTapped",
   "PermanentUntapped",
   "StackPushed",
+  "EmblemCreated",
   "StackResolved",
   // CR 701.17a: the paired ZoneChanged already animates the card leaving the
   // library — same reason CombatDamageDealtToPlayer is non-visual beside
   // DamageDealt. Without this a Mill 5 queues five extra empty steps.
   "Milled",
-  // CR 714.2: same class as StackResolved — the chapter ability's own effects
+  // CR 715.2: same class as StackResolved — the chapter ability's own effects
   // are what the player sees; this event exists for meta-triggers.
   "SagaChapterAbilityResolved",
   // CR 603.2: bookkeeping for observer triggers, same class as
@@ -90,6 +91,11 @@ const NON_VISUAL_EVENTS = new Set([
   // TurnStarted stays a step: its banner is flashed by dispatch, its beat is kept.
   "PhaseChanged",
   "PhaseChangedFor",
+  // The attachment moves on the board once the update commits (AttachLayer).
+  "Attached",
+  "Unattached",
+  // PermanentCard paints this on the committed tile, not as a queued beat.
+  "ControllerChanged",
 ]);
 
 /** Skipped events that nevertheless keep what follows out of the beats before them. */
@@ -469,6 +475,20 @@ function adjacentCombatSideEffects(
   return sideEffects;
 }
 
+/** Mix the origins before the renderer takes a bounded prefix. */
+function flurrySourceOrder(landed: number[], stopped: number[]): number[] {
+  if (landed.length === 0) return stopped;
+  if (stopped.length === 0) return landed;
+
+  const sources: number[] = [];
+  const count = Math.max(landed.length, stopped.length);
+  for (let i = 0; i < count; i++) {
+    if (i < landed.length) sources.push(landed[i]);
+    if (i < stopped.length) sources.push(stopped[i]);
+  }
+  return sources;
+}
+
 /**
  * One collapsed run of combat damage to a player. It is presented as a flurry,
  * not card slams, so it carries no strike band and keeps the flurry's own fixed
@@ -685,7 +705,7 @@ function findAggregateReplacements(
     const skipIndices = new Set<number>([
       aggregateIndex, ...matchedDamageIndices, ...matchedLifeIndices, ...stopped.map(({ index }) => index),
     ]);
-    const sourceIds = [...expectedAmounts.keys(), ...stopped.map(({ event: hit }) => hit.data.source_id)];
+    const sourceIds = flurrySourceOrder([...expectedAmounts.keys()], stopped.map(({ event: hit }) => hit.data.source_id));
     replacements.push({
       aggregateIndex,
       sourceIds: new Set(sourceIds),
@@ -951,7 +971,8 @@ function findFallbackRun(
   if (!firstUnit) return null;
 
   const playerId = playerDamageTarget(firstUnit.damage);
-  const sourceIds: number[] = [];
+  const landedSourceIds: number[] = [];
+  const stoppedSourceIds: number[] = [];
   const damageIndices: number[] = [];
   let totalDamage = 0;
   const lifeChanges: LifeChangeBuckets = new Map();
@@ -961,9 +982,10 @@ function findFallbackRun(
   while (index < events.length) {
     const unit = matchingAdjacentDamageUnit(events, index, playerId);
     if (!unit) break;
-    sourceIds.push(unit.damage.data.source_id);
+    const { source_id, amount } = unit.damage.data;
+    (amount === 0 ? stoppedSourceIds : landedSourceIds).push(source_id);
     damageIndices.push(unit.damageIndex);
-    totalDamage += unit.damage.data.amount;
+    totalDamage += amount;
     if (unit.lifeIndex !== undefined) {
       addLifeChange(lifeChanges, events[unit.lifeIndex], unit.lifeIndex);
     }
@@ -976,7 +998,7 @@ function findFallbackRun(
     const hit = events[at];
     if (consumed.has(at) || !isCombatPlayerDamage(hit, playerId) || hit.data.amount !== 0) continue;
     apart.add(at);
-    sourceIds.push(hit.data.source_id);
+    stoppedSourceIds.push(hit.data.source_id);
     hitCount++;
   }
 
@@ -993,6 +1015,7 @@ function findFallbackRun(
     (event, eventIndex) => eventIndex >= index && event.type === "CombatDamageDealtToPlayer",
   );
   const segmentEnd = aggregateIndex === -1 ? index - 1 : aggregateIndex - 1;
+  const sourceIds = flurrySourceOrder(landedSourceIds, stoppedSourceIds);
   const presented = new Set(sourceIds);
   const unlinkedLife = findUnlinkedLifeChanges(
     events,
@@ -1275,6 +1298,7 @@ export function normalizeEvents(
   }
   const pacingMultipliers = options?.pacingMultipliers ?? defaultPacingMultipliers();
   const departurePairs = pairBattlefieldDepartures(events);
+  const repeats = repeatDepartures(events);
   // One band decision per combat hit, from the state before this batch.
   const strikeBands = new Map<GameEvent, CombatStrikeBand>();
   for (const event of events) {
@@ -1422,6 +1446,7 @@ export function normalizeEvents(
     if (event.type === "CreatureDestroyed" || event.type === "PermanentSacrificed") {
       effect.reportedBattlefieldExit = departure?.move.data.to ?? null;
     }
+    if (repeats.has(event)) effect.repeatDeparture = true;
 
     if (destructionTail && index <= destructionTail.until) {
       destructionTail.step.effects.push(effect);

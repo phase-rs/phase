@@ -1128,6 +1128,24 @@ fn run_post_action_pipeline_core(
             let state_triggers = triggers::collect_state_triggers(state, &batch);
             batch.extend(state_triggers);
         }
+        // CR 603.2c + CR 603.7b: the answer replay offers delayed watchers only
+        // the occurrences no delayed collector has claimed, the scan just above
+        // included.
+        let answer_delayed_events = answer_delayed_events.map(|raw| {
+            let mut claims = consumed_trigger_events.clone();
+            claims.extend_from_slice(&state.consumed_before_priority_trigger_events);
+            let unclaimed = triggers::unclaimed_trigger_events_from(
+                events,
+                event_start,
+                triggers::TriggerCollectionRequester::Delayed,
+                &claims,
+            )
+            .events
+            .into_iter()
+            .filter(|event| raw.contains(event))
+            .collect();
+            AnswerDelayedEvents { raw, unclaimed }
+        });
         if let Some(wf) = place_priority_batch(state, batch, answer_delayed_events, events) {
             state.set_waiting_for(wf);
         }
@@ -1324,21 +1342,32 @@ pub(crate) fn retained_cost_events(state: &GameState) -> Vec<GameEvent> {
         .unwrap_or_default()
 }
 
+/// CR 603.2c: an SBA-choice answer's events as the boundary's delayed replay
+/// reads them: all of them, and those no delayed collector has claimed.
+struct AnswerDelayedEvents<'a> {
+    raw: &'a [GameEvent],
+    unclaimed: Vec<GameEvent>,
+}
+
 /// CR 603.3b: place a priority boundary's one batch, returning the prompt it
 /// opens. `answer_delayed_events` carries an SBA-choice answer's events, which
 /// select the `Any` delayed-trigger scope.
 fn place_priority_batch(
     state: &mut GameState,
     batch: Vec<triggers::PendingTriggerContext>,
-    answer_delayed_events: Option<&[GameEvent]>,
+    answer_delayed_events: Option<AnswerDelayedEvents<'_>>,
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
     if batch.is_empty() && answer_delayed_events.is_none() {
         return None;
     }
     let outcome = match answer_delayed_events {
-        Some(delayed) => triggers::process_collected_triggers_with_sba_answer_events(
-            state, batch, delayed, events,
+        Some(answer) => triggers::process_collected_triggers_with_sba_answer_events(
+            state,
+            batch,
+            answer.raw,
+            &answer.unclaimed,
+            events,
         ),
         None => triggers::process_collected_triggers_with_delayed_phase_events(
             state,
@@ -1507,7 +1536,8 @@ fn completed_priority_recipient(state: &GameState) -> Option<PlayerId> {
 /// The zone-change occurrences a paused logical zone-change owner retains for
 /// its own final settlement (CR 603.2c: collected once, by that owner). Under a
 /// merged permanent's linked component child this includes the announcing owner
-/// beneath it (CR 730.3).
+/// beneath it (CR 731.3), and a `ChangeZone` owner counts beneath the prompt its
+/// own move raised.
 pub(crate) fn retained_logical_zone_events(state: &GameState) -> Vec<GameEvent> {
     state
         .resolution_stack
