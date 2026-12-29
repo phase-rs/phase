@@ -1035,7 +1035,7 @@ pub fn prune_upkeep_step_casting_permissions(state: &mut GameState, active_playe
 /// `turns.rs::finish_enter_phase` at natural entry to the Untap phase, after
 /// the outgoing cleanup step's unspent mana has emptied (CR 500.5) and
 /// including after a paused drain, so a skipped untap step still ends them
-/// (CR 702.26m). A step an effect adds (CR 500.8–500.10) begins no turn.
+/// (CR 500.11). A step an effect adds (CR 500.8–500.10) begins no turn.
 ///
 /// CR 514.2 + CR 611.2a: also arms `UntilEndOfNextTurnOf` effects when their
 /// player's turn begins (rewriting to `UntilEndOfTurn`) and clears
