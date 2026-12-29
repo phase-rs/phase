@@ -171,6 +171,7 @@ mod end_combat_phase;
 mod endure_spirit_token;
 mod energy_counters_paid_or_lost;
 mod energy_keyed_per_seat;
+mod energy_paid_for_each;
 mod engine_b_event_subjects;
 #[cfg(feature = "proptest")]
 mod engine_invariants;
