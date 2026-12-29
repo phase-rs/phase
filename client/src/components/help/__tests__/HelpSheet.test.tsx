@@ -5,7 +5,9 @@ import i18n from "i18next";
 import { AdapterError, type EngineAdapter, type GameState, type WaitingFor } from "../../../adapter/types";
 import type { DownloadResult } from "../../../services/fileDownload";
 import { useGameStore } from "../../../stores/gameStore";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { useUiStore } from "../../../stores/uiStore";
+import { FlowHelpNudge } from "../FlowHelpNudge";
 import { HelpSheet } from "../HelpSheet";
 
 const { downloadCurrentReplay } = vi.hoisted(() => ({ downloadCurrentReplay: vi.fn() }));
@@ -193,5 +195,39 @@ describe("HelpSheet prompt summary for a watcher", () => {
 
     expect(screen.getByText("Choose whether to keep this opening hand or take a mulligan.")).toBeInTheDocument();
     expect(screen.queryByText("Waiting for another player to decide their opening hand.")).not.toBeInTheDocument();
+  });
+});
+
+describe("HelpSheet focus return", () => {
+  afterEach(() => {
+    cleanup();
+    useUiStore.setState({ helpSheetOpen: false });
+    usePreferencesStore.setState({ dismissedFlowHelpNudge: false });
+  });
+
+  it("falls back to the page focus target when the opener leaves as Help opens", () => {
+    useUiStore.setState({ helpSheetOpen: false });
+    usePreferencesStore.setState({ dismissedFlowHelpNudge: false });
+    const Harness = () => {
+      const dismissed = usePreferencesStore((s) => s.dismissedFlowHelpNudge);
+      const helpOpen = useUiStore((s) => s.helpSheetOpen);
+      return (
+        <div data-focus-fallback="" tabIndex={-1}>
+          {!dismissed && !helpOpen && <FlowHelpNudge />}
+          <HelpSheet />
+        </div>
+      );
+    };
+    const view = render(<Harness />);
+    const fallback = view.container.querySelector<HTMLElement>("[data-focus-fallback]")!;
+    const learn = screen.getByRole("button", { name: "Learn Flow" });
+    learn.focus();
+
+    fireEvent.click(learn);
+    expect(screen.getByRole("dialog", { name: "Help & Shortcuts" })).toBeInTheDocument();
+    expect(learn).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close help" }));
+    expect(fallback).toHaveFocus();
   });
 });

@@ -15,6 +15,7 @@ import { canExportAuthoritativeState, useGameStore } from "../../stores/gameStor
 import { useUiStore } from "../../stores/uiStore.ts";
 
 import { TroubleshootingDialog } from "./TroubleshootingDialog";
+import { isFocusTargetAvailable } from "../ui/focusTarget.ts";
 import { pressesOverHelp } from "./helpPresses.ts";
 
 type HelpSection = "Flow" | "Shortcuts" | "Recovery";
@@ -168,13 +169,18 @@ export function HelpSheet() {
 
   useEffect(() => {
     if (!open) return;
-    restoreFocusRef.current = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
+    restoreFocusRef.current =
+      document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null;
     requestAnimationFrame(() => searchRef.current?.focus());
 
     return () => {
-      restoreFocusRef.current?.focus();
+      const opener = restoreFocusRef.current;
+      const target = isFocusTargetAvailable(opener)
+        ? opener
+        : document.querySelector<HTMLElement>("[data-focus-fallback]");
+      if (isFocusTargetAvailable(target)) target.focus();
       restoreFocusRef.current = null;
     };
   }, [open]);
