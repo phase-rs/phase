@@ -1530,6 +1530,22 @@ describe("WasmAdapter", () => {
       expect(clearGameStateJs).not.toHaveBeenCalled();
     });
 
+    it("types a fallback refusal of an incompatible save by the engine's code", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const message = "Failed to restore GameState: RESTORE_INCOMPATIBLE_TAP_HISTORY: made by an earlier version";
+      const coded = () => { throw Object.assign(new Error(message), { code: "RESTORE_INCOMPATIBLE" }); };
+      const refusal = { name: "AdapterError", code: AdapterErrorCode.RESTORE_INCOMPATIBLE, message };
+
+      restoreGameStateJs.mockImplementationOnce(coded);
+      await expect(adapter.resumeLocalGame(state, [], () => true)).rejects.toMatchObject(refusal);
+      restoreGameStateJs.mockImplementationOnce(coded);
+      await expect(adapter.restoreState(state)).rejects.toMatchObject(refusal);
+
+      restoreGameStateJs.mockImplementationOnce(() => { throw message; });
+      await expect(adapter.resumeLocalGame(state, [], () => true)).rejects.not.toHaveProperty("code");
+    });
+
     it("checks the proven fallback installation in the reset queue before clearing", async () => {
       mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
       await adapter.initialize();

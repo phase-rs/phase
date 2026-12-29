@@ -94,6 +94,7 @@ import {
 } from "./engine-queries";
 import { isMemoryConstrainedDevice } from "../utils/device";
 import { classifyInitFailure } from "./init-envelope";
+import { isIncompatibleSaveRefusal } from "./restore-refusal";
 import { AiWorkerPool } from "./ai-worker-pool";
 import type { AiCardDataMode, AiPoolCardDbPlan } from "./card-db-subset";
 import {
@@ -2168,6 +2169,12 @@ interface MainThreadFallback {
 }
 
 function normalizeRestoreError(error: unknown): unknown {
+  if (error instanceof AdapterError) return error;
+  // The main-thread fallback throws the engine's own error; the worker client
+  // has already typed it.
+  if (isIncompatibleSaveRefusal(error)) {
+    return new AdapterError(AdapterErrorCode.RESTORE_INCOMPATIBLE, error.message, false);
+  }
   const message = error instanceof Error ? error.message : String(error);
   if (message === "restore_game_state refused: undo is disabled in multiplayer sessions") {
     return new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, message, false);

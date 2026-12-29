@@ -222,9 +222,10 @@ use self::subject::{
 };
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
-    bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, DamageRecipientBinding,
-    DemonstrativeObjectPin, PendingTrackedSet, PrintedActivationBody, PriorTriggerBodyTargets,
-    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
+    bind_controller_phrase, BlockItSubject, BodyScope, ChainPriorPublishers, ClauseChooser,
+    ConditionObjectAntecedent, DamageRecipientBinding, DemonstrativeObjectPin, PendingTrackedSet,
+    PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot, TrackedSetProducer,
+    TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -4151,7 +4152,7 @@ fn lower_whenever_event<'a>(
     inner_ctx.demonstrative_object_ref = anaphors.demonstrative_pin(&trigger_def);
     // An intervening "if" in a delayed body is read by the chain parser below,
     // so it does not take part in this pin.
-    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None, &effect_text.to_lowercase());
+    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None);
     inner_ctx.subject = Some(anaphors.subject);
     inner_ctx.condition_object_antecedent = source_pin
         .is_none()
@@ -8094,19 +8095,16 @@ pub(super) fn player_held_static_grant(
     }
 }
 
-/// CR 508.1c + CR 611.2a + CR 611.2c: Teyo, Geometric Tactician's [−2]: "Until
-/// your next turn, each player may attack only the nearest opponent in the last
-/// chosen direction and planeswalkers controlled by that opponent." A
-/// duration-bound directional attack restriction — grant the same
-/// `StaticMode::AttackOnlyNeighbor` static that Pramikon/Mystic Barrier print,
-/// but only until the controller's next turn (CR 611.2a: a continuous effect
-/// from a resolving ability lasts as long as stated by that ability, here the
-/// specified "until your next turn" duration — NOT a cleanup-step "until end of
-/// turn" effect, so CR 514.2 does not govern its expiry; CR 611.2c fixes the
-/// affected object set at the time the effect begins). The prefix strip
-/// discriminates the temporary grant from a printed static; the shared static
-/// authority (`parse_static_line`) does the actual line recognition so both
-/// wordings ("the chosen" / "the last chosen") flow through one parser.
+/// CR 508.1c + CR 611.2a + CR 611.2c + CR 113.7a: Teyo, Geometric Tactician's
+/// [−2]: "Until your next turn, each player may attack only the nearest opponent
+/// in the last chosen direction and planeswalkers controlled by that opponent."
+/// The `StaticMode::AttackOnlyNeighbor` static that Pramikon/Mystic Barrier
+/// print, held by the controller until their next turn. It changes the rules of
+/// combat, not any object's characteristics, so CR 611.2c fixes no object set
+/// and it outlives its source. The prefix strip discriminates the temporary
+/// grant from a printed static; the shared static authority (`parse_static_line`)
+/// does the line recognition, so both wordings ("the chosen" / "the last
+/// chosen") flow through one parser.
 fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     let (_, rest_orig) = nom_on_lower(tp.original, tp.lower, |input| {
         value((), tag::<_, _, OracleError<'_>>("until your next turn, ")).parse(input)
@@ -8117,35 +8115,12 @@ fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEf
         return None;
     }
 
-    let duration = Duration::UntilNextTurnOf {
-        player: PlayerScope::Controller,
-    };
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::GenericEffect {
-            static_abilities: vec![StaticDefinition::continuous()
-                .affected(TargetFilter::SelfRef)
-                .modifications(vec![ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
-                }])],
-            duration: Some(duration.clone()),
-            target: Some(TargetFilter::SelfRef),
-            end_cost: None,
-        },
-        distribute: None,
-        multi_target: None,
-        duration: Some(duration),
-        sub_ability: None,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    Some(player_held_static_grant(
+        static_def,
+        Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        }),
+    ))
 }
 
 /// CR 611.2a + CR 611.2c + CR 701.26a + CR 508.1f: "Until your next turn, those
@@ -8154,10 +8129,9 @@ fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEf
 /// "can't become tapped" continuous effect over the parent ability's chosen
 /// objects (the goaded creatures — `ParentTarget`), lifted only by attacker
 /// declaration (CR 508.1f: tapping a creature as it's declared an attacker isn't
-/// a cost). Modeled exactly like `try_parse_temporary_attack_only_neighbor` (a
-/// `GenericEffect` that grants a `StaticMode` static until the controller's next
-/// turn), except the subject is `ParentTarget` (the inherited goad targets) and
-/// the granted static is `StaticMode::CantTap`.
+/// a cost). Modeled as a `GenericEffect` that grants the `StaticMode::CantTap`
+/// static to `ParentTarget` (the inherited goad targets) until the controller's
+/// next turn.
 ///
 /// The subject phrase and the declared-as-attackers exemption are hand-rolled
 /// here rather than delegated to `parse_static_line`: "those creatures" →
@@ -18775,8 +18749,9 @@ fn fold_retained_type_into_animation(
         .iter_mut()
         .filter(|definition| static_changes_types(definition))
     {
-        // Appended, never prepended: a `SetCardTypes` before it would drop the
-        // retained type again.
+        // CR 205.1b: the sentence keeps every prior card type, not only the one
+        // it names. Prior creature types are still dropped (#12924).
+        animation::restore_added_card_types(&mut definition.modifications);
         for modification in &retained.modifications {
             if !definition.modifications.contains(modification) {
                 definition.modifications.push(modification.clone());
@@ -38833,12 +38808,24 @@ fn lower_subject_predicate_ast_body(
                     };
                 }
             }
-            // CR 509.3c + CR 120.1: under a bare "becomes blocked" condition
-            // "it" names the blocked attacker (`ParentTarget`, pinned by
-            // `trigger_object_pronoun_ref_for_condition`). `DamageSource` has no
-            // value naming that attacker, so "it deals N damage" would be dealt
-            // by the ability's source. Fail it closed instead.
-            if subject_is_unbindable_damage_source(&subject, &clause.effect, ctx) {
+            if subject_is_blocked_attacker_damage_source(&subject, &clause.effect, ctx) {
+                // CR 509.3c + CR 608.2k + CR 120.1: "it" is the blocked attacker,
+                // which the becomes-blocked event names as its triggering source. Only
+                // this trigger's own body resolves under that event.
+                if ctx.condition_object_antecedent
+                    == Some(ConditionObjectAntecedent::BlockedAttacker)
+                    && ctx.blocking_it_subject() == BlockItSubject::EventSubject
+                    && bind_damage_clause_source(
+                        &mut clause.effect,
+                        DamageSource::TriggeringSource,
+                        ObjectScope::EventSource,
+                    )
+                {
+                    return clause;
+                }
+                // A nearer chain object competes for "it", or a delayed body's own
+                // event does not name the attacker (CR 603.7): fail closed rather
+                // than let the ability's source deal the damage.
                 return unbindable_damage_source_clause(original_clause);
             }
             // CR 608.2c: Inject the subject's target into targeted effects that were
@@ -40139,10 +40126,11 @@ fn rebind_each_target_damage_amount(effect: &mut Effect, power_scope: ObjectScop
 }
 
 /// CR 509.3c + CR 120.1: true when the damage clause's subject is the bare
-/// "becomes blocked" condition's attacker ("it"), which no `DamageSource` value
-/// can name. Typed: the trigger condition's antecedent is the blocked attacker
-/// and the subject resolved to the matching `ParentTarget` pin.
-fn subject_is_unbindable_damage_source(
+/// "becomes blocked" condition's attacker ("it"). Typed: the trigger condition's
+/// antecedent is the blocked attacker, read from the trigger's own body or from a
+/// delayed body it creates, and the subject resolved to the matching
+/// `ParentTarget` pin.
+fn subject_is_blocked_attacker_damage_source(
     subject: &SubjectPhraseAst,
     effect: &Effect,
     ctx: &ParseContext,
@@ -40150,15 +40138,22 @@ fn subject_is_unbindable_damage_source(
     matches!(
         effect,
         Effect::DealDamage { .. } | Effect::DamageAll { .. } | Effect::DamageEachPlayer { .. }
-    ) && ctx.condition_object_antecedent
-        == Some(crate::parser::oracle_ir::context::ConditionObjectAntecedent::BlockedAttacker)
-        && matches!(ctx.object_pronoun_ref, Some(TargetFilter::ParentTarget))
+    ) && matches!(
+        ctx.condition_object_antecedent,
+        Some(
+            ConditionObjectAntecedent::BlockedAttacker
+                | ConditionObjectAntecedent::CreatingBlockedAttacker
+        )
+    ) && matches!(ctx.object_pronoun_ref, Some(TargetFilter::ParentTarget))
         && matches!(
             subject.target.as_ref().or(subject.affected.as_ref()),
             Some(TargetFilter::ParentTarget)
         )
 }
 
+/// The gap for a blocked-attacker damage clause whose "it" is not positively
+/// established as the attacker (`ParseContext::blocking_it_subject`), or whose
+/// own event does not name it (`ConditionObjectAntecedent::CreatingBlockedAttacker`).
 fn unbindable_damage_source_clause(original_clause: &str) -> ParsedEffectClause {
     parsed_clause(Effect::unimplemented(
         "blocked_attacker_damage_source",
@@ -50308,14 +50303,16 @@ fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition
         )
     };
 
-    // CR 608.2c + CR 701.24a: An ordinary all-player wheel lowers each private
-    // origin as a consecutive terminal-shuffle-suppressed move. Validate the
-    // complete marked chain before changing any target so an unrelated library
-    // move or concrete/anaphoric player target cannot be partially rebound.
+    // CR 608.2c + CR 701.24a + CR 701.24d: An ordinary all-player wheel lowers
+    // each named origin (hand, graveyard, or both) as a consecutive
+    // terminal-shuffle-suppressed move, and every player's library is shuffled
+    // even if that player had no cards there. Validate the complete marked chain
+    // before changing any target so an unrelated library move or
+    // concrete/anaphoric player target cannot be partially rebound.
     if !matches!(
         def.effect.as_ref(),
         Effect::ChangeZoneAll {
-            origin: Some(Zone::Hand),
+            origin: Some(_),
             destination: Zone::Library,
             target,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -50362,12 +50359,20 @@ fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition
                     *target = TargetFilter::ScopedPlayer;
                 }
                 if let Some(draw) = current.sub_ability.as_deref_mut() {
+                    // CR 608.2c + CR 109.5: "then draws" carries the "each player"
+                    // scope. "then you draw" is a step without it, so it stays the
+                    // controller's. A separate sentence resolves once after the loop,
+                    // so either target gives the controller the draw.
+                    let rebinds_draw = draw.player_scope == Some(PlayerFilter::All)
+                        || draw.sub_link == SubAbilityLink::SequentialSibling;
                     if let Effect::Draw {
                         count: QuantityExpr::Fixed { .. },
                         target,
                     } = draw.effect.as_mut()
                     {
-                        if matches!(target, TargetFilter::Controller | TargetFilter::Any) {
+                        if rebinds_draw
+                            && matches!(target, TargetFilter::Controller | TargetFilter::Any)
+                        {
                             *target = TargetFilter::ScopedPlayer;
                         }
                     }
@@ -52032,18 +52037,16 @@ fn choose_on_activation_as_any_one_color(effect: &mut Effect) {
 }
 
 /// CR 105.4 + CR 702.11d + CR 702.16: A grant of "protection/hexproof from the
-/// color of your choice" needs a color choice at resolution so the granting
-/// source carries a `ChosenAttribute::Color` for the layer applier to bake into
-/// the granted keyword (see the `chosen_color` pre-read in `game/layers.rs`,
-/// which resolves `Protection(ChosenColor)` / `HexproofFrom(ChosenColor)` from
-/// the source's chosen color). Cards in this class (Mother of Runes, Blessed
+/// color of your choice" needs a color choice at resolution, whose answer the
+/// grant latches when it is applied (`choose::resolution_chosen_color`, read by
+/// `effect::snapshot_transient_modifications`). Cards in this class (Mother of Runes, Blessed
 /// Breath, Aven Liberator) print the grant as a single clause with no separate
 /// "choose a color" sentence, so the parser must inject the choice.
 ///
 /// This mirrors `try_parse_become_choice`, which already emits
 /// `Choose(Color) -> sub_ability(AddChosenColor)` for "becomes the color of your
-/// choice": the `Choose` resolves first (storing the color on the source via
-/// `effects/choose.rs`), then the grant sub-ability bakes it in.
+/// choice": the `Choose` resolves first (`effects/choose.rs` records the
+/// answer), then the grant sub-ability uses it.
 ///
 /// Wraps a `GenericEffect` whose static modifications grant the chosen-color
 /// keyword into `Choose(Color) -> sub_ability(grant)`. Skips clauses already
@@ -52109,15 +52112,11 @@ fn wrap_in_color_choice(def: &mut AbilityDefinition) {
             // carries exact source authority into `WaitingFor::NamedChoice`;
             // answering it then routes through `bind_named_choice`, which writes
             // `ChosenAttribute::Color` onto the granting source and re-runs
-            // layers. The layer applier reads that color off the source
-            // (`game/layers.rs` `chosen_color` pre-read) to bake the grant's
-            // `Protection`/`HexproofFrom(ChosenColor)` into a concrete color.
-            // With `persist: false` no exact object persistence is granted, the source
-            // never gets a chosen color, and the grant resolves to a no-op
-            // (issue #4371). Matches `try_parse_become_choice`'s persisted
-            // `AddChosenColor` choice. The same `persist: true` is what makes
-            // `FilterProp::IsChosenColor` — a fail-closed read of the source's
-            // `ChosenAttribute::Color` — able to match anything at all.
+            // layers. A grant latches this resolution's answer
+            // (`choose::resolution_chosen_color`) and does not depend on
+            // persistence. An object filter's `FilterProp::IsChosenColor` does:
+            // it is a fail-closed read of the source's `ChosenAttribute::Color`,
+            // so without `persist: true` it matches nothing.
             persist: true,
             selection: crate::types::ability::TargetSelectionMode::Chosen,
         }),
@@ -52393,8 +52392,8 @@ fn refuse_printed_color_choice(def: &mut AbilityDefinition, name: &str, fragment
 }
 
 /// CR 105.4 + CR 702.16 + CR 702.11d: supply the colour choice a
-/// `Protection`/`HexproofFrom(ChosenColor)` grant needs, so the source carries a
-/// chosen colour for the layer applier to bake in.
+/// `Protection`/`HexproofFrom(ChosenColor)` grant needs, so the grant has an
+/// answer to latch when it is applied (`choose::resolution_chosen_color`).
 ///
 /// CR 607.2d: linkage is OBJECT-scoped, not chain-scoped. `parent_is_color_choice`
 /// answers "a colour choice already stands in THIS chain"; `injected` answers the
@@ -55797,6 +55796,20 @@ struct SearchDeliveryEvidence {
     actor: SearchActorCarry,
     /// The put's parsed entry counters; empty for the search and the shuffle.
     entry_counters: Vec<(CounterType, QuantityExpr)>,
+}
+
+// CR 608.2c: "that token" must come from the instruction just before the copy.
+fn copy_producer<'a>(clauses: &[&'a ClauseIr]) -> Option<&'a Effect> {
+    let [copy, producer, ..] = clauses else {
+        return None;
+    };
+    (matches!(copy.parsed.effect, Effect::CopySpell { .. })
+        && copy.disposition.is_plain_emit()
+        && is_plain_effect_clause(copy)
+        && producer.boundary == Some(ClauseBoundary::Then)
+        && producer.disposition.is_plain_emit()
+        && is_plain_effect_clause(producer))
+    .then_some(&producer.parsed.effect)
 }
 
 fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
@@ -63594,11 +63607,12 @@ fn parse_effect_chain_ir_body(
             let mut followup_continuation = effective_prev_effect
                 .as_ref()
                 .and_then(|eff| {
-                    sequence::parse_followup_continuation_ast_with_search_destination(
+                    sequence::parse_followup_continuation_ast_with_provenance(
                         normalized_text,
                         eff,
                         ctx,
                         effective_prev_is_search_destination_exile,
+                        copy_producer(&non_absorbed),
                     )
                     .or_else(|| {
                         let previous = *non_absorbed.first()?;

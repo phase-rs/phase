@@ -22,7 +22,8 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, DelayedTriggerCondition, Effect, TargetFilter,
+    AbilityDefinition, AbilityKind, AttackRelationReading, DamageSource, DelayedTriggerCondition,
+    Effect, QuantityExpr, TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -443,8 +444,8 @@ fn delayed_body(text: &str) -> AbilityDefinition {
 }
 
 /// CR 509.3c + CR 608.2k: in a bare "becomes blocked" condition, "it" names the
-/// blocked attacker. The (blocker, attacker) event's `TriggeringSource` is the
-/// blocker, so the body binds `ParentTarget`, which resolves the attacker.
+/// blocked attacker. The body binds `ParentTarget`, which resolves the attacker
+/// the trigger event names.
 #[test]
 fn bare_becomes_blocked_it_binds_the_attacker_not_the_blocker() {
     let body = delayed_body(
@@ -559,15 +560,12 @@ fn has_unimplemented(def: &AbilityDefinition, gap: &str) -> bool {
 }
 
 /// CR 509.3c + CR 120.1: under a bare "becomes blocked" condition, "it deals N
-/// damage" names the blocked attacker as the damage source. No `DamageSource`
-/// value can name it, so the clause fails closed instead of being dealt by the
-/// Equipment. Reach guard: the trigger is a `BecomesBlocked` trigger whose
-/// "it" pin is live (a target-position "it" in the same shape binds
-/// `ParentTarget`, asserted by `bare_becomes_blocked_it_binds_the_attacker_not_the_blocker`).
+/// damage" names the blocked attacker as the damage source, which the trigger
+/// event names as its source: not the Equipment. The full printed text.
 #[test]
-fn bare_becomes_blocked_it_as_damage_source_fails_closed() {
+fn bare_becomes_blocked_it_as_damage_source_binds_the_attacker() {
     let parsed = engine::parser::oracle::parse_oracle_text(
-        "Equipped creature gets +1/+1.\nWhenever equipped creature becomes blocked, it deals 1 damage to defending player.\nEquip {1}",
+        "Equipped creature gets +1/+1.\nWhenever equipped creature becomes blocked, it deals 1 damage to defending player.\nEquip {1} ({1}: Attach to target creature you control. Equip only as a sorcery.)",
         "Tormentor's Helm",
         &["Equip".to_string()],
         &["Artifact".to_string()],
@@ -578,11 +576,22 @@ fn bare_becomes_blocked_it_as_damage_source_fails_closed() {
         .iter()
         .find(|t| t.mode == TriggerMode::BecomesBlocked)
         .expect("BecomesBlocked trigger");
-    let execute = trigger.execute.as_deref().expect("execute");
-    assert!(
-        has_unimplemented(execute, "blocked_attacker_damage_source"),
-        "{execute:?}"
+    assert_eq!(
+        *trigger.execute.as_deref().expect("execute").effect,
+        blocked_attacker_pings_defending_player()
     );
+}
+
+/// "It deals 1 damage to defending player", dealt by the event's attacker.
+fn blocked_attacker_pings_defending_player() -> Effect {
+    Effect::DealDamage {
+        amount: QuantityExpr::Fixed { value: 1 },
+        target: TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        },
+        damage_source: Some(DamageSource::TriggeringSource),
+        excess: None,
+    }
 }
 
 /// CR 701.23a: a search zone list with a leg outside the zone vocabulary is
@@ -631,44 +640,99 @@ fn printed_trigger_json(oracle: &str, name: &str, types: &[&str], subtypes: &[&s
     serde_json::to_string(&parsed.triggers).expect("serialize")
 }
 
-/// D7 rows: "it" as a damage source under a bare "becomes blocked" fails
-/// closed — in a conditional sub-clause (Ib Halfheart) and in "have it deal"
-/// (Laccolith Rig). Reach guard: each parses a `BecomesBlocked` trigger.
+/// D7 rows: "it" as a damage source under a bare "becomes blocked" binds the
+/// attacker in a conditional sub-clause (Ib Halfheart), with no gap left.
 #[test]
-fn blocked_attacker_damage_source_fails_closed_in_subclause_and_have_it_deal() {
-    for (name, oracle, types, subtypes) in [
-        (
-            "Ib Halfheart, Goblin Tactician",
-            "Whenever another Goblin you control becomes blocked, sacrifice it. If you do, it deals 4 damage to each creature blocking it.\nSacrifice two Mountains: Create two 1/1 red Goblin creature tokens.",
-            &["Creature"][..],
-            &["Goblin", "Advisor"][..],
-        ),
-        (
-            "Laccolith Rig",
-            "Enchant creature\nWhenever enchanted creature becomes blocked, you may have it deal damage equal to its power to target creature. If you do, the first creature assigns no combat damage this turn.",
-            &["Enchantment"][..],
-            &["Aura"][..],
-        ),
-    ] {
-        let json = printed_trigger_json(oracle, name, types, subtypes);
-        assert!(json.contains("\"BecomesBlocked\""), "{name}: {json}");
-        assert!(
-            json.contains("\"blocked_attacker_damage_source\""),
-            "{name}: {json}"
-        );
-    }
+fn blocked_attacker_damage_source_binds_in_a_subclause() {
+    let json = printed_trigger_json(
+        "Whenever another Goblin you control becomes blocked, sacrifice it. If you do, it deals 4 damage to each creature blocking it.\nSacrifice two Mountains: Create two 1/1 red Goblin creature tokens.",
+        "Ib Halfheart, Goblin Tactician",
+        &["Creature"],
+        &["Goblin", "Advisor"],
+    );
+    assert!(json.contains("\"BecomesBlocked\""), "{json}");
+    assert!(json.contains("\"DamageAll\""), "{json}");
+    assert!(
+        json.contains("\"damage_source\":\"TriggeringSource\""),
+        "{json}"
+    );
+    assert!(!json.contains("\"Unimplemented\""), "{json}");
+}
+
+/// D7 rows: "have it deal" (Laccolith Rig) binds the attacker too; the separate
+/// "the first creature assigns no combat damage" clause stays its own gap.
+#[test]
+fn blocked_attacker_damage_source_binds_in_have_it_deal() {
+    let json = printed_trigger_json(
+        "Enchant creature\nWhenever enchanted creature becomes blocked, you may have it deal damage equal to its power to target creature. If you do, the first creature assigns no combat damage this turn.",
+        "Laccolith Rig",
+        &["Enchantment"],
+        &["Aura"],
+    );
+    assert!(json.contains("\"BecomesBlocked\""), "{json}");
+    assert!(json.contains("\"DealDamage\""), "{json}");
+    assert!(
+        !json.contains("\"blocked_attacker_damage_source\""),
+        "{json}"
+    );
+    assert!(json.contains("\"unrecognized_clause_head\""), "{json}");
 }
 
 /// D7, delayed-synthetic row (labelled synthetic: no printed card has this
-/// shape): the same predicate fails a delayed body closed.
+/// shape): a delayed body under the same condition grammar binds alike.
 #[test]
-fn synthetic_delayed_blocked_attacker_damage_source_fails_closed() {
+fn synthetic_delayed_blocked_attacker_damage_source_binds_the_attacker() {
     let body = delayed_body(
         "Until end of turn, whenever a creature becomes blocked, it deals 1 damage to defending player.",
     );
+    assert_eq!(*body.effect, blocked_attacker_pings_defending_player());
+}
+
+/// CR 603.7 + CR 120.1: a phase-delayed body under a bare "becomes blocked"
+/// trigger fires on a later event that does not name the attacker, so "it deals
+/// N damage" stays an honest gap rather than damage dealt by the Equipment.
+/// Synthetic: no printed card has this shape. The nearest is Sawtooth Ogre, whose
+/// "at end of combat" damage names the Ogre itself.
+#[test]
+fn synthetic_phase_delayed_blocked_attacker_damage_source_fails_closed() {
+    for oracle in [
+        "Whenever equipped creature becomes blocked, at end of combat, it deals 1 damage to defending player.",
+        "Whenever equipped creature becomes blocked, it deals 1 damage to defending player at end of combat.",
+    ] {
+        let json = printed_trigger_json(
+            oracle,
+            "Phase Delayed Probe",
+            &["Artifact"],
+            &["Equipment"],
+        );
+        assert!(json.contains("\"BecomesBlocked\""), "{oracle}: {json}");
+        assert!(json.contains("\"CreateDelayedTrigger\""), "{oracle}: {json}");
+        assert!(
+            json.contains("\"blocked_attacker_damage_source\""),
+            "{oracle}: {json}"
+        );
+        assert!(!json.contains("\"DealDamage\""), "{oracle}: {json}");
+    }
+}
+
+/// CR 109.5 + CR 701.21a: "sacrifice it at end of combat" tells you, not the
+/// attacker's controller at that time, to sacrifice the blocked attacker.
+/// `TriggeringSource` keeps you as the instructed player; `ParentTarget` would let
+/// a new controller sacrifice it. Synthetic: no printed card has this shape; the
+/// nearest is Ib Halfheart, whose "sacrifice it" is not delayed.
+#[test]
+fn synthetic_phase_delayed_blocked_attacker_sacrifice_is_yours() {
+    let json = printed_trigger_json(
+        "Whenever another Goblin you control becomes blocked, sacrifice it at end of combat.",
+        "Phase Delayed Sacrifice Probe",
+        &["Creature"],
+        &["Goblin"],
+    );
+    assert!(json.contains("\"BecomesBlocked\""), "{json}");
+    assert!(json.contains("\"CreateDelayedTrigger\""), "{json}");
     assert!(
-        has_unimplemented(&body, "blocked_attacker_damage_source"),
-        "{body:?}"
+        json.contains("\"type\":\"Sacrifice\",\"target\":{\"type\":\"TriggeringSource\"}"),
+        "{json}"
     );
 }
 

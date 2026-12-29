@@ -110,6 +110,7 @@ import type {
 } from "./generated/interaction";
 import type { BracketDeckRequest, BracketEstimateRequest } from "../types/bracketEstimate";
 import { classifyInitFailure, type InitFailure } from "./init-envelope";
+import { isIncompatibleSaveRefusal } from "./restore-refusal";
 import { ENGINE_QUERIES, runEngineQuery, type EngineQueryName } from "./engine-queries";
 import { StateCodecRuntime } from "./state-codec-runtime";
 
@@ -266,6 +267,7 @@ type EngineResponse =
       message: string;
       bracketViolation?: true;
       engineOccupied?: true;
+      restoreIncompatible?: true;
       actionRejection?: ActionRejection;
     };
 
@@ -1125,6 +1127,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
     }
   } catch (err) {
+    if (isIncompatibleSaveRefusal(err)) {
+      respond({ type: "error", id: msg.id, message: err.message, restoreIncompatible: true });
+      return;
+    }
     error(msg.id, err instanceof Error ? err.message : String(err));
   }
 };

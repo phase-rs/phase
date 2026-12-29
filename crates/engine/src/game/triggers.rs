@@ -267,10 +267,15 @@ pub struct ConsumedTriggerEventOccurrence {
     pub scope: ConsumedTriggerEventScope,
 }
 
-/// CR 603.7b: delayed watchers offered a departure before its final claim.
+/// CR 603.7b: which zone changes an `AllCollectors` claim first offers to
+/// every installed delayed trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DelayedDepartureHandoff {
-    PinnedOnly,
+    /// All but battlefield entries. A resumed owner's entries have their own
+    /// single offer (entry custody, or
+    /// `collect_logical_zone_entry_delayed_observers`).
+    AllButEntries,
+    /// Every zone change being claimed.
     AllWatchers,
 }
 
@@ -6899,6 +6904,7 @@ pub(super) fn tap_mana_frame_left_occurrence(
     start: usize,
 ) -> bool {
     unclaimed_mana_frame_events(state, events, start)
+        .delayed
         .events
         .iter()
         .filter(|event| {
@@ -7087,9 +7093,9 @@ pub(super) fn resolve_tap_mana_triggers_inline(
 fn collect_mana_frame_triggers(
     state: &mut GameState,
     events: &[GameEvent],
-    unclaimed: Option<&UnclaimedTriggerEvents>,
+    unclaimed: Option<&UnclaimedManaFrame>,
 ) -> (Vec<AcceptedTriggeredMana>, Vec<PendingTriggerContext>) {
-    let ordinary_events = unclaimed.map_or(events, |batch| batch.events.as_slice());
+    let ordinary_events = unclaimed.map_or(events, |frame| frame.ordinary.as_slice());
     let seed = collect_triggers_for_batch(state, ordinary_events);
     let (collected, _) = collect_pending_and_delayed_triggers_reporting_terminalized(
         state,
@@ -7097,9 +7103,16 @@ fn collect_mana_frame_triggers(
         events,
         DelayedTriggerEventScope::Any,
         None,
-        unclaimed,
+        unclaimed.map(|frame| &frame.delayed),
     );
     partition_collected_mana_frame_contexts(state, collected.contexts)
+}
+
+/// The unclaimed suffix of one mana frame, per collector: a claim can hide an
+/// occurrence from ordinary triggers alone.
+struct UnclaimedManaFrame {
+    ordinary: Vec<GameEvent>,
+    delayed: UnclaimedTriggerEvents,
 }
 
 /// CR 603.2c: the logical owner already observed claimed deaths for pinned
@@ -7108,18 +7121,22 @@ fn unclaimed_mana_frame_events(
     state: &GameState,
     events: &[GameEvent],
     events_before: usize,
-) -> UnclaimedTriggerEvents {
-    let mut unclaimed = unclaimed_trigger_events_from(
-        events,
-        events_before,
-        TriggerCollectionRequester::Delayed,
-        &state.consumed_before_priority_trigger_events,
-    );
+) -> UnclaimedManaFrame {
+    let unclaimed_by = |requester| {
+        unclaimed_trigger_events_from(
+            events,
+            events_before,
+            requester,
+            &state.consumed_before_priority_trigger_events,
+        )
+    };
+    let ordinary = unclaimed_by(TriggerCollectionRequester::Ordinary).events;
+    let mut delayed = unclaimed_by(TriggerCollectionRequester::Delayed);
     // Claims were matched against the full buffer. The matcher uses the suffix.
-    for position in &mut unclaimed.positions {
+    for position in &mut delayed.positions {
         *position -= events_before;
     }
-    unclaimed
+    UnclaimedManaFrame { ordinary, delayed }
 }
 
 /// CR 603.2 + CR 603.3b: collect the normal and delayed triggers of the
@@ -8939,15 +8956,16 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority(
     state: &mut GameState,
     group: &LogicalZoneChangeGroup,
     events: &[GameEvent],
-    scope: ConsumedTriggerEventScope,
 ) {
     mark_logical_zone_events_consumed_before_priority_for(
         state,
         group,
         events,
         EntryOccurrenceCollector::Owner,
-        scope,
-        DelayedDepartureHandoff::PinnedOnly,
+        ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+        // An ordinary-only claim offers nothing: the post-action delayed scan
+        // still reads these events.
+        DelayedDepartureHandoff::AllButEntries,
     );
 }
 
@@ -8994,6 +9012,32 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
         .filter(|event| owner_collects_occurrence(collector, event))
         .cloned()
         .collect();
+    // CR 603.10a + CR 603.2g: a departure that a co-departing suppressor
+    // (Hushbringer) suppressed stays hidden from delayed triggers too: the
+    // post-action scan reads the live board, where that suppressor is gone. A
+    // suppressor with a trigger-source filter depends on the watcher, so it is
+    // not decided here (passing no trigger source skips it). A group without a
+    // latch keeps the plain scope.
+    let suppressors = (scope == ConsumedTriggerEventScope::OrdinaryCollectorsOnly)
+        .then(|| group.immediately_before_latches().ok())
+        .flatten()
+        .map(|(_, suppressors)| suppressors);
+    let claim_scope = |event: &GameEvent| {
+        let suppressed = battlefield_entry_key(event).is_none()
+            && suppressors.is_some_and(|suppressors| {
+                event_is_suppressed_by_static_triggers_cached(
+                    state,
+                    event,
+                    None,
+                    &latched_suppress_trigger_statics(suppressors, event),
+                )
+            });
+        if suppressed {
+            ConsumedTriggerEventScope::AllCollectors
+        } else {
+            scope
+        }
+    };
     let occurrences: Vec<_> = events
         .iter()
         .enumerate()
@@ -9011,7 +9055,7 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
                     ConsumedTriggerEventOccurrence {
                         event: event.clone(),
                         occurrence: trigger_event_occurrence(events, index),
-                        scope,
+                        scope: claim_scope(event),
                     }
                 })
         })
@@ -9022,85 +9066,54 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
         })
         .collect();
     if scope == ConsumedTriggerEventScope::AllCollectors {
-        // CR 603.7b + CR 603.10a: preserve the shared pinned-only seam;
-        // sole-collector SBA/merged owners offer every installed watcher.
-        match delayed_handoff {
-            DelayedDepartureHandoff::PinnedOnly => {
-                let mut deaths = Vec::new();
-                let mut pins = HashSet::new();
-                for claim in &occurrences {
-                    if matches!(
-                        claim.event,
-                        GameEvent::ZoneChanged {
-                            to: Zone::Graveyard,
-                            ..
-                        }
-                    ) {
-                        if let Some(pin) = recorded_battlefield_departure_pin(&claim.event) {
-                            pins.insert(pin);
-                            deaths.push(claim.event.clone());
-                        }
-                    }
-                }
-                if !deaths.is_empty() {
-                    let (_, suppressors) = group
-                        .immediately_before_latches()
-                        .expect("completed departure owner must have an immediately-before latch");
-                    let matched = collect_matching_delayed_triggers_with(
-                        state,
-                        &deaths,
-                        DelayedTriggerEventScope::Any,
-                        AsEntersRollScan::Held,
-                        Some(suppressors),
-                        Some(&|delayed| {
-                            departure_watch(delayed).is_some_and(|pin| pins.contains(&pin))
-                        }),
-                        None,
-                    );
-                    resolve_and_apply_trigger_collection(
-                        state,
-                        ResolvedTriggerCollection::DeferPending {
-                            contexts: matched.contexts,
-                        },
-                    )
-                    .expect("logical departure trigger collection must have a live cause");
-                }
-            }
-            DelayedDepartureHandoff::AllWatchers => {
-                // CR 603.2c: offer each occurrence once. Origin-agnostic
-                // watchers still see individual merged-component arrivals.
-                let zone_changes: Vec<_> = occurrences
-                    .iter()
-                    .map(|claim| claim.event.clone())
-                    .filter(|event| {
-                        !claimed_for_delayed_watchers(
-                            event,
-                            &state.consumed_before_priority_trigger_events,
-                        )
-                    })
-                    .collect();
-                if !zone_changes.is_empty() {
-                    let (_, suppressors) = group
-                        .immediately_before_latches()
-                        .expect("completed departure owner must have an immediately-before latch");
-                    let matched = collect_matching_delayed_triggers_with(
-                        state,
-                        &zone_changes,
-                        DelayedTriggerEventScope::Any,
-                        AsEntersRollScan::Held,
-                        Some(suppressors),
-                        None,
-                        None,
-                    );
-                    resolve_and_apply_trigger_collection(
-                        state,
-                        ResolvedTriggerCollection::DeferPending {
-                            contexts: matched.contexts,
-                        },
-                    )
-                    .expect("logical departure trigger collection must have a live cause");
-                }
-            }
+        // CR 603.6c + CR 603.7b + CR 603.10a: a claim that hides departures
+        // from delayed triggers offers them to every installed watcher first.
+        let offered: Vec<_> = match delayed_handoff {
+            // Read the group, not the buffer: a move held across a pause may
+            // not be in this action's buffer.
+            DelayedDepartureHandoff::AllButEntries => group
+                .all_origin_occurrences
+                .iter()
+                .map(|occurrence| &occurrence.event)
+                .filter(|event| {
+                    owner_collects_occurrence(collector, event)
+                        && battlefield_entry_key(event).is_none()
+                })
+                .cloned()
+                .collect(),
+            // CR 603.2c: offer each occurrence once. Origin-agnostic
+            // watchers still see individual merged-component arrivals.
+            DelayedDepartureHandoff::AllWatchers => occurrences
+                .iter()
+                .map(|claim| claim.event.clone())
+                .collect(),
+        };
+        let zone_changes: Vec<_> = offered
+            .into_iter()
+            .filter(|event| {
+                !claimed_for_delayed_watchers(event, &state.consumed_before_priority_trigger_events)
+            })
+            .collect();
+        if !zone_changes.is_empty() {
+            let (_, suppressors) = group
+                .immediately_before_latches()
+                .expect("completed departure owner must have an immediately-before latch");
+            let matched = collect_matching_delayed_triggers_with(
+                state,
+                &zone_changes,
+                DelayedTriggerEventScope::Any,
+                AsEntersRollScan::Held,
+                Some(suppressors),
+                None,
+                None,
+            );
+            resolve_and_apply_trigger_collection(
+                state,
+                ResolvedTriggerCollection::DeferPending {
+                    contexts: matched.contexts,
+                },
+            )
+            .expect("logical departure trigger collection must have a live cause");
         }
     }
     resolve_and_apply_trigger_collection(
@@ -18644,7 +18657,7 @@ pub(crate) fn collect_mana_action_trigger_batch(
 fn settle_collected_mana_action_triggers(
     state: &mut GameState,
     raw_batch: &[GameEvent],
-    unclaimed: Option<&UnclaimedTriggerEvents>,
+    unclaimed: Option<&UnclaimedManaFrame>,
     outer_resume: crate::types::game_state::ManaTriggerFixedPointResume,
 ) -> Option<WaitingFor> {
     // The dispatch buffer is frame-local, exactly as baseline `process_triggers`
@@ -21505,9 +21518,10 @@ pub(crate) fn filter_consumed_trigger_events(
 ///    only after `drain_pending_batch_deliveries` has moved it out and
 ///    re-assembled it, so its ordinals use a re-ordered buffer. See the warning
 ///    on [`filter_consumed_trigger_events_from`]. Staged ChangeZone and Destroy
-///    population completions claim ordinary collectors only; legacy drains and
-///    the shared synchronous arm of `move_arranged_batch_then` claim all
-///    collectors. Its callers are `move_owner_arranged_batch_then`,
+///    population completions and the shared synchronous arm of
+///    `move_arranged_batch_then` claim ordinary collectors only; legacy drains
+///    claim all collectors, after offering the departures to delayed triggers.
+///    That arm's callers are `move_owner_arranged_batch_then`,
 ///    `move_objects_simultaneously_then`, and `move_component_batch_then`.
 /// 2. `state.deferred_triggers` — the `ZoneChanged` values carried by contexts
 ///    that [`complete_logical_zone_trigger_collection`] and
@@ -24782,6 +24796,7 @@ pub(crate) fn process_collected_triggers_with_delayed_phase_events(
         state,
         normal_pending,
         delayed_events,
+        delayed_events,
         DelayedTriggerEventScope::PhaseChangedOnly,
         None,
         events_out,
@@ -24800,6 +24815,7 @@ pub(crate) fn process_collected_triggers_with_delayed_events(
         state,
         normal_pending,
         delayed_events,
+        delayed_events,
         DelayedTriggerEventScope::Any,
         None,
         events_out,
@@ -24808,17 +24824,22 @@ pub(crate) fn process_collected_triggers_with_delayed_events(
 
 /// CR 603.2c: pinned death watchers already observed the answer in the
 /// claimed-event-aware priority scan or at the logical owner's handoff.
-/// Preserve the answer replay for legacy delayed watchers.
+/// Preserve the answer replay for legacy delayed watchers, over
+/// `unclaimed_events` only: the occurrences of the answer no delayed collector
+/// has claimed. Reflexive triggers still expire against all of `answer_events`
+/// (CR 603.12).
 pub(crate) fn process_collected_triggers_with_sba_answer_events(
     state: &mut GameState,
     normal_pending: Vec<PendingTriggerContext>,
-    delayed_events: &[GameEvent],
+    answer_events: &[GameEvent],
+    unclaimed_events: &[GameEvent],
     events_out: &mut Vec<GameEvent>,
 ) -> TriggerBatchOutcome {
     process_collected_triggers_with_delayed_events_scoped(
         state,
         normal_pending,
-        delayed_events,
+        unclaimed_events,
+        answer_events,
         DelayedTriggerEventScope::Any,
         Some(&|delayed| departure_watch(delayed).is_none()),
         events_out,
@@ -24829,6 +24850,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
     state: &mut GameState,
     normal_pending: Vec<PendingTriggerContext>,
     delayed_events: &[GameEvent],
+    closing_events: &[GameEvent],
     delayed_scope: DelayedTriggerEventScope,
     admits_watcher: Option<&dyn Fn(&DelayedTrigger) -> bool>,
     events_out: &mut Vec<GameEvent>,
@@ -24852,7 +24874,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
         None,
     )
     .0;
-    terminalize_unmatched_reflexives_for_closed_batch(state, delayed_events, delayed_scope);
+    terminalize_unmatched_reflexives_for_closed_batch(state, closing_events, delayed_scope);
 
     // CR 603.3b (issue #770 cluster): a truly-empty batch for *this* event
     // must still surface an orphaned `pending_trigger`/`deferred_triggers`
@@ -24976,6 +24998,7 @@ pub(crate) fn process_triggers_with_delayed_declaration_events(
         process_collected_triggers_with_delayed_events_scoped(
             state,
             pending,
+            &delayed_events,
             &delayed_events,
             DelayedTriggerEventScope::DeclarationSettlement,
             None,
@@ -42583,6 +42606,20 @@ pub mod tests {
         (state, a, b, group, events)
     }
 
+    /// A recurring "whenever ... changes zones this turn" watcher, which is
+    /// offered every occurrence of a batch.
+    fn watch_every_zone_change(state: &mut GameState) {
+        let source = state.delayed_triggers[0].source_id;
+        let latched = trigger_source_context_for_latch(state, &state.objects[&source]);
+        state.delayed_triggers[0].ability.trigger_source = Some(latched);
+        state.delayed_triggers[0].condition = DelayedTriggerCondition::WheneverEvent {
+            trigger: Box::new(crate::types::ability::TriggerDefinition::new(
+                crate::types::triggers::TriggerMode::ChangesZone,
+            )),
+            expiry: crate::types::ability::WheneverEventExpiry::EndOfTurn,
+        };
+    }
+
     /// CR 603.2c + CR 603.7b: offer only previously unclaimed occurrences.
     #[test]
     fn all_collectors_handoff_skips_a_claimed_departure_and_fires_the_fresh_one() {
@@ -42617,20 +42654,55 @@ pub mod tests {
         assert!(matches!(event, GameEvent::ZoneChanged { object_id, .. } if *object_id == b));
     }
 
-    /// CR 603.7b: the shared seam does not collect an unpinned duration watcher.
+    /// CR 603.6c + CR 603.7b: a claim that hides departures from delayed
+    /// triggers offers them to every installed watcher, once.
     #[test]
-    fn shared_all_collectors_handoff_does_not_fire_an_unpinned_watcher() {
+    fn all_but_entries_handoff_offers_departures_to_every_watcher() {
         let (mut state, _, _, group, events) = handoff_fixture();
+        watch_every_zone_change(&mut state);
+        for _ in 0..2 {
+            mark_logical_zone_events_consumed_before_priority_for(
+                &mut state,
+                &group,
+                &events,
+                EntryOccurrenceCollector::Owner,
+                ConsumedTriggerEventScope::AllCollectors,
+                DelayedDepartureHandoff::AllButEntries,
+            );
+            assert_eq!(state.deferred_triggers.len(), 2);
+        }
+    }
+
+    /// CR 603.7b: a resumed owner's entries have their own single offer, so
+    /// the departure claim offers the departure only.
+    #[test]
+    fn all_but_entries_handoff_leaves_battlefield_entries_to_their_own_offer() {
+        let (mut state, a, _, _, _) = handoff_fixture();
+        watch_every_zone_change(&mut state);
+        let entrant = create_object(
+            &mut state,
+            CardId(99),
+            PlayerId(0),
+            "Entrant".to_string(),
+            Zone::Hand,
+        );
+        let mut group = allocate_logical_zone_change_group(
+            &mut state,
+            &ZoneChangeAnnouncement::all(&[a, entrant], Zone::Graveyard),
+        );
+        let mut events = vec![];
+        crate::game::zones::move_to_zone(&mut state, a, Zone::Graveyard, &mut events);
+        crate::game::zones::move_to_zone(&mut state, entrant, Zone::Battlefield, &mut events);
+        group.append_delivery_events(&events).unwrap();
         mark_logical_zone_events_consumed_before_priority_for(
             &mut state,
             &group,
             &events,
             EntryOccurrenceCollector::Owner,
             ConsumedTriggerEventScope::AllCollectors,
-            DelayedDepartureHandoff::PinnedOnly,
+            DelayedDepartureHandoff::AllButEntries,
         );
-        assert!(state.deferred_triggers.is_empty());
-        assert_eq!(state.delayed_triggers.len(), 1);
+        assert_eq!(state.deferred_triggers.len(), 1);
     }
 
     #[test]
@@ -62777,6 +62849,7 @@ pub mod tests {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: "Jhoira".to_string(),
             public_source_name: Default::default(),
             bound_actor: None,
@@ -63880,6 +63953,7 @@ pub mod tests {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: "Keyword Granter".to_string(),
             public_source_name: Default::default(),
             bound_actor: None,
@@ -64004,6 +64078,7 @@ pub mod tests {
                 end_permission: None,
                 granting_object: None,
                 duration_event_source: None,
+                chosen_direction: None,
                 source_name: "Grant source".to_string(),
                 public_source_name: Default::default(),
                 bound_actor: None,
@@ -64157,6 +64232,7 @@ pub mod tests {
                     end_permission: None,
                     granting_object: None,
                     duration_event_source: None,
+                    chosen_direction: None,
                     source_name: "Jhoira of the Ghitu".to_string(),
                     public_source_name: Default::default(),
                     bound_actor: None,

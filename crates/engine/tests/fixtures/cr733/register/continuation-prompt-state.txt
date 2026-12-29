@@ -166,22 +166,6 @@ active_simultaneous_entrants	phase	16g
 active_simultaneous_entrants	reachable_site_count	2
 active_simultaneous_entrants	reroute_site_ids	crates/engine/src/game/zone_pipeline.rs:1895:deliver_member:borrow
 active_simultaneous_entrants	reroute_site_ids	crates/engine/src/game/zone_pipeline.rs:1897:deliver_member:borrow
-chosen_color_this_resolution	authority_status	proposed_p2_seam
-chosen_color_this_resolution	census_site_count	3
-chosen_color_this_resolution	classification	proposed_authority
-chosen_color_this_resolution	command_family	Continuation/prompt state
-chosen_color_this_resolution	command_scopes	Continuation/prompt state	typed prompt/frame transition captures the exact active frame, answer, and return boundary.
-chosen_color_this_resolution	composition_policy	top-frame semantic transition only; use ResolutionStack top-only APIs and never reconstruct a prompt from an effect AST.
-chosen_color_this_resolution	excluded_clone_site_ids	-
-chosen_color_this_resolution	excluded_non_gamestate_site_ids	-
-chosen_color_this_resolution	final_authority	crate::game::effects::apply_resolution_prompt_transition (P2, new)
-chosen_color_this_resolution	owning_module	crates/engine/src/game/effects/mod.rs
-chosen_color_this_resolution	pause	no
-chosen_color_this_resolution	phase	16g
-chosen_color_this_resolution	reachable_site_count	2
-chosen_color_this_resolution	reroute_site_ids	crates/engine/src/game/effects/choose.rs:352:bind_named_choice:assign
-chosen_color_this_resolution	reroute_site_ids	crates/engine/src/game/effects/mod.rs:10878:resolve_ability_chain:assign
-chosen_color_this_resolution	reroute_site_ids	crates/engine/src/types/game_state.rs:25461:_gamestate_partition_is_total:destructure
 chosen_counter_kind_this_resolution	authority_status	proposed_p2_seam
 chosen_counter_kind_this_resolution	census_site_count	4
 chosen_counter_kind_this_resolution	classification	proposed_authority

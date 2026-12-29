@@ -31496,7 +31496,7 @@ mod tests {
             }
             if name == "Inspiring Statuary" && owner == P1 {
                 // Synthetic Assist check. This models the grant in Yume, Chronicler of
-                // Valor while the current card data applies Assist to Yume itself.
+                // Valor, which the parser doesn't read yet.
                 let mut fork = state.clone();
                 fork.objects
                     .get_mut(&id)

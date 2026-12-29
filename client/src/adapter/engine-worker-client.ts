@@ -81,6 +81,7 @@ type EngineResponse =
       message: string;
       bracketViolation?: true;
       engineOccupied?: true;
+      restoreIncompatible?: true;
       actionRejection?: unknown;
     };
 
@@ -157,9 +158,9 @@ export class EngineWorkerClient {
           if (entry) {
             this.pending.delete(msg.id);
             if (entry.timer) clearTimeout(entry.timer);
-            // Bracket violation and occupied-engine refusals are typed
-            // rejections so the caller can match by code rather than by string
-            // substring on the error message.
+            // Bracket violation, occupied-engine and incompatible-save refusals
+            // are typed rejections so the caller can match by code rather than
+            // by string substring on the error message.
             let err: Error;
             if ("actionRejection" in msg && isActionRejection(msg.actionRejection)) {
               err = actionRejectionError(msg.actionRejection);
@@ -179,6 +180,8 @@ export class EngineWorkerClient {
               err = new AdapterError(AdapterErrorCode.BRACKET_VIOLATION, msg.message, false);
             } else if (msg.engineOccupied) {
               err = new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, msg.message, false);
+            } else if (msg.restoreIncompatible) {
+              err = new AdapterError(AdapterErrorCode.RESTORE_INCOMPATIBLE, msg.message, false);
             } else {
               err = new Error(msg.message);
             }
