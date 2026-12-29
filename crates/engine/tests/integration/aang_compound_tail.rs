@@ -425,7 +425,7 @@ fn aang_accepts_full_upkeep_and_counters_source_before_damaging_both_opponents()
         assert!(state.objects[&id].counters(Reader::Outside).is_empty());
     }
     let counter_index = events.iter().position(|event| matches!(event,
-        GameEvent::CounterAdded { object_id, counter_type: CounterType::Plus1Plus1, count: 4, actor, instruction_lead: _ } if *object_id == f.source && *actor == P0
+        GameEvent::CounterAdded { object_id, counter_type: CounterType::Plus1Plus1, count: 4, actor, instruction_lead: _, zone: _, battlefield_incarnation: _ } if *object_id == f.source && *actor == P0
     )).expect("source counters were added");
     let damages: Vec<_> = events
         .iter()
@@ -508,7 +508,7 @@ fn aang_impossible_transform_auto_declines_after_the_trigger_reaches_stack() {
     assert!(f.runner.state().objects[&f.source].back_face.is_none());
     let hand_before = f.runner.state().players[0].hand.len();
     let events = finish_upkeep(&mut f, None);
-    // CR 608.2d + CR 701.27c: an impossible transform cannot be chosen as a cost.
+    // CR 608.2d + CR 701.27d: an impossible transform cannot be chosen as a cost.
     assert_no_payoffs(&f, hand_before, &events);
 }
 
@@ -539,7 +539,7 @@ fn aang_stale_transform_auto_declines_after_a_response_changes_the_same_source()
         generation + 1
     );
     let events = finish_upkeep(&mut f, None);
-    // CR 701.27f + CR 608.2d: the stale transform cannot be chosen or fund its payoffs.
+    // CR 701.27g + CR 608.2d: the stale transform cannot be chosen or fund its payoffs.
     assert_eq!(f.runner.state().objects[&f.source].name, AVATAR);
     assert_eq!(f.runner.state().players[0].hand.len(), hand_before);
     assert_eq!(
@@ -677,7 +677,7 @@ fn counter_tail_failure_is_visible_in_full_activated_oracle_and_never_executes_a
         Some(&1)
     );
     assert!(outcome.events().iter().any(|event| matches!(event,
-        GameEvent::CounterAdded { object_id, counter_type: CounterType::Plus1Plus1, count: 1, actor, instruction_lead: _ }
+        GameEvent::CounterAdded { object_id, counter_type: CounterType::Plus1Plus1, count: 1, actor, instruction_lead: _, zone: _, battlefield_incarnation: _ }
             if *object_id == source && *actor == P0
     )));
     assert_terminal_resolution(outcome.state());
@@ -790,7 +790,7 @@ fn source_counter_lists_keep_all_entries_on_source_without_damage() {
         for kind in kinds {
             assert_eq!(counters.get(&CounterType::Keyword(kind)), Some(&1), "{oracle}: {kind:?}, {counters:?}, {:?}", outcome.events());
             assert!(outcome.events().iter().any(|event| matches!(event,
-                GameEvent::CounterAdded { object_id, counter_type, count: 1, actor, instruction_lead: _ }
+                GameEvent::CounterAdded { object_id, counter_type, count: 1, actor, instruction_lead: _, zone: _, battlefield_incarnation: _ }
                     if *object_id == source && *counter_type == CounterType::Keyword(kind) && *actor == P0
             )), "{oracle}: {kind:?}, {:?}", outcome.events());
         }
@@ -1028,7 +1028,7 @@ fn source_pronoun_damage_executes_after_list_counters_for_each_grammar_axis() {
                         obj.counters(Reader::Outside)
                     );
                     let counter_index = events.iter().position(|event| matches!(event,
-                        GameEvent::CounterAdded { object_id, counter_type, count: 1, actor, instruction_lead: _ }
+                        GameEvent::CounterAdded { object_id, counter_type, count: 1, actor, instruction_lead: _, zone: _, battlefield_incarnation: _ }
                             if *object_id == source && *counter_type == CounterType::Keyword(kind) && *actor == P0
                     )).unwrap_or_else(|| panic!("{oracle}: missing {kind:?} placement, counters: {:?}, events: {events:?}", obj.counters(Reader::Outside)));
                     // CR 608.2c: both actual counter placements precede the damage instruction.

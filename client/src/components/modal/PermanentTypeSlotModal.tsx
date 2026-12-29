@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { CoreType, GameAction, WaitingFor } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { CardTextboxPreview } from "./CardTextboxPreview.tsx";
@@ -11,7 +12,7 @@ type SlotChoice = Extract<WaitingFor, { type: "ChoosePermanentTypeSlot" }>;
 export function PermanentTypeSlotModal() {
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
 
   if (waitingFor?.type !== "ChoosePermanentTypeSlot") return null;
   if (!canActForWaitingState) return null;

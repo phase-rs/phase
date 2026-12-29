@@ -206,10 +206,10 @@ fn ran_and_shaw_trigger_condition_is_cast_and_graveyard_count() {
         conditions[0],
         TriggerCondition::WasCast {
             zone: None,
-            controller: None,
+            controller: Some(engine::types::ability::ControllerRef::You),
             owner: None,
         },
-        "first conjunct is the unscoped WasCast (you cast them)"
+        "CR 109.5: first conjunct scopes caster to ControllerRef::You ('if you cast them')"
     );
     match &conditions[1] {
         TriggerCondition::QuantityComparison {

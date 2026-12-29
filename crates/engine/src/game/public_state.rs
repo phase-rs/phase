@@ -25,6 +25,7 @@ pub fn finalize_rules_state(state: &mut GameState) {
     sync_priority_player_from_waiting_for(state);
     flush_layers(state);
     super::engine::refresh_equip_target_offer(state);
+    super::engine::withdraw_prohibited_tap_payment_offer(state);
 }
 
 /// Finalize display-only cached state before exposing state to consumers.
@@ -281,6 +282,9 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
     // these events can have stale display fields.
     for event in events {
         match event {
+            GameEvent::EmblemCreated { object_id, .. } => {
+                mark_public_state_object_dirty(state, *object_id);
+            }
             GameEvent::ZoneChanged {
                 object_id, to, from, ..
             } => {
@@ -369,7 +373,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
                 mark_public_state_player_dirty(state, *player_id);
                 mark_mana_display_dirty(state);
             }
-            // CR 702.140c + CR 730.2: a merge changes the surviving permanent's
+            // CR 702.140c + CR 731.2: a merge changes the surviving permanent's
             // displayed characteristics. `merge_object_onto` already marks
             // `layers_dirty` (Gate 1 caught it), but mark the merged object here
             // too so this arm is sound even if a future caller skips the full mark.
@@ -455,6 +459,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             GameEvent::PermanentSacrificed {
                 object_id,
                 player_id,
+                ..
             } => {
                 // The paired battlefield→graveyard `ZoneChanged` marks the object
                 // + battlefield display; mark the controlling player too.
@@ -526,6 +531,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             // field `derive_display_state` computes. Grouped explicitly (never
             // `_ => {}`) so a new event variant must be classified to compile.
             GameEvent::GameStarted
+            | GameEvent::LibraryPileDisclosed(_)
             | GameEvent::HiddenSearchViewed { .. }
             | GameEvent::ExtraTurnCreated { .. }
             // CR 701.17a: the milled object's display is already marked dirty by
@@ -543,14 +549,17 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             | GameEvent::StackPushed { .. }
             | GameEvent::AbilityTriggered { .. }
             | GameEvent::StackResolved { .. }
-            // CR 714.2: a notification consumed by triggers only; the chapter
+            // CR 715.2: a notification consumed by triggers only; the chapter
             // ability's own effects dirty whatever display state they touched.
             | GameEvent::SagaChapterAbilityResolved { .. }
             | GameEvent::GameOver { .. }
-            // CR 732.2: a halted-resolution notification dirties no display state.
+            // CR 733.2: a halted-resolution notification dirties no display state.
             | GameEvent::ResolutionHalted { .. }
             | GameEvent::ShortcutRepetition { .. }
             | GameEvent::SpellCountered { .. }
+            // Cast rollback updates the stack and invalidates affected layers.
+            // This notification needs no additional display invalidation.
+            | GameEvent::SpellCastCancelled { .. }
             | GameEvent::EffectResolved { .. }
             | GameEvent::Attached { .. }
             | GameEvent::Unattached { .. }
@@ -573,6 +582,8 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             | GameEvent::ReplacementApplied { .. }
             | GameEvent::DayNightChanged { .. }
             | GameEvent::CardsRevealed { .. }
+            // The explore's counter and card move carry their own events.
+            | GameEvent::Explored { .. }
             | GameEvent::ChosenNumbersRevealed { .. }
             | GameEvent::CombatDamageDealtToPlayer { .. }
             | GameEvent::PlayerEliminated { .. }
@@ -696,6 +707,9 @@ mod tests {
             step_bound_phase(&WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: Vec::new(),
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: Vec::new(),
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -770,6 +784,7 @@ mod tests {
                 pending: CombatTaxPending::Attack {
                     attacks: Vec::new(),
                     bands: Vec::new(),
+                    required_attackers: Vec::new(),
                 },
             }),
             None,
@@ -824,6 +839,16 @@ mod tests {
                 object_id: ObjectId(1),
                 valid_targets: Vec::new(),
                 purpose: Default::default(),
+            }),
+            None,
+        );
+        // CR 509.4: adding a blocking attacker resolves during any combat step
+        // (or later in the turn via an effect), not a turn-based action.
+        assert_eq!(
+            step_bound_phase(&WaitingFor::EntryBlockingAttackerChoice {
+                player: PlayerId(0),
+                object_id: ObjectId(1),
+                valid_attackers: Vec::new(),
             }),
             None,
         );
@@ -933,6 +958,7 @@ mod tests {
             is_cost_payment: false,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         finalize_rules_state(&mut state);
@@ -1295,6 +1321,8 @@ mod tests {
                 counter_type: CounterType::Generic("depletion".to_string()),
                 count: 1,
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             }],
         );
         // Direct observable of the fix: the marking layer raised the mana gate.

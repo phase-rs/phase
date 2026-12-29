@@ -25,6 +25,7 @@ import init, {
   get_ai_action_proposal,
   get_ai_action_proposal_with_diagnostics,
   get_ai_tactical_action_proposal,
+  get_ai_loop_key_proposal,
   get_ai_tactical_action_proposal_with_diagnostics,
   get_ai_action_proposal_from_scores,
   get_ai_action_proposal_from_scores_with_diagnostics,
@@ -107,6 +108,7 @@ import type {
 } from "./generated/interaction";
 import type { BracketDeckRequest, BracketEstimateRequest } from "../types/bracketEstimate";
 import { classifyInitFailure, type InitFailure } from "./init-envelope";
+import { isIncompatibleSaveRefusal } from "./restore-refusal";
 import { ENGINE_QUERIES, runEngineQuery, type EngineQueryName } from "./engine-queries";
 import { StateCodecRuntime } from "./state-codec-runtime";
 
@@ -178,6 +180,7 @@ type EngineRequest =
   | { type: "getAiActionProposal"; id: number; difficulty: string; playerId: number }
   | { type: "getAiActionProposalWithDiagnostics"; id: number; difficulty: string; playerId: number }
   | { type: "getAiTacticalActionProposal"; id: number; difficulty: string; playerId: number }
+  | { type: "getAiLoopKeyProposal"; id: number; seats: number[] }
   | { type: "getAiTacticalActionProposalWithDiagnostics"; id: number; difficulty: string; playerId: number }
   | { type: "getAiScoredCandidates"; id: number; difficulty: string; playerId: number; seed: number }
   | { type: "getAiActionProposalFromScores"; id: number; scoresJson: string; difficulty: string; playerId: number; seed: number }
@@ -255,6 +258,7 @@ type EngineResponse =
       message: string;
       bracketViolation?: true;
       engineOccupied?: true;
+      restoreIncompatible?: true;
       actionRejection?: ActionRejection;
     };
 
@@ -802,6 +806,11 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         break;
       }
 
+      case "getAiLoopKeyProposal": {
+        result(msg.id, get_ai_loop_key_proposal(Uint8Array.from(msg.seats)) ?? null);
+        break;
+      }
+
       case "getAiTacticalActionProposalWithDiagnostics": {
         result(msg.id, get_ai_tactical_action_proposal_with_diagnostics(msg.difficulty, msg.playerId) ?? null);
         break;
@@ -1100,6 +1109,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
     }
   } catch (err) {
+    if (isIncompatibleSaveRefusal(err)) {
+      respond({ type: "error", id: msg.id, message: err.message, restoreIncompatible: true });
+      return;
+    }
     error(msg.id, err instanceof Error ? err.message : String(err));
   }
 };

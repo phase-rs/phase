@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Coin flip events distinguish faces from wins or losses, and paused keep choices preserve the calling mode."
+}

@@ -121,11 +121,9 @@ fn setup_upkeep_curse(oracle: &str, name: &str) -> (GameRunner, ObjectId) {
 // Tests
 // ---------------------------------------------------------------------------
 
-/// Curse of the Pierced Heart — trigger-shape coverage only.
-/// The engine correctly matches the upkeep trigger condition and places the
-/// ability on the stack, but does not yet resolve the "deal 1 damage to
-/// enchanted player" effect. This test verifies the trigger fires; effect
-/// resolution coverage should be added once the engine supports it.
+/// Curse of the Pierced Heart — trigger-shape coverage only. The damage and
+/// its recipient choice are covered in
+/// `that_player_or_their_planeswalker_damage.rs`.
 #[test]
 fn curse_of_the_pierced_heart_trigger_shape() {
     let (mut runner, curse_id) =

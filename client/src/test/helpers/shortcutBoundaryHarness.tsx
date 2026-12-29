@@ -4,7 +4,7 @@ import { act, type ReactNode } from "react";
 
 import type { GameAction, GameState } from "../../adapter/types";
 import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
-import { type GameStore, useGameStore } from "../../stores/gameStore";
+import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -90,14 +90,11 @@ export function snapshotShortcutEnvironment(): () => void {
  * Seats the local player as seat 0 of an AI game in `gameState`, with the help
  * sheet and flex-layout edit mode closed so every shortcut is live.
  */
-export function setShortcutGameState(
-  gameState: GameState,
-  dispatch: GameStore["dispatch"],
-): void {
+export function setShortcutGameState(gameState: GameState): void {
   // The engine publishes who can cancel a request; the local seat's own armed
   // request is one it can cancel.
   const viewerInteraction = gameState.auto_pass?.[0] ? passTurnEnvelopes.plainOwnRequest.viewerInteraction : null;
-  setGameStoreForTest({ gameState, gameMode: "ai", dispatch, viewerInteraction });
+  setGameStoreForTest({ gameState, gameMode: "ai", viewerInteraction });
   act(() => {
     useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false, playerNames: new Map() });
     useUiStore.setState({ helpSheetOpen: false, flexEditMode: false });

@@ -156,7 +156,7 @@ Always format:
 cargo fmt --all
 ```
 
-Rust/engine/parser verification:
+Rust/engine/parser verification — choose the checks by the fix's risk, as in project-reference's [verification cadence](../skills/project-reference/SKILL.md#verification-cadence-risk-scaled); the full block below is for non-trivial engine or runtime fixes, and CI runs it on every push to a PR against `main`:
 
 ```bash
 if tilt get uiresource clippy >/dev/null 2>&1; then

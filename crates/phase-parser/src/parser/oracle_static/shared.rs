@@ -5,10 +5,14 @@ use super::anthem::{rewrite_self_pronoun_subject, PrintedSubject};
 use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
-use crate::parser::oracle_target::{filter_prop_names_non_battlefield_zone, is_object_host_filter};
+use crate::parser::oracle_target::{
+    attachment_kinds_filter_prop, filter_prop_names_non_battlefield_zone, is_object_host_filter,
+    parse_attachment_kind_disjunction,
+};
 use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
-use crate::types::ability::{BlockPairDirection, PlayerScope};
+use crate::types::ability::{cost_modifier_caster_scope, CostModifierCasterScope};
+use crate::types::ability::{BlockPairDirection, PlayerScope, ThisWayCause};
 use crate::types::source_zone::{
     collect_named_zones, prop_zone_truth, source_zone_truth, SourceZoneTruth,
 };
@@ -1062,6 +1066,9 @@ fn continuous_modification_dynamic_quantity_mut(
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -1082,7 +1089,7 @@ fn continuous_modification_dynamic_quantity_mut(
         // Granted object-hosted replacement: no dynamic magnitude.
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -1201,6 +1208,47 @@ pub(crate) fn collect_source_in_zones(
             out.push(zone);
         }
     }
+}
+
+/// CR 113.6b + CR 113.6c: separate the zones a printed gate says its ability
+/// functions in from the game-state condition it also states, for an ability
+/// whose definition carries the two apart (`ReplacementDefinition::active_zones`
+/// and its `condition`). A conjunct states zones when the source's zone alone
+/// decides it in every zone. A conjunct that mixes a zone test with a game-state
+/// test ("in your graveyard or it's your turn") is not split: it stays in the
+/// residual condition for the caller to accept or decline.
+///
+/// `None` when the stated zones contradict each other, so the ability would
+/// function nowhere.
+pub(crate) fn split_functional_zones(
+    condition: StaticCondition,
+) -> Option<(Vec<Zone>, Option<StaticCondition>)> {
+    let conjuncts = match condition {
+        StaticCondition::And { conditions } => conditions,
+        single => vec![single],
+    };
+    let (zone_statements, mut state): (Vec<_>, Vec<_>) =
+        conjuncts.into_iter().partition(|conjunct| {
+            Zone::ALL.iter().all(|&zone| {
+                source_zone_truth(conjunct, Some(zone)) != SourceZoneTruth::Undetermined
+            })
+        });
+    let residual = match state.len() {
+        0 => None,
+        1 => state.pop(),
+        _ => Some(StaticCondition::And { conditions: state }),
+    };
+    if zone_statements.is_empty() {
+        return Some((Vec::new(), residual));
+    }
+    let mut zones = Vec::new();
+    collect_source_in_zones(
+        &StaticCondition::And {
+            conditions: zone_statements,
+        },
+        &mut zones,
+    );
+    (!zones.is_empty()).then_some((zones, residual))
 }
 
 // An unqualified object type denotes a battlefield permanent. Keep the
@@ -2492,23 +2540,92 @@ fn parse_bare_symmetric_block_conjunction_static(
     Some(vec![block_half, evasion_half])
 }
 
-/// CR 613.1f (Layer 6) + CR 105.2: a per-recipient COLOR-qualified keyword grant —
-/// "[subject] has <K0> if it's <C0>, <K1> if it's <C1>, …, and <Kn> if it's <Cn>."
-/// (Scion of Draco: "Each creature you control has vigilance if it's white, hexproof
-/// if it's blue, lifelink if it's black, first strike if it's red, and trample if
-/// it's green.").
+/// One item of a recipient-qualified grant list: what is granted, and the quality
+/// a recipient must have to get it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RecipientQualifiedGrant {
+    pub(crate) modifications: Vec<ContinuousModification>,
+    pub(crate) quality: FilterProp,
+}
+
+/// The list that follows the verb in "<subject> has|gets <G0> if <quality 0>, …,
+/// and <Gn> if <quality n>[, and so on for <keyword>, …]" (Scion of Draco: "vigilance
+/// if it's white, hexproof if it's blue, …"; Akroma, Vision of Ixidor: "+1/+1 if it
+/// has flying, +1/+1 if it has first strike, and so on for double strike, …").
 ///
-/// Each `if it's <color>` qualifies ONLY the creature its own keyword lands on, so the
-/// color folds into that branch's AFFECTED FILTER as `FilterProp::HasColor` — the same
-/// fold [`parse_continuous_subject_filter`] already applies to a color-named subject
+/// Two axes: the grant (a keyword, CR 613.1f, or a P/T modifier, CR 613.4c) and the
+/// quality (a color, CR 105.2, or a keyword). Input is lowercase; unread text is
+/// returned to the caller, which decides whether the list must be the whole clause.
+///
+/// The "and so on for" tail repeats the explicit items' grant once per named keyword,
+/// so it is read only when every explicit item grants the same thing for a keyword.
+pub(crate) fn parse_recipient_qualified_grants(
+    input: &str,
+) -> OracleResult<'_, Vec<RecipientQualifiedGrant>> {
+    let (i, mut grants) = separated_list1(
+        recipient_qualified_grant_separator,
+        parse_recipient_qualified_grant,
+    )
+    .parse(input)?;
+    let (i, repeated) = opt(preceded(
+        tag(", and so on for "),
+        separated_list1(
+            recipient_qualified_grant_separator,
+            nom_primitives::parse_keyword_presence_kind,
+        ),
+    ))
+    .parse(i)?;
+    if let Some(kinds) = repeated {
+        let shared = grants[0].modifications.clone();
+        let uniform = grants.iter().all(|grant| {
+            grant.modifications == shared
+                && matches!(grant.quality, FilterProp::HasKeywordKind { .. })
+        });
+        if !uniform {
+            return Err(nom::Err::Error(OracleError::new(
+                input,
+                nom::error::ErrorKind::Verify,
+            )));
+        }
+        grants.extend(kinds.into_iter().map(|value| RecipientQualifiedGrant {
+            modifications: shared.clone(),
+            quality: FilterProp::HasKeywordKind { value },
+        }));
+    }
+    Ok((i, grants))
+}
+
+/// One continuous definition per grant, each quality folded into its own affected
+/// filter so it qualifies only the recipient, never the whole line.
+pub(crate) fn recipient_qualified_definitions(
+    base: &TargetFilter,
+    grants: Vec<RecipientQualifiedGrant>,
+    description: &str,
+) -> Vec<StaticDefinition> {
+    grants
+        .into_iter()
+        .map(|grant| {
+            StaticDefinition::continuous()
+                .affected(add_property(base.clone(), grant.quality))
+                .modifications(grant.modifications)
+                .description(description.to_string())
+        })
+        .collect()
+}
+
+/// CR 613.1f (Layer 6) + CR 613.4c (Layer 7c) + CR 105.2: the static form of a
+/// recipient-qualified grant list, "[subject] has <K0> if it's <C0>, …".
+///
+/// Each qualifier folds into that branch's AFFECTED FILTER — the same fold
+/// [`parse_continuous_subject_filter`] already applies to a color-named subject
 /// ("White creatures you control") — and never becomes a `StaticCondition`, which
-/// would gate every listed keyword on one shared board check. One `StaticDefinition`
+/// would gate every listed grant on one shared board check. One `StaticDefinition`
 /// per listed pair, mirroring the per-keyword expansion
 /// [`parse_keyword_grant_from_exiled_object_static`] emits for the Rayami class.
 ///
 /// Declines (returns `None`) unless the predicate is ENTIRELY such a list, so a plain
 /// keyword grant ("Creatures you control have flying") is left to its own path.
-fn parse_color_conditional_keyword_grants(text: &str) -> Option<Vec<StaticDefinition>> {
+fn parse_recipient_qualified_grant_static(text: &str) -> Option<Vec<StaticDefinition>> {
     let lower = text.to_lowercase();
     let tp = TextPair::new(text, &lower);
     let (subject_tp, predicate_tp) = tp
@@ -2516,37 +2633,16 @@ fn parse_color_conditional_keyword_grants(text: &str) -> Option<Vec<StaticDefini
         .or_else(|| tp.split_around(" have "))?;
     let base = parse_continuous_subject_filter(subject_tp.original.trim())?;
     let predicate = predicate_tp.lower.trim().trim_end_matches('.').trim();
-    let (rest, grants) = parse_color_conditional_keyword_list(predicate).ok()?;
+    let (rest, grants) = parse_recipient_qualified_grants(predicate).ok()?;
     if !rest.trim().is_empty() {
         return None;
     }
-    Some(
-        grants
-            .into_iter()
-            .map(|(keyword, color)| {
-                StaticDefinition::continuous()
-                    .affected(add_property(base.clone(), FilterProp::HasColor { color }))
-                    .modifications(vec![ContinuousModification::AddKeyword { keyword }])
-                    .description(text.to_string())
-            })
-            .collect(),
-    )
+    Some(recipient_qualified_definitions(&base, grants, text))
 }
 
-/// The `"<keyword> if it's <color>"` enumeration, one or more items joined by the
-/// ordinary list connectors. Ordered longest-first so an Oxford `", and "` wins over a
-/// bare `", "` and never leaves a dangling comma on an item.
-fn parse_color_conditional_keyword_list(
-    input: &str,
-) -> OracleResult<'_, Vec<(Keyword, ManaColor)>> {
-    separated_list1(
-        color_conditional_keyword_separator,
-        parse_color_conditional_keyword_grant,
-    )
-    .parse(input)
-}
-
-fn color_conditional_keyword_separator(input: &str) -> OracleResult<'_, ()> {
+/// List connectors. Ordered longest-first so an Oxford `", and "` wins over a bare
+/// `", "` and never leaves a dangling comma on an item.
+fn recipient_qualified_grant_separator(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         alt((
@@ -2558,17 +2654,52 @@ fn color_conditional_keyword_separator(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-/// One `<keyword> if it's <color>` pair. The keyword is read by the shared
-/// `parse_keyword_name` atom (so every keyword the engine knows is accepted) and the
-/// color by the shared `parse_color` atom — no bespoke vocabulary here.
-fn parse_color_conditional_keyword_grant(input: &str) -> OracleResult<'_, (Keyword, ManaColor)> {
-    let (i, name) = nom_primitives::parse_keyword_name(input)?;
-    let keyword: Keyword = name
-        .parse()
-        .map_err(|_| nom::Err::Error(OracleError::new(input, nom::error::ErrorKind::Tag)))?;
-    let (i, _) = alt((tag(" if it's "), tag(" if it\u{2019}s "))).parse(i)?;
-    let (i, color) = nom_primitives::parse_color(i)?;
-    Ok((i, (keyword, color)))
+/// One `<grant> if it's <color>` / `<grant> if it has <keyword>` pair, built from the
+/// shared P/T, keyword and color atoms — no bespoke vocabulary here.
+fn parse_recipient_qualified_grant(input: &str) -> OracleResult<'_, RecipientQualifiedGrant> {
+    let (i, modifications) = alt((
+        map(nom_primitives::parse_pt_modifier, |(power, toughness)| {
+            vec![
+                ContinuousModification::AddPower { value: power },
+                ContinuousModification::AddToughness { value: toughness },
+            ]
+        }),
+        map_opt(nom_primitives::parse_keyword_name, |name: &str| {
+            let Ok(keyword) = name.parse::<Keyword>();
+            match keyword {
+                Keyword::Unknown(_) => None,
+                keyword => Some(vec![ContinuousModification::AddKeyword { keyword }]),
+            }
+        }),
+    ))
+    .parse(input)?;
+    let (i, quality) = alt((
+        map(
+            preceded(
+                alt((
+                    tag::<_, _, OracleError<'_>>(" if it's "),
+                    tag(" if it\u{2019}s "),
+                )),
+                nom_primitives::parse_color,
+            ),
+            |color| FilterProp::HasColor { color },
+        ),
+        map(
+            preceded(
+                tag(" if it has "),
+                nom_primitives::parse_keyword_presence_kind,
+            ),
+            |value| FilterProp::HasKeywordKind { value },
+        ),
+    ))
+    .parse(i)?;
+    Ok((
+        i,
+        RecipientQualifiedGrant {
+            modifications,
+            quality,
+        },
+    ))
 }
 
 /// CR 104.2b + CR 104.3e + CR 810.8a: Compound player-scope game-outcome lock —
@@ -2758,6 +2889,112 @@ fn parse_compound_spell_and_ability_cost_tax(text: &str) -> Option<Vec<StaticDef
     Some(vec![cast_def, activate_def])
 }
 
+/// The amount and verb that open one clause of a spell's cost modifier:
+/// "{2} less to cast".
+fn parse_spell_cost_change(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            nom_primitives::parse_mana_cost,
+            tag(" "),
+            parse_cast_cost_modifier_verb,
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 601.2f: split "this spell costs {N} less to cast <tail> and {M} less to
+/// cast <tail>" (Dargo, the Shipwrecker; Assassin's Ink) into its two clauses,
+/// each starting at its amount.
+pub(crate) fn parse_conjoined_self_spell_cost_clauses(
+    input: &str,
+) -> OracleResult<'_, (&str, &str)> {
+    let (input, _) = (self_spell_cost_subject, tag("costs ")).parse(input)?;
+    let (input, first) = recognize((parse_spell_cost_change, take_until(" and {"))).parse(input)?;
+    let (input, _) = tag(" and ").parse(input)?;
+    let (input, second) = recognize((parse_spell_cost_change, rest)).parse(input)?;
+    Ok((input, (first, second)))
+}
+
+/// Split "{M} less to cast for each other <tail>" before and after "other ".
+fn parse_cost_change_for_each_other(input: &str) -> OracleResult<'_, &str> {
+    terminated(
+        recognize((parse_spell_cost_change, tag(" for each "))),
+        tag("other "),
+    )
+    .parse(input)
+}
+
+/// CR 601.2f + CR 604.1: a self-spell cost line with two conjoined modifiers is
+/// two statics. `None` when the line doesn't have that shape; no statics when it
+/// does but a half isn't understood, so the line stays unsupported.
+fn parse_conjoined_self_spell_cost_statics(text: &str) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let (_, (first, second)) = parse_conjoined_self_spell_cost_clauses(&lower).ok()?;
+    let tp = TextPair::new(text, &lower);
+    let second_start = lower.len() - second.len();
+    let first_end = second_start - " and ".len();
+    let first = tp.slice(first_end - first.len(), first_end);
+    let second = tp.slice(second_start, lower.len());
+    Some(type_conjoined_self_spell_cost_halves(text, first, second).unwrap_or_default())
+}
+
+fn type_conjoined_self_spell_cost_halves(
+    text: &str,
+    first: TextPair<'_>,
+    second: TextPair<'_>,
+) -> Option<Vec<StaticDefinition>> {
+    let self_cost_static = |clause: &str| {
+        parse_static_line(&format!("This spell costs {clause}")).filter(|def| {
+            matches!(def.mode, StaticMode::ModifyCost { .. })
+                && def.affected == Some(TargetFilter::SelfRef)
+        })
+    };
+    let mut first_def = self_cost_static(first.original)?;
+    let mut second_def = match parse_cost_change_for_each_other(second.lower) {
+        Ok((tail, head)) => {
+            let tail = second.slice(second.lower.len() - tail.len(), second.lower.len());
+            let def = self_cost_static(&format!("{head}{}", tail.original))?;
+            // "Other" means other than those sacrificed this way. Costs are paid
+            // after the total is locked in (CR 601.2f-h), so this turn's record
+            // never holds them yet and the count needs no exclusion. It isn't
+            // `FilterProp::Another`: that compares object ids, and this card
+            // sacrificed earlier and recast is a new object (CR 400.7).
+            if !counts_sacrificed_this_way(&first_def) || !counts_sacrificed_this_turn(&def) {
+                return None;
+            }
+            def
+        }
+        Err(_) => self_cost_static(second.original)?,
+    };
+    first_def.description = Some(text.to_string());
+    second_def.description = Some(text.to_string());
+    Some(vec![first_def, second_def])
+}
+
+fn counts_sacrificed_this_way(def: &StaticDefinition) -> bool {
+    matches!(
+        &def.mode,
+        StaticMode::ModifyCost {
+            dynamic_count: Some(QuantityRef::FilteredTrackedSetSize {
+                caused_by: Some(ThisWayCause::Sacrificed),
+                ..
+            }),
+            ..
+        }
+    )
+}
+
+fn counts_sacrificed_this_turn(def: &StaticDefinition) -> bool {
+    matches!(
+        &def.mode,
+        StaticMode::ModifyCost {
+            dynamic_count: Some(QuantityRef::SacrificedThisTurn { .. }),
+            ..
+        }
+    )
+}
+
 /// The head of an activated-ability cost clause conjoined to a preceding grant:
 /// "and <kind> abilities <scope> activate cost …". Returns the clause after the
 /// conjunction ("<kind> abilities <scope> activate cost …").
@@ -2842,46 +3079,163 @@ fn type_grant_and_ability_cost_halves(
     Some(vec![grant_def, cost_def])
 }
 
-/// Split "<subject> costs <…> to cast and can be cast as though it had flash"
-/// into the cast-cost clause (through "to cast") and the lowercase subject.
-fn parse_cost_and_flash_clauses(input: &str) -> OracleResult<'_, (&str, &str)> {
-    let (rest, (cast_clause, (subject, _, _, _))) = nom::combinator::consumed((
-        take_until(" costs "),
-        tag(" costs "),
-        take_until(" to cast and can be cast as though it had flash"),
-        tag(" to cast"),
+/// The second predicate of a "<spells> cost(s) <…> to cast and <…>" static.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpellCostRider {
+    /// CR 601.3b: "… and can be cast as though it had flash".
+    CastWithFlash,
+    /// CR 101.2: "… and can't be countered".
+    CantBeCountered,
+}
+
+/// Split "<subject> cost(s) <…> to cast and <rider>" into the cast-cost clause
+/// (through "to cast"), the lowercase subject, and the rider.
+fn parse_cost_and_rider_clauses(input: &str) -> OracleResult<'_, (&str, &str, SpellCostRider)> {
+    let (rest, (cast_clause, (subject, _))) = nom::combinator::consumed((
+        alt((
+            terminated(take_until(" costs "), tag(" costs ")),
+            terminated(take_until(" cost "), tag(" cost ")),
+        )),
+        (take_until(" to cast and "), tag(" to cast")),
     ))
     .parse(input)?;
-    let (rest, _) = (
-        tag(" and can be cast as though it had flash"),
+    let (rest, (_, rider, _, _)) = (
+        tag(" and "),
+        alt((
+            value(
+                SpellCostRider::CastWithFlash,
+                tag("can be cast as though it had flash"),
+            ),
+            value(SpellCostRider::CantBeCountered, tag("can't be countered")),
+        )),
         opt(tag(".")),
         eof,
     )
         .parse(rest)?;
-    Ok((rest, (cast_clause, subject)))
+    Ok((rest, (cast_clause, subject, rider)))
 }
 
-/// CR 601.2f + CR 601.3b + CR 611.3a: Radagast of Rhosgobel — "The first
-/// creature spell you cast each turn costs {2} less to cast and can be cast as
-/// though it had flash." One shared nth-qualified subject yields a `ModifyCost`
-/// static and a gated `CastWithFlash` static.
-fn parse_nth_spell_cost_and_flash(text: &str) -> Option<Vec<StaticDefinition>> {
-    let lower = text.to_lowercase();
-    let tp = TextPair::new(text, &lower);
-    let (_, (cast_clause, subject)) = parse_cost_and_flash_clauses(tp.lower).ok()?;
-    let (cast_tp, _) = tp.split_at(cast_clause.len());
-    let mut cost = parse_static_line(cast_tp.original)?;
-    if !matches!(cost.mode, StaticMode::ModifyCost { .. }) {
+/// CR 101.2 + CR 611.3a: the "can't be countered" static over the same spells
+/// the cost half discounts. The subject is read once, by the cost half, and
+/// restated here as a filter over spells on the stack. CR 707.10: a copy isn't
+/// cast, so "spells you cast" is bound to the caster, not the controller.
+///
+/// Declines a self-spell (CR 113.6g: it functions on the stack), a gated cost
+/// half (an nth-spell gate reads a pre-cast count), and a named origin zone
+/// (false for an object on the stack). "From anywhere other than your hand"
+/// is not declined; no printed card joins it to this rider.
+fn cant_be_countered_for_cost_subject(cost: &StaticDefinition) -> Option<StaticDefinition> {
+    let StaticMode::ModifyCost { spell_filter, .. } = &cost.mode else {
+        return None;
+    };
+    if matches!(cost.affected, Some(TargetFilter::SelfRef))
+        || cost.condition.is_some()
+        || spell_filter
+            .as_ref()
+            .is_some_and(|filter| !filter.extract_zones().is_empty())
+    {
         return None;
     }
-    let flash = super::keyword_grant::nth_qualified_spell_grant(
-        subject,
-        StaticMode::CastWithFlash,
-        None,
-        text,
+    let caster = match cost_modifier_caster_scope(cost.affected.as_ref()) {
+        CostModifierCasterScope::You => Some(ControllerRef::You),
+        CostModifierCasterScope::Opponent => Some(ControllerRef::Opponent),
+        CostModifierCasterScope::Any => None,
+    };
+    let mut filters = vec![TargetFilter::StackSpell];
+    filters.extend(spell_filter.clone());
+    filters.extend(caster.map(|caster| {
+        TargetFilter::Typed(
+            TypedFilter::card().properties(vec![FilterProp::CastThisTurn { caster }]),
+        )
+    }));
+    Some(StaticDefinition::new(StaticMode::CantBeCountered).affected(TargetFilter::And { filters }))
+}
+
+/// CR 601.2f + CR 604.1 + CR 611.3a: one shared spell subject yields a
+/// `ModifyCost` static and a second static for the joined predicate:
+/// Radagast of Rhosgobel's nth-qualified `CastWithFlash` grant (CR 601.3b), or
+/// `CantBeCountered` (Thryx, the Sudden Storm; Cunning Nightbonder).
+///
+/// A recognized "can't be countered" rider whose halves don't both type yields
+/// NO statics, so the line stays an honest gap rather than falling to the
+/// single-return "can't be countered" arm with the discount dropped.
+fn parse_spell_cost_and_rider(text: &str) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let tp = TextPair::new(text, &lower);
+    let (_, (cast_clause, subject, rider)) = parse_cost_and_rider_clauses(tp.lower).ok()?;
+    let (cast_tp, _) = tp.split_at(cast_clause.len());
+    let cost = parse_static_line(cast_tp.original)
+        .filter(|def| matches!(def.mode, StaticMode::ModifyCost { .. }));
+    let second = match rider {
+        SpellCostRider::CastWithFlash => super::keyword_grant::nth_qualified_spell_grant(
+            parse_nth_qualified_spell_filter(subject),
+            StaticMode::CastWithFlash,
+            None,
+            text,
+        ),
+        SpellCostRider::CantBeCountered => {
+            cost.as_ref().and_then(cant_be_countered_for_cost_subject)
+        }
+    };
+    let defs = cost.zip(second).map(|(mut cost, mut second)| {
+        cost.description = Some(text.to_string());
+        second.description = Some(text.to_string());
+        vec![cost, second]
+    });
+    match rider {
+        SpellCostRider::CastWithFlash => defs,
+        SpellCostRider::CantBeCountered => Some(defs.unwrap_or_default()),
+    }
+}
+
+/// nom: the look conjunct of a coordinated top-of-library permission sentence and
+/// the conjunction that follows it — "you may look at the top card of your library
+/// any time[,] and ". Yields the look conjunct alone; the remainder is the
+/// permission conjunct.
+fn parse_top_of_library_look_conjunct(input: &str) -> OracleResult<'_, &str> {
+    terminated(
+        tag("you may look at the top card of your library any time"),
+        alt((tag(", and "), tag(" and "))),
+    )
+    .parse(input)
+}
+
+/// CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: "You may look at the top card of your library
+/// any time[,] and you may <play|cast> … from the top of your library." One static
+/// sentence states two permissions and each is simply true (CR 604.1): the private
+/// look (CR 401.5; shown only to that player, CR 701.20e) and a top-of-library play
+/// permission (CR 611.3d for a land or a permanent spell; CR 601.3 for any other
+/// spell, which is cast only because an effect allows it; a land is played from the
+/// zone it is in, CR 116.2a).
+/// Printed on Radha, Heart of Keld ("…, and you may play lands from the top of your
+/// library.") and, behind "Solved — ", on Case of the Locked Hothouse and Case of
+/// the Lost Witness, whose CR 702.169b gate the Solved recognizer adds to every
+/// definition returned here.
+///
+/// Each conjunct is a sentence other cards print on its own line, so each is lowered
+/// by that sentence's authority: the look conjunct by `parse_static_line` (Augur of
+/// Autumn's first line), the permission conjunct by
+/// `try_parse_top_of_library_cast_permission` (Courser of Kruphix's second line).
+/// Atomic: unless both conjuncts lower, the line is left to the fallback.
+pub(crate) fn parse_top_of_library_look_and_permission_statics(
+    text: &str,
+) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let tp = TextPair::new(text, &lower);
+    let (permission_lower, look_lower) = parse_top_of_library_look_conjunct(tp.lower).ok()?;
+    let (look_tp, _) = tp.split_at(look_lower.len());
+    let (_, permission_tp) = tp.split_at(tp.lower.len() - permission_lower.len());
+
+    let mut look = parse_static_line(look_tp.original)
+        .filter(|def| matches!(def.mode, StaticMode::MayLookAtTopOfLibrary { .. }))?;
+    let mut permission = super::restriction::try_parse_top_of_library_cast_permission(
+        permission_tp.original,
+        permission_tp.lower,
     )?;
-    cost.description = Some(text.to_string());
-    Some(vec![cost, flash])
+
+    look.description = Some(text.to_string());
+    permission.description = Some(text.to_string());
+    Some(vec![look, permission])
 }
 
 fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
@@ -2973,13 +3327,13 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
-    // CR 613.1f + CR 105.2 (Scion of Draco): "<subject> has <K0> if it's <C0>, …, and
-    // <Kn> if it's <Cn>." — the COLOR-qualified sibling of the exiled-object grant
-    // above: one independent grant per listed pair, each color folded into its own
+    // CR 613.1f + CR 613.4c + CR 105.2 (Scion of Draco): "<subject> has <K0> if it's
+    // <C0>, …, and <Kn> if it's <Cn>." — the recipient-qualified sibling of the exiled-object grant
+    // above: one independent grant per listed pair, each quality folded into its own
     // branch's affected filter. Must precede the single-sentence pipeline, which reads
     // only the first keyword and drops the "if it's <color>" qualifier — the observed
     // bug (the whole static vanished, so the card did nothing).
-    if let Some(defs) = parse_color_conditional_keyword_grants(&stripped) {
+    if let Some(defs) = parse_recipient_qualified_grant_static(&stripped) {
         return defs;
     }
 
@@ -3006,6 +3360,12 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
+    // CR 601.2f: "This spell costs {N} less to cast <tail> and {M} less to cast
+    // <tail>": one static per modifier (Dargo, the Shipwrecker).
+    if let Some(defs) = parse_conjoined_self_spell_cost_statics(&stripped) {
+        return defs;
+    }
+
     // CR 604.1 + CR 611.3a + CR 601.2f: "[<timing>,] <subject> have <grant> and
     // <kind> abilities <scope> activate cost {N} less to activate" (Nahiri, Storm
     // of Stone) — one continuous grant + one activated-ability-cost static under
@@ -3015,9 +3375,19 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
-    // Must precede the single-return fallback, which keeps the cost half and
-    // drops the "and can be cast as though it had flash" grant (Radagast).
-    if let Some(defs) = parse_nth_spell_cost_and_flash(&stripped) {
+    // Must precede the single-return fallback, which keeps only one of the two
+    // predicates: the cost half, losing the flash grant (Radagast), or "can't
+    // be countered", losing the discount (Thryx, Cunning Nightbonder).
+    if let Some(defs) = parse_spell_cost_and_rider(&stripped) {
+        return defs;
+    }
+
+    // CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: "You may look at the top card of your
+    // library any time[,] and you may <play|cast> … from the top of your library"
+    // (Radha, Heart of Keld) — the look permission and a top-of-library play
+    // permission stated by one sentence. Must precede the single-return fallback,
+    // whose look arms match the leading phrase and drop the coordinated permission.
+    if let Some(defs) = parse_top_of_library_look_and_permission_statics(&stripped) {
         return defs;
     }
 
@@ -3096,6 +3466,24 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
                     def.condition = Some(condition.clone());
                     def.description = Some(stripped.to_string());
                 }
+                return defs;
+            }
+        }
+        // CR 704.5a + CR 704.5b + CR 611.3a: conditional loss exemption — "As long
+        // as this Equipment is attached to a creature, you don't lose the game for
+        // having 0 or less life" (Pact Weapon). Fail closed as above: without an
+        // enforceable condition the line falls through rather than exempting the
+        // player unconditionally.
+        if let Some(defs) = parse_loss_exemption_statics(&split.effect_text, &effect_lower) {
+            let gated: Option<Vec<_>> = defs
+                .into_iter()
+                .map(|def| {
+                    let condition = parse_static_condition(&split.condition_text)?;
+                    let condition = accept_enforceable_condition(&def.mode, condition)?;
+                    Some(def.condition(condition).description(stripped.to_string()))
+                })
+                .collect();
+            if let Some(defs) = gated {
                 return defs;
             }
         }
@@ -3291,6 +3679,13 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // Trials' reach this via `try_parse_emblem_creation` →
     // `parse_static_line_multi`). Sibling of the life-lock compound above.
     if let Some(defs) = parse_cant_win_lose_compound_statics(&stripped, &lower) {
+        return defs;
+    }
+
+    // CR 704.5a + CR 704.5b + CR 402.2: "<you|players> [have no maximum hand size
+    // and] don't lose the game for <reason>". The conjunct form (Marina Vendrell's
+    // Grimoire; Mine, Mine, Mine!) emits two statics, so it needs the multi path.
+    if let Some(defs) = parse_loss_exemption_statics(&stripped, &lower) {
         return defs;
     }
 
@@ -3796,7 +4191,8 @@ pub(crate) fn parse_static_condition(text: &str) -> Option<StaticCondition> {
 }
 
 pub(crate) fn parse_attached_static_condition(text: &str) -> Option<StaticCondition> {
-    parse_static_condition(text).map(rebind_source_object_quantities_to_recipient)
+    parse_static_condition(text)
+        .map(|condition| rebind_source_object_quantities_to_recipient(condition, text))
 }
 
 /// CR 611.3a + CR 702.16: Parse a multi-clause conditional protection grant —
@@ -3881,8 +4277,20 @@ fn conditional_protection_clause(input: &str) -> OracleResult<'_, ConditionalPro
     }
 }
 
+/// CR 611.3a: rebinds an attached static's source-referential reads to the
+/// attached host. `condition_text` is the clause `condition` was parsed from; it
+/// decides which object holds any counters the condition asks about.
 pub(crate) fn rebind_source_object_quantities_to_recipient(
     condition: StaticCondition,
+    condition_text: &str,
+) -> StaticCondition {
+    let counter_holder = nom_condition::attached_counter_holder(&condition_text.to_lowercase());
+    rebind_source_object_to_recipient(condition, counter_holder)
+}
+
+fn rebind_source_object_to_recipient(
+    condition: StaticCondition,
+    counter_holder: ObjectScope,
 ) -> StaticCondition {
     match condition {
         StaticCondition::QuantityComparison {
@@ -3903,23 +4311,28 @@ pub(crate) fn rebind_source_object_quantities_to_recipient(
         StaticCondition::And { conditions } => StaticCondition::And {
             conditions: conditions
                 .into_iter()
-                .map(rebind_source_object_quantities_to_recipient)
+                .map(|condition| rebind_source_object_to_recipient(condition, counter_holder))
                 .collect(),
         },
         StaticCondition::Or { conditions } => StaticCondition::Or {
             conditions: conditions
                 .into_iter()
-                .map(rebind_source_object_quantities_to_recipient)
+                .map(|condition| rebind_source_object_to_recipient(condition, counter_holder))
                 .collect(),
         },
         StaticCondition::Not { condition } => StaticCondition::Not {
-            condition: Box::new(rebind_source_object_quantities_to_recipient(*condition)),
+            condition: Box::new(rebind_source_object_to_recipient(
+                *condition,
+                counter_holder,
+            )),
         },
+        // CR 122.1 + CR 700.7: counters on "this Equipment" / "this Aura" stay
+        // on the source.
         StaticCondition::HasCounters {
             counters,
             minimum,
             maximum,
-        } => StaticCondition::RecipientHasCounters {
+        } if counter_holder != ObjectScope::Source => StaticCondition::RecipientHasCounters {
             counters,
             minimum,
             maximum,
@@ -5476,23 +5889,8 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
         return Some(filter);
     }
 
-    // NOTE: deliberately NOT wiring `parse_owned_off_battlefield_subject_filter`
-    // in here as a general fallback. It's safe under
-    // `parse_spells_have_keyword`'s `CastWithKeyword` mode (casting is checked
-    // directly against the zone a card sits in, so an off-battlefield filter is
-    // meaningful there), but every OTHER caller of this function feeds a
-    // `Continuous` static whose modifications apply through the Layer system —
-    // which only iterates battlefield objects. `game/off_zone_characteristics.rs`
-    // is the sole off-battlefield continuous-effect path, and its
-    // `supports_off_zone_keyword_query` allowlist is keyword-only (`AddKeyword`
-    // and its siblings) — it has no notion of `AddSubtype`/`AddType`/etc. Folding
-    // an off-battlefield conjunct into a general filter here would let a
-    // type-changing static (e.g. Dune Chanter's "land cards you own that aren't
-    // on the battlefield are Deserts...") claim an `affected` scope the engine
-    // cannot actually realize, which is worse than leaving the line
-    // `Unimplemented` — it would silently under-deliver while looking parsed.
-    // Revisit once an off-zone characteristics path exists for non-keyword
-    // modifications.
+    // `parse_owned_off_battlefield_subject_filter` is deliberately not wired in here; its doc
+    // comment says why.
 
     let (filter, rest) = parse_type_phrase_folding(trimmed);
     if rest.trim().is_empty() {
@@ -5510,26 +5908,37 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
     parse_rule_static_subject_filter(trimmed)
 }
 
-/// CR 109.4 + CR 109.5: "`<type>` cards you own that aren't on the battlefield"
-/// — an off-battlefield-scoped subject naming cards by ownership rather than
-/// control, since CR 109.4 objects that are neither on the stack nor the
-/// battlefield have no controller, so CR 109.5 falls back to reading "you"/
-/// "your" as the object's owner instead. Resolves the leading type phrase and
-/// attaches `ControllerRef::You` (read as "owned by you" off the battlefield)
-/// plus `FilterProp::InAnyZone` over every non-battlefield, non-stack zone this
-/// class of card names (hand/graveyard/exile/command — no printed card in this
-/// shape also reaches into the hidden library zone).
+/// CR 108.2 + CR 108.3 + CR 400.1: "cards you own that aren't on the battlefield" — cards, not
+/// tokens or copies, owned by the ability's controller (CR 109.5), in every zone but the
+/// battlefield. A spell is a card on the stack (CR 112.1).
+pub(crate) fn owned_off_battlefield_card_properties() -> Vec<FilterProp> {
+    vec![
+        FilterProp::Owned {
+            controller: ControllerRef::You,
+        },
+        FilterProp::RepresentedByCard,
+        FilterProp::InAnyZone {
+            zones: vec![
+                Zone::Library,
+                Zone::Hand,
+                Zone::Graveyard,
+                Zone::Stack,
+                Zone::Exile,
+                Zone::Command,
+            ],
+        },
+    ]
+}
+
+/// CR 108.2 + CR 108.3 + CR 400.1: parses `<type phrase>` + "cards you own that aren't on the
+/// battlefield" (Teferi, Mage of Zhalfir). The population comes from
+/// [`owned_off_battlefield_card_properties`]; `CastWithKeyword` checks it against the zone the
+/// card is cast from.
 ///
-/// Extracted from [`super::keyword_grant::parse_spells_have_keyword`]'s Pattern
-/// 2 (Leyline of Anticipation: "Creature cards you own that aren't on the
-/// battlefield have flash.") as a standalone, fully-anchored subject parser —
-/// still used only by that caller today. `CastWithKeyword` statics are checked
-/// directly against a card's actual zone (casting inherently happens from
-/// off-battlefield zones), so this filter's off-battlefield scope is realized
-/// there; `Continuous`-mode statics are not (see the caller-side note in
-/// [`parse_continuous_subject_filter`]), so do NOT wire this into that
-/// function's general dispatch chain until an off-zone characteristics path
-/// exists for non-keyword modifications.
+/// Do not wire this into [`parse_continuous_subject_filter`] as a general fallback. Its callers
+/// pair the subject with any continuous modification, and granted abilities are not maintained on
+/// cards outside the battlefield. Dune Chanter's compound land type change goes through
+/// `parse_compound_owned_card_type_static`, which accepts only a subtype addition.
 ///
 /// All-consuming: the ENTIRE (trimmed, period-stripped) subject must be exactly
 /// `<type phrase>` + `"cards you own that aren't on the battlefield"`, with
@@ -5552,22 +5961,13 @@ pub(crate) fn parse_owned_off_battlefield_subject_filter(subject: &str) -> Optio
     if !rest.trim().is_empty() {
         return None;
     }
-    // A bare, untyped "cards you own that aren't on the battlefield" (empty
-    // type_part) doesn't resolve to a `Typed` filter — pass it through unscoped
-    // rather than force a controller/zone property onto a non-Typed variant.
-    // No printed card in this class omits the type qualifier, so this arm is
-    // unreached in practice; kept to preserve the pre-extraction behavior of
-    // `parse_spells_have_keyword`'s Pattern 2 exactly.
-    match base_filter {
-        TargetFilter::Typed(mut typed) => {
-            typed = typed.controller(ControllerRef::You);
-            typed.properties.push(FilterProp::InAnyZone {
-                zones: vec![Zone::Hand, Zone::Graveyard, Zone::Exile, Zone::Command],
-            });
-            Some(TargetFilter::Typed(typed))
-        }
-        other => Some(other),
-    }
+    let TargetFilter::Typed(mut typed) = base_filter else {
+        return None;
+    };
+    typed
+        .properties
+        .extend(owned_off_battlefield_card_properties());
+    Some(TargetFilter::Typed(typed))
 }
 
 /// CR 109.5: Keep the subject descriptor paired with its "you control" suffix
@@ -5820,15 +6220,14 @@ pub(crate) fn strip_with_qualifier_prefix(text: &str) -> Option<(Vec<FilterProp>
 pub(crate) fn parse_modified_creature_subject_filter(subject: &str) -> Option<TargetFilter> {
     let lower = subject.to_lowercase();
     let tp = TextPair::new(subject, &lower);
+    // CR 301.5f: the singular "equipped creature" refers to this source's host.
     if tp.lower == "equipped creature" {
         return Some(TargetFilter::Typed(
             TypedFilter::creature().properties(vec![FilterProp::EquippedBy]),
         ));
     }
-    if tp.lower == "equipped creatures you control" {
-        return Some(attachment_creatures_you_control_filter(
-            AttachmentKind::Equipment,
-        ));
+    if let Some(filter) = parse_controlled_attachment_subject(tp.lower) {
+        return Some(filter);
     }
 
     let controlled_patterns = [
@@ -5941,35 +6340,37 @@ pub(crate) fn parse_creatures_you_control_that_clause<'a>(
     ))
 }
 
-pub(crate) fn parse_attachment_creatures_you_control_descriptor(
-    descriptor: &str,
-) -> Option<TargetFilter> {
-    // CR 303.4b + CR 301.5a: plural/global "enchanted/equipped creatures you
-    // control" is not source-relative. It means creatures with a qualifying
-    // Aura/Equipment attached, unlike Aura/Equipment text such as "Enchanted
-    // creature gets ..." where `EnchantedBy`/`EquippedBy` intentionally points
-    // at the static ability's source.
-    let kind = if descriptor.eq_ignore_ascii_case("enchanted") {
-        AttachmentKind::Aura
-    } else if descriptor.eq_ignore_ascii_case("equipped") {
-        AttachmentKind::Equipment
-    } else {
-        return None;
-    };
+/// CR 301.5a + CR 303.4b: "equipped" and "enchanted" qualify the creature
+/// noun by the presence of an Equipment or Aura attached to it.
+fn parse_controlled_attachment_subject(lower: &str) -> Option<TargetFilter> {
+    let adjective = nom::combinator::verify(
+        parse_attachment_kind_disjunction,
+        |kinds: &[AttachmentKind]| kinds.len() == 1,
+    );
+    let noun = alt((
+        value(TypedFilter::creature(), tag("creatures")),
+        map_opt(nom_target::parse_type_filter_word, |ty| {
+            let TypeFilter::Subtype(name) = ty else {
+                return None;
+            };
+            // CR 205.3m: a creature type further restricts the eligible hosts.
+            crate::types::text_grammar::is_creature_subtype(&name)
+                .then(|| TypedFilter::creature().subtype(name))
+        }),
+    ));
+    let (_, (kinds, base)) = all_consuming((
+        terminated(adjective, space1),
+        terminated(noun, tag(" you control")),
+    ))
+    .parse(lower)
+    .ok()?;
 
-    Some(attachment_creatures_you_control_filter(kind))
-}
-
-pub(crate) fn attachment_creatures_you_control_filter(kind: AttachmentKind) -> TargetFilter {
-    TargetFilter::Typed(
-        TypedFilter::creature()
-            .controller(ControllerRef::You)
-            .properties(vec![FilterProp::HasAttachment {
-                kind,
-                controller: None,
-                exclude_source: crate::types::ability::SourceExclusion::Include,
-            }]),
-    )
+    // CR 109.5 + CR 301.5d + CR 303.4e: "you control" scopes the creature.
+    // The attachment can have a different controller.
+    Some(TargetFilter::Typed(
+        base.controller(ControllerRef::You)
+            .properties(vec![attachment_kinds_filter_prop(kinds, None)]),
+    ))
 }
 
 /// CR 903.3d: Parse "commander(s) [you control | your opponents control]"

@@ -21,7 +21,7 @@ fn authority_matrix() -> Value {
         "../fixtures/cr733/authority_matrix.json.gz"
     )))
     .expect("CR733 authority matrix fixture must be valid JSON");
-    // CR 733.1: the committed damage command owns both journals. The
+    // CR 734.1: the committed damage command owns both journals. The
     // decode-only carrier is consumed before a restored game can be played.
     matrix["fields"]
         .as_array_mut()
@@ -60,6 +60,14 @@ fn authority_matrix() -> Value {
         .expect("CR733 authority matrix must contain a fields array")
         .push(serde_json::json!({
             "field": "missing_player_damage_history",
+            "classification": "out_of_reachable_closure",
+            "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "legacy_unrecorded_attack_requirements",
             "classification": "out_of_reachable_closure",
             "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
         }));
@@ -115,6 +123,51 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Serde-skipped presentation counter written only by the action boundary (advance_priority_window), the concession departure, takeback, the between-games carry and the payment-recovery shadow hydration; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    // The compressed P0 snapshot also predates the runtime-only touch receipt. The successful end
+    // of every action boundary overwrites it (finish_action_boundary_with_lifecycle): a receipt
+    // for a clean Un-card touch, otherwise none. The viewer projection and the loop normalizer
+    // clear it on their clones. A rejected action and a takeback restore it with the whole board;
+    // it is published only to the player who touched, and only while the state revision is still
+    // the one that touch produced. Saves skip it.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "touch_receipt",
+            "classification": "out_of_reachable_closure",
+            "reason": "Serde-skipped presentation receipt, overwritten at the successful end of every action boundary (finish_action_boundary_with_lifecycle) and cleared on clones by the viewer projection and the loop normalizer; a rejection or takeback restores it only with the whole board, and a load starts with none. No ability-cost, mana-ability or replacement-resolution writer, and no rule reads it."
+        }));
+    // The compressed P0 snapshot also predates the record of departures and finished games.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "game_record",
+            "classification": "derived",
+            "derivability": "DisplayOnly record of who left the game and how each game of the match ended, for the end screen. No rule reads it. Elimination and the end of the game write it, the next game of a match keeps the finished games, and the viewer projection clears it on its clone.",
+            "rebuild_entry": "crate::game::game_record::record_departure"
+        }));
+    // The compressed P0 snapshot also predates the count of the damage each card dealt.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "damage_tally",
+            "classification": "derived",
+            "derivability": "DisplayOnly count of the damage each card dealt to opponents, for the end screen. No rule reads it. The DamageDealt ledger applier adds each hit, a loop the engine rules won marks it incomplete, and the viewer projection clears it on its clone.",
+            "rebuild_entry": "crate::game::game_record::count_damage"
+        }));
+    // The compressed P0 snapshot also predates the notes of what brought each player closer to a
+    // loss.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "loss_notes",
+            "classification": "derived",
+            "derivability": "DisplayOnly notes of what brought each player closer to a loss since the last check, for the end screen. No rule reads them. Written where a life loss settles and where commander damage is credited. A gain first notes an already unsafe life total if nothing has noted it this window, so a later hit does not get credit. A check empties the notes if the game continues; the terminal check retains them. The viewer projection clears them on its clone.",
+            "rebuild_entry": "crate::game::game_record::note_life_loss"
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
@@ -151,6 +204,69 @@ fn authority_matrix() -> Value {
                 "crates/engine/src/types/game_state.rs:51621:_gamestate_partition_is_total:destructure"
             ]
         }));
+    // The compressed P0 snapshot also predates the die-result ledger. The roll
+    // writes it and the stack-entry boundaries clear it; later clauses of the
+    // same resolution read it ("for each even result", "if you rolled 6 exactly
+    // seven times").
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "die_results_this_resolution",
+            "classification": "proposed_authority",
+            "reason": "Later clauses of the same stack resolution read the surviving die results. The roll writes them, and the start and end of a stack-entry resolution clear them.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/ledger.rs",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "surviving post-modifier die results of the latest roll, scoped to the resolving stack entry."
+            }],
+            "composition_policy": "Each roll replaces the results; a prevented or zero-dice roll and the stack-entry boundaries clear them. Nested depth-0 chains inside the resolution leave them intact.",
+            "census_site_count": 8,
+            "reachable_site_count": 6,
+            "reroute_site_ids": [
+                "crates/engine/src/game/effects/roll_die.rs:350:resolve_step:mut_method:clear",
+                "crates/engine/src/game/effects/roll_die.rs:501:execute_roll:mut_method:clear",
+                "crates/engine/src/game/effects/roll_die.rs:1087:resume_after_ignore:assign",
+                "crates/engine/src/game/stack.rs:118:finish_resolving_stack_entry:mut_method:clear",
+                "crates/engine/src/game/stack.rs:2908:resolve_top:mut_method:clear"
+            ],
+            "excluded_clone_site_ids": [
+                "crates/engine/src/analysis/repetition_delta.rs:883:compare:destructure"
+            ],
+            "excluded_non_gamestate_site_ids": [
+                "crates/engine/src/types/game_state.rs:54595:_loop_incarnation_carriers_are_classified:destructure",
+                "crates/engine/src/types/game_state.rs:56045:_gamestate_partition_is_total:destructure"
+            ]
+        }));
+    // The compressed P0 snapshot also predates the coin-result ledger. The run
+    // that flips the coins writes it and the stack-entry boundaries clear it;
+    // later clauses of the same resolution read it ("for each flip you lose",
+    // "if you won five flips this way").
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "coin_flips_this_resolution",
+            "classification": "proposed_authority",
+            "reason": "Later clauses of the same stack resolution read the kept coin results. The run writes them where it publishes CoinFlipped, and the start and end of a stack-entry resolution clear them.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/ledger.rs",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "kept coin results of the latest coin-flip instruction, scoped to the resolving stack entry."
+            }],
+            "composition_policy": "Each coin-flip instruction clears the results and appends its kept coins; the stack-entry boundaries clear them. Nested depth-0 chains inside the resolution leave them intact.",
+            "census_site_count": 0,
+            "reachable_site_count": 0,
+            "reroute_site_ids": [],
+            "excluded_clone_site_ids": [],
+            "excluded_non_gamestate_site_ids": []
+        }));
     // The compressed P0 snapshot also predates the reaction-aware Pass turn
     // record. Its writers are the direct auto-pass install (a player's own
     // action) and the scrubs that end the request with it (cancel, finish, turn
@@ -178,6 +294,30 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Written only by a player's own SetPriorityPassingMode, the turn-start and between-games end of a standing AutoPass, a rewind's preference carry and the probe clear; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    // CR 603.3b: live-only bookkeeping of which triggers went onto the stack together.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "trigger_placements",
+            "classification": "proposed_authority",
+            "reason": "The placement authority that inserts stack_trigger_event_batches stamps each trigger it puts on the stack with the current batch, and the batch advances when a player receives priority; loop recognition reads the stamps across resolutions.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/triggers.rs",
+            "final_authority": "crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)",
+            "command_family": "Trigger/LKI collection",
+            "command_scopes": [
+                {
+                    "family": "Trigger/LKI collection",
+                    "scope": "exact stack-entry insertion of the current batch when push_pending_trigger_to_stack_with_firing_and_duration_events puts a trigger on the stack, removing entries no longer on the stack."
+                },
+                {
+                    "family": "Turn/combat/game outcome",
+                    "scope": "batch advance when a player receives priority: a priority pass (handle_priority_pass_with_limit) or an action taken at priority (apply_action_boundary_core)."
+                }
+            ],
+            "composition_policy": "Monotone batch counter; a stamp records the counter when its entry is placed and is never recomputed, and pruning removes only entries that left the stack."
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
@@ -186,6 +326,16 @@ fn authority_matrix() -> Value {
             "classification": "derived",
             "rebuild_entry": "crate::game::engine_resolution_choices::handle_resolution_choice",
             "derivability": "The chosen Dig order supplies DisplayOnly evidence for prompt wording. Shuffling that library or ending the resolution clears the evidence. Only the library order itself affects rules state."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "viewer_serialization",
+            "classification": "out_of_closure_clone",
+            "clone_site_ids": ["crates/engine/src/game/visibility.rs:1892:filter_state_for_scope:assign"],
+            "provenance_ref": "crates/engine/src/game/visibility.rs::filter_state_for_scope",
+            "reason": "Only the filtered clone receives the serialization policy, including for unseated viewers. The comparison destructure ignores it. Neither site writes authoritative game state."
         }));
     // The compressed P0 snapshot also predates the previous-turn damage ledger
     // (`damage_dealt_last_turn`), which rotates from `damage_dealt_this_turn`
@@ -205,6 +355,127 @@ fn authority_matrix() -> Value {
             }],
             "composition_policy": "semantic keyed edit; rotate from damage_dealt_this_turn only at a committed turn boundary after turn-skip exits."
         }));
+    // The compressed P0 snapshot predates the lexical pre-entry facts of a
+    // detached staged batch (`detached_staged_entry`): copied from the owner's
+    // `population_devour_snapshot` and `pre_choice_player_life`, installed and
+    // restored within one synchronous scheduler consultation, recheck or
+    // delivery run, never serialized and never persisted.
+    // The staged team-attack shares are written only by a teammate's own
+    // declaration submit (stage_team_attack_declaration), the declare-attackers
+    // step entry, the empty-declaration advance, the attack-tax decline, and
+    // the departure scrub: turn-structure and player-action writers, none of
+    // them inside ability-cost, mana-ability or replacement resolution.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "detached_staged_entry",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::zone_pipeline::with_detached_staged_entry",
+            "derivability": "A synchronous lexical view of a detached staged battlefield batch's population_devour_snapshot and pre_choice_player_life (CR 614.12 + CR 616.1): installed and restored within one scheduler consultation, recheck or delivery run and never serialized, so no command carries it."
+        }));
+    // The compressed P0 snapshot predates the layer pass's record of which static
+    // effects started (`started_static_effects`, CR 613.6), a serde-skipped cache.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "started_static_effects",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::layers::evaluate_layers",
+            "derivability": "Every full layer pass replaces the set from the static effects that started in that pass; incremental passes never write it, and it is never serialized, so no command carries it."
+        }));
+    // The compressed P0 snapshot predates the memo of announced X ranges
+    // (`exile_window_memo`), a serde-skipped cache.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "exile_window_memo",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::casting_costs::graveyard_exile_x_range_once",
+            "derivability": "Each X range is kept with the board it was searched on and reused only on a board that serializes alike; a missing one is searched again. Never serialized, and the viewer projection clears it on its clone, so no command carries it."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "staged_attack_declarations",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written only by a teammate's own attack-declaration submit, the declare-attackers step entry, the empty-declaration advance, the attack-tax decline and the departure scrub; no ability-cost, mana-ability or replacement-resolution writer."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "cached_attack_target_support",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::combat::build_declare_attackers_waiting_for_cached",
+            "derivability": "Pure derived cache of the unstaged attacker-target support for the live DeclareAttackers prompt. Never serialized, cleared by any non-DeclareAttackers/SetAutoPass action, departure, refresh, tax decline, empty attackers, or combat commit, and recomputed on demand."
+        }));
+    // The compressed P0 snapshot predates the canonical multi-face pairs for
+    // outside-the-game pools. `rehydrate_game_from_card_db` rebuilds this
+    // serde-skipped cache from the card database; payment shadows copy it from
+    // the live state, the repetition comparison includes it, and the manual
+    // `GameState` equality ignores it.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "outside_game_back_faces",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::printed_cards::rehydrate_game_from_card_db",
+            "derivability": "Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.6a + CR 400.11b) from the card database."
+        }));
+    // The compressed P0 snapshot predates the scheduled combat the turn is in
+    // (`current_added_combat`), written beside `current_combat_attacker_restriction`.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "current_added_combat",
+            "classification": "proposed_authority",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/turns.rs",
+            "final_authority": "crate::game::turns::apply_resolved_turn_transition (P2, new)",
+            "command_family": "Turn/combat/game outcome",
+            "command_scopes": [{
+                "family": "Turn/combat/game outcome",
+                "scope": "named turn/combat transition edits only the stated cursor, phase, participant, or scoped reset."
+            }],
+            "composition_policy": "semantic transition; never replace GameState or a whole player/object container.",
+            "census_site_count": 9,
+            "reachable_site_count": 7,
+            "reroute_site_ids": [
+                "crates/engine/src/game/turns.rs:708:begin_scheduled_step:assign",
+                "crates/engine/src/game/turns.rs:766:end_turn_to_cleanup:assign",
+                "crates/engine/src/game/turns.rs:811:complete_end_combat_teardown:mut_method:take",
+                "crates/engine/src/game/turns.rs:2629:begin_next_turn:assign"
+            ],
+            "excluded_clone_site_ids": [
+                "crates/engine/src/analysis/repetition_delta.rs:725:compare:destructure",
+                "crates/engine/src/analysis/resource.rs:7381:collapse_inserted_unit_run:assign",
+                "crates/engine/src/types/game_state.rs:56454:normalize_for_loop_with_rank:assign"
+            ],
+            "excluded_non_gamestate_site_ids": [
+                "crates/engine/src/types/game_state.rs:59249:_loop_incarnation_carriers_are_classified:destructure",
+                "crates/engine/src/types/game_state.rs:60769:_gamestate_partition_is_total:destructure"
+            ]
+        }));
+    // The snapshot's `transient_continuous_effects` row predates the loop
+    // comparison's rewrite of `UntilEndOfAddedCombat` entries on its own clone.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .iter_mut()
+        .find(|row| row["field"] == "transient_continuous_effects")
+        .expect("CR733 authority matrix must list transient_continuous_effects")
+        ["excluded_non_gamestate_site_ids"]
+        .as_array_mut()
+        .expect("the row's exclusions must be an array")
+        .push(serde_json::json!(
+            "crates/engine/src/types/game_state.rs:56455:normalize_for_loop_with_rank:clone:mut_method:iter_mut"
+        ));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal

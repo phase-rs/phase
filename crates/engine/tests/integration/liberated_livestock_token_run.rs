@@ -1292,11 +1292,14 @@ fn r6k_kayas_ghostform_denied_on_opponents_token() {
     assert_eq!(attached_to(&board, board.auras[2]), Some(ox));
 }
 
-/// R6l (Academy Manufactor on Esix's copy of Tough Cookie; CR 616.1f, 707.2,
-/// 614.1a): every token the modified creation delivered is iterated; only the
-/// creature tokens can hold Pacifism (CR 303.4i, ruling L2). The population is
-/// read when Livestock's trigger has left the stack: the copies' own "create a
-/// Food token" triggers go on the stack only afterwards (CR 603.3).
+/// R6l (Academy Manufactor on Esix's copy of Tough Cookie; CR 616.1f, CR 707.2,
+/// CR 614.1a, CR 614.6, CR 111.10a/b/f): Esix replaces the 3 Livestock tokens
+/// with 3 Tough Cookie (Food Golem) copies, and Academy Manufactor then
+/// fully replaces those 3 Food copies with 3 predefined Clues, 3 predefined
+/// Foods, and 3 predefined Treasures (9 noncreature artifact tokens; 0 Tough
+/// Cookie copies, 0 creatures, 0 Tough Cookie ETB triggers). Every token the
+/// modified creation delivered is iterated (9 consumer prompts), and none can
+/// legally hold Pacifism (CR 303.4i, ruling L2), so 0 Pacifisms attach.
 #[test]
 fn r6l_manufactor_on_esix_copy() {
     let mut board = board(Env::EsixCookieManufactor, &pacifisms(8));
@@ -1314,16 +1317,50 @@ fn r6l_manufactor_on_esix_copy() {
         WaitingFor::Priority { .. }
     ));
     assert!(!trigger_on_stack(&board.runner, board.livestock));
+    assert!(
+        board.runner.state().stack.is_empty(),
+        "CR 614.6: replaced Tough Cookie copies must not queue ETB Food triggers"
+    );
     assert_eq!(drive.count(|seen| matches!(seen, Seen::Copy(_))), 1);
     let state = board.runner.state();
-    assert!(
-        derived_population(&board).iter().any(|id| state.objects[id]
-            .card_types
-            .subtypes
-            .iter()
-            .any(|s| s == "Food")),
-        "reach guard: a Food token was created"
+    let derived = derived_population(&board);
+    assert_eq!(
+        derived.len(),
+        9,
+        "CR 614.1a + CR 614.6: 3 Tough Cookie copies replaced by 3 Clues, 3 Foods, 3 Treasures"
     );
+    for subtype in ["Clue", "Food", "Treasure"] {
+        let count = derived
+            .iter()
+            .filter(|id| {
+                state.objects[id]
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|s| s == subtype)
+            })
+            .count();
+        assert_eq!(
+            count, 3,
+            "CR 111.10: expected 3 predefined {subtype} tokens, got {count}"
+        );
+    }
+    for id in &derived {
+        let obj = &state.objects[id];
+        assert!(
+            !obj.card_types.core_types.contains(&CoreType::Creature),
+            "CR 614.6: Manufactor tokens are noncreature artifacts, got {:?}",
+            obj.card_types.core_types
+        );
+        assert_ne!(
+            obj.name, "Tough Cookie",
+            "CR 614.6: original Tough Cookie copy must be fully replaced"
+        );
+        assert!(
+            !obj.card_types.subtypes.iter().any(|s| s == "Golem"),
+            "CR 614.6: Tough Cookie Golem subtype must not survive"
+        );
+    }
     assert_each_token_got_one_aura(&board, &drive, true);
     for name in ["Tough Cookie", "Academy Manufactor", "Esix, Fractal Bloom"] {
         assert!(state.objects[&board.named(name)].attachments.is_empty());

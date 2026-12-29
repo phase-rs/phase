@@ -50,12 +50,13 @@ const SCRYFALL_DATA_BODY = {
   [SEEDSHIP_ORACLE]: SEEDSHIP_DATA,
 };
 
-function stubFetch(options: { failShard3?: boolean } = {}) {
+function stubFetch(options: { failShard3?: boolean; holdData?: Promise<void> } = {}) {
   const helper = printingsFixtureFetch({ [WITNESS_ORACLE]: WITNESS_ROWS }, (url) => url === DATA
     ? Response.json(SCRYFALL_DATA_BODY)
     : new Response(null, { status: 404 }));
   const fetchMock = vi.fn(async (input: string | URL | Request) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === DATA) await options.holdData;
     return options.failShard3 && url.endsWith("-shard-3.json")
       ? new Response(null, { status: 503 })
       : helper(input);
@@ -200,6 +201,35 @@ describe("deck-entry alternate-printings indicator", () => {
     expect(within(seedshipMenu).queryAllByRole("menuitem", { name: "Choose Art…" })).toHaveLength(0);
     expect(within(seedshipMenu).queryAllByText("No alternate printings")).toHaveLength(1);
     expect(calls(fetchMock)).not.toContain(FULL);
+  });
+
+  it("A-5 updates an open stack context menu once scryfall-data arrives", async () => {
+    let release!: () => void;
+    const fetchMock = stubFetch({ holdData: new Promise<void>((resolve) => { release = resolve; }) });
+    const { DeckStack } = await import("../DeckStack");
+    render(
+      <DeckStack
+        deck={{ main: MAIN, sideboard: [] }}
+        commanders={[]}
+        cardDataCache={new Map()}
+        onAddCard={vi.fn()}
+        canAddCard={() => true}
+        onRemoveCard={vi.fn()}
+        onMoveCard={vi.fn()}
+        onRemoveCommander={vi.fn()}
+        groupMode="type"
+      />,
+    );
+    fireEvent.contextMenu(stackTile(WITNESS), { clientX: 10, clientY: 10 });
+    await act(async () => {});
+    const menu = screen.getByRole("menu", { name: WITNESS });
+    // Reach: the menu is open while the data request is still pending.
+    expect(calls(fetchMock)).toContain(DATA);
+    expect(within(menu).queryAllByRole("menuitem", { name: "Choose Art…" })).toHaveLength(0);
+    await act(async () => { release(); });
+    await settle();
+    expect(within(menu).queryAllByRole("menuitem", { name: "Choose Art…" })).toHaveLength(1);
+    expect(within(menu).queryAllByText("No alternate printings")).toHaveLength(0);
   });
 
   it("A-6 shows the indicator when scryfall-data is not resident at mount", async () => {

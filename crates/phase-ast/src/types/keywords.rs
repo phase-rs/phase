@@ -4,9 +4,9 @@ use std::num::NonZeroI32;
 use std::str::FromStr;
 
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_till1};
-use nom::character::complete::{char, digit1, multispace0, one_of};
-use nom::combinator::{all_consuming, opt, recognize, value};
+use nom::bytes::complete::{tag, tag_no_case, take_till, take_till1};
+use nom::character::complete::{char, digit1, multispace0, multispace1, one_of, space1};
+use nom::combinator::{all_consuming, eof, map_res, not, opt, peek, recognize, value};
 use nom::multi::many1;
 use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
@@ -16,13 +16,15 @@ use serde::{Deserialize, Serialize};
 use super::ability::ControllerRef;
 use super::ability::{
     AbilityCost, ActivationRestriction, CardSelectionMode, Comparator, CostObjectCount,
-    CostReduction, FilterProp, QuantityExpr, TargetFilter, TypeFilter, TypedFilter,
+    CostReduction, FilterProp, QuantityExpr, QuantityRef, TargetFilter, TypeFilter, TypedFilter,
 };
 use super::card_type::CoreType;
 use super::counter::{parse_counter_type, CounterType};
 use super::mana::{ManaColor, ManaCost};
 use super::player::PlayerId;
-use super::text_grammar::{parse_companion_creature_restriction, parse_number, OracleError};
+use super::text_grammar::{
+    parse_companion_creature_restriction, parse_dash_separator, parse_number, OracleError,
+};
 
 pub use super::text_grammar::craft_materials_default;
 
@@ -78,7 +80,8 @@ mod replicate_tap_one {
     enum DisplayPayload<'a> {
         TapOne {
             filter: &'a TargetFilter,
-            tap_display: TapOneDisplay<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tap_display: Option<TapOneDisplay<'a>>,
         },
     }
 
@@ -94,6 +97,7 @@ mod replicate_tap_one {
     ) -> Result<S::Ok, S::Error> {
         DisplayPayload::TapOne {
             filter,
+            // CR 701.26a: Replicate's TapOne cost is tap-direction only.
             tap_display: TapOneDisplay::from_filter(filter),
         }
         .serialize(serializer)
@@ -225,6 +229,20 @@ mod replicate_codec_tests {
     }
 
     #[test]
+    fn replicate_tap_one_non_creature_filter_omits_tap_display() {
+        let artifact_filter = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
+        );
+        let keyword = Keyword::Replicate(ReplicateCost::TapOne(Box::new(artifact_filter.clone())));
+        let wire = serde_json::to_value(&keyword).unwrap();
+        assert_eq!(
+            wire,
+            json!({"Replicate": {"type": "TapOne", "filter": artifact_filter}})
+        );
+        assert_eq!(serde_json::from_value::<Keyword>(wire).unwrap(), keyword);
+    }
+
+    #[test]
     fn generic_tap_payment_gains_a_display_descriptor_on_round_trip() {
         let legacy = json!({
             "type": "TapCreatures",
@@ -241,10 +259,9 @@ mod replicate_codec_tests {
     }
 
     #[test]
-    fn replicate_payload_leaves_legacy_tap_x_owner_scoped_and_numeric_blight_decodable() {
+    fn legacy_tap_x_sentinel_is_refused_and_numeric_blight_decodes() {
         // CR 107.3a + CR 107.3f: a bare legacy tap-X sentinel can't say whether
-        // X was announced or chosen at resolution, so a standalone cost refuses
-        // it. Its owning ability decodes it (see LEGACY_TAP_COUNT_X_2026Q4).
+        // X was announced or chosen at resolution, so the cost refuses it.
         let tap = serde_json::from_value::<AbilityCost>(json!({
             "type": "TapCreatures",
             "count": u32::MAX,
@@ -1299,6 +1316,39 @@ pub enum BloodthirstValue {
     X,
 }
 
+/// CR 702.62a: The N of "Suspend N—[cost]", the number of time counters the card
+/// is exiled with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum SuspendCount {
+    /// "Suspend 4—{U}". `Fixed(0)` is the count of a card that gains suspend with no
+    /// N or cost (Jhoira of the Ghitu) and of a bare MTGJSON keyword name: no card
+    /// prints it, and it gives no special action.
+    Fixed(u32),
+    /// CR 107.3d: "Suspend X—{X}{3}{R}". The player taking the special action chooses
+    /// X immediately before paying the cost. `min` is the lowest X the card lets
+    /// them choose ("X can't be 0.").
+    X { min: u32 },
+}
+
+impl SuspendCount {
+    /// CR 702.62a: the time counters the hand special action puts on the card, or
+    /// `None` when there is no such action to take.
+    pub fn time_counters(self) -> Option<QuantityExpr> {
+        match self {
+            Self::Fixed(0) => None,
+            Self::Fixed(count) => Some(QuantityExpr::Fixed {
+                value: i32::try_from(count).unwrap_or(i32::MAX),
+            }),
+            Self::X { .. } => Some(QuantityExpr::Ref {
+                qty: QuantityRef::Variable {
+                    name: "X".to_string(),
+                },
+            }),
+        }
+    }
+}
+
 /// CR 702.168d + CR 118.7a: A disguise cost can be fixed or carry its own
 /// dynamic generic reduction (Fugitive Codebreaker). The untagged mana form
 /// preserves the existing card-data representation.
@@ -1614,7 +1664,7 @@ pub enum Keyword {
     /// CR 702.62a: Suspend N—{cost} — exile from hand with N time counters,
     /// remove one each upkeep, cast without paying when last removed.
     Suspend {
-        count: u32,
+        count: SuspendCount,
         cost: ManaCost,
     },
     Totem,
@@ -1724,8 +1774,11 @@ pub enum Keyword {
     /// per-instance additional costs during casting. Fully wired.
     Squad(ManaCost),
 
-    /// CR 702.29: Typecycling — "{subtype}cycling {cost}": discard this card and pay {cost}
-    /// to search your library for a card with the specified subtype.
+    /// CR 702.29e: Typecycling — "[Type]cycling [cost]": "[Cost], Discard this card:
+    /// Search your library for a [type] card, reveal it, and put it into your hand.
+    /// Then shuffle your library." `subtype` holds the [type]: usually one subtype
+    /// ("Plains"), or a title-cased combination of card types and/or a supertype
+    /// ("Basic Land", "Artifact Land").
     Typecycling {
         cost: ManaCost,
         subtype: String,
@@ -2693,6 +2746,24 @@ impl Keyword {
         }
     }
 
+    /// CR 702.1d: "with [keyword ability]" means "with a [keyword ability]
+    /// ability", so "creature you control with modular" names a modular ability of
+    /// any number. Looks up the engine kind for a bare parameterized keyword through
+    /// the same parameter table as `FromStr`. The lookup returns one kind and does
+    /// not combine separate kinds such as `Cycling` and `Typecycling` (CR 702.29e).
+    ///
+    /// `None` when the parameter table does not read `name` with an empty
+    /// parameter (not a parameterized keyword, or one such as awaken or enchant
+    /// that needs its parameter), or when no kind-level test is exact for it (see
+    /// [`Keyword::kind_identifies_ability`]). Morph and ninjutsu are also `None`:
+    /// megamorph (CR 702.37b) and commander ninjutsu (CR 702.49d) are variants of
+    /// them with a kind of their own, which a test for one kind would leave out.
+    pub fn bare_parameterized_kind(name: &str) -> Option<KeywordKind> {
+        let Ok(keyword) = Keyword::from_str(&format!("{name}:"));
+        let has_separate_variant = matches!(keyword, Keyword::Morph(_) | Keyword::Ninjutsu(_));
+        (keyword.kind_identifies_ability() && !has_separate_variant).then(|| keyword.kind())
+    }
+
     /// CR 601.2f + CR 707.2: Keywords that only function while a player is
     /// casting a spell. A token created by `CopyTokenOf` was not cast, so these
     /// keywords are inert on the copy and are stripped at creation time so the
@@ -2702,8 +2773,8 @@ impl Keyword {
     /// keyword added to `Keyword` must also be added here, or token copies of
     /// permanents carrying it re-introduce the inert-reminder display bug.
     ///
-    /// Deliberately excluded: `Prototype` — CR 718.2a makes the alternative
-    /// characteristics part of the object's copiable values and CR 718.3d
+    /// Deliberately excluded: `Prototype` — CR 719.2a makes the alternative
+    /// characteristics part of the object's copiable values and CR 719.3d
     /// treats a copy of a prototyped permanent as itself prototyped, so the
     /// keyword must survive copying.
     pub fn is_spell_casting_only(&self) -> bool {
@@ -3020,54 +3091,14 @@ fn parse_companion_singleton(input: &str) -> super::text_grammar::OracleResult<'
     .parse(rest)
 }
 
-/// Parse a mana cost string into ManaCost. Supports both MTGJSON format ({1}{W})
-/// and simple format (1W, 2, W, etc.) for keyword parameters.
-fn parse_keyword_mana_cost(s: &str) -> ManaCost {
-    // If it contains braces, delegate to the MTGJSON parser
-    if s.contains('{') {
-        return crate::types::mana::parse_mtgjson_mana_cost(s);
+/// Read a complete braced cost or a legacy compact spelling such as `1W`.
+/// For compatibility, an empty parameter yields zero, including for bare kind lookup.
+/// Printed costs are required to supply at least one symbol, including `{0}`.
+fn parse_keyword_mana_cost(text: &str) -> Option<ManaCost> {
+    if text.is_empty() {
+        return Some(ManaCost::zero());
     }
 
-    // Simple format: try to parse as pure generic (e.g. "3"), or as mana symbols
-    let s = s.trim();
-    if s.is_empty() {
-        return ManaCost::zero();
-    }
-
-    let mut generic: u32 = 0;
-    let mut shards = Vec::new();
-    let mut chars = s.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        match c {
-            'W' => shards.push(crate::types::mana::ManaCostShard::White),
-            'U' => shards.push(crate::types::mana::ManaCostShard::Blue),
-            'B' => shards.push(crate::types::mana::ManaCostShard::Black),
-            'R' => shards.push(crate::types::mana::ManaCostShard::Red),
-            'G' => shards.push(crate::types::mana::ManaCostShard::Green),
-            'C' => shards.push(crate::types::mana::ManaCostShard::Colorless),
-            'X' => shards.push(crate::types::mana::ManaCostShard::X),
-            '0'..='9' => {
-                // Collect consecutive digits
-                let mut num_str = String::new();
-                num_str.push(c);
-                while let Some(&next) = chars.peek() {
-                    if next.is_ascii_digit() {
-                        num_str.push(chars.next().unwrap());
-                    } else {
-                        break;
-                    }
-                }
-                generic += num_str.parse::<u32>().unwrap_or(0);
-            }
-            _ => {} // Ignore unrecognized characters
-        }
-    }
-
-    ManaCost::Cost { shards, generic }
-}
-
-fn parse_legacy_replicate_mana(text: &str) -> Option<Keyword> {
     let uppercase = text.trim().to_ascii_uppercase();
     let (_, symbols) = all_consuming(alt((
         many1(delimited(
@@ -3084,13 +3115,15 @@ fn parse_legacy_replicate_mana(text: &str) -> Option<Keyword> {
     for symbol in symbols {
         match symbol.parse() {
             Ok(shard) => shards.push(shard),
-            Err(_) => generic = generic.checked_add(symbol.parse().ok()?)?,
+            Err(_) => {
+                let (_, amount) = all_consuming(map_res(digit1::<_, OracleError<'_>>, str::parse))
+                    .parse(symbol)
+                    .ok()?;
+                generic = generic.checked_add(amount)?;
+            }
         }
     }
-    Some(Keyword::Replicate(ReplicateCost::Mana(ManaCost::Cost {
-        shards,
-        generic,
-    })))
+    Some(ManaCost::Cost { shards, generic })
 }
 
 fn parse_affinity_type(s: &str) -> TypedFilter {
@@ -3325,392 +3358,298 @@ impl fmt::Display for Keyword {
     }
 }
 
+fn parse_counted_mana_separator(input: &str) -> nom::IResult<&str, (), OracleError<'_>> {
+    terminated(alt((parse_dash_separator, value((), space1))), not(eof)).parse(input)
+}
+
+fn parse_parameterized(name: &str, p: &str) -> Option<Keyword> {
+    Some(match name {
+        "protection" => Keyword::Protection(parse_protection_target(p)),
+        "kicker" => Keyword::Kicker(parse_keyword_mana_cost(p)?),
+        "cycling" => Keyword::Cycling(CyclingCost::Mana(parse_keyword_mana_cost(p)?)),
+        "flashback" => Keyword::Flashback(FlashbackCost::Mana(parse_keyword_mana_cost(p)?)),
+        "ward" => {
+            if let Ok((_, count)) = all_consuming(delimited(
+                (
+                    multispace0,
+                    tag_no_case::<_, _, OracleError<'_>>("blight"),
+                    multispace1,
+                ),
+                map_res(recognize((opt(char('+')), digit1)), str::parse),
+                multispace0,
+            ))
+            .parse(p)
+            {
+                Keyword::Ward(WardCost::Blight(count))
+            } else {
+                Keyword::Ward(WardCost::Mana(parse_keyword_mana_cost(p)?))
+            }
+        }
+        "equip" => Keyword::Equip(parse_keyword_mana_cost(p)?),
+        "landwalk" => Keyword::Landwalk(p.to_owned()),
+        "rampage" => Keyword::Rampage(p.parse().unwrap_or(1)),
+        "bushido" => Keyword::Bushido(p.parse().unwrap_or(1)),
+        "frenzy" => Keyword::Frenzy(p.parse().unwrap_or(1)),
+        "absorb" => Keyword::Absorb(p.parse().unwrap_or(1)),
+        "fading" => Keyword::Fading(p.parse().unwrap_or(0)),
+        "vanishing" => Keyword::Vanishing(p.parse().unwrap_or(0)),
+        "crew" => Keyword::Crew {
+            power: p.parse().unwrap_or(1),
+            once_per_turn: None,
+        },
+        "partner" => Keyword::Partner(PartnerType::With(p.to_owned())),
+        "companion" => Keyword::Companion(parse_companion_condition(p)?),
+        "commanderninjutsu" | "commander ninjutsu" => {
+            Keyword::CommanderNinjutsu(parse_keyword_mana_cost(p)?)
+        }
+        "ninjutsu" => Keyword::Ninjutsu(parse_keyword_mana_cost(p)?),
+        "dredge" => Keyword::Dredge(p.parse().unwrap_or(1)),
+        "modular" => Keyword::Modular(p.parse().unwrap_or(1)),
+        "renown" => Keyword::Renown(p.parse().unwrap_or(1)),
+        "fabricate" => Keyword::Fabricate(p.parse().unwrap_or(1)),
+        "annihilator" => Keyword::Annihilator(p.parse().unwrap_or(1)),
+        "tribute" => Keyword::Tribute(p.parse().unwrap_or(1)),
+        "afterlife" => Keyword::Afterlife(p.parse().unwrap_or(1)),
+        "reconfigure" => Keyword::Reconfigure(parse_keyword_mana_cost(p)?),
+        "bestow" => Keyword::Bestow(BestowCost::Mana(parse_keyword_mana_cost(p)?)),
+        "embalm" => Keyword::Embalm(EmbalmCost::Mana(parse_keyword_mana_cost(p)?)),
+        "eternalize" => Keyword::Eternalize(EternalizeCost::Mana(parse_keyword_mana_cost(p)?)),
+        "unearth" => Keyword::Unearth(parse_keyword_mana_cost(p)?),
+        "prowl" => Keyword::Prowl(parse_keyword_mana_cost(p)?),
+        "morph" => Keyword::Morph(MorphCost::Mana(parse_keyword_mana_cost(p)?)),
+        "megamorph" => Keyword::Megamorph(parse_keyword_mana_cost(p)?),
+        "mayhem" => Keyword::Mayhem(parse_keyword_mana_cost(p)?),
+        "madness" => Keyword::Madness(parse_keyword_mana_cost(p)?),
+        "miracle" => Keyword::Miracle(parse_keyword_mana_cost(p)?),
+        "dash" => Keyword::Dash(parse_keyword_mana_cost(p)?),
+        // CR 702.119a: Bare Emerge defaults to sacrificing a creature.
+        "emerge" => Keyword::Emerge(EmergeCost::creature(parse_keyword_mana_cost(p)?)),
+        "harmonize" => Keyword::Harmonize(parse_keyword_mana_cost(p)?),
+        "escape" => {
+            // CR 702.138a: The legacy text form supplies the mana component.
+            // Oracle parsing supplies the exile cost. `effective_escape_data`
+            // requires that component before the cost can be offered.
+            Keyword::Escape(EscapeCost::Mana(parse_keyword_mana_cost(p)?))
+        }
+        "evoke" => Keyword::Evoke(EvokeCost::Mana(parse_keyword_mana_cost(p)?)),
+        "foretell" => Keyword::Foretell(parse_keyword_mana_cost(p)?),
+        "mutate" => Keyword::Mutate(parse_keyword_mana_cost(p)?),
+        "disturb" => Keyword::Disturb(parse_keyword_mana_cost(p)?),
+        "disguise" => Keyword::Disguise(parse_keyword_mana_cost(p)?.into()),
+        "blitz" => Keyword::Blitz(BlitzCost::Mana(parse_keyword_mana_cost(p)?)),
+        "overload" => Keyword::Overload(parse_keyword_mana_cost(p)?),
+        // CR 702.162a: More Than Meets the Eye {cost} — alternative cost to cast converted.
+        "more than meets the eye" => Keyword::MoreThanMeetsTheEye(parse_keyword_mana_cost(p)?),
+        "spectacle" => Keyword::Spectacle(parse_keyword_mana_cost(p)?),
+        // CR 702.173a: Freerunning alternative cost.
+        "freerunning" => Keyword::Freerunning(parse_keyword_mana_cost(p)?),
+        "surge" => Keyword::Surge(parse_keyword_mana_cost(p)?),
+        "encore" => Keyword::Encore(parse_keyword_mana_cost(p)?),
+        "buyback" => Keyword::Buyback(BuybackCost::Mana(parse_keyword_mana_cost(p)?)),
+        "casualty" => Keyword::Casualty(p.parse().unwrap_or(1)),
+        "entwine" => Keyword::Entwine(EntwineCost::Mana(parse_keyword_mana_cost(p)?)),
+        "affinity" => Keyword::Affinity(parse_affinity_type(p)),
+        "echo" => Keyword::Echo(EchoCost::Mana(parse_keyword_mana_cost(p)?)),
+        "outlast" => Keyword::Outlast(parse_keyword_mana_cost(p)?),
+        "scavenge" => Keyword::Scavenge(parse_keyword_mana_cost(p)?),
+        // CR 702.77a: Reinforce N—[cost]. X uses the variable-count sentinel.
+        "reinforce" => {
+            let (rest, count) = alt((
+                map_res(digit1::<_, OracleError<'_>>, str::parse),
+                value(0, one_of("xX")),
+            ))
+            .parse(p.trim())
+            .ok()?;
+            let (cost_str, _) = parse_counted_mana_separator(rest).ok()?;
+            Keyword::Reinforce {
+                count,
+                cost: parse_keyword_mana_cost(cost_str)?,
+            }
+        }
+        // CR 702.113a: Awaken N—[cost].
+        "awaken" => {
+            let (rest, count) = map_res(digit1::<_, OracleError<'_>>, str::parse)
+                .parse(p.trim())
+                .ok()?;
+            let (cost_str, _) = parse_counted_mana_separator(rest).ok()?;
+            Keyword::Awaken {
+                count,
+                cost: parse_keyword_mana_cost(cost_str)?,
+            }
+        }
+        "fortify" => Keyword::Fortify(parse_keyword_mana_cost(p)?),
+        "prototype" => Keyword::Prototype {
+            cost: parse_keyword_mana_cost(p)?,
+            power: None,
+            toughness: None,
+        },
+        "plot" => Keyword::Plot(parse_keyword_mana_cost(p)?),
+        // CR 702.167a/b: The legacy name-and-cost form uses creature materials.
+        // The Oracle-line parser supplies the printed materials and count.
+        "craft" => Keyword::Craft {
+            cost: parse_keyword_mana_cost(p)?,
+            materials: craft_materials_default(),
+            count: CostObjectCount::exactly(1),
+        },
+        "offspring" => Keyword::Offspring(parse_keyword_mana_cost(p)?),
+        "impending" => {
+            // CR 702.176a: Impending N—[cost]. Compact legacy costs omit N.
+            let (cost_str, counters) = opt(terminated(
+                map_res(digit1::<_, OracleError<'_>>, str::parse),
+                (parse_dash_separator, not(eof)),
+            ))
+            .parse(p.trim())
+            .ok()?;
+            Keyword::Impending {
+                cost: parse_keyword_mana_cost(cost_str)?,
+                counters: counters.unwrap_or(0),
+            }
+        }
+        "levelup" | "level up" => Keyword::LevelUp(parse_keyword_mana_cost(p)?),
+        "specialize" => Keyword::Specialize(parse_keyword_mana_cost(p)?),
+        "warp" => Keyword::Warp(parse_keyword_mana_cost(p)?),
+        "sneak" => Keyword::Sneak(parse_keyword_mana_cost(p)?),
+        "web-slinging" | "webslinging" => Keyword::WebSlinging(parse_keyword_mana_cost(p)?),
+        "mobilize" => {
+            let n: i32 = p.parse().unwrap_or(1);
+            Keyword::Mobilize(QuantityExpr::Fixed { value: n })
+        }
+        "poisonous" => Keyword::Poisonous(p.parse().unwrap_or(1)),
+        "bloodthirst" => Keyword::Bloodthirst(parse_bloodthirst_value(p)),
+        "amplify" => Keyword::Amplify(p.parse().unwrap_or(1)),
+        "graft" => Keyword::Graft(p.parse().unwrap_or(1)),
+        // CR 702.82a: the colon-form `FromStr` path carries only the count;
+        // the quality qualifier (CR 702.82c) is captured upstream by the
+        // dedicated `parse_devour_keyword_line` combinator, so this fallback
+        // builds the CR 702.82a creature default.
+        "devour" => Keyword::Devour {
+            n: p.parse().unwrap_or(1),
+            quality: TypeFilter::Creature,
+        },
+        // CR 702.164
+        "toxic" => Keyword::Toxic(p.parse().unwrap_or(1)),
+        // CR 702.171a
+        "saddle" => Keyword::Saddle(p.parse().unwrap_or(1)),
+        // Teamwork N — optional additional cast cost (CR 601.2b/f);
+        // tap-any-number-with-total-power-N mirrors Crew/Saddle.
+        "teamwork" => Keyword::Teamwork(p.parse().unwrap_or(1)),
+        // CR 702.46
+        "soulshift" => Keyword::Soulshift(p.parse().unwrap_or(1)),
+        // CR 702.165
+        "backup" => Keyword::Backup(p.parse().unwrap_or(1)),
+        // CR 702.157
+        "squad" => Keyword::Squad(parse_keyword_mana_cost(p)?),
+        // CR 702.56a: Replicate {cost} — repeatable optional additional
+        // cost paid at cast; copy the spell once per payment.
+        "replicate" => {
+            if p.is_empty() {
+                return None;
+            }
+            Keyword::Replicate(ReplicateCost::Mana(parse_keyword_mana_cost(p)?))
+        }
+        // CR 702.29: Typecycling — "typecycling:{subtype}:{cost}"
+        "typecycling" => {
+            let (cost_str, subtype) =
+                terminated(take_till::<_, _, OracleError<'_>>(|c| c == ':'), char(':'))
+                    .parse(p)
+                    .ok()?;
+            if cost_str.is_empty() {
+                return None;
+            }
+            Keyword::Typecycling {
+                cost: parse_keyword_mana_cost(cost_str)?,
+                subtype: capitalize_first(subtype),
+            }
+        }
+        "firebending" => {
+            let n: i32 = p.parse().unwrap_or(1);
+            Keyword::Firebending(QuantityExpr::Fixed { value: n })
+        }
+        // CR 702.47a: Splice onto [type] [cost]
+        "splice" => {
+            let after_onto = opt(tag::<_, _, OracleError<'_>>("onto ")).parse(p).ok()?.0;
+            let (cost_str, type_str) = if p.is_empty() {
+                ("", "")
+            } else {
+                terminated(
+                    take_till1::<_, _, OracleError<'_>>(|c| matches!(c, '{' | '—')),
+                    peek(char('{')),
+                )
+                .parse(after_onto)
+                .ok()?
+            };
+            Keyword::Splice {
+                subtype: capitalize_first(type_str.trim()),
+                cost: parse_keyword_mana_cost(cost_str)?,
+            }
+        }
+        // CR 702.72a: Champion a [type]
+        "champion" => {
+            // Strip "a " or "an " prefix (e.g., "a kithkin" → "Kithkin")
+            let type_str = p
+                .strip_prefix("a ")
+                .or_else(|| p.strip_prefix("an "))
+                .unwrap_or(p);
+            let capitalized = capitalize_first(type_str);
+            Keyword::Champion(capitalized)
+        }
+        // CR 702.53a: Transmute {cost}
+        "transmute" => Keyword::Transmute(parse_keyword_mana_cost(p)?),
+        // CR 702.71a: Transfigure {cost}
+        "transfigure" => Keyword::Transfigure(parse_keyword_mana_cost(p)?),
+        // CR 702.120a: Escalate [cost]
+        "escalate" => Keyword::Escalate(AbilityCost::Mana {
+            cost: parse_keyword_mana_cost(p)?,
+        }),
+        // CR 702.59a: Recover {cost}
+        "recover" => Keyword::Recover(parse_keyword_mana_cost(p)?),
+        // CR 702.148a: Cleave {cost}
+        "cleave" => Keyword::Cleave(parse_keyword_mana_cost(p)?),
+        // CR 702.75a; the 4 default is CR 702.75b's errata for pre-errata
+        // cards printed as bare "Hideaway".
+        "hideaway" => Keyword::Hideaway(p.parse().unwrap_or(4)),
+        "afflict" => Keyword::Afflict(p.parse().unwrap_or(1)),
+        // CR 303.4a + CR 702.5a: When the enchant clause is unrecognized
+        // (degenerate / unmodeled grammar), route through `Keyword::Unknown`
+        // rather than dumping the raw text as a free-text Subtype, which
+        // matches no real game object and silently breaks Aura targeting.
+        "enchant" => Keyword::Enchant(parse_enchant_target(p)?),
+        "etbcounter" => {
+            let (counter_type, count) = parse_etb_counter(p);
+            Keyword::EtbCounter {
+                counter_type,
+                count,
+            }
+        }
+        _ => return None,
+    })
+}
+
 impl FromStr for Keyword {
     type Err = Infallible;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // Split on first colon for parameterized keywords (MTGJSON canonical form,
-        // e.g., "Affinity:for artifacts"). For grant-keyword Oracle text that omits
-        // the colon (e.g., "affinity for creatures"), we normalize the space-separated
-        // form by splitting on the first colon when present, otherwise leaving the whole
-        // string as the name (space-containing multi-word keywords like "first strike" are
-        // handled by the name_nospace match below).
-        let (name, param) = match s.find(':') {
-            Some(idx) => (&s[..idx], Some(s[idx + 1..].to_string())),
-            None => (s, None),
-        };
-        let name_lower = name.to_ascii_lowercase();
-        // CR 702.41a: "affinity for [type]" — grant-keyword form without a colon.
-        // Normalize to the colon form so it routes through the same `parse_affinity_type`
-        // path. Without this, granted Affinity becomes Keyword::Unknown — a silent no-op.
-        if param.is_none() {
-            if let Some((kw, rest)) = name_lower.split_once(' ') {
-                if kw == "replicate" {
-                    return Ok(parse_legacy_replicate_mana(rest)
-                        .unwrap_or_else(|| Keyword::Unknown(s.to_string())));
-                }
-                if kw == "affinity" {
-                    return Ok(Keyword::Affinity(parse_affinity_type(rest)));
-                }
-                // CR 702.176a: "Impending N—{cost}" — space-separated form from Oracle
-                // text and MTGJSON keyword arrays (no colon). Extract N before the em-dash.
-                if kw == "impending" {
-                    let (counters, cost_str) = rest
-                        .split_once('\u{2014}')
-                        .map(|(n, c)| (n.trim().parse().unwrap_or(0), c.trim()))
-                        .unwrap_or((0, rest));
-                    return Ok(Keyword::Impending {
-                        cost: parse_keyword_mana_cost(cost_str),
-                        counters,
-                    });
-                }
-            }
+        if let Ok((param, name)) =
+            terminated(take_till::<_, _, OracleError<'_>>(|c| c == ':'), char(':')).parse(s)
+        {
+            let name = name.to_ascii_lowercase();
+            return Ok(
+                parse_parameterized(&name, param).unwrap_or_else(|| Keyword::Unknown(s.to_owned()))
+            );
         }
 
-        // If there's a param, try parameterized keywords first
-        if let Some(ref p) = param {
-            match name_lower.as_str() {
-                "protection" => return Ok(Keyword::Protection(parse_protection_target(p))),
-                "kicker" => return Ok(Keyword::Kicker(parse_keyword_mana_cost(p))),
-                "cycling" => {
-                    return Ok(Keyword::Cycling(CyclingCost::Mana(
-                        parse_keyword_mana_cost(p),
-                    )))
-                }
-                "flashback" => {
-                    return Ok(Keyword::Flashback(FlashbackCost::Mana(
-                        parse_keyword_mana_cost(p),
-                    )))
-                }
-                "ward" => {
-                    let mut words = p.split_ascii_whitespace();
-                    if words
-                        .next()
-                        .is_some_and(|word| word.eq_ignore_ascii_case("blight"))
-                    {
-                        return Ok(match (words.next(), words.next()) {
-                            (Some(count), None) => count.parse().map_or_else(
-                                |_| Keyword::Unknown(s.to_string()),
-                                |count| Keyword::Ward(WardCost::Blight(count)),
-                            ),
-                            _ => Keyword::Unknown(s.to_string()),
-                        });
-                    }
-                    return Ok(Keyword::Ward(WardCost::Mana(parse_keyword_mana_cost(p))));
-                }
-                "equip" => return Ok(Keyword::Equip(parse_keyword_mana_cost(p))),
-                "landwalk" => return Ok(Keyword::Landwalk(p.clone())),
-                "rampage" => return Ok(Keyword::Rampage(p.parse().unwrap_or(1))),
-                "bushido" => return Ok(Keyword::Bushido(p.parse().unwrap_or(1))),
-                "frenzy" => return Ok(Keyword::Frenzy(p.parse().unwrap_or(1))),
-                "absorb" => return Ok(Keyword::Absorb(p.parse().unwrap_or(1))),
-                "fading" => return Ok(Keyword::Fading(p.parse().unwrap_or(0))),
-                "vanishing" => return Ok(Keyword::Vanishing(p.parse().unwrap_or(0))),
-                "crew" => {
-                    return Ok(Keyword::Crew {
-                        power: p.parse().unwrap_or(1),
-                        once_per_turn: None,
-                    });
-                }
-                "partner" => return Ok(Keyword::Partner(PartnerType::With(p.clone()))),
-                "companion" => {
-                    return Ok(parse_companion_condition(p)
-                        .map(Keyword::Companion)
-                        .unwrap_or_else(|| Keyword::Unknown(s.to_string())));
-                }
-                "commanderninjutsu" | "commander ninjutsu" => {
-                    return Ok(Keyword::CommanderNinjutsu(parse_keyword_mana_cost(p)))
-                }
-                "ninjutsu" => return Ok(Keyword::Ninjutsu(parse_keyword_mana_cost(p))),
-                "dredge" => return Ok(Keyword::Dredge(p.parse().unwrap_or(1))),
-                "modular" => return Ok(Keyword::Modular(p.parse().unwrap_or(1))),
-                "renown" => return Ok(Keyword::Renown(p.parse().unwrap_or(1))),
-                "fabricate" => return Ok(Keyword::Fabricate(p.parse().unwrap_or(1))),
-                "annihilator" => return Ok(Keyword::Annihilator(p.parse().unwrap_or(1))),
-                "tribute" => return Ok(Keyword::Tribute(p.parse().unwrap_or(1))),
-                "afterlife" => return Ok(Keyword::Afterlife(p.parse().unwrap_or(1))),
-                "reconfigure" => return Ok(Keyword::Reconfigure(parse_keyword_mana_cost(p))),
-                "bestow" => {
-                    return Ok(Keyword::Bestow(BestowCost::Mana(parse_keyword_mana_cost(
-                        p,
-                    ))))
-                }
-                "embalm" => {
-                    return Ok(Keyword::Embalm(EmbalmCost::Mana(parse_keyword_mana_cost(
-                        p,
-                    ))))
-                }
-                "eternalize" => {
-                    return Ok(Keyword::Eternalize(EternalizeCost::Mana(
-                        parse_keyword_mana_cost(p),
-                    )))
-                }
-                "unearth" => return Ok(Keyword::Unearth(parse_keyword_mana_cost(p))),
-                "prowl" => return Ok(Keyword::Prowl(parse_keyword_mana_cost(p))),
-                "morph" => return Ok(Keyword::Morph(MorphCost::Mana(parse_keyword_mana_cost(p)))),
-                "megamorph" => return Ok(Keyword::Megamorph(parse_keyword_mana_cost(p))),
-                "mayhem" => return Ok(Keyword::Mayhem(parse_keyword_mana_cost(p))),
-                "madness" => return Ok(Keyword::Madness(parse_keyword_mana_cost(p))),
-                "miracle" => return Ok(Keyword::Miracle(parse_keyword_mana_cost(p))),
-                "dash" => return Ok(Keyword::Dash(parse_keyword_mana_cost(p))),
-                // CR 702.119a: Bare Emerge defaults to sacrificing a creature.
-                "emerge" => {
-                    return Ok(Keyword::Emerge(EmergeCost::creature(
-                        parse_keyword_mana_cost(p),
-                    )))
-                }
-                "harmonize" => return Ok(Keyword::Harmonize(parse_keyword_mana_cost(p))),
-                "escape" => {
-                    // CR 702.138a: MTGJSON's keywords array carries only the bare
-                    // escape mana cost. This placeholder (mana sub-cost, no exile
-                    // residual) is overwritten by the Oracle parser with the real
-                    // compound `EscapeCost::NonMana`. With no residual it is
-                    // rejected by `effective_escape_data` until overwritten.
-                    return Ok(Keyword::Escape(EscapeCost::Mana(parse_keyword_mana_cost(
-                        p,
-                    ))));
-                }
-                "evoke" => return Ok(Keyword::Evoke(EvokeCost::Mana(parse_keyword_mana_cost(p)))),
-                "foretell" => return Ok(Keyword::Foretell(parse_keyword_mana_cost(p))),
-                "mutate" => return Ok(Keyword::Mutate(parse_keyword_mana_cost(p))),
-                "disturb" => return Ok(Keyword::Disturb(parse_keyword_mana_cost(p))),
-                "disguise" => return Ok(Keyword::Disguise(parse_keyword_mana_cost(p).into())),
-                "blitz" => return Ok(Keyword::Blitz(BlitzCost::Mana(parse_keyword_mana_cost(p)))),
-                "overload" => return Ok(Keyword::Overload(parse_keyword_mana_cost(p))),
-                // CR 702.162a: More Than Meets the Eye {cost} — alternative cost to cast converted.
-                "more than meets the eye" => {
-                    return Ok(Keyword::MoreThanMeetsTheEye(parse_keyword_mana_cost(p)))
-                }
-                "spectacle" => return Ok(Keyword::Spectacle(parse_keyword_mana_cost(p))),
-                // CR 702.173a: Freerunning alternative cost.
-                "freerunning" => return Ok(Keyword::Freerunning(parse_keyword_mana_cost(p))),
-                "surge" => return Ok(Keyword::Surge(parse_keyword_mana_cost(p))),
-                "encore" => return Ok(Keyword::Encore(parse_keyword_mana_cost(p))),
-                "buyback" => {
-                    return Ok(Keyword::Buyback(BuybackCost::Mana(
-                        parse_keyword_mana_cost(p),
-                    )))
-                }
-                "casualty" => return Ok(Keyword::Casualty(p.parse().unwrap_or(1))),
-                "entwine" => {
-                    return Ok(Keyword::Entwine(EntwineCost::Mana(
-                        parse_keyword_mana_cost(p),
-                    )))
-                }
-                "affinity" => {
-                    return Ok(Keyword::Affinity(parse_affinity_type(p)));
-                }
-                "echo" => return Ok(Keyword::Echo(EchoCost::Mana(parse_keyword_mana_cost(p)))),
-                "outlast" => return Ok(Keyword::Outlast(parse_keyword_mana_cost(p))),
-                "scavenge" => return Ok(Keyword::Scavenge(parse_keyword_mana_cost(p))),
-                "reinforce" => {
-                    // CR 702.77a: "Reinforce N\u{2014}[cost]" \u{2014} N is the first token, rest is mana cost.
-                    // "x" or "X" maps to count=0 (sentinel for Variable X).
-                    let p = p.trim();
-                    if let Some((n_str, cost_str)) = p.split_once(' ') {
-                        let n_trimmed = n_str.trim();
-                        let count = if n_trimmed.eq_ignore_ascii_case("x") {
-                            0
-                        } else {
-                            n_trimmed.parse::<u32>().unwrap_or(1)
-                        };
-                        let cost = parse_keyword_mana_cost(cost_str.trim());
-                        return Ok(Keyword::Reinforce { count, cost });
-                    } else if p.eq_ignore_ascii_case("x") {
-                        return Ok(Keyword::Reinforce {
-                            count: 0,
-                            cost: ManaCost::zero(),
-                        });
-                    } else if let Ok(count) = p.parse::<u32>() {
-                        return Ok(Keyword::Reinforce {
-                            count,
-                            cost: ManaCost::zero(),
-                        });
-                    }
-                    // Fall through to Unknown
-                }
-                // CR 702.113a: Awaken N—{cost} — same count+cost shape as Reinforce.
-                "awaken" => {
-                    let p = p.trim();
-                    // Handle "4—{5}{w}{w}{w}" (em-dash) or "4 {5}{w}{w}{w}" (space)
-                    let split = p.split_once('\u{2014}').or_else(|| p.split_once(' '));
-                    if let Some((n_str, cost_str)) = split {
-                        let count = n_str.trim().parse::<u32>().unwrap_or(0);
-                        let cost = parse_keyword_mana_cost(cost_str.trim());
-                        return Ok(Keyword::Awaken { count, cost });
-                    } else if let Ok(count) = p.parse::<u32>() {
-                        return Ok(Keyword::Awaken {
-                            count,
-                            cost: ManaCost::zero(),
-                        });
-                    }
-                    // Fall through to Unknown
-                }
-                "fortify" => return Ok(Keyword::Fortify(parse_keyword_mana_cost(p))),
-                "prototype" => {
-                    return Ok(Keyword::Prototype {
-                        cost: parse_keyword_mana_cost(p),
-                        power: None,
-                        toughness: None,
-                    });
-                }
-                "plot" => return Ok(Keyword::Plot(parse_keyword_mana_cost(p))),
-                // CR 702.167a/b: The MTGJSON keyword list carries only "Craft"
-                // and the activation cost; the materials class is supplied by
-                // the Oracle-line parser (`parse_craft_keyword_line`). This
-                // bare-keyword path defaults to the most common materials class
-                // (creature) so a card whose Oracle line is unavailable still
-                // synthesizes a usable craft ability.
-                "craft" => {
-                    return Ok(Keyword::Craft {
-                        cost: parse_keyword_mana_cost(p),
-                        materials: craft_materials_default(),
-                        count: CostObjectCount::exactly(1),
-                    })
-                }
-                "offspring" => return Ok(Keyword::Offspring(parse_keyword_mana_cost(p))),
-                "impending" => {
-                    // CR 702.176a: "Impending N—{cost}" — extract N before the em-dash,
-                    // then parse the mana cost from the remainder.
-                    let (counters, cost_str) = p
-                        .split_once('\u{2014}')
-                        .map(|(n, c)| (n.trim().parse().unwrap_or(0), c.trim()))
-                        .unwrap_or((0, p));
-                    return Ok(Keyword::Impending {
-                        cost: parse_keyword_mana_cost(cost_str),
-                        counters,
-                    });
-                }
-                "levelup" | "level up" => return Ok(Keyword::LevelUp(parse_keyword_mana_cost(p))),
-                "specialize" => return Ok(Keyword::Specialize(parse_keyword_mana_cost(p))),
-                "warp" => return Ok(Keyword::Warp(parse_keyword_mana_cost(p))),
-                "sneak" => return Ok(Keyword::Sneak(parse_keyword_mana_cost(p))),
-                "web-slinging" | "webslinging" => {
-                    return Ok(Keyword::WebSlinging(parse_keyword_mana_cost(p)))
-                }
-                "mobilize" => {
-                    let n: i32 = p.parse().unwrap_or(1);
-                    return Ok(Keyword::Mobilize(QuantityExpr::Fixed { value: n }));
-                }
-                "poisonous" => return Ok(Keyword::Poisonous(p.parse().unwrap_or(1))),
-                "bloodthirst" => return Ok(Keyword::Bloodthirst(parse_bloodthirst_value(p))),
-                "amplify" => return Ok(Keyword::Amplify(p.parse().unwrap_or(1))),
-                "graft" => return Ok(Keyword::Graft(p.parse().unwrap_or(1))),
-                // CR 702.82a: the colon-form `FromStr` path carries only the count;
-                // the quality qualifier (CR 702.82c) is captured upstream by the
-                // dedicated `parse_devour_keyword_line` combinator, so this fallback
-                // builds the CR 702.82a creature default.
-                "devour" => {
-                    return Ok(Keyword::Devour {
-                        n: p.parse().unwrap_or(1),
-                        quality: TypeFilter::Creature,
-                    })
-                }
-                // CR 702.164
-                "toxic" => return Ok(Keyword::Toxic(p.parse().unwrap_or(1))),
-                // CR 702.171a
-                "saddle" => return Ok(Keyword::Saddle(p.parse().unwrap_or(1))),
-                // Teamwork N — optional additional cast cost (CR 601.2b/f);
-                // tap-any-number-with-total-power-N mirrors Crew/Saddle.
-                "teamwork" => return Ok(Keyword::Teamwork(p.parse().unwrap_or(1))),
-                // CR 702.46
-                "soulshift" => return Ok(Keyword::Soulshift(p.parse().unwrap_or(1))),
-                // CR 702.165
-                "backup" => return Ok(Keyword::Backup(p.parse().unwrap_or(1))),
-                // CR 702.157
-                "squad" => return Ok(Keyword::Squad(parse_keyword_mana_cost(p))),
-                // CR 702.56a: Replicate {cost} — repeatable optional additional
-                // cost paid at cast; copy the spell once per payment.
-                "replicate" => {
-                    return Ok(parse_legacy_replicate_mana(p)
-                        .unwrap_or_else(|| Keyword::Unknown(s.to_string())));
-                }
-                // CR 702.29: Typecycling — "typecycling:{subtype}:{cost}"
-                "typecycling" => {
-                    if let Some(colon_pos) = p.find(':') {
-                        let subtype = {
-                            let s = &p[..colon_pos];
-                            let mut c = s.chars();
-                            c.next()
-                                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-                                .unwrap_or_default()
-                        };
-                        let cost_str = &p[colon_pos + 1..];
-                        return Ok(Keyword::Typecycling {
-                            cost: parse_keyword_mana_cost(cost_str),
-                            subtype,
-                        });
-                    }
-                    return Ok(Keyword::Unknown(s.to_string()));
-                }
-                "firebending" => {
-                    let n: i32 = p.parse().unwrap_or(1);
-                    return Ok(Keyword::Firebending(QuantityExpr::Fixed { value: n }));
-                }
-                // CR 702.47a: Splice onto [type] [cost]
-                "splice" => {
-                    // Strip "onto " prefix if present (e.g., "onto arcane {w}" → "arcane {w}")
-                    let after_onto = p.strip_prefix("onto ").unwrap_or(p);
-                    // Separate type name from cost — cost starts with '{'
-                    let (type_str, cost_str) = match after_onto.find('{') {
-                        Some(brace_idx) => {
-                            (after_onto[..brace_idx].trim(), &after_onto[brace_idx..])
-                        }
-                        None => (after_onto.trim(), ""),
-                    };
-                    let capitalized = capitalize_first(type_str);
-                    let cost = parse_keyword_mana_cost(cost_str);
-                    return Ok(Keyword::Splice {
-                        subtype: capitalized,
-                        cost,
-                    });
-                }
-                // CR 702.72a: Champion a [type]
-                "champion" => {
-                    // Strip "a " or "an " prefix (e.g., "a kithkin" → "Kithkin")
-                    let type_str = p
-                        .strip_prefix("a ")
-                        .or_else(|| p.strip_prefix("an "))
-                        .unwrap_or(p);
-                    let capitalized = capitalize_first(type_str);
-                    return Ok(Keyword::Champion(capitalized));
-                }
-                // CR 702.53a: Transmute {cost}
-                "transmute" => return Ok(Keyword::Transmute(parse_keyword_mana_cost(p))),
-                // CR 702.71a: Transfigure {cost}
-                "transfigure" => return Ok(Keyword::Transfigure(parse_keyword_mana_cost(p))),
-                // CR 702.120a: Escalate [cost]
-                "escalate" => {
-                    return Ok(Keyword::Escalate(AbilityCost::Mana {
-                        cost: parse_keyword_mana_cost(p),
-                    }))
-                }
-                // CR 702.59a: Recover {cost}
-                "recover" => return Ok(Keyword::Recover(parse_keyword_mana_cost(p))),
-                // CR 702.148a: Cleave {cost}
-                "cleave" => return Ok(Keyword::Cleave(parse_keyword_mana_cost(p))),
-                // CR 702.75a; the 4 default is CR 702.75b's errata for pre-errata
-                // cards printed as bare "Hideaway".
-                "hideaway" => return Ok(Keyword::Hideaway(p.parse().unwrap_or(4))),
-                "afflict" => return Ok(Keyword::Afflict(p.parse().unwrap_or(1))),
-                // CR 303.4a + CR 702.5a: When the enchant clause is unrecognized
-                // (degenerate / unmodeled grammar), route through `Keyword::Unknown`
-                // rather than dumping the raw text as a free-text Subtype, which
-                // matches no real game object and silently breaks Aura targeting.
-                "enchant" => {
-                    return Ok(match parse_enchant_target(p) {
-                        Some(filter) => Keyword::Enchant(filter),
-                        None => Keyword::Unknown(s.to_string()),
-                    })
-                }
-                "etbcounter" => {
-                    let (counter_type, count) = parse_etb_counter(&s[name.len() + 1..]);
-                    return Ok(Keyword::EtbCounter {
-                        counter_type,
-                        count,
-                    });
-                }
-                _ => return Ok(Keyword::Unknown(s.to_string())),
+        let name_lower = s.to_ascii_lowercase();
+        if let Ok((param, name)) =
+            terminated(take_till::<_, _, OracleError<'_>>(|c| c == ' '), char(' '))
+                .parse(name_lower.as_str())
+        {
+            // CR 702.41a, CR 702.56a, CR 702.176a: these keywords also have
+            // space-separated spellings in grants or legacy plain strings.
+            if name == "affinity"
+                || (matches!(name, "replicate" | "impending") && !param.is_empty())
+            {
+                return Ok(parse_parameterized(name, param)
+                    .unwrap_or_else(|| Keyword::Unknown(s.to_owned())));
             }
         }
 
@@ -3823,7 +3762,7 @@ impl FromStr for Keyword {
             "splitsecond" => Ok(Keyword::SplitSecond),
             "storm" => Ok(Keyword::Storm),
             "suspend" => Ok(Keyword::Suspend {
-                count: 0,
+                count: SuspendCount::Fixed(0),
                 cost: ManaCost::default(),
             }),
             "gift" => Ok(Keyword::Gift(GiftKind::Card)),
@@ -4160,8 +4099,9 @@ fn parse_protection_mana_value_filter(s: &str) -> Option<TypedFilter> {
 /// Custom Deserialize: accepts both the typed externally-tagged format (new)
 /// and plain "Name:Param" strings (legacy card-data.json).
 ///
-/// Plain strings are parsed via FromStr (handles "Flying", "Equip:3", etc).
-/// Tagged objects are deserialized via the default externally-tagged format.
+/// Plain strings such as "Flying" and "Equip:3" use `FromStr`. Source card
+/// keyword lists carry bare names. Tagged keywords in saved games use the
+/// stored payload directly, including any previously serialized zero cost.
 impl<'de> Deserialize<'de> for Keyword {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -4226,6 +4166,15 @@ fn keyword_from_tagged(variant: &str, data: &serde_json::Value) -> Result<Keywor
             Ok(BloodthirstValue::Fixed(uint(v)))
         } else {
             serde_json::from_value(v.clone()).map_err(|e| format!("Bloodthirst: {e}"))
+        }
+    }
+    // Card data and saves written before `SuspendCount` hold a bare number.
+    fn suspend_count(v: &serde_json::Value) -> Result<SuspendCount, String> {
+        match v.as_u64() {
+            Some(count) => u32::try_from(count)
+                .map(SuspendCount::Fixed)
+                .map_err(|_| "Suspend: count exceeds u32".to_string()),
+            None => serde_json::from_value(v.clone()).map_err(|e| format!("Suspend count: {e}")),
         }
     }
 
@@ -4310,14 +4259,10 @@ fn keyword_from_tagged(variant: &str, data: &serde_json::Value) -> Result<Keywor
         "Storm" => Ok(Keyword::Storm),
         "Suspend" => {
             let object = data.as_object().ok_or("Suspend: expected object")?;
-            let count = object
-                .get("count")
-                .and_then(serde_json::Value::as_u64)
-                .ok_or("Suspend: missing count")?;
-            let count = u32::try_from(count).map_err(|_| "Suspend: count exceeds u32")?;
+            let count = object.get("count").ok_or("Suspend: missing count")?;
             let cost = object.get("cost").ok_or("Suspend: missing cost")?;
             Ok(Keyword::Suspend {
-                count,
+                count: suspend_count(count)?,
                 cost: mana(cost)?,
             })
         }
@@ -4855,7 +4800,7 @@ pub mod test_helpers {
     use crate::types::ability::Effect;
 
     pub fn mc(s: &str) -> ManaCost {
-        parse_keyword_mana_cost(s)
+        parse_keyword_mana_cost(s).expect("valid keyword mana cost")
     }
 
     /// A non-mana cost — the payload shape a mana-only fallback silently eats.
@@ -4989,7 +4934,7 @@ pub mod test_helpers {
             Keyword::Ripple(4),
             // CR 702.62a: the broken arm said `{count: 0, cost: free}`.
             Keyword::Suspend {
-                count: 2,
+                count: SuspendCount::Fixed(2),
                 cost: mc("{1}{R}"),
             },
             Keyword::Warp(mc("{2}{R}")),
@@ -5047,8 +4992,261 @@ pub mod test_helpers {
 
 #[cfg(test)]
 mod tests {
-    use super::test_helpers::{pay_life_cost, payload_bearing_samples};
+    use super::super::mana::ManaCostShard;
+    use super::test_helpers::{mc, pay_life_cost, payload_bearing_samples};
     use super::*;
+
+    #[test]
+    fn bare_parameterized_kind_keeps_name_lookup() {
+        for (name, expected) in [
+            ("absorb", Some(KeywordKind::Absorb)),
+            ("affinity", None),
+            ("afflict", Some(KeywordKind::Afflict)),
+            ("afterlife", Some(KeywordKind::Afterlife)),
+            ("amplify", None),
+            ("annihilator", Some(KeywordKind::Annihilator)),
+            ("awaken", None),
+            ("backup", None),
+            ("bestow", Some(KeywordKind::Bestow)),
+            ("blitz", Some(KeywordKind::Blitz)),
+            ("bloodthirst", None),
+            ("bushido", Some(KeywordKind::Bushido)),
+            ("buyback", None),
+            ("casualty", None),
+            ("champion", Some(KeywordKind::Champion)),
+            ("cleave", Some(KeywordKind::Cleave)),
+            ("commander ninjutsu", Some(KeywordKind::CommanderNinjutsu)),
+            ("commanderninjutsu", Some(KeywordKind::CommanderNinjutsu)),
+            ("companion", Some(KeywordKind::Companion)),
+            ("craft", Some(KeywordKind::Craft)),
+            ("crew", Some(KeywordKind::Crew)),
+            ("cycling", Some(KeywordKind::Cycling)),
+            ("dash", Some(KeywordKind::Dash)),
+            ("devour", Some(KeywordKind::Devour)),
+            ("disguise", Some(KeywordKind::Disguise)),
+            ("disturb", Some(KeywordKind::Disturb)),
+            ("dredge", Some(KeywordKind::Dredge)),
+            ("echo", None),
+            ("embalm", Some(KeywordKind::Embalm)),
+            ("emerge", None),
+            ("enchant", None),
+            ("encore", None),
+            ("entwine", None),
+            ("equip", Some(KeywordKind::Equip)),
+            ("escalate", Some(KeywordKind::Escalate)),
+            ("escape", Some(KeywordKind::Escape)),
+            ("etbcounter", Some(KeywordKind::EtbCounter)),
+            ("eternalize", Some(KeywordKind::Eternalize)),
+            ("evoke", None),
+            ("fabricate", Some(KeywordKind::Fabricate)),
+            ("fading", Some(KeywordKind::Fading)),
+            ("firebending", Some(KeywordKind::Firebending)),
+            ("flashback", Some(KeywordKind::Flashback)),
+            ("foretell", Some(KeywordKind::Foretell)),
+            ("fortify", None),
+            ("freerunning", Some(KeywordKind::Freerunning)),
+            ("frenzy", Some(KeywordKind::Frenzy)),
+            ("graft", Some(KeywordKind::Graft)),
+            ("harmonize", Some(KeywordKind::Harmonize)),
+            ("hideaway", None),
+            ("impending", None),
+            ("kicker", Some(KeywordKind::Kicker)),
+            ("landwalk", None),
+            ("level up", None),
+            ("levelup", None),
+            ("madness", Some(KeywordKind::Madness)),
+            ("mayhem", Some(KeywordKind::Mayhem)),
+            ("megamorph", Some(KeywordKind::Megamorph)),
+            ("miracle", Some(KeywordKind::Miracle)),
+            ("mobilize", None),
+            ("modular", Some(KeywordKind::Modular)),
+            (
+                "more than meets the eye",
+                Some(KeywordKind::MoreThanMeetsTheEye),
+            ),
+            ("morph", None),
+            ("mutate", Some(KeywordKind::Mutate)),
+            ("ninjutsu", None),
+            ("offspring", Some(KeywordKind::Offspring)),
+            ("outlast", Some(KeywordKind::Outlast)),
+            ("overload", None),
+            ("partner", None),
+            ("plot", Some(KeywordKind::Plot)),
+            ("poisonous", None),
+            ("protection", None),
+            ("prototype", None),
+            ("prowl", None),
+            ("rampage", Some(KeywordKind::Rampage)),
+            ("reconfigure", Some(KeywordKind::Reconfigure)),
+            ("recover", Some(KeywordKind::Recover)),
+            ("reinforce", None),
+            ("renown", Some(KeywordKind::Renown)),
+            ("replicate", None),
+            ("saddle", None),
+            ("scavenge", None),
+            ("sneak", Some(KeywordKind::Sneak)),
+            ("soulshift", None),
+            ("specialize", Some(KeywordKind::Specialize)),
+            ("spectacle", None),
+            ("splice", Some(KeywordKind::Splice)),
+            ("squad", None),
+            ("surge", None),
+            ("teamwork", None),
+            ("toxic", None),
+            ("transfigure", Some(KeywordKind::Transfigure)),
+            ("transmute", Some(KeywordKind::Transmute)),
+            ("tribute", Some(KeywordKind::Tribute)),
+            ("typecycling", None),
+            ("unearth", Some(KeywordKind::Unearth)),
+            ("vanishing", Some(KeywordKind::Vanishing)),
+            ("ward", Some(KeywordKind::Ward)),
+            ("warp", Some(KeywordKind::Warp)),
+            ("web-slinging", None),
+            ("webslinging", None),
+        ] {
+            assert_eq!(Keyword::bare_parameterized_kind(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn keyword_mana_parameters_require_a_complete_cost() {
+        type Case = (&'static str, fn(ManaCost) -> Keyword);
+        let cases: &[Case] = &[
+            ("kicker:", Keyword::Kicker),
+            ("cycling:", |cost| Keyword::Cycling(CyclingCost::Mana(cost))),
+            ("flashback:", |cost| {
+                Keyword::Flashback(FlashbackCost::Mana(cost))
+            }),
+            ("ward:", |cost| Keyword::Ward(WardCost::Mana(cost))),
+            ("equip:", Keyword::Equip),
+            ("commanderninjutsu:", Keyword::CommanderNinjutsu),
+            ("commander ninjutsu:", Keyword::CommanderNinjutsu),
+            ("ninjutsu:", Keyword::Ninjutsu),
+            ("reconfigure:", Keyword::Reconfigure),
+            ("bestow:", |cost| Keyword::Bestow(BestowCost::Mana(cost))),
+            ("embalm:", |cost| Keyword::Embalm(EmbalmCost::Mana(cost))),
+            ("eternalize:", |cost| {
+                Keyword::Eternalize(EternalizeCost::Mana(cost))
+            }),
+            ("unearth:", Keyword::Unearth),
+            ("prowl:", Keyword::Prowl),
+            ("morph:", |cost| Keyword::Morph(MorphCost::Mana(cost))),
+            ("megamorph:", Keyword::Megamorph),
+            ("mayhem:", Keyword::Mayhem),
+            ("madness:", Keyword::Madness),
+            ("miracle:", Keyword::Miracle),
+            ("dash:", Keyword::Dash),
+            ("emerge:", |cost| {
+                Keyword::Emerge(EmergeCost::creature(cost))
+            }),
+            ("harmonize:", Keyword::Harmonize),
+            ("escape:", |cost| Keyword::Escape(EscapeCost::Mana(cost))),
+            ("evoke:", |cost| Keyword::Evoke(EvokeCost::Mana(cost))),
+            ("foretell:", Keyword::Foretell),
+            ("mutate:", Keyword::Mutate),
+            ("disturb:", Keyword::Disturb),
+            ("disguise:", |cost| {
+                Keyword::Disguise(DisguiseCost::Mana(cost))
+            }),
+            ("blitz:", |cost| Keyword::Blitz(BlitzCost::Mana(cost))),
+            ("overload:", Keyword::Overload),
+            ("more than meets the eye:", Keyword::MoreThanMeetsTheEye),
+            ("spectacle:", Keyword::Spectacle),
+            ("freerunning:", Keyword::Freerunning),
+            ("surge:", Keyword::Surge),
+            ("encore:", Keyword::Encore),
+            ("buyback:", |cost| Keyword::Buyback(BuybackCost::Mana(cost))),
+            ("entwine:", |cost| Keyword::Entwine(EntwineCost::Mana(cost))),
+            ("echo:", |cost| Keyword::Echo(EchoCost::Mana(cost))),
+            ("outlast:", Keyword::Outlast),
+            ("scavenge:", Keyword::Scavenge),
+            ("reinforce:3 ", |cost| Keyword::Reinforce { count: 3, cost }),
+            ("awaken:3 ", |cost| Keyword::Awaken { count: 3, cost }),
+            ("fortify:", Keyword::Fortify),
+            ("prototype:", |cost| Keyword::Prototype {
+                cost,
+                power: None,
+                toughness: None,
+            }),
+            ("plot:", Keyword::Plot),
+            ("craft:", |cost| Keyword::Craft {
+                cost,
+                materials: craft_materials_default(),
+                count: CostObjectCount::exactly(1),
+            }),
+            ("offspring:", Keyword::Offspring),
+            ("impending:3—", |cost| Keyword::Impending {
+                cost,
+                counters: 3,
+            }),
+            ("levelup:", Keyword::LevelUp),
+            ("level up:", Keyword::LevelUp),
+            ("specialize:", Keyword::Specialize),
+            ("warp:", Keyword::Warp),
+            ("sneak:", Keyword::Sneak),
+            ("web-slinging:", Keyword::WebSlinging),
+            ("webslinging:", Keyword::WebSlinging),
+            ("squad:", Keyword::Squad),
+            ("replicate:", |cost| {
+                Keyword::Replicate(ReplicateCost::Mana(cost))
+            }),
+            ("typecycling:island:", |cost| Keyword::Typecycling {
+                subtype: "Island".into(),
+                cost,
+            }),
+            ("splice:onto arcane ", |cost| Keyword::Splice {
+                subtype: "Arcane".into(),
+                cost,
+            }),
+            ("transmute:", Keyword::Transmute),
+            ("transfigure:", Keyword::Transfigure),
+            ("escalate:", |cost| {
+                Keyword::Escalate(AbilityCost::Mana { cost })
+            }),
+            ("recover:", Keyword::Recover),
+            ("cleave:", Keyword::Cleave),
+        ];
+        let one_white = ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::White],
+        };
+        for &(prefix, expected) in cases {
+            let parse = |cost| Keyword::from_str(&format!("{prefix}{cost}")).unwrap();
+            assert_eq!(parse("{2}"), expected(ManaCost::generic(2)), "{prefix}");
+            assert_eq!(parse("{1}{W}"), expected(one_white.clone()), "{prefix}");
+            let compact = if prefix == "splice:onto arcane " {
+                Keyword::Unknown(format!("{prefix}1W"))
+            } else {
+                expected(one_white.clone())
+            };
+            assert_eq!(parse("1W"), compact, "{prefix}");
+            for cost in [
+                "{2} tail",
+                "prose",
+                "{1}{W} tail",
+                "{4294967296}",
+                "{2}{oops}",
+            ] {
+                assert_eq!(parse(cost), Keyword::Unknown(format!("{prefix}{cost}")));
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_compound_mana_keywords_are_unknown() {
+        for text in [
+            "Reinforce:3",
+            "Reinforce:X",
+            "Awaken:3—",
+            "Impending:3—",
+            "Typecycling:Island:",
+        ] {
+            assert_eq!(
+                Keyword::from_str(text).unwrap(),
+                Keyword::Unknown(text.to_owned())
+            );
+        }
+    }
 
     // Synthetic shape: no printed companion uses the "an <subtype> card" form.
     // Kaheera, the Orphanguard ("... is a Cat, Elemental, Nightmare, Dinosaur,
@@ -5170,7 +5368,7 @@ mod tests {
     fn kind_identifies_ability_accepts_one_to_one_keywords() {
         for keyword in [
             Keyword::Suspend {
-                count: 4,
+                count: SuspendCount::Fixed(4),
                 cost: crate::types::mana::ManaCost::generic(1),
             },
             Keyword::FirstStrike,
@@ -6442,6 +6640,14 @@ mod tests {
             }
             other => panic!("expected Impending, got {other:?}"),
         }
+        assert_eq!(
+            Keyword::from_str("Impending 5--{1}{B}"),
+            Keyword::from_str("Impending 5\u{2014}{1}{B}")
+        );
+        assert_eq!(
+            Keyword::from_str("Impending: 5\u{2014}{1}{B}"),
+            Keyword::from_str("Impending 5\u{2014}{1}{B}")
+        );
 
         // "Impending 3—{2}{U}{U}"
         let kw2 = Keyword::from_str("Impending 3\u{2014}{2}{U}{U}").unwrap();
@@ -6620,7 +6826,7 @@ mod tests {
         assert_eq!(
             suspend,
             Keyword::Suspend {
-                count: 4,
+                count: SuspendCount::Fixed(4),
                 cost: ManaCost::Cost {
                     shards: vec![crate::types::mana::ManaCostShard::Blue],
                     generic: 0,
@@ -6733,7 +6939,7 @@ mod tests {
     #[test]
     fn miracle_from_str_parses_cost() {
         let parsed = Keyword::from_str("Miracle:{1}{W}").unwrap();
-        let expected_cost = parse_keyword_mana_cost("{1}{W}");
+        let expected_cost = mc("{1}{W}");
         match parsed {
             Keyword::Miracle(cost) => {
                 assert_eq!(cost, expected_cost, "Miracle cost mismatch");
@@ -6745,7 +6951,7 @@ mod tests {
     /// CR 702.94: Miracle keyword discriminant and serde round-trip.
     #[test]
     fn miracle_kind_and_round_trip() {
-        let kw = Keyword::Miracle(parse_keyword_mana_cost("{1}{W}"));
+        let kw = Keyword::Miracle(mc("{1}{W}"));
         assert_eq!(kw.kind(), KeywordKind::Miracle);
         let json = serde_json::to_value(&kw).unwrap();
         let deserialized: Keyword = serde_json::from_value(json.clone()).unwrap();
@@ -6848,7 +7054,7 @@ mod tests {
     #[test]
     fn recover_from_str_parses_cost() {
         let parsed = Keyword::from_str("recover:{2}{B}").unwrap();
-        let expected_cost = parse_keyword_mana_cost("{2}{B}");
+        let expected_cost = mc("{2}{B}");
         match parsed {
             Keyword::Recover(cost) => {
                 assert_eq!(cost, expected_cost, "Recover cost mismatch");
@@ -6860,7 +7066,7 @@ mod tests {
     /// CR 702.59a: Recover keyword discriminant and serde round-trip.
     #[test]
     fn recover_kind_and_round_trip() {
-        let kw = Keyword::Recover(parse_keyword_mana_cost("{2}{B}"));
+        let kw = Keyword::Recover(mc("{2}{B}"));
         assert_eq!(kw.kind(), KeywordKind::Recover);
         let json = serde_json::to_value(&kw).unwrap();
         let deserialized: Keyword = serde_json::from_value(json.clone()).unwrap();
@@ -6887,7 +7093,7 @@ mod tests {
     #[test]
     fn freerunning_from_str_parses_cost() {
         let parsed = Keyword::from_str("freerunning:{3}{B}{B}").unwrap();
-        let expected_cost = parse_keyword_mana_cost("{3}{B}{B}");
+        let expected_cost = mc("{3}{B}{B}");
         match parsed {
             Keyword::Freerunning(cost) => {
                 assert_eq!(cost, expected_cost, "Freerunning cost mismatch");
@@ -6899,7 +7105,7 @@ mod tests {
     /// CR 702.173a: Freerunning keyword discriminant and serde round-trip.
     #[test]
     fn freerunning_kind_and_round_trip() {
-        let kw = Keyword::Freerunning(parse_keyword_mana_cost("{3}{B}{B}"));
+        let kw = Keyword::Freerunning(mc("{3}{B}{B}"));
         assert_eq!(kw.kind(), KeywordKind::Freerunning);
         let json = serde_json::to_value(&kw).unwrap();
         let deserialized: Keyword = serde_json::from_value(json.clone()).unwrap();
@@ -6930,7 +7136,7 @@ mod tests {
         // Deserialize must route them back through keyword_from_tagged rather
         // than dropping them to Unknown on reload of card-data.json.
         for kw in [
-            Keyword::Specialize(parse_keyword_mana_cost("{2}")),
+            Keyword::Specialize(mc("{2}")),
             Keyword::Offering("Fox".to_string()),
         ] {
             let json = serde_json::to_value(&kw).unwrap();
@@ -6948,7 +7154,7 @@ mod tests {
         match kw {
             Keyword::Awaken { count, cost } => {
                 assert_eq!(count, 4);
-                assert_eq!(cost, parse_keyword_mana_cost("{5}{W}{W}{W}"));
+                assert_eq!(cost, mc("{5}{W}{W}{W}"));
             }
             other => panic!("expected Keyword::Awaken, got {other:?}"),
         }
@@ -6961,22 +7167,18 @@ mod tests {
         match kw {
             Keyword::Awaken { count, cost } => {
                 assert_eq!(count, 4);
-                assert_eq!(cost, parse_keyword_mana_cost("{5}{W}{W}{W}"));
+                assert_eq!(cost, mc("{5}{W}{W}{W}"));
             }
             other => panic!("expected Keyword::Awaken, got {other:?}"),
         }
     }
 
     #[test]
-    fn awaken_from_str_count_only() {
-        let kw: Keyword = "awaken:3".parse().unwrap();
-        match kw {
-            Keyword::Awaken { count, cost } => {
-                assert_eq!(count, 3);
-                assert_eq!(cost, ManaCost::zero());
-            }
-            other => panic!("expected Keyword::Awaken, got {other:?}"),
-        }
+    fn awaken_from_str_count_only_is_unknown() {
+        assert!(matches!(
+            "awaken:3".parse::<Keyword>().unwrap(),
+            Keyword::Unknown(_)
+        ));
     }
 
     #[test]
@@ -6994,7 +7196,7 @@ mod tests {
         match kw {
             Keyword::Awaken { count, cost } => {
                 assert_eq!(count, 4);
-                assert_eq!(cost, parse_keyword_mana_cost("{5}{W}{W}{W}"));
+                assert_eq!(cost, mc("{5}{W}{W}{W}"));
             }
             other => panic!("expected Keyword::Awaken, got {other:?}"),
         }
@@ -7432,10 +7634,26 @@ mod tests {
         assert_eq!(
             suspend,
             Keyword::Suspend {
-                count: 1,
-                cost: parse_keyword_mana_cost("{R}"),
+                count: SuspendCount::Fixed(1),
+                cost: mc("{R}"),
             }
         );
+
+        // CR 107.3d: Detritivore — Suspend X—{X}{3}{R}, "X can't be 0."
+        let suspend_x: Keyword = serde_json::from_str(
+            r#"{"Suspend": {"count": {"type": "X", "data": {"min": 1}}, "cost": {"type": "Cost", "shards": ["X", "Red"], "generic": 3}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            suspend_x,
+            Keyword::Suspend {
+                count: SuspendCount::X { min: 1 },
+                cost: mc("{X}{3}{R}"),
+            }
+        );
+        let round_trip: Keyword =
+            serde_json::from_value(serde_json::to_value(&suspend_x).unwrap()).unwrap();
+        assert_eq!(round_trip, suspend_x);
 
         // CR 701.57a: Discover N is a synthetic regression case: no current
         // card-data entry carries it, but the deserializer must retain N.
@@ -7465,9 +7683,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             mana_upkeep,
-            Keyword::CumulativeUpkeep(AbilityCost::Mana {
-                cost: parse_keyword_mana_cost("{1}{W}"),
-            })
+            Keyword::CumulativeUpkeep(AbilityCost::Mana { cost: mc("{1}{W}") })
         );
     }
 
@@ -7526,6 +7742,8 @@ mod tests {
             r#"{"Gift": null}"#,
             r#"{"Suspend": null}"#,
             r#"{"Suspend": {"count": 1}}"#,
+            r#"{"Suspend": {"count": "X", "cost": {"type": "NoCost"}}}"#,
+            r#"{"Suspend": {"count": 4294967296, "cost": {"type": "NoCost"}}}"#,
             r#"{"Discover": null}"#,
         ] {
             let parsed: Result<Keyword, _> = serde_json::from_str(json);

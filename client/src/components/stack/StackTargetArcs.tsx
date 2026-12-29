@@ -1,41 +1,54 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useContext, useEffect, useMemo, useState } from "react";
 
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { objectAnchorSelector } from "../../utils/objectAnchorSelector.ts";
-import { visibleRect } from "../../utils/visibleRect.ts";
-import { getArcPath } from "../targeting/arcPath.ts";
-import type { ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
+import type { GameObject, GameState, ObjectId, StackEntry, StackEntryDisplay, TargetRef } from "../../adapter/types.ts";
+import { drawnPendingCastHold } from "../../animation/stackAnchor.ts";
+import { ArrowPlane } from "../../arrows/ArrowPlane.tsx";
+import { targetRelations, type ArrowRelation } from "../../arrows/arrowRelations.ts";
+import { GAME_Z_LAYER } from "../../constants/ui.ts";
+import { ARROW_FOCUS_REST_MS } from "../../hooks/useArrowFocusTarget.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
 
 interface StackTargetArcsProps {
   stack: StackEntry[];
   activeEntryId: ObjectId | null;
   isCollapsed: boolean;
   detailsByEntry: Record<string, StackEntryDisplay>;
-  stackEntryRepresentatives: Map<ObjectId, ObjectId>;
+  stackEntryRepresentatives: ReadonlyMap<ObjectId, ObjectId>;
 }
 
-// ── Types ────────────────────────────────────────────────────────────────
+const NONE: readonly ArrowRelation[] = [];
+const NONE_DEPARTED: ReadonlySet<string> = new Set();
 
-interface ArcDatum {
-  key: string;
-  stackEntryId: ObjectId;
-  sourceSelector: string;
-  targetSelector: string;
+/** Whether the state the animation is heading to has this card gone: the spell is still there
+ *  and no longer calls the target current, or the card is leaving its zone. The spell's own leaving says
+ *  nothing: a target that survives it keeps its arrow until the row goes. */
+function departs(coming: GameState, source: ObjectId, slot: number, target: Extract<TargetRef, { Object: ObjectId }>, shown: GameObject | undefined): boolean {
+  const still = coming.derived?.stack_entry_details?.[String(source)];
+  if (still !== undefined && (still.targets?.[slot] === undefined || still.targets[slot].current === false)) return true;
+  const next = coming.objects[target.Object];
+  return next === undefined || next.zone !== shown?.zone || next.incarnation !== shown?.incarnation;
 }
 
-interface ArcPosition {
-  from: { x: number; y: number };
-  to: { x: number; y: number };
+/** The entry whose arrows are bright. While the stack stays the same, another entry must
+ *  have been the active one for a moment first: a mouse on its way across the stack to a
+ *  button would otherwise fade every arrow out and back in. */
+function useRestedEntry(activeEntryId: ObjectId | null, stackIds: string): ObjectId | null {
+  const [rested, setRested] = useState({ activeEntryId, stackIds });
+  const sameStack = rested.stackIds === stackIds;
+  if (!sameStack) setRested({ activeEntryId, stackIds });
+  const waits = sameStack && rested.activeEntryId !== activeEntryId;
+  useEffect(() => {
+    if (!waits) return undefined;
+    const timer = window.setTimeout(() => setRested({ activeEntryId, stackIds }), ARROW_FOCUS_REST_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeEntryId, stackIds, waits]);
+  return sameStack ? rested.activeEntryId : activeEntryId;
 }
 
-// ── Colors ───────────────────────────────────────────────────────────────
-
-const GOLD = "#C9B037";
-const MUTED = "#9CA3AF";
-
-// ── Component ────────────────────────────────────────────────────────────
-
+/** The arrows from what is on the stack to its targets. They go as soon as the panel
+ *  starts to leave: what they told has happened. */
 export function StackTargetArcs({
   stack,
   activeEntryId,
@@ -43,197 +56,59 @@ export function StackTargetArcs({
   detailsByEntry,
   stackEntryRepresentatives,
 }: StackTargetArcsProps) {
-  const vfxQuality = usePreferencesStore((s) => s.vfxQuality);
-  const isMinimal = vfxQuality === "minimal";
+  const objects = useGameStore((s) => s.gameState?.objects);
+  const flightVeiledObjectIds = useAnimationStore((s) => s.flightVeiledObjectIds);
+  const flightVeilScopes = useAnimationStore((s) => s.flightVeilScopes);
+  const coming = useAnimationStore((s) => s.animationNewState);
+  const board = useGameStore((s) => `${s.gameSessionGeneration}:${s.rewindCount}:${s.lastCommittedSeq}`);
+  // An arrow whose target has departed stays gone though the card is shown again or the coming
+  // state is dropped, until the next board arrives. That board says itself what is still a
+  // target: a cancelled cast can give one back.
+  const [latch, setLatch] = useState({ board, keys: NONE_DEPARTED });
+  const latched = latch.board === board ? latch.keys : NONE_DEPARTED;
+  // A hold reveals itself when its cast flight lands without changing the veil
+  // it already holds in common with the flight, so re-read the hold on the
+  // hold's own reveal tick rather than waiting for an unrelated render.
+  useAnimationStore((s) => s.pendingCastHoldShownAt);
+  const panelLeaving = useContext(StackPanelLeavingContext);
+  const brightEntryId = useRestedEntry(activeEntryId, stack.map(({ id }) => id).join(" "));
 
-  const uid = useId();
-  const glowId = `stack-arc-glow-${uid}`;
-  const arrowActiveId = `stack-arrow-active-${uid}`;
-  const arrowInactiveId = `stack-arrow-inactive-${uid}`;
+  // A held copy for a pending cast is the card drawn in place of its veiled
+  // stack entry; the arrow starts on the copy that is shown.
+  const heldIds = stack.filter(({ id }) => drawnPendingCastHold(id) !== null).map(({ id }) => id).join(" ");
 
-  // Build arc data for all stack entries that have targets
-  const arcData = useMemo(() => {
-    const result: ArcDatum[] = [];
-    for (const entry of stack) {
-      const targets = detailsByEntry[String(entry.id)]?.targets ?? [];
-      for (let i = 0; i < targets.length; i++) {
-        const target = targets[i].target;
-        let targetSelector: string;
-        if ("Object" in target) {
-          const representative = stackEntryRepresentatives.get(target.Object);
-          targetSelector = representative != null
-            ? `[data-stack-entry="${representative}"]`
-            : objectAnchorSelector(target.Object);
-        } else {
-          targetSelector = `[data-player-hud="${target.Player}"]`;
-        }
-        result.push({
-          key: `${entry.id}-${i}`,
-          stackEntryId: entry.id,
-          sourceSelector: `[data-stack-entry="${entry.id}"]`,
-          targetSelector,
-        });
-      }
-    }
-    return result;
-  }, [detailsByEntry, stack, stackEntryRepresentatives]);
+  const { relations, departed } = useMemo(() => {
+    const held = new Set(heldIds === "" ? [] : heldIds.split(" ").map(Number));
+    const veil = { flightVeiledObjectIds, flightVeilScopes };
+    // A card still flying to the stack has no arrow yet.
+    const shown = stack.filter(({ id }) => held.has(id) || !flightVeilCovers(veil, id, "Stack"));
+    const departed: string[] = [];
+    const relations = targetRelations(shown, { details: detailsByEntry, objects, activeEntryId: brightEntryId, held, representatives: stackEntryRepresentatives })
+      .filter(({ source, slot }) => {
+        const target = detailsByEntry[String(source)]?.targets?.[slot]?.target;
+        // A player's arrow stays until the spell's row goes: nothing on screen marks the
+        // moment a player is out of the game.
+        if (target === undefined || !("Object" in target)) return true;
+        const object = objects?.[target.Object];
+        const key = `${source}|${slot}|${target.Object}.${object?.incarnation ?? 0}`;
+        if (latched.has(key)) return false;
+        // A card is only judged while the animation has it off the board.
+        const moving = target.Object !== source && flightVeiledObjectIds.has(target.Object);
+        if (coming === null || !moving || !departs(coming, source, slot, target, object)) return true;
+        departed.push(key);
+        return false;
+      });
+    return { relations, departed };
+  }, [
+    brightEntryId, coming, detailsByEntry, flightVeilScopes, flightVeiledObjectIds, heldIds, latched, objects,
+    stack, stackEntryRepresentatives,
+  ]);
 
-  const positions = useStackArcPositions(arcData);
+  const stacked = new Set(stack.map(({ id }) => String(id)));
+  const kept = [...latched].filter((key) => stacked.has(key.split("|")[0]));
+  if (departed.length > 0 || kept.length !== latch.keys.size || latch.board !== board) {
+    setLatch({ board, keys: new Set([...kept, ...departed]) });
+  }
 
-  if (isCollapsed || arcData.length === 0) return null;
-
-  return createPortal(
-    <svg
-      className="pointer-events-none fixed inset-0"
-      style={{ zIndex: 35 }}
-      width="100%"
-      height="100%"
-    >
-      <defs>
-        {!isMinimal && (
-          <filter id={glowId}>
-            <feGaussianBlur stdDeviation="3" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        )}
-        <marker
-          id={arrowActiveId}
-          markerWidth="8"
-          markerHeight="6"
-          refX="8"
-          refY="3"
-          orient="auto"
-        >
-          <path d="M0,0 L8,3 L0,6 Z" fill={GOLD} />
-        </marker>
-        <marker
-          id={arrowInactiveId}
-          markerWidth="8"
-          markerHeight="6"
-          refX="8"
-          refY="3"
-          orient="auto"
-        >
-          <path d="M0,0 L8,3 L0,6 Z" fill={MUTED} opacity={0.5} />
-        </marker>
-      </defs>
-      {arcData.map((arc) => {
-        const pos = positions.get(arc.key);
-        if (!pos) return null;
-        const isActive = arc.stackEntryId === activeEntryId;
-        const d = getArcPath(pos.from, pos.to);
-        return (
-          <path
-            key={arc.key}
-            d={d}
-            stroke={isActive ? GOLD : MUTED}
-            strokeWidth={isActive ? 2.5 : 1.5}
-            fill="none"
-            opacity={isActive ? 1 : 0.25}
-            filter={isActive && !isMinimal ? `url(#${glowId})` : undefined}
-            markerEnd={`url(#${isActive ? arrowActiveId : arrowInactiveId})`}
-          />
-        );
-      })}
-    </svg>,
-    document.body,
-  );
-}
-
-// ── RAF position polling (specialized for heterogeneous selectors) ───────
-
-function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
-  const [positions, setPositions] = useState<Map<string, ArcPosition>>(new Map());
-  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
-  const stableCountRef = useRef(0);
-
-  useEffect(() => {
-    if (arcs.length === 0) {
-      setPositions(new Map());
-      return;
-    }
-
-    stableCountRef.current = 0;
-    prevRectsRef.current = new Map();
-    let rafId = 0;
-
-    function poll() {
-      const currentRects = new Map<string, DOMRect>();
-      let changed = false;
-
-      // Collect all unique selectors and their rects
-      for (const arc of arcs) {
-        for (const selector of [arc.sourceSelector, arc.targetSelector]) {
-          if (currentRects.has(selector)) continue;
-          const el = document.querySelector(selector);
-          if (!el) continue;
-          const rect = visibleRect(el);
-          currentRects.set(selector, rect);
-          const prev = prevRectsRef.current.get(selector);
-          // A fitted row can move by fractions of a pixel for many frames.
-          // Compare against the last painted endpoints, not the previous frame.
-          if (
-            !prev ||
-            Math.abs((prev.left + prev.width / 2) - (rect.left + rect.width / 2)) > 0.5 ||
-            Math.abs((prev.top + prev.height / 2) - (rect.top + rect.height / 2)) > 0.5
-          ) {
-            changed = true;
-          }
-        }
-      }
-
-      if (changed || currentRects.size !== prevRectsRef.current.size) {
-        stableCountRef.current = 0;
-        prevRectsRef.current = currentRects;
-        const next = new Map<string, ArcPosition>();
-        for (const arc of arcs) {
-          const sourceRect = currentRects.get(arc.sourceSelector);
-          const targetRect = currentRects.get(arc.targetSelector);
-          if (!sourceRect || !targetRect) continue;
-          next.set(arc.key, {
-            from: {
-              x: sourceRect.left + sourceRect.width / 2,
-              y: sourceRect.top + sourceRect.height / 2,
-            },
-            to: {
-              x: targetRect.left + targetRect.width / 2,
-              y: targetRect.top + targetRect.height / 2,
-            },
-          });
-        }
-        setPositions(next);
-      } else {
-        stableCountRef.current++;
-      }
-
-      // Stop polling after 10 stable frames
-      if (stableCountRef.current < 10) {
-        rafId = requestAnimationFrame(poll);
-      } else {
-        rafId = 0;
-      }
-    }
-
-    const restartPolling = () => {
-      if (rafId !== 0) cancelAnimationFrame(rafId);
-      stableCountRef.current = 0;
-      rafId = requestAnimationFrame(poll);
-    };
-
-    rafId = requestAnimationFrame(poll);
-    // A scroll moves an arc's ends without changing the arcs: the stack panel
-    // scrolls its pile when it is too short for all of it (#11119). As in
-    // `useRafPositions`, a capture-phase `scroll` listener sees scrolls inside
-    // inner containers, and restarts the polling that had settled.
-    window.addEventListener("scroll", restartPolling, true);
-    return () => {
-      if (rafId !== 0) cancelAnimationFrame(rafId);
-      window.removeEventListener("scroll", restartPolling, true);
-    };
-  }, [arcs]);
-
-  return positions;
+  return <ArrowPlane level={GAME_Z_LAYER.spellArrow} cover="[data-stack-panel]" relations={panelLeaving || isCollapsed ? NONE : relations} focus={null} striking={false} run={null} damageDone={false} />;
 }

@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 
+import { elementInCardPreview } from "../utils/cardHoverProbe.ts";
 import { useLongPress } from "./useLongPress.ts";
 import { hoverOwner, useUiStore, type PreviewSource } from "../stores/uiStore.ts";
 
@@ -19,10 +20,10 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
 
   const { handlers: longPressHandlers, firedRef } = useLongPress(
-    useCallback(() => {
+    useCallback((pointerType: string) => {
       if (objectId != null) {
         // A deliberate press bypasses hover latency and survives a refusal return.
-        inspectObjectSticky(objectId, undefined, "cursor", undefined, previewSource, hoverOwner(objectId));
+        inspectObjectSticky(objectId, undefined, "cursor", undefined, previewSource, hoverOwner(objectId), pointerType);
       }
     }, [inspectObjectSticky, objectId, previewSource]),
   );
@@ -41,7 +42,8 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
   // device should hover rather than be silently locked out again.
   const onPointerEnter = useCallback((e: React.PointerEvent) => {
     if (e.pointerType === "touch") return;
-    if (objectId != null) inspectObject(objectId, undefined, "hover", "cursor", previewSource ?? "pointerHover");
+    if (objectId == null || useUiStore.getState().retainTouchPreview(hoverOwner(objectId))) return;
+    inspectObject(objectId, undefined, "hover", "cursor", previewSource ?? "pointerHover");
   }, [inspectObject, objectId, previewSource]);
 
   // `useLongPress` owns an `onPointerLeave` of its own, so this must compose
@@ -53,8 +55,12 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
     // The touch guard matters most here: on a tablet the finger-lift fires a
     // leave, which would wipe the sticky preview the long-press just opened.
     if (e.pointerType === "touch") return;
-    if (objectId != null) leaveInspect(objectId);
-    else inspectObject(null);
+    if (objectId == null) {
+      inspectObject(null);
+      return;
+    }
+    if (useUiStore.getState().retainTouchPreview(hoverOwner(objectId), elementInCardPreview(e.relatedTarget))) return;
+    leaveInspect(objectId);
   }, [cancelLongPress, inspectObject, leaveInspect, objectId]);
 
   // `data-card-hover` is required for usePreviewDismiss's `:hover` poll —

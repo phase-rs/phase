@@ -133,7 +133,7 @@ fn resolve_attack_flip_win(runner: &mut GameRunner) -> Vec<GameEvent> {
         let flips: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect();

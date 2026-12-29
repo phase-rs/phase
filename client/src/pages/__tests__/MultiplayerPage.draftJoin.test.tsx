@@ -467,7 +467,9 @@ describe("MultiplayerPage draft join routing", () => {
       expect(connectionMocks.joinRoom).toHaveBeenCalled();
     });
 
-    expect(lookupJoinTarget).toHaveBeenCalledWith("ABC123", ORIGIN, undefined);
+    expect(lookupJoinTarget).toHaveBeenCalledWith("ABC123", ORIGIN, undefined, {
+      signal: expect.any(AbortSignal),
+    });
     expect(resolveGuest).toHaveBeenCalledWith("ABC123", ORIGIN, undefined);
     expect(connectionMocks.joinRoom).toHaveBeenCalledTimes(1);
     expect(connectionMocks.joinRoom.mock.calls[0][0]).toBe("ABCDE");
@@ -498,7 +500,9 @@ describe("MultiplayerPage draft join routing", () => {
     });
 
     expect(lookupJoinTarget).toHaveBeenCalledTimes(2);
-    expect(lookupJoinTarget).toHaveBeenNthCalledWith(2, "ABC123", ORIGIN, "pw2");
+    const lookupOptions = lookupJoinTarget.mock.calls[0][3];
+    expect(lookupOptions).toEqual({ signal: expect.any(AbortSignal) });
+    expect(lookupJoinTarget).toHaveBeenNthCalledWith(2, "ABC123", ORIGIN, "pw2", lookupOptions);
     expect(resolveGuest).toHaveBeenCalledWith("ABC123", ORIGIN, "pw2");
     expect(connectionMocks.joinRoom.mock.calls[0][0]).toBe("ABCDE");
     expect(harness.myDecksModes).toEqual([]);

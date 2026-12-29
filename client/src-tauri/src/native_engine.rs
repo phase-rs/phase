@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashSet},
+    error::Error,
     fs::{self, OpenOptions},
     io::{self, ErrorKind, Write},
     net::TcpListener,
@@ -7,14 +8,14 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex, OnceLock,
+        Mutex, MutexGuard, OnceLock,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use minisign_verify::{PublicKey, Signature};
-use reqwest::Client;
+use reqwest::{Client, ClientBuilder, Response};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -52,6 +53,18 @@ const SIGNED_MANIFEST_ENVELOPE_FILE: &str = "signed-manifest-envelope.json";
 const PROGRESS_EVENT: &str = "native-engine-progress";
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(20);
 const STOP_GRACE: Duration = Duration::from_millis(250);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Total deadline for small requests: manifests, signatures, and health probes.
+const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a large download may go without receiving any bytes. The transfer
+/// as a whole has no deadline: a slow connection that keeps delivering is fine.
+const ARTIFACT_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const BYTES_PER_MEGABYTE: u64 = 1_000_000;
+/// The most one response may deliver. Bodies are held in memory and verified
+/// only once complete, so without this a server that never stops sending would
+/// exhaust memory. The signed manifests carry hashes but no sizes; the largest
+/// file, the Windows server, is about 270 MB, so this leaves room to grow.
+const MAX_DOWNLOAD_BYTES: u64 = 1_000 * BYTES_PER_MEGABYTE;
 
 impl NativeEngineKey {
     fn channel(&self) -> &'static str {
@@ -115,6 +128,44 @@ impl NativeEngineError {
             detail: error.to_string(),
         }
     }
+
+    /// Includes the source chain because reqwest's own message omits the cause:
+    /// a stalled body reads only "error decoding response body".
+    fn download(url: &str, error: reqwest::Error) -> Self {
+        let error = error.without_url();
+        let mut detail = format!("{url}: {error}");
+        let mut source = error.source();
+        while let Some(cause) = source {
+            detail.push_str(&format!(": {cause}"));
+            source = cause.source();
+        }
+        Self::Download { detail }
+    }
+
+    fn detail(&self) -> &str {
+        match self {
+            Self::InvalidKey { detail }
+            | Self::UnsupportedPlatform { detail }
+            | Self::Download { detail }
+            | Self::Verification { detail }
+            | Self::Manifest { detail }
+            | Self::Downgrade { detail }
+            | Self::Storage { detail }
+            | Self::Spawn { detail }
+            | Self::Health { detail }
+            | Self::Internal { detail } => detail,
+        }
+    }
+}
+
+/// Selects the timeout policy for a request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum FetchKind {
+    /// A manifest or signature, bounded by [`METADATA_TIMEOUT`].
+    Metadata,
+    /// A large file, limited in time only by [`ARTIFACT_STALL_TIMEOUT`]. Its received
+    /// size is reported under the carried phase.
+    Artifact(NativeEngineProgressPhase),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -547,6 +598,15 @@ impl Default for NativeEngineState {
     }
 }
 
+/// Serializes the operations that provision or start a server, and explicit
+/// stops of the solo engine. App exit and LAN stops do not wait for it. Taken
+/// before `ENGINE_STATE`, which provisioning releases while it downloads the
+/// binary and data files.
+static LIFECYCLE: Mutex<()> = Mutex::new(());
+/// Counts requests to stop LAN hosting, so a start that has no server to stop
+/// yet can tell it was cancelled. Kept outside `ENGINE_STATE` so that a stop
+/// counts even while it waits for that lock.
+static LAN_STOPS: AtomicU64 = AtomicU64::new(0);
 static ENGINE_STATE: OnceLock<Mutex<NativeEngineState>> = OnceLock::new();
 static LATEST_PROGRESS: OnceLock<Mutex<Option<NativeEngineProgress>>> = OnceLock::new();
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -558,6 +618,35 @@ pub(crate) enum NativeBridgeRegistryError {
 
 fn engine_state() -> &'static Mutex<NativeEngineState> {
     ENGINE_STATE.get_or_init(|| Mutex::new(NativeEngineState::default()))
+}
+
+fn lock_lifecycle() -> Result<MutexGuard<'static, ()>, NativeEngineError> {
+    LIFECYCLE
+        .lock()
+        .map_err(|error| NativeEngineError::Internal {
+            detail: format!("native engine lifecycle lock poisoned: {error}"),
+        })
+}
+
+/// Runs `work` with the engine state unlocked, then locks it again.
+///
+/// Webview navigation, app exit, and bridge traffic all take the state lock,
+/// some on the main thread, so holding it through a download that can last
+/// minutes would freeze the app. The caller must hold `LIFECYCLE`, so nothing
+/// else can start a server in the meantime. A server can still go away: app
+/// exit and stopping LAN hosting must not wait for a download.
+fn with_engine_state_released<T>(
+    state: MutexGuard<'static, NativeEngineState>,
+    work: impl FnOnce() -> Result<T, NativeEngineError>,
+) -> Result<(MutexGuard<'static, NativeEngineState>, T), NativeEngineError> {
+    drop(state);
+    let value = work()?;
+    let state = engine_state()
+        .lock()
+        .map_err(|error| NativeEngineError::Internal {
+            detail: format!("native engine state lock poisoned: {error}"),
+        })?;
+    Ok((state, value))
 }
 
 fn latest_progress() -> &'static Mutex<Option<NativeEngineProgress>> {
@@ -649,7 +738,11 @@ pub async fn ensure_native_engine(
             NativeEngineProgressPhase::Ready,
             Some(ready.port.to_string()),
         ),
-        Err(_) => emit_progress(&progress_app, NativeEngineProgressPhase::Failed, None),
+        Err(error) => emit_progress(
+            &progress_app,
+            NativeEngineProgressPhase::Failed,
+            Some(error.detail().to_owned()),
+        ),
     }
     result
 }
@@ -669,11 +762,14 @@ pub fn native_engine_progress() -> Option<NativeEngineProgress> {
 /// Stops the held or adopted native server and removes its persisted record.
 #[tauri::command]
 pub async fn stop_native_engine(app: AppHandle) -> Result<(), NativeEngineError> {
-    tauri::async_runtime::spawn_blocking(move || stop_native_engine_sync(&app))
-        .await
-        .map_err(|error| NativeEngineError::Internal {
-            detail: error.to_string(),
-        })?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lifecycle = lock_lifecycle()?;
+        stop_native_engine_sync(&app)
+    })
+    .await
+    .map_err(|error| NativeEngineError::Internal {
+        detail: error.to_string(),
+    })?
 }
 
 pub fn stop_native_engine_on_exit(app: &AppHandle) {
@@ -687,8 +783,10 @@ fn ensure_native_engine_sync(
 ) -> Result<NativeEngineReady, NativeEngineError> {
     key.validate()?;
     let files = NativeEngineFiles::from_app(app)?;
-    let client = http_client()?;
-    let fetch = |url: &str| fetch_bytes(&client, url);
+    let clients = HttpClients::new(METADATA_TIMEOUT, ARTIFACT_STALL_TIMEOUT)?;
+    let client = &clients.metadata;
+    let fetch = fetcher(app, &clients, || Ok(()));
+    let _lifecycle = lock_lifecycle()?;
     let mut state = engine_state()
         .lock()
         .map_err(|error| NativeEngineError::Internal {
@@ -701,12 +799,10 @@ fn ensure_native_engine_sync(
     // disk or lifecycle state. A persisted record can outlive this process, so
     // checking only `state.running` would still permit a remote manifest write
     // or stale cleanup to disturb a healthy different-key engine.
-    let held_snapshot = state.running.as_ref().map(|running| {
-        (
-            running.key().clone(),
-            health_passes(&client, running.port()),
-        )
-    });
+    let held_snapshot = state
+        .running
+        .as_ref()
+        .map(|running| (running.key().clone(), health_passes(client, running.port())));
     let persisted_record = read_spawn_record(&files)?;
     // This is deliberately after the preparation conflict preflight: refusing
     // to prepare must leave even an absent cache directory untouched.
@@ -718,7 +814,7 @@ fn ensure_native_engine_sync(
             .map(|(held_key, healthy)| (held_key, *healthy)),
         persisted_record
             .as_ref()
-            .map(|record| (&record.key, health_passes(&client, record.port))),
+            .map(|record| (&record.key, health_passes(client, record.port))),
         || {
             if intent != NativeEngineIntent::PrepareForOffline {
                 fs::create_dir_all(&files.base).map_err(NativeEngineError::storage)
@@ -733,7 +829,7 @@ fn ensure_native_engine_sync(
             intent,
             &key,
             running.key(),
-            health_passes(&client, running.port()),
+            health_passes(client, running.port()),
         ) {
             LifecycleDecision::ReturnReady => {
                 return Ok(NativeEngineReady {
@@ -778,7 +874,7 @@ fn ensure_native_engine_sync(
         &key,
         intent,
         persisted_record.map(|record| {
-            let healthy = health_passes(&client, record.port);
+            let healthy = health_passes(client, record.port);
             (record, healthy)
         }),
         preview_resolved.as_ref(),
@@ -797,19 +893,27 @@ fn ensure_native_engine_sync(
         && retained_record.is_none()
         && !state.lan.as_ref().is_some_and(|lan| lan.key == key);
 
-    let spawn_plan = provision_resolved_artifact(
-        Some(app),
-        &fetch,
-        &files,
-        &key,
-        &resolved,
-        intent,
-        repair_allowed,
-    )?;
+    let (mut state, spawn_plan) = with_engine_state_released(state, || {
+        provision_resolved_artifact(
+            Some(app),
+            &fetch,
+            &files,
+            &key,
+            &resolved,
+            intent,
+            repair_allowed,
+        )
+    })?;
 
     if held_is_healthy_for_key {
-        let port = state.running.as_ref().expect("checked above").port();
-        if health_passes(&client, port) {
+        let port = state
+            .running
+            .as_ref()
+            .ok_or_else(|| NativeEngineError::Internal {
+                detail: "the native engine was stopped while it was being prepared".to_owned(),
+            })?
+            .port();
+        if health_passes(client, port) {
             persist_release_ratchet(&files, &key)?;
             return Ok(NativeEngineReady { port });
         }
@@ -820,7 +924,7 @@ fn ensure_native_engine_sync(
     }
     if !held_is_healthy_for_key {
         if let Some(record) = retained_record {
-            if health_passes(&client, record.port) {
+            if health_passes(client, record.port) {
                 persist_release_ratchet(&files, &key)?;
                 return Ok(adopt_persisted_record(&mut state, record));
             }
@@ -841,7 +945,7 @@ fn ensure_native_engine_sync(
         ServerMode::Solo(port),
         &spawn_plan.arguments,
     )?;
-    if let Err(error) = wait_for_health(&client, port, &mut child) {
+    if let Err(error) = wait_for_health(client, port, &mut child) {
         let running = RunningEngine::Child {
             key,
             port,
@@ -897,10 +1001,13 @@ fn stop_native_engine_sync(app: &AppHandle) -> Result<(), NativeEngineError> {
     }
 }
 
+/// `require_wanted` fails once the page session that approved hosting is gone or
+/// hosting was stopped. It is checked throughout, last just before advertising.
 pub(crate) fn start_lan_server_sync(
     app: &AppHandle,
     key: NativeEngineKey,
     intent: NativeEngineIntent,
+    require_wanted: impl Fn() -> Result<(), NativeEngineError>,
 ) -> Result<LanServerStatus, NativeEngineError> {
     key.validate()?;
     if intent == NativeEngineIntent::PrepareForOffline {
@@ -909,7 +1016,10 @@ pub(crate) fn start_lan_server_sync(
         ));
     }
     let files = NativeEngineFiles::from_app(app)?;
-    let client = http_client()?;
+    let clients = HttpClients::new(METADATA_TIMEOUT, ARTIFACT_STALL_TIMEOUT)?;
+    let client = &clients.metadata;
+    let _lifecycle = lock_lifecycle()?;
+    require_wanted()?;
     let mut state = engine_state().lock().map_err(lan::lan_error)?;
     clear_exited_lan(&mut state)?;
     if let Some(running) = &state.lan {
@@ -924,7 +1034,7 @@ pub(crate) fn start_lan_server_sync(
     let ips = lan::private_addresses()?;
     fs::create_dir_all(&files.base).map_err(NativeEngineError::storage)?;
     check_release_ratchet(&files, &key)?;
-    let fetch = |url: &str| fetch_bytes(&client, url);
+    let fetch = fetcher(app, &clients, &require_wanted);
     let resolved = resolve_artifact(app, &fetch, &files, &key, intent)?;
     // Both runtimes share verified artifacts; never repair files a live solo
     // process (including a persisted/adoptable child) could still be reading.
@@ -935,16 +1045,18 @@ pub(crate) fn start_lan_server_sync(
         .is_some_and(|running| running.key() == &key)
         && !record
             .as_ref()
-            .is_some_and(|record| record.key == key && health_passes(&client, record.port));
-    let plan = provision_resolved_artifact(
-        Some(app),
-        &fetch,
-        &files,
-        &key,
-        &resolved,
-        intent,
-        repair_allowed,
-    )?;
+            .is_some_and(|record| record.key == key && health_passes(client, record.port));
+    let (mut state, plan) = provision_lan(state, &require_wanted, || {
+        provision_resolved_artifact(
+            Some(app),
+            &fetch,
+            &files,
+            &key,
+            &resolved,
+            intent,
+            repair_allowed,
+        )
+    })?;
     let port = reserve_port()?;
     let addresses: Vec<_> = ips
         .iter()
@@ -965,21 +1077,60 @@ pub(crate) fn start_lan_server_sync(
         ServerMode::Lan(port),
         &arguments,
     )?;
-    let mut running = RunningLan {
+    let mut starting = RunningLan {
         key: key.clone(),
         child,
         stdin: Some(stdin),
         addresses,
         advertisement: None,
     };
-    wait_for_health(&client, port, &mut running.child)?;
-    running.advertisement = Some(lan::advertise(&ips, port, key.channel())?);
+    wait_for_health(client, port, &mut starting.child)?;
+    let running = advertise_lan(starting, &require_wanted, || {
+        lan::advertise(&ips, port, key.channel())
+    })?;
     persist_release_ratchet(&files, &key)?;
     let status = running.status();
     state.lan = Some(running);
     // Solo GC retains the LAN key; LAN startup doesn't evict a persisted solo
     // owner's files, whose liveness can outlast the in-memory running slot.
     Ok(status)
+}
+
+/// Provisions for a LAN start with the engine state released, then refuses to
+/// go on if the start is no longer wanted.
+fn provision_lan<T>(
+    state: MutexGuard<'static, NativeEngineState>,
+    require_wanted: impl Fn() -> Result<(), NativeEngineError>,
+    provision: impl FnOnce() -> Result<T, NativeEngineError>,
+) -> Result<(MutexGuard<'static, NativeEngineState>, T), NativeEngineError> {
+    let (state, value) = with_engine_state_released(state, provision)?;
+    require_wanted()?;
+    Ok((state, value))
+}
+
+/// Advertises a started server, or ends it if the start is no longer wanted.
+fn advertise_lan(
+    mut starting: RunningLan,
+    require_wanted: impl Fn() -> Result<(), NativeEngineError>,
+    advertise: impl FnOnce() -> Result<lan::Advertisement, NativeEngineError>,
+) -> Result<RunningLan, NativeEngineError> {
+    require_wanted()?;
+    starting.advertisement = Some(advertise()?);
+    Ok(starting)
+}
+
+pub(crate) fn lan_stops() -> u64 {
+    LAN_STOPS.load(Ordering::SeqCst)
+}
+
+pub(crate) fn require_no_lan_stop_since(stops: u64) -> Result<(), NativeEngineError> {
+    if lan_stops() == stops {
+        Ok(())
+    } else {
+        Err(lan::lan_error(
+            "LAN hosting was stopped before the server started",
+        ))
+    }
 }
 
 fn lan_server_arguments(origin: &str, intent: NativeEngineIntent, public_url: &str) -> Vec<String> {
@@ -1018,18 +1169,65 @@ pub(crate) fn lan_server_status_sync() -> Result<LanServerStatus, NativeEngineEr
 }
 
 pub(crate) fn stop_lan_server_sync() -> Result<(), NativeEngineError> {
+    LAN_STOPS.fetch_add(1, Ordering::SeqCst);
     engine_state().lock().map_err(lan::lan_error)?.lan.take();
     Ok(())
 }
 
-fn http_client() -> Result<Client, NativeEngineError> {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|error| NativeEngineError::Download {
-            detail: error.to_string(),
+struct HttpClients {
+    metadata: Client,
+    artifact: Client,
+}
+
+impl HttpClients {
+    fn new(metadata_total: Duration, artifact_stall: Duration) -> Result<Self, NativeEngineError> {
+        let build = |builder: ClientBuilder| {
+            builder
+                .connect_timeout(CONNECT_TIMEOUT)
+                .build()
+                .map_err(|error| NativeEngineError::Download {
+                    detail: error.to_string(),
+                })
+        };
+        Ok(Self {
+            metadata: build(Client::builder().timeout(metadata_total))?,
+            artifact: build(Client::builder().read_timeout(artifact_stall))?,
         })
+    }
+
+    fn for_kind(&self, kind: &FetchKind) -> &Client {
+        match kind {
+            FetchKind::Metadata => &self.metadata,
+            FetchKind::Artifact(_) => &self.artifact,
+        }
+    }
+}
+
+/// `require_wanted` is checked before each request and as each megabyte arrives,
+/// so an unwanted download ends without running to completion.
+fn fetcher<'a>(
+    app: &'a AppHandle,
+    clients: &'a HttpClients,
+    require_wanted: impl Fn() -> Result<(), NativeEngineError> + 'a,
+) -> impl Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError> + 'a {
+    move |url, kind| {
+        require_wanted()?;
+        fetch_bytes(
+            clients.for_kind(&kind),
+            url,
+            MAX_DOWNLOAD_BYTES,
+            |received, total| {
+                if let FetchKind::Artifact(phase) = &kind {
+                    emit_progress(
+                        app,
+                        phase.clone(),
+                        Some(download_progress_detail(received, total)),
+                    );
+                }
+                require_wanted()
+            },
+        )
+    }
 }
 
 fn resolve_artifact<F>(
@@ -1040,7 +1238,7 @@ fn resolve_artifact<F>(
     intent: NativeEngineIntent,
 ) -> Result<ResolvedArtifact, NativeEngineError>
 where
-    F: Fn(&str) -> Result<Vec<u8>, NativeEngineError>,
+    F: Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError>,
 {
     if intent == NativeEngineIntent::StartOffline {
         return resolve_cached_artifact(files, key);
@@ -1066,7 +1264,7 @@ fn resolve_online_artifact<F>(
     key: &NativeEngineKey,
 ) -> Result<ResolvedArtifact, NativeEngineError>
 where
-    F: Fn(&str) -> Result<Vec<u8>, NativeEngineError>,
+    F: Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError>,
 {
     resolve_online_artifact_with_key(SERVER_ARTIFACT_PUBLIC_KEY, fetch, files, key)
 }
@@ -1078,7 +1276,7 @@ fn resolve_online_artifact_with_key<F>(
     key: &NativeEngineKey,
 ) -> Result<ResolvedArtifact, NativeEngineError>
 where
-    F: Fn(&str) -> Result<Vec<u8>, NativeEngineError>,
+    F: Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError>,
 {
     let manifest_url = match key {
         NativeEngineKey::Release { version } => {
@@ -1154,11 +1352,11 @@ fn fetch_signed_manifest_with_key<F>(
     manifest_url: &str,
 ) -> Result<StoredSignedManifestEnvelope, NativeEngineError>
 where
-    F: Fn(&str) -> Result<Vec<u8>, NativeEngineError>,
+    F: Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError>,
 {
     let envelope = StoredSignedManifestEnvelope {
-        manifest: fetch(manifest_url)?,
-        signature: fetch(&format!("{manifest_url}.minisig"))?,
+        manifest: fetch(manifest_url, FetchKind::Metadata)?,
+        signature: fetch(&format!("{manifest_url}.minisig"), FetchKind::Metadata)?,
     };
     verify_signature_with_key(public_key, &envelope.manifest, &envelope.signature)?;
     Ok(envelope)
@@ -1232,7 +1430,7 @@ fn provision_binary_with_key<F>(
     binary_is_valid: bool,
 ) -> Result<PathBuf, NativeEngineError>
 where
-    F: Fn(&str) -> Result<Vec<u8>, NativeEngineError>,
+    F: Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError>,
 {
     let binary_path = files.binary(key);
     if binary_is_valid {
@@ -1257,8 +1455,11 @@ where
             Some(key.directory_name()),
         );
     }
-    let binary = fetch(&resolved.binary_url)?;
-    let signature = fetch(&resolved.binary_signature_url)?;
+    let binary = fetch(
+        &resolved.binary_url,
+        FetchKind::Artifact(NativeEngineProgressPhase::DownloadingBinary),
+    )?;
+    let signature = fetch(&resolved.binary_signature_url, FetchKind::Metadata)?;
     if let Some(app) = app {
         emit_progress(
             app,
@@ -1291,27 +1492,53 @@ fn cached_binary_is_verified_with_key(
     Ok(verify_signature_with_key(public_key, &binary, &signature).is_ok())
 }
 
-fn fetch_bytes(client: &Client, url: &str) -> Result<Vec<u8>, NativeEngineError> {
+/// Downloads a response body, reporting the bytes received so far and the total
+/// (when the server declares one) each time another whole megabyte arrives.
+/// Fails before buffering more than `max_bytes`, whatever length was declared,
+/// or as soon as `on_progress` does.
+fn fetch_bytes(
+    client: &Client,
+    url: &str,
+    max_bytes: u64,
+    on_progress: impl Fn(u64, Option<u64>) -> Result<(), NativeEngineError>,
+) -> Result<Vec<u8>, NativeEngineError> {
     tauri::async_runtime::block_on(async {
-        let response = client
+        let mut response = client
             .get(url)
             .send()
             .await
-            .map_err(|error| NativeEngineError::Download {
-                detail: format!("{url}: {error}"),
-            })?
-            .error_for_status()
-            .map_err(|error| NativeEngineError::Download {
-                detail: format!("{url}: {error}"),
-            })?;
-        response
-            .bytes()
+            .and_then(Response::error_for_status)
+            .map_err(|error| NativeEngineError::download(url, error))?;
+        let total = response.content_length();
+        let mut bytes = Vec::new();
+        let mut reported_megabytes = 0;
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .map(|bytes| bytes.to_vec())
-            .map_err(|error| NativeEngineError::Download {
-                detail: format!("{url}: {error}"),
-            })
+            .map_err(|error| NativeEngineError::download(url, error))?
+        {
+            let received = (bytes.len() + chunk.len()) as u64;
+            if received > max_bytes {
+                return Err(NativeEngineError::Download {
+                    detail: format!("{url}: response is larger than the {max_bytes} byte limit"),
+                });
+            }
+            bytes.extend_from_slice(&chunk);
+            if received / BYTES_PER_MEGABYTE > reported_megabytes {
+                reported_megabytes = received / BYTES_PER_MEGABYTE;
+                on_progress(received, total)?;
+            }
+        }
+        Ok(bytes)
     })
+}
+
+fn download_progress_detail(received: u64, total: Option<u64>) -> String {
+    let received = received / BYTES_PER_MEGABYTE;
+    match total {
+        Some(total) => format!("{received} / {} MB", total.div_ceil(BYTES_PER_MEGABYTE)),
+        None => format!("{received} MB"),
+    }
 }
 
 fn verify_signature_with_key(
@@ -1505,7 +1732,7 @@ fn assemble_data<F>(
     repair_allowed: bool,
 ) -> Result<(), NativeEngineError>
 where
-    F: Fn(&str) -> Result<Vec<u8>, NativeEngineError>,
+    F: Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError>,
 {
     if intent == NativeEngineIntent::StartOffline {
         if let Some(data) = data.iter().find(|data| !data.cache_is_valid) {
@@ -1532,7 +1759,10 @@ where
                     Some(entry.name.clone()),
                 );
             }
-            let bytes = fetch(&entry.url)?;
+            let bytes = fetch(
+                &entry.url,
+                FetchKind::Artifact(NativeEngineProgressPhase::DownloadingData),
+            )?;
             verify_sha256(&bytes, &entry.sha256)?;
             write_atomically(&cache_blob, &bytes)?;
         }
@@ -1604,7 +1834,7 @@ fn apply_spawn_plan_with_key<F>(
     plan: &PreparedSpawnPlan,
 ) -> Result<(), NativeEngineError>
 where
-    F: Fn(&str) -> Result<Vec<u8>, NativeEngineError>,
+    F: Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError>,
 {
     let binary = provision_binary_with_key(
         public_key,
@@ -1643,7 +1873,7 @@ fn provision_resolved_artifact<F>(
     repair_allowed: bool,
 ) -> Result<PreparedSpawnPlan, NativeEngineError>
 where
-    F: Fn(&str) -> Result<Vec<u8>, NativeEngineError>,
+    F: Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError>,
 {
     provision_resolved_artifact_with_key(
         SERVER_ARTIFACT_PUBLIC_KEY,
@@ -1671,7 +1901,7 @@ fn provision_resolved_artifact_with_key<F>(
     repair_allowed: bool,
 ) -> Result<PreparedSpawnPlan, NativeEngineError>
 where
-    F: Fn(&str) -> Result<Vec<u8>, NativeEngineError>,
+    F: Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError>,
 {
     let plan = plan_spawn_with_key(public_key, files, key, resolved, intent, repair_allowed)?;
     persist_fetched_envelope(files, key, resolved)?;
@@ -2237,7 +2467,13 @@ fn emit_progress(app: &AppHandle, phase: NativeEngineProgressPhase, detail: Opti
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, fs, time::Duration};
+    use std::{
+        cell::{Cell, RefCell},
+        fs,
+        io::Read,
+        sync::mpsc,
+        time::Duration,
+    };
 
     use tokio::sync::mpsc::error::TryRecvError;
     use tokio_tungstenite::tungstenite::Message;
@@ -2416,7 +2652,7 @@ mod tests {
     #[test]
     fn signed_manifest_fetch_uses_manifest_then_signature_and_rejects_tampering() {
         let requested = RefCell::new(Vec::new());
-        let fetch = |url: &str| {
+        let fetch = |url: &str, _: FetchKind| {
             requested.borrow_mut().push(url.to_owned());
             match url {
                 "https://example.test/release.json" => Ok(TEST_RELEASE_MANIFEST.to_vec()),
@@ -2444,7 +2680,7 @@ mod tests {
         );
         assert_eq!(envelope.manifest, TEST_RELEASE_MANIFEST);
 
-        let tampered_fetch = |url: &str| {
+        let tampered_fetch = |url: &str, _: FetchKind| {
             if url.ends_with(".minisig") {
                 Ok(TEST_RELEASE_MANIFEST_SIGNATURE.as_bytes().to_vec())
             } else {
@@ -2472,7 +2708,7 @@ mod tests {
         )
         .unwrap();
         let requested = RefCell::new(Vec::new());
-        let fetch = |url: &str| {
+        let fetch = |url: &str, _: FetchKind| {
             requested.borrow_mut().push(url.to_owned());
             match url {
                 "https://data.phase-rs.dev/desktop/release-server-v1.2.3.json" => {
@@ -2506,7 +2742,7 @@ mod tests {
         );
         let stored = read_signed_manifest_envelope(&files, &release).unwrap();
         assert_eq!(stored.manifest, TEST_RELEASE_MANIFEST);
-        let invalid_fetch = |url: &str| {
+        let invalid_fetch = |url: &str, _: FetchKind| {
             if url.ends_with(".minisig") {
                 Ok(TEST_RELEASE_MANIFEST_SIGNATURE.as_bytes().to_vec())
             } else {
@@ -2528,7 +2764,7 @@ mod tests {
         );
 
         let preview = preview_key("0123456789abcdef");
-        let preview_fetch = |url: &str| match url {
+        let preview_fetch = |url: &str, _: FetchKind| match url {
             "https://data.phase-rs.dev/desktop/preview-server.json" => {
                 Ok(TEST_PREVIEW_MANIFEST.to_vec())
             }
@@ -2674,7 +2910,7 @@ mod tests {
         verify_sha256(bytes, &file.sha256).unwrap();
         write_atomically(&files.cache_blob(&file.sha256), bytes).unwrap();
         assert_eq!(fs::read(files.cache_blob(&file.sha256)).unwrap(), bytes);
-        let no_fetch = |_url: &str| -> Result<Vec<u8>, NativeEngineError> {
+        let no_fetch = |_url: &str, _: FetchKind| -> Result<Vec<u8>, NativeEngineError> {
             panic!("valid local data must not fetch")
         };
         assemble_data(
@@ -2748,7 +2984,7 @@ mod tests {
         assert!(!preflight[0].cache_is_valid);
         assert!(preflight[0].destination_is_valid);
         let fetches = RefCell::new(0);
-        let fetch = |_url: &str| {
+        let fetch = |_url: &str, _: FetchKind| {
             *fetches.borrow_mut() += 1;
             Ok(bytes.to_vec())
         };
@@ -2785,7 +3021,7 @@ mod tests {
             fetched_envelope: None,
         };
         let fetches = RefCell::new(0);
-        let no_fetch = |_url: &str| -> Result<Vec<u8>, NativeEngineError> {
+        let no_fetch = |_url: &str, _: FetchKind| -> Result<Vec<u8>, NativeEngineError> {
             *fetches.borrow_mut() += 1;
             Err(NativeEngineError::Download {
                 detail: "offline must not fetch".to_owned(),
@@ -2828,7 +3064,7 @@ mod tests {
             fetched_envelope: None,
         };
         let fetches = RefCell::new(0);
-        let fetch = |_url: &str| -> Result<Vec<u8>, NativeEngineError> {
+        let fetch = |_url: &str, _: FetchKind| -> Result<Vec<u8>, NativeEngineError> {
             *fetches.borrow_mut() += 1;
             Ok(TEST_BYTES.to_vec())
         };
@@ -2882,7 +3118,7 @@ mod tests {
             fetched_envelope: None,
         };
         let fetches = RefCell::new(0);
-        let fetch = |_url: &str| -> Result<Vec<u8>, NativeEngineError> {
+        let fetch = |_url: &str, _: FetchKind| -> Result<Vec<u8>, NativeEngineError> {
             *fetches.borrow_mut() += 1;
             Ok(b"card data".to_vec())
         };
@@ -2934,7 +3170,7 @@ mod tests {
             fetched_envelope: None,
         };
         let requests = RefCell::new(Vec::new());
-        let fetch = |url: &str| {
+        let fetch = |url: &str, _: FetchKind| {
             requests.borrow_mut().push(url.to_owned());
             if url.ends_with(".minisig") {
                 Ok(TEST_SIGNATURE.as_bytes().to_vec())
@@ -2982,6 +3218,331 @@ mod tests {
         .unwrap();
         assert_eq!(requests.borrow().len(), 2);
         fs::remove_dir_all(files.app_directory).unwrap();
+    }
+
+    /// Serves one response that declares `declared` bytes, sends `chunks` with
+    /// `gap` before each, then holds the connection open for `hold`.
+    fn serve_slowly(
+        declared: usize,
+        chunks: Vec<Vec<u8>>,
+        gap: Duration,
+        hold: Duration,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/server", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {declared}\r\n\r\n"
+            )
+            .unwrap();
+            for chunk in chunks {
+                thread::sleep(gap);
+                // The client may already have given up on this response.
+                if stream.write_all(&chunk).is_err() {
+                    return;
+                }
+            }
+            thread::sleep(hold);
+        });
+        url
+    }
+
+    #[test]
+    fn a_steady_artifact_download_may_outlast_the_stall_limit_but_metadata_may_not() {
+        let limit = Duration::from_secs(1);
+        let clients = HttpClients::new(limit, limit).unwrap();
+        let download = FetchKind::Artifact(NativeEngineProgressPhase::DownloadingBinary);
+        let serve = || {
+            serve_slowly(
+                15,
+                vec![vec![7]; 15],
+                Duration::from_millis(100),
+                Duration::ZERO,
+            )
+        };
+
+        let started = Instant::now();
+        let bytes = fetch_bytes(
+            clients.for_kind(&download),
+            &serve(),
+            MAX_DOWNLOAD_BYTES,
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(bytes, vec![7; 15]);
+        assert!(started.elapsed() > limit);
+
+        let error = fetch_bytes(
+            clients.for_kind(&FetchKind::Metadata),
+            &serve(),
+            MAX_DOWNLOAD_BYTES,
+            |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(matches!(&error, NativeEngineError::Download { .. }));
+        assert!(error.detail().contains("timed out"), "{}", error.detail());
+    }
+
+    #[test]
+    fn a_stalled_artifact_download_fails_in_bounded_time_and_names_the_timeout() {
+        let url = serve_slowly(10, vec![vec![7]], Duration::ZERO, Duration::from_secs(10));
+        let started = Instant::now();
+        let error = fetch_bytes(
+            &HttpClients::new(Duration::from_millis(200), Duration::from_millis(200))
+                .unwrap()
+                .artifact,
+            &url,
+            MAX_DOWNLOAD_BYTES,
+            |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(error.detail().starts_with(&url), "{}", error.detail());
+        assert!(error.detail().contains("timed out"), "{}", error.detail());
+    }
+
+    #[test]
+    fn a_truncated_artifact_download_is_an_error() {
+        let url = serve_slowly(10, vec![vec![7]], Duration::ZERO, Duration::ZERO);
+        assert!(matches!(
+            fetch_bytes(
+                &HttpClients::new(Duration::from_secs(5), Duration::from_secs(5))
+                    .unwrap()
+                    .artifact,
+                &url,
+                MAX_DOWNLOAD_BYTES,
+                |_, _| Ok(())
+            ),
+            Err(NativeEngineError::Download { .. })
+        ));
+    }
+
+    #[test]
+    fn artifact_download_reports_whole_megabytes_received() {
+        let url = serve_slowly(
+            2_500_000,
+            vec![vec![7; 1_250_000]; 2],
+            Duration::from_millis(50),
+            Duration::ZERO,
+        );
+        let reports = RefCell::new(Vec::new());
+        fetch_bytes(
+            &HttpClients::new(Duration::from_secs(5), Duration::from_secs(5))
+                .unwrap()
+                .artifact,
+            &url,
+            MAX_DOWNLOAD_BYTES,
+            |received, total| {
+                reports
+                    .borrow_mut()
+                    .push(download_progress_detail(received, total));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(reports.into_inner(), ["1 / 3 MB", "2 / 3 MB"]);
+        assert_eq!(download_progress_detail(2_500_000, None), "2 MB");
+    }
+
+    #[test]
+    fn large_files_use_the_artifact_policy_and_a_bad_download_is_never_installed() {
+        let files = test_files("fetch-policy");
+        let key = release_key("1.2.3");
+        let data = data_file("card-data.json", b"card data");
+        let resolved = ResolvedArtifact {
+            binary_url: "https://example.test/server".to_owned(),
+            binary_signature_url: "https://example.test/server.minisig".to_owned(),
+            data: vec![data.clone()],
+            fetched_envelope: None,
+        };
+        let requests = RefCell::new(Vec::new());
+        let provision = |binary: &[u8]| {
+            provision_resolved_artifact_with_key(
+                TEST_PUBLIC_KEY,
+                None,
+                &|url: &str, kind: FetchKind| {
+                    requests.borrow_mut().push((url.to_owned(), kind));
+                    Ok(if url.ends_with(".minisig") {
+                        TEST_SIGNATURE.as_bytes().to_vec()
+                    } else if url == data.url {
+                        b"card data".to_vec()
+                    } else {
+                        binary.to_vec()
+                    })
+                },
+                &files,
+                &key,
+                &resolved,
+                NativeEngineIntent::PrepareForOffline,
+                true,
+            )
+        };
+
+        assert!(matches!(
+            provision(b"corrupted"),
+            Err(NativeEngineError::Verification { .. })
+        ));
+        assert!(!files.binary(&key).exists());
+        assert!(!files.binary_signature(&key).exists());
+
+        requests.borrow_mut().clear();
+        provision(TEST_BYTES).unwrap();
+        assert_eq!(
+            *requests.borrow(),
+            [
+                (
+                    resolved.binary_url.clone(),
+                    FetchKind::Artifact(NativeEngineProgressPhase::DownloadingBinary)
+                ),
+                (resolved.binary_signature_url.clone(), FetchKind::Metadata),
+                (
+                    data.url.clone(),
+                    FetchKind::Artifact(NativeEngineProgressPhase::DownloadingData)
+                ),
+            ]
+        );
+        fs::remove_dir_all(files.app_directory).unwrap();
+    }
+
+    #[test]
+    fn a_download_fails_at_the_byte_limit_whatever_length_it_declared() {
+        // No Content-Length: the body runs until the server closes, so only
+        // counting received bytes can stop it.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/server", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 1024]).unwrap();
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(&[7; 1000]);
+            }
+        });
+        let clients = HttpClients::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+
+        let error = fetch_bytes(&clients.artifact, &url, 999, |_, _| Ok(())).unwrap_err();
+        assert!(matches!(&error, NativeEngineError::Download { .. }));
+        assert!(error.detail().contains("limit"), "{}", error.detail());
+        assert_eq!(
+            fetch_bytes(&clients.artifact, &url, 1000, |_, _| Ok(())).unwrap(),
+            [7; 1000]
+        );
+    }
+
+    #[test]
+    fn a_download_ends_as_soon_as_it_is_no_longer_wanted() {
+        // Without the check this would wait out the held connection and then
+        // fail on the missing bytes instead.
+        let url = serve_slowly(
+            3_000_000,
+            vec![vec![7; 1_500_000]],
+            Duration::ZERO,
+            Duration::from_secs(1),
+        );
+        let clients = HttpClients::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+        let error = fetch_bytes(&clients.artifact, &url, MAX_DOWNLOAD_BYTES, |_, _| {
+            Err(lan::lan_error("not wanted"))
+        })
+        .unwrap_err();
+        assert_eq!(error.detail(), "not wanted");
+    }
+
+    // The only test that stops LAN hosting, so the global count is its own.
+    #[test]
+    fn a_lan_stop_cancels_a_start_without_waiting_for_its_download() {
+        let stops = lan_stops();
+        let require_wanted = || require_no_lan_stop_since(stops);
+        let state = engine_state().lock().unwrap();
+        let (state, ()) = provision_lan(state, require_wanted, || Ok(())).unwrap();
+
+        let (done, stopped) = mpsc::channel();
+        let Err(error) = provision_lan(state, require_wanted, || {
+            thread::spawn(move || done.send(stop_lan_server_sync().is_ok()).unwrap());
+            assert!(stopped.recv_timeout(Duration::from_secs(5)).unwrap());
+            Ok(())
+        }) else {
+            panic!("a stopped start must not go on");
+        };
+        assert!(error.detail().contains("stopped"), "{}", error.detail());
+
+        // A stop still counts while it waits for the engine state.
+        let stops = lan_stops();
+        let state = engine_state().lock().unwrap();
+        let stop = thread::spawn(stop_lan_server_sync);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lan_stops() == stops && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(require_no_lan_stop_since(stops).is_err());
+        drop(state);
+        stop.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_lan_start_is_refused_when_its_approval_ends_during_provisioning() {
+        let approved = Cell::new(true);
+        let require_wanted = || {
+            approved
+                .get()
+                .then_some(())
+                .ok_or_else(|| lan::lan_error("approval ended"))
+        };
+        require_wanted().unwrap();
+
+        let state = engine_state().lock().unwrap();
+        let Err(error) = provision_lan(state, require_wanted, || {
+            approved.set(false);
+            Ok(())
+        }) else {
+            panic!("a start without a current approval must not go on");
+        };
+        assert_eq!(error.detail(), "approval ended");
+    }
+
+    #[test]
+    fn a_started_lan_server_is_not_advertised_once_unwanted() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let starting = RunningLan {
+            key: release_key("1.0.0"),
+            child,
+            stdin,
+            addresses: vec![],
+            advertisement: None,
+        };
+        let Err(error) = advertise_lan(
+            starting,
+            || Err(lan::lan_error("approval ended")),
+            || panic!("an unwanted server must not be advertised"),
+        ) else {
+            panic!("an unwanted start must not go on");
+        };
+        assert_eq!(error.detail(), "approval ended");
+    }
+
+    #[test]
+    fn webview_navigation_proceeds_while_the_engine_state_is_released() {
+        let (done, navigated) = mpsc::channel();
+        let state = engine_state().lock().unwrap();
+        let (_state, ()) = with_engine_state_released(state, || {
+            thread::spawn(move || {
+                abort_native_engine_bridges_on_navigation();
+                done.send(()).unwrap();
+            });
+            navigated
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(NativeEngineError::storage)
+        })
+        .unwrap();
     }
 
     #[test]
@@ -3321,7 +3882,7 @@ mod tests {
         .unwrap();
         resolved.fetched_envelope = Some(envelope);
         let fetches = RefCell::new(0);
-        let fetch = |url: &str| {
+        let fetch = |url: &str, _: FetchKind| {
             assert!(files.signed_manifest_envelope(&key).exists());
             assert!(files.preview_ratchet().exists());
             *fetches.borrow_mut() += 1;
@@ -3370,7 +3931,7 @@ mod tests {
         .unwrap();
         resolved.fetched_envelope = Some(envelope);
         let fetches = RefCell::new(0);
-        let fetch = |_url: &str| -> Result<Vec<u8>, NativeEngineError> {
+        let fetch = |_url: &str, _: FetchKind| -> Result<Vec<u8>, NativeEngineError> {
             *fetches.borrow_mut() += 1;
             Ok(TEST_BYTES.to_vec())
         };

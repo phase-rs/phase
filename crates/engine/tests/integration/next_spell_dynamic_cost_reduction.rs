@@ -1,8 +1,13 @@
+use engine::database::synthesis::synthesize_archenemy;
 use engine::game::combat::AttackTarget;
+use engine::game::deck_loading::create_scheme_deck_card;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::parser::parse_oracle_text;
 use engine::types::actions::GameAction;
+use engine::types::card::CardFace;
 use engine::types::counter::CounterType;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
@@ -17,6 +22,16 @@ const CULTIST: &str = "Devoid (This card has no color.)\nWhen you cast this spel
 const ARTILLERIST: &str = "Whenever you discard one or more cards, this creature deals that much damage to each opponent.\nCycling {1}{R} ({1}{R}, Discard this card: Draw a card.)\nWhen you cycle this card, it deals 1 damage to each opponent.";
 const FEAR: &str = "Flying\nEerie — Whenever this creature or another enchantment you control enters and whenever you fully unlock a Room, tap up to one target creature and put a stun counter on it.\nStun counters can't be removed from permanents your opponents control. (They won't untap if they have stun counters.)";
 const SAGE: &str = "When this creature enters, look at the top four cards of your library, then put them back in any order.";
+const SPELLBINDING_SOPRANO: &str = "Whenever this creature attacks, instant and sorcery spells you cast this turn cost {1} less to cast.\nEncore {3}{R} ({3}{R}, Exile this card from your graveyard: For each opponent, create a token copy that attacks that opponent this turn if able. They gain haste. Sacrifice them at the beginning of the next end step. Activate only as a sorcery.)";
+const BALLAD_OF_THE_BLACK_FLAG: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, II, III — Mill three cards. You may put a historic card from among them into your hand. (Artifacts, legendaries, and Sagas are historic.)\nIV — Historic spells you cast this turn cost {2} less to cast.";
+const GOBLIN_MASKMAKER: &str =
+    "Whenever this creature attacks, face-down spells you cast this turn cost {1} less to cast.";
+const ROWAN: &str = "Menace\n{T}: Spells you cast this turn that are black and/or red cost {X} less to cast, where X is the amount of life you lost this turn. Activate only as a sorcery.";
+const THE_PIECES: &str = "When you set this scheme in motion, draw two cards. Artifact spells you cast this turn cost {2} less to cast.";
+const ROOTS_OF_ALL_EVIL: &str =
+    "When you set this scheme in motion, create five 1/1 green Saproling creature tokens.";
+const URZA_PLANESWALKER: &str = "You may activate the loyalty abilities of Urza twice each turn rather than only once.\n[+2]: Artifact, instant, and sorcery spells you cast this turn cost {2} less to cast. You gain 2 life.\n[+1]: Draw two cards, then discard a card.\n[0]: Create two 1/1 colorless Soldier artifact creature tokens.\n[−3]: Exile target nonland permanent.\n[−10]: Artifacts and planeswalkers you control gain indestructible until end of turn. Destroy all nonland permanents.";
+const BATTERING_CRAGHORN: &str = "First strike\nMorph {1}{R}{R} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)";
 
 fn add_inspiration(scenario: &mut GameScenario) -> ObjectId {
     scenario
@@ -401,6 +416,24 @@ fn kaza_counts_friendly_wizards_at_resolution_and_locks_the_discount() {
     assert_inspiration_payment(&mut runner, inspiration, 2);
 }
 
+fn finish_combat(runner: &mut GameRunner) {
+    for _ in 0..20 {
+        if runner.state().phase == Phase::PostCombatMain {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("pass combat priority");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("declare no blockers");
+            }
+            ref prompt => panic!("unexpected combat prompt: {prompt:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+}
+
 fn muse_pump_in_response(source_leaves: bool) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -452,21 +485,7 @@ fn muse_pump_in_response(source_leaves: bool) {
         assert!(!runner.state().battlefield.contains(&muse));
     }
     runner.advance_until_stack_empty();
-    for _ in 0..20 {
-        if runner.state().phase == Phase::PostCombatMain {
-            break;
-        }
-        match runner.state().waiting_for {
-            WaitingFor::Priority { .. } => {
-                runner.pass_holding_team().expect("pass combat priority");
-            }
-            WaitingFor::DeclareBlockers { .. } => {
-                runner.declare_blockers(&[]).expect("declare no blockers");
-            }
-            ref prompt => panic!("unexpected combat prompt: {prompt:?}"),
-        }
-    }
-    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    finish_combat(&mut runner);
 
     if !source_leaves {
         fund(&mut runner, 1, &[]);
@@ -535,4 +554,354 @@ fn mutated_cultist_reduces_the_next_spell_by_counters_actually_removed() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining.get(&CounterType::Stun), Some(&1));
     assert_inspiration_payment(&mut runner, inspiration, 2);
+}
+
+fn add_stone_golem(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand(P0, "Stone Golem", 4, 4)
+        .as_artifact_creature()
+        .with_mana_cost(parse_mtgjson_mana_cost("{5}"))
+        .id()
+}
+
+fn add_scathe_zombies(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand(P0, "Scathe Zombies", 2, 2)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}"))
+        .id()
+}
+
+/// Casts a spell without targets from a pool of its printed cost; returns the
+/// mana actually paid.
+fn mana_paid(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    generic: usize,
+    colors: &[ManaType],
+) -> usize {
+    fund(runner, generic, colors);
+    let before = runner.state().players[0].mana_pool.total();
+    let cast = runner.cast(spell).commit();
+    let paid = before - cast.state().players[0].mana_pool.total();
+    cast.resolve();
+    paid
+}
+
+/// Attacks P1 with a creature whose attack trigger is then the only object on
+/// the stack.
+fn attack_with(runner: &mut GameRunner, attacker: ObjectId) {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("declare the attacker");
+    assert_eq!(runner.state().stack.len(), 1, "the attack trigger");
+}
+
+/// Spellbinding Soprano has attacked and her trigger is on the stack. Returns
+/// Soprano, Inspiration, Stone Golem and Murder; P1 holds an Inspiration too.
+fn soprano_attacks() -> (GameRunner, [ObjectId; 4]) {
+    let mut scenario = GameScenario::new();
+    scenario
+        .at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Island"; 6])
+        .with_library_top(P1, &["Island"; 6]);
+    let soprano = scenario
+        .add_creature_from_oracle(P0, "Spellbinding Soprano", 2, 2, SPELLBINDING_SOPRANO)
+        .with_subtypes(vec!["Human", "Bard"])
+        .id();
+    let inspiration = add_inspiration(&mut scenario);
+    let golem = add_stone_golem(&mut scenario);
+    let murder = add_murder(&mut scenario);
+    scenario
+        .add_spell_to_hand_from_oracle(P1, "Inspiration", true, "Target player draws two cards.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{U}"));
+    let mut runner = scenario.build();
+    attack_with(&mut runner, soprano);
+    (runner, [soprano, inspiration, golem, murder])
+}
+
+/// The same with her trigger resolved, in the second main phase.
+fn soprano_has_attacked() -> (GameRunner, [ObjectId; 4]) {
+    let (mut runner, cards) = soprano_attacks();
+    runner.advance_until_stack_empty();
+    finish_combat(&mut runner);
+    (runner, cards)
+}
+
+/// CR 601.2f + CR 611.2a: Soprano's discount reaches P0's instants and
+/// sorceries only, and only for the turn.
+#[test]
+fn spellbinding_soprano_discounts_only_instants_and_sorceries_all_turn() {
+    let (mut runner, [_, inspiration, golem, _]) = soprano_has_attacked();
+
+    // CR 109.5: "you" is Soprano's controller, so P1 pays the printed cost.
+    let mut opposing = GameRunner::from_state(runner.state().clone());
+    opposing
+        .act(GameAction::PassPriority)
+        .expect("pass P0 priority");
+    let p1_inspiration = opposing.state().players[1].hand[0];
+    for kind in [
+        ManaType::Blue,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ] {
+        opposing.state_mut().players[1].mana_pool.add(ManaUnit::new(
+            kind,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    let cast = opposing.cast(p1_inspiration).target_player(P1).commit();
+    assert_eq!(cast.state().stack.len(), 1);
+    assert_eq!(cast.state().players[1].mana_pool.total(), 0);
+
+    // CR 514.2: "this turn" ends in the cleanup step.
+    let mut next_turn = GameRunner::from_state(runner.state().clone());
+    next_turn.advance_to_upkeep();
+    assert_eq!(next_turn.state().active_player, P1);
+    next_turn
+        .act(GameAction::PassPriority)
+        .expect("pass P1 priority");
+    assert_inspiration_payment(&mut next_turn, inspiration, 4);
+
+    assert_eq!(mana_paid(&mut runner, golem, 5, &[]), 5);
+    assert_inspiration_payment(&mut runner, inspiration, 3);
+}
+
+/// CR 113.7a + CR 611.2c: the resolved effect does not hang on its source.
+#[test]
+fn spellbinding_soprano_discount_outlives_her() {
+    let (mut runner, [soprano, inspiration, _, murder]) = soprano_has_attacked();
+    fund(&mut runner, 1, &[ManaType::Black, ManaType::Black]);
+    runner
+        .cast(murder)
+        .target_object(soprano)
+        .resolve()
+        .assert_zone(&[soprano], Zone::Graveyard);
+    assert_inspiration_payment(&mut runner, inspiration, 3);
+}
+
+/// CR 113.7a: the triggered ability resolves although its source has left.
+#[test]
+fn spellbinding_soprano_discount_comes_if_she_dies_in_response() {
+    let (mut runner, [soprano, inspiration, golem, murder]) = soprano_attacks();
+    fund(&mut runner, 1, &[ManaType::Black, ManaType::Black]);
+    runner.cast(murder).target_object(soprano).commit();
+    runner.pass_both_players();
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "only her attack trigger is left"
+    );
+    assert!(!runner.state().battlefield.contains(&soprano));
+    runner.advance_until_stack_empty();
+    finish_combat(&mut runner);
+    assert_eq!(mana_paid(&mut runner, golem, 5, &[]), 5);
+    assert_inspiration_payment(&mut runner, inspiration, 3);
+}
+
+/// CR 704.5s + CR 113.7a: the Saga is sacrificed after its last chapter, whose
+/// discount stays. CR 700.6: an artifact and a legendary spell are historic.
+#[test]
+fn ballad_of_the_black_flag_discounts_historic_spells_after_its_sacrifice() {
+    let mut scenario = GameScenario::new();
+    scenario
+        .at_phase(Phase::Upkeep)
+        .with_library_top(P0, &["Island"; 6])
+        .with_library_top(P1, &["Island"; 6]);
+    let ballad = scenario
+        .add_enchantment_from_oracle(P0, "Ballad of the Black Flag", BALLAD_OF_THE_BLACK_FLAG)
+        .with_subtypes(vec!["Saga"])
+        .from_oracle_text(BALLAD_OF_THE_BLACK_FLAG)
+        .id();
+    scenario.with_counter(ballad, CounterType::Lore, 3);
+    let golem = add_stone_golem(&mut scenario);
+    let jedit = scenario
+        .add_creature_to_hand(P0, "Jedit Ojanen", 5, 5)
+        .as_legendary()
+        .with_subtypes(vec!["Cat", "Warrior"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{4}{W}{W}{U}"))
+        .id();
+    let inspiration = add_inspiration(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().stack.len(), 1, "chapter IV");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&ballad].zone, Zone::Graveyard);
+
+    assert_eq!(mana_paid(&mut runner, golem, 5, &[]), 3);
+    assert_eq!(
+        mana_paid(
+            &mut runner,
+            jedit,
+            4,
+            &[ManaType::White, ManaType::White, ManaType::Blue],
+        ),
+        5
+    );
+    assert_inspiration_payment(&mut runner, inspiration, 4);
+}
+
+/// CR 708.4: a spell cast face down is a face-down spell; the same turn's
+/// face-up spells pay their printed cost.
+#[test]
+fn goblin_maskmaker_discounts_only_face_down_spells() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let maskmaker = scenario
+        .add_creature_from_oracle(P0, "Goblin Maskmaker", 1, 2, GOBLIN_MASKMAKER)
+        .with_subtypes(vec!["Goblin", "Citizen"])
+        .id();
+    let craghorn = scenario
+        .add_creature_to_hand_from_oracle(P0, "Battering Craghorn", 3, 1, BATTERING_CRAGHORN)
+        .with_subtypes(vec!["Goat", "Beast"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}{R}"))
+        .id();
+    let golem = add_stone_golem(&mut scenario);
+    let mut runner = scenario.build();
+    attack_with(&mut runner, maskmaker);
+    runner.advance_until_stack_empty();
+    finish_combat(&mut runner);
+
+    // Three colorless mana cannot pay {2}{R}{R}: only the face-down cast is
+    // legal.
+    fund(&mut runner, 3, &[]);
+    let card_id = runner.state().objects[&craghorn].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: craghorn,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Battering Craghorn face down");
+    let spell = &runner.state().objects[&craghorn];
+    assert!(spell.face_down && spell.zone == Zone::Stack);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+    runner.advance_until_stack_empty();
+    assert_eq!(mana_paid(&mut runner, golem, 5, &[]), 5);
+}
+
+/// CR 113.7a + CR 611.2c + CR 611.2d: Rowan's discount, fixed as her ability
+/// resolves, is her controller's for the turn.
+#[test]
+fn rowan_discount_outlives_rowan() {
+    let mut scenario = GameScenario::new();
+    scenario
+        .at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Island"; 2]);
+    let rowan = scenario
+        .add_creature_from_oracle(P0, "Rowan, Scion of War", 4, 2, ROWAN)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Wizard"])
+        .id();
+    let sign = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Sign in Blood",
+            false,
+            "Target player draws two cards and loses 2 life.",
+        )
+        .with_mana_cost(parse_mtgjson_mana_cost("{B}{B}"))
+        .id();
+    let murder = add_murder(&mut scenario);
+    let zombies = add_scathe_zombies(&mut scenario);
+    let golem = add_stone_golem(&mut scenario);
+    let mut runner = scenario.build();
+
+    fund(&mut runner, 0, &[ManaType::Black, ManaType::Black]);
+    runner
+        .cast(sign)
+        .target_player(P0)
+        .resolve()
+        .assert_life_delta(P0, -2);
+    runner.activate(rowan, 0).resolve();
+    fund(&mut runner, 1, &[ManaType::Black, ManaType::Black]);
+    runner
+        .cast(murder)
+        .target_object(rowan)
+        .resolve()
+        .assert_zone(&[rowan], Zone::Graveyard);
+
+    assert_eq!(mana_paid(&mut runner, zombies, 2, &[ManaType::Black]), 1);
+    assert_eq!(mana_paid(&mut runner, golem, 5, &[]), 5);
+}
+
+fn scheme_face(name: &str, oracle: &str) -> CardFace {
+    let parsed = parse_oracle_text(oracle, name, &[], &["Scheme".to_string()], &[]);
+    let mut face = CardFace {
+        name: name.to_string(),
+        triggers: parsed.triggers,
+        ..Default::default()
+    };
+    face.card_type.core_types.push(CoreType::Scheme);
+    synthesize_archenemy(&mut face);
+    face
+}
+
+/// CR 611.2c + CR 904.10: a scheme was never on the battlefield and is turned
+/// face down once its trigger has resolved; the discount is its owner's.
+#[test]
+fn the_pieces_are_coming_together_discounts_artifact_spells() {
+    let mut format = FormatConfig::archenemy();
+    format.archenemy_player = Some(P0);
+    let mut scenario = GameScenario::new_with_format(format, 2, 42);
+    scenario
+        .at_phase(Phase::Draw)
+        .with_library_top(P0, &["Island"; 6])
+        .with_library_top(P1, &["Island"; 6]);
+    let golem = add_stone_golem(&mut scenario);
+    let inspiration = add_inspiration(&mut scenario);
+    let mut runner = scenario.build();
+    let pieces = create_scheme_deck_card(
+        runner.state_mut(),
+        &scheme_face("The Pieces Are Coming Together", THE_PIECES),
+        P0,
+    );
+    create_scheme_deck_card(
+        runner.state_mut(),
+        &scheme_face("Roots of All Evil", ROOTS_OF_ALL_EVIL),
+        P0,
+    );
+    runner.state_mut().archenemy = Some(P0);
+
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().stack.len(), 1, "the scheme's trigger");
+    let hand = runner.state().players[0].hand.len();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].hand.len(), hand + 2);
+    assert!(runner.state().objects[&pieces].face_down);
+
+    assert_eq!(mana_paid(&mut runner, golem, 5, &[]), 3);
+    assert_inspiration_payment(&mut runner, inspiration, 4);
+}
+
+/// CR 611.2 + CR 601.2f: Urza's [+2] activated twice makes two effects, and both apply.
+#[test]
+fn urza_planeswalker_plus_two_twice_takes_four_off_its_kinds() {
+    let mut scenario = GameScenario::new();
+    scenario
+        .at_phase(Phase::PreCombatMain)
+        .with_library_top(P1, &["Island"; 2]);
+    let urza = scenario
+        .add_planeswalker_from_oracle(P0, "Urza, Planeswalker", "Urza", 7, URZA_PLANESWALKER)
+        .id();
+    let golem = add_stone_golem(&mut scenario);
+    let inspiration = add_inspiration(&mut scenario);
+    let zombies = add_scathe_zombies(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.activate(urza, 0).resolve();
+    runner.activate(urza, 0).resolve();
+    assert_eq!(
+        runner.state().objects[&urza].loyalty(Reader::Outside),
+        Some(11)
+    );
+
+    assert_eq!(mana_paid(&mut runner, golem, 5, &[]), 1);
+    assert_eq!(mana_paid(&mut runner, zombies, 2, &[ManaType::Black]), 3);
+    assert_inspiration_payment(&mut runner, inspiration, 1);
 }

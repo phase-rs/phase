@@ -91,6 +91,29 @@ describe("HoverCardPreview", () => {
     expect(screen.getByTestId("preview")).toBeEmptyDOMElement();
   });
 
+  it("keeps an explicit touch inspection open in shift mode without Shift", () => {
+    usePreferencesStore.setState({ cardPreviewMode: "shift" });
+    render(<HoverCardPreview card={CARD} sticky />);
+
+    expect(screen.getByTestId("preview")).toHaveTextContent(CARD.name);
+
+    fireEvent.keyDown(window, { key: "Shift" });
+    expect(screen.getByTestId("preview")).toHaveTextContent(CARD.name);
+
+    fireEvent.keyUp(window, { key: "Shift" });
+    expect(screen.getByTestId("preview")).toHaveTextContent(CARD.name);
+  });
+
+  it("dismisses an explicit touch inspection when its card is cleared in shift mode", () => {
+    usePreferencesStore.setState({ cardPreviewMode: "shift" });
+    const { rerender } = render(<HoverCardPreview card={CARD} sticky />);
+
+    expect(screen.getByTestId("preview")).toHaveTextContent(CARD.name);
+
+    rerender(<HoverCardPreview card={null} sticky />);
+    expect(screen.getByTestId("preview")).toBeEmptyDOMElement();
+  });
+
   it("applies the configured delay before the first hover preview", () => {
     usePreferencesStore.setState({ cardPreviewHoverDelayMs: 250 });
     const { rerender } = render(<HoverCardPreview card={null} />);

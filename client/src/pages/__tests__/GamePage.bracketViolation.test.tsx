@@ -31,6 +31,11 @@ import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
 import i18n from "../../i18n";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { WebSocketAdapter } from "../../adapter/ws-adapter";
+import {
+  getTargetsIllegalCuesSnapshot,
+  resetTargetsIllegalCues,
+  showTargetsIllegalCue,
+} from "../../animation/targetsIllegalCues";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
@@ -52,6 +57,7 @@ let capturedServerUrl: string | undefined;
 let capturedPile: string | undefined;
 let capturedGameId: string | undefined;
 let capturedFreshAiLaunch: boolean | undefined;
+let capturedLaunchAiSeats: unknown;
 
 const {
   mockCanActForWaitingState,
@@ -85,6 +91,7 @@ const { mockMultiplayerState, mockUseMultiplayerStore } = vi.hoisted(() => {
   const mockMultiplayerState = {
     serverInfo: null,
     activePlayerId: null as number | null,
+    disconnectedPlayers: new Set<number>(),
     playerNames: new Map<string, string>(),
     playerAvatars: new Map<string, string>(),
     connectionStatus: "disconnected",
@@ -123,6 +130,7 @@ vi.mock("../../providers/GameProvider", () => ({
     children,
     gameId,
     freshAiLaunch,
+    launchAiSeats,
     onNoDeck,
     onWsEvent,
     onP2PEvent,
@@ -134,6 +142,7 @@ vi.mock("../../providers/GameProvider", () => ({
     children: React.ReactNode;
     gameId: string;
     freshAiLaunch?: boolean;
+    launchAiSeats?: unknown;
     onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
     onWsEvent?: (event: WsAdapterEvent) => void;
     onP2PEvent?: (event: P2PAdapterEvent) => void;
@@ -144,6 +153,7 @@ vi.mock("../../providers/GameProvider", () => ({
   }) => {
     capturedGameId = gameId;
     capturedFreshAiLaunch = freshAiLaunch;
+    capturedLaunchAiSeats = launchAiSeats;
     capturedOnNoDeck = onNoDeck;
     capturedOnWsEvent = onWsEvent;
     capturedOnP2PEvent = onP2PEvent;
@@ -256,19 +266,26 @@ vi.mock("../../stores/multiplayerStore", () => ({
   FORMAT_DEFAULTS: new Proxy({}, { get: (_target, key) => ({ format: String(key) }) }),
 }));
 
-vi.mock("../../hooks/usePlayerId", () => ({
-  usePlayerId: () => 0,
-  usePerspectivePlayerId: () => 0,
-  useCanActForWaitingState: mockCanActForWaitingState,
-  // useTurnStatus (reached via the mounted <TurnStatusLine/>) also imports
-  // waitingPlayer from this module; the whole module is mocked, so it must be
-  // re-declared or the call throws. gameStore is mocked with waitingFor: null,
-  // for which the real waitingPlayer returns null — mirror that here.
-  waitingPlayer: () => null,
-  // The mounted priority-attention controller reaches `shouldAutoPass`, which
-  // reads the local seat through `getPlayerId`.
-  getPlayerId: () => 0,
-}));
+vi.mock("../../hooks/usePlayerId", async (importOriginal) => {
+  // Spread the real module so pure helpers added later (e.g.
+  // resolveDeclareAttackersOwner, consumed by the attacker controls) keep
+  // working; only the seat/authorization reads stay mocked.
+  const actual = await importOriginal<typeof import("../../hooks/usePlayerId")>();
+  return {
+    ...actual,
+    usePlayerId: () => 0,
+    usePerspectivePlayerId: () => 0,
+    useCanActForWaitingState: mockCanActForWaitingState,
+    // useTurnStatus (reached via the mounted <TurnStatusLine/>) also imports
+    // waitingPlayer from this module; the whole module is mocked, so it must be
+    // re-declared or the call throws. gameStore is mocked with waitingFor: null,
+    // for which the real waitingPlayer returns null — mirror that here.
+    waitingPlayer: () => null,
+    // The mounted priority-attention controller reaches `shouldAutoPass`, which
+    // reads the local seat through `getPlayerId`.
+    getPlayerId: () => 0,
+  };
+});
 
 vi.mock("../../hooks/useIsMobile", () => ({
   useIsMobile: () => mockIsMobile(),
@@ -502,6 +519,7 @@ beforeEach(() => {
   capturedServerUrl = undefined;
   capturedGameId = undefined;
   capturedFreshAiLaunch = undefined;
+  capturedLaunchAiSeats = undefined;
   capturedGameMenuProps = undefined;
   storeOverrides.adapter = null;
   storeOverrides.gameState = null;
@@ -522,6 +540,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetTargetsIllegalCues();
 });
 
 describe("GamePage — cEDH bracket-violation blocking modal", () => {
@@ -602,71 +621,39 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
   it("gates board input, tap-through included, only while reconnecting", () => {
     renderGamePage();
     const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
-    const dock = () => grid().querySelector("[data-action-dock]");
     expect(grid().className).not.toContain("pointer-events-none");
-    expect(dock()).not.toHaveAttribute("inert");
 
     act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
     // handTaps.spec.ts proves what these two classes block in a real browser.
     expect(grid().className).toContain("pointer-events-none [--tap-through-events:none]");
-    expect(dock()).toHaveAttribute("inert");
 
     act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
     expect(grid().className).not.toContain("tap-through-events");
-    expect(dock()).not.toHaveAttribute("inert");
   });
 
-  it("closes an open phase-stop sheet when reconnect gates its rail", () => {
-    mockIsMobile.mockReturnValue(true);
-    const state = gameStateFactory.withPlayers(0, 1).build();
-    storeOverrides.gameState = state;
-    storeOverrides.waitingFor = state.waiting_for;
-    renderGamePage();
-    const trigger = document.querySelector<HTMLButtonElement>("[data-mobile-action-left] button[aria-haspopup=dialog]")!;
-    fireEvent.click(trigger);
-    const row = screen.getByRole("button", { name: /First main phase/ });
-    expect(row).toBeEnabled();
-    act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
-    expect(row).not.toBeInTheDocument();
-    act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
-    expect(screen.queryByText("Turn phases")).toBeNull();
-  });
-
-  it("keeps the reconnect banner above the measured grid without a second top inset", () => {
-    renderGamePage();
-    const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
-    const topTrack = () => Number(grid().style.gridTemplateRows.split(" ")[0].replace("px", ""));
-    const before = topTrack();
+  it("clears targets-illegal cues when reconnecting and on unmount", () => {
+    const view = renderGamePage();
+    showTargetsIllegalCue({ key: "slot-a", objectId: 1, mode: "slot" });
+    expect(getTargetsIllegalCuesSnapshot()).toHaveLength(1);
 
     act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
-    expect(grid().parentElement!.previousElementSibling?.textContent).toMatch(/reconnect/i);
-    expect(topTrack()).toBe(before);
+    expect(getTargetsIllegalCuesSnapshot()).toEqual([]);
 
-    act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
-    expect(topTrack()).toBe(before);
+    showTargetsIllegalCue({ key: "slot-b", objectId: 2, mode: "slot" });
+    expect(getTargetsIllegalCuesSnapshot()).toHaveLength(1);
+    view.unmount();
+    expect(getTargetsIllegalCuesSnapshot()).toEqual([]);
   });
 
-  // Sol review finding 1: in portrait the rail is a full-width bottom bar, not
-  // a side column beside the hand - `rail.width` there is the WHOLE viewport
-  // width (gameLayout.ts's own `railWidth = portrait ? width : ...`, a
-  // correct number for the rail's own box). `--corner-hand-reserve` reusing
-  // that number regardless of portrait fed PlayerArea's HUD-centering clamp a
-  // reserve the hand never actually gives up in portrait.
-  it("does not reserve a side corner for the docked rail in portrait", () => {
-    const width = window.innerWidth;
-    const height = window.innerHeight;
-    mockIsMobile.mockReturnValue(true);
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
-    try {
-      renderGamePage();
-      const column = document.querySelector<HTMLElement>("[data-corner-column]")!;
-      expect(column.style.getPropertyValue("--corner-hand-reserve")).toBe("0px");
-    } finally {
-      cleanup();
-      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
-      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
-    }
+  it.each([
+    { type: "opponentDisconnected" },
+    { type: "gamePaused", reason: "A player lost their connection" },
+  ] as P2PAdapterEvent[])("clears targets-illegal cues on a peer's $type", (event) => {
+    renderGamePage("/game/test-game-123?mode=p2p-host");
+    showTargetsIllegalCue({ key: "slot-a", objectId: 1, mode: "slot" });
+    expect(capturedOnP2PEvent).toBeDefined();
+    act(() => capturedOnP2PEvent?.(event));
+    expect(getTargetsIllegalCuesSnapshot()).toEqual([]);
   });
 
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {
@@ -2154,6 +2141,12 @@ describe("GamePage — rematch preserves the format the game was played with", (
   });
   afterEach(() => {
     MotionGlobalConfig.skipAnimations = false;
+  });
+
+  it("hands the launch's AI seats from router state to the provider", () => {
+    const aiSeats = [{ difficulty: "Hard", deckId: "precon:x" }];
+    renderGamePage({ pathname: "/game/launched", search: "?mode=ai", state: { aiSeats } });
+    expect(capturedLaunchAiSeats).toEqual(aiSeats);
   });
 
   it.each(["", "&source=multiplayer"])("hands the engine's own format config to the new game %s", async (source) => {

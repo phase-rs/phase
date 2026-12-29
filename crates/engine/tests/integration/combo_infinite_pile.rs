@@ -1,5 +1,5 @@
 // engine-citation-gate: symbol anchors only
-//! DESIGN STEP 4 (CR 732.2a ∞-pile display) — REAL 4-player game acceptance test.
+//! DESIGN STEP 4 (CR 733.2a ∞-pile display) — REAL 4-player game acceptance test.
 //!
 //! Loads the user's ACTUAL live 4-player Commander game state (the turn-2 dump), captured at
 //! the exact `WaitingFor::LoopShortcut` offer for the Witherbloom, the Balancer + Sprout Swarm
@@ -75,7 +75,7 @@ const P1: PlayerId = PlayerId(1);
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 
-/// The real live game state, captured at the CR 732.2a object-growth `LoopShortcut` offer.
+/// The real live game state, captured at the CR 733.2a object-growth `LoopShortcut` offer.
 // Fixtures are stored gzip-compressed (18x smaller); inflate at first use.
 fn gunzip_fixture(gz: &[u8]) -> String {
     use std::io::Read;
@@ -145,7 +145,7 @@ fn recast_to_offer(state: GameState) -> GameState {
 
 /// The real live game state, captured at ordinary priority with Witherbloom UNTAPPED — the
 /// failing-playtest configuration where the object-growth offer did NOT surface (the untapped,
-/// lower-ObjectId B/G cost-reducer suppressed the CR 732.2a detection replay).
+/// lower-ObjectId B/G cost-reducer suppressed the CR 733.2a detection replay).
 static UNTAPPED_PRECAST_STATE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     gunzip_fixture(include_bytes!(
         "../fixtures/combo_infinite_pile_4p_untapped_precast.json.gz"
@@ -189,7 +189,7 @@ fn drive_all_accept(state: &mut GameState) {
 
 /// Drive the APNAP accept at `n`: P0 (the proposer) declares `Fixed(n)`, then every
 /// prompted opponent accepts in turn order until the protocol closes back to ordinary
-/// priority. CR 732.2c: `n` is the count the table agrees to.
+/// priority. CR 733.2c: `n` is the count the table agrees to.
 fn drive_all_accept_n(state: &mut GameState, n: u32) {
     apply(
         state,
@@ -219,7 +219,7 @@ fn real_4p_object_growth_accept_writes_infinite_pile() {
     // Precondition: the loaded state IS the real object-growth offer, recast context intact.
     assert!(
         matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "fixture precondition: at the CR 732.2a LoopShortcut offer for P0, got {:?}",
+        "fixture precondition: at the CR 733.2a LoopShortcut offer for P0, got {:?}",
         state.waiting_for
     );
 
@@ -241,7 +241,7 @@ fn real_4p_object_growth_accept_writes_infinite_pile() {
         "reach: P0 controls untapped Saprolings"
     );
 
-    // CR 732.2a: the protocol closed at its ending point — a place where a player has priority.
+    // CR 733.2a: the protocol closed at its ending point — a place where a player has priority.
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
         "after all accept, materialize hands priority back, got {:?}",
@@ -390,7 +390,7 @@ fn real_4p_object_growth_accept_writes_infinite_pile() {
 //
 // USER DIRECTIVE (memory: combo-detector-must-fire-in-real-games / real-game-fixtures-not-
 // synthetic): the acceptance bar for this fix is that a REAL 4-player game with an UNTAPPED
-// green cost-reducer actually surfaces the CR 732.2a object-growth offer in live play. This
+// green cost-reducer actually surfaces the CR 733.2a object-growth offer in live play. This
 // LOADS the user's ACTUAL failed-playtest dump (turn-2, ordinary priority, Witherbloom UNTAPPED)
 // and drives the REAL cast through the
 // harness `apply()` path. Pre-fix (lowest-ObjectId Canonical detection replay) the offer was
@@ -491,7 +491,7 @@ fn real_4p_untapped_witherbloom_sprout_swarm_offers_object_growth_loop() {
             outcome.final_waiting_for(),
             WaitingFor::LoopShortcut { proposer, .. } if *proposer == P0
         ),
-        "untapped Witherbloom + fodder-first detection MUST surface the CR 732.2a LoopShortcut \
+        "untapped Witherbloom + fodder-first detection MUST surface the CR 733.2a LoopShortcut \
          offer to P0, got {:?}",
         outcome.final_waiting_for()
     );
@@ -503,7 +503,7 @@ fn real_4p_untapped_witherbloom_sprout_swarm_offers_object_growth_loop() {
 // REAL 4-player Commander game from the SAME four decks (name-resolved via the card DB, so no
 // CardFace drift), drives the 4-player mulligan-KEEP, advances to P0's precombat main, debug-
 // constructs the Witherbloom + Sprout Swarm object-growth board, and drives the FULL
-// cast → CR 732.2a offer → APNAP accept path the load-dump test skips. Asserts the same ∞ pile
+// cast → CR 733.2a offer → APNAP accept path the load-dump test skips. Asserts the same ∞ pile
 // wire (materialize → unbounded_loop_pile → derive_views → serde round-trip) on current code.
 
 static DECKLIST_4P: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -773,7 +773,7 @@ fn real_4p_basalt_power_artifact_refills_colorless_only() {
         .expect("P0 must be flagged unbounded in the real dump");
     assert_eq!(
         *p0_axes,
-        BTreeSet::from([ResourceAxis::Mana(ManaType::Colorless)]),
+        BTreeSet::from([ResourceAxis::Mana(P0, ManaType::Colorless)]),
         "fixture precondition: P0's only recorded mana axis is Colorless (Basalt + Power Artifact)"
     );
 
@@ -877,7 +877,10 @@ fn real_4p_basalt_mana_loop_boundary_drains_and_derealizes() {
     // NOT debug-toggled — the discriminator that makes it drain rather than persist.
     assert_eq!(
         state.unbounded_resources.get(&P0),
-        Some(&BTreeSet::from([ResourceAxis::Mana(ManaType::Colorless)])),
+        Some(&BTreeSet::from([ResourceAxis::Mana(
+            P0,
+            ManaType::Colorless
+        )])),
         "fixture precondition: P0's only unbounded axis is Mana(Colorless)"
     );
     assert!(
@@ -959,7 +962,7 @@ fn low3_activate_and_settle(runner: &mut GameRunner, source: ObjectId, ability_i
     }
 }
 
-/// CR 119.3 + CR 732.2c: a take's life gain holds a life total at `i32::MAX`. Lifedynamo is this
+/// CR 119.3 + CR 733.2c: a take's life gain holds a life total at `i32::MAX`. Lifedynamo is this
 /// file's synthetic loop rig; the nearest printed card for its life gain is Pristine Talisman
 /// ("{T}: Add {C}. You gain 1 life."). At ordinary life the take of two lands its full gain; with
 /// P0 two short of the cap the total ends at `i32::MAX` and the gained-this-turn counter still moves
@@ -1081,7 +1084,7 @@ fn low3_life_engine_offered() -> GameRunner {
         plays, 3,
         "the window traced the 3-play [mana, gain-life, untap] period"
     );
-    // Reach-guard: the CR 732.2a offer surfaced for P0.
+    // Reach-guard: the CR 733.2a offer surfaced for P0.
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
         "the unobserved life engine must surface a LoopShortcut offer for P0, got {:?}",
@@ -1125,7 +1128,7 @@ fn debug_infinite_mana_take_pool_walk_is_flat_per_cycle() {
     });
 }
 
-// ───────── CR 732.2a + CR 603.6a: an ETB-SOURCED life axis performs at the take ─────────
+// ───────── CR 733.2a + CR 603.6a: an ETB-SOURCED life axis performs at the take ─────────
 //
 // MEASURED DEFECT (real 4p Sprout Swarm dump `.fb-dumps/witherbloom-sprout-lumaret-works-slow`,
 // engine UNMODIFIED, `combofb_probe e no_spear_accept`): P0's board carried Bogwater Lumaret
@@ -1160,8 +1163,8 @@ fn innkeeper_etb_life_trigger(state: &GameState) -> TriggerDefinition {
         .clone()
 }
 
-/// MEASURED (revert-probe round 1): this dump carries Mortality Spear, whose life-conditional
-/// cost static makes `fire_time_conditions_read_projected_resource` true. Strip those statics
+/// MEASURED (revert-probe round 1): this dump carries Mortality Spear's life-conditional cost
+/// static. Strip those statics
 /// (the honest analogue of a deck without that card, and exactly what the
 /// `combofb_probe e no_spear_accept` variant does on the live dump).
 fn strip_life_conditional_cost_static(state: &mut GameState) {
@@ -1234,6 +1237,16 @@ fn drain_stack(state: &mut GameState) {
     panic!("drain_stack: the stack did not empty within 8192 passes");
 }
 
+/// The dump with Mortality Spear's static stripped and `graft` applied, then recast to its offer,
+/// so the offer's period includes whatever the graft adds.
+fn grafted_offer(graft: impl FnOnce(&mut GameState)) -> GameState {
+    let mut state: GameState =
+        serde_json::from_str(&OFFER_STATE).expect("the real 4p offer dump deserializes");
+    strip_life_conditional_cost_static(&mut state);
+    graft(&mut state);
+    recast_to_offer(state)
+}
+
 /// Take the offer at `n`, drain the stack, and return the number of Saprolings minted — the whole production tail in one place.
 fn take_at(state: &mut GameState, n: u32) -> usize {
     let saps_before = p0_saproling_ids(state).len();
@@ -1242,18 +1255,18 @@ fn take_at(state: &mut GameState, n: u32) -> usize {
     p0_saproling_ids(state).len() - saps_before
 }
 
-/// MIXED-CAUSE (CR 732.2a): TWO ETB life gainers on P0's board. The take must perform the
+/// MIXED-CAUSE (CR 733.2a): TWO ETB life gainers on P0's board. The take must perform the
 /// period for the WHOLE axis.
 #[test]
 fn mixed_cause_life_axis_is_paid_in_full_once() {
     const N: u32 = 5;
-    let mut state = offer_state();
-    strip_life_conditional_cost_static(&mut state);
-    let etb_life = innkeeper_etb_life_trigger(&state);
-    let first = create_life_gainer(&mut state, P0, "Grafted Innkeeper A");
-    graft_trigger(&mut state, first, etb_life.clone());
-    let second = create_life_gainer(&mut state, P0, "Grafted Innkeeper B");
-    graft_trigger(&mut state, second, etb_life);
+    let mut state = grafted_offer(|state| {
+        let etb_life = innkeeper_etb_life_trigger(state);
+        let first = create_life_gainer(state, P0, "Grafted Innkeeper A");
+        graft_trigger(state, first, etb_life.clone());
+        let second = create_life_gainer(state, P0, "Grafted Innkeeper B");
+        graft_trigger(state, second, etb_life);
+    });
 
     let life_before = life_of(&state, P0);
     let minted = take_at(&mut state, N);
@@ -1270,27 +1283,27 @@ fn mixed_cause_life_axis_is_paid_in_full_once() {
     );
 }
 
-/// CR 732.2a + CR 109.5: an OPPONENT's controller-agnostic ETB life-gainer sits on the board
+/// CR 733.2a + CR 109.5: an OPPONENT's controller-agnostic ETB life-gainer sits on the board
 /// alongside P0's own. P0's accept must still materialize P0's FULL delta — a board-level
 /// boolean suppressor ("some ETB life-gainer exists ⇒ drop the life axis") would name the wrong
 /// beneficiary and silently zero P0's gain.
 #[test]
 fn opponents_etb_life_gainer_does_not_suppress_your_axis() {
     const N: u32 = 5;
-    let mut state = offer_state();
-    strip_life_conditional_cost_static(&mut state);
-    let etb_life = innkeeper_etb_life_trigger(&state);
+    let mut state = grafted_offer(|state| {
+        let etb_life = innkeeper_etb_life_trigger(state);
 
-    // P0's own gainer ("another creature YOU control enters").
-    let p0_host = create_life_gainer(&mut state, P0, "Grafted Innkeeper");
-    graft_trigger(&mut state, p0_host, etb_life.clone());
+        // P0's own gainer ("another creature YOU control enters").
+        let p0_host = create_life_gainer(state, P0, "Grafted Innkeeper");
+        graft_trigger(state, p0_host, etb_life.clone());
 
-    // P1 gets a Soul-Warden-shaped copy: the same parsed GainLife trigger with the `You`
-    // controller narrowing dropped, so P0's tokens feed P1's life too.
-    let mut soul_warden = etb_life;
-    soul_warden.valid_card = None;
-    let p1_host = create_life_gainer(&mut state, P1, "Grafted Soul Warden");
-    graft_trigger(&mut state, p1_host, soul_warden);
+        // P1 gets a Soul-Warden-shaped copy: the same parsed GainLife trigger with the `You`
+        // controller narrowing dropped, so P0's tokens feed P1's life too.
+        let mut soul_warden = etb_life;
+        soul_warden.valid_card = None;
+        let p1_host = create_life_gainer(state, P1, "Grafted Soul Warden");
+        graft_trigger(state, p1_host, soul_warden);
+    });
 
     let p0_before = life_of(&state, P0);
     let p1_before = life_of(&state, P1);
@@ -1325,12 +1338,12 @@ fn opponents_etb_life_gainer_does_not_suppress_your_axis() {
 #[test]
 fn combined_batched_etb_gainer_fires_once_per_replayed_cycle() {
     const N: u32 = 5;
-    let mut state = offer_state();
-    strip_life_conditional_cost_static(&mut state);
-    let mut batched_gainer = innkeeper_etb_life_trigger(&state);
-    batched_gainer.batched = true;
-    let host = create_life_gainer(&mut state, P0, "Grafted Batched Innkeeper");
-    graft_trigger(&mut state, host, batched_gainer);
+    let mut state = grafted_offer(|state| {
+        let mut batched_gainer = innkeeper_etb_life_trigger(state);
+        batched_gainer.batched = true;
+        let host = create_life_gainer(state, P0, "Grafted Batched Innkeeper");
+        graft_trigger(state, host, batched_gainer);
+    });
 
     let life_before = life_of(&state, P0);
     let minted = take_at(&mut state, N);
@@ -1346,7 +1359,7 @@ fn combined_batched_etb_gainer_fires_once_per_replayed_cycle() {
     );
 }
 
-/// NON-`GainLife` LIFE SOURCE (CR 732.2a + CR 603.6a + CR 702.15b): the Terror-of-the-Peaks
+/// NON-`GainLife` LIFE SOURCE (CR 733.2a + CR 603.6a + CR 702.15b): the Terror-of-the-Peaks
 /// shape — an ETB *damage* trigger on a permanent with LIFELINK. The life axis is just as
 /// ETB-sourced as Soul Warden's, but it never passes through `Effect::GainLife`: it reaches
 /// `apply_life_gain` from `effects/deal_damage.rs`'s CR 702.15b lifelink leg.
@@ -1356,32 +1369,29 @@ fn lifelink_etb_damage_life_is_paid_once() {
     // 3 opponents in this 4p pod × 1 damage each, all dealt by one lifelink source per entry.
     const LIFELINK_PER_CYCLE: i32 = 3;
 
-    let mut state = offer_state();
-    strip_life_conditional_cost_static(&mut state);
-
-    // The real parsed battlefield-entry trigger CONDITION from this dump's pool, with only its
-    // EFFECT swapped for the Impact-Tremors damage body. What is under test is the life SOURCE,
-    // so the matcher half stays a real card's parse.
-    let mut ping = innkeeper_etb_life_trigger(&state);
-    ping.execute = Some(Box::new(engine::types::ability::AbilityDefinition::new(
-        engine::types::ability::AbilityKind::Spell,
-        Effect::DamageEachPlayer {
-            amount: engine::types::ability::QuantityExpr::Fixed { value: 1 },
-            player_filter: engine::types::ability::PlayerFilter::Opponent,
-            damage_source: None,
-        },
-    )));
-    let host = create_life_gainer(&mut state, P0, "Grafted Terror of the Peaks");
-    // CR 702.15b: damage dealt by a source with lifelink also causes its controller to gain that
-    // much life. `DamageContext::from_source` reads the EFFECTIVE keyword set, so the printed +
-    // base grant here is what makes the damage leg gain life.
-    {
+    let mut state = grafted_offer(|state| {
+        // The real parsed battlefield-entry trigger CONDITION from this dump's pool, with only its
+        // EFFECT swapped for the Impact-Tremors damage body. What is under test is the life
+        // SOURCE, so the matcher half stays a real card's parse.
+        let mut ping = innkeeper_etb_life_trigger(state);
+        ping.execute = Some(Box::new(engine::types::ability::AbilityDefinition::new(
+            engine::types::ability::AbilityKind::Spell,
+            Effect::DamageEachPlayer {
+                amount: engine::types::ability::QuantityExpr::Fixed { value: 1 },
+                player_filter: engine::types::ability::PlayerFilter::Opponent,
+                damage_source: None,
+            },
+        )));
+        let host = create_life_gainer(state, P0, "Grafted Terror of the Peaks");
+        // CR 702.15b: damage dealt by a source with lifelink also causes its controller to gain
+        // that much life. `DamageContext::from_source` reads the EFFECTIVE keyword set, so the
+        // printed + base grant here is what makes the damage leg gain life.
         let o = state.objects.get_mut(&host).expect("grafted host");
         o.keywords.push(engine::types::keywords::Keyword::Lifelink);
         o.base_keywords
             .push(engine::types::keywords::Keyword::Lifelink);
-    }
-    graft_trigger(&mut state, host, ping);
+        graft_trigger(state, host, ping);
+    });
 
     let p0_before = life_of(&state, P0);
     let p1_before = life_of(&state, P1);
@@ -1406,7 +1416,7 @@ fn lifelink_etb_damage_life_is_paid_once() {
     );
 }
 
-/// CR 702.51a + CR 732.2a: the confirmer pays a recorded convoke with the tap set the replayed
+/// CR 702.51a + CR 733.2a: the confirmer pays a recorded convoke with the tap set the replayed
 /// board offers, so the Sprout Swarm period whose recorded convoke tapped the one-shot Witherbloom
 /// confirms from its offer frame.
 #[test]
@@ -1453,7 +1463,7 @@ fn the_confirmer_rebinds_a_recorded_convoke_to_the_replayed_board() {
 
 /// Decoction Module: "Whenever a creature you control enters, you get {E} (an energy counter)."
 /// Each Sprout Swarm cycle's Saproling gives P0 one {E}, and a take of five performs the five
-/// cycles (CR 107.14 + CR 732.2c), so the energy lands at the take and no ∞ mark outlives it.
+/// cycles (CR 107.14 + CR 733.2c), so the energy lands at the take and no ∞ mark outlives it.
 #[test]
 fn an_energy_growing_loop_is_performed_at_the_take() {
     use engine::analysis::resource::ResourceAxis;
@@ -1497,7 +1507,7 @@ fn an_energy_growing_loop_is_performed_at_the_take() {
     );
 }
 
-// ─────────── CR 732.2c: the window after a delivered take ───────────
+// ─────────── CR 733.2c: the window after a delivered take ───────────
 
 /// The real 4p offer dump with `cards` placed for P0, re-reached at P0's offer; the placed ids.
 fn window_with(cards: &[(&str, Zone)]) -> (GameState, Vec<ObjectId>) {
@@ -1554,7 +1564,7 @@ fn p0_casts(state: &GameState) -> usize {
         .map_or(0, |spells| spells.len())
 }
 
-/// CR 732.2c: the take of 10 performs its ten Sprout Swarm casts at the accept, each making its
+/// CR 733.2c: the take of 10 performs its ten Sprout Swarm casts at the accept, each making its
 /// Saproling (Sprout Swarm: "Convoke / Buyback {3} / Create a 1/1 green Saproling creature
 /// token."), and the window offer reports the casts it repeats.
 #[test]
@@ -1629,7 +1639,7 @@ fn prowess_counts_every_taken_cast() {
     );
 }
 
-/// CR 732.2a + CR 500.5: after the take of 10, Fiery Cannonade ("Fiery Cannonade deals 2 damage to
+/// CR 733.2a + CR 500.5: after the take of 10, Fiery Cannonade ("Fiery Cannonade deals 2 damage to
 /// each non-Pirate creature.") destroys P0's 19 Saprolings and Witherbloom, the Balancer (5/5)
 /// survives. P0's Tokens badge stays while its pile has emptied, and the step end clears it.
 #[test]
@@ -1730,4 +1740,56 @@ fn cauldron_flood_after_the_take_drains_through_real_passes() {
         drained <= 10.0 * FLOOD_DRAIN_RELEASE_SECS * scale,
         "the drain took {drained:.3} s"
     );
+}
+
+/// CR 733.2a + CR 603.2c: Kambal, Profiteering Mayor ("Whenever one or more tokens you control
+/// enter, each opponent loses 1 life and you gain 1 life.") beside the Sprout Swarm loop. Its batched
+/// record of each entry names a move already made, so it grows stale without holding the loop
+/// back: the offer states P0 +1 and each opponent -1 a repetition, and a take of 5 mints 5
+/// Saprolings and moves each life 5.
+#[test]
+fn a_one_or_more_token_trigger_beside_sprout_swarm_is_offered_and_taken() {
+    let db = shared_card_db().expect("card db");
+    let mut state = grafted_offer(|state| {
+        place_card(
+            state,
+            P0,
+            "Kambal, Profiteering Mayor",
+            Zone::Battlefield,
+            db,
+        );
+        mark_layers_full(state);
+        flush_layers(state);
+    });
+    let lives = |state: &GameState| state.players.iter().map(|p| p.life).collect::<Vec<_>>();
+    let WaitingFor::LoopShortcut {
+        schema,
+        certificate,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("no offer: {:?}", state.waiting_for);
+    };
+    let period = certificate.per_cycle.as_ref().expect("the offer's period");
+    assert_eq!(
+        (
+            &schema.iteration_count,
+            period.scope,
+            &period.period.delta.life,
+            lives(&state)
+        ),
+        (
+            &IterationCount::Fixed(39),
+            engine::analysis::resource::SignatureScope::EveryRepetition,
+            &std::collections::BTreeMap::from([
+                (P0, 1),
+                (P1, -1),
+                (PlayerId(2), -1),
+                (PlayerId(3), -1)
+            ]),
+            vec![41, 39, 39, 39]
+        )
+    );
+    assert_eq!(take_at(&mut state, 5), 5);
+    assert_eq!(lives(&state), [46, 34, 34, 34]);
 }

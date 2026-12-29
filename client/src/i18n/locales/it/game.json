@@ -5,6 +5,10 @@
     "bottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al grimorio del suo proprietario.",
     "mulliganBottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al tuo grimorio."
   },
+  "animation": {
+    "hiddenCard": "Carta nascosta",
+    "regenerated": "Rigenerata"
+  },
   "priorZoneChoices": {
     "heading": "Scelte precedenti",
     "declined": "Ha rinunciato",
@@ -41,6 +45,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Se la accorci, il punto che indichi diventa il nuovo punto finale. Se la scorciatoia termina lì, dovrai fare una scelta di gioco diversa da quella proposta; non devi sceglierla adesso.",
+    "watchSubtitle": "{{proposer}} ha proposto una scorciatoia di ciclo. In attesa che {{responder}} la accetti o la accorci.",
+    "shortenedBy": "Accorciata da {{player}}.",
+    "inFlight": "Aggiornamento della partita…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -192,6 +200,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Analisi del motore",
     "altKey": "Alt",
+    "pageKeys": "Pag ↑ / Pag ↓",
     "parse": "Analisi",
     "rulings": "Chiarimenti",
     "rulingCount_one": "{{count}} chiarimento",
@@ -201,6 +210,8 @@
     "showMore": "Mostra altri {{count}}",
     "showLess": "Mostra meno",
     "fromSource": "(da {{source}})",
+    "fromCloak": "(perché celata)",
+    "fromDisguise": "(dal camuffamento)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Danno: {{amount}}",
     "activateCost": "Attiva — {{cost}}",
@@ -256,12 +267,11 @@
     "resolveAll": "Risolvi tutto",
     "resolveAllTooltip": "Continua a passare la priorità mentre la pila si risolve. Una scelta richiesta o uno stop possono interromperla.",
     "priorityTooltip": "Passa la priorità. Se la pila è vuota, questo avanza attraverso la finestra di priorità corrente. Scorciatoia: Spazio.",
-    "pass": "Passa turno",
-    "stopPassing": "Interrompi passaggio",
-    "passHint": "Passa la priorità",
-    "spaceKey": "Spazio",
-    "passToEndTooltip": "Passa automaticamente fino al passo finale a meno che una scelta, uno stop o il Controllo totale non interrompa. Scorciatoia: Invio.",
-    "autoPassing": "Passaggio automatico fino al passo finale...",
+    "endTurn": "Termina turno",
+    "passAll": "Passa tutto",
+    "stopPassing": "Non passare",
+    "passToEndTooltip": "Continua a passare la priorità fino alla fine di questo turno, a meno che una scelta, uno stop o il Controllo totale non interrompa. Quando un altro giocatore lancia una magia o attiva un'abilità che non sia di mana, ricevi la priorità; con Meno soste, solo se puoi rispondere. Scorciatoia: Invio.",
+    "passing": "Passaggio…",
     "resolvingStack": "Risoluzione della pila..."
   },
   "cardReport": {
@@ -364,6 +374,34 @@
       "off": "Sempre disattivato"
     }
   },
+  "markers": {
+    "keywords": "Parole chiave",
+    "statuses": "Stati",
+    "keywordsOf": "{{name}}: parole chiave",
+    "statusesOf": "{{name}}: stati",
+    "statusesWithAffected": "Stati di {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} su {{total}}",
+    "affectedMembers_many": "{{count}} su {{total}}",
+    "affectedMembers_one": "{{count}} su {{total}}",
+    "affectedMembers_other": "{{count}} su {{total}}",
+    "close": "Chiudi",
+    "printed": "Stampata",
+    "granted": "Conferita",
+    "goaded": "Spronata",
+    "goadedBy": "Spronata da {{players}}",
+    "playerAtSeat": "{{name}} (Posto {{seat}})",
+    "suspected": "Sospettata",
+    "solved": "Caso risolto",
+    "unsolved": "Caso irrisolto",
+    "phasedOut": "Fuori fase",
+    "ringBearer": "Portatore dell'Anello",
+    "unblockable": "Non può essere bloccata",
+    "paired": "Abbinata",
+    "fanMember": "{{name}} n. {{position}}",
+    "classLevels": "Livello di classe",
+    "classLevel": "Livello di classe {{level}}"
+  },
   "permanent": {
     "expandGroup": "Espandi gruppo {{name}}",
     "collapseGroup": "Comprimi gruppo {{name}}",
@@ -413,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Segnalino",
       "ringBearer": "Ring",
       "keep": "Tieni"
     }
@@ -437,8 +476,8 @@
     "attackAll": "Attacca tutti",
     "splitAttacks": "Dividi attacchi",
     "confirmSplitAttacks": "Conferma attacchi divisi",
-    "attackWith_one": "Attacca <name>{{label}}</name> con {{count}} creatura",
-    "attackWith_other": "Attacca <name>{{label}}</name> con {{count}} creature",
+    "attackWith_one": "Attacca <name/> con {{count}} creatura",
+    "attackWith_other": "Attacca <name/> con {{count}} creature",
     "allTo": "Tutti → <name>{{label}}</name>",
     "creatureFallback": "Creatura #{{id}}",
     "planeswalkerFallback": "Planeswalker #{{id}}",
@@ -734,6 +773,9 @@
     "exileLower": "esilio",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Nessuna carta in {{zone}}",
+    "noFilterMatches": "Nessuna carta corrisponde a questo filtro",
+    "organizeGraveyard": "Organizza il cimitero",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} di {{count}})",
     "castFromZone": "Lancia da {{zone}}: {{name}}",
     "activateFromZone": "Attiva da {{zone}}: {{name}}",
     "viewCount": "Vedi {{count}}",
@@ -876,6 +918,7 @@
     "assignRemainingTo_other": "Assegna i {{count}} danni rimanenti a {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Traduzione ufficiale",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -889,6 +932,8 @@
     "collapsePanel": "Comprimi il pannello della pila",
     "expandPanelWithCount": "Mostra la pila ({{count}}), prossimo: {{next}}",
     "allTargets": "Tutti i bersagli",
+    "allTargetsIllegal": "Tutti i bersagli sono illegali",
+    "allTargetsIllegalAnnouncement": "{{name}}: tutti i bersagli sono illegali",
     "moreTargets_one": "+{{count}} altro",
     "moreTargets_other": "+{{count}} altri",
     "moreTargets_few": "+{{count}} altri",
@@ -911,7 +956,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} colori",
+    "paidColorsSpent_one": "{{count}} colore",
+    "paidColorsSpent_few": "{{count}} colori",
+    "paidColorsSpent_many": "{{count}} colori",
+    "paidColorsSpent_other": "{{count}} colori",
     "paidKicked": "potenziata",
     "paidKickedTimes": "potenziata ×{{count}}",
     "paidAdditionalCost": "costo extra",
@@ -944,6 +992,8 @@
     "chooseCreatureTokenToPopulate": "Scegli una pedina creatura da popolare",
     "chooseReturnAsAuraTarget": "Scegli un permanente da incantare",
     "chooseTokenHost": "Scegli un ospite per la pedina",
+    "chooseBlockingAttacker": "Scegli quale attaccante blocca {{name}}",
+    "chooseBlockingAttackerUnnamed": "Scegli quale attaccante blocca",
     "chooseOneHighlighted": "Scegli una delle opzioni evidenziate",
     "chooseUpToOneHighlighted": "Scegli fino a una delle opzioni evidenziate",
     "tapUntappedCreatures_one": "TAPpa {{count}} creatura STAPpata",
@@ -1286,6 +1336,8 @@
       "continueRun": "Continua la run",
       "backToLobby": "Torna alla lobby",
       "rematch": "Rivincita",
+      "saveLog": "Salva registro",
+      "saveReplay": "Salva replay",
       "viewBoard": "Vedi il campo",
       "showResults": "Mostra i risultati",
       "reviewBanner": "Partita finita: revisione del campo",
@@ -1310,6 +1362,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Solo per magie {{spellType}} o abilità di {{spellType}}.",
       "onlyForTypeSpellsOrAbilitiesAny": "Solo per magie o abilità {{spellType}}.",
       "onlyForActivation": "Solo per attivare abilità.",
+      "onlyForActivationOfTypeSources": "Solo per attivare abilità di fonti {{spellType}}.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Solo per attivare abilità {{tag}}.",
       "onlyForXCosts": "Solo per costi che contengono X.",
       "onlyForSpellWithKeywordKind": "Solo per magie con {{keyword}}.",
@@ -1331,7 +1385,9 @@
         "commander": "il tuo comandante",
         "notOwnedByCaster": "le magie che non possiedi",
         "noAbilities": "le magie senza abilità",
-        "withoutXInManaCost": "le magie senza {X} nel loro costo di mana"
+        "withoutXInManaCost": "le magie senza {X} nel loro costo di mana",
+        "noncreature": "le magie non creatura",
+        "kicked": "le magie con kicker"
       },
       "impossible": "Questo mana non può essere speso.",
       "convokePayment": "Solo per questo pagamento di convocazione.",
@@ -1590,9 +1646,13 @@
       "subtitleUpTo_other": "Seleziona fino a {{count}} carte da mettere {{destination}}",
       "subtitleManaValueUpTo_one": "Seleziona fino a {{count}} carta con valore di mana totale di {{value}} o meno da mettere {{destination}}",
       "subtitleManaValueUpTo_other": "Seleziona fino a {{count}} carte con valore di mana totale di {{value}} o meno da mettere {{destination}}",
+      "subtitleMatchUpTo_one": "Scegli fino a {{count}} carta, una per ciascuna descrizione indicata",
+      "subtitleMatchUpTo_other": "Scegli fino a {{count}} carte, una per ciascuna descrizione indicata",
       "destinationTop": "in cima al tuo grimorio",
       "destinationBattlefield": "sul campo di battaglia",
       "destinationHand": "nella tua mano",
+      "titleGraveyardOrder": "Ordina le carte per il tuo cimitero",
+      "hintGraveyardOrder": "Disponi queste carte dal basso verso l’alto.",
       "titleSplit": "Dividi le carte rimanenti",
       "subtitleSplit_one": "Disponi le carte: {{count}} va in cima al tuo grimorio, le altre {{remaining}} vanno in fondo",
       "subtitleSplit_other": "Disponi le carte: {{count}} vanno in cima al tuo grimorio, le altre {{remaining}} vanno in fondo",
@@ -1654,8 +1714,11 @@
     },
     "outsideGame": {
       "title": "Scegli dalla sideboard",
+      "titleRevealed": "Scegli tra le carte rivelate",
       "subtitleExact": "Scegli {{count}}",
-      "subtitleUpTo": "Scegli fino a {{count}}"
+      "subtitleUpTo": "Scegli fino a {{count}}",
+      "subtitleDifferentNames": "Scegli {{count}} con nomi diversi",
+      "subtitleUpToDifferentNames": "Scegli fino a {{count}} con nomi diversi"
     },
     "chooseFromZone": {
       "title": "Scegli carte",
@@ -1928,9 +1991,11 @@
       "titleExact_one": "Scarta una carta",
       "titleExact_other": "Scarta {{count}} carte",
       "titleWard": "Difesa — Scarta una carta",
+      "titleUnless": "A meno che — Scarta una carta",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Difesa",
+        "unless": "A meno che",
         "connive": "Connivere",
         "additionalCost": "Costo aggiuntivo",
         "manaAbility": "Abilità di mana"
@@ -2019,8 +2084,8 @@
     },
     "revealUntilBottom": {
       "title": "Metti il resto in fondo",
-      "subtitle_one": "Metti {{count}} carta rivelata in fondo al tuo grimorio",
-      "subtitle_other": "Metti {{count}} carte rivelate in fondo al tuo grimorio in qualsiasi ordine",
+      "subtitle_one": "Metti {{count}} carta in fondo al tuo grimorio",
+      "subtitle_other": "Metti {{count}} carte in fondo al tuo grimorio in qualsiasi ordine",
       "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila"
     },
     "libraryArrangement": {
@@ -2209,6 +2274,7 @@
     "additionalCollectEvidence": "+ Raccogli prove {{amount}}",
     "additionalDiscard": "+ Scarta una carta",
     "additionalTapCreatures": "+ TAPpa creature",
+    "additionalUntapCreatures": "+ STAPpa creature",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2247,12 +2313,144 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "choose": "Scegli un costo",
+    "cast": {
+      "mana": "Usa il costo di mana",
+      "decline": "Rifiuta questo costo",
+      "base": "Usa il costo di {{cost}}",
+      "waive": "Lancia senza pagare il suo costo di mana",
+      "other": "Usa il costo alternativo",
+      "energy": "Paga {{amount}} energia",
+      "evidence": "Raccogli prove {{amount}}",
+      "life_one": "Paga {{count}} punto vita",
+      "life_few": "Paga {{count}} punti vita",
+      "life_many": "Paga {{count}} punti vita",
+      "life_other": "Paga {{count}} punti vita",
+      "color": {
+        "one": {
+          "White": "bianca",
+          "Blue": "blu",
+          "Black": "nera",
+          "Red": "rossa",
+          "Green": "verde"
+        },
+        "two": {
+          "White": "bianche",
+          "Blue": "blu",
+          "Black": "nere",
+          "Red": "rosse",
+          "Green": "verdi"
+        }
+      },
+      "you": {
+        "title": "Come lancerai {{spell}}?",
+        "one": "Esilia una carta {{color}} dalla tua mano",
+        "oneLife_one": "Paga {{count}} punto vita ed esilia una carta {{color}} dalla tua mano",
+        "oneLife_few": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla tua mano",
+        "oneLife_many": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla tua mano",
+        "oneLife_other": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla tua mano",
+        "two": "Esilia due carte {{color}} dalla tua mano",
+        "twoLife_one": "Paga {{count}} punto vita ed esilia due carte {{color}} dalla tua mano",
+        "twoLife_few": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla tua mano",
+        "twoLife_many": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla tua mano",
+        "twoLife_other": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla tua mano"
+      },
+      "player": {
+        "title": "Come lancerà {{spell}} il giocatore {{player}}?",
+        "one": "Esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_one": "Paga {{count}} punto vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_few": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_many": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_other": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "two": "Esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_one": "Paga {{count}} punto vita ed esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_few": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_many": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_other": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}"
+      }
+    },
+    "tapAnyNumberOfCreatures": "Tappa un qualsiasi numero di creature STAPpate",
+    "offspring": {
+      "question": "Pagare il costo di prole di {{cost}}?",
+      "pay": "Paga prole",
+      "without": "Continua senza prole"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Pagare squadra {{cost}}?",
+        "again": "Pagare di nuovo squadra {{cost}}?",
+        "once": "Paga squadra una volta",
+        "without": "Continua senza squadra"
+      },
+      "replicate": {
+        "question": "Pagare replicare {{cost}}?",
+        "again": "Pagare di nuovo replicare {{cost}}?",
+        "once": "Paga replicare una volta",
+        "without": "Continua senza replicare"
+      },
+      "more": "Paga ancora una volta ({{total}} in totale)",
+      "stop": "Fermati a {{declared}}"
+    },
+    "teamwork": {
+      "question": "Usare lavoro di squadra {{power}}?",
+      "pay": "Usa lavoro di squadra {{power}}",
+      "description": "TAPpa un qualsiasi numero di creature che controlli con forza totale pari o superiore a {{power}}",
+      "without": "Continua senza lavoro di squadra"
+    },
+    "conspire": {
+      "question": "Cospirare?",
+      "pay": "Cospira",
+      "description": "TAPpa due creature STAPpate che controlli che condividano ciascuna un colore con questa magia",
+      "without": "Continua senza cospirare"
+    },
+    "casualty": {
+      "question": "Pagare danno collaterale {{power}}?",
+      "pay": "Paga danno collaterale {{power}}",
+      "description": "Sacrifica una creatura con forza pari o superiore a {{power}}",
+      "without": "Continua senza danno collaterale"
+    },
+    "bargain": {
+      "question": "Contrattare questa magia?",
+      "pay": "Contratta questa magia",
+      "description": "Sacrifica un artefatto, un incantesimo o una pedina",
+      "without": "Continua senza contrattare"
+    },
+    "buyback": {
+      "question": "Pagare il costo di riscatto di {{cost}}?",
+      "pay": "Paga il riscatto",
+      "without": "Continua senza riscatto"
+    },
+    "kicker": {
+      "question": "Pagare il potenziamento {{cost}}?",
+      "multi": "Pagare il multipotenziamento {{cost}}?",
+      "kick": "Potenzia questa magia",
+      "damage_one": "Se si risolve, infligge {{count}} danno",
+      "damage_few": "Se si risolve, infligge {{count}} danni",
+      "damage_many": "Se si risolve, infligge {{count}} danni",
+      "damage_other": "Se si risolve, infligge {{count}} danni",
+      "without": "Continua senza potenziare",
+      "choose": "Scegli il potenziamento {{cost}}",
+      "skip": "Salta questo potenziamento",
+      "too": "Scegli anche il potenziamento {{cost}}",
+      "keep": "Mantieni solo il potenziamento {{cost}}",
+      "once": "Potenzia una volta",
+      "more_one": "Potenzia ancora una volta ({{count}} in totale)",
+      "more_few": "Potenzia ancora una volta ({{count}} in totale)",
+      "more_many": "Potenzia ancora una volta ({{count}} in totale)",
+      "more_other": "Potenzia ancora una volta ({{count}} in totale)",
+      "stop_one": "Fermati a {{count}}",
+      "stop_few": "Fermati a {{count}}",
+      "stop_many": "Fermati a {{count}}",
+      "stop_other": "Fermati a {{count}}"
+    },
     "replicate": {
       "title": "Pagare il costo di replicare?",
       "again": "Pagare di nuovo il costo di replicare? (Pagato {{times}} volte)",
       "decline": "Fatto",
       "tapSubtype": "Tappa un {{subtype}} STAPpato che controlli",
+      "untapSubtype": "STAPpa un {{subtype}} TAPpato che controlli",
       "tapCreature": "Tappa una creatura STAPpata",
+      "untapCreature": "STAPpa una creatura TAPpata",
       "payEnergy": "Paga {{amount}} energia"
     },
     "gift": {
@@ -2581,7 +2779,91 @@
   "choiceModal": {
     "holdForFullCard": "Tieni premuto per vedere la carta intera"
   },
+  "entryPayment": {
+    "payToEnter": "Pagare {{amount}} punti vita perché {{name}} entri STAPpata?",
+    "payQuestion": "Pagare {{amount}} punti vita?",
+    "discardToEnter": "Scartare una terra perché {{name}} entri?",
+    "discardQuestion": "Scartare una terra per {{name}}?",
+    "pay": "Paga {{amount}} punti vita",
+    "decline": "Non pagare",
+    "tapped": "{{action}} · entra TAPpata",
+    "untapped": "{{action}} · entra STAPpata",
+    "change": "Punti vita: {{before}} → {{after}}",
+    "unchanged": "Resti a {{before}} punti vita",
+    "discard": "Scarta una terra",
+    "graveyard": "Metti {{name}} nel cimitero",
+    "keep": "Non scartare una terra"
+  },
   "choicePrompt": {
+    "move": {
+      "hand": "Riprendi {{card}} in mano",
+      "handQuestion": "Vuoi riprendere {{card}} in mano?",
+      "handPlayer": "Fai tornare {{card}} in mano a {{player}}",
+      "handPlayerQuestion": "Vuoi far tornare {{card}} in mano a {{player}}?",
+      "field": "Rimetti {{card}} sul campo di battaglia",
+      "fieldQuestion": "Vuoi rimettere {{card}} sul campo di battaglia?",
+      "fieldPlayer": "Rimetti {{card}} sul campo di battaglia sotto il controllo di {{player}}",
+      "fieldPlayerQuestion": "Vuoi rimettere {{card}} sul campo di battaglia sotto il controllo di {{player}}?",
+      "putYouQuestion": "Vuoi mettere {{card}} sul campo di battaglia sotto il tuo controllo?",
+      "putPlayerQuestion": "Vuoi mettere {{card}} sul campo di battaglia sotto il controllo di {{player}}?",
+      "put": "Metti {{card}} sul campo di battaglia",
+      "leave": "Lascia {{card}} nel tuo cimitero",
+      "leavePlayer": "Lascia {{card}} nel cimitero di {{player}}"
+    },
+    "payDrawQuestion_one": "Pagare {{cost}} per pescare una carta?",
+    "payDrawQuestion_few": "Pagare {{cost}} per pescare {{count}} carte?",
+    "payDrawQuestion_many": "Pagare {{cost}} per pescare {{count}} carte?",
+    "payDrawQuestion_other": "Pagare {{cost}} per pescare {{count}} carte?",
+    "payDrawPlayerQuestion_one": "Far pagare {{cost}} a {{player}} per pescare una carta?",
+    "payDrawPlayerQuestion_few": "Far pagare {{cost}} a {{player}} per pescare {{count}} carte?",
+    "payDrawPlayerQuestion_many": "Far pagare {{cost}} a {{player}} per pescare {{count}} carte?",
+    "payDrawPlayerQuestion_other": "Far pagare {{cost}} a {{player}} per pescare {{count}} carte?",
+    "payDraw_one": "Paga {{cost}} per pescare una carta",
+    "payDraw_few": "Paga {{cost}} per pescare {{count}} carte",
+    "payDraw_many": "Paga {{cost}} per pescare {{count}} carte",
+    "payDraw_other": "Paga {{cost}} per pescare {{count}} carte",
+    "payDrawPlayer_one": "Fai pagare {{cost}} a {{player}} per pescare una carta",
+    "payDrawPlayer_few": "Fai pagare {{cost}} a {{player}} per pescare {{count}} carte",
+    "payDrawPlayer_many": "Fai pagare {{cost}} a {{player}} per pescare {{count}} carte",
+    "payDrawPlayer_other": "Fai pagare {{cost}} a {{player}} per pescare {{count}} carte",
+    "payGainQuestion_one": "Pagare {{cost}} per guadagnare {{count}} punto vita?",
+    "payGainQuestion_few": "Pagare {{cost}} per guadagnare {{count}} punti vita?",
+    "payGainQuestion_many": "Pagare {{cost}} per guadagnare {{count}} punti vita?",
+    "payGainQuestion_other": "Pagare {{cost}} per guadagnare {{count}} punti vita?",
+    "payGainPlayerQuestion_one": "Far pagare {{cost}} a {{player}} per guadagnare {{count}} punto vita?",
+    "payGainPlayerQuestion_few": "Far pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita?",
+    "payGainPlayerQuestion_many": "Far pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita?",
+    "payGainPlayerQuestion_other": "Far pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita?",
+    "payGain_one": "Paga {{cost}} per guadagnare {{count}} punto vita",
+    "payGain_few": "Paga {{cost}} per guadagnare {{count}} punti vita",
+    "payGain_many": "Paga {{cost}} per guadagnare {{count}} punti vita",
+    "payGain_other": "Paga {{cost}} per guadagnare {{count}} punti vita",
+    "payGainPlayer_one": "Fai pagare {{cost}} a {{player}} per guadagnare {{count}} punto vita",
+    "payGainPlayer_few": "Fai pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita",
+    "payGainPlayer_many": "Fai pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita",
+    "payGainPlayer_other": "Fai pagare {{cost}} a {{player}} per guadagnare {{count}} punti vita",
+    "payUntapQuestion": "Pagare {{cost}} per STAPpare {{source}}?",
+    "payUntapPlayerQuestion": "Far pagare {{cost}} a {{player}} per STAPpare {{source}}?",
+    "payUntap": "Paga {{cost}} per STAPpare {{source}}",
+    "payUntapPlayer": "Fai pagare {{cost}} a {{player}} per STAPpare {{source}}",
+    "payTransformQuestion": "Pagare {{cost}} per trasformare {{source}}?",
+    "payTransformPlayerQuestion": "Far pagare {{cost}} a {{player}} per trasformare {{source}}?",
+    "payTransform": "Paga {{cost}} per trasformare {{source}}",
+    "payTransformPlayer": "Fai pagare {{cost}} a {{player}} per trasformare {{source}}",
+    "createTreasure_one": "Crea una pedina Tesoro",
+    "createTreasure_few": "Crea {{count}} pedine Tesoro",
+    "createTreasure_many": "Crea {{count}} pedine Tesoro",
+    "createTreasure_other": "Crea {{count}} pedine Tesoro",
+    "letCreateTreasure_one": "Lascia che {{player}} crei una pedina Tesoro",
+    "letCreateTreasure_few": "Lascia che {{player}} crei {{count}} pedine Tesoro",
+    "letCreateTreasure_many": "Lascia che {{player}} crei {{count}} pedine Tesoro",
+    "letCreateTreasure_other": "Lascia che {{player}} crei {{count}} pedine Tesoro",
+    "payQuestion": "Pagare {{cost}}?",
+    "payPlayerQuestion": "Far pagare {{cost}} a {{player}}?",
+    "pay": "Paga {{cost}}",
+    "dontPay": "Non pagare",
+    "payPlayer": "Fai pagare {{cost}} a {{player}}",
+    "declinePlayer": "Fai rifiutare il pagamento a {{player}}",
     "step": {
       "lookAtTop_one": "Guarda {{count}} carta",
       "lookAtTop_few": "Guarda {{count}} carte",
@@ -2762,14 +3044,24 @@
     "title": "Cambia bersaglio",
     "scopeSingle": "Scegli un nuovo bersaglio per la magia",
     "scopeMulti": "Scegli nuovi bersagli per la magia",
+    "scopeNamed": "Scegli un bersaglio da cambiare in {{target}}",
     "subtitle": "{{scope}}. Attuale: {{current}}",
     "confirm": "Conferma",
     "badgeNewTarget": "Nuovo bersaglio",
+    "badgeReplaced": "Diventa {{target}}",
+    "positionLabel": "Bersaglio {{index}}",
     "slotLabel": "Bersaglio {{index}}: {{current}} → {{chosen}}",
     "unselected": "invariato",
     "keep": "Mantieni"
   },
   "separatePiles": {
+    "faceDown": "A faccia in giù",
+    "faceUp": "A faccia in su",
+    "chooseFaceDown": "Scegli la pila a faccia in giù",
+    "chooseFaceUp": "Scegli la pila a faccia in su",
+    "partitionLibrarySubtitle": "Dividi le carte in due pile. {{chooser}} ne sceglierà una.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Un avversario",
     "chooserName": "Giocatore {{number}}",
     "partitionTitle": "Separa in due pile",
     "partitionSubtitle": "Separa le tue creature in due pile. {{chooser}} ne sceglierà una.",
@@ -2851,11 +3143,26 @@
   "advance": {
     "resolve": "Risolvi",
     "passPriority": "Passa priorità",
-    "toNextTurn": "Turno successivo"
+    "toNextTurn": "Vai al turno dopo",
+    "goTo": {
+      "Untap": "Vai allo STAP",
+      "Upkeep": "Vai al mantenimento",
+      "Draw": "Vai alla pesca",
+      "PreCombatMain": "Vai a principale 1",
+      "BeginCombat": "Vai al combatt.",
+      "DeclareAttackers": "Vai agli attaccanti",
+      "DeclareBlockers": "Vai ai bloccanti",
+      "CombatDamage": "Vai al danno",
+      "EndCombat": "Vai a fine combatt.",
+      "PostCombatMain": "Vai a principale 2",
+      "End": "Vai alla finale",
+      "Cleanup": "Vai alla ripulitura"
+    }
   },
   "outsideGame": {
     "fromExile": "Dall'esilio",
     "fromCompanion": "Dal compagno",
+    "fromBasicLandSupply": "Dalla riserva di terre base",
     "fromSideboard": "Dalla sideboard",
     "fromBoosterPack": "Da una busta {{setCode}}",
     "fromCubeBoosterPack": "Da una busta del cube"
@@ -2909,7 +3216,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Tieni una delle monete e ignora le altre.",
+      "subtitle_few": "Tutti i {{count}} lanci sono sul tavolo. Tieni una moneta di ciascuno e ignora le altre.",
+      "subtitle_many": "Tutti i {{count}} lanci sono sul tavolo. Tieni una moneta di ciascuno e ignora le altre.",
+      "subtitle_other": "Tutti i {{count}} lanci sono sul tavolo. Tieni una moneta di ciascuno e ignora le altre.",
+      "flipLabel": "Lancio {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },
@@ -2945,6 +3256,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Metti segnalini",
       "ringBearer": "Choose",
       "keep": "Mantieni"
     },
@@ -2955,6 +3267,8 @@
       "protectedObject": "Paga per proteggere {{object}}",
       "blightCounters_one": "Metti un segnalino -1/-1 su una creatura che controlli",
       "blightCounters_other": "Metti {{count}} segnalini -1/-1 su una creatura che controlli",
+      "putCounters_one": "Metti un segnalino {{counter}} su un permanente che controlli",
+      "putCounters_other": "Metti {{count}} segnalini {{counter}} su un permanente che controlli",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -2983,7 +3297,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Questo punto di ripristino non appartiene alla partita in corso.",
@@ -3007,8 +3329,8 @@
     "chooseAttackers": "Scegli attaccanti",
     "yourPriority": "La tua priorità",
     "yourPriorityReason": "La tua priorità — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",
@@ -3284,8 +3606,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} mana",
     "detailsTitle": "Dettagli della barra",
-    "moreAria": "Mostra altri dettagli della barra"
+    "moreAria": "Mostra altri dettagli della barra",
+    "phaseGroupBeginning": "Inizio",
+    "phaseGroupCombat": "Combattimento",
+    "phaseGroupEnding": "Fine",
+    "phaseGroupSteps": "Sottofasi"
   },
   "stateDisplay": {
     "turn": {

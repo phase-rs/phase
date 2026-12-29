@@ -42,7 +42,7 @@ pub(crate) enum EffectPolarity {
 }
 
 /// Flip a polarity. `Contextual` stays put — there's no opposite of "unknown."
-fn invert(polarity: EffectPolarity) -> EffectPolarity {
+pub(crate) fn invert(polarity: EffectPolarity) -> EffectPolarity {
     match polarity {
         EffectPolarity::Beneficial => EffectPolarity::Harmful,
         EffectPolarity::Harmful => EffectPolarity::Beneficial,
@@ -88,7 +88,7 @@ fn counter_sign_polarity(counter_type: &CounterType) -> EffectPolarity {
         // Resource and clock counters carry no intrinsic polarity for the
         // bearer: CR 122.1e loyalty is a planeswalker's own currency;
         // CR 122.1g defense is a battle's, and a battle is attacked by its
-        // protector's opponents; CR 714.3 lore advances a Saga toward both its
+        // protector's opponents; CR 715.3 lore advances a Saga toward both its
         // payoff chapters and its sacrifice; CR 702.62a/CR 702.63a time counts
         // down to a free cast (suspend) or a sacrifice (vanishing);
         // CR 702.32a fade and CR 702.24a age each bring the sacrifice or the
@@ -275,10 +275,9 @@ fn resolved_effect_value(
 fn resolved_recipient_side(effect: &Effect, scope: Option<&PlayerFilter>) -> BoonTargetSide {
     let actor = scope.map_or(BoonTargetSide::Holder, boon_player_filter_side);
     match effect {
-        Effect::Sacrifice {
-            target: TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. },
-            ..
-        } => return BoonTargetSide::Unknown,
+        Effect::Sacrifice { target, .. } if target.parent_object_reference().is_some() => {
+            return BoonTargetSide::Unknown
+        }
         Effect::Sacrifice { target, .. } => {
             return population_side(target, actor).unwrap_or(actor);
         }
@@ -421,7 +420,7 @@ pub(crate) fn effect_polarity(effect: &Effect) -> EffectPolarity {
         | Effect::SearchLibrary { .. }
         | Effect::Surveil { .. }
         | Effect::Connive { .. }
-        // CR 725.1 + CR 725.2: the monarch draws an extra card each turn, so
+        // CR 726.1 + CR 726.2: the monarch draws an extra card each turn, so
         // crowning YOURSELF is beneficial. Crowning someone else ("target
         // opponent becomes the monarch") hands that advantage away and is NOT,
         // so every other subject scope falls through to the `Contextual`
@@ -651,7 +650,7 @@ pub(crate) fn effect_polarity(effect: &Effect) -> EffectPolarity {
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
         | Effect::ReselectAttackTarget { .. }
-        // CR 725.1: crowning a player OTHER than yourself ("target opponent
+        // CR 726.1: crowning a player OTHER than yourself ("target opponent
         // becomes the monarch"). Whether handing out the designation helps you
         // is card-specific — Jared Carthalion wants an opponent crowned so it
         // can take it back — so it is Contextual, never the `Beneficial` arm
@@ -729,7 +728,10 @@ pub(crate) fn extract_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         | Effect::Animate { target, .. }
         | Effect::DoublePT { target, .. }
         | Effect::DoublePTAll { target, .. }
-        | Effect::Regenerate { target, .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target, .. }
         // Harmful effects
         | Effect::Destroy { target, .. }
@@ -738,7 +740,12 @@ pub(crate) fn extract_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         | Effect::Bounce { target, .. }
         | Effect::Counter { target, .. }
         | Effect::GainControl { target, .. }
-        | Effect::PhaseOut { target }
+        // CR 115.10a + CR 702.26a: only Single-scope phase-out exposes a
+        // selectable target; the All population is untargeted.
+        | Effect::PhaseOut {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::Fight { target, .. }
         | Effect::Goad { target }
         | Effect::ChangeZone { target, .. }
@@ -1803,7 +1810,7 @@ fn object_matches_effect_filter(
     }
 }
 
-fn player_impact(
+pub(crate) fn player_impact(
     state: Option<&GameState>,
     source_controller: Option<PlayerId>,
     source_id: Option<ObjectId>,
@@ -1922,6 +1929,7 @@ pub(crate) fn static_mode_polarity(mode: &StaticMode) -> EffectPolarity {
         // Harmful: restricts the enchanted permanent
         StaticMode::CantAttack
         | StaticMode::CantBlock
+        | StaticMode::BlockRestriction { .. }
         | StaticMode::CantUntap
         | StaticMode::MustAttack
         | StaticMode::MustBlock
@@ -1931,6 +1939,7 @@ pub(crate) fn static_mode_polarity(mode: &StaticMode) -> EffectPolarity {
         // Beneficial: enhances the enchanted permanent
         StaticMode::CantBeBlocked
         | StaticMode::CantBeBlockedExceptBy { .. }
+        | StaticMode::CantBeBlockedBy { .. }
         | StaticMode::CantBeTargeted { .. }
         | StaticMode::CantBeCountered
         | StaticMode::CantBeCopied
@@ -2234,8 +2243,17 @@ pub(crate) fn modification_polarity(m: &ContinuousModification) -> EffectPolarit
         ContinuousModification::GrantTrigger { trigger } => granted_trigger_polarity(trigger),
         ContinuousModification::RemoveKeyword { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1b: whoever controls the permanent loses it.
+        | ContinuousModification::ChangeController
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::RemoveSubtype { .. } => EffectPolarity::Harmful,
+        // CR 113.10: a "<object> loses this ability" removal is always
+        // SELF-inflicted by the resolving ability (Great Fang Chroniclers, the
+        // Licids trade the ability for the animation), so it is not a reason to
+        // aim an effect at anything — enumerated at the SAME value the wildcard
+        // below already yields, so AI behaviour is unchanged and no `cargo
+        // ai-gate` paired-seed run is needed.
+        ContinuousModification::RemoveSourceAbility { .. } => EffectPolarity::Contextual,
         // SetPower/SetToughness, SetColor, etc. are contextual — could go either way.
         _ => EffectPolarity::Contextual,
     }
@@ -2583,6 +2601,7 @@ fn modification_rides_a_trick(modification: &ContinuousModification) -> bool {
             | ContinuousModification::GrantTrigger { .. }
             | ContinuousModification::GrantReplacement { .. }
             | ContinuousModification::RemoveAllAbilities
+            | ContinuousModification::RemoveSourceAbility { .. }
             | ContinuousModification::AddType { .. }
             | ContinuousModification::RemoveType { .. }
             | ContinuousModification::AddSubtype { .. }
@@ -2607,7 +2626,7 @@ fn modification_rides_a_trick(modification: &ContinuousModification) -> bool {
             | ContinuousModification::SetColor { .. }
             | ContinuousModification::AddColor { .. }
             | ContinuousModification::SwitchPowerToughness
-            | ContinuousModification::AssignDamageFromToughness
+            | ContinuousModification::AssignDamageFrom { .. }
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage
             | ContinuousModification::ChangeController
@@ -2648,6 +2667,7 @@ fn quoted_static_rides_a_trick(definition: &StaticDefinition) -> bool {
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttackOrBlock
         | StaticMode::AttackOnlyNeighbor
         | StaticMode::CantBecomeSuspected
@@ -2748,7 +2768,7 @@ fn quoted_static_rides_a_trick(definition: &StaticDefinition) -> bool {
         | StaticMode::CantHaveKeyword { .. }
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
-        | StaticMode::LegendRuleDoesntApply
+        | StaticMode::RuleModExemption { .. }
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }
@@ -2760,6 +2780,7 @@ fn quoted_static_rides_a_trick(definition: &StaticDefinition) -> bool {
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -2808,13 +2829,12 @@ fn static_mode_is_bound_to_combat(mode: &StaticMode) -> bool {
 /// CR 701.21a + CR 701.8a: sacrificing, destroying or bouncing the creature that was pumped, or
 /// the source, only takes it away. Any other subject is a payoff, or fails closed.
 fn effect_removes_its_own_subject(effect: &Effect) -> bool {
-    matches!(
-        effect,
-        Effect::Sacrifice { target, .. }
-            | Effect::Destroy { target, .. }
-            | Effect::Bounce { target, .. }
-            if matches!(target, TargetFilter::ParentTarget | TargetFilter::SelfRef)
-    )
+    let subject = match effect {
+        Effect::Sacrifice { target, .. } => target.parent_object_reference().unwrap_or(target),
+        Effect::Destroy { target, .. } | Effect::Bounce { target, .. } => target,
+        _ => return false,
+    };
+    matches!(subject, TargetFilter::ParentTarget | TargetFilter::SelfRef)
 }
 
 /// The effects a cast spell itself resolves: its spell abilities (CR 113.3a + CR 608.2), read
@@ -3094,6 +3114,7 @@ mod suspect_scope_tests {
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: engine::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter(&prevent(EffectScope::Single)).is_some(),
@@ -3142,6 +3163,25 @@ mod suspect_scope_tests {
             extract_target_filter(&remove(engine::types::ability::CounterRemovalScope::All))
                 .is_none(),
             "mass RemoveCounter{{All}} (Aether Snap) is a population effect, not target-filtered"
+        );
+    }
+
+    // CR 115.10a + CR 702.26a: mass phase-out ("all permanents you control
+    // phase out") is an untargeted population; only `EffectScope::Single`
+    // exposes a selectable target, matching the engine's `target_filter()`.
+    #[test]
+    fn extract_target_filter_only_for_single_scope_phase_out() {
+        let phase_out = |scope| Effect::PhaseOut {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope,
+        };
+        assert!(
+            extract_target_filter(&phase_out(EffectScope::Single)).is_some(),
+            "single-scope PhaseOut must expose a selectable target"
+        );
+        assert!(
+            extract_target_filter(&phase_out(EffectScope::All)).is_none(),
+            "mass PhaseOut{{All}} is a population effect, not target-filtered"
         );
     }
 }
@@ -4081,7 +4121,7 @@ mod create_boon_polarity_tests {
                 execute: Some(Box::new(tap)),
                 ..ReplacementDefinition::new(ReplacementEvent::ChangeZone)
             }),
-            target: TargetFilter::None,
+            target: TargetFilter::None.into(),
         }
     }
 
@@ -5653,6 +5693,7 @@ mod live_quantity_targeting_tests {
         );
         assert_ineligible_on_root_and_fixed_child!("unless_pay", |node: &mut ResolvedAbility| {
             node.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Tap,
                 payer: TargetFilter::Any,
             });
@@ -6213,6 +6254,30 @@ mod pump_polarity_tests {
             effect_polarity(&pump(doubled.clone(), doubled)),
             EffectPolarity::Beneficial
         );
+    }
+
+    /// "Can't block this creature" harms the creature it is put on (Spin Engine's
+    /// target), and Sabertooth Alley Cat's attacker-side form helps its carrier.
+    #[test]
+    fn source_block_restrictions_read_by_who_carries_them() {
+        for (name, oracle, expected) in [
+            (
+                "Spin Engine",
+                "{R}: Target creature can't block this creature this turn.",
+                EffectPolarity::Harmful,
+            ),
+            (
+                "Sabertooth Alley Cat",
+                "This creature attacks each combat if able.\n{1}{R}: Creatures without defender can't block this creature this turn.",
+                EffectPolarity::Beneficial,
+            ),
+        ] {
+            let parsed = parse_oracle_text(oracle, name, &[], &["Creature".to_string()], &[]);
+            let [ability] = parsed.abilities.as_slice() else {
+                panic!("{name}: expected one ability, got {:?}", parsed.abilities);
+            };
+            assert_eq!(effect_polarity(&ability.effect), expected, "{name}");
+        }
     }
 
     /// Production-parser reach guard: Slice from the Shadows' real Oracle text
@@ -6836,4 +6901,38 @@ fn full_steam_ahead_reaches_the_combat_rider_reader() {
     let effect = &parsed.abilities.first().expect("parsed spell").effect;
     assert!(!effect_is_combat_trick_payload(effect));
     assert!(effect_has_no_value_outside_combat(effect));
+}
+
+#[cfg(test)]
+mod conjoined_parent_sacrifice_tests {
+    use super::*;
+    use engine::types::ability::{ControllerRef, TypedFilter};
+
+    /// CR 608.2c: naming the sacrificer beside the parent object does not change
+    /// how either reader classifies the sacrifice.
+    #[test]
+    fn conjoined_parent_sacrifice_reads_like_the_bare_one() {
+        let sacrifice = |target| Effect::Sacrifice {
+            target,
+            count: engine::types::ability::QuantityExpr::Fixed { value: 1 }.into(),
+            min_count: 0,
+        };
+        let bare = sacrifice(TargetFilter::ParentTarget);
+        let conjoined = sacrifice(TargetFilter::And {
+            filters: vec![
+                TargetFilter::ParentTarget,
+                TargetFilter::Typed(
+                    TypedFilter::permanent().controller(ControllerRef::ParentTargetController),
+                ),
+            ],
+        });
+
+        for effect in [&bare, &conjoined] {
+            assert_eq!(
+                resolved_recipient_side(effect, None),
+                BoonTargetSide::Unknown
+            );
+            assert!(effect_removes_its_own_subject(effect));
+        }
+    }
 }

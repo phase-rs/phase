@@ -1,5 +1,5 @@
-import { Color, Scene } from "three";
-import { describe, expect, it } from "vitest";
+import { Color, type Points, Scene } from "three";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EffectHost } from "../cardVfxScene.ts";
 import { createLandingDust, dustColor, landingDustKind } from "../landingDust.ts";
@@ -14,6 +14,10 @@ function host(): EffectHost {
 }
 
 const POSE = { x: 300, y: 400, w: 63, h: 88, angleDeg: 0 };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("landing dust", () => {
   it("V4-4: plain dust for no colour, tinted toward the card's colours otherwise", () => {
@@ -50,5 +54,48 @@ describe("landing dust", () => {
     const [warm] = landingDustKind.warmUp(host());
     expect(warm.name).toBe("landing-dust-warmup");
     expect(warm.type).toBe("Points");
+  });
+
+  it("V4-7: raises the requested 70, 110 or 150 specks, 110 by default", () => {
+    for (const specks of [70, 110, 150]) {
+      const effectHost = host();
+      createLandingDust(effectHost, POSE, null, 1, 1, specks);
+      const points = effectHost.scene.getObjectByName("landing-dust") as Points;
+      expect(points.geometry.getAttribute("position").count).toBe(specks);
+    }
+
+    const defaultHost = host();
+    createLandingDust(defaultHost, POSE, null, 1, 1);
+    const defaultPoints = defaultHost.scene.getObjectByName("landing-dust") as Points;
+    expect(defaultPoints.geometry.getAttribute("position").count).toBe(110);
+  });
+
+  it("samples the dust around the landing footprint with outward velocities", () => {
+    const effectHost = host();
+    const pose = { x: 300, y: 400, w: 120, h: 90, angleDeg: 0 };
+    const perimeter = 2 * (pose.w + pose.h);
+    // One interior point per edge, in perimeter order, each off its edge's
+    // midpoint with the spread pointing further away from the centre.
+    const samples = [
+      { s: pose.w * 0.75, x: pose.w / 4, y: pose.h / 2, nx: 0, ny: 1, spread: 5 / 6 },
+      { s: pose.w + pose.h * 0.25, x: pose.w / 2, y: pose.h / 4, nx: 1, ny: 0, spread: 1 / 6 },
+      { s: pose.w + pose.h + pose.w * 0.75, x: -pose.w / 4, y: -pose.h / 2, nx: 0, ny: -1, spread: 5 / 6 },
+      { s: pose.w * 2 + pose.h + pose.h * 0.25, x: -pose.w / 2, y: -pose.h / 4, nx: -1, ny: 0, spread: 1 / 6 },
+    ];
+    // Per speck: perimeter position, speed, spread, life, size.
+    const random = samples.flatMap(({ s, spread }) => [s / perimeter, 0.5, spread, 0.5, 0.5]);
+    // Only the dust's own draws are fixed; three draws more for the geometry's id.
+    const spy = vi.spyOn(Math, "random");
+    random.forEach((value) => spy.mockReturnValueOnce(value));
+    createLandingDust(effectHost, pose, null, 1, 1, samples.length);
+    const points = effectHost.scene.getObjectByName("landing-dust") as Points;
+    const positions = points.geometry.getAttribute("position");
+    const velocities = points.geometry.getAttribute("aVel");
+    expect(positions.count).toBe(samples.length);
+    samples.forEach(({ x, y, nx, ny }, i) => {
+      expect(positions.getX(i)).toBeCloseTo(pose.x + x, 6);
+      expect(positions.getY(i)).toBeCloseTo(-pose.y + y, 6);
+      expect(velocities.getX(i) * nx + velocities.getY(i) * ny).toBeGreaterThan(0);
+    });
   });
 });

@@ -1,6 +1,6 @@
 use crate::game::object_reads::Reader;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::database::synthesis::KeywordTriggerInstaller;
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -22,18 +22,19 @@ use crate::types::ability::{
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
 use crate::types::card_type::CoreType;
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::{
-    GameEvent, ManaAbilityTriggerState, ManaTapState, TriggeredAbilityOrigin,
+    GameEvent, ManaAbilityTriggerState, ManaTapState, TapOrigin, TriggeredAbilityOrigin,
 };
 use crate::types::game_state::{
     battlefield_departure_trigger_source_context, AutoMayChoice, BattlefieldDepartureSourceContext,
     CollectedTriggerContextBatch, DamageRecord, DelayedTrigger, DepartingOwnerAfterAuthority,
     DistributionUnit, GameState, LatchedBatchedTrigger, LatchedSuppressTrigger,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MayTriggerAutoChoiceKey,
-    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, StackEntry, StackEntryKind,
-    StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance, TapsForManaOccurrence,
-    TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime, TriggerSourceContext,
-    TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
+    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, SolvedTriggerRules, StackEntry,
+    StackEntryKind, StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance,
+    TapsForManaOccurrence, TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime,
+    TriggerSourceContext, TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken,
@@ -266,10 +267,15 @@ pub struct ConsumedTriggerEventOccurrence {
     pub scope: ConsumedTriggerEventScope,
 }
 
-/// CR 603.7b: delayed watchers offered a departure before its final claim.
+/// CR 603.7b: which zone changes an `AllCollectors` claim first offers to
+/// every installed delayed trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DelayedDepartureHandoff {
-    PinnedOnly,
+    /// All but battlefield entries. A resumed owner's entries have their own
+    /// single offer (entry custody, or
+    /// `collect_logical_zone_entry_delayed_observers`).
+    AllButEntries,
+    /// Every zone change being claimed.
     AllWatchers,
 }
 
@@ -542,6 +548,58 @@ pub struct PendingTriggerContext {
     /// (`legacy_unmarked_placement_queue` reads that).
     #[serde(default)]
     pub(crate) placement_process: TriggerPlacementProcess,
+    /// CR 603.2d: the printed per-turn firing cap this firing was admitted
+    /// under. It lives only between the firing's admission and the doubling
+    /// decision of the same collection pass, which consumes it
+    /// (`admit_additional_firings`); a queued context never carries one, so it
+    /// is never serialized.
+    #[serde(skip)]
+    pub(crate) firing_cap: Option<TriggerFiringCap>,
+}
+
+/// CR 603.2d: an explicit per-turn firing cap ("This ability triggers only
+/// twice each turn") and the limit ledger its admitted firings spend. An
+/// additional firing a trigger doubler adds is another firing of the same
+/// ability for the same event, so it is admitted against, and spends, the
+/// same ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TriggerFiringCap {
+    max: u32,
+    trig_idx: usize,
+    ledger_ref: TriggerDefinitionRef,
+    /// The event the original firing's admission was judged against.
+    event: GameEvent,
+}
+
+impl TriggerFiringCap {
+    /// CR 603.2d: only `MaxTimesPerTurn` counts firings. `OncePerTurn` with
+    /// `TriggerLimitSpend::Triggering` is also the parse of a first-event
+    /// qualifier ("becomes the target ... for the first time each turn"), which
+    /// decides whether an event qualifies, not how many times the ability
+    /// triggers for it: a doubled qualifying event triggers that ability an
+    /// additional time. The other constraints carry no cap, so their additional
+    /// firings are queued as they are.
+    fn of(matched: &MatchedTrigger, event: &GameEvent) -> Option<Self> {
+        let ledger_ref = matched.ledger_ref.as_ref()?;
+        match matched.constraint.as_ref()? {
+            TriggerConstraint::MaxTimesPerTurn { max } => Some(Self {
+                max: *max,
+                trig_idx: matched.trig_idx,
+                ledger_ref: ledger_ref.clone(),
+                event: event.clone(),
+            }),
+            TriggerConstraint::OncePerTurn { .. }
+            | TriggerConstraint::OncePerGame
+            | TriggerConstraint::OncePerOpponentPerTurn
+            | TriggerConstraint::OnlyDuringYourTurn
+            | TriggerConstraint::OnlyDuringOpponentsTurn
+            | TriggerConstraint::OnlyDuringYourMainPhase
+            | TriggerConstraint::NthSpellThisTurn { .. }
+            | TriggerConstraint::NthDrawThisTurn { .. }
+            | TriggerConstraint::EventSourceControlledBy { .. }
+            | TriggerConstraint::AtClassLevel { .. } => None,
+        }
+    }
 }
 
 fn trigger_firing_is_unknown(firing: &TriggerFiring) -> bool {
@@ -587,24 +645,7 @@ impl PendingTriggerContext {
 
     pub fn single(pending: PendingTrigger) -> Self {
         let trigger_events = pending.trigger_event.iter().cloned().collect();
-        // CR 603.2d: reflexive/delayed triggers (including GotchaSaid) are not
-        // triggered abilities the object has; trigger doublers do not apply.
-        let firing = if matches!(pending.trigger_event, Some(GameEvent::GotchaSaid { .. })) {
-            TriggerFiring::LegacyDelayed
-        } else {
-            TriggerFiring::Ordinary
-        };
-        Self {
-            pending,
-            trigger_events,
-            duration_events: Vec::new(),
-            dispatch_origin: PendingTriggerDispatchOrigin::Normal,
-            batch_origin: DeferredTriggerBatchOrigin::Ordinary,
-            firing,
-            causes: Vec::new(),
-            target_prompt_policy: TriggerTargetPromptPolicy::Auto,
-            placement_process: TriggerPlacementProcess::Fresh,
-        }
+        Self::batched(pending, trigger_events, Vec::new())
     }
 
     /// CR 603.2 + CR 603.2c: a hand-built keyword trigger (firebending,
@@ -618,10 +659,11 @@ impl PendingTriggerContext {
     }
 
     fn batched(
-        pending: PendingTrigger,
-        trigger_events: Vec<GameEvent>,
+        mut pending: PendingTrigger,
+        mut trigger_events: Vec<GameEvent>,
         causes: Vec<GameEvent>,
     ) -> Self {
+        clear_trigger_damage_batch_ids(&mut pending.trigger_event, &mut trigger_events);
         // CR 603.2d: reflexive/delayed triggers (including GotchaSaid) are not
         // triggered abilities the object has; trigger doublers do not apply.
         let firing = if matches!(pending.trigger_event, Some(GameEvent::GotchaSaid { .. })) {
@@ -639,14 +681,27 @@ impl PendingTriggerContext {
             causes,
             target_prompt_policy: TriggerTargetPromptPolicy::Auto,
             placement_process: TriggerPlacementProcess::Fresh,
+            firing_cap: None,
         }
     }
 
+    /// A firing the collection session admitted, carrying the per-turn cap it
+    /// was admitted under for this pass's doubling decision (CR 603.2d).
+    fn admitted(matched: MatchedTrigger, event: &GameEvent) -> Self {
+        let firing_cap = TriggerFiringCap::of(&matched, event);
+        let mut context = Self::batched(matched.pending, matched.trigger_events, matched.causes);
+        context.firing_cap = firing_cap;
+        context
+    }
+
     fn delayed(
-        pending: PendingTrigger,
+        mut pending: PendingTrigger,
         identity: DelayedInstallIdentity,
         causes: Vec<GameEvent>,
     ) -> Self {
+        if let Some(event) = pending.trigger_event.as_mut() {
+            event.clear_damage_batch_id();
+        }
         let trigger_events = pending.trigger_event.iter().cloned().collect();
         Self {
             pending,
@@ -658,6 +713,7 @@ impl PendingTriggerContext {
             causes,
             target_prompt_policy: TriggerTargetPromptPolicy::Auto,
             placement_process: TriggerPlacementProcess::Fresh,
+            firing_cap: None,
         }
     }
 
@@ -693,6 +749,13 @@ impl PendingTriggerContext {
             Vec::new(),
         )
     }
+}
+
+fn clear_trigger_damage_batch_ids(event: &mut Option<GameEvent>, batch: &mut [GameEvent]) {
+    event
+        .iter_mut()
+        .chain(batch)
+        .for_each(GameEvent::clear_damage_batch_id);
 }
 
 /// Read-only authority supplied while collecting triggers for an action that has
@@ -1035,6 +1098,30 @@ impl TriggerCollectionSession {
         true
     }
 
+    /// CR 603.2d: admit an additional firing a trigger doubler adds to a firing
+    /// admitted under `cap`. It is the same ability triggering again for the
+    /// same event, so `record_match` judges it against the ledger its original
+    /// firing already spent and records its spend. It is not a second batch
+    /// occurrence, so it records no batched zone changes.
+    fn admit_additional_capped_firing(
+        &mut self,
+        state: &mut GameState,
+        firing: &PendingTriggerContext,
+        cap: &TriggerFiringCap,
+    ) -> bool {
+        let matched = MatchedTrigger {
+            trig_idx: cap.trig_idx,
+            definition_ref: None,
+            ledger_ref: Some(cap.ledger_ref.clone()),
+            pending: firing.pending.clone(),
+            trigger_events: firing.trigger_events.clone(),
+            causes: firing.causes.clone(),
+            batched: false,
+            constraint: Some(TriggerConstraint::MaxTimesPerTurn { max: cap.max }),
+        };
+        self.record_match(state, &matched, &cap.event)
+    }
+
     fn mark_speed_trigger_used(&mut self, state: &mut GameState, player: PlayerId) {
         let _ = self.apply(
             state,
@@ -1178,7 +1265,7 @@ impl TriggerCollectionSession {
 /// virtual source authority, ordered semantic operations, and collected
 /// contexts. Each continuation reconstructs an ephemeral staged clone from the
 /// current live state and replays the operations before collecting its next
-/// event slice. Dropping it is cancellation (CR 733.1): neither operations nor
+/// event slice. Dropping it is cancellation (CR 734.1): neither operations nor
 /// contexts escape to the live game.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PendingActivationTriggerCollection {
@@ -1276,6 +1363,13 @@ impl PendingActivationTriggerCollection {
     /// completes. Read-only, for the restore validator.
     pub(crate) fn pending_contexts(&self) -> &[PendingTriggerContext] {
         &self.pending_contexts
+    }
+
+    /// Visits every event the collected triggers hold.
+    pub(crate) fn for_each_context_event_mut(&mut self, f: &mut impl FnMut(&mut GameEvent)) {
+        for context in &mut self.pending_contexts {
+            crate::types::game_state::pending_trigger_context_events_mut(context, f);
+        }
     }
 
     /// Test fixture: a collection already holding `context`.
@@ -2257,13 +2351,17 @@ fn matching_batched_attack_events_by_destination(
 /// "attack one or more players", the Curse cycle's "enchanted player") is not
 /// this gate either: those scopes were never split and keep their existing
 /// firing shape.
+/// A player-led opponent-set head (Jolene, the Plunder Queen) also collects by
+/// group, one group per attacking player, because one declaration can hold
+/// several attacking players' creatures (CR 805.10b).
 fn attack_fires_per_destination(trig_def: &TriggerDefinition) -> bool {
     trig_def.batched
         && matches!(trig_def.mode, TriggerMode::Attacks)
-        && trig_def
+        && (trig_def
             .valid_target
             .as_ref()
             .is_some_and(|filter| filter.is_player_scope())
+            || super::trigger_matchers::player_led_attack_names_opponent_set(trig_def))
 }
 
 /// CR 603.2c: Whether a `CounterAdded` / `CounterRemoved` trigger fires once
@@ -2348,7 +2446,7 @@ fn counter_occurrence_scope(trig_def: &TriggerDefinition) -> CounterOccurrenceSc
 }
 
 /// CR 603.2c: Whether printed quantifiers group simultaneous event records.
-fn groups_simultaneous_occurrences(trig_def: &TriggerDefinition) -> bool {
+pub(super) fn groups_simultaneous_occurrences(trig_def: &TriggerDefinition) -> bool {
     if trig_def.mode == TriggerMode::DamageReceived {
         return match trig_def.damage_received_grouping {
             DamageReceivedGrouping::PerEvent | DamageReceivedGrouping::PerRecipient => false,
@@ -2837,7 +2935,7 @@ fn cause_axis_events(
     const AXES: [TriggerCause; 2] = [
         TriggerCause::CreatureAttacking,
         TriggerCause::EntersBattlefield {
-            core_types: Vec::new(),
+            entrant_filter: TargetFilter::Any,
             entrant: crate::types::statics::CausingObject::Any,
         },
     ];
@@ -2933,10 +3031,23 @@ impl FiringGroup {
                 _ => None,
             })
             .sum();
+        // One event can name one permanent: keep the incarnation all members name.
+        let mut incarnations = group.events.iter().map(|event| match event {
+            GameEvent::CounterRemoved {
+                battlefield_incarnation,
+                ..
+            } => *battlefield_incarnation.get(),
+            _ => None,
+        });
+        let agreed = incarnations
+            .next()
+            .flatten()
+            .filter(|first| incarnations.all(|other| other == Some(*first)));
         if let Some(GameEvent::CounterRemoved {
             object_id,
             counter_type,
             instruction_lead,
+            zone,
             ..
         }) = group.events.first().cloned()
         {
@@ -2945,6 +3056,8 @@ impl FiringGroup {
                 counter_type,
                 count: total,
                 instruction_lead,
+                zone,
+                battlefield_incarnation: DisplayOnly::new(agreed),
             }];
         }
         group
@@ -3417,13 +3530,6 @@ fn synthesize_granted_keyword_triggers<'a>(
 /// zone gate mirrors the collection loop exactly: empty `trigger_zones` ⇒
 /// battlefield-only (engine-internal triggers), else the object's current zone
 /// must be listed.
-///
-/// Consumed by the growing-cascade item-5 fire-time scan
-/// (`fire_time_conditions_read_projected_resource`, analysis/resource.rs): these
-/// synthesized defs never land on `obj.trigger_definitions` for off-zone grants
-/// (and item-5 must not assume layer 6 installed them), so scanning them here is
-/// the only way that pass sees a dormant granted Dethrone-class fire-time
-/// condition (CR 702.105a reads `LifeTotal`, CR 119 — a projected axis).
 pub(crate) fn granted_keyword_triggers_in_zone(
     state: &GameState,
     obj: &GameObject,
@@ -3442,6 +3548,25 @@ pub(crate) fn granted_keyword_triggers_in_zone(
 
 fn is_keyword_companion_producer(producer: &TriggerGrantProducerKey) -> bool {
     matches!(producer, TriggerGrantProducerKey::KeywordCompanion { .. })
+}
+
+fn is_keyword_companion_entry(entry: &TriggerEntry) -> bool {
+    matches!(
+        entry.occurrence,
+        TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
+    )
+}
+
+/// Whether `obj` holds any trace of a keyword companion: a trigger entry or the
+/// grant that produced one.
+fn has_keyword_companion(obj: &GameObject) -> bool {
+    obj.trigger_definitions
+        .iter_all()
+        .any(is_keyword_companion_entry)
+        || obj
+            .trigger_occurrence_state
+            .active_grants()
+            .any(|(producer, _)| is_keyword_companion_producer(producer))
 }
 
 /// Produces the exact keyword-companion candidates for one off-zone source.
@@ -3493,12 +3618,7 @@ fn with_keyword_companions<'a>(
 ) -> impl Iterator<Item = &'a TriggerEntry> + 'a {
     current
         .iter_all()
-        .filter(|entry| {
-            !matches!(
-                entry.occurrence,
-                TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
-            )
-        })
+        .filter(|entry| !is_keyword_companion_entry(entry))
         .chain(companions)
 }
 
@@ -3512,7 +3632,9 @@ fn with_keyword_companions<'a>(
 /// clones before any object is committed, so an allocation/duplicate failure
 /// cannot leave a partial off-zone generation visible to collection. An object
 /// whose grant state and rebuilt trigger list already equal what it holds is
-/// not written, so it stays shared with earlier copies of the state.
+/// not written, so it stays shared with earlier copies of the state. A card that
+/// holds no companion and that no effect could give a keyword with an off-zone
+/// trigger is not queried.
 fn reconcile_off_zone_keyword_triggers(state: &mut GameState) {
     let object_ids = [Zone::Graveyard, Zone::Exile, Zone::Stack, Zone::Command]
         .into_iter()
@@ -3529,6 +3651,14 @@ fn reconcile_off_zone_keyword_triggers(state: &mut GameState) {
                 let Some(obj) = state.objects.get(&object_id) else {
                     continue;
                 };
+                // No companion to add and none to remove.
+                if !has_keyword_companion(obj)
+                    && !crate::game::off_zone_characteristics::can_be_granted_off_zone_trigger_keyword(
+                        state, object_id,
+                    )
+                {
+                    continue;
+                }
                 let candidates = off_zone_keyword_trigger_candidates(state, obj);
                 let mut occurrence_state = obj.trigger_occurrence_state.clone();
                 let companions = occurrence_state
@@ -3871,12 +4001,15 @@ pub(crate) fn trigger_observation_time(
     trigger: &TriggerDefinition,
     event: &GameEvent,
 ) -> TriggerObservationTime {
+    // CR 603.10a: sacrifice triggers look back in time, and so do destroy
+    // triggers, which are leaves-the-battlefield abilities (CR 701.8a +
+    // CR 603.6c).
     if matches!(
         (&trigger.mode, event),
         (
             TriggerMode::Sacrificed | TriggerMode::SacrificedOnce,
             GameEvent::PermanentSacrificed { .. }
-        )
+        ) | (TriggerMode::Destroyed, GameEvent::CreatureDestroyed { .. })
     ) {
         return TriggerObservationTime::ImmediatelyBefore;
     }
@@ -5002,6 +5135,18 @@ fn collect_matching_triggers_inner(
                     state,
                     linked_play_reader(definition_ref.as_ref()),
                 )
+            } else if trig_def.mode == TriggerMode::SpellCast
+                && matches!(event, GameEvent::SpellCast { .. })
+                && reads_linked_color(trig_def)
+            {
+                match_linked_color_cast(
+                    event,
+                    trig_def,
+                    &match_context,
+                    state,
+                    obj_id,
+                    definition_ref.as_ref(),
+                )
             } else {
                 matcher(event, trig_def, &match_context, state)
             };
@@ -5067,13 +5212,12 @@ fn collect_matching_triggers_inner(
             // no `event` parameter and so re-derives its own controller from
             // `source_context.lki.controller` — the same value `controller`
             // held before the `ChangesController` side override above. Rebind
-            // the ability (and every sub/else branch, via the existing
-            // `player_scope` rebinding authority) to the possibly-overridden
-            // `controller` so the ability's controller and its
+            // the ability (and every sub/else branch) to the possibly-overridden
+            // `controller` so the ability's controller, "you" (CR 109.5), and its
             // `PendingTrigger.controller` agree by construction. A no-op for
             // every trigger mode other than the self-ref `ChangesController`
             // case above.
-            ability.set_controller_recursive(controller);
+            ability.set_ability_controller_recursive(controller);
             // CR 603.4: Stamp the printed-trigger index so per-turn resolution
             // tracking (`AbilityCondition::AbilityUseCountThisTurn`) can identify
             // "this ability" at resolution time.
@@ -5108,6 +5252,15 @@ fn collect_matching_triggers_inner(
                 ..
             } in firing_groups
             {
+                if super::trigger_matchers::prior_graveyard_arrival(
+                    state,
+                    trig_def,
+                    &match_context,
+                    &trigger_events,
+                    event_batch,
+                ) {
+                    continue;
+                }
                 if batched_zone_change_replay_guard_applies(trig_def, &trigger_events)
                     && batched_zone_change_already_collected(
                         state,
@@ -5131,9 +5284,9 @@ fn collect_matching_triggers_inner(
                 // non-batched triggers and for other batched triggers without
                 // a concrete `valid_card` filter.
                 let subject_match_count = if groups_simultaneous_occurrences(trig_def) {
-                    super::trigger_matchers::count_trigger_subjects_in_batch(
+                    super::trigger_matchers::count_admitted_subjects(
                         state,
-                        trig_def.valid_card.as_ref(),
+                        trig_def,
                         &match_context,
                         &trigger_events,
                     )
@@ -5235,8 +5388,8 @@ fn collect_matching_triggers_inner(
 /// Lists the objects in `zone` that may be the source of a trigger at the
 /// collector's current observation boundary.
 ///
-/// The graveyard and exile scans ask every card in the zone for its off-zone
-/// keywords against one unchanged state, so each shares one keyword gather.
+/// The graveyard and exile scans read one unchanged state, so each shares one
+/// keyword gather.
 fn trigger_source_ids_for_zone(state: &GameState, zone: Zone) -> Vec<ObjectId> {
     match zone {
         // CR 702.26b: Phased-out permanents don't trigger.
@@ -5308,6 +5461,9 @@ fn source_has_trigger_in_zone(state: &GameState, source_id: ObjectId, zone: Zone
         super::functioning_abilities::active_trigger_definitions(state, obj)
             .any(|active| trigger_definition_functions_in_zone(active.definition, zone))
             || (zone != Zone::Battlefield
+                && crate::game::off_zone_characteristics::can_be_granted_off_zone_trigger_keyword(
+                    state, source_id,
+                )
                 && synthesize_granted_keyword_triggers(
                     obj,
                     crate::game::off_zone_characteristics::effective_off_zone_keywords(
@@ -5337,23 +5493,14 @@ pub fn trigger_definition_functions_in_zone(def: &TriggerDefinition, zone: Zone)
 /// CR 701.17a + CR 119.3: the life a per-card mill observer gains its controller each time it
 /// fires, when that fixed gain is the only thing its resolution can do.
 pub(crate) fn milled_observer_life_gain(def: &TriggerDefinition) -> Option<i64> {
-    let execute = def.execute.as_deref()?;
     let Effect::GainLife {
         amount: QuantityExpr::Fixed { value },
         player: TargetFilter::Controller,
-    } = *execute.effect
+    } = *crate::game::ability_scan::bare_trigger_effect(def)?
     else {
         return None;
     };
-    let mut bare = AbilityDefinition::new(execute.kind, (*execute.effect).clone());
-    bare.description = execute.description.clone();
-    (def.mode == TriggerMode::Milled
-        && !def.batched
-        && !def.optional
-        && def.unless_pay.is_none()
-        && value > 0
-        && bare == *execute)
-        .then_some(i64::from(value))
+    (def.mode == TriggerMode::Milled && value > 0).then_some(i64::from(value))
 }
 
 /// CR 701.17a: a mill puts a card from the top of a library into a graveyard; CR 614.6
@@ -6073,6 +6220,22 @@ impl DepartureAdmission {
     }
 }
 
+/// CR 603.10a + CR 701.8a: whether `event` reports the destruction of an
+/// object that left the battlefield simultaneously with the observer whose
+/// departure `record` is (its `co_departed` group). The window collects such a
+/// report only when the co-departed pass cannot (`reported_co_departure`). A
+/// sacrifice stamps the group on the ledger rows, so that pass claims a
+/// co-departed sacrifice report.
+fn reports_co_departure(
+    record: &crate::types::game_state::ZoneChangeRecord,
+    event: &GameEvent,
+) -> bool {
+    match event {
+        GameEvent::CreatureDestroyed { object_id, .. } => record.co_departed.contains(object_id),
+        _ => false,
+    }
+}
+
 /// One departed observer of a collection pass with its event admission.
 struct DepartureWindowObserver {
     departure: ObservedDeparture,
@@ -6094,10 +6257,48 @@ impl DepartureWindowObserver {
     /// collector index `idx`, shared by the initiating-event scan and by the
     /// batch every batched candidate is drawn from, so a candidate the
     /// observer could not have seen is never grouped into one of its firings.
-    fn sight(&self, state: &GameState, idx: usize, event: &GameEvent) -> WindowSight {
+    fn sight(
+        &self,
+        state: &GameState,
+        events: &[GameEvent],
+        idx: usize,
+        event: &GameEvent,
+    ) -> WindowSight {
         let departure = &self.departure;
-        if !departure.window_contains(idx) || !self.admission.admits(event, state) {
+        if !self.admission.admits(event, state) {
             return WindowSight::Unseen;
+        }
+        // CR 603.10a + CR 603.2c: the destroy or sacrifice report of a
+        // permanent whose departure group (read as the co-departed pass reads
+        // it) includes this observer belongs to that pass alone. It groups the
+        // reports of one simultaneous sacrifice by their departures, so
+        // Camellia, the Seedmiser sacrificed with two Foods triggers once,
+        // whichever of them moved first.
+        if reported_co_departure(state, events, event).is_some_and(|(moved_id, group)| {
+            moved_id != departure.object_id() && group.contains(&departure.object_id())
+        }) {
+            return WindowSight::Unseen;
+        }
+        if !departure.window_contains(idx) {
+            // CR 603.10a + CR 701.8a: a destruction is reported by its own
+            // event after its move. When that move was part of the same
+            // simultaneous departure as the observer's (a board wipe that
+            // destroys Jaws, Relentless Predator and a noncreature artifact),
+            // a look-back trigger of the observer still sees it, even though
+            // the report comes after the observer's own departure. A wipe's
+            // reports are collected after its moves, with no `ZoneChanged` in
+            // their buffer and no group on the ledger rows, so the co-departed
+            // pass cannot claim them and this window collects them. Only a
+            // report after the observer's departure can be one; an earlier
+            // report names an earlier move.
+            return if idx >= departure.before_count
+                && reports_co_departure(&departure.record, event)
+                && self.admission.admits_in_instruction(event, state)
+            {
+                WindowSight::Sees
+            } else {
+                WindowSight::Unseen
+            };
         }
         // Its own departure and any departure simultaneous with it are the
         // CR 603.10a arms' events.
@@ -6131,7 +6332,7 @@ impl DepartureWindowObserver {
         let kept: Vec<(usize, &GameEvent)> = events
             .iter()
             .enumerate()
-            .filter(|(idx, event)| self.sight(state, *idx, event) == WindowSight::Sees)
+            .filter(|(idx, event)| self.sight(state, events, *idx, event) == WindowSight::Sees)
             .collect();
         // CR 608.2c: the lead of the event at `orig_idx` (kept at `new_idx`),
         // counted over the kept events of its instruction only.
@@ -6151,11 +6352,15 @@ impl DepartureWindowObserver {
                     counter_type,
                     count,
                     instruction_lead: Some(lead),
+                    zone,
+                    battlefield_incarnation,
                 } => GameEvent::CounterRemoved {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    zone: *zone,
+                    battlefield_incarnation: *battlefield_incarnation,
                 },
                 GameEvent::CounterAdded {
                     object_id,
@@ -6163,12 +6368,16 @@ impl DepartureWindowObserver {
                     count,
                     actor,
                     instruction_lead: Some(lead),
+                    zone,
+                    battlefield_incarnation,
                 } => GameEvent::CounterAdded {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     actor: *actor,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    zone: *zone,
+                    battlefield_incarnation: *battlefield_incarnation,
                 },
                 other => (*other).clone(),
             })
@@ -6449,7 +6658,7 @@ pub(super) fn mana_production_retriggers_itself_mandatorily(
         return false;
     };
     super::trigger_index::ensure_ready(state);
-    let candidates = super::trigger_index::candidates_for_event(state, event);
+    let candidates = mana_trigger_candidates(state, event);
     let state = &*state;
     inline_tap_mana_trigger_abilities(state, event, candidates)
         .into_iter()
@@ -6472,6 +6681,16 @@ pub(super) fn mana_production_retriggers_itself_mandatorily(
         })
 }
 
+/// CR 605.4a: the objects whose mana triggers `event` can set off. The trigger index holds
+/// permanents. A plane's mana trigger (Eloren Wilds) functions in the command zone (CR 901.7),
+/// where `active_trigger_definitions` decides per definition.
+pub(super) fn mana_trigger_candidates(state: &GameState, event: &GameEvent) -> Vec<ObjectId> {
+    super::trigger_index::candidates_for_event(state, event)
+        .into_iter()
+        .chain(state.command_zone.iter().copied())
+        .collect()
+}
+
 pub(super) fn inline_tap_mana_trigger_abilities(
     state: &GameState,
     tap_event: &GameEvent,
@@ -6482,7 +6701,7 @@ pub(super) fn inline_tap_mana_trigger_abilities(
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.zone != Zone::Battlefield {
+        if !matches!(object.zone, Zone::Battlefield | Zone::Command) {
             continue;
         }
         let source_context = trigger_source_context_for_latch(state, object);
@@ -6712,6 +6931,7 @@ pub(super) fn tap_mana_frame_left_occurrence(
     start: usize,
 ) -> bool {
     unclaimed_mana_frame_events(state, events, start)
+        .delayed
         .events
         .iter()
         .filter(|event| {
@@ -6721,7 +6941,7 @@ pub(super) fn tap_mana_frame_left_occurrence(
             )
         })
         .any(|event| {
-            let candidates = super::trigger_index::candidates_for_event(state, event);
+            let candidates = mana_trigger_candidates(state, event);
             inline_tap_mana_trigger_abilities(state, event, candidates)
                 .iter()
                 .any(|(_, ability)| !inline_mana_trigger_already_resolved(state, ability, event))
@@ -6754,6 +6974,12 @@ pub(super) fn resolve_tap_mana_triggers_inline(
     events: &mut Vec<GameEvent>,
     events_before: usize,
 ) {
+    // CR 605.4a: a triggered mana ability resolves immediately after the mana ability that
+    // triggered it. While that one still waits in a later instruction, the tap keeps its
+    // unresolved marker, and the activation settles it when it finishes.
+    if state.has_produced_mana_root() {
+        return;
+    }
     // CR 603.2: Resolve against the post-layer live trigger surface,
     // then restore the serde-skipped index if this is the first post-deserialize
     // consult. Layer evaluation remains the authority for granted definitions.
@@ -6786,7 +7012,7 @@ pub(super) fn resolve_tap_mana_triggers_inline(
         // `is_triggered_mana_ability` the single CR 605.1b classifier — the same
         // predicate the post-action scan's skip guard uses, so "resolved here"
         // and "skipped there" cannot diverge.
-        let candidates = super::trigger_index::candidates_for_event(state, &tap_event);
+        let candidates = mana_trigger_candidates(state, &tap_event);
         let coupled =
             inline_tap_mana_trigger_abilities(state, &tap_event, candidates.iter().copied());
 
@@ -6806,7 +7032,8 @@ pub(super) fn resolve_tap_mana_triggers_inline(
                     .objects
                     .iter()
                     .filter(|(_, object)| object.zone == Zone::Battlefield)
-                    .map(|(object_id, _)| *object_id),
+                    .map(|(object_id, _)| *object_id)
+                    .chain(state.command_zone.iter().copied()),
             );
             let shadow_matches: HashSet<_> = shadow
                 .iter()
@@ -6826,7 +7053,40 @@ pub(super) fn resolve_tap_mana_triggers_inline(
                 indexed_matches.len(),
             );
         }
-        for (_, ability) in coupled {
+        for (definition, ability) in coupled {
+            // CR 605.1b + CR 106.4: this trigger fires for the tap, so its mana
+            // would also go with an undo of another recorded tap that drains its
+            // source (Mana Flare for a second Forest).
+            if let GameEvent::TappedForMana {
+                player_id,
+                source_id,
+                ..
+            }
+            | GameEvent::ManaAbilityProduced {
+                player_id,
+                source_id,
+                ..
+            } = &tap_event
+            {
+                super::mana_sources::revoke_undo_for_triggered_mana(
+                    state,
+                    *player_id,
+                    *source_id,
+                    definition.source.object_id,
+                );
+            }
+            // CR 901.7 + CR 605.4a: an undo of the tap wouldn't return a plane's mana. A tap
+            // that asked for a color (Birds of Paradise) was recorded before it produced any.
+            if state.command_zone.contains(&definition.source.object_id) {
+                if let GameEvent::TappedForMana {
+                    player_id,
+                    source_id,
+                    ..
+                } = &tap_event
+                {
+                    super::mana_sources::revoke_undoable_mana_tap(state, *player_id, *source_id);
+                }
+            }
             // CR 605.1b + CR 605.4a: a triggered mana ability whose chain does
             // more than add mana (Overabundance's damage) can raise a
             // replacement question (CR 616.1) or another interaction. Leave
@@ -6887,9 +7147,9 @@ pub(super) fn resolve_tap_mana_triggers_inline(
 fn collect_mana_frame_triggers(
     state: &mut GameState,
     events: &[GameEvent],
-    unclaimed: Option<&UnclaimedTriggerEvents>,
+    unclaimed: Option<&UnclaimedManaFrame>,
 ) -> (Vec<AcceptedTriggeredMana>, Vec<PendingTriggerContext>) {
-    let ordinary_events = unclaimed.map_or(events, |batch| batch.events.as_slice());
+    let ordinary_events = unclaimed.map_or(events, |frame| frame.ordinary.as_slice());
     let seed = collect_triggers_for_batch(state, ordinary_events);
     let (collected, _) = collect_pending_and_delayed_triggers_reporting_terminalized(
         state,
@@ -6897,9 +7157,16 @@ fn collect_mana_frame_triggers(
         events,
         DelayedTriggerEventScope::Any,
         None,
-        unclaimed,
+        unclaimed.map(|frame| &frame.delayed),
     );
     partition_collected_mana_frame_contexts(state, collected.contexts)
+}
+
+/// The unclaimed suffix of one mana frame, per collector: a claim can hide an
+/// occurrence from ordinary triggers alone.
+struct UnclaimedManaFrame {
+    ordinary: Vec<GameEvent>,
+    delayed: UnclaimedTriggerEvents,
 }
 
 /// CR 603.2c: the logical owner already observed claimed deaths for pinned
@@ -6908,18 +7175,22 @@ fn unclaimed_mana_frame_events(
     state: &GameState,
     events: &[GameEvent],
     events_before: usize,
-) -> UnclaimedTriggerEvents {
-    let mut unclaimed = unclaimed_trigger_events_from(
-        events,
-        events_before,
-        TriggerCollectionRequester::Delayed,
-        &state.consumed_before_priority_trigger_events,
-    );
+) -> UnclaimedManaFrame {
+    let unclaimed_by = |requester| {
+        unclaimed_trigger_events_from(
+            events,
+            events_before,
+            requester,
+            &state.consumed_before_priority_trigger_events,
+        )
+    };
+    let ordinary = unclaimed_by(TriggerCollectionRequester::Ordinary).events;
+    let mut delayed = unclaimed_by(TriggerCollectionRequester::Delayed);
     // Claims were matched against the full buffer. The matcher uses the suffix.
-    for position in &mut unclaimed.positions {
+    for position in &mut delayed.positions {
         *position -= events_before;
     }
-    unclaimed
+    UnclaimedManaFrame { ordinary, delayed }
 }
 
 /// CR 603.2 + CR 603.3b: collect the normal and delayed triggers of the
@@ -7357,13 +7628,16 @@ fn trigger_order_controller(state: &GameState, controller: PlayerId) -> PlayerId
 /// `collect_triggers_into_deferred` composes it with the `deferred_triggers`
 /// queue for resolution-choice handlers that must collect without dispatching
 /// (issue #423).
-/// CR 701.26: Increment the per-object "became tapped this turn" count for each
-/// `PermanentTapped` event in the batch. Cleared at turn start (turns.rs). The
-/// count model (vs. a set) lets the CR 603.4 resolution-time re-check of
+/// CR 701.26: Increment the per-incarnation "became tapped this turn" count for
+/// each `PermanentTapped` event in the batch. Cleared at turn start (turns.rs).
+/// The count model (vs. a set) lets the CR 603.4 resolution-time re-check of
 /// `FirstTimeObjectTappedThisTurn` distinguish the genuine first tap (== 1) from
-/// any later tap of the same object in the same turn.
-// Single-count safety: this is the *only* production writer of
-// `object_tap_count_this_turn`, and it runs exclusively from
+/// any later tap of the same object in the same turn. CR 400.7: the count is
+/// keyed by the incarnation the event carries ([`tapped_object_ref`]), so a tap
+/// collected after the tapped permanent left and returned in the same action
+/// counts for the departed object, never for the new one.
+// Single-count safety: this is the only production path that increments
+// the tap tally from events, and it runs exclusively from
 // `collect_pending_triggers` (one call per freshly-emitted `events` slice).
 // A given `PermanentTapped` event therefore reaches this loop exactly once: the
 // park/drain path stashes already-collected `PendingTriggerContext`s into
@@ -7373,14 +7647,500 @@ fn trigger_order_controller(state: &GameState, controller: PlayerId) -> PlayerId
 // ledger and never re-enters here, so re-entrant collection cannot double-count.
 fn observe_object_taps(state: &mut GameState, events: &[GameEvent]) {
     for event in events {
-        if let GameEvent::PermanentTapped { object_id, .. } = event {
+        if let Some(object) = tapped_object_ref(state, event) {
             crate::game::ledger::record_turn_tally(
                 state,
-                ResolvedTurnTally::ObjectTapped { object: *object_id },
+                ResolvedTurnTally::ObjectTapped { object },
             )
             .expect("tap tally precondition is read from the live ledger");
         }
     }
+}
+
+/// CR 400.7 + CR 701.26a: the exact object a `PermanentTapped` event tapped —
+/// the incarnation stamped on the event when it was emitted. A legacy event
+/// without an incarnation names the live object, or `LEGACY_INCARNATION` when
+/// no object has that id (it cannot prove an incarnation, so it matches no live
+/// object). The single key authority for the tap tally's writer
+/// ([`observe_object_taps`]) and its reader
+/// (`TriggerCondition::FirstTimeObjectTappedThisTurn`).
+pub(crate) fn tapped_object_ref(
+    state: &GameState,
+    event: &GameEvent,
+) -> Option<ObjectIncarnationRef> {
+    let GameEvent::PermanentTapped {
+        object_id,
+        incarnation,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let incarnation = incarnation
+        .or_else(|| {
+            state
+                .objects
+                .get(object_id)
+                .map(|object| object.incarnation)
+        })
+        .unwrap_or(crate::types::identifiers::LEGACY_INCARNATION);
+    Some(ObjectIncarnationRef::of(*object_id, incarnation))
+}
+
+/// The tap-tally key an undone manual mana tap of `object_id`
+/// withdraws: the live incarnation when it has a recorded tap, else the
+/// `LEGACY_INCARNATION` key a pre-incarnation save decoded to (the save-side
+/// counterpart of [`tapped_object_ref`]'s live fallback). `None` when neither
+/// holds a tap to withdraw.
+pub(crate) fn retractable_tap_key(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Option<ObjectIncarnationRef> {
+    let live = state
+        .objects
+        .get(&object_id)
+        .map(|object| ObjectIncarnationRef::of(object_id, object.incarnation));
+    let legacy = ObjectIncarnationRef::of(object_id, crate::types::identifiers::LEGACY_INCARNATION);
+    live.into_iter().chain([legacy]).find(|key| {
+        state
+            .object_tap_count_this_turn
+            .get(key)
+            .is_some_and(|&count| count >= 1)
+    })
+}
+
+/// Whether the game contains an ability that reads the tap history
+/// (`TriggerCondition::FirstTimeObjectTappedThisTurn`), in any zone, and in
+/// any card the game can bring in from outside it, read as the saved face and
+/// the database's current faces (CR 400.11b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TapTallyObservability {
+    Read,
+    Unread,
+}
+
+impl TapTallyObservability {
+    /// CR 611.3a + CR 707.2a + CR 400.11b: a reader that can matter after the
+    /// restore is a definition in the game, or a card the game can bring in
+    /// from outside it (pools, revealed companions, open packs, the booster
+    /// shelf, the conjure registry), read as saved and as current in the live
+    /// database; a random pool producer counts as a reader. `outside` carries
+    /// the live game's outside-card authorities; `None` reads only the pool
+    /// entries as saved.
+    fn of(
+        state: &GameState,
+        outside: Option<crate::game::effects::deal_damage::OutsideCards<'_>>,
+    ) -> Self {
+        let probe = crate::game::effects::deal_damage::HistoryReaderProbe {
+            static_condition: None,
+            trigger_condition: Some(|leaf| {
+                matches!(leaf, TriggerCondition::FirstTimeObjectTappedThisTurn)
+            }),
+            outside,
+        };
+        if crate::game::effects::deal_damage::game_has_history_reader(state, probe) {
+            Self::Read
+        } else {
+            Self::Unread
+        }
+    }
+}
+
+/// What a restore can prove about one id-keyed tap count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacyTapEvidence {
+    /// Every counted tap provably belongs to this incarnation, and the saved
+    /// board proves the count holds no undone manual mana tap.
+    Proven(ObjectIncarnationRef),
+    /// The object is off the battlefield or gone, and nothing retained names
+    /// a tap of it.
+    Unreferenced,
+    /// The count may span more than one incarnation of the id, or may hold an undone manual mana tap.
+    Ambiguous,
+}
+
+/// What the restore does with one ambiguous id-keyed tap count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacyTapAttribution {
+    /// Move the whole count to this incarnation's key.
+    Rekey(ObjectIncarnationRef),
+    /// Drop the count: nothing can read it.
+    Discard,
+    /// Refuse the save: a reader exists and the count cannot be attributed.
+    Refuse,
+}
+
+/// One id-keyed tap count the saved facts do not attribute. It stays under
+/// `LEGACY_INCARNATION` until [`settle_unattributed_legacy_tap_counts`] decides
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UnattributedLegacyTapCount {
+    object_id: ObjectId,
+    /// The live incarnation, when the engine holds the id as an undoable
+    /// manual mana tap (`lands_tapped_for_mana`).
+    tracked: Option<ObjectIncarnationRef>,
+}
+
+/// The ambiguous id-keyed tap counts of one restored board, returned by
+/// [`restore_legacy_object_tap_tally`]. Whether the game reads the tap history
+/// is known only once the host has rehydrated the printed definitions (a
+/// current card parse can contain a first-tap reader the save's definitions
+/// lack), so these are decided after rehydration by
+/// [`settle_unattributed_legacy_tap_counts`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[must_use = "the ambiguous counts are decided after rehydration"]
+pub(crate) struct UnattributedLegacyTapCounts {
+    counts: Vec<UnattributedLegacyTapCount>,
+}
+
+/// Whether a manual mana tap of an object can have been undone this turn by a
+/// writer whose undo left the tap in the id-keyed count (the released engine's
+/// undo refunded the mana and untapped the object but kept the count).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManaTapUndoExposure {
+    /// No manual mana tap of the object can have happened this turn, so every
+    /// counted tap is a tap that happened.
+    Impossible,
+    /// The object has, or had this turn, a `{T}` mana ability, so the count
+    /// may hold a tap that was undone.
+    Possible,
+}
+
+/// Reads [`ManaTapUndoExposure`] from the saved board, before rehydration.
+/// `Possible` when any of these holds:
+/// - CR 305.6: the object is a land now, or its printed card types hold Land
+///   (a land with a basic land type has the intrinsic `{T}` mana ability, and
+///   a type-setting effect (CR 205.1a) can have removed the type since);
+/// - CR 605.1a: a current or printed definition is a mana ability with a `{T}`
+///   cost;
+/// - the per-turn activation ledger counts more activations of the id's
+///   abilities than the per-turn activation journal records. Only a mana
+///   ability's completion counts an activation without journaling it, so a
+///   surplus means a mana ability of the id was activated this turn, including
+///   one granted by an effect that has since ended.
+fn mana_tap_undo_exposure(state: &GameState, object_id: ObjectId) -> ManaTapUndoExposure {
+    let land_or_tap_mana_ability = state.objects.get(&object_id).is_some_and(|object| {
+        object.card_types.core_types.contains(&CoreType::Land)
+            || object.base_card_types.core_types.contains(&CoreType::Land)
+            || object
+                .abilities
+                .iter()
+                .chain(object.base_abilities.iter())
+                .any(|def| {
+                    crate::game::mana_abilities::is_mana_ability(def)
+                        && crate::game::mana_sources::has_tap_component(&def.cost)
+                })
+    });
+    let ledger_activations: u64 = state
+        .activated_abilities_this_turn
+        .iter()
+        .filter(|(key, _)| key.source == object_id)
+        .map(|(_, &count)| u64::from(count))
+        .chain(
+            state
+                .departed_activated_abilities_this_turn
+                .iter()
+                .filter(|((key, _), _)| key.source == object_id)
+                .map(|(_, &count)| u64::from(count)),
+        )
+        .sum();
+    let journaled_activations = state
+        .abilities_activated_this_turn_by_player
+        .values()
+        .flatten()
+        .filter(|record| record.source == object_id)
+        .count() as u64;
+    if land_or_tap_mana_ability || ledger_activations > journaled_activations {
+        ManaTapUndoExposure::Possible
+    } else {
+        ManaTapUndoExposure::Impossible
+    }
+}
+
+/// The saved facts one id-keyed tap count is attributed from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LegacyTapEntryFacts {
+    /// The number of taps counted under the bare id.
+    count: u32,
+    /// Whether an undone manual mana tap can be in the count.
+    exposure: ManaTapUndoExposure,
+    /// The live incarnation, when the object is on the battlefield.
+    on_battlefield: Option<ObjectIncarnationRef>,
+    /// The live incarnation, when the object is on the battlefield and tapped.
+    tapped_on_battlefield: Option<ObjectIncarnationRef>,
+    /// The live incarnation, when it is on the battlefield and no earlier
+    /// incarnation of the id can have been on the battlefield this turn.
+    continuous_on_battlefield: Option<ObjectIncarnationRef>,
+    /// The incarnations retained tap evidence names for the id.
+    evidence: BTreeSet<u64>,
+    /// The live incarnation, when the engine holds the id as an undoable
+    /// manual mana tap (`lands_tapped_for_mana`).
+    tracked: Option<ObjectIncarnationRef>,
+}
+
+impl LegacyTapEntryFacts {
+    /// CR 603.4 + CR 400.7: whether the saved board proves how many of the
+    /// counted taps happened, once `key` is known to have made them. An undone
+    /// manual mana tap untapped the object and left no trace but the count, so
+    /// it is indistinguishable from a tap a later effect untapped. For an
+    /// exposed object the count is exact only while `key` is still tapped
+    /// (its last counted tap survived), and, when a retained tap event or an
+    /// undoable mana tap can read or withdraw it, only for a count of one.
+    fn count_is_exact_for(&self, key: ObjectIncarnationRef) -> bool {
+        match self.exposure {
+            ManaTapUndoExposure::Impossible => true,
+            ManaTapUndoExposure::Possible => {
+                self.tapped_on_battlefield == Some(key)
+                    && (self.evidence.is_empty() || self.count == 1)
+            }
+        }
+    }
+
+    /// CR 400.7 + CR 701.26a: P1 (continuity) then P2 (sole tap), else the
+    /// unreferenced or ambiguous remainder. Either proof names the incarnation
+    /// only; the count is attributed only when [`Self::count_is_exact_for`]
+    /// holds for it.
+    fn evidence(&self, object_id: ObjectId) -> LegacyTapEvidence {
+        // P1: only the live incarnation can have been tapped this turn, and
+        // no retained event names another one.
+        if let Some(live) = self.continuous_on_battlefield {
+            if self
+                .evidence
+                .iter()
+                .all(|&incarnation| incarnation == live.incarnation)
+                && self.count_is_exact_for(live)
+            {
+                return LegacyTapEvidence::Proven(live);
+            }
+        }
+        // P2: one counted tap, and the one incarnation the evidence names
+        // made it (a carried event exists only after its tap was counted).
+        if self.count == 1 && self.evidence.len() == 1 {
+            if let Some(&incarnation) = self.evidence.first() {
+                let key = ObjectIncarnationRef::of(object_id, incarnation);
+                if self.count_is_exact_for(key) {
+                    return LegacyTapEvidence::Proven(key);
+                }
+            }
+        }
+        match (self.on_battlefield, self.evidence.is_empty()) {
+            (None, true) => LegacyTapEvidence::Unreferenced,
+            (None, false) | (Some(_), _) => LegacyTapEvidence::Ambiguous,
+        }
+    }
+}
+
+/// The decision table for an ambiguous count (one the saved facts do not
+/// attribute), read against the definitions the game will run with.
+fn attribute_unattributed_tap_count(
+    tracked: Option<ObjectIncarnationRef>,
+    observability: TapTallyObservability,
+) -> LegacyTapAttribution {
+    match (observability, tracked) {
+        (TapTallyObservability::Read, _) => LegacyTapAttribution::Refuse,
+        // Nothing reads the count, but undoing the manual mana tap withdraws
+        // one tap from the live key and is refused without one
+        // (`retractable_tap_key`), so the entry is kept there.
+        (TapTallyObservability::Unread, Some(live)) => LegacyTapAttribution::Rekey(live),
+        (TapTallyObservability::Unread, None) => LegacyTapAttribution::Discard,
+    }
+}
+
+/// Moves the id-keyed count of `object_id` to `key`, or drops it (`None`).
+fn move_legacy_tap_count(
+    state: &mut GameState,
+    object_id: ObjectId,
+    key: Option<ObjectIncarnationRef>,
+) {
+    let taps = &mut state.object_tap_count_this_turn;
+    let Some(count) = taps.remove(&ObjectIncarnationRef::of(
+        object_id,
+        crate::types::identifiers::LEGACY_INCARNATION,
+    )) else {
+        return;
+    };
+    if let Some(key) = key {
+        let entry = taps.entry(key).or_insert(0);
+        *entry = entry.saturating_add(count);
+    }
+}
+
+/// CR 400.7 + CR 603.4 + CR 701.26a: restore-time attribution of tap counts a
+/// save keyed by object id alone, written before the tap history was keyed by
+/// incarnation. Such a count sums the taps of every incarnation of the id this
+/// turn, and decodes under `LEGACY_INCARNATION`, which no tap event names. A
+/// pending "if it's the first time that creature has become tapped this turn"
+/// recheck (CR 603.4) or a later first-tap trigger would then read no history.
+///
+/// Each count is moved to the incarnation that provably made every counted tap:
+/// - P1, continuity: the object is on the battlefield, no earlier incarnation
+///   of the id can have been on the battlefield this turn (it entered before
+///   this turn, or no zone change this turn moved the id off the battlefield),
+///   and no retained tap evidence names another incarnation.
+/// - P2, sole tap: one counted tap, and retained tap evidence names exactly one
+///   incarnation (it may be a departed one).
+///
+/// Tap evidence is every `PermanentTapped` event a retained trigger-event
+/// carrier holds (its stamped incarnation, else the live one), plus the live
+/// incarnation of an undoable manual mana tap (`lands_tapped_for_mana`).
+///
+/// Either proof establishes the incarnation only. The writer's manual mana
+/// undo untapped the object and kept the tap in the count, so for an object
+/// that can have had such an undo ([`ManaTapUndoExposure::Possible`]) the
+/// count is attributed only when the saved board proves it
+/// (`LegacyTapEntryFacts::count_is_exact_for`); otherwise it is ambiguous.
+///
+/// A count of an object that is off the battlefield or gone with no evidence
+/// is dropped. Every other count is ambiguous: it stays under
+/// `LEGACY_INCARNATION` and is returned, to be decided by
+/// [`settle_unattributed_legacy_tap_counts`] once the printed definitions are
+/// rehydrated. A no-op on a state with no id-keyed count.
+pub(crate) fn restore_legacy_object_tap_tally(
+    state: &mut GameState,
+) -> UnattributedLegacyTapCounts {
+    let mut legacy: Vec<(ObjectId, u32)> = state
+        .object_tap_count_this_turn
+        .iter()
+        .filter(|(key, _)| key.incarnation == crate::types::identifiers::LEGACY_INCARNATION)
+        .map(|(key, &count)| (key.object_id, count))
+        .collect();
+    if legacy.is_empty() {
+        return UnattributedLegacyTapCounts::default();
+    }
+    legacy.sort_unstable();
+
+    let mut carried_taps = Vec::new();
+    state.for_each_trigger_event_carrier(&mut |event| {
+        if matches!(event, GameEvent::PermanentTapped { .. }) {
+            carried_taps.push(event.clone());
+        }
+    });
+    let (moves, unattributed) = decide_legacy_tap_moves(state, legacy, &carried_taps);
+    for (object_id, key) in moves {
+        move_legacy_tap_count(state, object_id, key);
+    }
+    unattributed
+}
+
+/// CR 400.7 + CR 603.4: decides the ambiguous counts
+/// [`restore_legacy_object_tap_tally`] left under `LEGACY_INCARNATION`,
+/// against the definitions the restored game runs with (after the host's
+/// printed-face rehydration, which can add a first-tap reader the save's
+/// definitions lacked), and the current faces of cards it can bring in from
+/// outside the game, looked up in `outside` (the live game's card database,
+/// booster shelf and conjure registry; `None` reads only the pool entries as
+/// saved). With a first-tap reader in the game the save is
+/// refused ([`PersistedRestoreError::LegacyObjectTapTallyNotRestorable`]);
+/// without one, a count is kept on the live key when an undoable mana tap
+/// needs it, and dropped otherwise. Every decision is made before anything
+/// changes, so a refusal leaves the tally as it was.
+pub(crate) fn settle_unattributed_legacy_tap_counts(
+    state: &mut GameState,
+    unattributed: UnattributedLegacyTapCounts,
+    outside: Option<crate::game::effects::deal_damage::OutsideCards<'_>>,
+) -> Result<(), PersistedRestoreError> {
+    if unattributed.counts.is_empty() {
+        return Ok(());
+    }
+    let observability = TapTallyObservability::of(state, outside);
+    let mut moves = Vec::with_capacity(unattributed.counts.len());
+    for UnattributedLegacyTapCount { object_id, tracked } in unattributed.counts {
+        match attribute_unattributed_tap_count(tracked, observability) {
+            LegacyTapAttribution::Rekey(key) => moves.push((object_id, Some(key))),
+            LegacyTapAttribution::Discard => moves.push((object_id, None)),
+            LegacyTapAttribution::Refuse => {
+                return Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id });
+            }
+        }
+    }
+    for (object_id, key) in moves {
+        move_legacy_tap_count(state, object_id, key);
+    }
+    Ok(())
+}
+
+/// The read-only half of [`restore_legacy_object_tap_tally`]: where each
+/// attributed id-keyed count moves (`None` drops it), and the ambiguous
+/// counts left for [`settle_unattributed_legacy_tap_counts`].
+fn decide_legacy_tap_moves(
+    state: &GameState,
+    legacy: Vec<(ObjectId, u32)>,
+    carried_taps: &[GameEvent],
+) -> (
+    Vec<(ObjectId, Option<ObjectIncarnationRef>)>,
+    UnattributedLegacyTapCounts,
+) {
+    let mut evidence: HashMap<ObjectId, BTreeSet<u64>> = HashMap::new();
+    for tapped in carried_taps
+        .iter()
+        .filter_map(|event| tapped_object_ref(state, event))
+    {
+        evidence
+            .entry(tapped.object_id)
+            .or_default()
+            .insert(tapped.incarnation);
+    }
+    let mut tracked: HashMap<ObjectId, ObjectIncarnationRef> = HashMap::new();
+    for &object_id in state.lands_tapped_for_mana.values().flatten() {
+        if let Some(object) = state.objects.get(&object_id) {
+            let live = ObjectIncarnationRef::of(object_id, object.incarnation);
+            tracked.insert(object_id, live);
+            evidence
+                .entry(object_id)
+                .or_default()
+                .insert(live.incarnation);
+        }
+    }
+
+    let mut moves: Vec<(ObjectId, Option<ObjectIncarnationRef>)> = Vec::with_capacity(legacy.len());
+    let mut unattributed = UnattributedLegacyTapCounts::default();
+    for (object_id, count) in legacy {
+        let on_battlefield = state
+            .objects
+            .get(&object_id)
+            .filter(|object| object.zone == Zone::Battlefield)
+            .map(|object| {
+                (
+                    ObjectIncarnationRef::of(object_id, object.incarnation),
+                    object,
+                )
+            });
+        // CR 400.7: an earlier incarnation was on the battlefield this turn
+        // only if this one entered this turn after the id left the battlefield.
+        let continuous_on_battlefield = on_battlefield
+            .filter(|(_, object)| {
+                object
+                    .entered_battlefield_turn
+                    .is_some_and(|turn| turn < state.turn_number)
+                    || !state.zone_changes_this_turn.iter().any(|record| {
+                        record.object_id == object_id && record.from_zone == Some(Zone::Battlefield)
+                    })
+            })
+            .map(|(live, _)| live);
+        let facts = LegacyTapEntryFacts {
+            count,
+            exposure: mana_tap_undo_exposure(state, object_id),
+            on_battlefield: on_battlefield.map(|(live, _)| live),
+            tapped_on_battlefield: on_battlefield
+                .filter(|(_, object)| object.tapped)
+                .map(|(live, _)| live),
+            continuous_on_battlefield,
+            evidence: evidence.remove(&object_id).unwrap_or_default(),
+            tracked: tracked.get(&object_id).copied(),
+        };
+        match facts.evidence(object_id) {
+            LegacyTapEvidence::Proven(key) => moves.push((object_id, Some(key))),
+            // CR 400.7: a departed incarnation's count is read only through an
+            // event that names it; none is retained, and every later tap event
+            // names the incarnation it tapped.
+            LegacyTapEvidence::Unreferenced => moves.push((object_id, None)),
+            LegacyTapEvidence::Ambiguous => unattributed.counts.push(UnattributedLegacyTapCount {
+                object_id,
+                tracked: facts.tracked,
+            }),
+        }
+    }
+    (moves, unattributed)
 }
 
 /// CR 122.1 + CR 603.4: Increment the per-object "counters placed this turn"
@@ -8250,15 +9010,16 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority(
     state: &mut GameState,
     group: &LogicalZoneChangeGroup,
     events: &[GameEvent],
-    scope: ConsumedTriggerEventScope,
 ) {
     mark_logical_zone_events_consumed_before_priority_for(
         state,
         group,
         events,
         EntryOccurrenceCollector::Owner,
-        scope,
-        DelayedDepartureHandoff::PinnedOnly,
+        ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+        // An ordinary-only claim offers nothing: the post-action delayed scan
+        // still reads these events.
+        DelayedDepartureHandoff::AllButEntries,
     );
 }
 
@@ -8305,6 +9066,32 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
         .filter(|event| owner_collects_occurrence(collector, event))
         .cloned()
         .collect();
+    // CR 603.10a + CR 603.2g: a departure that a co-departing suppressor
+    // (Hushbringer) suppressed stays hidden from delayed triggers too: the
+    // post-action scan reads the live board, where that suppressor is gone. A
+    // suppressor with a trigger-source filter depends on the watcher, so it is
+    // not decided here (passing no trigger source skips it). A group without a
+    // latch keeps the plain scope.
+    let suppressors = (scope == ConsumedTriggerEventScope::OrdinaryCollectorsOnly)
+        .then(|| group.immediately_before_latches().ok())
+        .flatten()
+        .map(|(_, suppressors)| suppressors);
+    let claim_scope = |event: &GameEvent| {
+        let suppressed = battlefield_entry_key(event).is_none()
+            && suppressors.is_some_and(|suppressors| {
+                event_is_suppressed_by_static_triggers_cached(
+                    state,
+                    event,
+                    None,
+                    &latched_suppress_trigger_statics(suppressors, event),
+                )
+            });
+        if suppressed {
+            ConsumedTriggerEventScope::AllCollectors
+        } else {
+            scope
+        }
+    };
     let occurrences: Vec<_> = events
         .iter()
         .enumerate()
@@ -8322,7 +9109,7 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
                     ConsumedTriggerEventOccurrence {
                         event: event.clone(),
                         occurrence: trigger_event_occurrence(events, index),
-                        scope,
+                        scope: claim_scope(event),
                     }
                 })
         })
@@ -8333,89 +9120,54 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
         })
         .collect();
     if scope == ConsumedTriggerEventScope::AllCollectors {
-        // CR 603.7b + CR 603.10a: preserve the shared pinned-only seam;
-        // sole-collector SBA/merged owners offer every installed watcher.
-        match delayed_handoff {
-            DelayedDepartureHandoff::PinnedOnly => {
-                let mut deaths = Vec::new();
-                let mut pins = HashSet::new();
-                for claim in &occurrences {
-                    if matches!(
-                        claim.event,
-                        GameEvent::ZoneChanged {
-                            to: Zone::Graveyard,
-                            ..
-                        }
-                    ) {
-                        if let Some(pin) = recorded_battlefield_departure_pin(&claim.event) {
-                            pins.insert(pin);
-                            deaths.push(claim.event.clone());
-                        }
-                    }
-                }
-                if !deaths.is_empty() {
-                    let (_, suppressors) = group
-                        .immediately_before_latches()
-                        .expect("completed departure owner must have an immediately-before latch");
-                    let matched = collect_matching_delayed_triggers_with(
-                        state,
-                        &deaths,
-                        DelayedTriggerEventScope::Any,
-                        AsEntersRollScan::Held,
-                        Some(suppressors),
-                        Some(&|delayed| {
-                            delayed
-                                .ability
-                                .context
-                                .delayed_watch_incarnation
-                                .is_some_and(|pin| pins.contains(&pin))
-                        }),
-                        None,
-                    );
-                    resolve_and_apply_trigger_collection(
-                        state,
-                        ResolvedTriggerCollection::DeferPending {
-                            contexts: matched.contexts,
-                        },
-                    )
-                    .expect("logical departure trigger collection must have a live cause");
-                }
-            }
-            DelayedDepartureHandoff::AllWatchers => {
-                // CR 603.2c: offer each occurrence once. Origin-agnostic
-                // watchers still see individual merged-component arrivals.
-                let zone_changes: Vec<_> = occurrences
-                    .iter()
-                    .map(|claim| claim.event.clone())
-                    .filter(|event| {
-                        !claimed_for_delayed_watchers(
-                            event,
-                            &state.consumed_before_priority_trigger_events,
-                        )
-                    })
-                    .collect();
-                if !zone_changes.is_empty() {
-                    let (_, suppressors) = group
-                        .immediately_before_latches()
-                        .expect("completed departure owner must have an immediately-before latch");
-                    let matched = collect_matching_delayed_triggers_with(
-                        state,
-                        &zone_changes,
-                        DelayedTriggerEventScope::Any,
-                        AsEntersRollScan::Held,
-                        Some(suppressors),
-                        None,
-                        None,
-                    );
-                    resolve_and_apply_trigger_collection(
-                        state,
-                        ResolvedTriggerCollection::DeferPending {
-                            contexts: matched.contexts,
-                        },
-                    )
-                    .expect("logical departure trigger collection must have a live cause");
-                }
-            }
+        // CR 603.6c + CR 603.7b + CR 603.10a: a claim that hides departures
+        // from delayed triggers offers them to every installed watcher first.
+        let offered: Vec<_> = match delayed_handoff {
+            // Read the group, not the buffer: a move held across a pause may
+            // not be in this action's buffer.
+            DelayedDepartureHandoff::AllButEntries => group
+                .all_origin_occurrences
+                .iter()
+                .map(|occurrence| &occurrence.event)
+                .filter(|event| {
+                    owner_collects_occurrence(collector, event)
+                        && battlefield_entry_key(event).is_none()
+                })
+                .cloned()
+                .collect(),
+            // CR 603.2c: offer each occurrence once. Origin-agnostic
+            // watchers still see individual merged-component arrivals.
+            DelayedDepartureHandoff::AllWatchers => occurrences
+                .iter()
+                .map(|claim| claim.event.clone())
+                .collect(),
+        };
+        let zone_changes: Vec<_> = offered
+            .into_iter()
+            .filter(|event| {
+                !claimed_for_delayed_watchers(event, &state.consumed_before_priority_trigger_events)
+            })
+            .collect();
+        if !zone_changes.is_empty() {
+            let (_, suppressors) = group
+                .immediately_before_latches()
+                .expect("completed departure owner must have an immediately-before latch");
+            let matched = collect_matching_delayed_triggers_with(
+                state,
+                &zone_changes,
+                DelayedTriggerEventScope::Any,
+                AsEntersRollScan::Held,
+                Some(suppressors),
+                None,
+                None,
+            );
+            resolve_and_apply_trigger_collection(
+                state,
+                ResolvedTriggerCollection::DeferPending {
+                    contexts: matched.contexts,
+                },
+            )
+            .expect("logical departure trigger collection must have a live cause");
         }
     }
     resolve_and_apply_trigger_collection(
@@ -8423,6 +9175,38 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
         ResolvedTriggerCollection::ConsumeBeforePriority { occurrences },
     )
     .expect("consumed-before-priority trigger journal cause must be live");
+}
+
+/// CR 603.2 + CR 603.2c + CR 603.7b: offer delayed triggers the battlefield
+/// entries a resumed logical owner is about to claim for every collector. Entries
+/// `collector` hands off stay with the post-action scan; `already_offered` and
+/// entries a delayed claim already names are not offered again.
+pub(crate) fn collect_logical_zone_entry_delayed_observers(
+    state: &mut GameState,
+    group: &LogicalZoneChangeGroup,
+    collector: EntryOccurrenceCollector,
+    already_offered: &[GameEvent],
+) {
+    let entries: Vec<GameEvent> = group
+        .all_origin_occurrences
+        .iter()
+        .map(|occurrence| &occurrence.event)
+        .filter(|event| {
+            battlefield_entry_key(event).is_some_and(|key| {
+                !already_offered
+                    .iter()
+                    .any(|offered| battlefield_entry_key(offered) == Some(key))
+            }) && owner_collects_occurrence(collector, event)
+                && !claimed_for_delayed_watchers(
+                    event,
+                    &state.consumed_before_priority_trigger_events,
+                )
+        })
+        .cloned()
+        .collect();
+    if !entries.is_empty() {
+        collect_delayed_trigger_contexts_into_deferred(state, &entries);
+    }
 }
 
 /// Collect the one final observer pass owned by a completed logical zone-change
@@ -8621,6 +9405,15 @@ fn collect_latched_batched_zone_triggers(
         };
         let trigger_events: Vec<GameEvent> =
             admitted.iter().map(|(_, event)| event.clone()).collect();
+        if super::trigger_matchers::prior_graveyard_arrival(
+            state,
+            &latched.definition,
+            source_context,
+            &trigger_events,
+            all_events,
+        ) {
+            continue;
+        }
         if batched_zone_change_replay_guard_applies(&latched.definition, &trigger_events)
             && batched_zone_change_already_collected(
                 state,
@@ -8654,9 +9447,9 @@ fn collect_latched_batched_zone_triggers(
             .as_ref()
             .map(|execute| (execute.modal.clone(), execute.mode_abilities.clone()))
             .unwrap_or_default();
-        let subject_match_count = super::trigger_matchers::count_trigger_subjects_in_batch(
+        let subject_match_count = super::trigger_matchers::count_admitted_subjects(
             state,
-            latched.definition.valid_card.as_ref(),
+            &latched.definition,
             source_context,
             &trigger_events,
         );
@@ -8857,7 +9650,7 @@ fn collect_pending_triggers_with_collection(
     // `obj.trigger_definitions` and `obj.keywords` reflect all active
     // continuous effects before this pass scans for matching triggers.
     // CR 701.26 + CR 603.4: Observe every `PermanentTapped` event in this batch and
-    // bump the per-object tap-count ledger BEFORE any trigger condition is checked,
+    // bump the per-incarnation tap-count ledger BEFORE any trigger condition is checked,
     // so a "first time it became tapped this turn" intervening-if
     // (`FirstTimeObjectTappedThisTurn`) reads count == 1 for the tap that just fired.
     // `collect_pending_triggers` is the single chokepoint all trigger collection
@@ -8914,7 +9707,7 @@ fn collect_pending_triggers_with_collection(
     // CR 603.2c: Track which batched triggers (source_id, trig_idx) have already
     // fired in this pass so "one or more" triggers fire at most once per batch.
     let mut batched_this_pass: HashSet<(ObjectId, usize)> = HashSet::new();
-    // CR 726.2: the initiative steal is "whenever ONE OR MORE creatures a
+    // CR 727.2: the initiative steal is "whenever ONE OR MORE creatures a
     // player controls deal combat damage", so each damaging player steals at
     // most once per pass no matter how many of their creatures connect.
     let mut initiative_stolen_this_pass: HashSet<PlayerId> = HashSet::new();
@@ -9157,11 +9950,7 @@ fn collect_pending_triggers_with_collection(
                     batched_this_pass.insert((obj_id, matched.trig_idx));
                 }
                 registered_this_event.insert((obj_id, matched.trig_idx));
-                let trigger_context = PendingTriggerContext::batched(
-                    matched.pending,
-                    matched.trigger_events,
-                    matched.causes,
-                );
+                let trigger_context = PendingTriggerContext::admitted(matched, event);
                 if drop_auto_inert_noop_trigger(state, &trigger_context) {
                     continue;
                 }
@@ -9487,6 +10276,7 @@ fn collect_pending_triggers_with_collection(
                                     );
                                     ward_ability.unless_pay =
                                         Some(crate::types::ability::UnlessPayModifier {
+                                            kind: crate::types::ability::UnlessPaymentKind::Ward,
                                             cost: unless_cost,
                                             payer: TargetFilter::TriggeringSpellController,
                                         });
@@ -9697,11 +10487,7 @@ fn collect_pending_triggers_with_collection(
                         batched_this_pass.insert((*moved_id, matched.trig_idx));
                     }
                     registered_this_event.insert((*moved_id, matched.trig_idx));
-                    pending.push(PendingTriggerContext::batched(
-                        matched.pending,
-                        matched.trigger_events,
-                        matched.causes,
-                    ));
+                    pending.push(PendingTriggerContext::admitted(matched, event));
                 }
             }
         }
@@ -9751,11 +10537,7 @@ fn collect_pending_triggers_with_collection(
                     if matched.batched {
                         batched_this_pass.insert((*moved_id, matched.trig_idx));
                     }
-                    pending.push(PendingTriggerContext::batched(
-                        matched.pending,
-                        matched.trigger_events,
-                        matched.causes,
-                    ));
+                    pending.push(PendingTriggerContext::admitted(matched, event));
                 }
             }
         }
@@ -9768,57 +10550,42 @@ fn collect_pending_triggers_with_collection(
         // "Sacrifice this artifact" cost) never reached its own trigger. Read the
         // departed object's pre-event context from the batch's matching
         // battlefield departure and scan it against the sacrifice event.
-        if let GameEvent::PermanentSacrificed {
-            object_id: sacrificed_id,
-            ..
-        } = event
+        //
+        // CR 701.8a + CR 603.6c + CR 603.10a: a destroy trigger looks back in
+        // time too, and a destruction is reported after its move, so the
+        // destroyed permanent's own trigger is read the same way (Jaws,
+        // Relentless Predator made a noncreature artifact by Swift
+        // Reconfiguration sees its own destruction). The departure window
+        // never sees the subject's own report, which comes after its
+        // departure, and the co-departed pass skips the subject, so this pass
+        // is the only one that collects it.
+        if let Some((subject_id, source_context)) =
+            reported_departure_source_context(state, &events[..event_idx], event)
         {
-            let departure = events[..event_idx].iter().rev().find(|ev| {
-                matches!(
-                    ev,
-                    GameEvent::ZoneChanged {
-                        object_id,
-                        from: Some(Zone::Battlefield),
-                        ..
-                    } if object_id == sacrificed_id
-                )
-            });
             // CR 400.7 + CR 603.10a: a live successor does not suppress the
             // departed incarnation. The observer pass already excludes that
             // successor from events before its own battlefield entry.
-            if let Some(departure) = departure {
-                if let crate::types::game_state::BattlefieldDepartureSourceContext::Present(
-                    source_context,
-                ) = crate::types::game_state::battlefield_departure_trigger_source_context(
-                    departure,
-                ) {
-                    let matched_triggers = collect_matching_triggers_from_context(
-                        state,
-                        event,
-                        events,
-                        source_context,
-                        Some(Zone::Battlefield),
-                        &mut batched_this_pass,
-                        &mut registered_this_event,
-                        &active_suppress_triggers,
-                        collection,
-                        TriggerSourceVisit::EventSubject,
-                    );
-                    for matched in matched_triggers {
-                        if !session.record_match(state, &matched, event) {
-                            continue;
-                        }
-                        if matched.batched {
-                            batched_this_pass.insert((*sacrificed_id, matched.trig_idx));
-                        }
-                        registered_this_event.insert((*sacrificed_id, matched.trig_idx));
-                        pending.push(PendingTriggerContext::batched(
-                            matched.pending,
-                            matched.trigger_events,
-                            matched.causes,
-                        ));
-                    }
+            let matched_triggers = collect_matching_triggers_from_context(
+                state,
+                event,
+                events,
+                source_context,
+                Some(Zone::Battlefield),
+                &mut batched_this_pass,
+                &mut registered_this_event,
+                &active_suppress_triggers,
+                collection,
+                TriggerSourceVisit::EventSubject,
+            );
+            for matched in matched_triggers {
+                if !session.record_match(state, &matched, event) {
+                    continue;
                 }
+                if matched.batched {
+                    batched_this_pass.insert((subject_id, matched.trig_idx));
+                }
+                registered_this_event.insert((subject_id, matched.trig_idx));
+                pending.push(PendingTriggerContext::admitted(matched, event));
             }
         }
 
@@ -9892,11 +10659,7 @@ fn collect_pending_triggers_with_collection(
                             batched_this_pass.insert((*exploiter, matched.trig_idx));
                         }
                         registered_this_event.insert((*exploiter, matched.trig_idx));
-                        pending.push(PendingTriggerContext::batched(
-                            matched.pending,
-                            matched.trigger_events,
-                            matched.causes,
-                        ));
+                        pending.push(PendingTriggerContext::admitted(matched, event));
                     }
                 }
                 super::zones::BattlefieldResidency::DepartedCeased => {
@@ -9927,11 +10690,7 @@ fn collect_pending_triggers_with_collection(
                                 batched_this_pass.insert((*exploiter, matched.trig_idx));
                             }
                             registered_this_event.insert((*exploiter, matched.trig_idx));
-                            pending.push(PendingTriggerContext::batched(
-                                matched.pending,
-                                matched.trigger_events,
-                                matched.causes,
-                            ));
+                            pending.push(PendingTriggerContext::admitted(matched, event));
                         }
                     }
                 }
@@ -9950,14 +10709,27 @@ fn collect_pending_triggers_with_collection(
         // (CR 603.10a's worked example). Because the group comes from the
         // producer rather than the shape of the accumulated event vector,
         // sequential departures within one resolution never cross-observe.
-        if let GameEvent::ZoneChanged {
-            object_id: moved_id,
-            from: Some(Zone::Battlefield),
-            record,
-            ..
-        } = event
-        {
-            for observer_id in record.co_departed.iter().copied() {
+        //
+        // CR 701.8a + CR 701.21a: a destruction or a sacrifice is reported by
+        // its own event after the move, so the co-departed observers see that
+        // report too (Jaws, Relentless Predator sacrificed with two Mind Stones
+        // to Kuldotha Forgemaster). The departure window leaves every report
+        // this pass claims (`reported_co_departure`) to it.
+        let co_departure = match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Battlefield),
+                record,
+                ..
+            } => Some((
+                *object_id,
+                std::borrow::Cow::Borrowed(&record.co_departed[..]),
+            )),
+            _ => reported_co_departure(state, events, event),
+        };
+        if let Some((moved_id, co_departed)) = co_departure {
+            let moved_id = &moved_id;
+            for observer_id in co_departed.iter().copied() {
                 // The departing object itself is handled by the `moved_id` block
                 // above; observers still on the battlefield are handled by the
                 // live scan. Only co-departed observers remain.
@@ -10099,11 +10871,7 @@ fn collect_pending_triggers_with_collection(
                         batched_this_pass.insert((observer_id, matched.trig_idx));
                     }
                     registered_this_event.insert((observer_id, matched.trig_idx));
-                    pending.push(PendingTriggerContext::batched(
-                        matched.pending,
-                        matched.trigger_events,
-                        matched.causes,
-                    ));
+                    pending.push(PendingTriggerContext::admitted(matched, event));
                 }
             }
         }
@@ -10164,11 +10932,7 @@ fn collect_pending_triggers_with_collection(
                         batched_this_pass.insert((obj_id, matched.trig_idx));
                     }
                     registered_this_event.insert((obj_id, matched.trig_idx));
-                    pending.push(PendingTriggerContext::batched(
-                        matched.pending,
-                        matched.trigger_events,
-                        matched.causes,
-                    ));
+                    pending.push(PendingTriggerContext::admitted(matched, event));
                 }
             }
         }
@@ -10224,11 +10988,7 @@ fn collect_pending_triggers_with_collection(
                             batched_this_pass.insert((source_id, matched.trig_idx));
                         }
                         registered_this_event.insert((source_id, matched.trig_idx));
-                        pending.push(PendingTriggerContext::batched(
-                            matched.pending,
-                            matched.trigger_events,
-                            matched.causes,
-                        ));
+                        pending.push(PendingTriggerContext::admitted(matched, event));
                     }
                 }
             }
@@ -10256,7 +11016,7 @@ fn collect_pending_triggers_with_collection(
         // and the same printed trigger never fires twice for one event.
         for (ordinal, observer) in departure_window.iter().enumerate() {
             let departure = &observer.departure;
-            match observer.sight(state, event_idx, event) {
+            match observer.sight(state, events, event_idx, event) {
                 WindowSight::Unseen => continue,
                 WindowSight::InstructionCut => {
                     #[cfg(feature = "test-support")]
@@ -10307,11 +11067,7 @@ fn collect_pending_triggers_with_collection(
                     batched_for_window.insert((observer_id, matched.trig_idx));
                 }
                 registered_for_window.insert((observer_id, matched.trig_idx));
-                pending.push(PendingTriggerContext::batched(
-                    matched.pending,
-                    matched.trigger_events,
-                    matched.causes,
-                ));
+                pending.push(PendingTriggerContext::admitted(matched, event));
             }
         }
 
@@ -10854,7 +11610,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 725.2: At the beginning of the monarch's end step, that player draws a card.
+        // CR 726.2: At the beginning of the monarch's end step, that player draws a card.
         // Synthetic game-rule trigger — not attached to any permanent.
         if let GameEvent::PhaseChanged { phase: Phase::End } = event {
             if let Some(monarch_id) = state.monarch {
@@ -10866,7 +11622,7 @@ fn collect_pending_triggers_with_collection(
                     let draw_ability =
                         ResolvedAbility::new(draw_effect, Vec::new(), ObjectId(0), monarch_id);
                     let trig_def = TriggerDefinition::new(TriggerMode::Phase)
-                        // CR 725.2: the label a viewer sees for this sourceless ability.
+                        // CR 726.2: the label a viewer sees for this sourceless ability.
                         .description("The Monarch".to_string());
                     pending.push(PendingTriggerContext::single(PendingTrigger {
                         source_id: ObjectId(0),
@@ -10890,7 +11646,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 726.2: At the beginning of the initiative holder's upkeep,
+        // CR 727.2: At the beginning of the initiative holder's upkeep,
         // that player ventures into the Undercity. Synthetic game-rule trigger.
         if let GameEvent::PhaseChanged {
             phase: Phase::Upkeep,
@@ -10904,7 +11660,7 @@ fn collect_pending_triggers_with_collection(
                     let venture_ability =
                         ResolvedAbility::new(venture_effect, Vec::new(), ObjectId(0), init_holder);
                     let trig_def = TriggerDefinition::new(TriggerMode::Phase)
-                        // CR 726.2 (NOT 725.2, which is the monarch): the label a viewer
+                        // CR 727.2 (NOT 726.2, which is the monarch): the label a viewer
                         // sees for this sourceless ability.
                         .description("The Initiative".to_string());
                     pending.push(PendingTriggerContext::single(PendingTrigger {
@@ -10973,7 +11729,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 725.2: When a creature deals combat damage to the monarch, its controller
+        // CR 726.2: When a creature deals combat damage to the monarch, its controller
         // becomes the monarch. Synthetic game-rule trigger.
         if let GameEvent::DamageDealt {
             source_id,
@@ -10987,7 +11743,7 @@ fn collect_pending_triggers_with_collection(
                 if let Some(attacker) = state.objects.get(source_id) {
                     let new_monarch = attacker.controller;
                     if new_monarch != *target_player {
-                        // CR 725.2: the synthetic trigger's controller IS the
+                        // CR 726.2: the synthetic trigger's controller IS the
                         // new monarch, so the printed-default subject axis is
                         // exactly right here.
                         let become_effect = Effect::BecomeMonarch {
@@ -11002,7 +11758,7 @@ fn collect_pending_triggers_with_collection(
                         );
                         become_ability.set_trigger_source_recursive(source_context);
                         let trig_def = TriggerDefinition::new(TriggerMode::DamageDone)
-                            .description("Monarch steal (CR 725.2)".to_string());
+                            .description("Monarch steal (CR 726.2)".to_string());
                         pending.push(PendingTriggerContext::single(PendingTrigger {
                             source_id: *source_id,
                             controller: new_monarch,
@@ -11026,7 +11782,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 726.2: When one or more creatures a player controls deal combat
+        // CR 727.2: When one or more creatures a player controls deal combat
         // damage to the initiative holder, that player takes the initiative.
         if let GameEvent::DamageDealt {
             source_id,
@@ -11050,7 +11806,7 @@ fn collect_pending_triggers_with_collection(
                         );
                         take_init.set_trigger_source_recursive(source_context);
                         let trig_def = TriggerDefinition::new(TriggerMode::DamageDone)
-                            .description("Initiative steal (CR 726.2)".to_string());
+                            .description("Initiative steal (CR 727.2)".to_string());
                         pending.push(PendingTriggerContext::single(PendingTrigger {
                             source_id: *source_id,
                             controller: new_holder,
@@ -11124,11 +11880,11 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 728.1: At the beginning of each player's precombat main phase,
+        // CR 729.1: At the beginning of each player's precombat main phase,
         // if that player has one or more rad counters, that player mills cards
         // equal to their rad counter count. For each nonland card milled,
         // that player loses 1 life and removes one rad counter.
-        // CR 728.1 + CR 805.4d + CR 805.9: one instance for each turn player, controlled by that
+        // CR 729.1 + CR 805.4d + CR 805.9: one instance for each turn player, controlled by that
         // player, one of the active players.
         if let GameEvent::PhaseChanged {
             phase: Phase::PreCombatMain,
@@ -11149,7 +11905,7 @@ fn collect_pending_triggers_with_collection(
                         active,
                     );
                     let trig_def = TriggerDefinition::new(TriggerMode::Phase)
-                        // CR 728.1: the label a viewer sees for this sourceless ability.
+                        // CR 729.1: the label a viewer sees for this sourceless ability.
                         .description("Rad counters".to_string());
                     pending.push(PendingTriggerContext::single(PendingTrigger {
                         source_id: ObjectId(0),
@@ -11204,7 +11960,8 @@ fn collect_pending_triggers_with_collection(
             })
         })
         .collect();
-    apply_trigger_doubling(observation.read(state), &mut pending);
+    let additional = trigger_doubling_firings(observation.read(state), &pending);
+    admit_additional_firings(state, session, &mut pending, additional);
     for index in inline_resolved_mana.into_iter().rev() {
         pending.remove(index);
     }
@@ -12042,10 +12799,8 @@ pub(crate) fn normalize_ability_identity(ability: &mut ResolvedAbility) {
 /// same producers in ALL detector modes: `zones::mark_simultaneous_departures`
 /// over `zones::departed_subset` at the four batch-departure sites in `sba`, and
 /// the SBA-batch stamp `zones::stamp_simultaneous_from_slice`.
-/// Reachable in ALL modes; single caller (`trigger_events_match_for_ordering`'s
-/// batch branch), retained because the OFF-path departure-batch auto-resolve is
-/// live.
-fn zone_changes_are_same_departure_batch(a: &GameEvent, b: &GameEvent) -> bool {
+/// Trigger ordering and first-event graveyard history both use these stamps.
+pub(super) fn zone_changes_are_same_departure_batch(a: &GameEvent, b: &GameEvent) -> bool {
     let (
         GameEvent::ZoneChanged {
             object_id: a_id,
@@ -12095,7 +12850,17 @@ fn trigger_events_match_for_ordering(
     // off one event — a counter write feeds the sibling's live power read), which
     // the shipped engine silently auto-ordered, removing the controller's
     // mandatory CR 603.3b ordering choice.
-    if first.trigger_event == candidate.trigger_event {
+    // CR 603.2 + CR 603.3b: position only qualifies the event. After matching,
+    // equal changes for the same player supply identical resolution inputs.
+    let life_change = |event: &Option<GameEvent>| match event {
+        Some(GameEvent::LifeChanged {
+            player_id, amount, ..
+        }) => Some((*player_id, *amount)),
+        _ => None,
+    };
+    let same_life_change = life_change(&first.trigger_event)
+        .is_some_and(|change| Some(change) == life_change(&candidate.trigger_event));
+    if first.trigger_event == candidate.trigger_event || same_life_change {
         return !same_event_conflict;
     }
 
@@ -12857,10 +13622,10 @@ fn apply_trigger_order_template(
                 | PinnedDecision::Mode { .. }
                 | PinnedDecision::MayChoice { .. }
                 | PinnedDecision::UnlessBreak { .. }
-                // CR 608.2d: a mana-color pin is a CR 732.2a loop-choice template pin, never a
+                // CR 608.2d: a mana-color pin is a CR 733.2a loop-choice template pin, never a
                 // CR 603.3b trigger-ordering pin.
                 | PinnedDecision::ManaColor { .. }
-                // CR 601.2h: a convoke cost-payment pin is a CR 732.2a loop-choice
+                // CR 601.2h: a convoke cost-payment pin is a CR 733.2a loop-choice
                 // template pin, never a CR 603.3b trigger-ordering pin.
                 | PinnedDecision::ConvokeTaps { .. }
                 | PinnedDecision::CleanupDiscard { .. } => None,
@@ -13105,8 +13870,8 @@ pub fn drain_order_triggers_with_identity(
 ///
 /// CR 113.7 defines an ability's source as the object that generated it; CR
 /// 113.8 instead defines an ability's controller. The inherent ability rules
-/// modeled here directly make four abilities sourceless: CR 725.2 (the monarch),
-/// CR 726.2 (the initiative), CR 728.1 (rad counters), and CR 702.179d (speed).
+/// modeled here directly make four abilities sourceless: CR 726.2 (the monarch),
+/// CR 727.2 (the initiative), CR 729.1 (rad counters), and CR 702.179d (speed).
 /// CR 901.8 separately makes Planechase's planeswalking ability sourceless. The
 /// engine models the four triggers here faithfully, which leaves the wire with
 /// nothing to name.
@@ -13448,6 +14213,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
             pre_entry_source, ..
         } => *pre_entry_source,
         GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }
@@ -13473,6 +14239,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::PlayerLost { .. }
@@ -13497,6 +14264,9 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        | GameEvent::EmblemCreated { .. }
+        // CR 734.1: no abilities trigger from an undone cast.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::ObjectIntensified { .. }
@@ -14012,6 +14782,123 @@ fn is_paused_batch_discard(
     )
 }
 
+/// CR 603.10 + CR 608.2c: observe a completed effect discard before the next
+/// instruction can remove a continuous effect. CR 701.9a: only a delivered
+/// hand-to-graveyard move in the instruction's receipt is an arrival here.
+/// The synchronous scope supplies its event start. On resume only the
+/// current answer's original events are available for collection.
+pub(super) fn collect_completed_discard_arrivals(
+    state: &mut GameState,
+    events: &[GameEvent],
+    scoped_start: Option<usize>,
+    first_row: usize,
+) {
+    use crate::types::game_state::DiscardLedgerBinding;
+
+    let Some(receipt) = state.settled_discards_this_way.as_deref() else {
+        return;
+    };
+    if receipt.ledger_binding != DiscardLedgerBinding::Current
+        || receipt.pending_player_scope_source.is_some()
+        || !receipt.pending_player_scope_discarders.is_empty()
+        || state.pending_discard_batch.is_some()
+        || state.pending_replacement.is_some()
+        || triggered_mana_sidecar_owns_local_collection(state)
+    {
+        return;
+    }
+    // CR 400.7: require the very same move and successor in the receipt,
+    // the turn ledger and the original event, even after a replacement.
+    let mut arrivals = HashMap::new();
+    for discard in &receipt.discards {
+        let Some(row) = discard.public_departure.as_deref() else {
+            continue;
+        };
+        if row.from_zone != Some(Zone::Hand)
+            || row.to_zone != Zone::Graveyard
+            || !row.departure.is_moved()
+        {
+            continue;
+        }
+        let index = row.turn_zone_change_index;
+        if row.recorded_turn_number != state.turn_number
+            || row.recorded_zone_change_successor().is_none()
+            || state.zone_changes_this_turn.get(index) != Some(row)
+            || arrivals.insert(index, row).is_some()
+        {
+            return;
+        }
+    }
+    if arrivals.is_empty() {
+        return;
+    }
+    let mut positions = Vec::new();
+    let mut seen = HashSet::new();
+    for (position, event) in events.iter().enumerate().skip(scoped_start.unwrap_or(0)) {
+        let GameEvent::ZoneChanged {
+            object_id,
+            from: Some(Zone::Hand),
+            to: Zone::Graveyard,
+            record,
+        } = event
+        else {
+            continue;
+        };
+        let index = record.turn_zone_change_index;
+        if index < first_row {
+            continue;
+        }
+        if let Some(&row) = arrivals.get(&index) {
+            if *object_id != row.object_id || record.as_ref() != row || !seen.insert(index) {
+                return;
+            }
+            positions.push(position);
+        }
+    }
+    let Some(&first) = positions.first() else {
+        return;
+    };
+    let start = scoped_start.unwrap_or(first);
+    // CR 608.2f + CR 603.2c: collect this answer's arrivals together.
+    // The synchronous span owns the whole receipt. A replacement pause
+    // holds Discarded reports, but its collector already handles ZoneChanged
+    // events, even for an earlier card of the same player. Those moves
+    // remain in the receipt and must neither be required nor replayed here.
+    if (scoped_start.is_some() && positions.len() != arrivals.len())
+        || !super::announcement_triggers::ordinary_resolution_owns_inline_trigger_span(
+            state,
+            start,
+            events.len(),
+        )
+    {
+        return;
+    }
+    let ordinary = uncollected_trigger_events_from(
+        state,
+        events,
+        start,
+        &state.consumed_before_priority_trigger_events,
+    );
+    let retained = paused_exit_retained_events(state);
+    if positions
+        .iter()
+        .any(|position| ordinary.positions().binary_search(position).is_err())
+        || retained.iter().any(|event| {
+            matches!(event, GameEvent::ZoneChanged { record, .. }
+                if arrivals.get(&record.turn_zone_change_index).copied() == Some(record.as_ref()))
+        })
+    {
+        return;
+    }
+    // CR 603.3b: queue only. Placement still belongs to the priority boundary.
+    collect_answer_ordinary_observers_matching(
+        state,
+        events,
+        start..events.len(),
+        |position, _| positions.binary_search(&position).is_ok(),
+    );
+}
+
 /// The shared body of the discard-occurrence collectors: queue `held`
 /// (reports an earlier action claimed at a pause) and `events[positions]` as
 /// one occurrence, and claim the positions.
@@ -14260,6 +15147,152 @@ impl CoDepartureObserverIndex {
             .into_iter()
             .flatten()
             .map(move |&idx| &events[idx])
+    }
+}
+
+/// CR 603.10a + CR 701.8a + CR 701.21a: the reported object and the
+/// simultaneous-departure group of the move a destroy or sacrifice `event`
+/// reports. `None` for any other event, for a report without the incarnation
+/// that left (its move did not happen), and for a move that left alone. The
+/// co-departed collection pass collects exactly these reports for the group's
+/// departed observers, and the departure window leaves them to it.
+fn reported_co_departure<'a>(
+    state: &GameState,
+    events: &'a [GameEvent],
+    event: &GameEvent,
+) -> Option<(ObjectId, std::borrow::Cow<'a, [ObjectId]>)> {
+    match event {
+        GameEvent::CreatureDestroyed {
+            object_id,
+            incarnation: Some(incarnation),
+            ..
+        }
+        | GameEvent::PermanentSacrificed {
+            object_id,
+            incarnation: Some(incarnation),
+            ..
+        } => reported_departure_co_departed(state, events, *object_id, *incarnation)
+            .map(|group| (*object_id, group)),
+        _ => None,
+    }
+}
+
+/// CR 603.10a + CR 701.8a + CR 701.21a: the simultaneous-departure group of the
+/// move a destroy or sacrifice event reports: the incarnation's battlefield
+/// `ZoneChanged` in `events`, else its per-turn departure row. `None` when the
+/// group is empty.
+fn reported_departure_co_departed<'a>(
+    state: &GameState,
+    events: &'a [GameEvent],
+    object_id: ObjectId,
+    incarnation: u64,
+) -> Option<std::borrow::Cow<'a, [ObjectId]>> {
+    let identity = ObjectIncarnationRef::of(object_id, incarnation);
+    let in_buffer = events.iter().find_map(|event| match event {
+        GameEvent::ZoneChanged {
+            object_id: moved,
+            from: Some(Zone::Battlefield),
+            record,
+            ..
+        } if *moved == object_id
+            && record
+                .trigger_source_context
+                .as_ref()
+                .is_some_and(|context| context.identity.reference == identity) =>
+        {
+            Some(&record.co_departed[..])
+        }
+        _ => None,
+    });
+    let group = match in_buffer {
+        Some(group) if !group.is_empty() => std::borrow::Cow::Borrowed(group),
+        _ => std::borrow::Cow::Owned(
+            crate::types::game_state::exact_battlefield_departure_row(state, identity)?
+                .co_departed
+                .clone(),
+        ),
+    };
+    (!group.is_empty()).then_some(group)
+}
+
+/// CR 603.10a + CR 701.8a + CR 701.21a: the subject of a destroy or
+/// sacrifice report and the pre-event context of the permanent it reports
+/// leaving the battlefield, so the subject's own look-back trigger can see
+/// the report.
+///
+/// A sacrifice reads its battlefield departure from `earlier`, the events
+/// before the report in its batch. A destruction reads the departure of the
+/// incarnation it reports: that incarnation's battlefield `ZoneChanged` in
+/// `earlier`, else its per-turn departure row (a wipe's reports are collected
+/// after its moves, without them). A destroy report without an incarnation
+/// names no move (CR 400.7), so it is `None`, as is any other event and a
+/// departure whose context is absent or malformed.
+fn reported_departure_source_context<'a>(
+    state: &'a GameState,
+    earlier: &'a [GameEvent],
+    event: &GameEvent,
+) -> Option<(ObjectId, &'a TriggerSourceContext)> {
+    use crate::types::game_state::{
+        battlefield_departure_source_context_from_record,
+        battlefield_departure_trigger_source_context, BattlefieldDepartureSourceContext,
+    };
+    let context = match event {
+        GameEvent::PermanentSacrificed { object_id, .. } => {
+            let departure = earlier.iter().rev().find(|earlier_event| {
+                matches!(
+                    earlier_event,
+                    GameEvent::ZoneChanged {
+                        object_id: moved,
+                        from: Some(Zone::Battlefield),
+                        ..
+                    } if moved == object_id
+                )
+            })?;
+            (
+                *object_id,
+                battlefield_departure_trigger_source_context(departure),
+            )
+        }
+        GameEvent::CreatureDestroyed {
+            object_id,
+            incarnation: Some(incarnation),
+            ..
+        } => {
+            let identity = ObjectIncarnationRef::of(*object_id, *incarnation);
+            let in_buffer = earlier.iter().rev().find(|earlier_event| {
+                matches!(
+                    earlier_event,
+                    GameEvent::ZoneChanged {
+                        object_id: moved,
+                        from: Some(Zone::Battlefield),
+                        record,
+                        ..
+                    } if moved == object_id
+                        && record
+                            .trigger_source_context
+                            .as_ref()
+                            .is_some_and(|context| context.identity.reference == identity)
+                )
+            });
+            let context = match in_buffer {
+                Some(departure) => battlefield_departure_trigger_source_context(departure),
+                None => battlefield_departure_source_context_from_record(
+                    crate::types::game_state::exact_battlefield_departure_row(state, identity)?,
+                ),
+            };
+            (*object_id, context)
+        }
+        _ => return None,
+    };
+    match context {
+        (subject_id, BattlefieldDepartureSourceContext::Present(source_context)) => {
+            Some((subject_id, source_context))
+        }
+        (
+            _,
+            BattlefieldDepartureSourceContext::Absent
+            | BattlefieldDepartureSourceContext::Malformed,
+        ) => None,
     }
 }
 
@@ -14602,6 +15635,14 @@ pub(crate) fn battlefield_entry_in_progress(state: &GameState) -> bool {
                 purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
                 ..
             } if battlefield_entrant_unrecorded(state, object_id)
+        )
+        // CR 509.4 + CR 603.6a: a token whose entry-blocking attacker is being
+        // chosen is an entry still being made; keep earlier entrants of the
+        // instruction in the same trigger scan.
+        || matches!(
+            state.waiting_for,
+            WaitingFor::EntryBlockingAttackerChoice { object_id, .. }
+                if battlefield_entrant_unrecorded(state, object_id)
         )
         || !state.liminal_entries.is_empty()
         || state.pending_token_battlefield_entry.is_some()
@@ -15003,11 +16044,16 @@ fn collect_unclaimed_delayed_observers(
 }
 
 /// Events a live owner still holds and collects itself: logical zone moves,
-/// parked entries and cost events (CR 603.2c + CR 603.10a + CR 614.12a).
+/// parked entries and cost events (CR 603.2c + CR 603.10a + CR 614.12a), and the
+/// blocks of a team that is still declaring (CR 509.2a + CR 805.10d), which its
+/// finished declaration collects once.
 fn paused_exit_retained_events(state: &GameState) -> Vec<GameEvent> {
     let mut retained = super::engine_priority::retained_logical_zone_events(state);
     retained.extend(state.parked_entry_events().cloned());
     retained.extend(super::engine_priority::retained_cost_events(state));
+    if let Some(combat) = &state.combat {
+        retained.extend(combat.pending_blocker_declaration_events.iter().cloned());
+    }
     retained
 }
 
@@ -15338,6 +16384,63 @@ pub(crate) fn seed_batched_attack_parent_targets(
     }
 }
 
+/// CR 603.2c + CR 608.2d: bind the objects a batched trigger's event(s) name to
+/// a root "one of them" choice as the ability is put on the stack; the choice is
+/// made from them on resolution. They are not targets (CR 115.10a), so no slot is
+/// recorded as chosen.
+///
+/// CR 400.7: each is pinned to the incarnation the event recorded, else to the
+/// live one. No player has priority between the event and this push, so the live
+/// object is the event's unless another trigger's placement moved it first. Only
+/// the root is pinned: the chosen object becomes a new one once it moves.
+fn seed_event_batch_pick(
+    state: &GameState,
+    ability: &mut ResolvedAbility,
+    trigger_event: Option<&GameEvent>,
+    trigger_events: &[GameEvent],
+) {
+    if !super::effects::choose_from_zone::chooses_from_parent_targets(&ability.effect)
+        || !ability.targets.is_empty()
+        || ability.has_authoritative_empty_binding()
+    {
+        return;
+    }
+    let subject = ability
+        .trigger_source
+        .as_ref()
+        .and_then(|source| source.attached_to)
+        .and_then(|host| match host {
+            crate::game::game_object::AttachTarget::Object(id) => Some(id),
+            crate::game::game_object::AttachTarget::Player(_) => None,
+        })
+        .unwrap_or(ability.source_id);
+    let events = if trigger_events.is_empty() {
+        trigger_event.map(std::slice::from_ref).unwrap_or_default()
+    } else {
+        trigger_events
+    };
+    let mut targets = Vec::new();
+    let mut pins = Vec::new();
+    for (id, recorded) in events
+        .iter()
+        .flat_map(|event| super::targeting::event_batch_members(event, subject))
+    {
+        let target = TargetRef::Object(id);
+        if targets.contains(&target) {
+            continue;
+        }
+        targets.push(target);
+        pins.extend(recorded.or_else(|| {
+            state
+                .objects
+                .get(&id)
+                .map(ObjectIncarnationRef::from_object)
+        }));
+    }
+    ability.set_unpinned_targets(targets);
+    ability.target_incarnations = pins;
+}
+
 /// CR 603.6 + CR 608.2c + CR 702.184a/702.122/702.171: Zone-change and
 /// Stationed/VehicleCrewed/Saddled
 /// triggers whose effect anaphorically binds `ParentTarget` ("that creature",
@@ -15416,10 +16519,17 @@ pub(crate) fn seed_event_context_parent_targets(
             (Some(*object_id), Some(pin))
         }
         GameEvent::Stationed { creature_id, .. } => (Some(*creature_id), None),
-        GameEvent::VehicleCrewed { vehicle_id, .. } => (Some(*vehicle_id), None),
-        GameEvent::Saddled { mount_id, .. } => (Some(*mount_id), None),
+        GameEvent::VehicleCrewed { .. } | GameEvent::Saddled { .. } => {
+            // CR 400.7 + CR 608.2k: clear implicit self even while the original
+            // permanent is absent. Resolution fallback may see it phased back in.
+            let Some(id) = event.crew_or_saddle_recipient(state) else {
+                ability.set_unpinned_targets(Vec::new());
+                return;
+            };
+            (Some(id), event.crew_or_saddle_source())
+        }
         // CR 701.17c: "that card" on a mill trigger is the milled card. Seeded
-        // pinless, like the three arms above: `Milled` carries no
+        // pinless, like `Stationed`: `Milled` carries no
         // `ZoneChangeRecord`, and duplicating one onto it would be invisible to
         // the save-load rebinder that finds persisted records by the
         // `ZoneChanged` tag, so the pin would reload stale.
@@ -16086,12 +17196,13 @@ pub(super) fn allocate_trigger_entry(state: &mut GameState) -> ObjectId {
 fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     state: &mut GameState,
     mut trigger: PendingTrigger,
-    trigger_events: Vec<GameEvent>,
+    mut trigger_events: Vec<GameEvent>,
     duration_events: Vec<DurationEvent>,
     events: &mut Vec<GameEvent>,
     firing: TriggerFiring,
     causes: Vec<GameEvent>,
 ) -> ObjectId {
+    clear_trigger_damage_batch_ids(&mut trigger.trigger_event, &mut trigger_events);
     for duration_event in duration_events {
         trigger
             .ability
@@ -16123,6 +17234,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     ability.context.triggering_spell = triggering_spell_pin(state, trigger_event.as_ref());
     // CR 603.3d: the targets this ability declares are only those chosen for it.
     ability.start_target_record_recursive();
+    seed_event_batch_pick(state, &mut ability, trigger_event.as_ref(), &trigger_events);
     seed_batched_attack_parent_targets(&mut ability, trigger_event.as_ref());
     seed_event_context_parent_targets(
         state,
@@ -16142,8 +17254,8 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     // "From <name>" without rebinding an old trigger to a reused id.
     let source_name =
         trigger_source_display_name(state, source_id, &ability, description.as_deref());
-    // The four source-less inherent triggers constructed here (CR 725.2 monarch,
-    // CR 726.2 initiative, CR 728.1 rad counters, CR 702.179d speed) use the
+    // The four source-less inherent triggers constructed here (CR 726.2 monarch,
+    // CR 727.2 initiative, CR 729.1 rad counters, CR 702.179d speed) use the
     // `ObjectId(0)` no-source sentinel. CR 113.7 governs source; CR 113.8 governs
     // controller, while CR 901.8 separately makes the planeswalking ability
     // sourceless. A viewer cannot dereference the sentinel, so such an entry MUST
@@ -16188,6 +17300,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
         },
     };
     stack::push_triggered_to_stack(state, entry, firing, events);
+    state.trigger_placements.place(entry_id);
     // CR 603.2: the ability triggered and reached the stack.
     emit_ability_triggered(
         state,
@@ -16308,6 +17421,7 @@ pub(crate) fn abandon_ceased_pending_trigger(
         // per-entry tables when an entry leaves the stack.
         state.stack_paid_facts.remove(&entry_id);
         state.stack_trigger_event_batches.remove(&entry_id);
+        state.trigger_placements.forget(entry_id);
         // CR 701.20a: the vanished entry can no longer keep a card revealed.
         state.release_stack_bound_reveals(entry_id);
         let pending_firing = state.pending_trigger_firing;
@@ -16429,6 +17543,15 @@ fn assign_pending_trigger_entry_ability(
         .and_then(|entry| entry.ability())
         .cloned();
     let mut assigned_ability = source_ability.clone();
+    // CR 113.7a + CR 400.7: a pending ability with no source incarnation of its own
+    // (a spell's reflexive trigger) keeps the one captured as it was put on the
+    // stack, so it does not read as an ability of whatever object its source
+    // becomes later (that spell cast again).
+    if assigned_ability.source_incarnation.is_none() {
+        if let Some(provisional) = provisional_ability.as_ref() {
+            assigned_ability.set_source_incarnation_recursive(provisional.source_incarnation);
+        }
+    }
     // CR 603.3c + CR 603.3d: Target/mode construction replaces the provisional stack
     // ability before any player receives priority. Rebind event-referential
     // force-blocks here so that replacement cannot discard the stack-time
@@ -16650,7 +17773,11 @@ fn prepare_trigger_targets_with_policy(
                 prepared_trigger.source_id,
                 prepared_trigger.controller,
                 Some(crate::types::events::Targeter::Ability(
-                    crate::types::ability::StackAbilityKind::Triggered,
+                    crate::types::events::AbilityTargeter {
+                        kind: crate::types::ability::StackAbilityKind::Triggered,
+                        // Recorded once the caller pushes the entry.
+                        stack_entry: None,
+                    },
                 )),
                 &mut events,
             );
@@ -17200,6 +18327,22 @@ fn dispatch_pending_trigger_context_core(
             rng,
             events,
         } => {
+            let targeting_start = events_out.len();
+            let source_id = prepared_trigger.source_id;
+            // CR 603.3d + CR 113.7a: the targets were chosen while the ability was
+            // put on the stack; name the entry it became.
+            let bind_targeting = |events_out: &mut [GameEvent], entry_id| {
+                for event in &mut events_out[targeting_start..] {
+                    super::casting::bind_ability_targeter(
+                        event,
+                        source_id,
+                        crate::types::events::AbilityTargeter {
+                            kind: crate::types::ability::StackAbilityKind::Triggered,
+                            stack_entry: Some(entry_id),
+                        },
+                    );
+                }
+            };
             commit_prepared_trigger_targets(state, rng, events, events_out);
             if let Some(unit) = prepared_trigger.distribute.clone() {
                 if let Some(total) = super::casting_targets::extract_distribution_total(
@@ -17238,6 +18381,7 @@ fn dispatch_pending_trigger_context_core(
                                     firing,
                                     causes,
                                 );
+                            bind_targeting(events_out, entry_id);
                             state.pending_trigger_event_batch = trigger_events;
                             state.pending_trigger = Some(Box::new(pending_for_state));
                             state.pending_trigger_firing = Some(firing);
@@ -17256,7 +18400,7 @@ fn dispatch_pending_trigger_context_core(
                     }
                 }
             }
-            push_pending_trigger_to_stack_with_firing_and_duration_events(
+            let entry_id = push_pending_trigger_to_stack_with_firing_and_duration_events(
                 state,
                 prepared_trigger,
                 trigger_events,
@@ -17265,6 +18409,7 @@ fn dispatch_pending_trigger_context_core(
                 firing,
                 causes,
             );
+            bind_targeting(events_out, entry_id);
             restore_trigger_event_context(state, context_snapshot);
             TriggerDispatchDisposition::Pushed
         }
@@ -17345,9 +18490,10 @@ fn is_accepted_triggered_mana_pause(waiting_for: &WaitingFor) -> bool {
 /// `before` to `after` left an interaction unanswered: a whitelisted wait the
 /// frame raised, or an open replacement question. It reads the frame, not who
 /// raised it, so it covers a triggered mana ability (Overabundance's damage
-/// under Furnace of Rath and Torbran) and an activated mana ability's own
-/// effect (Battlefield Forge's damage under Urza's Armor and Furnace of Rath)
-/// alike. A payment with no resume root can carry neither (tracker #11908).
+/// under Furnace of Rath and Torbran) and an activated mana ability alike,
+/// although automatic payment leaves out one that would ask after its mana
+/// (`mana_abilities::automatic_activation_would_ask`). A payment with no
+/// resume root can carry neither (tracker #11908).
 pub(crate) fn mana_frame_left_interaction_unanswered(
     before: &GameState,
     after: &GameState,
@@ -17566,7 +18712,7 @@ pub(crate) fn collect_mana_action_trigger_batch(
 fn settle_collected_mana_action_triggers(
     state: &mut GameState,
     raw_batch: &[GameEvent],
-    unclaimed: Option<&UnclaimedTriggerEvents>,
+    unclaimed: Option<&UnclaimedManaFrame>,
     outer_resume: crate::types::game_state::ManaTriggerFixedPointResume,
 ) -> Option<WaitingFor> {
     // The dispatch buffer is frame-local, exactly as baseline `process_triggers`
@@ -17608,10 +18754,15 @@ fn settle_collected_mana_action_triggers(
 /// The collected state records what observing bound (`ActivationObservers`):
 /// any admitted trigger, counted at match time — before an auto-inert context
 /// (a remembered accept with no legal target) is pruned, since admission alone
-/// may have spent a "triggers only once each turn" limit. A bound observation revokes any undo
-/// already recorded for this source (CR 605.3b; a replacement-paused
-/// activation reaches this boundary only on resume), and
-/// `mana_sources::record_undoable_mana_tap` never records one for it.
+/// may have spent a "triggers only once each turn" limit. Every activation withdraws any undo
+/// already recorded whose drained objects include this activation's source:
+/// the source itself, or an object whose tap has it as a coupled trigger source
+/// (`mana_sources::revoke_undo_for_new_activation`, CR 605.3b; a
+/// replacement-paused activation reaches this boundary only on resume): that
+/// undo would also remove this activation's mana. A record that meets this
+/// tap only at one of the tap's coupled trigger sources is withdrawn when that
+/// trigger fires for the tap (`resolve_tap_mana_triggers_inline`).
+/// `mana_sources::record_undoable_mana_tap` never records a bound activation.
 pub(crate) fn collect_activation_event_at_boundary(
     state: &mut GameState,
     events: &mut [GameEvent],
@@ -17667,9 +18818,7 @@ pub(crate) fn collect_activation_event_at_boundary(
         *trigger_state =
             crate::types::events::ActivationTriggerState::CollectedAtActivation { observers };
     }
-    if observers == crate::types::events::ActivationObservers::Bound {
-        super::mana_sources::revoke_undoable_mana_tap(state, player, source);
-    }
+    super::mana_sources::revoke_undo_for_new_activation(state, player, source);
     resolve_and_apply_trigger_collection(
         state,
         crate::types::resolved_commands::ResolvedTriggerCollection::DeferPending {
@@ -17912,7 +19061,15 @@ pub(crate) fn finish_accepted_triggered_mana_action(
         state.active_accepted_triggered_mana_node.is_none(),
         "readiness must run outside the resumed occurrence's own scope"
     );
-    let emitted: Vec<GameEvent> = events[event_start.min(events.len())..].to_vec();
+    // CR 603.2c: one answer can finish a mana ability, go on with the one it pays for and
+    // pause at that one's trigger. What the first already collected isn't collected again.
+    let emitted = unclaimed_trigger_events_from(
+        events,
+        event_start,
+        TriggerCollectionRequester::Delayed,
+        &state.consumed_before_priority_trigger_events,
+    )
+    .events;
     let exclude = state
         .pending_triggered_mana_resume
         .as_ref()
@@ -18158,9 +19315,7 @@ pub(crate) fn resolution_completion_can_settle(state: &GameState) -> bool {
 /// not.
 ///
 /// The `Priority` test keeps the guard off genuine CR 117.5 boundaries, where a
-/// batch must be ordered promptly rather than deferred; an unconditional guard
-/// is measurably rejected by
-/// `analysis::corpus_tests::drive_row_classifies_corpus_via_shared_pipeline`.
+/// batch must be ordered promptly rather than deferred.
 /// The `resolution_stack` test is a deliberate narrowing to non-`Priority`
 /// waits that own a live frame — CR 508.2b / CR 510.3a put declare-attackers
 /// and combat-damage triggers on the stack before the active player gets
@@ -19399,6 +20554,7 @@ fn latched_property_kind(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -19466,6 +20622,7 @@ fn latched_property_kind(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -19616,6 +20773,24 @@ fn doubler_applies(
     if trigger_context.firing().is_delayed() {
         return false;
     }
+    // CR 101.2 + CR 603.2d: the admitted firing already fills the
+    // printed ceiling. Only the selected ability can impose that ceiling.
+    if trigger
+        .ability
+        .triggered_definition()
+        .is_some_and(|def| match def.constraint.as_ref() {
+            Some(TriggerConstraint::MaxTimesPerTurn { max: 1 }) => {
+                super::trigger_matchers::grouped_graveyard_trigger(def).is_some()
+            }
+            Some(TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::Triggering,
+            }) => super::trigger_matchers::grouped_graveyard_trigger(def)
+                .is_some_and(|group| group.origin.is_any()),
+            _ => false,
+        })
+    {
+        return false;
+    }
     // Controller match: trigger source must be controlled by the doubler's controller
     if trigger.controller != doubler.controller() {
         return false;
@@ -19625,14 +20800,24 @@ fn doubler_applies(
     // control" includes the doubler (Veyran's own Magecraft, Wulfgar's melee),
     // while "another Wizard you control" excludes it through the `Another`
     // property, and "~ or an Equipment attached to it" names it (Cloud).
-    // CR 603.2d: Check the cause predicate against the spawning event.
-    if !trigger_cause_matches(
-        state,
-        &doubler.cause,
-        trigger.trigger_event.as_ref(),
-        doubler.controller(),
-        doubler.source_id(),
-    ) {
+    // CR 603.2c + CR 603.2d: one firing can have several causes (Satoru's
+    // "one or more creatures enter"). The doubler applies once when any of
+    // them, or the spawning event, satisfies its cause.
+    let cause_matches = |event: Option<&GameEvent>| {
+        trigger_cause_matches(
+            state,
+            &doubler.cause,
+            event,
+            doubler.controller(),
+            doubler.source_id(),
+        )
+    };
+    if !cause_matches(trigger.trigger_event.as_ref())
+        && !trigger_context
+            .causes
+            .iter()
+            .any(|cause| cause_matches(Some(cause)))
+    {
         return false;
     }
     // CR 603.2d: If the doubler specifies an affected filter (e.g. "creature you
@@ -19654,6 +20839,18 @@ fn doubler_applies(
 /// `TriggerCause` predicate restricts which spawning events qualify
 /// (Panharmonicon: ETB; Isshin: creature attacking; Any: unrestricted).
 fn apply_trigger_doubling(state: &GameState, pending: &mut Vec<PendingTriggerContext>) {
+    let extra = trigger_doubling_firings(state, pending);
+    pending.extend(extra);
+}
+
+/// CR 603.2d: the additional firings trigger doublers add to `pending`, one per
+/// applicable doubler per firing ("determine how many times it should trigger,
+/// then that ability triggers that many times"). `state` is the board the
+/// triggering event is observed on.
+fn trigger_doubling_firings(
+    state: &GameState,
+    pending: &[PendingTriggerContext],
+) -> Vec<PendingTriggerContext> {
     let live = active_trigger_doublers(state);
     let mut extra: Vec<PendingTriggerContext> = Vec::new();
     for doubler in &live {
@@ -19679,7 +20876,33 @@ fn apply_trigger_doubling(state: &GameState, pending: &mut Vec<PendingTriggerCon
             }
         }
     }
-    pending.extend(extra);
+    extra
+}
+
+/// CR 603.2d: queue the additional firings doublers add during a collection
+/// pass. An additional firing of an ability with an explicit per-turn cap
+/// ("This ability triggers only twice each turn") is admitted against, and
+/// spends, that ability's limit ledger through the session, exactly as its
+/// original firing was; every other additional firing is queued as is. Each
+/// context's cap is consumed here: the queued ability carries no admission
+/// state.
+fn admit_additional_firings(
+    state: &mut GameState,
+    session: &mut TriggerCollectionSession,
+    pending: &mut Vec<PendingTriggerContext>,
+    additional: Vec<PendingTriggerContext>,
+) {
+    for mut firing in additional {
+        if let Some(cap) = firing.firing_cap.take() {
+            if !session.admit_additional_capped_firing(state, &firing, &cap) {
+                continue;
+            }
+        }
+        pending.push(firing);
+    }
+    for context in pending.iter_mut() {
+        context.firing_cap = None;
+    }
 }
 
 /// CR 603.6a + CR 603.6c: Disjunctive qualifier check against a zone-change
@@ -19722,11 +20945,10 @@ pub fn trigger_cause_can_match_control_change(cause: &TriggerCause) -> bool {
 /// - `TriggerCause::Any` matches any event (even absent events — some state
 ///   triggers carry `trigger_event = None`, and unrestricted doublers should
 ///   still cover them).
-/// - `TriggerCause::EntersBattlefield { core_types }` matches `ZoneChanged`
-///   events moving to the battlefield whose object's core types intersect
-///   the predicate's `core_types`. An empty `core_types` list means "any
-///   permanent" (reserved for hypothetical cards that don't narrow by type).
-///   `entrant: OtherThanDoubler` rejects the doubler's own entering.
+/// - `TriggerCause::EntersBattlefield` matches `ZoneChanged` events moving to
+///   the battlefield whose entrant matches `entrant_filter`, with "you" the
+///   doubler's controller. `entrant: OtherThanDoubler` rejects the doubler's
+///   own entering.
 /// - `TriggerCause::CreatureAttacking` matches `AttackersDeclared` events.
 ///   CR 508.1a: every object declared as an attacker must be a creature,
 ///   so no further type check is required.
@@ -19747,7 +20969,7 @@ pub(super) fn trigger_cause_matches(
     match cause {
         TriggerCause::Any => true,
         TriggerCause::EntersBattlefield {
-            core_types,
+            entrant_filter,
             entrant,
         } => {
             let Some(GameEvent::ZoneChanged {
@@ -19764,21 +20986,20 @@ pub(super) fn trigger_cause_matches(
             if *entrant == CausingObject::OtherThanDoubler && *object_id == doubler_id {
                 return false;
             }
-            if core_types.is_empty() {
-                return true;
-            }
-            // CR 603.6a: The entering permanent's core types must include at
-            // least one of the predicate's listed types. Panharmonicon uses
-            // `[Artifact, Creature]` — either type qualifies.
-            // Use the live object's post-layer core_types if available (e.g., after
-            // Ashaya's layer effect adds the Land type). Fall back to the record's
-            // pre-layer types if the object is not in state.objects.
-            let core_types_to_check = if let Some(obj) = state.objects.get(object_id) {
-                &obj.card_types.core_types
-            } else {
-                &record.core_types
-            };
-            core_types_to_check.iter().any(|ct| core_types.contains(ct))
+            // CR 603.6a + CR 603.10: the entrant as it existed immediately
+            // after entering — continuous effects applied (Ashaya adding the
+            // Land type, a Changeling's creature types), its controller the
+            // one it arrived under — read by the filter authority.
+            super::filter::matches_target_filter_on_entry_observation(
+                state,
+                record,
+                None,
+                entrant_filter,
+                &super::filter::FilterContext::from_source_with_controller(
+                    doubler_id,
+                    doubler_controller,
+                ),
+            )
         }
         TriggerCause::CreatureAttacking => {
             matches!(event, Some(GameEvent::AttackersDeclared { .. }))
@@ -20363,9 +21584,10 @@ pub(crate) fn filter_consumed_trigger_events(
 ///    only after `drain_pending_batch_deliveries` has moved it out and
 ///    re-assembled it, so its ordinals use a re-ordered buffer. See the warning
 ///    on [`filter_consumed_trigger_events_from`]. Staged ChangeZone and Destroy
-///    population completions claim ordinary collectors only; legacy drains and
-///    the shared synchronous arm of `move_arranged_batch_then` claim all
-///    collectors. Its callers are `move_owner_arranged_batch_then`,
+///    population completions and the shared synchronous arm of
+///    `move_arranged_batch_then` claim ordinary collectors only; legacy drains
+///    claim all collectors, after offering the departures to delayed triggers.
+///    That arm's callers are `move_owner_arranged_batch_then`,
 ///    `move_objects_simultaneously_then`, and `move_component_batch_then`.
 /// 2. `state.deferred_triggers` — the `ZoneChanged` values carried by contexts
 ///    that [`complete_logical_zone_trigger_collection`] and
@@ -20424,7 +21646,7 @@ pub(crate) fn filter_consumed_trigger_events(
 /// sites that construct a `ZoneChanged` into an event buffer ship the index
 /// `restrictions::record_zone_change` assigned: `move_to_zone`'s tail,
 /// `record_and_emit_entry_from_no_zone`, `move_to_library_at_index` when
-/// `from != Zone::Library`, and `merge.rs`'s CR 730.3c component split. Only
+/// `from != Zone::Library`, and `merge.rs`'s CR 731.3c component split. Only
 /// the same-library reorder branch emits neither a `ZoneChanged` event nor a
 /// ledger row. The recorder is the SOLE grower of `state.zone_changes_this_turn` (it reads
 /// `len()`, stamps, then pushes) and the ledger never shrinks mid-turn, so two
@@ -20451,7 +21673,7 @@ pub(crate) fn filter_consumed_trigger_events(
 ///     `state.deferred_triggers`, so a witness that survives a turn boundary
 ///     could in principle alias a reset index. The queue is bounded only by
 ///     drain-at-priority (`drain_deferred_trigger_queue_unchecked`), by the
-///     CR 724 end-the-turn / end-the-combat-phase EFFECTS, and by elimination
+///     CR 725 end-the-turn / end-the-combat-phase EFFECTS, and by elimination
 ///     — NOT by the turn boundary.
 ///   * R2 — deserialized states bypass the recorder.
 ///     `PersistedGameState::into_game_state` (`types/game_state.rs`)
@@ -20914,7 +22136,7 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
             }
         },
         // CR 608.2c + CR 602.2a: the per-turn use ledgers of THIS printed
-        // ability, keyed `(source_id, ability_index)`.
+        // ability, keyed by `AbilityResolutionKey` and `AbilityUsageKey`.
         AbilityCondition::AbilityUseCountThisTurn { .. } => match reader {
             // The fire-time leg has no resolution to publish them.
             BindingReader::DelayedTriggerFireTime => true,
@@ -20977,7 +22199,8 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
             signal: EffectOutcomeSignal::CurrentScopeSucceeded
                 | EffectOutcomeSignal::Guessed { .. }
                 | EffectOutcomeSignal::RevealUntilMatched
-                | EffectOutcomeSignal::RepeatDirectiveReached,
+                | EffectOutcomeSignal::RepeatDirectiveReached
+                | EffectOutcomeSignal::PutAtLibraryPositionArrived,
         }
         | AbilityCondition::EventOutcomeWon
         | AbilityCondition::CoinFlipOutcome { .. }
@@ -21025,13 +22248,13 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
         | AbilityCondition::CurrentPhaseIs { .. }
         | AbilityCondition::FirstCombatPhaseOfTurn
         | AbilityCondition::FirstEndStepOfTurn
-        // CR 731.1: day/night is a designation the GAME has.
+        // CR 732.1: day/night is a designation the GAME has.
         | AbilityCondition::DayNightIs { .. }
         | AbilityCondition::DayNightIsNeither
         // Controller-keyed designations and per-game/per-turn accumulators. The
         // fire-time leg is handed the delayed ability's own controller
-        // (CR 109.5), so each reads the same player's row: CR 725.1 monarch,
-        // CR 726.1 initiative, CR 702.131a city's blessing, CR 702.195b enduring
+        // (CR 109.5), so each reads the same player's row: CR 726.1 monarch,
+        // CR 727.1 initiative, CR 702.131a city's blessing, CR 702.195b enduring
         // story, CR 701.54b Ring-bearer, CR 702.179e max speed, CR 309.7 dungeon
         // completion, CR 903.3 commander control.
         | AbilityCondition::IsMonarch
@@ -21258,9 +22481,12 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         | QuantityRef::CardsDrawnThisTurn { player }
         | QuantityRef::CardsDrawnLastTurn { player }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
-        | QuantityRef::CardsDiscardedThisTurn { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player } => {
+        | QuantityRef::CardsDiscardedThisTurn { player } => player_scope_unbound(player, reader),
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
             player_scope_unbound(player, reader)
+                || source
+                    .as_ref()
+                    .is_some_and(|filter| filter_binding_diverges(filter, reader))
         }
         QuantityRef::SacrificedThisTurn { player, filter }
         | QuantityRef::TokensCreatedThisTurn { player, filter }
@@ -21448,6 +22674,10 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         // CR 701.38: the vote tally is published by the resolution that ran the
         // vote block.
         | QuantityRef::VoteCount { .. }
+        // CR 706.4 + CR 608.2c: the die-results ledger is published by the
+        // resolution that rolled the dice.
+        | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         // CR 106.4: a mana pool the resolution's own costs and mana abilities
         // fill and empty; the fire-time reading is a different moment's pool.
         | QuantityRef::UnspentMana { .. }
@@ -21502,6 +22732,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. } => false,
@@ -21883,8 +23114,8 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
     // Two distinctions come from the READERS, not the variant names.
     // `ControllerRef::TriggeringPlayer` is NON-divergent because `quantity::triggering_event_player`
     // falls back to the detection-time thread-local, while `PlayerFilter::TriggeringPlayer` and
-    // `FilterProp::CouldBeTargetedByTriggeringSpell` DO diverge — their readers consult
-    // `state.current_trigger_event` alone, so at fire time they see `None` and answer `false` for
+    // `FilterProp::CouldBeTargetedByTriggeringSpell` DO diverge — their readers answer only when
+    // `state.current_trigger_event` is set, so at fire time they see `None` and answer `false` for
     // every candidate. A choice PERSISTED on the source (`chosen_attributes`, the chosen creature
     // type) is non-divergent — `TriggerSourceContext` carries it on both legs — while a choice
     // published into GLOBAL state by a resolution (`state.last_named_choice`) is not.
@@ -21959,6 +23190,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         }
         FilterProp::HasAttachment { controller, .. }
         | FilterProp::HasAnyAttachmentOf { controller, .. }
+        | FilterProp::CastFromZone { owner: controller, .. }
         | FilterProp::NameMatchesAnyPermanent { controller } => controller
             .as_ref()
             .is_some_and(|controller| controller_ref_binding_diverges(controller, reader)),
@@ -22064,6 +23296,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         // CR 400.7 + CR 301.5 + CR 303.4: source-relative reads, all served by
         // the `TriggerSourceContext` the fire-time leg carries.
         | FilterProp::SameName
@@ -22107,7 +23340,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::Foretold
-        // CR 722.3d: live per-object prepare-spell marker plus zone, scanned
+        // CR 723.3d: live per-object prepare-spell marker plus zone, scanned
         // identically on both legs.
         | FilterProp::PrepareSpell
         | FilterProp::Suspected
@@ -22133,7 +23366,6 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // CR 608.2c: per-TURN history keyed by the OBJECT, not by a resolution —
         // both legs read the same turn's record.
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
         | FilterProp::WasKicked
         | FilterProp::WasDealtDamageThisTurn
         | FilterProp::DealtDamageThisTurn { .. }
@@ -22143,6 +23375,9 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
         | FilterProp::AttackedOrBlockedThisTurn
+        // CR 506.7: per-COMBAT history keyed by the object; both legs read the same
+        // ledger.
+        | FilterProp::HadToAttackThisCombat
         // An unrecognized parser escape hatch matches nothing on either leg.
         | FilterProp::Other { .. } => false,
 
@@ -22686,7 +23921,7 @@ fn false_gate_consumes_one_shot(condition: &DelayedTriggerCondition) -> bool {
 fn delayed_trigger_to_context(
     state: &GameState,
     trigger: DelayedTrigger,
-    trigger_events: Vec<GameEvent>,
+    mut trigger_events: Vec<GameEvent>,
     matched_alternative: usize,
     causes: Vec<GameEvent>,
     damage_total: Option<u32>,
@@ -22763,6 +23998,9 @@ fn delayed_trigger_to_context(
     );
     // CR 603.2c + CR 608.2c: the firing's whole narrowed group, on the Delayed
     // dispatch identity (not `PendingTriggerContext::batched`).
+    trigger_events
+        .iter_mut()
+        .for_each(GameEvent::clear_damage_batch_id);
     context.trigger_events = trigger_events;
     // CR 805.4d: a fanned phase occurrence rebinds its firing to its own
     // player (same authority as the printed per-group loop).
@@ -22791,6 +24029,49 @@ pub(crate) fn recorded_battlefield_departure_pin(
         BattlefieldDepartureSourceContext::Present(source) => Some(source.identity.reference),
         BattlefieldDepartureSourceContext::Absent
         | BattlefieldDepartureSourceContext::Malformed => None,
+    }
+}
+
+/// CR 603.7c: only a departure watch consumes the recorded departure.
+/// A damage watch can observe the same object repeatedly this turn.
+fn departure_watch(delayed: &DelayedTrigger) -> Option<ObjectIncarnationRef> {
+    delayed
+        .ability
+        .context
+        .delayed_watch_incarnation
+        .filter(|_| {
+            matches!(&delayed.condition, DelayedTriggerCondition::WheneverEvent { trigger, .. }
+            if trigger.mode == TriggerMode::ChangesZone)
+        })
+}
+
+/// CR 400.7 + CR 603.7c: does this event concern exactly the watched
+/// occurrence, not just the current occupant of its id? The single reader for
+/// every incarnation-bound delayed watch (`delayed_watch_incarnation`), for
+/// both `WheneverEvent` and `WhenNextEvent` conditions.
+fn event_names_watched_occurrence(
+    state: &GameState,
+    event: &GameEvent,
+    watched: ObjectIncarnationRef,
+) -> bool {
+    match event {
+        GameEvent::CombatDamageDealtToPlayer {
+            source_incarnations,
+            ..
+        } => source_incarnations.contains(&watched),
+        GameEvent::DamageDealt { .. } => {
+            super::targeting::event_context_incarnation(
+                &TargetFilter::TriggeringSource,
+                event,
+                watched.object_id,
+            ) == Some(watched)
+        }
+        // CR 110.1 + CR 400.7: a control change names the occurrence its
+        // observation captured immediately before the instruction (CR 603.10d).
+        GameEvent::ControllerChanged { evidence, .. } => state
+            .control_change_observation(*evidence)
+            .is_some_and(|observation| observation.subject.identity == watched),
+        _ => recorded_battlefield_departure_pin(event) == Some(watched),
     }
 }
 
@@ -22845,12 +24126,13 @@ fn delayed_whenever_event_firings(
         if scan.withholds(state, event) {
             continue;
         }
-        // CR 400.7 + CR 603.7c: Admission uses the occurrence that left the
-        // battlefield. The payload separately follows the death's arrival.
-        if watched_incarnation
-            .is_some_and(|watched| recorded_battlefield_departure_pin(event) != Some(watched))
-        {
-            continue;
+        // CR 400.7 + CR 603.7c: compare the event's occurrence, not
+        // the current occupant of its storage ID. A death payload separately
+        // follows the arrival in the graveyard.
+        if let Some(watched) = watched_incarnation {
+            if !event_names_watched_occurrence(state, event, watched) {
+                continue;
+            }
         }
         // CR 120.4b: a whole-event threshold is decided on the summed batch,
         // so admission uses the threshold-free filters, as printed does.
@@ -22912,8 +24194,9 @@ fn delayed_whenever_event_firings(
                 damage_total: group.damage_total,
             });
             // CR 400.7 + CR 603.2c: the watched incarnation departs once.
-            // Repeated records of that departure cannot add another firing.
-            if watched_incarnation.is_some() {
+            // CR 603.7b + CR 614.9: a duration-bearing damage watch can
+            // fire for multiple recipients of the same split damage.
+            if departure_watch(delayed).is_some() {
                 return Some(firings);
             }
         }
@@ -22927,7 +24210,7 @@ fn delayed_whenever_event_firings(
 }
 
 /// CR 603.7 + CR 603.7b: Match-only delayed-trigger collection. It fires
-/// matching instances, removes fired one-shots and incarnation-pinned
+/// matching instances, removes fired one-shots and pinned departure
 /// watchers, keeps recurring sources installed, synthesizes Epic upkeep copies,
 /// records delayed-due provenance and consumed raw identities, and returns the
 /// batch in APNAP order.
@@ -22972,7 +24255,7 @@ fn collect_matching_delayed_triggers_with(
     }
 
     // Separate "abilities to fire" from "indices to remove".
-    // Fired one-shots and incarnation-pinned watchers are removed here.
+    // Fired one-shots and pinned departure watchers are removed here.
     // Each firing carries the raw batch indices it consumes and its event group.
     // The trailing `usize` on the fire/remove tuples is the matched
     // `or_trigger` alternative (0 = primary); it threads to the carried
@@ -23007,7 +24290,7 @@ fn collect_matching_delayed_triggers_with(
         if admits_watcher.is_some_and(|admits| !admits(delayed)) {
             continue;
         }
-        let pinned = delayed.ability.context.delayed_watch_incarnation.is_some();
+        let pinned = departure_watch(delayed).is_some();
         let unclaimed = unclaimed_for_pinned.filter(|_| pinned);
         let whenever_events = unclaimed.map_or(events, |batch| batch.events.as_slice());
         if let Some(firings) = delayed_whenever_event_firings(
@@ -23579,6 +24862,7 @@ pub(crate) fn process_collected_triggers_with_delayed_phase_events(
         state,
         normal_pending,
         delayed_events,
+        delayed_events,
         DelayedTriggerEventScope::PhaseChangedOnly,
         None,
         events_out,
@@ -23597,6 +24881,7 @@ pub(crate) fn process_collected_triggers_with_delayed_events(
         state,
         normal_pending,
         delayed_events,
+        delayed_events,
         DelayedTriggerEventScope::Any,
         None,
         events_out,
@@ -23605,19 +24890,24 @@ pub(crate) fn process_collected_triggers_with_delayed_events(
 
 /// CR 603.2c: pinned death watchers already observed the answer in the
 /// claimed-event-aware priority scan or at the logical owner's handoff.
-/// Preserve the answer replay for legacy delayed watchers.
+/// Preserve the answer replay for legacy delayed watchers, over
+/// `unclaimed_events` only: the occurrences of the answer no delayed collector
+/// has claimed. Reflexive triggers still expire against all of `answer_events`
+/// (CR 603.12).
 pub(crate) fn process_collected_triggers_with_sba_answer_events(
     state: &mut GameState,
     normal_pending: Vec<PendingTriggerContext>,
-    delayed_events: &[GameEvent],
+    answer_events: &[GameEvent],
+    unclaimed_events: &[GameEvent],
     events_out: &mut Vec<GameEvent>,
 ) -> TriggerBatchOutcome {
     process_collected_triggers_with_delayed_events_scoped(
         state,
         normal_pending,
-        delayed_events,
+        unclaimed_events,
+        answer_events,
         DelayedTriggerEventScope::Any,
-        Some(&|delayed| delayed.ability.context.delayed_watch_incarnation.is_none()),
+        Some(&|delayed| departure_watch(delayed).is_none()),
         events_out,
     )
 }
@@ -23626,6 +24916,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
     state: &mut GameState,
     normal_pending: Vec<PendingTriggerContext>,
     delayed_events: &[GameEvent],
+    closing_events: &[GameEvent],
     delayed_scope: DelayedTriggerEventScope,
     admits_watcher: Option<&dyn Fn(&DelayedTrigger) -> bool>,
     events_out: &mut Vec<GameEvent>,
@@ -23649,7 +24940,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
         None,
     )
     .0;
-    terminalize_unmatched_reflexives_for_closed_batch(state, delayed_events, delayed_scope);
+    terminalize_unmatched_reflexives_for_closed_batch(state, closing_events, delayed_scope);
 
     // CR 603.3b (issue #770 cluster): a truly-empty batch for *this* event
     // must still surface an orphaned `pending_trigger`/`deferred_triggers`
@@ -23723,28 +25014,63 @@ fn process_collected_triggers_with_delayed_events_scoped(
 /// into ONE batch, so each controller orders them together. The delayed
 /// collector's consumed raw occurrences are recorded as for any other combined
 /// batch, so the later priority pass does not fire them a second time.
+///
+/// CR 508.2b + CR 509.2a + CR 603.3b: every other ability waiting to be put on the
+/// stack joins the batch, such as one triggered by the declaration's costs or by a
+/// player who left the game while the declaration was open.
 pub(crate) fn process_triggers_with_delayed_declaration_events(
     state: &mut GameState,
     events: &[GameEvent],
     events_out: &mut Vec<GameEvent>,
 ) -> TriggerBatchOutcome {
-    // CR 500.5 + CR 603.3b: held turn-based-action triggers (such as pre-entry
-    // mana-drain observers from the preceding step's end) join this step's
-    // declaration triggers in one APNAP batch.
-    let mut normal_pending = if should_drain_deferred_triggers_now(state) {
-        take_turn_based_action_trigger_batch(state)
-    } else {
-        Vec::new()
-    };
-    normal_pending.extend(collect_triggers_for_batch(state, events));
-    process_collected_triggers_with_delayed_events_scoped(
+    let provisional = state.payment_transaction.is_some() || state.payment_transaction_replay;
+    let held = !state.deferred_triggers.is_empty() && !should_drain_deferred_triggers_now(state);
+    if provisional || held {
+        // CR 805.10d + CR 603.3b: nothing can be put on the stack yet (a shared
+        // team's block costs are provisional until the whole block is settled), so
+        // the declaration's abilities wait for that boundary with any others.
+        let declared = collect_triggers_for_batch(state, events);
+        queue_parked_trigger_contexts(state, declared, DeferredTriggerBatchOrigin::Ordinary);
+        collect_parked_delayed_triggers_into_deferred(
+            state,
+            events,
+            DeferredTriggerBatchOrigin::Ordinary,
+        );
+        return TriggerBatchOutcome {
+            fired: true,
+            prompt: None,
+            consumed_events: Vec::new(),
+        };
+    }
+    let mut pending = withdraw_deferred(state, |_, _| true);
+    for context in &mut pending {
+        context.batch_origin = DeferredTriggerBatchOrigin::Ordinary;
+    }
+    pending.extend(collect_triggers_for_batch(state, events));
+    let mut delayed_events = events.to_vec();
+    if let Some(wait) = super::combat_damage::check_state_based_actions_before_combat_batch(
         state,
-        normal_pending,
-        events,
-        DelayedTriggerEventScope::DeclarationSettlement,
-        None,
+        &mut pending,
+        &mut delayed_events,
         events_out,
-    )
+    ) {
+        return TriggerBatchOutcome {
+            fired: true,
+            prompt: Some(wait),
+            consumed_events: Vec::new(),
+        };
+    }
+    drain_on_action_buffer(state, events_out, |state, events_out| {
+        process_collected_triggers_with_delayed_events_scoped(
+            state,
+            pending,
+            &delayed_events,
+            &delayed_events,
+            DelayedTriggerEventScope::DeclarationSettlement,
+            None,
+            events_out,
+        )
+    })
 }
 
 /// CR 603.12: True when `condition` is a reflexive coin-flip trigger
@@ -24062,6 +25388,15 @@ fn delayed_when_next_event_matches(
         .iter()
         .enumerate()
         .filter(|(_, e)| !scan.withholds(state, e) && mana_production_admits_trigger(e, ability))
+        // CR 400.7 + CR 603.7c: a watch bound to one occurrence (Ogre
+        // Geargrabber's and Stolen Uniform's "that Equipment") ignores an event
+        // about a later object that reuses its id.
+        .filter(|(_, e)| {
+            ability
+                .context
+                .delayed_watch_incarnation
+                .is_none_or(|watched| event_names_watched_occurrence(state, e, watched))
+        })
         .filter_map(|(idx, event)| {
             for (alternative, t) in alternatives.clone().enumerate() {
                 if let Some(matcher) = super::trigger_matchers::trigger_matcher(t.mode.clone()) {
@@ -24239,7 +25574,7 @@ fn check_trigger_constraint_with_ref(
         }
     }
 
-    let constraint = match &trig_def.constraint {
+    let constraint = match trig_def.constraint.as_ref() {
         Some(c) => c,
         None => return true, // No constraint — always fires
     };
@@ -24377,8 +25712,8 @@ fn check_trigger_constraint_with_ref(
             };
             comparator.evaluate(nth_in_turn as i32, *n as i32)
         }
-        // CR 716.2a: "When this Class becomes level N" — fire only at the specified level.
-        // CR 716.2d: an absent stored level reads as 1 (`GameObject::level`).
+        // CR 717.2a: "When this Class becomes level N" — fire only at the specified level.
+        // CR 717.2d: an absent stored level reads as 1 (`GameObject::level`).
         TriggerConstraint::AtClassLevel { level } => {
             source_context.is_some_and(|source| source.source_read(state).level() == *level)
         }
@@ -24483,7 +25818,7 @@ pub fn hypothetical_trigger_fireable(
     // CR 603.2-603.4: the trigger's own constraint, in hypothetical (no-event)
     // mode — the shared authority the live pipeline also uses. The source
     // context is supplied (a current snapshot of `source`) so SOURCE-sensitive
-    // constraints like `AtClassLevel` (CR 716) read the real class level; only
+    // constraints like `AtClassLevel` (CR 717) read the real class level; only
     // the triggering EVENT is withheld (`None`), so event-dependent constraints
     // stay conservatively not-fireable.
     let source_context = trigger_source_context_for_latch(state, source);
@@ -24514,7 +25849,7 @@ pub fn hypothetical_trigger_fireable(
 /// CR 603.2 + CR 603.6a + CR 603.10 + CR 611.3c + CR 608.3a + CR 110.2b: the triggered
 /// abilities of the permanent spell `entrant` itself that would trigger if it resolved and
 /// entered the battlefield now. The entry starts with its spell's controller (its
-/// `StackEntryKind::Spell` controller) and its entering face (CR 712.8c + CR 712.13: a
+/// `StackEntryKind::Spell` controller) and its entering face (CR 712.6b + CR 712.10: a
 /// spell cast transformed enters back face up; the engine keeps it front face up on the
 /// stack, so the face comes from its paid facts, as resolution reads it). Read-only:
 /// replacement effects settle the entry on a detached board (CR 614.12 + CR 707.5),
@@ -24560,7 +25895,7 @@ pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<Trigge
     else {
         return Vec::new();
     };
-    // CR 712.8c + CR 712.13 + CR 310.12b: the face it enters with, from the finalized
+    // CR 712.6b + CR 712.10 + CR 310.12b: the face it enters with, from the finalized
     // paid facts `stack::resolve_top` reads to set `enter_transformed`.
     let cast_transformed = state
         .stack_paid_facts
@@ -24622,6 +25957,64 @@ pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<Trigge
         .filter(|active| active.definition.condition.is_none())
         .map(|active| active.definition.clone())
         .collect()
+}
+
+/// Which object's additional-cost payment a trigger's "if it was kicked /
+/// bargained" asks about.
+enum PaymentSubject<'a> {
+    /// The object with the triggered ability.
+    TriggerSource,
+    /// The object the trigger event names; `None` when it can't be read.
+    EventObject(Option<&'a GameObject>),
+}
+
+/// CR 603.4 + CR 608.2k: name the object the payment question is about.
+fn payment_subject<'a>(
+    state: &'a GameState,
+    source_context: Option<&TriggerSourceContext>,
+    trigger_event: Option<&GameEvent>,
+) -> PaymentSubject<'a> {
+    let Some(event) = trigger_event else {
+        return PaymentSubject::TriggerSource;
+    };
+    match event {
+        // The stack captures the post-entry source. Recheck that same
+        // incarnation even when the card has since left and returned.
+        GameEvent::ZoneChanged {
+            object_id, record, ..
+        } => {
+            let self_entry = source_context.is_some_and(|context| {
+                record.to_zone == Zone::Battlefield
+                    && context.identity.expected_zone == Zone::Battlefield
+                    && context.identity.reference.object_id == *object_id
+                    && record.entered_incarnation == Some(context.identity.reference.incarnation)
+            });
+            if self_entry {
+                PaymentSubject::TriggerSource
+            } else {
+                PaymentSubject::EventObject(state.objects.get(object_id))
+            }
+        }
+        // "When you cast this spell": the cast spell is the source.
+        GameEvent::SpellCast { object_id, .. }
+            if source_context
+                .is_some_and(|context| context.identity.reference.object_id == *object_id) =>
+        {
+            PaymentSubject::TriggerSource
+        }
+        // CR 608.2h + CR 400.7: "that spell" is read on the stack, or as it last
+        // existed there once it has left without resolving (countered).
+        GameEvent::SpellCast { .. } => PaymentSubject::EventObject(
+            match super::targeting::triggering_spell_for_event(state, event) {
+                Some(super::targeting::TriggeringSpell::OnStack(entry)) => {
+                    state.objects.get(&entry.id)
+                }
+                Some(super::targeting::TriggeringSpell::Departed(record)) => Some(&record.object),
+                Some(super::targeting::TriggeringSpell::Gone) | None => None,
+            },
+        ),
+        _ => PaymentSubject::TriggerSource,
+    }
 }
 
 /// Evaluates the cast-payment facts carried either by the event subject or by
@@ -25081,6 +26474,17 @@ fn trigger_condition_anchors_resolvable(
             return resolve_same_attack_target_anchor(state, source_context, trigger_event)
                 .is_some();
         }
+        // CR 508.1f + CR 603.4: only a tap event that recorded its origin can
+        // say whether the permanent was being declared as an attacker.
+        Some(TriggerConditionAnchor::RecordedTapOrigin) => {
+            return matches!(
+                trigger_event,
+                Some(GameEvent::PermanentTapped {
+                    origin: Some(_),
+                    ..
+                })
+            );
+        }
         None => {}
     }
     match condition {
@@ -25182,6 +26586,18 @@ fn evaluate_trigger_condition_with_source(
                     .contains(&source.identity.reference)
             })
         }),
+        // CR 400.7 + CR 509.1g + CR 603.4: the blocker side of this combat's
+        // declaration history, tied to the source's observed incarnation. CR 506.4
+        // removal does not erase it, and a creature that entered blocking is not in
+        // it (CR 509.4).
+        TriggerCondition::SourceBlockedThisCombat => source_context.is_some_and(|source| {
+            state.combat.as_ref().is_some_and(|combat| {
+                combat
+                    .creature_blocked_attackers_this_combat
+                    .iter()
+                    .any(|pair| pair.blocker == source.identity.reference)
+            })
+        }),
         TriggerCondition::EchoDue => {
             source_context.is_some_and(|source| source.source_read(state).echo_due())
         }
@@ -25276,18 +26692,20 @@ fn evaluate_trigger_condition_with_source(
             count,
         } => attackers_declared_count(state, trigger_event, controller, source_context, subject)
             .is_some_and(|actual| comparator.evaluate(actual as i32, *count as i32)),
-        // CR 719.2: True when the source Case is unsolved and its solve condition is met.
+        // CR 603.4 + CR 720.3a: recheck the fired ability's condition, not any
+        // replacement text the permanent gained, and use its current designation.
         TriggerCondition::SolveConditionMet => source_context.is_some_and(|source| {
-            source
-                .source_read(state)
-                .case_state()
-                .is_some_and(|case_state| {
-                    !case_state.is_solved
-                        && evaluate_solve_condition(state, &case_state, controller, source)
-                })
+            !source.source_read(state).case_is_solved()
+                && source
+                    .case_state
+                    .as_ref()
+                    .and_then(|case| case.solve_condition.as_deref())
+                    .is_some_and(|condition| {
+                        evaluate_solve_condition(state, condition, controller, source)
+                    })
         }),
-        // CR 716.2a: True when the source Class is at or above the specified level.
-        // CR 716.2d: an absent stored level reads as 1 (`GameObject::level`).
+        // CR 717.2a: True when the source Class is at or above the specified level.
+        // CR 717.2d: an absent stored level reads as 1 (`GameObject::level`).
         TriggerCondition::ClassLevelGE { level } => {
             source_context.is_some_and(|source| source.source_read(state).level() >= *level)
         }
@@ -25297,6 +26715,15 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::SourceIsHarnessed => {
             source_context.is_some_and(|source| source.source_read(state).harnessed())
         }
+        // CR 702.169c + CR 720.3b: a Case's Solved triggered ability triggers
+        // only while the Case has the solved designation. An older recording
+        // was played without that condition and replays without it.
+        TriggerCondition::SourceIsSolved => match state.solved_trigger_rules {
+            SolvedTriggerRules::OnlyWhileSolved => {
+                source_context.is_some_and(|source| source.source_read(state).case_is_solved())
+            }
+            SolvedTriggerRules::AlsoWhileUnsolved => true,
+        },
         TriggerCondition::AttractionVisitRoll { min, max } => trigger_event
             .and_then(|e| match e {
                 GameEvent::AttractionVisited { roll, .. } => Some(*roll),
@@ -25423,9 +26850,9 @@ fn evaluate_trigger_condition_with_source(
                         source.source_read(state).played_from_zone().is_some()
                     })
         }
-        // CR 603.4 + CR 702.33d-f: "if it was kicked" intervening-if.
-        // ETB/LTB trigger conditions refer to the triggering zone-change
-        // object; self-referential triggers fall back to the trigger source.
+        // CR 603.4 + CR 702.33d-f + CR 702.166b: "if it / that spell was kicked"
+        // or "bargained" intervening-if. `payment_subject` picks the object asked
+        // about: the zone-change object, the cast spell, or the trigger source.
         TriggerCondition::AdditionalCostPaid {
             source,
             origin,
@@ -25437,25 +26864,8 @@ fn evaluate_trigger_condition_with_source(
             if kicker_cost.is_some() && variant.is_none() {
                 false
             } else {
-                // The stack captures the post-entry source. Recheck that same
-                // incarnation even when the card has since left and returned.
-                let other_subject = trigger_event.and_then(|event| match event {
-                    GameEvent::ZoneChanged {
-                        object_id, record, ..
-                    } => {
-                        let self_entry = source_context.is_some_and(|context| {
-                            record.to_zone == Zone::Battlefield
-                                && context.identity.expected_zone == Zone::Battlefield
-                                && context.identity.reference.object_id == *object_id
-                                && record.entered_incarnation
-                                    == Some(context.identity.reference.incarnation)
-                        });
-                        (!self_entry).then_some(*object_id)
-                    }
-                    _ => None,
-                });
-                if let Some(event_object_id) = other_subject {
-                    state.objects.get(&event_object_id).is_some_and(|object| {
+                match payment_subject(state, source_context, trigger_event) {
+                    PaymentSubject::EventObject(object) => object.is_some_and(|object| {
                         additional_cost_paid_matches(
                             *source,
                             *origin,
@@ -25466,9 +26876,8 @@ fn evaluate_trigger_condition_with_source(
                             object.additional_cost_payment_count,
                             &object.additional_cost_payments,
                         )
-                    })
-                } else {
-                    source_context.is_some_and(|source_context| {
+                    }),
+                    PaymentSubject::TriggerSource => source_context.is_some_and(|source_context| {
                         let source_read = source_context.source_read(state);
                         additional_cost_paid_matches(
                             *source,
@@ -25480,7 +26889,7 @@ fn evaluate_trigger_condition_with_source(
                             source_read.additional_cost_payment_count(),
                             &source_read.additional_cost_payments(),
                         )
-                    })
+                    }),
                 }
             }
         }
@@ -25583,7 +26992,22 @@ fn evaluate_trigger_condition_with_source(
             );
             state.damage_dealt_this_turn.iter().any(|record| {
                 damage_record_matches_dying_object(state, record, subj, trigger_event)
-                    && matches_target_filter_on_damage_record_source(state, record, source, &ctx)
+                    && (matches_target_filter_on_damage_record_source(state, record, source, &ctx)
+                        // CR 603.10a + CR 301.5a + CR 303.4b: "equipped /
+                        // enchanted creature" is read immediately before the
+                        // death. A host that died in the same event has already
+                        // been severed from the trigger source, so the live
+                        // attachment can't name it; its departure snapshot can.
+                        || (matches!(source, TargetFilter::AttachedTo)
+                            && source_context.is_some_and(|source| {
+                                damage_source_was_co_departed_host(
+                                    state,
+                                    record,
+                                    source,
+                                    subj,
+                                    trigger_event,
+                                )
+                            })))
             })
         }
         // CR 701.26 + CR 603.4: "if it's the first time [it] has become tapped this
@@ -25591,13 +27015,25 @@ fn evaluate_trigger_condition_with_source(
         // `PermanentTapped` event (not the trigger source). The ledger is incremented
         // in `observe_object_taps` before this check, so exactly-one tap reads
         // count == 1. Checked at both trigger time and resolution (CR 603.4); a later
-        // tap of the same object advances the count past 1 and the re-check fizzles.
+        // tap of the same incarnation advances its count past 1 and the re-check
+        // fizzles. CR 400.7: the count is the tapped incarnation's own
+        // (`tapped_object_ref`), so a returned permanent's taps never read a
+        // departed incarnation's history.
         TriggerCondition::FirstTimeObjectTappedThisTurn => trigger_event
-            .and_then(|e| match e {
-                GameEvent::PermanentTapped { object_id, .. } => Some(*object_id),
-                _ => None,
+            .and_then(|event| tapped_object_ref(state, event))
+            .is_some_and(|object| {
+                state.object_tap_count_this_turn.get(&object).copied() == Some(1)
+            }),
+        // CR 508.1f + CR 603.4: the tap event records why the permanent became
+        // tapped, so the resolution re-check reads the same fact however combat
+        // has moved on.
+        TriggerCondition::TappedByAttackDeclaration => matches!(
+            trigger_event,
+            Some(GameEvent::PermanentTapped {
+                origin: Some(TapOrigin::AttackDeclaration),
+                ..
             })
-            .is_some_and(|id| state.object_tap_count_this_turn.get(&id).copied() == Some(1)),
+        ),
         // CR 122.1 + CR 603.4: "if it's the first time counters have been put on
         // that creature this turn" — the intervening-if subject is the object
         // carried by the `CounterAdded` event (the creature that just received
@@ -25740,7 +27176,13 @@ fn evaluate_trigger_condition_with_source(
         // (e.g. the discarded card). The object may already have left the hand,
         // so fall back to LKI when the live object no longer matches.
         TriggerCondition::EventObjectMatchesFilter { filter } => trigger_event
-            .and_then(crate::game::targeting::extract_source_from_event)
+            // CR 305.1 + CR 603.4: a land play names the land played. The shared
+            // extractor is not widened: it also resolves `TriggeringSource`,
+            // which would change what other land-play effects refer to.
+            .and_then(|event| match event {
+                GameEvent::LandPlayed { object_id, .. } => Some(*object_id),
+                other => crate::game::targeting::extract_source_from_event(other),
+            })
             .is_some_and(|object_id| {
                 let ctx = source_context.map_or_else(FilterContext::neutral, |source| {
                     FilterContext::from_trigger_source_with_controller(source, controller)
@@ -26004,8 +27446,9 @@ fn evaluate_trigger_condition_with_source(
         // CR 122.1: "if you put a counter on a permanent this turn"
         TriggerCondition::CounterAddedThisTurn => state
             .counter_added_this_turn
+            .entries()
             .iter()
-            .any(|record| record.actor == controller),
+            .any(|entry| entry.record.actor == controller),
         // CR 603.4: "if an opponent lost life during their last turn" — check the opponent's
         // snapshotted life_lost_last_turn. True if any opponent lost life during the previous turn.
         TriggerCondition::LostLifeLastTurn => state
@@ -26044,7 +27487,7 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::SpellCastWithVariantThisTurn { variant } => {
             crate::game::restrictions::spell_cast_with_variant_this_turn(state, variant)
         }
-        // CR 725.1 + CR 603.4: the monarch check is evaluated against the player
+        // CR 726.1 + CR 603.4: the monarch check is evaluated against the player
         // the condition names. `PlayerScope::Controller` is CR 109.5's "you";
         // every other scope is an event/combat anchor resolved from the SAME
         // explicit `trigger_event` this function threads everywhere else, so the
@@ -26107,9 +27550,9 @@ fn evaluate_trigger_condition_with_source(
             );
             matches!((subject, anchor), (Some(a), Some(b)) if a == b)
         }
-        // CR 726.3: True when the controller has the initiative.
+        // CR 727.3: True when the controller has the initiative.
         TriggerCondition::IsInitiative => eval_is_initiative(state, controller),
-        // CR 725.1: True when no player holds the monarch designation.
+        // CR 726.1: True when no player holds the monarch designation.
         TriggerCondition::NoMonarch => eval_no_monarch(state),
         // CR 702.131a: True when the controller has the city's blessing.
         TriggerCondition::HasCityBlessing => eval_has_city_blessing(state, controller),
@@ -26157,7 +27600,7 @@ fn evaluate_trigger_condition_with_source(
                 source_context.is_some_and(|source| source.source_read(state).lki().tapped)
             }
         }
-        // CR 701.27g: True when the trigger source is a transformed permanent (DFC
+        // CR 701.27h: True when the trigger source is a transformed permanent (DFC
         // with its back face up). Negation wraps via `Not { Box::new(SourceIsTransformed) }`.
         TriggerCondition::SourceIsTransformed => {
             source_context.is_some_and(|source| source.source_read(state).transformed())
@@ -26525,6 +27968,131 @@ fn damage_record_source_incarnation_matches(
         })
 }
 
+/// CR 603.10a + CR 301.5a + CR 303.4b: whether `record`'s damage source is a
+/// creature that left the battlefield in the same simultaneous event as the
+/// dying object `dying` (or IS `dying` itself, e.g. Wave of Reckoning) while
+/// the trigger `source` (an Equipment / Aura) was attached to it.
+///
+/// A dies trigger looks back in time, so "equipped creature" / "enchanted
+/// creature" names the source's host immediately before the event. When that
+/// host dies alongside the victim (or kills itself),
+/// `sever_battlefield_attachment_graph_on_exit` has already cleared the live
+/// attachment, so the host is recovered from the event instead:
+///
+/// - self-damage (`record.source_id == dying`): the host snapshot IS
+///   `dying_row` itself (note `mark_simultaneous_departures` omits a departing
+///   member from its own `co_departed` list);
+/// - co-departure (`record.source_id != dying`): simultaneity comes from
+///   `dying_row.co_departed` (a host that left in an earlier, separate event is
+///   not listed), the host's departure row is matched by exact source
+///   incarnation (CR 400.7), and no battlefield re-entry of the host may sit
+///   between them;
+/// - in both cases, the host's departure `attachments` snapshot must name the
+///   source's exact incarnation.
+fn damage_source_was_co_departed_host(
+    state: &GameState,
+    record: &DamageRecord,
+    source: &TriggerSourceContext,
+    dying: ObjectId,
+    trigger_event: Option<&GameEvent>,
+) -> bool {
+    let Some(GameEvent::ZoneChanged {
+        record: dying_row, ..
+    }) = trigger_event
+    else {
+        return false;
+    };
+    if dying_row.object_id != dying || dying_row.from_zone != Some(Zone::Battlefield) {
+        return false;
+    }
+    if record.source_id == dying {
+        let incarnation_matches = record.source_incarnation.is_none_or(|incarnation| {
+            dying_row.trigger_source_context().is_some_and(|ctx| {
+                ctx.identity.reference == ObjectIncarnationRef::of(dying, incarnation)
+            })
+        });
+        return incarnation_matches
+            && dying_row
+                .attachments
+                .iter()
+                .any(|attachment| attachment.identity == Some(source.identity.reference));
+    }
+    if !dying_row.co_departed.contains(&record.source_id) {
+        return false;
+    }
+    let host_row = match record.source_incarnation {
+        Some(incarnation) => crate::types::game_state::exact_battlefield_departure_row(
+            state,
+            ObjectIncarnationRef {
+                object_id: record.source_id,
+                incarnation,
+            },
+        ),
+        None => state.zone_changes_this_turn.iter().rev().find(|row| {
+            row.object_id == record.source_id && row.from_zone == Some(Zone::Battlefield)
+        }),
+    };
+    let Some(host_row) = host_row else {
+        return false;
+    };
+    let (first, last) = if host_row.turn_zone_change_index < dying_row.turn_zone_change_index {
+        (
+            host_row.turn_zone_change_index,
+            dying_row.turn_zone_change_index,
+        )
+    } else {
+        (
+            dying_row.turn_zone_change_index,
+            host_row.turn_zone_change_index,
+        )
+    };
+    let host_reentered_between = state.zone_changes_this_turn.iter().any(|row| {
+        row.object_id == record.source_id
+            && row.to_zone == Zone::Battlefield
+            && row.turn_zone_change_index > first
+            && row.turn_zone_change_index < last
+    });
+    !host_reentered_between
+        && host_row
+            .attachments
+            .iter()
+            .any(|attachment| attachment.identity == Some(source.identity.reference))
+}
+
+/// CR 111.7 + CR 400.7 + CR 603.10a: Recover the dying object's pre-departure
+/// incarnation directly from the death event's `ZoneChangeRecord` (or the
+/// matching battlefield-departure ledger row for `CreatureDestroyed`).
+///
+/// Tokens removed by CR 704.5d cease to exist in `state.objects` before
+/// trigger collection runs, yet their `ZoneChanged` event still carries their
+/// exact pre-departure `trigger_source_context`. Reading the event record first
+/// keeps token-death triggers alive per CR 111.7 without relying on live
+/// storage.
+fn dying_object_incarnation_from_event(
+    state: &GameState,
+    object_id: ObjectId,
+    trigger_event: Option<&GameEvent>,
+) -> Option<u64> {
+    let record = match trigger_event? {
+        GameEvent::ZoneChanged {
+            object_id: event_id,
+            record,
+            ..
+        } if *event_id == object_id => Some(record.as_ref()),
+        GameEvent::CreatureDestroyed {
+            object_id: event_id,
+            ..
+        } if *event_id == object_id => state.zone_changes_this_turn.iter().rev().find(|change| {
+            change.object_id == object_id && change.from_zone == Some(Zone::Battlefield)
+        }),
+        _ => None,
+    }?;
+    record
+        .trigger_source_context()
+        .filter(|ctx| ctx.identity.reference.object_id == object_id)
+        .map(|ctx| ctx.identity.reference.incarnation)
+}
+
 pub(crate) fn damage_record_matches_dying_object(
     state: &GameState,
     record: &DamageRecord,
@@ -26537,6 +28105,11 @@ pub(crate) fn damage_record_matches_dying_object(
     let Some(recorded_incarnation) = record.target_incarnation else {
         return true;
     };
+    if let Some(departed_incarnation) =
+        dying_object_incarnation_from_event(state, object_id, trigger_event)
+    {
+        return departed_incarnation == recorded_incarnation;
+    }
     let Some(current_incarnation) = state
         .objects
         .get(&object_id)
@@ -26585,6 +28158,11 @@ pub(crate) fn exploit_record_matches_dying_object(
     let Some(recorded_incarnation) = record.sacrificed_incarnation else {
         return true;
     };
+    if let Some(departed_incarnation) =
+        dying_object_incarnation_from_event(state, object_id, trigger_event)
+    {
+        return departed_incarnation == recorded_incarnation;
+    }
     let Some(current_incarnation) = state
         .objects
         .get(&object_id)
@@ -27043,17 +28621,16 @@ fn stack_condition_for_trigger(
     }
 }
 
-/// CR 719.2: Evaluate a Case's solve condition against the current game state.
-/// Returns true when the Case is unsolved and its condition is currently met.
+/// CR 720.3a: Evaluate the "To solve" condition against the current game state.
 fn evaluate_solve_condition(
     state: &GameState,
-    cs: &crate::game::game_object::CaseState,
+    condition: &crate::types::ability::SolveCondition,
     controller: PlayerId,
     source_context: &TriggerSourceContext,
 ) -> bool {
     use crate::types::ability::SolveCondition;
 
-    match &cs.solve_condition {
+    match condition {
         SolveCondition::ObjectCount {
             filter,
             comparator,
@@ -27076,12 +28653,12 @@ fn evaluate_solve_condition(
                 .count() as i32;
             comparator.evaluate(count, *threshold as i32)
         }
-        // CR 719.3a: A general game-state solve condition is evaluated at the
+        // CR 720.3a: A general game-state solve condition is evaluated at the
         // controller's end step through the single condition
         // evaluator that powers intervening-ifs and static abilities.
         SolveCondition::Condition { condition } => {
-            // A Case's solve condition functions only while this exact Case is
-            // still present. Do not let a later same-id incarnation answer it.
+            // The condition can refer to its source. Do not let a later same-id
+            // incarnation answer it.
             match source_context.source_read(state) {
                 crate::types::game_state::TriggerSourceRead::ExactLive(source) => {
                     crate::game::layers::evaluate_condition(state, condition, controller, source.id)
@@ -27125,13 +28702,17 @@ pub(crate) fn indicated_action_limit(
 ) -> Option<Cow<'_, TriggerDefinitionRef>> {
     let key = ability.trigger_definition_ref.as_ref()?;
     let definition = ability.triggered_definition()?;
+    has_indicated_action_limit(definition).then(|| key.limit_ledger_ref(definition))
+}
+
+/// CR 603.2h: "Do this only once each turn" limits taking the indicated action.
+pub(super) fn has_indicated_action_limit(definition: &TriggerDefinition) -> bool {
     matches!(
         definition.constraint,
         Some(TriggerConstraint::OncePerTurn {
             spent_by: TriggerLimitSpend::IndicatedAction
         })
     )
-    .then(|| key.limit_ledger_ref(definition))
 }
 
 /// CR 603.2h + CR 608.2d: has this instance's controller already taken the indicated
@@ -27349,6 +28930,85 @@ fn record_trigger_fired(
         Some(&definition_ref),
         event,
     );
+}
+
+/// CR 607.2d: whether a cast trigger names the color of its linked choice ("a
+/// spell of the chosen color").
+fn reads_linked_color(trig_def: &TriggerDefinition) -> bool {
+    use crate::types::ability::ChosenColorBy;
+
+    trig_def.valid_card.as_ref().is_some_and(|filter| {
+        crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+            matches!(
+                prop,
+                FilterProp::IsChosenColor {
+                    chosen_by: ChosenColorBy::SourceLinked
+                }
+            )
+        })
+    })
+}
+
+/// CR 607.2d: whether `object` has a trigger that reads its linked color, or may
+/// have one that is suppressed now: in its base abilities (Dress Down), on the
+/// face it has while face down (CR 708.2a), or under a copy effect, which hides
+/// the abilities it overrides (CR 707.2).
+pub(crate) fn may_read_linked_color(object: &GameObject) -> bool {
+    object.layer1_copy_effect.is_some()
+        || object
+            .trigger_definitions
+            .iter_all()
+            .map(|entry| entry.definition())
+            .chain(object.base_trigger_definitions.iter())
+            .chain(
+                object
+                    .back_face
+                    .iter()
+                    .flat_map(|face| face.trigger_definitions.iter_all()),
+            )
+            .any(reads_linked_color)
+}
+
+/// CR 607.2d + CR 607.5a: match a cast trigger that names its linked color. Only
+/// the answer recorded for the ability set that supplies this occurrence counts.
+/// With no such answer (none was made, it belongs to another set, or the trigger
+/// was gained from another object) the color is undefined and nothing matches.
+/// Only the matcher sees the changed values; the ability is built from the
+/// original definition and context.
+fn match_linked_color_cast(
+    event: &GameEvent,
+    trig_def: &TriggerDefinition,
+    context: &TriggerSourceContext,
+    state: &GameState,
+    source: ObjectId,
+    definition_ref: Option<&TriggerDefinitionRef>,
+) -> bool {
+    use super::game_object::LinkedColor;
+    use super::trigger_matchers::match_spell_cast;
+
+    let Some(source) = state.objects.get(&source) else {
+        return false;
+    };
+    match source.linked_color {
+        LinkedColor::Undefined => false,
+        LinkedColor::Chosen { color, set } => {
+            if linked_play_reader(definition_ref).map(|reader| reader.characteristic_set)
+                != Some(set)
+            {
+                return false;
+            }
+            let mut context = context.clone();
+            let choices = &mut context.lki.chosen_attributes;
+            choices.retain(|choice| !matches!(choice, ChosenAttribute::Color(_)));
+            choices.push(ChosenAttribute::Color(color));
+            match_spell_cast(event, trig_def, &context, state)
+        }
+        LinkedColor::Legacy => {
+            let mut any_color = trig_def.clone();
+            any_color.valid_card = None;
+            match_spell_cast(event, &any_color, context, state)
+        }
+    }
 }
 
 /// CR 607.2a: Bind the reader to the occurrence of the characteristic
@@ -27681,7 +29341,9 @@ pub mod tests {
                 AutoInertBoard::Observer => {
                     let observer = TriggerDefinition::new(TriggerMode::AbilityTriggered {
                         cause: TriggerCause::EntersBattlefield {
-                            core_types: Vec::new(),
+                            entrant_filter: crate::types::ability::TargetFilter::Typed(
+                                crate::types::ability::TypedFilter::permanent(),
+                            ),
                             entrant: crate::types::statics::CausingObject::Any,
                         },
                         source: crate::types::triggers::CausedAbilitySource::Any,
@@ -27815,6 +29477,7 @@ pub mod tests {
                 scope: PreventionScope::CombatDamage,
                 damage_source_filter,
                 prevention_duration: Some(Duration::UntilEndOfCombat),
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             };
         let source_scoped = prevent(
             EffectScope::All,
@@ -27946,6 +29609,7 @@ pub mod tests {
             GameEvent::PermanentSacrificed {
                 object_id: ObjectId(9),
                 player_id: PlayerId(0),
+                incarnation: None,
             },
             GameEvent::CounterAdded {
                 object_id: saga,
@@ -27953,6 +29617,8 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             },
             GameEvent::ZoneChanged {
                 object_id: saga,
@@ -28002,6 +29668,7 @@ pub mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 co_entered: co_entered.to_vec(),
                 ..ZoneChangeRecord::test_minimal(
                     object_id,
@@ -28016,6 +29683,7 @@ pub mod tests {
         GameEvent::PermanentSacrificed {
             object_id,
             player_id: PlayerId(0),
+            incarnation: None,
         }
     }
 
@@ -28026,6 +29694,8 @@ pub mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 
@@ -28967,11 +30637,15 @@ pub mod tests {
         for cause in [
             TriggerCause::Any,
             TriggerCause::EntersBattlefield {
-                core_types: vec![],
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent(),
+                ),
                 entrant: CausingObject::Any,
             },
             TriggerCause::EntersBattlefield {
-                core_types: vec![],
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent(),
+                ),
                 entrant: CausingObject::OtherThanDoubler,
             },
             TriggerCause::CreatureAttacking,
@@ -29010,6 +30684,73 @@ pub mod tests {
                 "{cause:?}"
             );
         }
+    }
+
+    /// CR 603.2d + CR 109.5 + CR 110.2a: once the entering object is gone from
+    /// `objects`, an entering cause reads the controller the entrant arrived
+    /// under from its zone-change record, not the controller it left with.
+    /// Traveling Chocobo: "If a land or Bird you control entering the
+    /// battlefield causes a triggered ability of a permanent you control to
+    /// trigger, that ability triggers an additional time." Reanimate: "Put
+    /// target creature card from a graveyard onto the battlefield under your
+    /// control."
+    #[test]
+    fn entering_cause_reads_a_departed_entrants_arrival_controller() {
+        use crate::types::ability::{ControllerRef, TypeFilter, TypedFilter};
+        use crate::types::card_type::CoreType;
+        let state = setup();
+        let chocobo_cause = TriggerCause::EntersBattlefield {
+            entrant_filter: TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::AnyOf(vec![
+                    TypeFilter::Land,
+                    TypeFilter::Subtype("Bird".to_string()),
+                ]))
+                .controller(ControllerRef::You),
+            ),
+            entrant: CausingObject::Any,
+        };
+        let departed_bird = |departed_under: PlayerId, arrived_under: PlayerId| {
+            let mut record = ZoneChangeRecord {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Bird".to_string()],
+                owner: departed_under,
+                controller: departed_under,
+                ..ZoneChangeRecord::test_minimal(
+                    ObjectId(900),
+                    Some(Zone::Graveyard),
+                    Zone::Battlefield,
+                )
+            };
+            record.arrival.owner = departed_under;
+            record.arrival.controller = arrived_under;
+            GameEvent::ZoneChanged {
+                object_id: ObjectId(900),
+                from: Some(Zone::Graveyard),
+                to: Zone::Battlefield,
+                record: Box::new(record),
+            }
+        };
+        assert!(!state.objects.contains_key(&ObjectId(900)));
+        assert!(
+            trigger_cause_matches(
+                &state,
+                &chocobo_cause,
+                Some(&departed_bird(PlayerId(1), PlayerId(0))),
+                PlayerId(0),
+                ObjectId(2),
+            ),
+            "an opponent's Bird that arrived under the doubler controller's control"
+        );
+        assert!(
+            !trigger_cause_matches(
+                &state,
+                &chocobo_cause,
+                Some(&departed_bird(PlayerId(0), PlayerId(1))),
+                PlayerId(0),
+                ObjectId(2),
+            ),
+            "the doubler controller's Bird that arrived under an opponent's control"
+        );
     }
 
     #[test]
@@ -29349,6 +31090,7 @@ pub mod tests {
                     &GameEvent::PermanentSacrificed {
                         object_id: ObjectId(901),
                         player_id: PlayerId(0),
+                        incarnation: None,
                     },
                 ),
                 TriggerObservationTime::ImmediatelyBefore,
@@ -30079,6 +31821,7 @@ pub mod tests {
             state.objects.get(&watcher).expect("Watcher exists"),
         );
         let player_one_hit = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: hero,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -30091,6 +31834,7 @@ pub mod tests {
             player_one_hit.clone(),
             player_one_hit.clone(),
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: hero,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 2,
@@ -30100,6 +31844,7 @@ pub mod tests {
                 target_incarnation: None,
             },
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: other,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 3,
@@ -30109,6 +31854,7 @@ pub mod tests {
                 target_incarnation: None,
             },
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: hero,
                 target: TargetRef::Object(damaged_object),
                 amount: 4,
@@ -30143,6 +31889,7 @@ pub mod tests {
         assert_eq!(
             batches[1],
             vec![GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: hero,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 2,
@@ -30415,8 +32162,10 @@ pub mod tests {
             &mut untouched,
             Some(&GameEvent::PermanentTapped {
                 object_id: milled,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             }),
             EventContextSeedTiming::StackPush,
         );
@@ -30817,6 +32566,7 @@ pub mod tests {
             from: Some(from),
             to,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Test Object".to_string(),
                 core_types,
                 subtypes: subtypes.into_iter().map(str::to_string).collect(),
@@ -31590,6 +33340,48 @@ pub mod tests {
             stack_condition_for_trigger(&trigger, &condition),
             Some(condition)
         );
+    }
+
+    /// CR 400.7 + CR 509.1g: only the source's own incarnation on the blocker side
+    /// of this combat's history satisfies the condition.
+    #[test]
+    fn source_blocked_this_combat_reads_the_exact_blocker_incarnation() {
+        use crate::game::combat::{BlockHistoryPair, CombatState};
+
+        let mut state = setup();
+        let player = PlayerId(0);
+        let source = make_creature(&mut state, player, "Kjeldoran Home Guard", 1, 6);
+        let other = make_creature(&mut state, PlayerId(1), "Grizzly Bears", 2, 2);
+        let current = ObjectIncarnationRef::from_object(&state.objects[&source]);
+        let other = ObjectIncarnationRef::from_object(&state.objects[&other]);
+        let another = ObjectIncarnationRef::of(source, current.incarnation + 1);
+        let holds = |state: &GameState, source: Option<ObjectId>| {
+            check_trigger_condition(
+                state,
+                &TriggerCondition::SourceBlockedThisCombat,
+                player,
+                source,
+                None,
+            )
+        };
+        for (label, blocker, attacker, expected) in [
+            ("the source blocked", current, other, true),
+            ("the source was blocked", other, current, false),
+            ("another incarnation blocked", another, other, false),
+        ] {
+            state.combat = Some(CombatState {
+                creature_blocked_attackers_this_combat: [BlockHistoryPair { blocker, attacker }]
+                    .into_iter()
+                    .collect(),
+                ..CombatState::default()
+            });
+            assert_eq!(holds(&state, Some(source)), expected, "{label}");
+            assert!(!holds(&state, None), "{label}, with no source");
+        }
+        state.combat = Some(CombatState::default());
+        assert!(!holds(&state, Some(source)), "a new combat");
+        state.combat = None;
+        assert!(!holds(&state, Some(source)), "outside combat");
     }
 
     #[test]
@@ -32497,6 +34289,7 @@ pub mod tests {
             std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(trigger);
 
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: attacker,
                 target,
                 amount: 2,
@@ -33877,6 +35670,7 @@ pub mod tests {
             from: None,
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Test Token".to_string(),
                 core_types,
                 subtypes: subtypes.into_iter().map(str::to_string).collect(),
@@ -34345,6 +36139,7 @@ pub mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -34363,6 +36158,7 @@ pub mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -36124,6 +37920,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -40888,6 +42687,20 @@ pub mod tests {
         (state, a, b, group, events)
     }
 
+    /// A recurring "whenever ... changes zones this turn" watcher, which is
+    /// offered every occurrence of a batch.
+    fn watch_every_zone_change(state: &mut GameState) {
+        let source = state.delayed_triggers[0].source_id;
+        let latched = trigger_source_context_for_latch(state, &state.objects[&source]);
+        state.delayed_triggers[0].ability.trigger_source = Some(latched);
+        state.delayed_triggers[0].condition = DelayedTriggerCondition::WheneverEvent {
+            trigger: Box::new(crate::types::ability::TriggerDefinition::new(
+                crate::types::triggers::TriggerMode::ChangesZone,
+            )),
+            expiry: crate::types::ability::WheneverEventExpiry::EndOfTurn,
+        };
+    }
+
     /// CR 603.2c + CR 603.7b: offer only previously unclaimed occurrences.
     #[test]
     fn all_collectors_handoff_skips_a_claimed_departure_and_fires_the_fresh_one() {
@@ -40922,20 +42735,55 @@ pub mod tests {
         assert!(matches!(event, GameEvent::ZoneChanged { object_id, .. } if *object_id == b));
     }
 
-    /// CR 603.7b: the shared seam does not collect an unpinned duration watcher.
+    /// CR 603.6c + CR 603.7b: a claim that hides departures from delayed
+    /// triggers offers them to every installed watcher, once.
     #[test]
-    fn shared_all_collectors_handoff_does_not_fire_an_unpinned_watcher() {
+    fn all_but_entries_handoff_offers_departures_to_every_watcher() {
         let (mut state, _, _, group, events) = handoff_fixture();
+        watch_every_zone_change(&mut state);
+        for _ in 0..2 {
+            mark_logical_zone_events_consumed_before_priority_for(
+                &mut state,
+                &group,
+                &events,
+                EntryOccurrenceCollector::Owner,
+                ConsumedTriggerEventScope::AllCollectors,
+                DelayedDepartureHandoff::AllButEntries,
+            );
+            assert_eq!(state.deferred_triggers.len(), 2);
+        }
+    }
+
+    /// CR 603.7b: a resumed owner's entries have their own single offer, so
+    /// the departure claim offers the departure only.
+    #[test]
+    fn all_but_entries_handoff_leaves_battlefield_entries_to_their_own_offer() {
+        let (mut state, a, _, _, _) = handoff_fixture();
+        watch_every_zone_change(&mut state);
+        let entrant = create_object(
+            &mut state,
+            CardId(99),
+            PlayerId(0),
+            "Entrant".to_string(),
+            Zone::Hand,
+        );
+        let mut group = allocate_logical_zone_change_group(
+            &mut state,
+            &ZoneChangeAnnouncement::all(&[a, entrant], Zone::Graveyard),
+        );
+        let mut events = vec![];
+        crate::game::zones::move_to_zone(&mut state, a, Zone::Graveyard, &mut events);
+        crate::game::zones::move_to_zone(&mut state, entrant, Zone::Battlefield, &mut events);
+        group.append_delivery_events(&events).unwrap();
         mark_logical_zone_events_consumed_before_priority_for(
             &mut state,
             &group,
             &events,
             EntryOccurrenceCollector::Owner,
             ConsumedTriggerEventScope::AllCollectors,
-            DelayedDepartureHandoff::PinnedOnly,
+            DelayedDepartureHandoff::AllButEntries,
         );
-        assert!(state.deferred_triggers.is_empty());
-        assert_eq!(state.delayed_triggers.len(), 1);
+        assert_eq!(state.deferred_triggers.len(), 1);
     }
 
     #[test]
@@ -41209,6 +43057,7 @@ pub mod tests {
                         collective: true,
                     },
                     filter: TargetFilter::TriggeringPlayer,
+                    direction: crate::types::ability::TapStateChange::Tap,
                 },
                 scale: None,
                 payer: TargetFilter::TriggeringPlayer,
@@ -41298,6 +43147,7 @@ pub mod tests {
         });
 
         let hit = |target: ObjectId| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: watcher,
             target: TargetRef::Object(target),
             amount: 2,
@@ -41558,6 +43408,163 @@ pub mod tests {
         );
     }
 
+    /// One source with an unbatched trigger under `constraint`, the candidate a
+    /// collection pass matched for it, and the event that candidate is judged
+    /// against.
+    fn doubling_candidate(
+        state: &mut GameState,
+        constraint: TriggerConstraint,
+    ) -> (MatchedTrigger, GameEvent) {
+        let controller = PlayerId(0);
+        let source = make_creature(state, controller, "Doubled watcher", 1, 1);
+        let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZone);
+        trigger.constraint = Some(constraint.clone());
+        {
+            let source_object = state.objects.get_mut(&source).expect("source exists");
+            std::sync::Arc::make_mut(&mut source_object.base_trigger_definitions).push(trigger);
+            source_object.materialize_base_trigger_definitions();
+        }
+        let source_context =
+            trigger_source_context_for_latch(state, state.objects.get(&source).unwrap());
+        let definition_ref = state.objects[&source].trigger_definition_ref(
+            state.objects[&source]
+                .trigger_definitions
+                .iter_all()
+                .next()
+                .expect("materialized trigger exists"),
+        );
+        let event = GameEvent::ZoneChanged {
+            object_id: source,
+            from: Some(Zone::Battlefield),
+            to: Zone::Graveyard,
+            record: Box::new(state.objects[&source].snapshot_for_zone_change(
+                source,
+                Some(Zone::Battlefield),
+                Zone::Graveyard,
+            )),
+        };
+        let mut ability = ResolvedAbility::new(
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            Vec::new(),
+            source,
+            controller,
+        );
+        ability.set_trigger_source_recursive(source_context);
+        let matched = MatchedTrigger {
+            trig_idx: 0,
+            // An unsplit definition is its own limit-ledger key.
+            ledger_ref: Some(definition_ref.clone()),
+            definition_ref: Some(definition_ref),
+            pending: PendingTrigger {
+                source_id: source,
+                controller,
+                condition: None,
+                ability: Box::new(ability),
+                timestamp: 0,
+                target_constraints: Vec::new(),
+                distribute: None,
+                trigger_event: Some(event.clone()),
+                modal: None,
+                mode_abilities: Vec::new(),
+                description: None,
+                may_trigger_origin: None,
+                subject_match_count: None,
+                damage_total: None,
+                die_result: None,
+                provenance: None,
+            },
+            trigger_events: vec![event.clone()],
+            causes: Vec::new(),
+            batched: false,
+            constraint: Some(constraint),
+        };
+        (matched, event)
+    }
+
+    /// CR 603.2d: two doublers each add a firing to an admitted firing of an
+    /// ability that "triggers only twice each turn". The additional firings
+    /// are admitted against, and spend, the ability's own ledger: one fits
+    /// under the cap, the other does not. No queued context keeps the cap.
+    #[test]
+    fn additional_firings_spend_an_explicit_firing_cap() {
+        let mut state = setup();
+        let (matched, event) =
+            doubling_candidate(&mut state, TriggerConstraint::MaxTimesPerTurn { max: 2 });
+        let key = matched.ledger_ref.clone().expect("ledger key");
+        let mut session = TriggerCollectionSession::transactional(
+            TriggerCollectionOverlay::default(),
+            Vec::new(),
+        );
+        assert!(session.record_match(&mut state, &matched, &event));
+        let original = PendingTriggerContext::admitted(matched, &event);
+        assert!(
+            original.firing_cap.is_some(),
+            "a capped admission carries its cap to the doubling decision"
+        );
+        let mut pending = vec![original.clone()];
+
+        admit_additional_firings(
+            &mut state,
+            &mut session,
+            &mut pending,
+            vec![original.clone(), original],
+        );
+
+        assert_eq!(pending.len(), 2, "the cap of two admits one more firing");
+        assert_eq!(
+            state.trigger_fire_counts_this_turn.get(&key),
+            Some(&2),
+            "the admitted additional firing spends the shared ledger"
+        );
+        assert!(
+            pending.iter().all(|context| context.firing_cap.is_none()),
+            "the cap is consumed by the doubling decision"
+        );
+    }
+
+    /// CR 603.2d: a first-event qualifier ("for the first time each turn")
+    /// decides whether the event qualifies, not how many times the ability
+    /// triggers for it, so every additional firing of a qualifying event is
+    /// queued.
+    #[test]
+    fn additional_firings_of_a_first_event_qualifier_are_not_capped() {
+        let mut state = setup();
+        let (matched, event) = doubling_candidate(
+            &mut state,
+            TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::Triggering,
+            },
+        );
+        let key = matched.ledger_ref.clone().expect("ledger key");
+        let mut session = TriggerCollectionSession::transactional(
+            TriggerCollectionOverlay::default(),
+            Vec::new(),
+        );
+        assert!(session.record_match(&mut state, &matched, &event));
+        let original = PendingTriggerContext::admitted(matched, &event);
+        assert!(
+            original.firing_cap.is_none(),
+            "a qualifier is not a firing cap"
+        );
+        let mut pending = vec![original.clone()];
+
+        admit_additional_firings(
+            &mut state,
+            &mut session,
+            &mut pending,
+            vec![original.clone(), original],
+        );
+
+        assert_eq!(pending.len(), 3, "both additional firings are queued");
+        assert!(
+            state.triggers_fired_this_turn.contains(&key),
+            "the original firing spent the first-event qualifier"
+        );
+    }
+
     #[test]
     fn transactional_per_opponent_admission_rechecks_already_matched_candidates() {
         let mut state = setup();
@@ -41582,6 +43589,7 @@ pub mod tests {
                 .expect("materialized trigger exists"),
         );
         let event = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: opponent,
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -42415,7 +44423,7 @@ pub mod tests {
         assert!(output
             .iter()
             .any(|e| matches!(e, GameEvent::StackPushed { object_id, .. } if *object_id == entry)));
-        // CR 800.4a / CR 724.1a: departure and ending the turn can retire
+        // CR 800.4a / CR 725.1a: departure and ending the turn can retire
         // construction without a failed-target decision. Neither owns that receipt.
         for departing in [Some(P0), Some(PlayerId(2)), None] {
             let mut cleanup = state.clone();
@@ -43701,6 +45709,7 @@ pub mod tests {
         process_triggers(
             &mut state,
             &[GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: froghemoth,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 2,
@@ -44635,6 +46644,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -44653,6 +46663,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -44735,6 +46746,7 @@ pub mod tests {
             from: Some(Zone::Hand),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Bird".to_string(),
                 core_types: vec![CoreType::Creature],
                 keywords: vec![Keyword::Flying],
@@ -44783,6 +46795,7 @@ pub mod tests {
                                 reveal: true,
                                 cardinality:
                                     crate::types::ability::ObjectSelectionCardinality::SINGLE,
+                                choice_count: None,
                             },
                         )
                         .sub_ability(
@@ -44872,6 +46885,7 @@ pub mod tests {
                         AbilityDefinition::new(
                             AbilityKind::Database,
                             Effect::Token {
+                                attack_requirement: None,
                                 enters_blocking: None,
                                 name: "Illusion".to_string(),
                                 power: crate::types::ability::PtValue::Quantity(
@@ -45522,24 +47536,39 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             }],
         );
         pending.collect(
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             }],
         );
 
+        let tapped_key = tapped_object_ref(
+            &state,
+            &GameEvent::PermanentTapped {
+                object_id: tapped,
+                player: None,
+                caused_by: None,
+                incarnation: None,
+                origin: None,
+            },
+        )
+        .expect("a tap event names its object");
         assert_eq!(
             pending
                 .staged_state_for_test(&state)
                 .object_tap_count_this_turn
-                .get(&tapped),
+                .get(&tapped_key),
             Some(&2),
             "the later pending-payment event must see the earlier staged collector write"
         );
@@ -45551,7 +47580,7 @@ pub mod tests {
 
         let mut deferred = Vec::new();
         pending.commit_into(&mut state, &mut deferred);
-        assert_eq!(state.object_tap_count_this_turn.get(&tapped), Some(&2));
+        assert_eq!(state.object_tap_count_this_turn.get(&tapped_key), Some(&2));
         assert_eq!(deferred.len(), 1);
         assert_eq!(deferred[0].pending.source_id, ward_target);
 
@@ -45562,15 +47591,18 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: cancelled_tap,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             }],
         );
         drop(cancelled);
         assert!(
             !state
                 .object_tap_count_this_turn
-                .contains_key(&cancelled_tap),
+                .keys()
+                .any(|key| key.object_id == cancelled_tap),
             "cancelling the activation by dropping its session must discard collector writes"
         );
     }
@@ -46270,6 +48302,7 @@ pub mod tests {
         let event = GameEvent::CreatureDestroyed {
             object_id: dying_creature,
             source_id: None,
+            incarnation: None,
         };
 
         // Matching source + matching dying creature → true
@@ -46295,6 +48328,7 @@ pub mod tests {
         let wrong_event = GameEvent::CreatureDestroyed {
             object_id: ObjectId(88),
             source_id: None,
+            incarnation: None,
         };
         assert!(!check_trigger_condition(
             &state,
@@ -46351,6 +48385,7 @@ pub mod tests {
         let other_only_event = GameEvent::CreatureDestroyed {
             object_id: other_only_victim,
             source_id: None,
+            incarnation: None,
         };
         assert!(!check_trigger_condition(
             &state,
@@ -46403,6 +48438,7 @@ pub mod tests {
         let event = GameEvent::CreatureDestroyed {
             object_id: dying_creature,
             source_id: None,
+            incarnation: None,
         };
 
         // Same incarnation still on the battlefield → the record is its own → true.
@@ -46440,6 +48476,42 @@ pub mod tests {
         );
     }
 
+    /// CR 508.1f + CR 603.4: the leaf reads the origin the tap event recorded.
+    /// An event that recorded none, or isn't a tap, makes the condition
+    /// unanswerable, so `Not` can't turn it into a firing trigger.
+    #[test]
+    fn tapped_by_attack_declaration_needs_a_recorded_origin() {
+        let state = setup();
+        let declared = TriggerCondition::TappedByAttackDeclaration;
+        let not_declared = TriggerCondition::Not {
+            condition: Box::new(declared.clone()),
+        };
+        let tap = |origin| GameEvent::PermanentTapped {
+            object_id: ObjectId(42),
+            player: None,
+            caused_by: None,
+            incarnation: None,
+            origin,
+        };
+        let non_tap = GameEvent::CreatureDestroyed {
+            object_id: ObjectId(42),
+            source_id: None,
+            incarnation: None,
+        };
+        for (event, expected_declared, expected_not) in [
+            (tap(Some(TapOrigin::AttackDeclaration)), true, false),
+            (tap(Some(TapOrigin::CostOrEffect)), false, true),
+            (tap(None), false, false),
+            (non_tap, false, false),
+        ] {
+            let holds = |condition: &TriggerCondition| {
+                check_trigger_condition(&state, condition, PlayerId(0), None, Some(&event))
+            };
+            assert_eq!(holds(&declared), expected_declared, "{event:?}");
+            assert_eq!(holds(&not_declared), expected_not, "{event:?}");
+        }
+    }
+
     /// CR 701.26 + CR 603.4: `FirstTimeObjectTappedThisTurn` holds only when the
     /// tapped object (carried by the `PermanentTapped` event) has become tapped
     /// exactly once this turn (ledger == 1). A second tap (== 2) fails the
@@ -46451,9 +48523,12 @@ pub mod tests {
         let condition = TriggerCondition::FirstTimeObjectTappedThisTurn;
         let event = GameEvent::PermanentTapped {
             object_id: tapped,
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
+        let key = tapped_object_ref(&state, &event).expect("a tap event names its object");
 
         // No taps recorded yet → false.
         assert!(!check_trigger_condition(
@@ -46465,7 +48540,7 @@ pub mod tests {
         ));
 
         // First tap (count == 1) → true.
-        state.object_tap_count_this_turn.insert(tapped, 1);
+        state.object_tap_count_this_turn.insert(key, 1);
         assert!(check_trigger_condition(
             &state,
             &condition,
@@ -46475,7 +48550,7 @@ pub mod tests {
         ));
 
         // Second tap of the same object this turn (count == 2) → false.
-        state.object_tap_count_this_turn.insert(tapped, 2);
+        state.object_tap_count_this_turn.insert(key, 2);
         assert!(!check_trigger_condition(
             &state,
             &condition,
@@ -46485,11 +48560,13 @@ pub mod tests {
         ));
 
         // A different object's tap event with no ledger entry → false.
-        state.object_tap_count_this_turn.insert(tapped, 1);
+        state.object_tap_count_this_turn.insert(key, 1);
         let other_event = GameEvent::PermanentTapped {
             object_id: ObjectId(99),
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
         assert!(!check_trigger_condition(
             &state,
@@ -46503,6 +48580,7 @@ pub mod tests {
         let non_tap = GameEvent::CreatureDestroyed {
             object_id: tapped,
             source_id: None,
+            incarnation: None,
         };
         assert!(!check_trigger_condition(
             &state,
@@ -46522,6 +48600,47 @@ pub mod tests {
         ));
     }
 
+    /// CR 400.7: the tap history is the tapped incarnation's own. A tap stamped
+    /// with a departed incarnation of the same storage id neither counts for nor
+    /// reads as the returned object's tap.
+    #[test]
+    fn first_tap_history_is_kept_per_incarnation() {
+        let mut state = setup();
+        let condition = TriggerCondition::FirstTimeObjectTappedThisTurn;
+        let tap = |incarnation| GameEvent::PermanentTapped {
+            object_id: ObjectId(42),
+            player: None,
+            caused_by: None,
+            incarnation: Some(incarnation),
+            origin: None,
+        };
+        let first_time = |state: &GameState, event: &GameEvent| {
+            check_trigger_condition(state, &condition, PlayerId(0), None, Some(event))
+        };
+
+        observe_object_taps(&mut state, &[tap(1)]);
+        assert!(
+            first_time(&state, &tap(1)),
+            "reach: the old object's first tap"
+        );
+        assert!(
+            !first_time(&state, &tap(2)),
+            "the returned object has no recorded tap yet"
+        );
+        observe_object_taps(&mut state, &[tap(2)]);
+        assert!(
+            first_time(&state, &tap(2)),
+            "the returned object's first tap is its first, not the old object's second"
+        );
+        assert_eq!(
+            state
+                .object_tap_count_this_turn
+                .get(&ObjectIncarnationRef::of(ObjectId(42), 1)),
+            Some(&1),
+            "the old object's count is kept"
+        );
+    }
+
     /// CR 701.26: `observe_object_taps` increments the per-object tap-count ledger
     /// once per `PermanentTapped` event in the batch — the single chokepoint that
     /// makes combat, effect, and crew taps all count.
@@ -46533,23 +48652,42 @@ pub mod tests {
         let events = vec![
             GameEvent::PermanentTapped {
                 object_id: a,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
             GameEvent::PermanentTapped {
                 object_id: b,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
             GameEvent::PermanentTapped {
                 object_id: a,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
         ];
         observe_object_taps(&mut state, &events);
-        assert_eq!(state.object_tap_count_this_turn.get(&a).copied(), Some(2));
-        assert_eq!(state.object_tap_count_this_turn.get(&b).copied(), Some(1));
+        let key = |event| tapped_object_ref(&state, event).expect("a tap event names its object");
+        assert_eq!(
+            state
+                .object_tap_count_this_turn
+                .get(&key(&events[0]))
+                .copied(),
+            Some(2)
+        );
+        assert_eq!(
+            state
+                .object_tap_count_this_turn
+                .get(&key(&events[1]))
+                .copied(),
+            Some(1)
+        );
     }
 
     /// CR 701.26 + CR 122.1 + CR 603.4: the collector session owns the
@@ -46564,13 +48702,17 @@ pub mod tests {
         let events = vec![
             GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
             GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
             GameEvent::CounterAdded {
                 object_id: countered,
@@ -46578,6 +48720,8 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             },
             GameEvent::CounterAdded {
                 object_id: countered,
@@ -46585,13 +48729,17 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             },
         ];
 
         TriggerCollectionSession::new(TriggerCollectionOverlay::default())
             .prepare(&mut state, &events);
 
-        assert_eq!(state.object_tap_count_this_turn.get(&tapped), Some(&2));
+        let tapped_key =
+            tapped_object_ref(&state, &events[0]).expect("a tap event names its object");
+        assert_eq!(state.object_tap_count_this_turn.get(&tapped_key), Some(&2));
         assert_eq!(
             state
                 .object_counter_placement_count_this_turn
@@ -46628,6 +48776,7 @@ pub mod tests {
 
         // Creature owned by P0 deals combat damage to P0 (its owner) → true.
         let to_owner = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: creature,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -46646,6 +48795,7 @@ pub mod tests {
 
         // Same creature deals combat damage to P1 (not its owner) → false.
         let to_non_owner = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: creature,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -46664,6 +48814,7 @@ pub mod tests {
 
         // Object recipient → false (owner is a player, never an object).
         let to_object = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: creature,
             target: TargetRef::Object(beast),
             amount: 2,
@@ -46813,6 +48964,7 @@ pub mod tests {
         let event = GameEvent::CreatureDestroyed {
             object_id: victim,
             source_id: None,
+            incarnation: None,
         };
 
         assert!(check_trigger_condition(
@@ -46826,6 +48978,7 @@ pub mod tests {
         let wrong_victim = GameEvent::CreatureDestroyed {
             object_id: ObjectId(99),
             source_id: None,
+            incarnation: None,
         };
         assert!(!check_trigger_condition(
             &state,
@@ -47051,6 +49204,7 @@ pub mod tests {
 
         // Trigger event: Maarika dealt damage to creature A (the event target).
         let event_a = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: maarika,
             target: TargetRef::Object(creature_a),
             amount: 2,
@@ -47100,6 +49254,7 @@ pub mod tests {
         // And the event-target binding is per-event: with the trigger event
         // pointing at creature B (which took excess), the same condition is TRUE.
         let event_b = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: maarika,
             target: TargetRef::Object(creature_b),
             amount: 5,
@@ -47369,7 +49524,7 @@ pub mod tests {
 
     #[test]
     fn test_no_monarch_trigger_condition() {
-        // CR 725.1: NoMonarch is true only when no player holds the monarch.
+        // CR 726.1: NoMonarch is true only when no player holds the monarch.
         let mut state = setup();
         let source = ObjectId(10);
         let condition = TriggerCondition::NoMonarch;
@@ -47431,7 +49586,7 @@ pub mod tests {
         }
     }
 
-    /// CR 725.1 + CR 109.5: the controller subject is CR 109.5's "you".
+    /// CR 726.1 + CR 109.5: the controller subject is CR 109.5's "you".
     #[test]
     fn is_monarch_controller_subject_reads_the_ability_controller() {
         let (mut state, source) = monarch_setup();
@@ -47458,7 +49613,7 @@ pub mod tests {
         ));
     }
 
-    /// CR 725.1 + CR 508.5 + CR 603.4: the defending-player subject reads the
+    /// CR 726.1 + CR 508.5 + CR 603.4: the defending-player subject reads the
     /// player the TRIGGERING creature is attacking, not the ability controller.
     ///
     /// Revert-failing: an arm that ignores `player` and calls
@@ -47597,6 +49752,7 @@ pub mod tests {
             player: PlayerScope::ScopedPlayer,
         };
         let life_changed = |player_id: PlayerId| GameEvent::LifeChanged {
+            position: Default::default(),
             player_id,
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -47758,7 +49914,7 @@ pub mod tests {
         assert!(!check(&state, &guard, None));
     }
 
-    /// CR 725.1: vacancy and identity stay distinct predicates after the
+    /// CR 726.1: vacancy and identity stay distinct predicates after the
     /// subject axis is added.
     #[test]
     fn monarch_vacancy_and_identity_remain_distinct_cr_725_1() {
@@ -48206,8 +50362,10 @@ pub mod tests {
         move_to_zone(&mut state, subject, Zone::Graveyard, &mut Vec::new());
         let event = GameEvent::PermanentTapped {
             object_id: subject,
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
 
         assert!(check_trigger_condition_with_source(
@@ -48337,6 +50495,7 @@ pub mod tests {
             Some(&source_context),
             Some(&definition_ref),
             &GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -1,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -48737,7 +50896,7 @@ pub mod tests {
         ));
     }
 
-    // === CR 701.27g + CR 708.2: Source-state predicates (Transformed/FaceUp/FaceDown) ===
+    // === CR 701.27h + CR 708.2: Source-state predicates (Transformed/FaceUp/FaceDown) ===
 
     #[test]
     fn source_is_transformed_fires_when_object_transformed() {
@@ -48794,7 +50953,7 @@ pub mod tests {
         ));
     }
 
-    /// CR 701.27g: a live source answers `SourceIsTransformed` through
+    /// CR 701.27h: a live source answers `SourceIsTransformed` through
     /// `transform::is_transformed_permanent`, so a modal double-faced card back face up is a
     /// transformed permanent and a front-face-up one with both flags set is not. Synthetic:
     /// `SourceIsTransformed` has no parser producer; the nearest printed reader of
@@ -49334,6 +51493,7 @@ pub mod tests {
     fn extract_target_skips_mass_phase_out_permanents_you_control() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You)),
+            scope: crate::types::ability::EffectScope::All,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -49354,6 +51514,7 @@ pub mod tests {
         ] {
             let effect = Effect::PhaseOut {
                 target: TargetFilter::Typed(TypedFilter::creature().controller(controller)),
+                scope: crate::types::ability::EffectScope::All,
             };
             assert!(
                 extract_target_filter_from_effect(&effect).is_none(),
@@ -49367,6 +51528,7 @@ pub mod tests {
     fn extract_target_keeps_targeted_phase_out_creature() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -49384,6 +51546,7 @@ pub mod tests {
                     .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
                     .controller(ControllerRef::You),
             ),
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -49423,6 +51586,7 @@ pub mod tests {
             scope: crate::types::ability::PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -49443,6 +51607,7 @@ pub mod tests {
             scope: crate::types::ability::PreventionScope::CombatDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -49462,6 +51627,7 @@ pub mod tests {
             scope: crate::types::ability::PreventionScope::CombatDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -50931,7 +53097,8 @@ pub mod tests {
         trig_def.constraint = Some(TriggerConstraint::OnlyDuringYourMainPhase);
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(42),
+            vehicle_id: Some(ObjectId(42)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(42), 1)),
             creatures: vec![ObjectId(5)],
         };
         assert!(check_trigger_constraint(
@@ -50954,7 +53121,8 @@ pub mod tests {
         trig_def.constraint = Some(TriggerConstraint::OnlyDuringYourMainPhase);
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(42),
+            vehicle_id: Some(ObjectId(42)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(42), 1)),
             creatures: vec![ObjectId(5)],
         };
         assert!(check_trigger_constraint(
@@ -50977,7 +53145,8 @@ pub mod tests {
         trig_def.constraint = Some(TriggerConstraint::OnlyDuringYourMainPhase);
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(42),
+            vehicle_id: Some(ObjectId(42)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(42), 1)),
             creatures: vec![ObjectId(5)],
         };
         assert!(!check_trigger_constraint(
@@ -51002,7 +53171,8 @@ pub mod tests {
         trig_def.constraint = Some(TriggerConstraint::OnlyDuringYourMainPhase);
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(42),
+            vehicle_id: Some(ObjectId(42)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(42), 1)),
             creatures: vec![ObjectId(5)],
         };
         assert!(!check_trigger_constraint(
@@ -51026,6 +53196,7 @@ pub mod tests {
         trig_def.constraint = Some(TriggerConstraint::OncePerOpponentPerTurn);
 
         let opponent_life_loss = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: opponent,
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -51067,6 +53238,7 @@ pub mod tests {
         ));
 
         let controller_life_loss = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: controller,
             amount: -3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -51609,6 +53781,7 @@ pub mod tests {
                 has_x_in_cost: true,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -51636,6 +53809,7 @@ pub mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -51664,6 +53838,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -51682,6 +53857,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -51713,6 +53889,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -51731,6 +53908,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -51760,6 +53938,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -51778,6 +53957,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -51796,6 +53976,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -51825,6 +54006,7 @@ pub mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -56285,6 +58467,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -56964,6 +59149,7 @@ pub mod tests {
         contexts.push(candidate(&mut state, "(a) accepted", &|_| {}));
         contexts.push(candidate(&mut state, "(b) unless_pay", &|pending| {
             pending.ability.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Mana {
                     cost: crate::types::mana::ManaCost::zero(),
                 },
@@ -58814,6 +61000,7 @@ pub mod tests {
                 // not); stamped as the resolving-effect placement the
                 // doc's Amass-army sibling row describes.
                 cause: crate::types::proposed_event::CounterCause::ResolvingEffect,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -59074,8 +61261,11 @@ pub mod tests {
         // The coin-keep prompt is the pause this helper's coin-flip caller leaves behind.
         state.waiting_for = WaitingFor::CoinFlipKeepChoice {
             player: PlayerId(0),
-            results: vec![true, false],
-            keep_count: 1,
+            sets: vec![vec![
+                crate::types::ability::CoinFlipResult::Won,
+                crate::types::ability::CoinFlipResult::Lost,
+            ]],
+            call: None,
         };
         (state, events)
     }
@@ -59106,8 +61296,10 @@ pub mod tests {
         let victim = make_creature(&mut state, PlayerId(1), "Tapped victim", 2, 2);
         let events = vec![GameEvent::PermanentTapped {
             object_id: victim,
+            player: None,
             caused_by: Some(tapper),
             incarnation: None,
+            origin: None,
         }];
 
         state.waiting_for = if settled {
@@ -59317,6 +61509,7 @@ pub mod tests {
     #[test]
     fn pr625_c1_same_event_groups_auto_order_pre_feature_preserved() {
         let event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -59363,12 +61556,14 @@ pub mod tests {
     #[test]
     fn pr625_c2_distinct_event_auto_orders_even_when_loop_detection_off() {
         let ev_a = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
             damage_source: Default::default(),
         });
         let ev_b = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -59586,12 +61781,14 @@ pub mod tests {
     #[test]
     fn pr625_c0_sibling_mutable_distinct_event_prompts_even_on() {
         let ev_a = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
             damage_source: Default::default(),
         });
         let ev_b = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -59952,6 +62149,9 @@ pub mod tests {
             state.waiting_for = WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -60041,6 +62241,9 @@ pub mod tests {
             state.waiting_for = WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -60132,6 +62335,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));
@@ -60233,6 +62437,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));
@@ -60331,6 +62536,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -60578,6 +62786,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -60724,7 +62935,7 @@ pub mod tests {
             fixed_affected_set: None,
             modifications: vec![ContinuousModification::AddKeyword {
                 keyword: Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::Cost {
                         generic: 0,
                         shards: vec![],
@@ -60736,7 +62947,9 @@ pub mod tests {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: "Jhoira".to_string(),
+            public_source_name: Default::default(),
             bound_actor: None,
         };
         state.transient_continuous_effects.push_back(grant.clone());
@@ -60800,7 +63013,7 @@ pub mod tests {
                 (
                     id,
                     Keyword::Suspend {
-                        count: 0,
+                        count: crate::types::keywords::SuspendCount::Fixed(0),
                         cost: ManaCost::generic(1),
                     },
                 )
@@ -61061,7 +63274,7 @@ pub mod tests {
         // A printed Suspend card carries the keyword and the two triggers that
         // `synthesize_suspend` gives every printed Suspend card (CR 702.62a).
         let suspend = Keyword::Suspend {
-            count: 4,
+            count: crate::types::keywords::SuspendCount::Fixed(4),
             cost: ManaCost::generic(1),
         };
         let mut face = crate::types::card::CardFace {
@@ -61188,9 +63401,10 @@ pub mod tests {
     ///
     /// The transient grants a keyword, so every off-zone keyword gather on this
     /// board checks its liveness and is `ContextDependent`: in each scope frame
-    /// the first query gathers in the `Pending` arm of
-    /// `collect_applicable_off_zone_keyword_effects` and every later query in its
-    /// `ContextDependent` arm, both reading the frame's one source list.
+    /// the first gather runs in the `Pending` arm of
+    /// `gather_shared_keyword_effects`, a narrower gather then answers whether a
+    /// trigger keyword can be granted, and every later query runs in the
+    /// `ContextDependent` arm, all three reading the frame's one source list.
     /// `off_zone_keyword_scopes_during` records each frame's walks
     /// (`off_zone_static_source_scan_count`) and tallies.
     ///
@@ -61221,7 +63435,7 @@ pub mod tests {
                 .any(|keyword| keyword.kind() == KeywordKind::Suspend)
         };
         let suspend = Keyword::Suspend {
-            count: 0,
+            count: crate::types::keywords::SuspendCount::Fixed(0),
             cost: ManaCost::generic(1),
         };
 
@@ -61641,6 +63855,121 @@ pub mod tests {
         assert_eq!(reconciled, expected);
     }
 
+    /// Trigger collection asks once per scope whether an off-zone card can gain
+    /// a keyword with an off-zone trigger. Sedris grants unearth and Viral
+    /// Spawning's own static flashback; neither has one, so no card is queried.
+    /// Unnatural Speed's haste makes the scope's gather context-dependent, and
+    /// still no card is queried. A query per card would raise `matched` above 1.
+    #[test]
+    fn trigger_collection_asks_once_whether_off_zone_cards_can_gain_a_trigger_keyword() {
+        use crate::game::off_zone_characteristics::{
+            effective_off_zone_keywords, off_zone_keyword_scopes_during,
+        };
+        use crate::game::scenario::GameScenario;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let sedris = scenario
+            .add_creature_from_oracle(
+                PlayerId(0),
+                "Sedris, the Traitor King",
+                5,
+                5,
+                "Each creature card in your graveyard has unearth {2}{B}. ({2}{B}: Return the \
+                 card to the battlefield. The creature gains haste. Exile it at the beginning of \
+                 the next end step or if it would leave the battlefield. Unearth only as a \
+                 sorcery.)",
+            )
+            .id();
+        let speed = scenario
+            .add_spell_to_hand_from_oracle(
+                PlayerId(0),
+                "Unnatural Speed",
+                true,
+                "Target creature gains haste until end of turn.",
+            )
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let isamaru = scenario
+            .add_creature_to_graveyard(PlayerId(0), "Isamaru, Hound of Konda", 2, 2)
+            .id();
+        let runeclaw = scenario
+            .add_creature_to_graveyard(PlayerId(0), "Runeclaw Bear", 2, 2)
+            .id();
+        let spawning = scenario
+            .add_spell_to_graveyard(PlayerId(0), "Viral Spawning", false)
+            .from_oracle_text(
+                "Create a 3/3 green Phyrexian Beast creature token with toxic 1. (Players dealt \
+                 combat damage by it also get a poison counter.)\nCorrupted — As long as an \
+                 opponent has three or more poison counters and this card is in your graveyard, \
+                 it has flashback {2}{G}. (You may cast this card from your graveyard for its \
+                 flashback cost. Then exile it.)",
+            )
+            .id();
+        let grizzly = scenario
+            .add_creature_to_exile(PlayerId(0), "Grizzly Bears", 2, 2)
+            .id();
+        let mut runner = scenario.build();
+        let state = runner.state().clone();
+        let cards = [
+            (isamaru, Zone::Graveyard),
+            (runeclaw, Zone::Graveyard),
+            (spawning, Zone::Graveyard),
+            (grizzly, Zone::Exile),
+        ];
+        for (id, zone) in cards {
+            assert_eq!(state.objects[&id].zone, zone, "reach-guard");
+        }
+        assert!(
+            effective_off_zone_keywords(&state, isamaru)
+                .iter()
+                .any(|keyword| keyword.kind() == KeywordKind::Unearth),
+            "reach-guard: Sedris's grant is live"
+        );
+        assert!(
+            !state.objects[&spawning].base_static_definitions.is_empty(),
+            "reach-guard: Viral Spawning has a static of its own"
+        );
+
+        runner.cast(speed).target_object(sedris).resolve();
+        let hasted = runner.state().clone();
+        assert!(
+            hasted.objects[&sedris].has_keyword(&Keyword::Haste),
+            "reach-guard: Unnatural Speed resolved"
+        );
+
+        // `(matched, fills, hits, context_fall_opens, unmatched)` of each scope.
+        for (label, mut state, expected) in [
+            ("no transient", state, (1, 1, 0, 0, 0)),
+            ("haste until end of turn", hasted, (1, 0, 0, 1, 0)),
+        ] {
+            let mut sources = Vec::new();
+            for frames in [
+                off_zone_keyword_scopes_during(|| reconcile_off_zone_keyword_triggers(&mut state)),
+                off_zone_keyword_scopes_during(|| sources = off_zone_trigger_source_caches(&state)),
+            ] {
+                let counts: Vec<_> = frames
+                    .iter()
+                    .map(|frame| frame.counts)
+                    .map(|c| {
+                        (
+                            c.matched,
+                            c.fills,
+                            c.hits,
+                            c.context_fall_opens,
+                            c.unmatched,
+                        )
+                    })
+                    .collect();
+                assert_eq!(counts, [expected], "{label}: one question, no card query");
+            }
+            assert!(sources.iter().all(|cache| cache.source_ids.is_empty()));
+            for (id, _) in cards {
+                assert!(!holds_keyword_companion(&state, id), "{label}");
+            }
+        }
+    }
+
     /// Whether `id` holds at least one keyword-companion trigger entry.
     fn holds_keyword_companion(state: &GameState, id: ObjectId) -> bool {
         state.objects[&id]
@@ -61816,6 +64145,109 @@ pub mod tests {
         );
     }
 
+    /// A keyword with exile triggers still reaches an exiled card whose own static
+    /// grants it, and one whose granter chose it. The grants are constructed: no
+    /// printed static grants suspend, recover or gravestorm. The nearest printed
+    /// shapes are Viral Spawning (its own static gives it flashback) and
+    /// Greymond, Avacyn's Stalwart ("Humans you control have each of the chosen
+    /// abilities.").
+    #[test]
+    fn own_static_and_chosen_trigger_keywords_reach_their_off_zone_card() {
+        use crate::types::object_map::sweep_test_support::assert_sweep_matches_reference;
+
+        type Grant<'a> = &'a dyn Fn(&mut GameState, ObjectId);
+
+        let suspend = || Keyword::Suspend {
+            count: crate::types::keywords::SuspendCount::Fixed(0),
+            cost: ManaCost::generic(1),
+        };
+        let own_static = |state: &mut GameState, recipient: ObjectId| {
+            let recipient = state.objects.get_mut(&recipient).unwrap();
+            std::sync::Arc::make_mut(&mut recipient.base_static_definitions).push(
+                StaticDefinition::continuous()
+                    .affected(TargetFilter::SelfRef)
+                    .modifications(vec![ContinuousModification::AddKeyword {
+                        keyword: suspend(),
+                    }]),
+            );
+        };
+        let chosen_keyword = |state: &mut GameState, recipient: ObjectId| {
+            let source = make_creature(state, PlayerId(0), "Keyword Granter", 1, 1);
+            let source = state.objects.get_mut(&source).unwrap();
+            source
+                .chosen_attributes
+                .push(ChosenAttribute::Keyword(suspend()));
+            source.static_definitions.push(
+                StaticDefinition::continuous()
+                    .affected(TargetFilter::SpecificObject { id: recipient })
+                    .modifications(vec![ContinuousModification::AddChosenKeyword]),
+            );
+        };
+        let grants: [(&str, Grant<'_>); 2] = [
+            ("own static", &own_static),
+            ("chosen keyword", &chosen_keyword),
+        ];
+        for (label, grant) in grants {
+            let mut state = setup();
+            let recipient = off_zone_test_card(&mut state, 0, Zone::Exile);
+            let bystander = off_zone_test_card(&mut state, 1, Zone::Exile);
+            grant(&mut state, recipient);
+
+            let granted = |id| granted_keyword_triggers_in_zone(&state, &state.objects[&id]).len();
+            assert_eq!(
+                (granted(recipient), granted(bystander)),
+                (2, 0),
+                "reach-guard, {label}: CR 702.62a gives suspend two exile triggers"
+            );
+            assert_eq!(
+                trigger_source_ids_for_zone(&state, Zone::Exile),
+                [recipient],
+                "{label}"
+            );
+            let (actual, _) = assert_sweep_matches_reference(
+                &state,
+                &[recipient],
+                reconcile_off_zone_keyword_triggers,
+                reference_reconcile_off_zone_keyword_triggers,
+            );
+            assert!(holds_keyword_companion(&actual, recipient), "{label}");
+            assert!(!holds_keyword_companion(&actual, bystander), "{label}");
+        }
+    }
+
+    /// Once its grant has ended, a card that holds only half of a companion, the
+    /// producing grant or the trigger entry, is still reconciled. Fails if
+    /// either half of `has_keyword_companion` is dropped.
+    #[test]
+    fn a_card_holding_half_a_companion_is_still_reconciled() {
+        use crate::types::object_map::sweep_test_support::assert_sweep_matches_reference;
+
+        let mut state = setup();
+        let grant_only = off_zone_test_card(&mut state, 0, Zone::Exile);
+        let entry_only = off_zone_test_card(&mut state, 1, Zone::Exile);
+        let granters = [grant_only, entry_only]
+            .map(|id| grant_off_zone_trigger_keywords(&mut state, None, Some(id)));
+        reconcile_off_zone_keyword_triggers(&mut state);
+        for id in [grant_only, entry_only] {
+            assert!(holds_keyword_companion(&state, id), "reach-guard");
+        }
+        for granter in granters {
+            let granter = state.objects.get_mut(&granter).unwrap();
+            granter.static_definitions = Default::default();
+        }
+        let card = state.objects.get_mut(&grant_only).unwrap();
+        card.trigger_definitions = Default::default();
+        let card = state.objects.get_mut(&entry_only).unwrap();
+        card.trigger_occurrence_state = Default::default();
+
+        assert_sweep_matches_reference(
+            &state,
+            &[grant_only, entry_only],
+            reconcile_off_zone_keyword_triggers,
+            reference_reconcile_off_zone_keyword_triggers,
+        );
+    }
+
     /// A permanent transient grant of `keyword` to `recipient` from `source`.
     fn transient_keyword_grant(
         id: u64,
@@ -61838,7 +64270,9 @@ pub mod tests {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: "Keyword Granter".to_string(),
+            public_source_name: Default::default(),
             bound_actor: None,
         }
     }
@@ -61872,7 +64306,7 @@ pub mod tests {
                 source,
                 suspended,
                 Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::generic(1),
                 },
             ));
@@ -61952,7 +64386,7 @@ pub mod tests {
                 fixed_affected_set: None,
                 modifications: vec![ContinuousModification::AddKeyword {
                     keyword: Keyword::Suspend {
-                        count: 0,
+                        count: crate::types::keywords::SuspendCount::Fixed(0),
                         cost: ManaCost::default(),
                     },
                 }],
@@ -61961,7 +64395,9 @@ pub mod tests {
                 end_permission: None,
                 granting_object: None,
                 duration_event_source: None,
+                chosen_direction: None,
                 source_name: "Grant source".to_string(),
+                public_source_name: Default::default(),
                 bound_actor: None,
             });
 
@@ -62039,6 +64475,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -62098,7 +64537,7 @@ pub mod tests {
                     fixed_affected_set: None,
                     modifications: vec![ContinuousModification::AddKeyword {
                         keyword: Keyword::Suspend {
-                            count: 0,
+                            count: crate::types::keywords::SuspendCount::Fixed(0),
                             cost: ManaCost::Cost {
                                 generic: 0,
                                 shards: vec![],
@@ -62110,7 +64549,9 @@ pub mod tests {
                     end_permission: None,
                     granting_object: None,
                     duration_event_source: None,
+                    chosen_direction: None,
                     source_name: "Jhoira of the Ghitu".to_string(),
+                    public_source_name: Default::default(),
                     bound_actor: None,
                 },
             );
@@ -63010,7 +65451,7 @@ pub mod tests {
             Keyword::DoubleTeam,
             Keyword::Soulbond,
             Keyword::Suspend {
-                count: 1,
+                count: crate::types::keywords::SuspendCount::Fixed(1),
                 cost: ManaCost::default(),
             },
             Keyword::Afflict(1),
@@ -63024,12 +65465,7 @@ pub mod tests {
         ]
     }
 
-    /// Item-5 (`fire_time_conditions_read_projected_resource`, resource.rs) only
-    /// scans an object's own `trigger_definitions` — it does NOT scan the
-    /// runtime-GRANTED keyword triggers that
-    /// `KeywordTriggerInstaller::triggers_for` synthesizes (those are produced
-    /// on-the-fly by `synthesize_granted_keyword_triggers` during trigger
-    /// collection and never land on `trigger_definitions`). This test pins the
+    /// This test pins the
     /// EXACT set of granted-keyword synthesized fire-time conditions that the
     /// item-5 classifier (`trigger_condition_reads_projected_resource`, whose
     /// `Axes` walk fails CLOSED — see `Axes::CONSERVATIVE`) flags as reading a
@@ -63113,9 +65549,8 @@ pub mod tests {
         assert_eq!(
             flagged, expected,
             "granted-keyword conditions flagged as projected-reading changed. If a NEW \
-             keyword appears, verify whether it is a GENUINE projected read (extend \
-             fire_time_conditions_read_projected_resource, item-5 in resource.rs, to scan \
-             granted-keyword defs) or another fail-closed false positive; if one \
+             keyword appears, verify whether it is a GENUINE projected read \
+             or another fail-closed false positive; if one \
              DISAPPEARS, confirm the classifier/builder change is intended."
         );
     }
@@ -65982,6 +68417,7 @@ pub mod tests {
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         crate::game::engine::apply_as_current(
@@ -67988,18 +70424,11 @@ pub mod tests {
             // from the initial board, and the member itself is still in its
             // origin zone at the later consultation pause (approvals precede
             // delivery).
-            match carrier {
-                LogicalZoneProductionCarrier::ChangeZone => assert_eq!(
-                    state.objects[&early].zone,
-                    Zone::Graveyard,
-                    "{carrier:?} staged approvals precede delivery: the graveyard member supplies the immediately-before occurrence while still in its origin zone"
-                ),
-                LogicalZoneProductionCarrier::BatchDelivery => assert_eq!(
-                    state.objects[&early].zone,
-                    Zone::Battlefield,
-                    "{carrier:?} sequential delivery moves the early member before the later pause"
-                ),
-            }
+            assert_eq!(
+                state.objects[&early].zone,
+                Zone::Graveyard,
+                "{carrier:?} staged approvals precede delivery: the graveyard member supplies the immediately-before occurrence while still in its origin zone"
+            );
             assert!(
                 matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
                 "{carrier:?} positive reach guard: two material Moved redirects surface the CR 616.1 production prompt"
@@ -71284,10 +73713,19 @@ mod milled_observer_life_gain_tests {
                 "unless_pay",
                 edited(|def| {
                     def.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: AbilityCost::Tap,
                         payer: TargetFilter::Controller,
                     })
                 }),
+            ),
+            (
+                "condition",
+                edited(|def| def.condition = Some(TriggerCondition::LostLife)),
+            ),
+            (
+                "constraint",
+                edited(|def| def.constraint = Some(TriggerConstraint::OncePerGame)),
             ),
             (
                 "MilledOnce",
@@ -71747,5 +74185,1267 @@ mod zone_change_latch_cut_tests {
         });
         assert!(saprolings(&state).is_empty(), "reach: every Saproling died");
         assert!(!visits.iter().any(|(id, _)| saps.contains(id)));
+    }
+}
+
+#[cfg(test)]
+mod legacy_object_tap_tally_restore_tests {
+    use super::*;
+    use crate::game::deck_loading::DeckEntry;
+    use crate::game::effects::deal_damage::{
+        game_has_damage_history_reader, game_has_history_reader, HistoryReaderProbe,
+    };
+    use crate::game::zones::create_object;
+    use crate::types::ability::{
+        ContinuousModification, DamageKindFilter, Duration, StaticCondition, StaticDefinition,
+    };
+    use crate::types::card::CardFace;
+    use crate::types::game_state::{PlayerDeckPool, ZoneChangeRecord};
+    use crate::types::identifiers::{CardId, LEGACY_INCARNATION};
+    use std::sync::Arc;
+
+    const TURN: u32 = 3;
+
+    fn board() -> GameState {
+        let mut state = GameState::new_two_player(42);
+        state.turn_number = TURN;
+        state
+    }
+
+    /// An object in `zone`; on the battlefield, there since an earlier turn.
+    fn object_in(state: &mut GameState, zone: Zone) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(state.next_object_id),
+            PlayerId(0),
+            "Permanent".to_string(),
+            zone,
+        );
+        if zone == Zone::Battlefield {
+            state.objects.get_mut(&id).unwrap().entered_battlefield_turn = Some(TURN - 1);
+        }
+        id
+    }
+
+    fn live(state: &GameState, id: ObjectId) -> ObjectIncarnationRef {
+        ObjectIncarnationRef::of(id, state.objects[&id].incarnation)
+    }
+
+    fn legacy(id: ObjectId) -> ObjectIncarnationRef {
+        ObjectIncarnationRef::of(id, LEGACY_INCARNATION)
+    }
+
+    fn save_count(state: &mut GameState, id: ObjectId, count: u32) {
+        state.object_tap_count_this_turn.insert(legacy(id), count);
+    }
+
+    /// CR 400.7: `id` left the battlefield and returned this turn as a new
+    /// object. Returns the departed incarnation.
+    fn blink(state: &mut GameState, id: ObjectId) -> u64 {
+        let object = state.objects.get_mut(&id).unwrap();
+        let departed = object.incarnation;
+        object.incarnation = departed + 1;
+        object.entered_battlefield_turn = Some(TURN);
+        state
+            .zone_changes_this_turn
+            .push_back(ZoneChangeRecord::test_minimal(
+                id,
+                Some(Zone::Battlefield),
+                Zone::Exile,
+            ));
+        departed
+    }
+
+    /// A retained trigger event naming a tap of `id`.
+    fn carry_tap(state: &mut GameState, id: ObjectId, incarnation: Option<u64>) {
+        state
+            .current_trigger_events
+            .push(GameEvent::PermanentTapped {
+                object_id: id,
+                player: None,
+                caused_by: None,
+                incarnation,
+                origin: None,
+            });
+    }
+
+    /// Captain America, Living Legend's condition shape.
+    fn first_tap_trigger() -> TriggerDefinition {
+        TriggerDefinition::new(TriggerMode::Taps)
+            .condition(TriggerCondition::FirstTimeObjectTappedThisTurn)
+    }
+
+    /// A permanent with a first-tap reader as a live trigger.
+    fn add_reader(state: &mut GameState) {
+        let id = object_in(state, Zone::Battlefield);
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .trigger_definitions
+            .push(first_tap_trigger());
+    }
+
+    fn reads(state: &GameState) -> TapTallyObservability {
+        TapTallyObservability::of(state, None)
+    }
+
+    /// Both restore stages with no rehydration between them (the
+    /// `Immediate` restore policy).
+    fn restore_now(state: &mut GameState) -> Result<(), PersistedRestoreError> {
+        let unattributed = restore_legacy_object_tap_tally(state);
+        settle_unattributed_legacy_tap_counts(state, unattributed, None)
+    }
+
+    fn tally(state: &GameState) -> Vec<(ObjectIncarnationRef, u32)> {
+        let mut entries: Vec<_> = state
+            .object_tap_count_this_turn
+            .iter()
+            .map(|(key, &count)| (*key, count))
+            .collect();
+        entries.sort_unstable();
+        entries
+    }
+
+    /// Row 1, P1 (a): on the battlefield since an earlier turn, so every
+    /// counted tap is the live object's, whatever the count.
+    #[test]
+    fn continuity_since_an_earlier_turn_rekeys_the_whole_count_to_live() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        save_count(&mut state, id, 2);
+        restore_now(&mut state).expect("P1 restores");
+        assert_eq!(tally(&state), vec![(live(&state, id), 2)]);
+    }
+
+    /// Row 1, P1 (b): entered this turn, but the id never left the
+    /// battlefield this turn, so no earlier incarnation was tapped.
+    #[test]
+    fn continuity_without_a_departure_rekeys_to_live() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        state.objects.get_mut(&id).unwrap().entered_battlefield_turn = Some(TURN);
+        save_count(&mut state, id, 1);
+        carry_tap(&mut state, id, None);
+        restore_now(&mut state).expect("P1 restores");
+        assert_eq!(tally(&state), vec![(live(&state, id), 1)]);
+    }
+
+    /// Row 2, P2: after a blink one counted tap, named by a retained event
+    /// for the departed incarnation, belongs to that departed incarnation.
+    #[test]
+    fn sole_tap_rekeys_to_the_incarnation_the_event_names() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        let departed = blink(&mut state, id);
+        save_count(&mut state, id, 1);
+        carry_tap(&mut state, id, Some(departed));
+        restore_now(&mut state).expect("P2 restores");
+        assert_eq!(
+            tally(&state),
+            vec![(ObjectIncarnationRef::of(id, departed), 1)]
+        );
+    }
+
+    /// B3: continuity holds, but a retained event names an earlier
+    /// incarnation, so the count is not given to the live one. One tap goes to
+    /// the named incarnation (row 2); two are ambiguous and, with a reader,
+    /// refuse (row 4).
+    #[test]
+    fn an_event_naming_another_incarnation_defeats_continuity() {
+        for (count, expected) in [(1, Ok(())), (2, Err(()))] {
+            let mut state = board();
+            add_reader(&mut state);
+            let id = object_in(&mut state, Zone::Battlefield);
+            let earlier = state.objects[&id].incarnation;
+            state.objects.get_mut(&id).unwrap().incarnation = earlier + 1;
+            save_count(&mut state, id, count);
+            carry_tap(&mut state, id, Some(earlier));
+            let result = restore_now(&mut state);
+            assert_eq!(result.is_ok(), expected.is_ok(), "count {count}");
+            if result.is_ok() {
+                assert_eq!(
+                    tally(&state),
+                    vec![(ObjectIncarnationRef::of(id, earlier), 1)]
+                );
+            }
+        }
+    }
+
+    /// An event with no stamped incarnation names the live object
+    /// (`tapped_object_ref`'s fallback), so it is evidence for P2.
+    #[test]
+    fn an_unstamped_event_is_evidence_for_the_live_incarnation() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        blink(&mut state, id);
+        save_count(&mut state, id, 1);
+        carry_tap(&mut state, id, None);
+        restore_now(&mut state).expect("P2 restores");
+        assert_eq!(tally(&state), vec![(live(&state, id), 1)]);
+    }
+
+    /// Events naming two incarnations prove no sole tap, even for a count of
+    /// one: with a reader the save is refused.
+    #[test]
+    fn conflicting_evidence_is_not_a_sole_tap() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        let departed = blink(&mut state, id);
+        save_count(&mut state, id, 1);
+        carry_tap(&mut state, id, Some(departed));
+        carry_tap(&mut state, id, None);
+        assert_eq!(
+            restore_now(&mut state),
+            Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
+        );
+    }
+
+    /// Row 3: an object off the battlefield with no retained evidence is
+    /// dropped, even with a reader in the game.
+    #[test]
+    fn a_departed_object_without_evidence_is_dropped_with_a_reader() {
+        let mut state = board();
+        add_reader(&mut state);
+        assert_eq!(reads(&state), TapTallyObservability::Read, "reach: reader");
+        let id = object_in(&mut state, Zone::Graveyard);
+        save_count(&mut state, id, 2);
+        restore_now(&mut state).expect("row 3 restores");
+        assert!(state.object_tap_count_this_turn.is_empty());
+    }
+
+    /// Row 4: a blinked permanent with no evidence and a reader in the game
+    /// refuses, and nothing changes.
+    #[test]
+    fn an_ambiguous_count_with_a_reader_refuses_and_changes_nothing() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        blink(&mut state, id);
+        save_count(&mut state, id, 1);
+        let before = tally(&state);
+        assert_eq!(
+            restore_now(&mut state),
+            Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
+        );
+        assert_eq!(tally(&state), before);
+    }
+
+    /// Row 5: the same ambiguity with no reader, for an undoable manual mana
+    /// tap, keeps the whole count on the live key so the undo can withdraw it.
+    #[test]
+    fn an_unread_ambiguous_count_of_a_tracked_tap_is_kept_on_live() {
+        let mut state = board();
+        let id = object_in(&mut state, Zone::Battlefield);
+        let departed = blink(&mut state, id);
+        state.lands_tapped_for_mana.insert(PlayerId(0), vec![id]);
+        carry_tap(&mut state, id, Some(departed));
+        save_count(&mut state, id, 2);
+        assert_eq!(reads(&state), TapTallyObservability::Unread);
+        restore_now(&mut state).expect("row 5 restores");
+        assert_eq!(tally(&state), vec![(live(&state, id), 2)]);
+        assert_eq!(retractable_tap_key(&state, id), Some(live(&state, id)));
+    }
+
+    /// Row 6: the same ambiguity with no reader and no undoable tap is dropped.
+    #[test]
+    fn an_unread_ambiguous_count_is_dropped() {
+        let mut state = board();
+        let id = object_in(&mut state, Zone::Battlefield);
+        let departed = blink(&mut state, id);
+        carry_tap(&mut state, id, Some(departed));
+        save_count(&mut state, id, 2);
+        restore_now(&mut state).expect("row 6 restores");
+        assert!(state.object_tap_count_this_turn.is_empty());
+    }
+
+    /// A tracked id whose object is gone neither panics nor counts as tracked.
+    #[test]
+    fn a_tracked_id_with_no_object_is_ignored() {
+        let mut state = board();
+        let id = ObjectId(9_999);
+        state.lands_tapped_for_mana.insert(PlayerId(0), vec![id]);
+        save_count(&mut state, id, 1);
+        restore_now(&mut state).expect("row 3 restores");
+        assert!(state.object_tap_count_this_turn.is_empty());
+    }
+
+    /// A current-format tally is left alone, and a second pass is a no-op.
+    #[test]
+    fn current_format_is_untouched_and_recovery_is_idempotent() {
+        let mut state = board();
+        add_reader(&mut state);
+        let id = object_in(&mut state, Zone::Battlefield);
+        let other = object_in(&mut state, Zone::Battlefield);
+        state
+            .object_tap_count_this_turn
+            .insert(live(&state, other), 1);
+        let current = tally(&state);
+        restore_now(&mut state).expect("no-op");
+        assert_eq!(tally(&state), current);
+
+        save_count(&mut state, id, 1);
+        restore_now(&mut state).expect("P1 restores");
+        let once = tally(&state);
+        assert_eq!(once.len(), 2, "reach: the legacy entry was rekeyed");
+        restore_now(&mut state).expect("second pass");
+        assert_eq!(tally(&state), once);
+    }
+
+    /// "{T}: Add {C}."
+    fn tap_mana_ability() -> AbilityDefinition {
+        AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: crate::types::ManaProduction::Colorless {
+                    count: QuantityExpr::Fixed { value: 1 },
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Tap)
+    }
+
+    fn set_core_types(state: &mut GameState, id: ObjectId, types: Vec<CoreType>) {
+        let object = state.objects.get_mut(&id).unwrap();
+        object.card_types.core_types = types.clone();
+        object.base_card_types.core_types = types;
+    }
+
+    fn exposure(state: &GameState, id: ObjectId) -> ManaTapUndoExposure {
+        mana_tap_undo_exposure(state, id)
+    }
+
+    /// Counts one activation of `def` of `id` in the per-turn ledger, as a
+    /// mana ability's completion does (no journal record).
+    fn count_unjournaled_activation(state: &mut GameState, id: ObjectId, def: &AbilityDefinition) {
+        let key = crate::game::restrictions::ability_usage_key_for_definition(id, def);
+        *state.activated_abilities_this_turn.entry(key).or_insert(0) += 1;
+    }
+
+    /// Journals one non-mana activation of `id` with its ledger count, as the
+    /// stack placement does.
+    fn count_journaled_activation(state: &mut GameState, id: ObjectId, def: &AbilityDefinition) {
+        count_unjournaled_activation(state, id, def);
+        let record =
+            crate::game::casting::capture_activation_record_from(state, PlayerId(0), id, None, &[])
+                .expect("the source exists");
+        state
+            .abilities_activated_this_turn_by_player
+            .entry(PlayerId(0))
+            .or_default()
+            .push_back(record);
+    }
+
+    /// U1 + U2 + U3: a plain creature cannot have had a manual mana tap; a land
+    /// (intrinsic ability, CR 305.6), a `{T}` mana ability (CR 605.1a), and a
+    /// printed land that is no longer a land (CR 205.1a) can. A mana ability
+    /// without a `{T}` cost does not tap the object.
+    #[test]
+    fn mana_tap_undo_exposure_reads_lands_and_tap_mana_abilities() {
+        let mut state = board();
+        let creature = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, creature, vec![CoreType::Creature]);
+        assert_eq!(exposure(&state, creature), ManaTapUndoExposure::Impossible);
+
+        let land = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, land, vec![CoreType::Land]);
+        assert_eq!(exposure(&state, land), ManaTapUndoExposure::Possible);
+
+        let dork = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, dork, vec![CoreType::Creature]);
+        Arc::make_mut(&mut state.objects.get_mut(&dork).unwrap().abilities)
+            .push(tap_mana_ability());
+        assert_eq!(exposure(&state, dork), ManaTapUndoExposure::Possible);
+
+        let printed_dork = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, printed_dork, vec![CoreType::Creature]);
+        Arc::make_mut(&mut state.objects.get_mut(&printed_dork).unwrap().base_abilities)
+            .push(tap_mana_ability());
+        assert_eq!(
+            exposure(&state, printed_dork),
+            ManaTapUndoExposure::Possible,
+            "a printed {{T}} mana ability the object has lost"
+        );
+
+        // Blood Pet: "Sacrifice this creature: Add {B}."
+        let blood_pet = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, blood_pet, vec![CoreType::Creature]);
+        let sacrifice_mana = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: crate::types::ManaProduction::Fixed {
+                    colors: vec![crate::types::mana::ManaColor::Black],
+                    contribution: crate::types::ability::ManaContribution::Base,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Sacrifice(SacrificeCost::count(
+            TargetFilter::SelfRef,
+            1,
+        )));
+        assert!(crate::game::mana_abilities::is_mana_ability(
+            &sacrifice_mana
+        ));
+        Arc::make_mut(&mut state.objects.get_mut(&blood_pet).unwrap().abilities)
+            .push(sacrifice_mana);
+        assert_eq!(exposure(&state, blood_pet), ManaTapUndoExposure::Impossible);
+
+        let former_land = object_in(&mut state, Zone::Battlefield);
+        set_core_types(&mut state, former_land, vec![CoreType::Land]);
+        state
+            .objects
+            .get_mut(&former_land)
+            .unwrap()
+            .card_types
+            .core_types = vec![CoreType::Enchantment];
+        assert_eq!(exposure(&state, former_land), ManaTapUndoExposure::Possible);
+    }
+
+    /// U4: a ledger activation with no journal record is a mana activation,
+    /// whatever its description, live or departed, and with or without the
+    /// object; a journaled activation, or a surplus on another id, is not.
+    #[test]
+    fn mana_tap_undo_exposure_reads_unjournaled_activations() {
+        let undescribed = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        )
+        .cost(AbilityCost::Tap);
+        assert_eq!(undescribed.description, None, "reach: undescribed");
+
+        let mut state = board();
+        let id = object_in(&mut state, Zone::Battlefield);
+        let other = object_in(&mut state, Zone::Battlefield);
+        Arc::make_mut(&mut state.objects.get_mut(&id).unwrap().abilities).push(undescribed.clone());
+        count_journaled_activation(&mut state, id, &undescribed);
+        assert_eq!(
+            exposure(&state, id),
+            ManaTapUndoExposure::Impossible,
+            "a journaled non-mana activation"
+        );
+
+        count_unjournaled_activation(&mut state, id, &tap_mana_ability());
+        assert_eq!(exposure(&state, id), ManaTapUndoExposure::Possible);
+        assert_eq!(
+            exposure(&state, other),
+            ManaTapUndoExposure::Impossible,
+            "a surplus on another id"
+        );
+
+        // The undescribed key of an ended grant, beside a present undescribed
+        // non-mana ability that was never activated.
+        let mut state = board();
+        let id = object_in(&mut state, Zone::Battlefield);
+        Arc::make_mut(&mut state.objects.get_mut(&id).unwrap().abilities).push(undescribed);
+        count_unjournaled_activation(&mut state, id, &tap_mana_ability());
+        assert_eq!(exposure(&state, id), ManaTapUndoExposure::Possible);
+
+        // Departed: the count migrated at the zone exit.
+        let mut state = board();
+        let id = object_in(&mut state, Zone::Graveyard);
+        let key =
+            crate::game::restrictions::ability_usage_key_for_definition(id, &tap_mana_ability());
+        state
+            .departed_activated_abilities_this_turn
+            .insert((key, 1), 1);
+        assert_eq!(exposure(&state, id), ManaTapUndoExposure::Possible);
+
+        // No object left with the id.
+        let mut state = board();
+        let gone = ObjectId(9_999);
+        count_unjournaled_activation(&mut state, gone, &tap_mana_ability());
+        assert_eq!(exposure(&state, gone), ManaTapUndoExposure::Possible);
+    }
+
+    /// U5: the count-exactness gate on both proofs. An exposed object's count
+    /// is attributed only while the incarnation is tapped, and with tap
+    /// evidence only for a count of one; an unexposed object keeps the
+    /// round-2 attribution.
+    #[test]
+    fn exposed_counts_are_attributed_only_when_the_board_proves_them() {
+        let id = ObjectId(7);
+        let live = ObjectIncarnationRef::of(id, 2);
+        let departed = 1;
+        let facts = |exposure, count, tapped: Option<ObjectIncarnationRef>, evidence: &[u64]| {
+            LegacyTapEntryFacts {
+                count,
+                exposure,
+                on_battlefield: Some(live),
+                tapped_on_battlefield: tapped,
+                continuous_on_battlefield: Some(live),
+                evidence: evidence.iter().copied().collect(),
+                tracked: None,
+            }
+        };
+        use ManaTapUndoExposure::{Impossible, Possible};
+        let rows = [
+            (
+                "unexposed, untapped",
+                facts(Impossible, 1, None, &[]),
+                LegacyTapEvidence::Proven(live),
+            ),
+            (
+                "exposed, untapped",
+                facts(Possible, 1, None, &[]),
+                LegacyTapEvidence::Ambiguous,
+            ),
+            (
+                "exposed, tapped, no evidence",
+                facts(Possible, 3, Some(live), &[]),
+                LegacyTapEvidence::Proven(live),
+            ),
+            (
+                "exposed, tapped, marker, one tap",
+                facts(Possible, 1, Some(live), &[live.incarnation]),
+                LegacyTapEvidence::Proven(live),
+            ),
+            (
+                "exposed, tapped, marker, two taps",
+                facts(Possible, 2, Some(live), &[live.incarnation]),
+                LegacyTapEvidence::Ambiguous,
+            ),
+            (
+                "exposed, untapped, carried event",
+                facts(Possible, 1, None, &[live.incarnation]),
+                LegacyTapEvidence::Ambiguous,
+            ),
+        ];
+        for (row, facts, expected) in rows {
+            assert_eq!(facts.evidence(id), expected, "{row}");
+        }
+
+        // P2 to a departed incarnation.
+        let sole_tap = |exposure| LegacyTapEntryFacts {
+            count: 1,
+            exposure,
+            on_battlefield: Some(live),
+            tapped_on_battlefield: Some(live),
+            continuous_on_battlefield: None,
+            evidence: [departed].into_iter().collect(),
+            tracked: None,
+        };
+        assert_eq!(
+            sole_tap(Impossible).evidence(id),
+            LegacyTapEvidence::Proven(ObjectIncarnationRef::of(id, departed))
+        );
+        assert_eq!(
+            sole_tap(Possible).evidence(id),
+            LegacyTapEvidence::Ambiguous
+        );
+    }
+
+    /// U6: an exposed, untapped land's count goes to the reader-gated
+    /// settle: refused with a reader, kept on live for an undoable mana tap,
+    /// and dropped otherwise. An unexposed object on the same board is
+    /// attributed as before.
+    #[test]
+    fn an_exposed_untapped_count_is_settled_by_the_reader() {
+        for (reader, tracked) in [(true, false), (false, true), (false, false)] {
+            let mut state = board();
+            if reader {
+                add_reader(&mut state);
+            }
+            let land = object_in(&mut state, Zone::Battlefield);
+            set_core_types(&mut state, land, vec![CoreType::Land]);
+            let creature = object_in(&mut state, Zone::Battlefield);
+            set_core_types(&mut state, creature, vec![CoreType::Creature]);
+            if tracked {
+                state.lands_tapped_for_mana.insert(PlayerId(0), vec![land]);
+            }
+            save_count(&mut state, land, 1);
+            save_count(&mut state, creature, 1);
+            let result = restore_now(&mut state);
+            if reader {
+                assert_eq!(
+                    result,
+                    Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable {
+                        object_id: land
+                    })
+                );
+                continue;
+            }
+            assert_eq!(result, Ok(()));
+            let mut expected = vec![(live(&state, creature), 1)];
+            if tracked {
+                expected.push((live(&state, land), 1));
+                expected.sort_unstable();
+            }
+            assert_eq!(tally(&state), expected, "tracked {tracked}");
+        }
+    }
+
+    /// The ambiguous rows of the decision table, independent of how the facts
+    /// are read.
+    #[test]
+    fn decision_table_rows() {
+        let key = ObjectIncarnationRef::of(ObjectId(7), 2);
+        assert_eq!(
+            attribute_unattributed_tap_count(Some(key), TapTallyObservability::Read),
+            LegacyTapAttribution::Refuse
+        );
+        assert_eq!(
+            attribute_unattributed_tap_count(None, TapTallyObservability::Read),
+            LegacyTapAttribution::Refuse
+        );
+        assert_eq!(
+            attribute_unattributed_tap_count(Some(key), TapTallyObservability::Unread),
+            LegacyTapAttribution::Rekey(key)
+        );
+        assert_eq!(
+            attribute_unattributed_tap_count(None, TapTallyObservability::Unread),
+            LegacyTapAttribution::Discard
+        );
+    }
+
+    /// An ambiguous count is decided by the definitions present when the
+    /// second stage runs (after the host's rehydration), not by those the
+    /// save held: a reader installed between the stages refuses, and with no
+    /// reader at either stage the count is dropped. The first stage changes
+    /// only attributed counts and leaves the ambiguous one in place.
+    #[test]
+    fn an_ambiguous_count_is_decided_by_the_rehydrated_definitions() {
+        for reader_after_rehydration in [true, false] {
+            let mut state = board();
+            let id = object_in(&mut state, Zone::Battlefield);
+            blink(&mut state, id);
+            save_count(&mut state, id, 1);
+            let settled = object_in(&mut state, Zone::Battlefield);
+            save_count(&mut state, settled, 1);
+            assert_eq!(reads(&state), TapTallyObservability::Unread, "reach");
+
+            let unattributed = restore_legacy_object_tap_tally(&mut state);
+            assert_eq!(
+                tally(&state),
+                vec![(legacy(id), 1), (live(&state, settled), 1)],
+                "stage one rekeys the provable count and leaves the ambiguous one"
+            );
+            if reader_after_rehydration {
+                add_reader(&mut state);
+            }
+            let result = settle_unattributed_legacy_tap_counts(&mut state, unattributed, None);
+            if reader_after_rehydration {
+                assert_eq!(
+                    result,
+                    Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
+                );
+            } else {
+                assert_eq!(result, Ok(()));
+                assert_eq!(tally(&state), vec![(live(&state, settled), 1)]);
+            }
+        }
+    }
+
+    /// The reader scan finds the first-tap condition on every definition
+    /// surface, nested or granted, and not a conditionless tap trigger.
+    #[test]
+    fn reader_scan_finds_every_first_tap_surface() {
+        let nested = TriggerDefinition::new(TriggerMode::Taps).condition(TriggerCondition::And {
+            conditions: vec![TriggerCondition::EventTime {
+                condition: Box::new(TriggerCondition::FirstTimeObjectTappedThisTurn),
+            }],
+        });
+        type Plant = fn(&mut GameState, ObjectId, TriggerDefinition);
+        let surfaces: [(&str, Plant); 7] = [
+            ("live trigger", |state, id, def| {
+                state
+                    .objects
+                    .get_mut(&id)
+                    .unwrap()
+                    .trigger_definitions
+                    .push(def);
+            }),
+            ("base trigger", |state, id, def| {
+                Arc::make_mut(&mut state.objects.get_mut(&id).unwrap().base_trigger_definitions)
+                    .push(def);
+            }),
+            ("static grant", |state, id, def| {
+                state.objects.get_mut(&id).unwrap().static_definitions.push(
+                    StaticDefinition::continuous().modifications(vec![
+                        ContinuousModification::GrantTrigger {
+                            trigger: Box::new(def),
+                        },
+                    ]),
+                );
+            }),
+            ("back face", |state, id, def| {
+                let mut face = crate::game::game_object::BackFaceData::default();
+                face.trigger_definitions.push(def);
+                state.objects.get_mut(&id).unwrap().back_face = Some(face);
+            }),
+            ("transient grant", |state, id, def| {
+                state
+                    .add_transient_continuous_effect(
+                        id,
+                        PlayerId(0),
+                        Duration::UntilEndOfTurn,
+                        TargetFilter::SpecificObject { id },
+                        vec![ContinuousModification::GrantTrigger {
+                            trigger: Box::new(def),
+                        }],
+                        None,
+                    )
+                    .expect("the grant is installed");
+            }),
+            ("sideboard", |state, _, def| {
+                state.deck_pools.push(PlayerDeckPool {
+                    player: PlayerId(0),
+                    current_sideboard: Arc::new(vec![DeckEntry {
+                        card: CardFace {
+                            triggers: vec![def],
+                            ..CardFace::default()
+                        },
+                        count: 1,
+                    }]),
+                    ..Default::default()
+                });
+            }),
+            ("companion", |state, _, def| {
+                state.deck_pools.push(PlayerDeckPool {
+                    player: PlayerId(0),
+                    current_companion: Arc::new(vec![DeckEntry {
+                        card: CardFace {
+                            triggers: vec![def],
+                            ..CardFace::default()
+                        },
+                        count: 1,
+                    }]),
+                    ..Default::default()
+                });
+            }),
+        ];
+        for (surface, plant) in surfaces {
+            for (shape, def) in [("leaf", first_tap_trigger()), ("nested", nested.clone())] {
+                let mut state = board();
+                let id = object_in(&mut state, Zone::Graveyard);
+                assert_eq!(reads(&state), TapTallyObservability::Unread, "reach: empty");
+                plant(&mut state, id, def);
+                assert_eq!(
+                    reads(&state),
+                    TapTallyObservability::Read,
+                    "{shape} first-tap condition on the {surface}"
+                );
+            }
+            let mut state = board();
+            let id = object_in(&mut state, Zone::Graveyard);
+            plant(&mut state, id, TriggerDefinition::new(TriggerMode::Taps));
+            assert_eq!(
+                reads(&state),
+                TapTallyObservability::Unread,
+                "a conditionless tap trigger on the {surface} reads no tap history"
+            );
+        }
+    }
+
+    /// The damage reader keeps its static-only scan: a first-tap trigger is
+    /// not a damage reader, and a damage-kind static is found as before.
+    #[test]
+    fn damage_history_probe_is_unchanged() {
+        let mut state = board();
+        add_reader(&mut state);
+        assert!(!game_has_damage_history_reader(
+            &state,
+            StaticCondition::reads_damage_kind
+        ));
+        let id = object_in(&mut state, Zone::Graveyard);
+        state.objects.get_mut(&id).unwrap().static_definitions.push(
+            StaticDefinition::continuous().condition(StaticCondition::SourceHasDealtDamage {
+                kind: DamageKindFilter::CombatOnly,
+            }),
+        );
+        assert!(game_has_damage_history_reader(
+            &state,
+            StaticCondition::reads_damage_kind
+        ));
+        assert!(
+            !game_has_history_reader(
+                &state,
+                HistoryReaderProbe {
+                    static_condition: None,
+                    trigger_condition: Some(|leaf| matches!(
+                        leaf,
+                        TriggerCondition::FirstTimeObjectCountersAddedThisTurn
+                    )),
+                    outside: None,
+                },
+            ),
+            "an unset static probe and an unmatched trigger probe find nothing"
+        );
+    }
+
+    const TALE: &str = "Tale of Katara and Toph";
+
+    /// `face` as a writer whose parse held no first-tap reader saved it (the
+    /// released v0.145.0 parse of Tale of Katara and Toph dropped "for the
+    /// first time"): every condition holding the first-tap leaf is removed.
+    fn without_first_tap_condition(face: &CardFace) -> CardFace {
+        let mut value = serde_json::to_value(face).unwrap();
+        assert!(
+            crate::test_support::strip_first_tap_conditions(&mut value) >= 1,
+            "reach: the current face reads"
+        );
+        assert!(
+            !value.to_string().contains("FirstTimeObjectTappedThisTurn"),
+            "reach: the saved face holds no first-tap condition"
+        );
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn outside_cards<'a>(
+        db: Option<&'a crate::database::CardDatabase>,
+        shelf: &'a crate::types::game_state::BoosterShelf,
+        registry: &'a HashMap<String, CardFace>,
+    ) -> crate::game::effects::deal_damage::OutsideCards<'a> {
+        crate::game::effects::deal_damage::OutsideCards {
+            db,
+            shelf,
+            registry,
+        }
+    }
+
+    /// CR 400.11b: a card the game can bring in from outside it is read as its
+    /// saved face and, with the live database, as its current faces. A saved
+    /// Tale of Katara and Toph without the first-tap condition reads the tap
+    /// history on every outside surface once the database is consulted, and
+    /// not before; a used companion is not outside the game, and a card
+    /// without a reader (Dryad Arbor) reads nothing anywhere.
+    #[test]
+    fn stale_outside_faces_are_read_through_the_live_database() {
+        use crate::types::display_only::DisplayOnly;
+        use crate::types::game_state::{
+            BoosterShelf, OutsideGameChoiceEntry, OutsideGameChoiceSource, PackOrigin,
+        };
+        use crate::types::player::CompanionInfo;
+
+        let db = crate::test_support::tap_history_db();
+        let current = db.get_face_by_name(TALE).unwrap();
+        let stale = without_first_tap_condition(current);
+        let arbor = db.get_face_by_name("Dryad Arbor").unwrap().clone();
+        let shelf = BoosterShelf::default();
+        let registry = HashMap::new();
+        let with_db = Some(outside_cards(Some(&*db), &shelf, &registry));
+        let without_db = Some(outside_cards(None, &shelf, &registry));
+
+        let choice = |source: OutsideGameChoiceSource| WaitingFor::OutsideGameChoice {
+            player: PlayerId(0),
+            source_id: ObjectId(0),
+            choices: vec![OutsideGameChoiceEntry {
+                source,
+                count: 1,
+                name: TALE.to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
+            }],
+            count: 1,
+            reveal: true,
+            up_to: false,
+            destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
+            selection_mode: Default::default(),
+        };
+        type Plant = fn(&mut GameState, CardFace);
+        let surfaces: [(&str, Plant); 5] = [
+            ("sideboard", |state, card| {
+                state.deck_pools.push(PlayerDeckPool {
+                    player: PlayerId(0),
+                    current_sideboard: Arc::new(vec![DeckEntry { card, count: 1 }]),
+                    ..Default::default()
+                });
+            }),
+            ("companion list", |state, card| {
+                state.deck_pools.push(PlayerDeckPool {
+                    player: PlayerId(0),
+                    current_companion: Arc::new(vec![DeckEntry { card, count: 1 }]),
+                    ..Default::default()
+                });
+            }),
+            ("revealed companion", |state, card| {
+                state.players[0].companion = Some(CompanionInfo {
+                    card: DeckEntry { card, count: 1 },
+                    used: false,
+                    printing: DisplayOnly::new(None),
+                });
+            }),
+            ("opened pack choice", |state, card| {
+                state.waiting_for = WaitingFor::OutsideGameChoice {
+                    player: PlayerId(0),
+                    source_id: ObjectId(0),
+                    choices: vec![OutsideGameChoiceEntry {
+                        source: OutsideGameChoiceSource::BoosterPack {
+                            pack_slot: 0,
+                            origin: PackOrigin::Cube,
+                            card: Box::new(card),
+                        },
+                        count: 1,
+                        name: TALE.to_string(),
+                        max_selectable: None,
+                        conflict_keys: Vec::new(),
+                    }],
+                    count: 1,
+                    reveal: true,
+                    up_to: false,
+                    destination: Zone::Hand,
+                    constraint: Default::default(),
+                    stage: Default::default(),
+                    selection_mode: Default::default(),
+                };
+            }),
+            ("revealed companion choice", |state, card| {
+                state.waiting_for = WaitingFor::OutsideGameChoice {
+                    player: PlayerId(0),
+                    source_id: ObjectId(0),
+                    choices: vec![OutsideGameChoiceEntry {
+                        source: OutsideGameChoiceSource::Companion {
+                            card: Box::new(card),
+                        },
+                        count: 1,
+                        name: TALE.to_string(),
+                        max_selectable: None,
+                        conflict_keys: Vec::new(),
+                    }],
+                    count: 1,
+                    reveal: true,
+                    up_to: false,
+                    destination: Zone::Hand,
+                    constraint: Default::default(),
+                    stage: Default::default(),
+                    selection_mode: Default::default(),
+                };
+            }),
+        ];
+        for (surface, plant) in surfaces {
+            let mut state = board();
+            plant(&mut state, stale.clone());
+            assert_eq!(
+                TapTallyObservability::of(&state, None),
+                TapTallyObservability::Unread,
+                "reach: the saved {surface} face holds no reader"
+            );
+            assert_eq!(
+                TapTallyObservability::of(&state, without_db),
+                TapTallyObservability::Unread,
+                "with no database the {surface} is read as saved"
+            );
+            assert_eq!(
+                TapTallyObservability::of(&state, with_db),
+                TapTallyObservability::Read,
+                "the {surface} Tale's current face reads the tap history"
+            );
+            let mut state = board();
+            plant(&mut state, arbor.clone());
+            assert_eq!(
+                TapTallyObservability::of(&state, with_db),
+                TapTallyObservability::Unread,
+                "Dryad Arbor in the {surface} reads nothing"
+            );
+        }
+
+        // CR 702.139c: a companion put into its owner's hand is in the game.
+        let mut state = board();
+        state.players[0].companion = Some(CompanionInfo {
+            card: DeckEntry {
+                card: stale.clone(),
+                count: 1,
+            },
+            used: true,
+            printing: DisplayOnly::new(None),
+        });
+        assert_eq!(
+            TapTallyObservability::of(&state, with_db),
+            TapTallyObservability::Unread,
+            "a used companion is not outside the game"
+        );
+        // A sideboard choice is taken from the pool entry, which is read; its
+        // copy of the face is not a second source.
+        let mut state = board();
+        state.waiting_for = choice(OutsideGameChoiceSource::Sideboard {
+            sideboard_index: 0,
+            card: stale.clone(),
+        });
+        assert_eq!(
+            TapTallyObservability::of(&state, with_db),
+            TapTallyObservability::Unread,
+            "a sideboard choice's face is not read apart from its pool entry"
+        );
+
+        // CR 400.11b: the booster shelf and the conjure registry hold current
+        // faces, read only through the live authorities.
+        let state = board();
+        for (place, shelf, registry) in [
+            (
+                "booster shelf",
+                BoosterShelf::Cube(vec![current.clone()]),
+                HashMap::new(),
+            ),
+            (
+                "conjure registry",
+                BoosterShelf::default(),
+                HashMap::from([(TALE.to_lowercase(), current.clone())]),
+            ),
+        ] {
+            assert_eq!(
+                TapTallyObservability::of(&state, None),
+                TapTallyObservability::Unread,
+                "reach: without the live authorities the {place} is not read"
+            );
+            assert_eq!(
+                TapTallyObservability::of(&state, Some(outside_cards(None, &shelf, &registry))),
+                TapTallyObservability::Read,
+                "the {place} Tale reads the tap history"
+            );
+        }
+        let shelf = BoosterShelf::Cube(vec![arbor.clone()]);
+        let registry = HashMap::from([("dryad arbor".to_string(), arbor.clone())]);
+        assert_eq!(
+            TapTallyObservability::of(&state, Some(outside_cards(Some(&*db), &shelf, &registry))),
+            TapTallyObservability::Unread,
+            "Dryad Arbor on the shelf and in the registry reads nothing"
+        );
+    }
+
+    /// CR 707.2a: the Momir emblem's random pool copy acquires the abilities
+    /// of a card the database admits, so with a database it counts as a
+    /// first-tap reader; without one it creates nothing.
+    #[test]
+    fn random_pool_producer_reads_the_tap_history_with_a_database() {
+        use crate::game::deck_loading::momir_emblem_ability;
+        use crate::game::effects::create_emblem::grant_emblem;
+        use crate::types::game_state::BoosterShelf;
+
+        let db = crate::test_support::tap_history_db();
+        let shelf = BoosterShelf::default();
+        let registry = HashMap::new();
+        let with_db = Some(outside_cards(Some(&*db), &shelf, &registry));
+        let mut state = board();
+        assert_eq!(
+            TapTallyObservability::of(&state, with_db),
+            TapTallyObservability::Unread,
+            "reach: nothing reads before the emblem"
+        );
+        let emblem = grant_emblem(
+            &mut state,
+            PlayerId(0),
+            vec![],
+            vec![],
+            vec![momir_emblem_ability()],
+        );
+        assert_eq!(
+            state.objects[&emblem].zone,
+            Zone::Command,
+            "reach: the emblem"
+        );
+        assert_eq!(
+            TapTallyObservability::of(&state, with_db),
+            TapTallyObservability::Read
+        );
+        assert_eq!(
+            TapTallyObservability::of(&state, Some(outside_cards(None, &shelf, &registry))),
+            TapTallyObservability::Unread,
+            "no database, no pool"
+        );
+        assert_eq!(
+            TapTallyObservability::of(&state, None),
+            TapTallyObservability::Unread
+        );
+    }
+}
+
+/// CR 400.7: which permanent a counter event names is display data. The two places that rebuild a
+/// counter event keep it, and no rules identity reads it. `DisplayOnly` values always compare
+/// equal, so events are built from JSON and their numbers read back from it.
+#[cfg(test)]
+mod counter_recipient_incarnation_tests {
+    use super::*;
+    use crate::analysis::repetition_delta::position_eq;
+    use crate::types::display_only::rules_projection;
+    use crate::types::game_state::{loop_states_equal, ZoneChangeRecord};
+    use crate::types::zones::Zone;
+
+    const KINDS: [&str; 2] = ["CounterAdded", "CounterRemoved"];
+
+    fn counter_event(kind: &str, count: u32, lead: Option<usize>, stamp: Option<u64>) -> GameEvent {
+        let mut json = serde_json::json!({
+            "type": kind,
+            "data": { "object_id": 9, "counter_type": "P1P1", "count": count },
+        });
+        if let Some(lead) = lead {
+            json["data"]["instruction_lead"] = serde_json::json!(lead);
+        }
+        if let Some(stamp) = stamp {
+            json["data"]["battlefield_incarnation"] = serde_json::json!(stamp);
+        }
+        serde_json::from_value(json).expect("a counter event")
+    }
+
+    fn data(event: &GameEvent) -> serde_json::Value {
+        serde_json::to_value(event).expect("an event serializes")["data"].take()
+    }
+
+    fn stamp(event: &GameEvent) -> Option<u64> {
+        data(event)
+            .get("battlefield_incarnation")
+            .map(|stamp| stamp.as_u64().expect("a present stamp is a number"))
+    }
+
+    /// CR 603.2c: simultaneous removals from one permanent are one event for a "whenever one or more
+    /// counters are removed" trigger. That event keeps the number only if every removal names the
+    /// same permanent.
+    #[test]
+    fn a_summed_removal_keeps_only_an_agreed_number() {
+        let state = GameState::new_two_player(42);
+        for (first, second, agreed) in [
+            (Some(4), Some(4), Some(4)),
+            (Some(0), Some(0), Some(0)),
+            (Some(4), Some(6), None),
+            (Some(4), None, None),
+            (None, Some(4), None),
+            (None, None, None),
+        ] {
+            let members = vec![
+                (0, counter_event("CounterRemoved", 2, None, first)),
+                (1, counter_event("CounterRemoved", 3, None, second)),
+            ];
+            let group = FiringGroup::fold_counter_removed(&state, members);
+            let [summed] = group.events.as_slice() else {
+                panic!("one summed removal, got {:?}", group.events);
+            };
+            assert_eq!(data(summed)["object_id"], 9);
+            assert_eq!(data(summed)["count"], 5);
+            assert_eq!(stamp(summed), agreed, "{first:?} with {second:?}");
+        }
+    }
+
+    /// The admission filter drops the synthetic extra-turn accounting event.
+    /// Rebasing changes the kept counter event's instruction lead from 1 to 0 and preserves its stamp.
+    #[test]
+    fn a_rebased_counter_event_keeps_its_number() {
+        let state = GameState::new_two_player(42);
+        let observer = DepartureWindowObserver {
+            departure: ObservedDeparture {
+                before_count: 2,
+                presence_start: 0,
+                instruction_start: 2,
+                record: ZoneChangeRecord::test_minimal(
+                    ObjectId(50),
+                    Some(Zone::Battlefield),
+                    Zone::Exile,
+                ),
+            },
+            admission: DepartureAdmission::AnyEvent,
+        };
+        for kind in KINDS {
+            let events = [
+                GameEvent::ExtraTurnCreated {
+                    player_id: PlayerId(0),
+                    anchor: PlayerId(0),
+                },
+                counter_event(kind, 2, Some(1), Some(4)),
+            ];
+            assert_eq!(data(&events[1])["instruction_lead"], 1);
+            let visible = observer.visible_batch(&state, &events);
+            let [kept] = visible.as_slice() else {
+                panic!("the observer sees only the counter event, got {visible:?}");
+            };
+            assert_eq!(serde_json::to_value(kept).unwrap()["type"], kind);
+            assert_eq!(data(kept)["count"], 2);
+            assert_eq!(data(kept)["instruction_lead"], 0, "the lead was rebased");
+            assert_eq!(stamp(kept), Some(4), "{kind}");
+        }
+    }
+
+    fn state_storing(event: &GameEvent) -> GameState {
+        let mut state = GameState::new_two_player(42);
+        state.stack.push_back(StackEntry {
+            id: ObjectId(600),
+            source_id: ObjectId(9),
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: ObjectId(9),
+                ability: Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    vec![],
+                    ObjectId(9),
+                    PlayerId(0),
+                )),
+                condition: None,
+                trigger_event: Some(event.clone()),
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                damage_total: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+    }
+
+    /// CR 104.4b: a repeated position is the same position although its stored counter event names
+    /// a later permanent, and a claimed event is recognized whichever number it carries. The count
+    /// is a rules value, so it separates each of them.
+    #[test]
+    fn no_rules_identity_reads_the_number() {
+        for kind in KINDS {
+            let first = counter_event(kind, 1, None, Some(4));
+            let later = counter_event(kind, 1, None, Some(6));
+            let bare = counter_event(kind, 1, None, None);
+            let more = counter_event(kind, 2, None, Some(4));
+            assert_eq!((stamp(&first), stamp(&later)), (Some(4), Some(6)));
+
+            let [first_state, later_state, more_state] = [&first, &later, &more].map(state_storing);
+            assert!(loop_states_equal(&first_state, &first_state.clone()));
+            assert!(loop_states_equal(&first_state, &later_state), "{kind}");
+            assert!(!loop_states_equal(&first_state, &more_state));
+            assert!(
+                position_eq(&first_state.stack[0], &later_state.stack[0]),
+                "{kind}"
+            );
+            assert!(!position_eq(&first_state.stack[0], &more_state.stack[0]));
+
+            let events = [first.clone(), later.clone()];
+            assert_eq!(trigger_event_occurrence(&events, 1), 1, "{kind}");
+            assert_eq!(
+                trigger_event_occurrence(&[first.clone(), more.clone()], 1),
+                0
+            );
+
+            let claim = |event: &GameEvent| ConsumedTriggerEventOccurrence {
+                event: event.clone(),
+                occurrence: 0,
+                scope: ConsumedTriggerEventScope::AllCollectors,
+            };
+            let unclaimed = |event: &GameEvent| {
+                filter_consumed_trigger_events_from(
+                    std::slice::from_ref(event),
+                    0,
+                    TriggerCollectionRequester::Ordinary,
+                    &[claim(&bare)],
+                )
+                .len()
+            };
+            assert_eq!(unclaimed(&first), 0, "{kind}: the claim matches");
+            assert_eq!(unclaimed(&more), 1);
+
+            let projected = |event: &GameEvent| rules_projection(event).expect("a projection");
+            assert_eq!(projected(&first), projected(&later), "{kind}");
+            assert_eq!(projected(&first), projected(&bare), "{kind}");
+            assert_ne!(projected(&first), projected(&more));
+        }
     }
 }

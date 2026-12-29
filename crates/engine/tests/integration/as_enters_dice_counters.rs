@@ -1400,9 +1400,9 @@ fn put_until_roll(runner: &mut GameRunner, spell: ObjectId, entrant: ObjectId) -
     events
 }
 
-/// R19. An un-owned non-cast entry (single-pick put) is held and released once.
+/// R19. A non-cast entry (Through the Breach's put) is held and released once.
 #[test]
-fn an_unowned_put_onto_the_battlefield_is_collected_once() {
+fn a_lone_put_onto_the_battlefield_is_collected_once() {
     for wants_draw in [true, false] {
         let seed = find_seed("a Breach Imp tie", |seed| {
             let (mut runner, imp, breach) = breach_board(seed);
@@ -1478,7 +1478,19 @@ fn an_inline_entry_under_an_owner_is_observed_with_its_counters() {
 /// and Soul Warden with the third player. Only the first pass of Eureka's process
 /// runs: its repeat stays unimplemented, and no row depends on it.
 fn eureka_imp_board(seed: u64) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    eureka_imp_board_holding(seed, false)
+}
+
+/// `eureka_imp_board`, with a second permanent card in P0's hand when
+/// `second_card`, so that P0 chooses Imp.
+fn eureka_imp_board_holding(
+    seed: u64,
+    second_card: bool,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let mut scenario = board3(seed);
+    if second_card {
+        scenario.add_creature_to_hand(P0, "Second Bear", 2, 2);
+    }
     scenario.add_enchantment_from_oracle(P0, "Barbarian Class", BARBARIAN_CLASS_L1);
     let warden = scenario
         .add_creature_from_oracle(P2, "Soul Warden", 1, 1, SOUL_WARDEN)
@@ -1495,6 +1507,19 @@ fn eureka_imp_tie_seed() -> u64 {
         put_until_roll(&mut runner, eureka, imp);
         tie_prompt_results(runner.state()).is_some()
     })
+}
+
+/// CR 603.2 + CR 603.3: `entrant`'s entry has been observed once: Soul Warden has
+/// triggered for it and waits to be put on the stack, and nothing is held back.
+fn assert_entry_seen_once(state: &GameState, entrant: ObjectId) {
+    assert_eq!(parked_state_of(state, entrant), None);
+    let warden = state
+        .objects
+        .values()
+        .find(|object| object.name == "Soul Warden")
+        .expect("Soul Warden")
+        .id;
+    assert_eq!(queued_or_stacked_from(state, warden), 1);
 }
 
 /// Answer the tie, leaving Imp's entry completed and P1's put open.
@@ -1537,18 +1562,16 @@ const DECLINE_ANSWERS: Answers = Answers {
 #[test]
 fn a_completed_entry_survives_its_owners_departure() {
     let seed = eureka_imp_tie_seed();
-    for owner_leaves in [true, false] {
+    for (owner_leaves, second_card) in [(true, false), (false, false), (true, true), (false, true)]
+    {
         reset_triggers_seen();
-        let (mut runner, imp, eureka, warden) = eureka_imp_board(seed);
+        let (mut runner, imp, eureka, warden) = eureka_imp_board_holding(seed, second_card);
         let before = life(runner.state(), P2);
         let mut events = put_until_roll(&mut runner, eureka, imp);
         let naturals = answer_tie(&mut runner, &mut events);
 
-        // Reach: the entry completed, is still parked, and nothing collected it.
-        assert_eq!(
-            parked_state_of(runner.state(), imp),
-            Some(ParkedEntryState::Completed)
-        );
+        // Reach: the entry completed and was seen, before P1 is asked.
+        assert_entry_seen_once(runner.state(), imp);
         assert!(
             matches!(
                 runner.state().waiting_for,
@@ -1561,7 +1584,6 @@ fn a_completed_entry_survives_its_owners_departure() {
             plus_counters(runner.state(), imp),
             survivors_total(&naturals)
         );
-        assert_eq!(queued_or_stacked_from(runner.state(), warden), 0);
 
         if owner_leaves {
             act(
@@ -1606,10 +1628,7 @@ fn the_completion_binding_survives_a_round_trip() {
     );
     *runner.state_mut() = restored;
     answer_tie(&mut runner, &mut events);
-    assert_eq!(
-        parked_state_of(runner.state(), imp),
-        Some(ParkedEntryState::Completed)
-    );
+    assert_entry_seen_once(runner.state(), imp);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::OptionalEffectChoice { player, .. } if player == P1
@@ -1858,10 +1877,7 @@ fn a_completed_entry_survives_a_later_seats_carrier_abandonment() {
         runner.state().waiting_for,
         WaitingFor::NamedChoice { player, .. } if player == P1
     ));
-    assert_eq!(
-        parked_state_of(runner.state(), imp),
-        Some(ParkedEntryState::Completed)
-    );
+    assert_entry_seen_once(runner.state(), imp);
     assert!(is_pending(runner.state(), peacekeeper));
 
     concede(&mut runner, P1, &mut events);
@@ -2593,10 +2609,7 @@ fn a_mid_entry_capture_keeps_another_entrants_entry() {
         &mut events,
     );
     accept_replacement(&mut runner, &mut events);
-    assert_eq!(
-        parked_state_of(runner.state(), imp),
-        Some(ParkedEntryState::Completed)
-    );
+    assert_entry_seen_once(runner.state(), imp);
     choose_copy_target(&mut runner, donor, &mut events);
     settle(&mut runner, &mut events, DECLINE_ANSWERS);
     assert_eq!(life(runner.state(), P1), before + 2);
@@ -4367,7 +4380,7 @@ enum Putter {
     /// Yore-Tiller Nephilim returns it from the graveyard (the targeted loop).
     Nephilim,
     /// Ilharg, the Raze-Boar puts it from the hand, the only creature card there
-    /// (the single-pick branch).
+    /// (the same loop, with no choice to make).
     Ilharg,
     /// Arthur, Marigold Knight puts it from among the top six (the batch owner).
     Arthur,
@@ -4833,7 +4846,7 @@ fn returns_installed_by(state: &GameState, putter: ObjectId) -> Vec<Vec<TargetRe
 /// delivery's own seat places Hammer Jammer in combat (CR 508.4) before the chain
 /// rolls. Brazen Dwarf sees the roll once (CR 603.2), Hammer Jammer does not
 /// (CR 113.6), and Soul Warden sees the entry once.
-fn run_ordered_attacking_entry(putter: Putter, owner_parked: bool) {
+fn run_ordered_attacking_entry(putter: Putter) {
     for pick in FirstPick::BOTH {
         let what = format!("{putter:?}, {pick:?}");
         reset_triggers_seen();
@@ -4844,15 +4857,15 @@ fn run_ordered_attacking_entry(putter: Putter, owner_parked: bool) {
         attack_to_entry_prompt(&mut board, &mut events);
         let AttackBoard {
             mut runner,
+            attackers,
             jammer,
             dwarf,
             warden,
-            ..
         } = board;
 
-        // Reach: the ordering prompt, before the move, with or without the
-        // targeted owner parked. The driver stops at any other prompt, so no
-        // `EffectZoneChoice` surfaced on the way.
+        // Reach: the ordering prompt, before the move, with the owner parked.
+        // The driver stops at any other prompt, so no `EffectZoneChoice`
+        // surfaced on the way.
         assert!(
             matches!(
                 runner.state().waiting_for,
@@ -4861,9 +4874,8 @@ fn run_ordered_attacking_entry(putter: Putter, owner_parked: bool) {
             "{what}: {:?}",
             runner.state().waiting_for
         );
-        assert_eq!(
+        assert!(
             has_change_zone_owner(runner.state()),
-            owner_parked,
             "{what}: {:?}",
             stack_frames(runner.state())
         );
@@ -4882,9 +4894,8 @@ fn run_ordered_attacking_entry(putter: Putter, owner_parked: bool) {
             vec![(P1, AttackTarget::Player(P1))],
             "{what}: seated before the chain"
         );
-        assert_eq!(
+        assert!(
             has_change_zone_owner(runner.state()),
-            owner_parked,
             "{what}: {:?}",
             stack_frames(runner.state())
         );
@@ -4906,6 +4917,15 @@ fn run_ordered_attacking_entry(putter: Putter, owner_parked: bool) {
             vec![(P1, AttackTarget::Player(P1))],
             "{what}"
         );
+        if matches!(putter, Putter::Ilharg) {
+            let ilharg = attackers[0];
+            assert_eq!(change_zone_resolved_for(&events, ilharg), 1, "{what}");
+            assert_eq!(
+                returns_installed_by(state, ilharg),
+                vec![vec![TargetRef::Object(jammer)]],
+                "{what}: the return is bound to Hammer Jammer"
+            );
+        }
         assert_finished(state, &[dwarf, warden], &what);
     }
 }
@@ -4914,18 +4934,15 @@ fn run_ordered_attacking_entry(putter: Putter, owner_parked: bool) {
 /// targeted owner.
 #[test]
 fn an_ordered_attacking_entry_is_one_placement_and_attacks_once() {
-    run_ordered_attacking_entry(Putter::Nephilim, true);
+    run_ordered_attacking_entry(Putter::Nephilim);
 }
 
-/// M-7b. Ilharg, the Raze-Boar + CR 508.4 + CR 616.1: the same ordering route with
-/// no owner. Ilharg's single pick of Hammer Jammer, its only creature card in
-/// hand, waits on Grumgully's ordering prompt before the move, so it delivers
-/// under `CallerEpilogue` as M-4 does. Ilharg's instruction count and its "Return
-/// that creature" rider on this route are not asserted: neither is produced here,
-/// as before this change (filed separately).
+/// M-7b. Ilharg, the Raze-Boar + CR 508.4 + CR 616.1: the same ordering route for
+/// Ilharg's put of Hammer Jammer, its only creature card in hand. The instruction
+/// completes once and its "Return that creature" names Hammer Jammer (CR 608.2c).
 #[test]
 fn an_ordered_single_pick_attacking_entry_is_one_placement() {
-    run_ordered_attacking_entry(Putter::Ilharg, false);
+    run_ordered_attacking_entry(Putter::Ilharg);
 }
 
 /// M-6. CR 508.4 + CR 122.6: with only the fold, the entry completes inline: no
@@ -5011,9 +5028,8 @@ fn a_single_pick_attacking_entry_is_one_placement() {
 /// Velocipede + Hardened Scales + Branching Evolution + CR 614.1c + CR 122.6 +
 /// CR 614.5 + CR 616.1 + CR 508.4: Velocipede's counter joins the roll's
 /// placement, so the one counter prompt comes after the roll and each replacement
-/// modifies r + 1 once. No logical owner resumes the put, so a seat frame parked
-/// beneath the entry's whole child stack seats Hammer Jammer once its entry has
-/// completed. Hammer Jammer does not see its roll (CR 113.6), Brazen Dwarf does
+/// modifies r + 1 once. The put's owner waits beneath the entry's whole child
+/// stack and seats Hammer Jammer once its entry has completed. Hammer Jammer does not see its roll (CR 113.6), Brazen Dwarf does
 /// (CR 603.2), Soul Warden sees the entry once, and Ilharg's return names Hammer
 /// Jammer (CR 608.2c).
 #[test]
@@ -5054,14 +5070,14 @@ fn a_paused_single_pick_attacking_entry_is_seated_after_its_chain() {
             "{what}"
         );
         assert_eq!(p1_before - life(state, P1), 1, "{what}: Dwarf once");
-        // Reach: the roll came before the one prompt, beneath which the seat
-        // frame waits, with no logical owner and Hammer Jammer not yet seated.
+        // Reach: the roll came before the one prompt, beneath which the put's
+        // owner waits, with Hammer Jammer not yet seated.
         assert_eq!(rolled_at_prompt, 1, "{what}: the roll comes first");
         assert_eq!(
             frames_at_prompt,
             vec![
                 FrameKind::AbilityContinuation,
-                FrameKind::EntryAttackSeat,
+                FrameKind::ChangeZone,
                 FrameKind::PostReplacement,
                 FrameKind::CounterAdditions,
             ],
@@ -5081,11 +5097,11 @@ fn a_paused_single_pick_attacking_entry_is_seated_after_its_chain() {
 }
 
 /// R3 (F1, two defenders). CR 508.4 + CR 508.4a: on R2's board with three seats,
-/// the seat frame asks what Hammer Jammer attacks once the counter answer has
-/// completed its entry, having left the stack before it asks. The entry is
-/// observed after the answer.
+/// the put's owner asks what Hammer Jammer attacks once the counter answer has
+/// completed its entry, and stays parked while it asks. The entry is observed
+/// after the answer.
 #[test]
-fn a_seat_frame_asks_the_attack_target_after_the_entry() {
+fn the_owner_asks_the_attack_target_after_the_entry() {
     for pick in FirstPick::BOTH {
         let what = format!("{pick:?}");
         reset_triggers_seen();
@@ -5125,8 +5141,8 @@ fn a_seat_frame_asks_the_attack_target_after_the_entry() {
             "{what}: {valid_targets:?}"
         );
         assert!(
-            !stack_frames(state).contains(&FrameKind::EntryAttackSeat),
-            "{what}: the seat frame left before it asked: {:?}",
+            has_change_zone_owner(state),
+            "{what}: the owner stays parked: {:?}",
             stack_frames(state)
         );
         assert_eq!(plus_counters(state, jammer), pick.counters(r + 1), "{what}");
@@ -5223,26 +5239,23 @@ fn is_enters_counter_choice(state: &GameState) -> bool {
 }
 
 /// M-7f. Ilharg, the Raze-Boar + Denry Klin, Editor in Chief + CR 614.1c +
-/// CR 614.12a + CR 603.2: Denry's counter choice is made as it enters, and with no
-/// logical owner its replay is the entry's only collector, so Soul Warden sees
-/// Denry once. Preservation: whether Denry attacks is the filed single-pick class
-/// and is not asserted, nor is Ilharg's instruction count, which a single pick
-/// paused on a choice other than a counter prompt does not produce, as before this
-/// change (filed separately).
+/// CR 614.12a + CR 603.2 + CR 508.4: Denry's counter choice is made as it enters,
+/// while the put's owner holds the entry, so Soul Warden sees Denry once. Denry is
+/// attacking, and the instruction completes once.
 #[test]
 fn a_single_pick_replayed_entry_choice_is_collected_once() {
     let (mut runner, ilharg, denry, _warden) = ilharg_board(denry_in_hand, no_extras);
     let p0_before = life(runner.state(), P0);
     let mut events = Vec::new();
     ilharg_attacks_to_entry_prompt(&mut runner, ilharg, &mut events);
-    // Reach: Denry's enters-counter choice, with no logical owner parked.
+    // Reach: Denry's enters-counter choice, with the put's owner parked.
     assert!(
         is_enters_counter_choice(runner.state()),
         "{:?}",
         runner.state().waiting_for
     );
     assert!(
-        !has_change_zone_owner(runner.state()),
+        has_change_zone_owner(runner.state()),
         "{:?}",
         stack_frames(runner.state())
     );
@@ -5256,6 +5269,11 @@ fn a_single_pick_replayed_entry_choice_is_collected_once() {
     assert_eq!(zone(state, denry), Zone::Battlefield);
     assert_eq!(plus_counters(state, denry), 1);
     assert_eq!(life(state, P0), p0_before + 1, "Warden once");
+    assert_eq!(
+        attacks_of(state, denry),
+        vec![(P1, AttackTarget::Player(P1))]
+    );
+    assert_eq!(change_zone_resolved_for(&events, ilharg), 1);
     assert_eq!(
         returns_installed_by(state, ilharg),
         vec![vec![TargetRef::Object(denry)]],
@@ -5273,7 +5291,7 @@ fn a_single_pick_replayed_entry_choice_is_collected_once() {
 /// CR 107.3m + CR 706.1 + CR 614.1c + CR 122.6: put from the hand, not cast,
 /// Hydradoodle's X is 0 and it rolls no dice. Its Velocipede counter joins the
 /// zero-dice roll's placement, so the roll resolves before the one counter
-/// prompt, and the seat frame seats it attacking once that placement completes.
+/// prompt, and the put's owner seats it attacking once that placement completes.
 #[test]
 fn a_zero_dice_single_pick_attacking_entry_is_seated_after_its_chain() {
     for pick in FirstPick::BOTH {
@@ -5284,16 +5302,16 @@ fn a_zero_dice_single_pick_attacking_entry_is_seated_after_its_chain() {
         let mut events = Vec::new();
         ilharg_attacks_to_entry_prompt(&mut runner, ilharg, &mut events);
         // Reach: the zero-dice roll resolved before the one counter prompt, with
-        // the seat frame and no logical owner parked.
+        // the put's owner and no seat frame parked.
         assert_counter_prompt(runner.state());
         assert_eq!(roll_resolved_for(&events, doodle), 1, "{what}");
         assert!(
-            stack_frames(runner.state()).contains(&FrameKind::EntryAttackSeat),
+            !stack_frames(runner.state()).contains(&FrameKind::EntryAttackSeat),
             "{what}: {:?}",
             stack_frames(runner.state())
         );
         assert!(
-            !has_change_zone_owner(runner.state()),
+            has_change_zone_owner(runner.state()),
             "{what}: {:?}",
             stack_frames(runner.state())
         );
@@ -5586,9 +5604,19 @@ fn a_batch_held_copy_entry_is_collected_once_and_attacks() {
         stack_frames(runner.state())
     );
     accept_replacement(&mut runner, &mut events);
-    // Reach: the copy choice, with the batch owner holding Clone's entry.
+    // Reach: the pre-delivery copy choice (CR 614.12a / CR 707.5): the batch
+    // owner is resident, and Clone has not entered the battlefield yet.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CopyTargetChoice { .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_ne!(zone(runner.state(), clone), Zone::Battlefield);
     let held = batch_owner_delivery(&mut runner).expect("the batch owner");
-    assert!(holds_entry_of(&held, clone), "{held:?}");
+    assert!(!holds_entry_of(&held, clone), "{held:?}");
     choose_copy_target(&mut runner, vanilla, &mut events);
     settle(&mut runner, &mut events, DEFAULT_ANSWERS);
     let state = runner.state();
@@ -6251,12 +6279,10 @@ fn an_owned_ordered_attacking_entry_held_across_its_counter_pause_is_seen_once()
     }
 }
 
-/// R6c. Ilharg, the Raze-Boar (no owner) + CR 508.4 + CR 603.2: the same, with the
-/// settled release collecting the entry. Ilharg's instruction count and its
-/// "Return that creature" rider on this route are not asserted (filed
-/// separately).
+/// R6c. Ilharg, the Raze-Boar + CR 508.4 + CR 603.2: the same, for Ilharg's put of
+/// the only creature card in hand.
 #[test]
-fn an_unowned_ordered_attacking_entry_held_across_its_counter_pause_is_seen_once() {
+fn a_lone_ordered_attacking_entry_held_across_its_counter_pause_is_seen_once() {
     for first in DoublerPick::BOTH {
         for second in DoublerPick::BOTH {
             run_ordered_attacking_doubler_entry(Putter::Ilharg, 2, first, second);
@@ -6523,10 +6549,10 @@ fn each_as_enters_roll_of_a_batch_is_its_own_instruction() {
     assert_finished(state, &[first, second, dwarf, warden], "R9");
 }
 
-/// R13 (F1-b, Devour, no owner). Ilharg, the Raze-Boar puts Thunder-Thrash Elder
+/// R13 (F1-b, Devour). Ilharg, the Raze-Boar puts Thunder-Thrash Elder
 /// onto the battlefield "tapped and attacking" + CR 702.82a + CR 614.12a +
-/// CR 508.4: the Devour sacrifice is chosen as it enters, and the seat frame,
-/// parked beneath the entry's Devour snapshot, seats it once its entry has
+/// CR 508.4: the Devour sacrifice is chosen as it enters, and the put's owner,
+/// whose frame also holds the Devour snapshot, seats it once its entry has
 /// completed. It enters with three +1/+1 counters, and Soul Warden sees it once.
 #[test]
 fn a_single_pick_devour_entry_is_seated_after_its_sacrifice() {
@@ -6565,7 +6591,6 @@ fn a_single_pick_devour_entry_is_seated_after_its_sacrifice() {
         frames_at_prompt,
         vec![
             FrameKind::AbilityContinuation,
-            FrameKind::EntryAttackSeat,
             FrameKind::ChangeZone,
             FrameKind::PostReplacement,
             FrameKind::AbilityContinuation,
@@ -7118,7 +7143,11 @@ fn run_co_entry(case: CoEntry) {
                 "{what}"
             );
             assert_eq!(paused_owner_member(state), Some(jammer), "{what}");
-            assert_eq!(zone(state, newcomer), Zone::Battlefield, "{what}");
+            assert_eq!(
+                zone(state, newcomer),
+                Zone::Library,
+                "{what}: CR 616.1 + CR 614.12 — staged approvals precede delivery"
+            );
             assert!(die_results(&events).is_empty(), "{what}: the roll follows");
             order_entry(&mut runner, "Hammer Jammer", &mut events);
             settle(&mut runner, &mut events, DEFAULT_ANSWERS);
@@ -9661,7 +9690,7 @@ fn a_resumed_vanilla_batch_parks_again_at_its_next_members_counter_prompt() {
     assert_eq!(prompts.counters.len(), 2, "reach: one prompt per entry");
     assert_eq!(
         prompts.counters[0],
-        vec![FrameKind::CounterAdditions, FrameKind::BatchDelivery]
+        vec![FrameKind::BatchDelivery, FrameKind::CounterAdditions]
     );
     assert_eq!(plus_counters(state, a), FirstPick::Scales.counters(1));
     assert_eq!(plus_counters(state, b), FirstPick::Scales.counters(1));

@@ -76,13 +76,12 @@ export function ResizeHandle({
     (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
   };
 
-  // Keep the rail's full hit box inside its legal drag rectangle, even when
-  // scaled. Align the mark to the corner so its visible position is unchanged.
-  const placement = scaleKey === "actionRail" && corner === "bl"
-    ? "bottom-0 left-0 items-end justify-start cursor-nesw-resize"
-    : corner === "bl"
-      ? "-bottom-2 -left-2 items-center justify-center cursor-nesw-resize"
-      : "-bottom-2 -right-2 items-center justify-center cursor-nwse-resize";
+  // Overhang the corner so the (oversized, finger-friendly) hit area clears the
+  // tile body. z-50 keeps it above sibling tile content so it's always grabbable.
+  const placement =
+    corner === "bl"
+      ? "-bottom-2 -left-2 cursor-nesw-resize"
+      : "-bottom-2 -right-2 cursor-nwse-resize";
 
   return (
     // Large TRANSPARENT hit target for touch (~36px); the visible grip is the
@@ -100,7 +99,7 @@ export function ResizeHandle({
       onPointerCancel={handlePointerUp}
       // Capture can be lost with neither of those; a no-op after them.
       onLostPointerCapture={handlePointerUp}
-      className={`pointer-events-auto absolute z-50 flex h-9 w-9 touch-none ${placement}`}
+      className={`pointer-events-auto absolute z-50 flex h-9 w-9 touch-none items-center justify-center ${placement}`}
     >
       {liveScale != null && (
         // Live size readout (i18n-free percentage); turns green exactly at the

@@ -268,7 +268,8 @@ fn damage_to_chandra_deals_that_much_to_target_opponent() {
 }
 
 /// Row 3: two attackers deal combat damage to Chandra simultaneously. The
-/// removals are one event, so she triggers once and deals the summed 5.
+/// removals are one event, so she triggers once and deals the summed 5. Each
+/// removal names her, and so does the one summed removal her trigger keeps.
 #[test]
 fn simultaneous_combat_damage_triggers_once_for_the_sum() {
     let mut scenario = main_phase();
@@ -279,6 +280,13 @@ fn simultaneous_combat_damage_triggers_once_for_the_sum() {
     let large = scenario.add_creature(P1, "Three Power Attacker", 3, 3).id();
     let mut runner = scenario.build();
     runner.state_mut().active_player = P1;
+    // Not zero, so a missing number can't pass for hers.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&chandra)
+        .unwrap()
+        .incarnation = 7;
     runner.advance_to_combat();
 
     let mut events = Vec::new();
@@ -289,6 +297,22 @@ fn simultaneous_combat_damage_triggers_once_for_the_sum() {
             (large, AttackTarget::Planeswalker(chandra)),
         ],
         &mut events,
+    );
+    let removal = |event: &GameEvent| {
+        let event = serde_json::to_value(event).expect("an event serializes");
+        (event["type"] == "CounterRemoved" && event["data"]["object_id"] == chandra.0).then(|| {
+            (
+                event["data"]["count"].as_u64(),
+                event["data"]["battlefield_incarnation"].as_u64(),
+            )
+        })
+    };
+    let mut raw: Vec<_> = events.iter().filter_map(removal).collect();
+    raw.sort_unstable();
+    assert_eq!(
+        raw,
+        [(Some(2), Some(7)), (Some(3), Some(7))],
+        "reach: two removals, not yet summed"
     );
     assert_eq!(
         loyalty(&runner, chandra),
@@ -301,6 +325,20 @@ fn simultaneous_combat_damage_triggers_once_for_the_sum() {
         1,
         "one removal event, one trigger"
     );
+    let held: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility {
+                source_id,
+                trigger_event,
+                ..
+            } if *source_id == chandra => trigger_event.as_ref().and_then(removal),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, [(Some(5), Some(7))], "the trigger keeps the sum");
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "no second trigger target prompt: {:?}",

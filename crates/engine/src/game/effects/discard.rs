@@ -565,7 +565,7 @@ pub fn resolve(
                         state.objects.get(id).is_some_and(|obj| {
                             discard_card_filter_matches(
                                 state,
-                                &discard_filter_scope(ability, obj.owner),
+                                &ability.scoped_to_player(obj.owner),
                                 *id,
                                 filter,
                             )
@@ -599,15 +599,13 @@ pub fn resolve(
             // discard ANY card, regardless of which one. CR 118.12: a cost
             // discard is the payment the payer already chose. Whether a
             // Tamiyo-class static lets them choose it is decided at the choice
-            // (Tamiyo's ruling: "you can't choose to sacrifice or discard"; the
-            // gate is missing, #11091), so delivery does not re-read the muzzle.
+            // (`costs::unless_payment_is_choosable`; Tamiyo's ruling: "you can't
+            // choose to sacrifice or discard"), so delivery does not re-read the
+            // muzzle.
             if cause == DiscardCause::Effect
                 && crate::game::static_abilities::forced_action_muzzled(
                     state,
-                    ability
-                        .context
-                        .resolving_controller
-                        .unwrap_or(ability.controller),
+                    ability.cause_controller(),
                     player_id,
                     crate::types::ability::CostCategory::Discards,
                 )
@@ -1116,10 +1114,7 @@ pub(super) fn player_hand_discard_pool(
     // the scoped actor is the player choosing from their hand.
     if crate::game::static_abilities::forced_action_muzzled(
         state,
-        ability
-            .context
-            .resolving_controller
-            .unwrap_or(ability.controller),
+        ability.cause_controller(),
         discard_player,
         crate::types::ability::CostCategory::Discards,
     ) {
@@ -1141,7 +1136,7 @@ pub(super) fn player_hand_discard_pool(
     // takes the same no-op path as an empty hand).
     let cards = match card_filter {
         Some(filter) => {
-            let scoped = discard_filter_scope(ability, discard_player);
+            let scoped = ability.scoped_to_player(discard_player);
             hand.iter()
                 .copied()
                 .filter(|id| discard_card_filter_matches(state, &scoped, *id, filter))
@@ -1238,7 +1233,7 @@ fn required_discard_count(
 /// CR 608.2c + CR 608.2h + CR 701.9a: the number of cards this discard requires
 /// of `discard_player`, read once when the discard is applied (CR 608.2h) and
 /// evaluated with that player bound as "they", the same
-/// binding [`discard_filter_scope`] gives the card filter. "Target player
+/// binding [`ResolvedAbility::scoped_to_player`] gives the card filter. "Target player
 /// reveals their hand and discards all nonland cards" counts the nonland cards
 /// in the DISCARDING player's hand, not the caster's; the controller is
 /// unchanged, so "you" keeps its meaning (CR 109.5).
@@ -1258,27 +1253,21 @@ pub(super) fn discard_count(
         Effect::Discard { count, .. } => resolve_quantity_with_targets(
             state,
             count.peel_up_to().0,
-            &discard_filter_scope(ability, discard_player),
+            &ability.scoped_to_player(discard_player),
         )
         .max(0) as u32,
         _ => 1,
     }
 }
 
-/// CR 608.2c + CR 109.5: bind the discarding player as the scoped "they" for a
-/// discard's card filter. "Target player discards a card with the greatest mana
-/// value among cards in their hand" (Draconic Fealty, Intruder's Inquisition)
-/// compares against the DISCARDING player's hand, not the caster's; the
-/// controller stays the ability's controller, so "you" is unchanged.
-fn discard_filter_scope(ability: &ResolvedAbility, discard_player: PlayerId) -> ResolvedAbility {
-    let mut scoped = ability.clone();
-    scoped.scoped_player = Some(discard_player);
-    scoped
-}
-
 /// CR 608.2c + CR 201.2a: whether `card` satisfies the discard's card filter
 /// ("a card with that name", "a nonland card with the greatest mana value ...")
-/// evaluated against the recipient-scoped ability from [`discard_filter_scope`].
+/// evaluated against the recipient-scoped ability from
+/// [`ResolvedAbility::scoped_to_player`]. "Target player discards a card with
+/// the greatest mana value among cards in their hand" (Draconic Fealty,
+/// Intruder's Inquisition) compares against the DISCARDING player's hand, not
+/// the caster's; the controller stays the ability's controller, so "you" is
+/// unchanged (CR 109.5).
 fn discard_card_filter_matches(
     state: &GameState,
     scoped: &ResolvedAbility,
@@ -1455,7 +1444,7 @@ pub(crate) enum RandomDiscardOutcome {
 /// effect-caused.
 ///
 /// RNG: `state.rng` — the seeded, replay-deterministic game RNG. Never
-/// `rand::thread_rng()`: a replayed game (and the CR 732.2a loop replay) must
+/// `rand::thread_rng()`: a replayed game (and the CR 733.2a loop replay) must
 /// reproduce the identical discards, and a thread RNG would desync them.
 ///
 /// `cause` is REQUIRED and has no default. Sharing one helper across an effect
@@ -1597,6 +1586,46 @@ pub(crate) fn discard_with_cause_and_frame(
     .0
 }
 
+/// CR 701.9a + CR 614.6: check both the discard and the move it lowers to
+/// before relying on a hand card to pay a later graveyard cost.
+pub(crate) fn cost_discard_may_be_replaced(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    [
+        propose_discard(object_id, player, None, DiscardCause::Cost, None),
+        ProposedEvent::zone_change(object_id, Zone::Hand, Zone::Graveyard, None),
+    ]
+    .iter()
+    .any(|event| {
+        !replacement::find_applicable_replacements(
+            state,
+            event,
+            replacement::replacement_registry(),
+        )
+        .is_empty()
+    })
+}
+
+fn propose_discard(
+    object_id: ObjectId,
+    player: PlayerId,
+    source_id: Option<ObjectId>,
+    cause: DiscardCause,
+    discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
+) -> ProposedEvent {
+    ProposedEvent::Discard {
+        player_id: player,
+        object_id,
+        source_id,
+        source_controller: None,
+        caused_by_effect: cause == DiscardCause::Effect,
+        discard_frame,
+        applied: HashSet::new(),
+    }
+}
+
 fn route_discard(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1648,15 +1677,7 @@ fn route_discard(
         }
         return (DiscardOutcome::Complete, None);
     }
-    let proposed = ProposedEvent::Discard {
-        player_id: player,
-        object_id,
-        source_id,
-        source_controller: None,
-        caused_by_effect: cause == DiscardCause::Effect,
-        discard_frame,
-        applied: HashSet::new(),
-    };
+    let proposed = propose_discard(object_id, player, source_id, cause, discard_frame);
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => match event {
             ProposedEvent::Discard {
@@ -1779,7 +1800,7 @@ mod random_discard_authority_tests {
 
     /// The RNG must be the seeded, replay-deterministic `state.rng` — NOT a
     /// thread RNG. Two games with the same seed must discard the same cards,
-    /// or a replayed game (and the CR 732.2a accept-time loop replay) desyncs.
+    /// or a replayed game (and the CR 733.2a accept-time loop replay) desyncs.
     /// A `thread_rng` implementation passes the count test above but fails this.
     #[test]
     fn discard_at_random_is_seed_deterministic() {

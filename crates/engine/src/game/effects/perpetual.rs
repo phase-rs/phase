@@ -27,8 +27,9 @@ pub(in crate::game) fn parent_object_from_trigger_event(
 ) -> Option<crate::types::identifiers::ObjectId> {
     match event? {
         GameEvent::Stationed { creature_id, .. } => Some(*creature_id),
-        GameEvent::VehicleCrewed { vehicle_id, .. } => Some(*vehicle_id),
-        GameEvent::Saddled { mount_id, .. } => Some(*mount_id),
+        event @ (GameEvent::VehicleCrewed { .. } | GameEvent::Saddled { .. }) => {
+            event.crew_or_saddle_source().map(|source| source.object_id)
+        }
         // CR 608.2k: "it" on a SpellCast trigger is the cast spell
         // (one-time boons: "when you cast a creature spell, it perpetually
         // gets …" — Rothga, Bonded Engulfer; Dragonborn Immolator; Mephit's
@@ -124,7 +125,7 @@ fn perpetual_target_object_ids(
     // every member of the set the preceding instruction published (Circadian
     // Struggle's sought cards), not the first one the singular
     // `resolved_targets` path would pick.
-    // CR 730.3c: "those cards perpetually ..." acts upon every object the set finds.
+    // CR 731.3c: "those cards perpetually ..." acts upon every object the set finds.
     if let TargetFilter::TrackedSet { id } = target {
         return crate::game::quantity::tracked_set_found_object_ids(state, *id, Some(ability));
     }

@@ -1550,7 +1550,7 @@ fn iron_man_treasure_is_observed_before_the_optional_sacrifice() {
         let answer = runner
             .act(GameAction::DecideOptionalEffect { accept })
             .unwrap();
-        let sacrificed = answer.events.iter().any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id } if *object_id == treasure && *player_id == P0));
+        let sacrificed = answer.events.iter().any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id, .. } if *object_id == treasure && *player_id == P0));
         assert_eq!(sacrificed, accept);
         if accept {
             let WaitingFor::SearchChoice {

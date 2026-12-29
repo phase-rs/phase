@@ -1938,8 +1938,9 @@ fn ground_seal_does_not_protect_battlefield_creatures() {
 /// Rewrites every serialized `CantBeTargeted` static to the shape a v0.125.0
 /// writer persisted: the bare unit string for the mode and the historical
 /// `SelfRef` subject its parser bound for "Cards in graveyards can't be the
-/// targets of spells or abilities." (the card is a recorded `wrong_object`
-/// misparse). Returns how many statics were rewritten.
+/// targets of spells or abilities." (Ground Seal was a recorded
+/// `wrong_object` misparse when that writer shipped). Returns how many
+/// statics were rewritten.
 fn downgrade_cant_be_targeted_to_released_form(value: &mut serde_json::Value) -> usize {
     match value {
         serde_json::Value::Object(map) => {

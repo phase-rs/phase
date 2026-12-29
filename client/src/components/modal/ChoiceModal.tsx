@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useId, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { CardType, ChoiceOutcomeTone, ObjectId } from "../../adapter/types.ts";
@@ -12,17 +12,19 @@ import { DialogShell } from "./DialogShell.tsx";
 import { PEEK_OPTION_CLEARANCE } from "./peekTabGeometry.ts";
 
 export interface ChoiceStepView {
-  label: string;
+  label: ReactNode;
   state: "done" | "current" | "later";
 }
 
 export interface ChoiceOption {
   tone?: ChoiceOutcomeTone;
   id: string;
-  label: string;
+  label: ReactNode;
   /** Use the compact explanatory treatment when the label is the option's full content. */
   labelTone?: "primary" | "secondary";
   description?: string;
+  /** Keep the primary label as the accessible name when a hint is present. */
+  separateDescription?: boolean;
   /** Optional glyph rendered before the label (e.g. a loyalty badge). */
   icon?: ReactNode;
   /**
@@ -92,13 +94,14 @@ interface ChoiceModalProps {
   header?: { sourceName?: string; steps?: ChoiceStepView[] };
   /** Focus this enabled row on open and peek restore, falling back to the first enabled row. */
   defaultOptionId?: string;
-  title: string;
-  subtitle?: string;
+  title: ReactNode;
+  subtitle?: ReactNode;
   options: ChoiceOption[];
   onChoose: (id: string) => void;
   onClose?: () => void;
   /** Card name to preview above the options. Omit to skip the preview. */
   previewCardName?: string;
+  previewContent?: ReactNode;
   /** Card type info for the preview. The preview uses this to pick the right
    * rules-text band for non-standard frames (saga, planeswalker, battle, etc.). */
   previewCardTypes?: CardType;
@@ -116,6 +119,8 @@ interface ChoiceModalProps {
    * pointer interaction unchanged.
    */
   pointerGuardMs?: number;
+  /** Protect manual focus independently of initial focus and pointer deadlines. */
+  suppressHeldKeyRepeat?: boolean;
   /**
    * Move keyboard focus to the first offered (non-disabled) option when the
    * modal mounts. Defaults to false: callers keep their own focus owner unless
@@ -142,6 +147,7 @@ export function ChoiceModal({
   options,
   onChoose,
   onClose,
+  previewContent,
   previewCardName,
   previewCardTypes,
   previewObjectId,
@@ -149,6 +155,7 @@ export function ChoiceModal({
   layout = "stacked",
   pointerGuardMs = 0,
   autoFocusFirstOption = false,
+  suppressHeldKeyRepeat,
   trapFocus = false,
 }: ChoiceModalProps) {
   const { t } = useTranslation("game");
@@ -157,8 +164,7 @@ export function ChoiceModal({
   // prompt sequence) resets the window for each new prompt.
   const mountedAt = useRef(performance.now());
   // Set to the `key` of an auto-repeating Enter/Space keydown that is still
-  // held. Only a keyup of that same key or blur clears it. Fed by the focus
-  // handoff as well as the pointer guard.
+  // held. Manual focus needs the same protection as automatic focus.
   const repeatKey = useRef<string | null>(null);
   // The key whose press last targeted an option (set on every Enter/Space
   // keydown). The click a keyboard press produces is judged against THIS key,
@@ -174,6 +180,8 @@ export function ChoiceModal({
   const preferred = options.findIndex((option) => option.id === defaultOptionId && !option.disabled);
   const landingIndex = preferred >= 0 ? preferred : options.findIndex((option) => !option.disabled);
   const autoFocus = defaultOptionId !== undefined || autoFocusFirstOption;
+  const blockRepeat = suppressHeldKeyRepeat || autoFocus || pointerGuardMs > 0
+    || options.some((option) => option.tone === "discards");
   const landingRef = useRef<HTMLButtonElement | null>(null);
   // FocusScope lands on the next animation frame. Preserve a move made
   // inside this dialog since the immediate handoff, including to its footer.
@@ -192,16 +200,10 @@ export function ChoiceModal({
   // The focus handoff runs once per mount, so a later re-render (a store
   // update, say) never steals focus back from where the player moved it.
   const autoFocused = useRef(false);
-  // Held-key repeat suppression accompanies the focus handoff. Every ability
-  // chooser autofocuses its first option, so the Enter/Space that opened the
-  // chooser would otherwise auto-repeat straight into the newly focused row.
-  // Pointer deadlines are evaluated separately for each row.
-  const suppressHeldKeyRepeat = autoFocus || pointerGuardMs > 0
-    || options.some((option) => option.tone === "discards");
-  // A trapped chooser that is peeked away is hidden and inert; a stray
+  // A chooser that is peeked away is hidden and inert; a stray
   // activation (assistive tech, a host that ignores `inert`) must not commit.
   const peek = useOptionalDialogPeek();
-  const hiddenByPeek = peek?.peeked === true && trapFocus;
+  const hiddenByPeek = peek?.peeked === true;
 
   // The control that had focus when the chooser opened, kept for as long as the
   // prompt is up: the focus scope's own record of it is spent when a peek
@@ -250,17 +252,20 @@ export function ChoiceModal({
     previewObjectId == null ? undefined : s.gameState?.objects[previewObjectId]?.printed_ref,
   );
 
-  const preview = previewCardName ? (
+  const preview = previewContent ?? (previewCardName ? (
     <CardTextboxPreview
       cardName={previewCardName}
       cardTypes={previewCardTypes}
       ownerPrinting={ownerPrinting}
       ownerPrintedRef={ownerPrintedRef}
     />
-  ) : null;
+  ) : null);
+  const descriptionId = useId();
   const optionButtons = options.map((opt, index) => (
     <button
       key={opt.id}
+      aria-label={opt.separateDescription && typeof opt.label === "string" ? opt.label : undefined}
+      aria-describedby={opt.separateDescription && opt.description ? `${descriptionId}-${index}` : undefined}
       aria-disabled={opt.disabled || undefined}
       ref={index === landingIndex ? landingRef : undefined}
       onPointerDown={(event) => {
@@ -305,8 +310,7 @@ export function ChoiceModal({
           activationKey.current = event.key;
         }
         if (
-          suppressHeldKeyRepeat
-          && event.repeat
+          blockRepeat && event.repeat
           && (event.key === "Enter" || event.key === " ")
         ) {
           event.preventDefault();
@@ -318,7 +322,7 @@ export function ChoiceModal({
         // unrelated keyup must not re-enable the option under a held Enter.
         if (repeatKey.current !== null && event.key === repeatKey.current) {
           // A held Space activates on keyup; preventing it cancels that click.
-          if (suppressHeldKeyRepeat) event.preventDefault();
+          event.preventDefault();
           repeatKey.current = null;
         }
       }}
@@ -339,8 +343,7 @@ export function ChoiceModal({
         // A pointer activation is independent of any held keyboard key.
         // Only the held key's own click is vetoed; another key's press is fresh.
         if (
-          suppressHeldKeyRepeat
-          && repeatKey.current !== null
+          blockRepeat && repeatKey.current !== null
           && activationKey.current === repeatKey.current
           && !fromPointer
         ) {
@@ -370,10 +373,12 @@ export function ChoiceModal({
         className={`flex items-center gap-2 ${opt.labelTone === "secondary" ? "text-xs font-normal text-slate-400" : "font-semibold text-white"}`}
       >
         {opt.icon && <span className="shrink-0">{opt.icon}</span>}
-        <RichLabel text={opt.label} size={opt.labelTone === "secondary" ? "xs" : "sm"} />
+        {typeof opt.label === "string"
+          ? <RichLabel text={opt.label} size={opt.labelTone === "secondary" ? "xs" : "sm"} />
+          : <span className="min-w-0">{opt.label}</span>}
       </span>
       {opt.description && (
-        <p className="mt-1 text-xs text-slate-400">
+        <p id={opt.separateDescription ? `${descriptionId}-${index}` : undefined} className="mt-1 text-xs text-slate-400">
           <RichLabel text={opt.description} size="xs" />
         </p>
       )}
@@ -385,8 +390,8 @@ export function ChoiceModal({
 
   return (
     <DialogShell
-      title={<RichLabel text={title} size="md" />}
-      subtitle={subtitle ? <RichLabel text={subtitle} size="xs" /> : undefined}
+      title={typeof title === "string" ? <RichLabel text={title} size="md" /> : title}
+      subtitle={typeof subtitle === "string" ? <RichLabel text={subtitle} size="xs" /> : subtitle}
       size={styles.dialogSize}
       onClose={onClose}
       previewObjectId={previewObjectId}
@@ -396,13 +401,13 @@ export function ChoiceModal({
     >
       {header && (
         <div className="space-y-1 px-3 pt-2 lg:px-5">
-          {header.sourceName && <p className="text-sm font-semibold text-slate-300">{header.sourceName}</p>}
+          {header.sourceName && <p className="text-sm font-semibold text-slate-300"><bdi>{header.sourceName}</bdi></p>}
           <ol className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
             {header.steps?.map(({ label, state }, index) => (
               <li
                 key={index}
                 aria-current={state === "current" ? "step" : undefined}
-                className={state === "current" ? "font-semibold text-cyan-200" : "text-slate-400"}
+                className={`max-w-full ${state === "current" ? "font-semibold text-cyan-200" : "text-slate-400"}`}
               >
                 {state === "done" && <span aria-hidden="true">✓ </span>}
                 {label}
@@ -411,7 +416,7 @@ export function ChoiceModal({
           </ol>
         </div>
       )}
-      <div className={`${styles.body} ${peek && resolvedLayout === "columns" ? "[@media(min-width:640px)]:pointer-coarse:pr-9" : ""}`}>
+      <div className={`${styles.body} ${peek && resolvedLayout === "columns" ? `[--peek-min-extra:0px] ${PEEK_OPTION_CLEARANCE}` : ""}`}>
         {preview && (
           <div className={styles.cardColumn}>
             {preview}

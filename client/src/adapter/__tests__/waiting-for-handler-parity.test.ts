@@ -30,6 +30,10 @@ describe("WaitingFor handler parity", () => {
     expect(HANDLED_WAITING_FOR_TYPES.has("EntryAttackTargetChoice")).toBe(true);
   });
 
+  it("registers the entry-blocking attacker choice waiting state", () => {
+    expect(HANDLED_WAITING_FOR_TYPES.has("EntryBlockingAttackerChoice")).toBe(true);
+  });
+
   it("every engine WaitingFor variant has a frontend UI handler", () => {
     const rustSource = readFileSync(
       resolve(repoRoot(), "crates/engine/src/types/game_state.rs"),

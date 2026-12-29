@@ -14,6 +14,11 @@ export function expectPonderView(state: unknown, authorized: boolean) {
   expect(state).toMatchObject({
     derived: {
       choice_presentation: {
+        rules_text: {
+          before: "Look at the top three cards of your library, then put them back in any order. ",
+          highlighted: "You may shuffle.",
+          after: "\nDraw a card.",
+        },
         trigger_events: [],
         done_steps: [{ type: "LookAtTop", library: { type: "You" }, count: 3 }],
         question: { type: "ShuffleLibrary", library: { type: "You" } },

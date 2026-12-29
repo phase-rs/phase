@@ -3,8 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../../adapter/types.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { tilePictureRequest } from "../../../animation/cardTurn.ts";
+import { cardImageLookup } from "../../../services/cardImageLookup.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { ArtCropCard } from "../ArtCropCard.tsx";
+import { CardImage } from "../CardImage.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: vi.fn(() => ({ src: "card-back.png", isLoading: false })),
@@ -14,6 +18,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 const localizedNames = vi.hoisted(() => new Map<string, string>());
 
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
   useLocalizedCardName: (name: string | null) => localizedNames.get(name ?? "") ?? name,
 }));
 
@@ -252,20 +257,41 @@ describe("ArtCropCard", () => {
     expect(img!.getAttribute("src")).toBe("https://example.invalid/back.png");
   });
 
-  it("still pulses while art is genuinely resolving", () => {
-    // The companion to the case above: an in-flight lookup must NOT jump
-    // straight to the name tile, or every card flashes text before its art.
-    mockUseCardImage.mockReturnValue({
-      src: null,
-      isLoading: true,
-      isRotated: false,
-      isFlip: false,
+  it("shows the frame, power and toughness, and the card's name while art is resolving", () => {
+    mockUseCardImage.mockReturnValue({ src: null, isLoading: true, isRotated: false, isFlip: false });
+
+    render(<ArtCropCard objectId={101} />);
+
+    expect(screen.getByText("/")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Kuruk, the Mastodon" })).toHaveTextContent("Kuruk, the Mastodon");
+  });
+
+  it("keeps the name tile under the art until the art paints, hidden from assistive tech", () => {
+    mockUseCardImage.mockReturnValue({ src: "art.png", isLoading: false, isRotated: false, isFlip: false });
+
+    render(<ArtCropCard objectId={101} />);
+
+    const tile = screen.getByTestId("card-art-fallback");
+    const image = screen.getByAltText("Kuruk, the Mastodon");
+    expect(tile.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(tile.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole("img", { name: "Kuruk, the Mastodon" })).toEqual([image]);
+  });
+
+  it("keeps the card back, never the card's name, under a face-down marker", () => {
+    useGameStore.setState({
+      gameState: {
+        objects: { 101: { ...transformedPermanent(), face_down: true, face_down_cause: "Morph" } },
+      } as never,
     });
+    mockUseCardImage.mockReturnValue({ src: "marker.png", isLoading: false, isRotated: false, isFlip: false });
 
-    const { container } = render(<ArtCropCard objectId={101} />);
+    render(<ArtCropCard objectId={101} />);
 
-    expect(container.querySelector(".animate-pulse")).not.toBeNull();
-    expect(screen.queryByRole("img")).toBeNull();
+    const back = screen.getByAltText("Card back");
+    expect(back.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(back.compareDocumentPosition(screen.getByAltText("Morph")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Kuruk, the Mastodon")).toBeNull();
   });
 
   // #11008: a reload of the same card elsewhere re-resolves this tile too. The
@@ -319,7 +345,7 @@ describe("ArtCropCard", () => {
     // The engine blanks a face-down permanent's live face (CR 708.2a), so the
     // TILE always shows the cause marker — the controller's peek lives in the
     // hover preview, not here. The stored real face must not raise the DFC
-    // badge either: a face-down permanent cannot be a DFC (CR 712.16).
+    // badge either: a face-down permanent cannot be a DFC (CR 712.13).
     mockUseCardImage.mockReturnValue({
       src: "morph-marker.png",
       isLoading: false,
@@ -445,7 +471,7 @@ describe("ArtCropCard", () => {
     expect(screen.getByText("/")).toBeInTheDocument();
   });
 
-  // CR 732.2a / CR 701.34a: art-crop is a SECOND battlefield display mode; the ∞-counter
+  // CR 733.2a / CR 701.34a: art-crop is a SECOND battlefield display mode; the ∞-counter
   // render must live here too or an accepted counter-growth loop silently shows its finite
   // count in this mode (the exact missed-render-site bug this pair guards). Matched pair:
   // marked ⇒ ∞ (not the count); unmarked ⇒ the count (not ∞) — reverting the render flip fails (1).
@@ -465,7 +491,7 @@ describe("ArtCropCard", () => {
     };
   }
 
-  it("renders ∞ for a counter the engine marks unbounded (CR 732.2a art-crop mode)", () => {
+  it("renders ∞ for a counter the engine marks unbounded (CR 733.2a art-crop mode)", () => {
     mockUseCardImage.mockReturnValue({ src: "card.png", isLoading: false, isRotated: false, isFlip: false });
     const permanent = pentadWithCharge();
     useGameStore.setState({
@@ -528,7 +554,7 @@ describe("ArtCropCard", () => {
     expect(screen.queryByText("∞")).not.toBeInTheDocument();
   });
 
-  // LOW-4 (CR 732.2a / CR 701.34a): the ∞ pill and its TOOLTIP must agree. Before the fix the
+  // LOW-4 (CR 733.2a / CR 701.34a): the ∞ pill and its TOOLTIP must agree. Before the fix the
   // badge showed ∞ while the tooltip interpolated the raw finite count ("… : 2"), contradicting
   // the pill. The tooltip summary must say ∞, not leak the count.
   it("tooltip renders ∞ and hides the finite count when the counter is unbounded", () => {
@@ -644,4 +670,216 @@ it("applies the foil only to the completed owner crop and clears when the back c
     cleanup();
     mockUseCardImage.mockReset();
   }
+});
+
+describe("ArtCropCard on a board tile", () => {
+  const loading = { src: null, isLoading: true, isRotated: false, isFlip: false };
+  const ready = (src: string) => ({ src, isLoading: false, isRotated: false, isFlip: false });
+  /** Each case is a new permanent: a tile remembers the faces it has shown. */
+  let incarnation = 0;
+
+  const decode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "decode");
+
+  beforeEach(() => {
+    Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: () => Promise.resolve() });
+    incarnation += 1;
+    const permanent = { ...transformedPermanent(), incarnation };
+    useGameStore.setState({ gameState: { objects: { [permanent.id]: permanent } } as never });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  });
+
+  afterEach(() => {
+    cleanup();
+    if (decode) Object.defineProperty(HTMLImageElement.prototype, "decode", decode);
+    else Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+    mockUseCardImage.mockReturnValue(loading);
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  });
+
+  /** A picture loading, then decoding. */
+  async function arrive(image: Element) {
+    await act(async () => { fireEvent.load(image); });
+  }
+
+  /** Village Ironsmith // Ironfang, a real double-faced card that transforms both ways. */
+  function ironsmith(transformed: boolean): GameObject {
+    const base = transformedPermanent();
+    return transformed ? {
+      ...base,
+      name: "Ironfang", transformed: true, power: 3, toughness: 1, base_power: 3, base_toughness: 1,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Werewolf"] },
+      mana_cost: { type: "NoCost" }, keywords: ["FirstStrike"], base_keywords: ["FirstStrike"],
+      color: ["Red"], base_color: ["Red"],
+      back_face: {
+        name: "Village Ironsmith", power: 1, toughness: 1,
+        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Werewolf"] },
+        mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+        keywords: ["FirstStrike"], abilities: [], color: ["Red"], layout_kind: "Transform",
+      },
+    } : {
+      ...base,
+      name: "Village Ironsmith", transformed: false, power: 1, toughness: 1, base_power: 1, base_toughness: 1,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Werewolf"] },
+      mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+      keywords: ["FirstStrike"], base_keywords: ["FirstStrike"],
+      color: ["Red"], base_color: ["Red"],
+      back_face: {
+        name: "Ironfang", power: 3, toughness: 1,
+        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Werewolf"] },
+        mana_cost: { type: "NoCost" },
+        keywords: ["FirstStrike"], abilities: [], color: ["Red"], layout_kind: "Transform",
+      },
+    };
+  }
+
+  /** The tile showed one face; now it is asked for another, whose picture has a source but has not loaded. */
+  async function showThenTurn() {
+    useGameStore.setState({ gameState: { objects: { 101: { ...ironsmith(true), incarnation } } } as never });
+    mockUseCardImage.mockReturnValue(ready("old.png"));
+    const view = render(<ArtCropCard objectId={101} keepsFace />);
+    await arrive(view.container.querySelector('img[src="old.png"]')!);
+    mockUseCardImage.mockReturnValue(ready("new.png"));
+    act(() => {
+      useGameStore.setState({ gameState: { objects: { 101: { ...ironsmith(false), incarnation } } } as never });
+    });
+    return { ...view, picture: () => view.container.querySelector<HTMLElement>('img[src="new.png"]')! };
+  }
+
+  it("hides another face's picture until it has decoded, also after the tile is rebuilt", async () => {
+    const { picture, rerender } = await showThenTurn();
+    expect(picture().style.opacity).toBe("0");
+    rerender(<ArtCropCard objectId={101} keepsFace key="rebuilt" />);
+    expect(picture().style.opacity).toBe("0");
+    expect(screen.getByTestId("card-art-fallback")).toHaveTextContent("Village Ironsmith");
+
+    await arrive(picture());
+    expect(picture().style.opacity).toBe("");
+  });
+
+  it("does not call a picture painted again until it has decoded again", async () => {
+    mockUseCardImage.mockReturnValue(ready("old.png"));
+    const { container } = render(<ArtCropCard objectId={101} keepsFace />);
+    const painted = () => container.querySelector("[data-painted-face]");
+    // The card is memoized: an update of its object is what repaints it.
+    const show = (src: string) => {
+      mockUseCardImage.mockReturnValue(ready(src));
+      act(() => {
+        useGameStore.setState(({ gameState }) => ({
+          gameState: { objects: { 101: { ...gameState!.objects[101] } } } as never,
+        }));
+      });
+    };
+    await arrive(container.querySelector('img[src="old.png"]')!);
+    expect(painted()).not.toBeNull();
+
+    show("new.png");
+    expect(painted()).toBeNull();
+    show("old.png");
+    expect(painted()).toBeNull();
+    await arrive(container.querySelector('img[src="old.png"]')!);
+    expect(painted()).not.toBeNull();
+  });
+
+  it("never hides a new picture of the same face", async () => {
+    mockUseCardImage.mockReturnValue(ready("a.png"));
+    const { container, rerender } = render(<ArtCropCard objectId={101} keepsFace />);
+    await arrive(container.querySelector('img[src="a.png"]')!);
+    mockUseCardImage.mockReturnValue(ready("b.png"));
+    rerender(<ArtCropCard objectId={101} keepsFace key="swapped" />);
+
+    expect(container.querySelector<HTMLElement>('img[src="b.png"]')!.style.opacity).toBe("");
+  });
+
+  it("forgets the faces of the last game", async () => {
+    const { picture, rerender } = await showThenTurn();
+    act(() => {
+      useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 });
+    });
+    rerender(<ArtCropCard objectId={101} keepsFace key="next game" />);
+
+    expect(picture().style.opacity).toBe("");
+  });
+
+  it("forgets a permanent that left once another tile paints", async () => {
+    mockUseCardImage.mockReturnValue(ready("old.png"));
+    const before = { ...ironsmith(true), incarnation };
+    useGameStore.setState({ gameState: { objects: { 101: before } } as never });
+    const token = { ...before, id: 102, name: "Elephant" };
+    const show = (...objects: GameObject[]) => useGameStore.setState({
+      gameState: { objects: Object.fromEntries(objects.map((object) => [object.id, object])) } as never,
+    });
+    const first = render(<ArtCropCard objectId={101} keepsFace />);
+    await arrive(first.container.querySelector('img[src="old.png"]')!);
+    first.unmount();
+
+    show(token);
+    const second = render(<ArtCropCard objectId={102} keepsFace />);
+    await arrive(second.container.querySelector('img[src="old.png"]')!);
+    second.unmount();
+
+    // Only a remembered face would hold this one's picture back.
+    show({ ...ironsmith(false), incarnation });
+    mockUseCardImage.mockReturnValue(ready("new.png"));
+    const { container } = render(<ArtCropCard objectId={101} keepsFace />);
+    expect(container.querySelector<HTMLElement>('img[src="new.png"]')!.style.opacity).toBe("");
+  });
+
+  it("checks who left once for a board, however many of its tiles paint", async () => {
+    mockUseCardImage.mockReturnValue(ready("old.png"));
+    const before = useGameStore.getState().gameState!.objects[101];
+    const ids = Array.from({ length: 12 }, (_, index) => 102 + index);
+    let checks = 0;
+    const remembered = { ...before };
+    // Tiles read their own card only, so each read of this one after its tile is gone is a check.
+    Object.defineProperty(remembered, "zone", { get: () => { checks += 1; return "Battlefield"; } });
+    const seat = () => useGameStore.setState({
+      gameState: {
+        objects: { 101: remembered, ...Object.fromEntries(ids.map((id) => [id, { ...before, id, name: "Elephant" }])) },
+      } as never,
+    });
+    const paintAll = async () => {
+      const { container, unmount } = render(<>{ids.map((id) => <ArtCropCard key={id} objectId={id} keepsFace />)}</>);
+      for (const image of container.querySelectorAll('img[src="old.png"]')) await arrive(image);
+      expect(container.querySelectorAll("[data-painted-face]")).toHaveLength(ids.length);
+      unmount();
+    };
+    seat();
+    const first = render(<ArtCropCard objectId={101} keepsFace />);
+    await arrive(first.container.querySelector('img[src="old.png"]')!);
+    first.unmount();
+
+    checks = 0;
+    await paintAll();
+    expect(checks).toBe(0);
+    // The next update brings another board.
+    seat();
+    await paintAll();
+    expect(checks).toBe(1);
+  });
+
+  it("hides no picture at speed zero", async () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const { picture } = await showThenTurn();
+
+    expect(picture().style.opacity).toBe("");
+  });
+
+  it.each(["art_crop", "full_card"] as const)("is preloaded with the lookup the %s tile makes", (display) => {
+    const permanent = { ...transformedPermanent(), incarnation };
+    const request = tilePictureRequest(permanent, display);
+
+    mockUseCardImage.mockReturnValue(loading);
+    mockUseCardImage.mockClear();
+    if (display === "art_crop") {
+      render(<ArtCropCard objectId={101} />);
+    } else {
+      // The props `PermanentCard` hands the full card.
+      const { name, faceIndex, oracleId, faceName, ownerPrinting } = cardImageLookup(permanent);
+      render(
+        <CardImage cardName={name} faceIndex={faceIndex} oracleId={oracleId} faceName={faceName}
+          ownerPrinting={ownerPrinting} size="small" isToken={false} tokenImageRef={permanent.token_image_ref} />,
+      );
+    }
+    expect(mockUseCardImage).toHaveBeenLastCalledWith(request.cardName, request.options);
+  });
 });

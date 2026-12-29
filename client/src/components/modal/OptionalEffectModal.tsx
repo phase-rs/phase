@@ -1,12 +1,55 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PlayerRef, WaitingFor } from "../../adapter/types.ts";
+import type { AutoMayChoice, ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PaymentConsequence, PlayerId, PlayerRef, WaitingFor } from "../../adapter/types.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../constants/ui.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
-import { renderDescription } from "../../utils/description.ts";
+import { useLocalizedCardContent } from "../../hooks/useLocalizedCardContent.ts";
+import { CardTextReference } from "../card/CardTextReference.tsx";
+import { RichLabel } from "../mana/RichLabel.tsx";
+import { isDisplayableManaCost, manaCostToShards } from "../../viewmodel/costLabel.ts";
+import { promptOccurrence } from "../../viewmodel/promptOccurrence.ts";
+import { fields, text, validId, validPlayer, validPlayerId } from "./choiceFields.ts";
+import { fill, slots } from "./choiceSlots.tsx";
 import { ChoiceModal } from "./ChoiceModal.tsx";
+
+function RulesPreview({ name, text }: {
+  name: string;
+  text: NonNullable<ChoicePresentation["rules_text"]>;
+}) {
+  const { t } = useTranslation("game");
+  const localized = useLocalizedCardContent(name);
+  const panel = useRef<HTMLDivElement>(null);
+  const clause = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    // Scroll only the rules panel. Keep the dialog and its focused action in place.
+    const box = panel.current;
+    const mark = clause.current;
+    if (box && mark) {
+      box.scrollTop = mark.offsetTop - Math.max(0, (box.clientHeight - mark.offsetHeight) / 2);
+    }
+  }, [text.before, text.highlighted, text.after]);
+  return (
+    <div ref={panel} className="relative max-h-[38dvh] overflow-y-auto rounded-lg border border-white/10 bg-black/30 p-3 text-left">
+      <p lang="en" className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-200">
+        <RichLabel text={text.before} />
+        {text.highlighted && (
+          <mark ref={clause} className="rounded bg-amber-300 px-0.5 font-semibold text-slate-950">
+            <RichLabel text={text.highlighted} />
+          </mark>
+        )}
+        <RichLabel text={text.after} />
+      </p>
+      {localized?.oracle_text && (
+        <details className="mt-2">
+          <summary className="cursor-pointer text-sm text-cyan-200">{t("cardTextReference.disclosure")}</summary>
+          <CardTextReference text={localized.oracle_text} />
+        </details>
+      )}
+    </div>
+  );
+}
 
 type OptionalEffectWaitingFor = Extract<
   WaitingFor,
@@ -17,22 +60,137 @@ interface OptionalEffectModalProps {
   waitingFor: OptionalEffectWaitingFor;
   presentation?: ChoicePresentation;
   promptIdentity?: string;
+  submitter?: PlayerId;
   objects?: GameState["objects"];
   dispatch: (action: GameAction) => void | Promise<void>;
 }
 
-export function OptionalEffectModalContent(props: OptionalEffectModalProps) {
+function validConsequence(value: PaymentConsequence | null, payer: PlayerRef, source: ChoicePresentation["source"]) {
+  if (value === null) return true;
+  if (!fields(value, "answer", "instruction") || !fields(value.answer, "type")) return false;
+  const { answer, instruction } = value;
+  const positive = (n: number) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647;
+  if (instruction?.type === "CreateToken") {
+    return answer.type === "Decline" && fields(instruction, "type", "player", "count", "kind")
+      && instruction.kind === "Treasure" && validPlayer(instruction.player) && positive(instruction.count);
+  }
+  if (answer.type !== "Accept") return false;
+  switch (instruction?.type) {
+    case "Draw":
+    case "GainLife": {
+      const { player } = instruction;
+      return validPlayer(player) && player.type === payer.type
+        && (player.type === "You" || (payer.type === "Player" && player.id === payer.id))
+        && (instruction.type === "Draw"
+          ? fields(instruction, "type", "player", "count") && positive(instruction.count)
+          : fields(instruction, "type", "player", "amount") && positive(instruction.amount));
+    }
+    case "UntapSource":
+    case "TransformSource":
+      return fields(instruction, "type") && source?.object_id != null;
+    default: return false;
+  }
+}
+
+type Move = Extract<ChoicePresentation["question"], { type: "MoveCard" }>;
+
+function samePlayer(a: PlayerRef, b: PlayerRef) {
+  return a.type === "You" ? b.type === "You" : b.type === "Player" && a.id === b.id;
+}
+
+function validMove(question: Move, { waitingFor: { data }, objects, submitter }: OptionalEffectModalProps) {
+  const { card, from, to } = question;
+  if (!fields(question, "type", "card", "from", "to") || !fields(card, "object_id", "name")
+    || !text(card.name) || !validId(card.object_id) || card.object_id !== data.decision_subject_id
+    || !text(data.description) || !validId(data.source_id)
+    || !fields(from, "type", "player") || from.type !== "Graveyard" || !validPlayer(from.player)) return false;
+  if (!validPlayerId(submitter) || (from.player.type === "Player" && from.player.id === submitter)) return false;
+  const isAsked = (ref: PlayerRef) => data.player === submitter
+    ? ref.type === "You" : ref.type === "Player" && ref.id === data.player;
+  const preview = objects?.[card.object_id];
+  if (preview !== undefined && (preview?.id !== card.object_id || preview.name !== card.name)) return false;
+  if (to?.type === "Hand") {
+    return fields(to, "type", "player") && validPlayer(to.player) && samePlayer(to.player, from.player)
+      && isAsked(to.player);
+  }
+  return to?.type === "Battlefield" && fields(to, "type", "controller") && validPlayer(to.controller)
+    && isAsked(to.controller);
+}
+
+type ValidatedPrompt = OptionalEffectModalProps & { fallbackSource?: ChoicePresentation["source"] };
+
+// A save from before the wait recorded its source's name still has the filtered source.
+function waitSourceName({ waitingFor: { data }, objects }: OptionalEffectModalProps) {
+  const object = objects?.[data.source_id];
+  return data.source_display_name ?? (object?.id === data.source_id ? object.name : undefined);
+}
+
+// Treat the entire projection as one unit, including its preview and
+// step list. The filtered wait remains authoritative for legacy dispatch.
+function validateOptionalPrompt(props: OptionalEffectModalProps): ValidatedPrompt {
+  const { presentation: view, waitingFor: wait } = props;
+  if (!view) return props;
+  const { question, outcomes, source, interaction_id: id } = view;
+  const authorized = fields(source, "name", "object_id") && source && text(source.name)
+    && (source.object_id === null || (validId(source.object_id) && source.object_id === wait.data.source_id))
+    && source.name === waitSourceName(props) ? source : null;
+  if (question?.type !== "PayResolutionMana"
+    && ["DrawCards", "ShuffleLibrary", "Generic"].includes(question?.type)
+    && Array.isArray(outcomes) && !outcomes.some(o =>
+      o?.label?.type === "ResolutionPayment" || o?.remembered_label?.type === "ResolutionPayment"
+      || o?.label?.type === "MoveCard" || o?.remembered_label?.type === "MoveCard")) {
+    return source === authorized ? props : { ...props, presentation: { ...view, source: null } };
+  }
+
+  const occurrence = promptOccurrence(id);
+  const keyed = wait.type === "OptionalEffectChoice" && wait.data.may_trigger_key != null;
+  if (wait.type === "OptionalEffectChoice" && (question?.type === "PayResolutionMana" || question?.type === "MoveCard")
+    && fields(view, "question", "source", "trigger_events", "done_steps", "later_steps", "outcomes", "default_answer",
+      ...(id === undefined ? [] : ["interaction_id"]))
+    && (id === undefined || occurrence !== undefined) && source === authorized
+    && validPlayerId(wait.data.player)
+    && (!keyed || validPlayerId(wait.data.may_trigger_key?.player))
+    && (question.type === "MoveCard"
+      ? (source !== null || !wait.data.source_display_name) && validMove(question, props)
+      : fields(question, "type", "payer", "cost", "description", "consequence")
+        && text(question.description) && question.description === wait.data.description
+        && validPlayer(question.payer) && (question.payer.type === "You" || question.payer.id === wait.data.player)
+        && validConsequence(question.consequence, question.payer, authorized)
+        && fields(question.cost, "type", "generic", "shards") && isDisplayableManaCost(question.cost)
+        && !question.cost.shards.includes("X"))
+    && Array.isArray(view.trigger_events) && view.trigger_events.every(event =>
+      text(event?.label) && fields(event, "label", ...(validId(event.object_id) ? ["object_id"] : []),
+        ...(validPlayerId(event.player) ? ["player"] : [])))
+    && Array.isArray(view.done_steps) && !view.done_steps.length
+    && Array.isArray(view.later_steps) && !view.later_steps.length && view.default_answer === null
+    && Array.isArray(outcomes) && outcomes.length === 2
+    && (["Accept", "Decline"] as const).every((answer, index) => {
+      const row = outcomes[index];
+      return fields(row, "answer", "label", "remembered_label", "tone") && row.tone === "neutral"
+        && fields(row.answer, "type") && row.answer?.type === answer
+        && fields(row.label, "type", "answer") && row.label?.type === (question.type === "MoveCard" ? "MoveCard" : "ResolutionPayment")
+        && fields(row.label.answer, "type") && row.label.answer?.type === answer
+        && (keyed ? fields(row.remembered_label, "type") && row.remembered_label?.type === `Always${answer}`
+          : row.remembered_label === null);
+    })) return props;
+
+  return { ...props, presentation: undefined, promptIdentity: occurrence ?? props.promptIdentity, fallbackSource: authorized };
+}
+
+export function OptionalEffectModalContent(input: OptionalEffectModalProps) {
+  const props = validateOptionalPrompt(input);
   const occurrence = props.presentation?.interaction_id ?? props.promptIdentity;
   return <OptionalEffectPrompt key={occurrence} {...props} />;
 }
 
 function OptionalEffectPrompt({
   presentation,
+  fallbackSource,
   promptIdentity,
   waitingFor,
   objects,
   dispatch,
-}: OptionalEffectModalProps) {
+}: ValidatedPrompt) {
   const { t } = useTranslation("game");
   const isShortLandscape = useMediaQuery(SHORT_LANDSCAPE_QUERY);
   const [remember, setRemember] = useState(false);
@@ -46,76 +204,128 @@ function OptionalEffectPrompt({
     setSameCard(false);
   }, [legacyPrompt]);
 
-  const sourceId = presentation ? presentation.source?.object_id : waitingFor.data.source_id;
+  const source = presentation ? presentation.source : fallbackSource;
+  const sourceId = source === undefined ? waitingFor.data.source_id : source?.object_id;
   const sourceObj = sourceId == null ? undefined : objects?.[sourceId];
   // Use the source name recorded by the engine. The copied dies trigger is
   // detected using the source's characteristics before it left the battlefield
   // (CR 603.10a). The recorded name survives the card returning to its printed name.
-  const sourceName =
-    presentation?.source?.name ??
-    waitingFor.data.source_display_name ??
-    sourceObj?.name ??
-    t("optionalEffect.sourceFallback");
+  const trustedName = source?.name ?? waitingFor.data.source_display_name ?? sourceObj?.name;
+  const sourceName = trustedName ?? t("optionalEffect.sourceFallback");
   const decisionSubjectObj =
     waitingFor.data.decision_subject_id == null
       ? undefined
       : objects?.[waitingFor.data.decision_subject_id];
-  const previewObj = decisionSubjectObj ?? sourceObj;
+  const previewObj = presentation?.rules_text || decisionSubjectObj?.id !== waitingFor.data.decision_subject_id
+    ? sourceObj : decisionSubjectObj ?? sourceObj;
   const question = presentation?.question;
-  const rawDescription = question
-    ? question.type === "Generic" ? question.description : undefined
+  const rawDescription = question && question.type !== "MoveCard"
+    ? question.type === "Generic" || question.type === "PayResolutionMana" ? question.description : undefined
     : waitingFor.data.description;
   const seat = (id: number) => getPlayerDisplayName(id, undefined, "seat");
-  const questionText = (() => {
+  const cost = question?.type === "PayResolutionMana"
+    ? manaCostToShards(question.cost).map(shard => `{${shard}}`).join("") || "{0}" : "";
+  const paymentText = (form: "question" | "answer", size: "md" | "sm" | "xs") => {
+    if (question?.type !== "PayResolutionMana") return "";
+    const { consequence, payer } = question;
+    const instruction = consequence?.answer.type === "Accept" ? consequence.instruction : null;
+    const suffix = `${payer.type === "You" ? "" : "Player"}${form === "question" ? "Question" : ""}` as const;
+    const sentence = (() => {
+      switch (instruction?.type) {
+        case "Draw": return t(`choicePrompt.payDraw${suffix}`, { ...slots, count: instruction.count });
+        case "GainLife": return t(`choicePrompt.payGain${suffix}`, { ...slots, count: instruction.amount });
+        case "UntapSource": return t(`choicePrompt.payUntap${suffix}`, { ...slots, source: slots.card });
+        case "TransformSource": return t(`choicePrompt.payTransform${suffix}`, { ...slots, source: slots.card });
+        default: return t(`choicePrompt.pay${suffix}`, slots);
+      }
+    })();
+    return fill(sentence, payer.type === "Player" ? seat(payer.id) : "", <RichLabel text={cost} size={size} />, sourceName);
+  };
+  const moveText = (move: Move, form: "Question" | "Accept" | "Decline") => {
+    const { card, from: { player }, to } = move;
+    const sentence = (key: "leave" | "leavePlayer" | "put" | "putYouQuestion" | "putPlayerQuestion"
+      | `${"hand" | "field"}${"" | "Player"}${"" | "Question"}`, who: PlayerRef) =>
+      fill(t(`choicePrompt.move.${key}`, slots), who.type === "Player" ? seat(who.id) : "", undefined, card.name);
+    if (form === "Decline") return sentence(player.type === "You" ? "leave" : "leavePlayer", player);
+    const suffix = form === "Question" ? "Question" : "";
+    if (to.type === "Hand") return sentence(`hand${player.type === "You" ? "" : "Player"}${suffix}`, player);
+    if (samePlayer(player, to.controller)) {
+      return sentence(`field${player.type === "You" ? "" : "Player"}${suffix}`, player);
+    }
+    return sentence(form === "Accept" ? "put" : to.controller.type === "You" ? "putYouQuestion" : "putPlayerQuestion", to.controller);
+  };
+  const questionText = (size: "md" | "xs") => {
     switch (question?.type) {
+      case "MoveCard": return moveText(question, "Question");
+      case "PayResolutionMana": return paymentText("question", size);
       case "ShuffleLibrary":
         return question.library.type === "You"
           ? t("choicePrompt.shuffleQuestion")
-          : t("choicePrompt.shufflePlayerQuestion", { player: seat(question.library.id) });
+          : fill(t("choicePrompt.shufflePlayerQuestion", slots), seat(question.library.id));
       case "DrawCards":
         return question.player.type === "You"
           ? t("choicePrompt.drawQuestion", { count: question.count })
-          : t("choicePrompt.drawPlayerQuestion", { player: seat(question.player.id), count: question.count });
+          : fill(t("choicePrompt.drawPlayerQuestion", { ...slots, count: question.count }), seat(question.player.id));
+      case "ChooseCastingCost":
+      case "PayKeywordCost":
+      case "PayKicker":
+      case "PayLifeForEntry":
+      case "DiscardLandForEntry":
       case "Generic":
       case undefined:
-        return t("optionalEffect.title", { name: sourceName });
+        return fill(t("optionalEffect.title", { name: slots.card }), "", undefined, sourceName);
     }
-  })();
+  };
   const drawText = (player: PlayerRef, count: number) =>
     player.type === "You"
       ? t("choicePrompt.draw", { count })
-      : t("choicePrompt.drawPlayer", { player: seat(player.id), count });
-  const labelText = (label: ChoiceOutcomeLabel) => {
+      : fill(t("choicePrompt.drawPlayer", { ...slots, count }), seat(player.id));
+  const labelText = (label: ChoiceOutcomeLabel, answer: AutoMayChoice) => {
     switch (label.type) {
+      case "MoveCard": return question?.type === "MoveCard" && moveText(question, label.answer.type);
+      case "ResolutionPayment": {
+        if (label.answer.type === "Accept") return paymentText("answer", "sm");
+        if (question?.type !== "PayResolutionMana") return t("optionalEffect.no");
+        const { consequence, payer } = question;
+        if (consequence?.answer.type === "Decline" && consequence.instruction.type === "CreateToken") {
+          const { player, count } = consequence.instruction;
+          return player.type === "You" ? t("choicePrompt.createTreasure", { count })
+            : fill(t("choicePrompt.letCreateTreasure", { ...slots, count }), seat(player.id));
+        }
+        return payer.type === "Player" ? fill(t("choicePrompt.declinePlayer", slots), seat(payer.id)) : t("choicePrompt.dontPay");
+      }
       case "KeepLibraryOrder": return t("choicePrompt.keepOrder");
       case "ShuffleLibrary":
         return label.library.type === "You"
           ? t("choicePrompt.shuffle")
-          : t("choicePrompt.shufflePlayer", { player: seat(label.library.id) });
+          : fill(t("choicePrompt.shufflePlayer", slots), seat(label.library.id));
       case "AlwaysShuffleLibrary":
         return label.library.type === "You"
           ? t("choicePrompt.alwaysShuffle")
-          : t("choicePrompt.alwaysShufflePlayer", { player: seat(label.library.id) });
+          : fill(t("choicePrompt.alwaysShufflePlayer", slots), seat(label.library.id));
       case "NeverShuffle": return t("choicePrompt.neverShuffle");
       case "DrawCards":
         return drawText(label.player, label.count);
       case "AlwaysDraw":
         return label.player.type === "You"
           ? t("choicePrompt.alwaysDraw", { count: label.count })
-          : t("choicePrompt.alwaysDrawPlayer", { player: seat(label.player.id), count: label.count });
+          : fill(t("choicePrompt.alwaysDrawPlayer", { ...slots, count: label.count }), seat(label.player.id));
       case "DontDraw": return t("choicePrompt.dontDraw");
       case "NeverDraw": return t("choicePrompt.neverDraw");
+      case "Kick":
+      case "DeclineKicker":
+      case "PayLifeForEntry":
+      case "DiscardLandForEntry": return answer.type === "Accept" ? t("optionalEffect.yes") : t("optionalEffect.no");
       case "Accept": return t("optionalEffect.yes");
       case "Decline": return t("optionalEffect.no");
       case "AlwaysAccept": return t("choicePrompt.alwaysAccept");
       case "AlwaysDecline": return t("choicePrompt.alwaysDecline");
     }
   };
-  const descriptionSourceName =
-    presentation?.source?.name ?? waitingFor.data.source_display_name ?? sourceObj?.name ?? "this";
-  const description = rawDescription
-    ? renderDescription(rawDescription, descriptionSourceName)
-    : undefined;
+  const descriptionSourceName = trustedName ?? "this";
+  const description = rawDescription?.split("~").map((part, index) => (
+    <span key={index}>{index > 0 && <bdi>{descriptionSourceName}</bdi>}<RichLabel text={part} size="xs" /></span>
+  ));
   const canRemember =
     waitingFor.type === "OptionalEffectChoice" && waitingFor.data.may_trigger_key != null;
   const sameCardAvailable =
@@ -130,7 +340,7 @@ function OptionalEffectPrompt({
 
   return (
     <ChoiceModal
-      title={questionText}
+      title={questionText("md")}
       header={presentation && {
         sourceName: presentation.source?.name,
         steps: [
@@ -138,10 +348,10 @@ function OptionalEffectPrompt({
           ...(presentation.done_steps ?? []).map(({ library, count }) => ({
             label: library.type === "You"
               ? t("choicePrompt.step.lookAtTop", { count })
-              : t("choicePrompt.step.lookAtTopPlayer", { player: seat(library.id), count }),
+              : fill(t("choicePrompt.step.lookAtTopPlayer", { ...slots, count }), seat(library.id)),
             state: "done" as const,
           })),
-          { label: questionText, state: "current" },
+          { label: questionText("xs"), state: "current" },
           ...(presentation.later_steps ?? []).map(({ player, count }) => ({
             label: drawText(player, count),
             state: "later" as const,
@@ -151,12 +361,13 @@ function OptionalEffectPrompt({
       defaultOptionId={presentation?.default_answer?.type}
       trapFocus={presentation?.default_answer != null}
       subtitle={description}
-      previewCardName={previewObj?.name}
-      previewObjectId={previewObj?.id}
+      previewContent={presentation?.rules_text && <RulesPreview name={sourceName} text={presentation.rules_text} />}
+      previewCardName={question?.type === "MoveCard" ? question.card.name : previewObj?.name}
+      previewObjectId={question?.type === "MoveCard" ? question.card.object_id : previewObj?.id}
       layout={isShortLandscape ? "columns" : "stacked"}
       options={presentation?.outcomes.map(({ answer, label, remembered_label, tone }) => ({
         id: answer.type,
-        label: labelText(remember && remembered_label ? remembered_label : label),
+        label: labelText(remember && remembered_label ? remembered_label : label, answer),
         tone,
       })) ?? [
         { id: "Accept", label: t("optionalEffect.yes") },

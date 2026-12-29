@@ -238,7 +238,7 @@ fn sacrifice_cause_muzzled(
         state, ability, object_id, player,
     ) || crate::game::static_abilities::forced_action_muzzled(
         state,
-        ability.controller,
+        ability.cause_controller(),
         player,
         crate::types::ability::CostCategory::SacrificesPermanent,
     )
@@ -259,14 +259,17 @@ pub(crate) fn sacrifice_candidates<'a>(
 ) -> impl Iterator<Item = ObjectId> + 'a {
     // CR 107.3a + CR 601.2b: ability-context filter evaluation.
     let ctx = FilterContext::from_ability(ability);
+    // CR 614.13a: restrict to objects present before the devourer co-entry
+    // began ONLY for an as-enters Devour-shape sacrifice on `ability.source_id`.
+    // General replacement sacrifices such as Land Equilibrium ("puts that land
+    // onto the battlefield then sacrifices a land", CR 701.21a) must still see
+    // the entering land itself even if another co-entrant captured a snapshot.
+    let devour_snapshot =
+        crate::game::engine_replacement::is_devour_sacrifice_for_ability(state, ability)
+            .then(|| state.active_devour_eligible_snapshot())
+            .flatten();
     state.battlefield.iter().copied().filter(move |id| {
-        // CR 614.13a/b: restrict to objects present before the devourer co-entry
-        // began; vacuous when None. (Pool is built from LIVE battlefield, so an
-        // object an earlier co-entering devourer already sacrificed is excluded by
-        // the live basis, and the devourers themselves by the snapshot.)
-        state
-            .active_devour_eligible_snapshot()
-            .is_none_or(|snapshot| snapshot.contains(id))
+        devour_snapshot.is_none_or(|snapshot| snapshot.contains(id))
             && state.objects.get(id).is_some_and(|obj| {
                 obj.controller == chooser
                     && !obj.is_emblem
@@ -357,10 +360,13 @@ pub(crate) fn optional_sacrifice_is_infeasible(
     // CR 608.2c: bind the parser's "most recent set" sentinel exactly as
     // `resolve` does before deriving the eligible pool.
     let filter = crate::game::targeting::resolve_tracked_set_sentinel(state, target.clone());
+    // Which object the filter names, apart from who sacrifices it.
+    let object_ref = filter.parent_object_reference().unwrap_or(&filter);
     // CR 608.2b + CR 400.7: the two early completions in `resolve` that make the
     // effect a hard no-op — an authoritatively empty parent binding, and a
     // self-reference whose source has left and re-entered (a new object).
-    if matches!(filter, TargetFilter::ParentTarget) && ability.has_authoritative_empty_binding() {
+    if matches!(object_ref, TargetFilter::ParentTarget) && ability.has_authoritative_empty_binding()
+    {
         return true;
     }
     if matches!(filter, TargetFilter::SelfRef) && !ability.self_ref_is_current(state) {
@@ -381,7 +387,7 @@ pub(crate) fn optional_sacrifice_is_infeasible(
         // judge an object — the trigger's own source — the resolver would never
         // itself bind. The selected-targets path below still judges a chosen
         // referent (Star Athlete).
-        if matches!(filter, TargetFilter::ParentTarget) && ability.targets.is_empty() {
+        if matches!(object_ref, TargetFilter::ParentTarget) && ability.targets.is_empty() {
             return false;
         }
         // CR 608.2d + CR 608.2k + CR 701.21a: a referent names an object this
@@ -402,12 +408,12 @@ pub(crate) fn optional_sacrifice_is_infeasible(
         // cost-paid ladder and the declared chain respectively).
         let referent_refs: Vec<TargetRef> = if !ability.targets.is_empty()
             && !matches!(
-                filter,
+                object_ref,
                 TargetFilter::CostPaidObject | TargetFilter::ParentTargetSlot { .. }
             ) {
             ability.live_object_targets(state)
         } else {
-            crate::game::targeting::resolved_targets(ability, &filter, state)
+            crate::game::targeting::resolved_targets(ability, object_ref, state)
         };
         let referents: Vec<ObjectId> = referent_refs
             .into_iter()
@@ -689,6 +695,15 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<EffectResolutionResult>, EffectError> {
+    resolve_with_occurrence(state, ability, events, &mut None)
+}
+
+pub(super) fn resolve_with_occurrence(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    occurrence: &mut Option<super::SacrificeOccurrence>,
+) -> Result<Option<EffectResolutionResult>, EffectError> {
     let completed_result = |count| {
         Some(EffectResolutionResult {
             cause: ThisWayCause::Sacrificed,
@@ -733,9 +748,13 @@ pub fn resolve(
     let resolved_filter =
         crate::game::targeting::resolve_tracked_set_sentinel(state, raw_filter.clone());
     let filter = &resolved_filter;
+    // CR 608.2c: `object_ref` answers which object, `filter` answers who (the
+    // actor leg of a conjoined parent reference).
+    let object_ref = filter.parent_object_reference().unwrap_or(filter);
     // CR 608.2b: an unavailable announcement names no permanent. Complete
     // here so neither event/host fallback nor untargeted selection can refill it.
-    if matches!(filter, TargetFilter::ParentTarget) && ability.has_authoritative_empty_binding() {
+    if matches!(object_ref, TargetFilter::ParentTarget) && ability.has_authoritative_empty_binding()
+    {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
             source_id: ability.source_id,
@@ -948,12 +967,14 @@ pub fn resolve(
     } else if matches!(
         sacrifice_controller_scope(filter),
         Some(ControllerRef::ParentTargetController)
-    ) {
+    ) && filter.parent_object_reference().is_none()
+    {
+        // A pool that player chooses from, not one bound object.
         Vec::new()
     } else if ability.targets.is_empty()
-        && (crate::game::targeting::is_pure_event_context_filter(filter)
+        && (crate::game::targeting::is_pure_event_context_filter(object_ref)
             || matches!(
-                filter,
+                object_ref,
                 TargetFilter::ParentTarget | TargetFilter::AttachedTo
             ))
     {
@@ -962,7 +983,7 @@ pub fn resolve(
         // carried by event context or attached host, not a target the controller chose,
         // so `ability.targets` is empty. Resolve through the event-referent identity gate
         // (CR 400.7) without falling back to `source_id` for unresolved ParentTarget.
-        crate::game::targeting::affected_event_context_target(state, ability, filter)
+        crate::game::targeting::affected_event_context_target(state, ability, object_ref)
             .into_iter()
             .filter_map(|t| match t {
                 TargetRef::Object(id) => Some(id),
@@ -973,19 +994,19 @@ pub fn resolve(
         // CR 400.7 + CR 603.7c: `effect_object_targets` indexes ParentTargetSlot
         // by DECLARED position, so a pin-filtered slice would renumber every
         // later slot. Pass the raw list for that filter shape.
-        let pool: &[TargetRef] = if matches!(filter, TargetFilter::ParentTargetSlot { .. }) {
+        let pool: &[TargetRef] = if matches!(object_ref, TargetFilter::ParentTargetSlot { .. }) {
             &ability.targets
         } else {
             &live_targets
         };
-        crate::game::effects::effect_object_targets(filter, pool)
+        crate::game::effects::effect_object_targets(object_ref, pool)
     };
 
     // CR 400.7 + CR 603.7c: preserve declared slot numbering while rejecting
     // the individual stale referent after indexing. Falling through to the
     // untargeted sacrifice path would make a controller sacrifice a different
     // permanent, so this exact stale-slot shape resolves as a no-op instead.
-    let stale_parent_target_slot = matches!(filter, TargetFilter::ParentTargetSlot { .. })
+    let stale_parent_target_slot = matches!(object_ref, TargetFilter::ParentTargetSlot { .. })
         && targeted_objects
             .iter()
             .any(|id| !ability.target_pin_is_current(*id, state));
@@ -1042,7 +1063,7 @@ pub fn resolve(
     // makes that fallthrough unreachable by construction instead of by
     // argument.
     if !matches!(
-        filter,
+        object_ref,
         TargetFilter::ParentTarget
             | TargetFilter::ParentTargetSlot { .. }
             | TargetFilter::CostPaidObject
@@ -1054,6 +1075,18 @@ pub fn resolve(
                 .is_some_and(|obj| obj.zone == Zone::Battlefield)
         });
     }
+
+    let mut finish = |outcome| match outcome {
+        super::PlayerScopeSacrificePerformOutcome::Completed {
+            sacrificed_count,
+            occurrence: completed,
+            ..
+        } => {
+            *occurrence = completed;
+            completed_result(sacrificed_count)
+        }
+        super::PlayerScopeSacrificePerformOutcome::PausedForReplacement => None,
+    };
 
     if let Some((count, up_to)) = counted.filter(|_| targeted_objects.is_empty()) {
         // CR 701.21a: Derive the player(s) whose permanents are in scope from
@@ -1117,21 +1150,14 @@ pub fn resolve(
                 propagate_parent_context: state.active_ability_continuation().is_some(),
                 ..Default::default()
             };
-            let outcome = super::perform_collected_player_scope_sacrifices_with_completion(
+            let outcome = super::perform_player_scope_sacrifices(
                 state,
-                ability.source_id,
-                ability.controller,
+                ability,
                 vec![(chooser, eligible)],
-                completion,
+                Some(completion),
                 events,
             )?;
-            return Ok(match outcome {
-                super::PendingPlayerScopeSacrificeOutcome::Completed {
-                    sacrificed_count, ..
-                } => completed_result(sacrificed_count),
-                super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice
-                | super::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => None,
-            });
+            return Ok(finish(outcome));
         }
 
         // CR 701.21a: "Sacrifice N permanents" — the affected player picks
@@ -1170,6 +1196,7 @@ pub fn resolve(
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         });
 
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
@@ -1219,6 +1246,8 @@ pub fn resolve(
         // Determine the player authorized / instructed to perform the sacrifice:
         // 1. If the filter carries an explicit controller scope (e.g. ParentTargetController,
         //    Opponent, TargetPlayer, ScopedPlayer), resolve that authorized player scope.
+        //    This includes a conjoined parent reference, whose actor leg names the
+        //    printed sacrificer even when a trigger stamped another scoped player.
         // 2. For ParentTarget / ParentTargetSlot (e.g. Slow Motion or Animate Dead):
         //    - If the ability carries an explicit scoped player from an upkeep/phase trigger
         //      (e.g. Slow Motion's "At the beginning of the upkeep of enchanted creature's controller,
@@ -1272,22 +1301,15 @@ pub fn resolve(
         effect_kind: Some(EffectKind::from(&ability.effect)),
         ..Default::default()
     };
-    let outcome = super::perform_collected_player_scope_sacrifices_with_completion(
+    let outcome = super::perform_player_scope_sacrifices(
         state,
-        ability.source_id,
-        ability.controller,
+        ability,
         selections,
-        completion,
+        Some(completion),
         events,
     )?;
 
-    Ok(match outcome {
-        super::PendingPlayerScopeSacrificeOutcome::Completed {
-            sacrificed_count, ..
-        } => completed_result(sacrificed_count),
-        super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice
-        | super::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => None,
-    })
+    Ok(finish(outcome))
 }
 
 #[cfg(test)]
@@ -1298,12 +1320,13 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCondition, AbilityKind, AggregateFunction, Comparator, ControllerRef,
-        CostPaidObjectSnapshot, Effect, FilterProp, ObjectProperty, PtStat, PtValue, PtValueScope,
-        QuantityRef, SubAbilityLink, TargetFilter, TypeFilter, TypedFilter,
+        CostPaidObjectSnapshot, Effect, FilterProp, ObjectProperty, ParentTargetMissingReason,
+        PtStat, PtValue, PtValueScope, QuantityRef, SubAbilityLink, TargetFilter, TargetReadOrigin,
+        TypeFilter, TypedFilter,
     };
     use crate::types::actions::GameAction;
     use crate::types::card_type::CoreType;
-    use crate::types::identifiers::{CardId, ObjectId};
+    use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
     use crate::types::player::PlayerId;
     use crate::types::statics::{ProhibitionScope, StaticMode};
     use crate::types::StaticDefinition;
@@ -1319,6 +1342,95 @@ mod tests {
             ObjectId(100),
             PlayerId(0),
         )
+    }
+
+    /// "<object>'s controller sacrifices it" as the parser emits it.
+    fn possessor_sacrifice(object: TargetFilter) -> TargetFilter {
+        TargetFilter::And {
+            filters: vec![
+                object,
+                TargetFilter::Typed(
+                    TypedFilter::permanent().controller(ControllerRef::ParentTargetController),
+                ),
+            ],
+        }
+    }
+
+    /// A P0 ability naming P1's permanent through `possessor_sacrifice`.
+    fn possessor_sacrifice_board(object: TargetFilter) -> (GameState, ObjectId, ResolvedAbility) {
+        let mut state = GameState::new_two_player(42);
+        let named = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(1),
+            "Named Permanent".to_string(),
+            Zone::Battlefield,
+        );
+        let ability = ResolvedAbility::new(
+            Effect::Sacrifice {
+                target: possessor_sacrifice(object),
+                count: QuantityExpr::Fixed { value: 1 }.into(),
+                min_count: 0,
+            },
+            vec![TargetRef::Object(named)],
+            ObjectId(100),
+            PlayerId(0),
+        );
+        (state, named, ability)
+    }
+
+    /// CR 608.2c + CR 701.21a: the actor leg names the object's controller, with
+    /// only announcement pins and over a conflicting scoped player.
+    #[test]
+    fn conjoined_parent_reference_is_sacrificed_by_its_controller() {
+        for object in [
+            TargetFilter::ParentTarget,
+            TargetFilter::ParentTargetSlot { index: 0 },
+        ] {
+            for scoped in [None, Some(PlayerId(0))] {
+                let (mut state, named, mut ability) = possessor_sacrifice_board(object.clone());
+                let incarnation = state.objects[&named].incarnation;
+                ability.target_pins = vec![Some(ObjectIncarnationRef::of(named, incarnation))];
+                ability.scoped_player = scoped;
+
+                resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+
+                assert!(
+                    state.players[1].graveyard.contains(&named),
+                    "{object:?} with scoped player {scoped:?}"
+                );
+            }
+        }
+    }
+
+    /// CR 400.7: a stale pin names a new object, and no other permanent stands in.
+    #[test]
+    fn conjoined_parent_reference_with_stale_pin_sacrifices_nothing() {
+        let (mut state, named, mut ability) = possessor_sacrifice_board(TargetFilter::ParentTarget);
+        let incarnation = state.objects[&named].incarnation;
+        ability.target_incarnations = vec![ObjectIncarnationRef::of(named, incarnation + 1)];
+
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+
+        assert!(state.battlefield.contains(&named));
+    }
+
+    /// CR 608.2b: an illegal announcement leaves the conjunction naming nothing.
+    #[test]
+    fn conjoined_parent_reference_with_illegal_announcement_sacrifices_nothing() {
+        let (mut state, named, mut ability) = possessor_sacrifice_board(TargetFilter::ParentTarget);
+        ability.targets = Vec::new();
+        ability.parent_target_missing_reason =
+            Some(ParentTargetMissingReason::IllegalAnnouncement {
+                origin: TargetReadOrigin::OwnAnnouncement,
+            });
+        ability.optional = true;
+
+        assert!(optional_sacrifice_is_infeasible(&state, &ability));
+        let result = resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+
+        assert_eq!(result.map(|r| r.count), Some(0));
+        assert!(state.battlefield.contains(&named));
     }
 
     fn make_choice_sacrifice_ability(up_to: bool) -> ResolvedAbility {
@@ -1566,7 +1678,7 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert!(events.iter().any(|e| matches!(e, GameEvent::PermanentSacrificed { object_id, player_id } if *object_id == obj_id && *player_id == PlayerId(0))));
+        assert!(events.iter().any(|e| matches!(e, GameEvent::PermanentSacrificed { object_id, player_id, .. } if *object_id == obj_id && *player_id == PlayerId(0))));
     }
 
     #[test]
@@ -1609,6 +1721,83 @@ mod tests {
             }
             other => panic!("expected EffectZoneChoice, got {other:?}"),
         }
+    }
+
+    /// CR 701.21a + CR 614.13a: an active pre-entry battlefield snapshot
+    /// narrows only the entering devourer's own Devour-shaped sacrifice. Any
+    /// other sacrifice that resolves while the snapshot is active (Land
+    /// Equilibrium's "puts that land onto the battlefield then sacrifices a
+    /// land") still offers the permanent that has just entered, so the
+    /// mandatory sacrifice is not cancelled.
+    #[test]
+    fn pre_entry_snapshot_narrows_only_the_devourers_own_sacrifice() {
+        use crate::types::ability::{AbilityDefinition, ReplacementDefinition};
+        use crate::types::replacements::ReplacementEvent;
+
+        let mut state = GameState::new_two_player(42);
+        let resident = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Resident".to_string(),
+            Zone::Battlefield,
+        );
+        // The battlefield as it stood before the simultaneous entry began.
+        state.push_devour_change_zone_snapshot(state.battlefield.iter().copied().collect());
+        let arriving = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Arriving".to_string(),
+            Zone::Battlefield,
+        );
+        let devour_effect = Effect::Sacrifice {
+            target: TargetFilter::Any,
+            count: QuantityExpr::up_to(QuantityExpr::Fixed { value: 2 }).into(),
+            min_count: 0,
+        };
+        let devourer = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Devourer".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&devourer)
+            .unwrap()
+            .replacement_definitions = vec![ReplacementDefinition::new(ReplacementEvent::Moved)
+            .valid_card(TargetFilter::SelfRef)
+            .destination_zone(Zone::Battlefield)
+            .execute(AbilityDefinition::new(
+                AbilityKind::Spell,
+                devour_effect.clone(),
+            ))]
+        .into();
+        assert!(
+            state.active_devour_eligible_snapshot().is_some(),
+            "reach: the pre-entry snapshot is active"
+        );
+
+        // Land Equilibrium-shaped sacrifice from an unrelated source.
+        let general = make_choice_sacrifice_ability(false);
+        let offered: Vec<ObjectId> =
+            sacrifice_candidates(&state, &general, &TargetFilter::Any, PlayerId(0)).collect();
+        assert!(
+            offered.contains(&resident) && offered.contains(&arriving),
+            "a non-Devour sacrifice offers the permanent that just entered: {offered:?}"
+        );
+
+        // CR 614.13a: the devourer's own sacrifice sees only the pre-entry board.
+        let devour = ResolvedAbility::new(devour_effect, vec![], devourer, PlayerId(0));
+        let offered: Vec<ObjectId> =
+            sacrifice_candidates(&state, &devour, &TargetFilter::Any, PlayerId(0)).collect();
+        assert_eq!(
+            offered,
+            vec![resident],
+            "Devour may sacrifice only what was on the battlefield before the entry"
+        );
     }
 
     #[test]
@@ -1976,6 +2165,7 @@ mod tests {
             Zone::Battlefield,
         );
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 1,
@@ -2726,6 +2916,7 @@ mod tests {
         // emits for Dark Depths' Marit Lage rider.
         let mut rider = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Test Token".to_string(),
                 power: PtValue::Fixed(1),
@@ -2804,6 +2995,7 @@ mod tests {
             }
             let mut rider = ResolvedAbility::new(
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Test Token".to_string(),
                     power: PtValue::Fixed(1),

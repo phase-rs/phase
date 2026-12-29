@@ -118,4 +118,57 @@ describe("useFixedVisualImage", () => {
     }));
     await waitFor(() => expect(result.current.src).toBe("fresh-remote"));
   });
+  it("shows a fixed visual that was already resolved on the first render of a later mount", async () => {
+    const resolve = vi.fn(async () => ({
+      revision: "0",
+      sources: [{ kind: "remote" as const, src: "remote-back" }, { kind: "fallback" as const, src: null }],
+    }));
+    vi.doMock("../../services/visualPacks/repository.ts", () => ({
+      visualPackRepository: { currentRevision: () => "0", subscribe: () => () => {}, resolve },
+    }));
+    const { cardBackCandidate } = await import("../../services/visualPacks/candidateKeys.ts");
+    const { useFixedVisualImage } = await import("../useFixedVisualImage.ts");
+    const first = renderHook(() => useFixedVisualImage(cardBackCandidate(), "remote-back"));
+    await waitFor(() => expect(first.result.current.src).toBe("remote-back"));
+
+    // A card back mounted for a flight must not start as the placeholder.
+    const rendered: Array<{ src: string | null; isLoading: boolean }> = [];
+    renderHook(() => {
+      const { src, isLoading } = useFixedVisualImage(cardBackCandidate(), "remote-back");
+      rendered.push({ src, isLoading });
+    });
+    expect(rendered[0]).toEqual({ src: "remote-back", isLoading: false });
+  });
+
+  it("keeps the fallback when a cached source fails while the lookup is pending", async () => {
+    const ladder = [
+      { kind: "remote" as const, src: "first-back" },
+      { kind: "remote" as const, src: "second-back" },
+      { kind: "fallback" as const, src: null },
+    ];
+    let completeLater: ((result: { revision: string; sources: typeof ladder }) => void) | undefined;
+    let calls = 0;
+    const resolve = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) return Promise.resolve({ revision: "0", sources: ladder });
+      return new Promise<{ revision: string; sources: typeof ladder }>((complete) => {
+        completeLater = complete;
+      });
+    });
+    vi.doMock("../../services/visualPacks/repository.ts", () => ({
+      visualPackRepository: { currentRevision: () => "0", subscribe: () => () => {}, resolve },
+    }));
+    const { cardBackCandidate } = await import("../../services/visualPacks/candidateKeys.ts");
+    const { useFixedVisualImage } = await import("../useFixedVisualImage.ts");
+    const first = renderHook(() => useFixedVisualImage(cardBackCandidate(), "first-back"));
+    await waitFor(() => expect(first.result.current.src).toBe("first-back"));
+
+    // A later mount shows the cached ladder at once; its first source fails before the lookup ends.
+    const later = renderHook(() => useFixedVisualImage(cardBackCandidate(), "first-back"));
+    expect(later.result.current.src).toBe("first-back");
+    act(() => later.result.current.advanceFailedSource("first-back"));
+    expect(later.result.current.src).toBe("second-back");
+    await act(async () => completeLater?.({ revision: "0", sources: ladder }));
+    expect(later.result.current.src).toBe("second-back");
+  });
 });

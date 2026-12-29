@@ -589,6 +589,13 @@ describe("stack count and fan", () => {
         },
       },
     } });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-player-hud")) return new DOMRect(100, 500, 200, 40);
+      if (this.hasAttribute("data-stack-entry")) return new DOMRect(900, 100, 80, 120);
+      return originalRect.call(this);
+    });
+    const arrowStrength = () => Number(document.querySelector('[data-arrow-key="10-0"]')?.getAttribute("opacity"));
     render(<>
       <div data-player-hud="1" />
       <StackDisplay effectiveMultiplayerBoardLayout="focused" />
@@ -603,10 +610,11 @@ describe("stack count and fan", () => {
     act(() => focused.blur());
     const raisedZIndex = Number(hovered.style.zIndex);
     expect(raisedZIndex).toBeGreaterThan(Number(focused.style.zIndex));
-    await waitFor(() => expect(document.querySelector('path[stroke="#C9B037"]')).toBeInTheDocument());
+    await waitFor(() => expect(arrowStrength()).toBe(1));
     fireEvent.mouseLeave(hovered);
     expect(Number(hovered.style.zIndex)).toBeLessThan(Number(focused.style.zIndex));
-    expect(document.querySelector('path[stroke="#C9B037"]')).not.toBeInTheDocument();
+    await waitFor(() => expect(arrowStrength()).toBe(0.35));
+    rects.mockRestore();
   });
 
   it.each([1, 1.5, 3])("exposes the entire controller tag at stack scale %s", (scale) => {

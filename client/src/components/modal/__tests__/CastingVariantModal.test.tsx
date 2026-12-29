@@ -1,11 +1,17 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, WaitingFor } from "../../../adapter/types.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CastingVariantModal } from "../CastingVariantModal.tsx";
+
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
 
 const normalRightAction: GameAction = {
   type: "ChooseCastingVariant",
@@ -94,7 +100,8 @@ describe("CastingVariantModal", () => {
   });
 
   it("dispatches the exact engine-issued right-half action", () => {
-    const { dispatch } = setGameStoreForTest({
+    const dispatch = dispatchActionMock.mockClear();
+    setGameStoreForTest({
       gameState: castingVariantState(),
       legalActions: [normalRightAction, fuseAction],
     });
@@ -347,7 +354,8 @@ describe("CastingVariantModal", () => {
         ],
       },
     };
-    const { dispatch } = setGameStoreForTest({
+    const dispatch = dispatchActionMock.mockClear();
+    setGameStoreForTest({
       gameState: gameStateFactory
         .withPlayers(0, 1)
         .withObjects(bears, citadel, assemble)

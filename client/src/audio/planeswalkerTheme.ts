@@ -38,7 +38,7 @@ export const PLANESWALKER_THEME: AudioThemeManifest = {
     { eventType: "AttackersDeclared", url: "/audio/sfx/sfx_attack_declare_001.m4a" },
     { eventType: "BlockersDeclared", url: "/audio/sfx/sfx_combat_block_001.m4a" },
     { eventType: "LandPlayed", url: "/audio/sfx/sfx_land_play_001.m4a" },
-    { eventType: "CardDrawn", url: "/audio/sfx/sfx_card_draw_002.m4a" },
+    { eventType: "CardDrawn", url: "/audio/sfx/sfx_card_draw_002.m4a", volume: 0.3 },
     { eventType: "SpellCountered", url: "/audio/sfx/sfx_spell_counter_001.m4a" },
     { eventType: "TokenCreated", url: "/audio/sfx/sfx_token_create_001.m4a" },
     { eventType: "GameStarted", url: "/audio/sfx/sfx_game_start_001.m4a" },

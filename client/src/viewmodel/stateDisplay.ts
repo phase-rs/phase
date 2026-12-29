@@ -61,6 +61,7 @@ export const DECISION_BY_VARIANT: Record<WaitingFor["type"], DecisionId> = {
   MeldPairChoice: "castOrEnter",
   MeldAttackTargetChoice: "targets",
   EntryAttackTargetChoice: "targets",
+  EntryBlockingAttackerChoice: "targets",
   ActivationCostOneOfChoice: "payCost",
   MulliganDecision: "mulligan",
   OpeningHandBottomCards: "bottomCards",
@@ -230,7 +231,7 @@ export function waitingActors(waitingFor: WaitingFor | null): PlayerId[] {
 }
 
 /**
- * CR 805.5a + CR 723.5: the semantic decision owners the engine published for a
+ * CR 805.5a + CR 724.5: the semantic decision owners the engine published for a
  * live priority window — every living teammate that still owes the decision,
  * each paired with its authorized actor. Empty when the engine collapsed the
  * list (an individual seat, or a teammate who already passed owes nothing), so
@@ -279,7 +280,7 @@ export interface StateDisplay {
   /**
    * The seat rendered at the bottom of the board (the perspective). Every
    * per-seat question — who pulses, which side the light takes — resolves
-   * against this one value, never against the raw local seat: under CR 723
+   * against this one value, never against the raw local seat: under CR 724
    * turn control they are different players, and mixing the two lights both
    * plates.
    */
@@ -322,7 +323,7 @@ export interface StateDisplay {
   /**
    * True when this client may answer the prompt AND the prompt names this
    * seat: the bottom seat is the one acting. A named seat the engine gave no
-   * submission to (a controlled player, CR 723.5) is not.
+   * submission to (a controlled player, CR 724.5) is not.
    */
   mine: boolean;
 }
@@ -345,7 +346,7 @@ export interface StateDisplayInput {
    * The seat this client submits for (`usePlayerId()`), which differs from
    * `perspective` under turn control: the controller renders the controlled
    * seat at the bottom. Used only to recognise a published binding it is the
-   * authorized actor for (CR 723.5 + CR 805.5b).
+   * authorized actor for (CR 724.5 + CR 805.5b).
    */
   actingSeat?: PlayerId;
   spectating: boolean;
@@ -400,7 +401,7 @@ export function stateDisplayFor({
   // excludes every owner who already passed. Only the legacy/collapsed path
   // needs the local-authority fallback below.
   const bindingsAuthoritative = publishedActors.length > 0;
-  // CR 723.5: a named seat's decision is someone else's to submit only when the
+  // CR 724.5: a named seat's decision is someone else's to submit only when the
   // engine published ONE authorized submitter for it. A team window (CR 805.5a)
   // authorizes every teammate, so with several submitters it publishes none and
   // the named seat stays the actor; when one player controls the whole team,
@@ -419,14 +420,14 @@ export function stateDisplayFor({
     actors = [perspective];
   }
   // The seat is named by the prompt AND this client may submit for it. A named
-  // seat without a submission (the controlled player under CR 723.5) is only
+  // seat without a submission (the controlled player under CR 724.5) is only
   // waited on, so it never reads as the local action cue.
   // The opening-hand prompts publish their own roster of undecided seats, which
   // is the engine's answer for them: no single named seat exists for
   // `canActLocal` to compare against.
   const rosterPrompt = waitingFor?.type === "MulliganDecision"
     || waitingFor?.type === "OpeningHandBottomCards";
-  // CR 723.5 + CR 805.5b: the controller of a team decides for owners that are
+  // CR 724.5 + CR 805.5b: the controller of a team decides for owners that are
   // not the seat it renders. Once the engine names the authorized actors and
   // this client knows which seat acts for it, those bindings alone decide.
   const bindingDecides = bindingsAuthoritative && actingSeat !== undefined
@@ -509,7 +510,7 @@ type TurnDisplay = Pick<StateDisplay, "turn" | "turnTone" | "turnOwner" | "turnS
  * the rendered perspective. With no view, or a view with no owner, no seat is
  * marked: the client never names a turn from `active_player`.
  */
-function turnDisplayFor(
+export function turnDisplayFor(
   gameState: GameState | null,
   perspective: PlayerId,
   spectating: boolean,

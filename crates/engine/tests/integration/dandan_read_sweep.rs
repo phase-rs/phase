@@ -1730,7 +1730,7 @@ fn v4_mirelurk_queen_rad_counters_mill_the_pile() {
         assert_eq!(
             grave(state),
             cards[1..3].to_vec(),
-            "{shared} {actor:?}: the next two cards milled (CR 728.1)"
+            "{shared} {actor:?}: the next two cards milled (CR 729.1)"
         );
         let player = &state.players[actor.0 as usize];
         assert_eq!(

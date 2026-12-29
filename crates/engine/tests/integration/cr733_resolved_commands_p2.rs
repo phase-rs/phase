@@ -22,6 +22,8 @@ use engine::types::resolved_commands::{
     ResolvedRulesCommand, RulesExecutionNodeRef,
 };
 
+use crate::support::only_coin_set;
+
 const DIMIR_SIGNET_ORACLE: &str = "{1}, {T}: Add {U}{B}.";
 const STONY_STRENGTH_ORACLE: &str =
     "Put a +1/+1 counter on target creature you control. Untap that creature.";
@@ -2686,13 +2688,13 @@ fn a_kept_coin_records_its_result_through_the_journal() {
     runner.state_mut().rng = GameRng::seed_from_u64(1);
     drop(runner.cast(firecat).commit());
     drive_until(&mut runner, settled);
-    let WaitingFor::CoinFlipKeepChoice { results, .. } = runner.state().waiting_for.clone() else {
+    let WaitingFor::CoinFlipKeepChoice { sets, .. } = runner.state().waiting_for.clone() else {
         panic!(
             "reach: the doubled flip asks which coin to keep, got {:?}",
             runner.state().waiting_for
         );
     };
-    let lost = results
+    let lost = only_coin_set(&sets)
         .iter()
         .position(|won| !won)
         .expect("reach: one of the two coins is lost");

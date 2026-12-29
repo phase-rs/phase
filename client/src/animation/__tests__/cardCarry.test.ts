@@ -47,6 +47,20 @@ describe("card carry", () => {
     }, { timeout: 2000 });
   });
 
+  it("stays upright while its slot changes under it, and settles at the new angle", async () => {
+    const { result, rerender } = renderHook(({ rotation }) => useCardCarry(rotation), { initialProps: { rotation: -12 } });
+    act(() => result.current.begin({ centerX: 100, centerY: 200 }));
+    await waitFor(() => expect(result.current.transform.get()).toContain("rotate(0deg) scale(1.21)"));
+    const tilts: number[] = [];
+    const stop = result.current.transform.on("change", (pose) => tilts.push(Number(/rotate\(([-\d.]+)deg\)/.exec(pose)![1])));
+    rerender({ rotation: 9 });
+    await act(() => new Promise<void>((resolve) => { setTimeout(resolve, 100); }));
+    stop();
+    expect(Math.max(0, ...tilts.map(Math.abs))).toBeLessThan(0.5);
+    act(() => result.current.release());
+    await waitFor(() => expect(result.current.transform.get()).toContain("rotate(9deg) scale(1)"), { timeout: 2000 });
+  });
+
   it("trails a pointer sample and rolls oppositely on either side of the grip center", async () => {
     const above = renderHook(() => useCardCarry()).result.current;
     const below = renderHook(() => useCardCarry()).result.current;

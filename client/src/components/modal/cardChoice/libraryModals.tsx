@@ -6,6 +6,8 @@ import { create } from "zustand";
 import type { ObjectId, WaitingFor } from "../../../adapter/types";
 import { CardImage } from "../../card/CardImage";
 import { objectImageProps } from "../../../services/cardImageLookup";
+import { renderDescription } from "../../../utils/description.ts";
+import { stackEntryDescription } from "../../../utils/stackEntryDescription.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { dispatchInteraction } from "../../../game/dispatch";
 import { getOpponentDisplayName } from "../../../stores/multiplayerStore";
@@ -515,47 +517,111 @@ export function RevealUntilBottomOrderModal({
   );
 }
 
+/**
+ * CR 705.1 + CR 614.1a: Krark's Thumb. The engine has flipped every coin of the
+ * instruction and sends one set of coins per flip; the player keeps one coin of
+ * each set. One flip answers on a single click. With several, the picks are
+ * collected and sent together, because the player may compare all results first.
+ */
 export function CoinFlipKeepModal({ data }: { data: CoinFlipKeepChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
+  // A flip with a single coin leaves nothing to choose.
+  const [picks, setPicks] = useState<(number | null)[]>(() =>
+    data.sets.map((coins) => (coins.length === 1 ? 0 : null)),
+  );
+  const flipCount = data.sets.length;
+  const single = flipCount === 1;
+  const keepIndices = picks.filter((pick) => pick !== null);
 
-  const keepFlip = useCallback(
-    (index: number) => {
+  const keepCoins = useCallback(
+    (indices: number[]) => {
       dispatch({
         type: "SelectCoinFlips",
-        data: { keep_indices: [index] },
+        data: { keep_indices: indices },
       });
     },
     [dispatch],
   );
 
+  const pickCoin = useCallback(
+    (flip: number, index: number) => {
+      if (single) {
+        keepCoins([index]);
+        return;
+      }
+      setPicks((prev) => prev.map((pick, i) => (i === flip ? index : pick)));
+    },
+    [keepCoins, single],
+  );
+
   return (
     <ChoiceOverlay
       title={t("coinFlip.keep.title")}
-      subtitle={t("coinFlip.keep.subtitle")}
+      subtitle={t("coinFlip.keep.subtitle", { count: flipCount })}
+      footer={
+        single ? undefined : (
+          <ConfirmButton
+            onClick={() => keepCoins(keepIndices)}
+            disabled={keepIndices.length !== flipCount}
+            label={t("cardChoice.buttons.confirmCount", {
+              selected: keepIndices.length,
+              count: flipCount,
+            })}
+          />
+        )
+      }
     >
-      <div className="flex flex-wrap justify-center gap-4">
-        {data.results.map((won, index) => (
-          <motion.button
-            key={index}
-            type="button"
-            onClick={() => keepFlip(index)}
-            className="flex flex-col items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-6 py-4"
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.98 }}
-          >
-            <span
-              className={`flex h-16 w-16 items-center justify-center rounded-full text-sm font-bold ${
-                won ? "bg-amber-400/90 text-amber-950" : "bg-slate-500/80 text-slate-100"
-              }`}
+      <div className="flex flex-col gap-3">
+        {data.sets.map((coins, flip) => {
+          const label = t("coinFlip.keep.flipLabel", { number: flip + 1 });
+          return (
+            <div
+              key={flip}
+              role="group"
+              aria-label={label}
+              className="flex flex-wrap items-center justify-center gap-4"
             >
-              {won ? t("coinFlip.keep.heads") : t("coinFlip.keep.tails")}
-            </span>
-            <span className="rounded-full bg-emerald-500/90 px-3 py-1 text-xs font-bold text-white">
-              {t("coinFlip.buttons.keep")}
-            </span>
-          </motion.button>
-        ))}
+              {single ? null : (
+                <span className="min-w-16 text-sm font-semibold text-slate-300">{label}</span>
+              )}
+              {coins.map((coin, index) => {
+                const won = coin === "Won";
+                const isPicked = !single && picks[flip] === index;
+                return (
+                  <motion.button
+                    key={index}
+                    type="button"
+                    aria-pressed={single ? undefined : isPicked}
+                    onClick={() => pickCoin(flip, index)}
+                    className={`flex flex-col items-center gap-2 rounded-xl border px-6 py-4 ${
+                      isPicked
+                        ? "border-emerald-400/80 bg-emerald-500/20 ring-2 ring-emerald-400/80"
+                        : "border-white/10 bg-white/5"
+                    }`}
+                    whileHover={{ scale: 1.05 }}
+                    whileTap={{ scale: 0.98 }}
+                  >
+                    <span
+                      className={`flex h-16 w-16 items-center justify-center rounded-full text-sm font-bold ${
+                        won ? "bg-amber-400/90 text-amber-950" : "bg-slate-500/80 text-slate-100"
+                      }`}
+                    >
+                      {won ? t("coinFlip.keep.heads") : t("coinFlip.keep.tails")}
+                    </span>
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-bold text-white ${
+                        single || isPicked ? "bg-emerald-500/90" : "bg-slate-600/70"
+                      }`}
+                    >
+                      {t("coinFlip.buttons.keep")}
+                    </span>
+                  </motion.button>
+                );
+              })}
+            </div>
+          );
+        })}
       </div>
     </ChoiceOverlay>
   );
@@ -673,9 +739,24 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const resolvingEntry = useGameStore((s) => s.gameState?.resolving_stack_entry);
   const hoverProps = useInspectHoverProps();
   const [selected, setSelected] = useState<ObjectId[]>([]);
 
+  const matchEachDescription = data.constraint?.type === "MatchEachFilter";
+  const source = data.source_id == null ? undefined : objects?.[data.source_id];
+  let sourceRules: string | undefined;
+  if (
+    matchEachDescription &&
+    source?.display_visible_to_viewer &&
+    resolvingEntry?.source_id === source.id
+  ) {
+    sourceRules = stackEntryDescription(resolvingEntry, undefined, source.name);
+    if (!sourceRules && "ability" in resolvingEntry.kind.data) {
+      const description = resolvingEntry.kind.data.ability?.description;
+      if (description) sourceRules = renderDescription(description, source.name);
+    }
+  }
   const isUpTo = data.up_to ?? false;
   const selectableSet = new Set(data.selectable_cards ?? data.cards);
 
@@ -722,15 +803,17 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
       ? data.constraint.value
       : null;
 
-  const subtitle = isUpTo
-    ? budget != null
-      ? t("cardChoice.dig.subtitleManaValueUpTo", {
-        count: data.keep_count,
-        value: budget,
-        destination: destLabel,
-      })
-      : t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
-    : t("cardChoice.dig.subtitleExact", { count: data.keep_count, destination: destLabel });
+  const subtitle = matchEachDescription
+    ? t("cardChoice.dig.subtitleMatchUpTo", { count: data.keep_count })
+    : isUpTo
+      ? budget != null
+        ? t("cardChoice.dig.subtitleManaValueUpTo", {
+          count: data.keep_count,
+          value: budget,
+          destination: destLabel,
+        })
+        : t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
+      : t("cardChoice.dig.subtitleExact", { count: data.keep_count, destination: destLabel });
   const confirmLabel = t("cardChoice.buttons.confirmCount", {
     selected: selected.length,
     count: data.keep_count,
@@ -744,6 +827,11 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
         <ConfirmButton onClick={handleConfirm} disabled={!isReady} label={confirmLabel} />
       }
     >
+      {sourceRules && (
+        <p className="mx-auto mb-3 max-w-xl whitespace-pre-line px-4 text-sm text-gray-300">
+          {sourceRules}
+        </p>
+      )}
       <ScrollableCardStrip>
         {data.cards.map((id, index) => {
           const obj = objects[id];
@@ -864,6 +952,9 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const destination = useGameStore((s) => s.gameState?.derived?.arrangement_destination);
+  const graveyard = destination === "Graveyard";
+  const arrivalNames = useGameStore((s) => s.gameState?.derived?.graveyard_arrangement_names);
   const hoverProps = useInspectHoverProps();
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
 
@@ -913,11 +1004,13 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
 
   return (
     <ChoiceOverlay
-      title={t("cardChoice.dig.titleSplit")}
-      subtitle={t("cardChoice.dig.subtitleSplit", {
-        count: data.top_count,
-        remaining: data.bottom_count,
-      })}
+      title={t(graveyard ? "cardChoice.dig.titleGraveyardOrder" : "cardChoice.dig.titleSplit")}
+      subtitle={graveyard
+        ? t("cardChoice.dig.hintGraveyardOrder")
+        : t("cardChoice.dig.subtitleSplit", {
+          count: data.top_count,
+          remaining: data.bottom_count,
+        })}
       maxWidthClassName="max-w-[38rem] sm:max-w-[48rem] lg:max-w-[58rem]"
       footer={<ConfirmButton onClick={handleConfirm} />}
     >
@@ -933,13 +1026,14 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
           {order.map((id, index) => {
             const obj = objects[id];
             if (!obj) return null;
+            const arrivalName = arrivalNames?.[id];
             const goesOnTop = index < data.top_count;
             return (
               <ReorderCardItem
                 key={id}
                 id={id}
                 index={index}
-                cardName={obj.name}
+                cardName={arrivalName ?? obj.name}
                 move={move}
                 canMove={canMove}
               >
@@ -951,6 +1045,7 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
                 >
                   <CardImage
                     {...objectImageProps(obj)}
+                    {...(arrivalName ? { cardName: arrivalName } : {})}
                     size="normal"
                     className={CHOICE_CARD_IMAGE_CLASS}
                   />
@@ -960,7 +1055,9 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
                         goesOnTop ? "bg-emerald-500/90" : "bg-slate-600/90"
                       }`}
                     >
-                      {goesOnTop
+                      {graveyard
+                        ? t("cardChoice.badges.graveyard")
+                        : goesOnTop
                         ? t("cardChoice.dig.badgeTop", { order: index + 1 })
                         : t("cardChoice.dig.badgeBottom")}
                     </span>
@@ -971,11 +1068,13 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
           })}
         </Reorder.Group>
       </div>
-      <p className="mt-1 shrink-0 text-center text-xs text-slate-400">
-        {boundaryIsLocked
-          ? t("cardChoice.dig.hintSplitOrderOnly")
-          : t("cardChoice.dig.hintSplit")}
-      </p>
+      {!graveyard && (
+        <p className="mt-1 shrink-0 text-center text-xs text-slate-400">
+          {boundaryIsLocked
+            ? t("cardChoice.dig.hintSplitOrderOnly")
+            : t("cardChoice.dig.hintSplit")}
+        </p>
+      )}
     </ChoiceOverlay>
   );
 }

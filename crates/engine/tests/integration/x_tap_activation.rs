@@ -94,7 +94,9 @@ fn tap_choices(
 ) -> &[ObjectId] {
     let WaitingFor::PayCost {
         player,
-        kind: PayCostKind::TapCreatures { mode: live_mode },
+        kind: PayCostKind::TapCreatures {
+            mode: live_mode, ..
+        },
         choices,
         count,
         min_count,

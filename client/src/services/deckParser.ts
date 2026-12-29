@@ -33,11 +33,7 @@ export function isCommanderEntryArray(value: unknown): value is CommanderEntry[]
     if (typeof entry === "string") return true;
     if (!entry || typeof entry !== "object" || !("name" in entry) || typeof entry.name !== "string") return false;
     if ("sourcePrinting" in entry && entry.sourcePrinting !== undefined) {
-      const source = entry.sourcePrinting;
-      if (!source || typeof source !== "object"
-          || !("setCode" in source) || typeof source.setCode !== "string"
-          || !("collectorNumber" in source) || typeof source.collectorNumber !== "string"
-          || !hasUsablePrinting({ setCode: source.setCode, collectorNumber: source.collectorNumber })) return false;
+      if (!hasUsablePrinting(entry.sourcePrinting)) return false;
     }
     return !("finishIntent" in entry) || entry.finishIntent === undefined
       || normalizedFinishIntent(entry.finishIntent) !== undefined;
@@ -158,6 +154,13 @@ type DeckSection = "main" | "sideboard" | "commander" | "companion" | "signature
 
 // Mirrors the per-section name-list ceilings in lobby-broker/src/inbound_guard.rs.
 const MAX_SUPPLEMENTARY_SECTION_ENTRIES = 200;
+
+/**
+ * Most main-deck and sideboard cards an imported list may hold. The engine takes one name per
+ * copy, so a short line such as `1000000000 Plains` would hang the tab before the engine could
+ * reject it. This bounds that work; deck size rules stay with the engine.
+ */
+const MAX_IMPORTED_CARDS = 2000;
 
 const SIMPLE_DECK_LINE_PATTERN = /^\d+x?\s+.+$/;
 const COLON_SECTION_RE = /:$/;
@@ -318,9 +321,10 @@ function normalizeCardName(name: string): string {
   return trimmed;
 }
 
-function hasUsablePrinting(printing: SourcePrinting | undefined): printing is SourcePrinting {
+function hasUsablePrinting(printing: unknown): printing is SourcePrinting {
   const isFilled = (field: unknown) => typeof field === "string" && field.trim() !== "";
-  return isFilled(printing?.setCode) && isFilled(printing?.collectorNumber);
+  if (!printing || typeof printing !== "object" || !("setCode" in printing) || !isFilled(printing.setCode)) return false;
+  return !("collectorNumber" in printing) || printing.collectorNumber === undefined || isFilled(printing.collectorNumber);
 }
 
 function normalizeEntries(entries: DeckEntry[]): DeckEntry[] {
@@ -758,6 +762,7 @@ export function parseMtgaDeck(content: string): ParsedDeck {
  * Auto-detect deck format and parse accordingly.
  * Detects MTGA format by checking for `(SET) NUM` pattern in card lines.
  * Falls back to .dck format parsing.
+ * Throws a `RangeError` for a list of more than `MAX_IMPORTED_CARDS` cards.
  */
 export function detectAndParseDeck(content: string): ParsedDeck {
   const lines = content.split(/\r?\n/);
@@ -776,11 +781,13 @@ export function detectAndParseDeck(content: string): ParsedDeck {
     return trimmed && !trimmed.startsWith("#") && SIMPLE_DECK_LINE_PATTERN.test(trimmed);
   });
 
-  if (isMtga || (hasNamedSections && hasSimpleDeckLines)) {
-    return parseMtgaDeck(content);
+  const deck = isMtga || (hasNamedSections && hasSimpleDeckLines)
+    ? parseMtgaDeck(content)
+    : parseDeckFile(content);
+  if (totalCards(deck.main) + totalCards(deck.sideboard) > MAX_IMPORTED_CARDS) {
+    throw new RangeError(`An imported list may contain at most ${MAX_IMPORTED_CARDS} cards.`);
   }
-
-  return parseDeckFile(content);
+  return deck;
 }
 
 function formatPrintedEntry(
@@ -798,9 +805,9 @@ function formatPrintedEntry(
       && parsed.entry.sourcePrinting?.setCode === printing?.setCode.toLowerCase()
       && parsed.entry.sourcePrinting?.collectorNumber === printing?.collectorNumber;
   };
-  if (source && /^[A-Za-z0-9]+$/.test(source.setCode) && !/[\r\n]/.test(source.collectorNumber)) {
+  const collector = source?.collectorNumber;
+  if (source && collector !== undefined && /^[A-Za-z0-9]+$/.test(source.setCode) && !/[\r\n]/.test(collector)) {
     const set = source.setCode.toUpperCase();
-    const collector = source.collectorNumber;
     const mtga = `${card} (${set}) ${collector}${intent === "surge" ? " <surge foil>" : suffix}`;
     const forge = `${card}${intent === "foil" ? "+" : ""}|${set}|[${collector}]${intent === "surge" ? "|# <surge foil>" : intent === "etched" ? suffix : ""}`;
     const candidates = format === "dck" ? [forge, mtga] : [mtga, forge];

@@ -8,10 +8,10 @@
 //! the authority their displayed name comes from.
 //!
 //! Concealment: a card that can hide its name (turned face down before it enters, CR 708.3 and
-//! CR 708.4, or merged into a mutate pile, CR 702.140c, CR 730.2a, CR 730.2e, CR 730.2f)
+//! CR 708.4, or merged into a mutate pile, CR 702.140c, CR 731.2a, CR 731.2e, CR 731.2f)
 //! forgets its printing on the authoritative object, and no later face write puts one back, so a
 //! concealed printing is gone for the rest of the game. The one exception is a reversal: the
-//! cast reversal (CR 733.1) and the action-rejection snapshot restore replay the exact recorded
+//! cast reversal (CR 734.1) and the action-rejection snapshot restore replay the exact recorded
 //! values, which returns the pre-cast printing to a card that is back in hand face up.
 //!
 //! Sentinels: these historical privacy fixtures stamp each card by hand with its
@@ -42,6 +42,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::specialize::SpecializeFaceMap;
 use engine::game::visibility::{
     filter_events_for_viewer, filter_state_for_unseated_viewer, filter_state_for_viewer,
+    HIDDEN_CARD_NAME,
 };
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::game::zones::create_object;
@@ -172,8 +173,8 @@ impl Board {
         });
     }
 
-    /// Every serialized carrier a viewer receives, labelled: the filtered state, the client
-    /// wire (filtered state plus derived rows) and the filtered raw events. The unseated
+    /// Every carrier a viewer receives, labelled: the filtered state as kept in memory, the
+    /// client wire (filtered state plus derived rows) and the filtered raw events. The unseated
     /// audience has no event filter.
     fn forms(&self, viewer: Viewer) -> Vec<(String, Value)> {
         let raw = self.state();
@@ -183,19 +184,19 @@ impl Board {
                 let wire = ClientGameStateRef::wrap_filtered(raw, &filtered, Some(seat));
                 let wire = json(&wire);
                 let events = filter_events_for_viewer(&self.log, raw, seat);
-                (json(&filtered), wire, Some(json(&events)))
+                (in_memory(&filtered), wire, Some(json(&events)))
             }
             Viewer::Spectator => {
                 let filtered = filter_state_for_viewer(raw, SPECTATOR);
                 let wire = ClientGameStateRef::wrap_filtered(raw, &filtered, None);
                 let wire = json(&wire);
                 let events = filter_events_for_viewer(&self.log, raw, SPECTATOR);
-                (json(&filtered), wire, Some(json(&events)))
+                (in_memory(&filtered), wire, Some(json(&events)))
             }
             Viewer::Unseated => {
                 let filtered = filter_state_for_unseated_viewer(raw);
                 let wire = json(&ClientGameStateRef::wrap(raw, None));
-                (json(&filtered), wire, None)
+                (in_memory(&filtered), wire, None)
             }
         };
         let mut forms = vec![
@@ -232,11 +233,11 @@ impl Board {
     }
 
     /// The exposure rule on every form (authoritative ones included): a printing node exposes
-    /// its card's name. Also asserts the rule was exercised: every state and wire form held at
-    /// least one stamped printing, so a vacuous pass cannot hide a broken harness.
+    /// its card's name. Also asserts the rule was exercised: every state form held at least one
+    /// stamped printing, so a vacuous pass cannot hide a broken harness.
     fn assert_exposure_rule(&self, step: &str) {
         for (label, seen) in self.assert_follows_name(step) {
-            if label.ends_with("state") || label.ends_with("wire") {
+            if label.ends_with("state") {
                 assert!(seen > 0, "{step}: reach: {label} held no stamped printing");
             }
         }
@@ -276,6 +277,12 @@ impl Board {
 
 fn json<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("carrier serializes")
+}
+
+fn in_memory(projection: &GameState) -> Value {
+    projection
+        .to_value_with_client_unread_journals()
+        .expect("projection serializes")
 }
 
 /// Number of nodes whose `set_code` is `set_code`.
@@ -476,6 +483,7 @@ fn captures_take_the_live_printing() {
     // The emblem source of a face-up planeswalker.
     let ability = ResolvedAbility::new(
         Effect::CreateEmblem {
+            kind: Default::default(),
             statics: vec![],
             triggers: vec![],
         },
@@ -504,6 +512,7 @@ fn captures_take_the_live_printing() {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
         },
         vec![],
@@ -723,7 +732,7 @@ fn projection_clears_printing_with_the_name() {
     board.assert_exposure_rule("projection");
 }
 
-/// CR 723.4: a player who controls another player's turn sees what that player sees, so
+/// CR 724.4: a player who controls another player's turn sees what that player sees, so
 /// the controlling player receives the controlled player's hand printings; the opponent
 /// still does not.
 #[test]
@@ -848,6 +857,16 @@ fn lki_and_side_tables_follow_the_name() {
     assert!(paid_snapshots[0]["lki"].get("printing").is_none());
     assert_eq!(paid_snapshots[1]["lki"]["name"], "Public Forest");
     assert!(paid_snapshots[1]["lki"].get("printing").is_none());
+    for (label, wire) in p1.iter().filter(|(label, _)| label.ends_with("wire")) {
+        assert!(wire["state"].get("objects").is_some());
+        for key in [
+            "attacker_declarations_this_turn",
+            "zone_changes_this_turn",
+            "lki_cache",
+        ] {
+            assert!(wire["state"].get(key).is_none(), "{label} omits {key}");
+        }
+    }
     let declared = records_of(state_form, "attacker_declarations_this_turn", attacker);
     assert_eq!(declared.len(), 1);
     assert_eq!(declared[0]["lki"]["name"], HIDDEN);
@@ -1685,6 +1704,7 @@ fn raw_event_channel_forwards_printing_only_beside_its_name() {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
         },
         vec![],
@@ -2096,6 +2116,66 @@ fn cancelled_face_down_cast_returns_the_card_to_hand_without_resurrecting_a_prin
     board.assert_nowhere("CNCL", "after the cancel");
 }
 
+/// CR 702.37a + CR 708.2 + CR 734.1: a face-down cast cancelled during mana payment reports
+/// `SpellCastCancelled` once to the caster, the opponent and a spectator, and the event does not
+/// show the opponent or spectator which card it was. The cast is driven only through the
+/// public `CastSpell` and `ChooseAlternativeCast` actions with manual payment.
+#[test]
+fn cancelled_face_down_cast_reports_once_and_keeps_the_card_hidden() {
+    let mut s = scenario();
+    let morph = add_morph(&mut s, P0);
+    let mut board = Board::new(s);
+    fund(&mut board, P0, 5);
+    // Glacial Stalker's printed {5}{U} stays affordable, so the face-down {3} is a choice.
+    fund_unit(&mut board, P0, ManaType::Blue);
+    cast(&mut board, morph, CastPaymentMode::Manual);
+    board.act(GameAction::ChooseAlternativeCast {
+        choice: AlternativeCastDecision::Alternative,
+    });
+    assert!(
+        matches!(board.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "reach: the cast waits at mana payment, got {:?}",
+        board.state().waiting_for
+    );
+    assert!(
+        board.state().objects[&morph].face_down,
+        "reach: the announced cast is face down"
+    );
+
+    let before = board.log.len();
+    board.act(GameAction::CancelCast);
+    let cancel_events = board.log[before..].to_vec();
+    assert_eq!(board.state().objects[&morph].zone, Zone::Hand);
+
+    let expected = GameEvent::SpellCastCancelled {
+        player_id: P0,
+        object_id: morph,
+        returned_to: Some(Zone::Hand),
+    };
+    for viewer in [P0, P1, SPECTATOR] {
+        let events = filter_events_for_viewer(&cancel_events, board.state(), viewer);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::SpellCastCancelled { .. }))
+                .collect::<Vec<_>>(),
+            vec![&expected],
+            "viewer {viewer:?} receives the cancellation exactly once"
+        );
+    }
+    for viewer in [P1, SPECTATOR] {
+        let state = filter_state_for_viewer(board.state(), viewer);
+        let hidden = state
+            .objects
+            .get(&morph)
+            .expect("the projection keeps the hidden card slot");
+        assert_eq!(
+            hidden.name, HIDDEN_CARD_NAME,
+            "viewer {viewer:?} must not learn the card's identity"
+        );
+    }
+}
+
 /// The printing `tag` is held by the owner's forms (the authoritative state and the owner's
 /// state and wire) and by no other viewer's state or wire, as for any card in a hand.
 fn assert_printing_in_owner_forms_only(board: &Board, tag: &str, step: &str) {
@@ -2120,7 +2200,7 @@ fn assert_printing_in_owner_forms_only(board: &Board, tag: &str, step: &str) {
 }
 
 /// Glacial Stalker in P0's hand and an opposing source of an unconditional "cast a spell: pay 2
-/// life" tax, whose payment is made by the very action that turns the card face down.
+/// life" tax, paid after turning the card face down.
 ///
 /// The tax source is NO PRINTED CARD: no printed permanent imposes a life additional cost on
 /// every spell. The nearest, **Liesa, Shroud of Dusk** ({2}{W}{W}{B}, Legendary Creature —
@@ -2169,15 +2249,13 @@ fn face_down_cast_under_a_life_tax(tag: &str, life: i32) -> (Board, ObjectId) {
     (board, morph)
 }
 
-/// Restoration authorities: a cast cancelled after a cost was paid is reversed through the
-/// recorded cast undo edits, which replay a diff of the states around the action that paid. Here
-/// the tax's life payment is made by the same action that turns the card face down, so that
-/// diff holds the card's printing from before the action and the cancel writes it back: the
-/// card is in hand face up with its real name and the printing it held before the cast. (When
-/// the paying action comes after the turn-down, the diff holds the cleared printing instead.)
+/// CR 601.2g–h + CR 734.1: the payment inverse must span the earlier concealment.
 #[test]
-fn cancelled_face_down_cast_that_paid_a_cost_with_the_turn_down_restores_the_recorded_printing() {
+fn cancelled_face_down_cast_paid_after_turn_down_restores_the_recorded_printing() {
     let (mut board, morph) = face_down_cast_under_a_life_tax("PAID", 20);
+    // Force of Will pauses after life, but its alternative cannot also
+    // cast Glacial Stalker face down. Breach requires a graveyard cast.
+    crate::support::add_exile_tax(board.state_mut(), 1);
     board.act(GameAction::ChooseAlternativeCast {
         choice: AlternativeCastDecision::Alternative,
     });
@@ -2187,6 +2265,9 @@ fn cancelled_face_down_cast_that_paid_a_cost_with_the_turn_down_restores_the_rec
         "reach: the cast waits at mana payment, got {:?}",
         board.state().waiting_for
     );
+    assert_eq!(board.state().players[0].life, 20);
+    board.act(GameAction::PassPriority);
+    crate::support::assert_exile_payment(board.state());
     assert_eq!(board.state().players[0].life, 18, "reach: the tax was paid");
     let reversal = serde_json::to_value(board.state()).expect("state serializes")
         ["spell_cast_reversal"]
@@ -2819,8 +2900,8 @@ impl HiddenBoard {
 }
 
 /// `GameAction::Transform` is refused on the merged survivor and on an unmerged face-down
-/// permanent: neither is represented by a double-faced card or token (CR 701.27c), and the pile
-/// contains no double-faced component that could turn (CR 730.2i), so no stored face — and no
+/// permanent: neither is represented by a double-faced card or token (CR 701.27d), and the pile
+/// contains no double-faced component that could turn (CR 731.2i), so no stored face — and no
 /// concealed printing — is applied. A never-hidden double-faced card transformed the same way keeps its
 /// own printing, beside its back face's name.
 ///
@@ -2841,7 +2922,7 @@ fn transform_cannot_write_a_concealed_printing_back() {
                 h.board.runner.act(GameAction::Transform { object_id }),
                 Err(EngineError::InvalidAction(msg)) if msg == "This permanent can't transform"
             ),
-            "CR 701.27c: {object_id:?} isn't represented by a double-faced card or token"
+            "CR 701.27d: {object_id:?} isn't represented by a double-faced card or token"
         );
         assert!(!h.board.state().objects[&object_id].transformed);
     }

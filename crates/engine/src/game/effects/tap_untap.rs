@@ -10,6 +10,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::identifiers::{ObjectId, TrackedSetId};
+use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolved_commands::ResolvedObjectStatus;
 use crate::types::zones::Zone;
@@ -49,7 +50,7 @@ fn chosen_group_member_matches(
 ///   A chained "untap him"/"untap it" anaphor after a `SelfRef`-subject head
 ///   (The Incredible Hulk: "put a +1/+1 counter on him ... untap him") is
 ///   rewritten from `ParentTarget` to `SelfRef` at parse time by
-///   `sequence::patch_self_ref_head_tap_anaphor`, so it arrives here as
+///   `lower::patch_self_ref_head_tap_anaphor`, so it arrives here as
 ///   `SelfRef` and binds the source. Resolving the anaphor at parse time (where
 ///   the head's subject is still visible) is mandatory: by resolution time the
 ///   discriminator is erased — a declined "up to one target" anaphor (Tyvar
@@ -206,13 +207,16 @@ fn resolve_single(
     if prompt_resolution_tap_untap_choice(state, ability, target, effect_kind, events) {
         return Ok(());
     }
+    let player = tapping_player(state, ability);
     let mut seen = HashSet::new();
     let target_ids = tap_untap_target_ids(state, ability, target)
         .into_iter()
         .filter(|object_id| seen.insert(*object_id));
     for obj_id in target_ids {
         let outcome = match change {
-            TapStateChange::Tap => process_one_tap(state, obj_id, ability.source_id, events)?,
+            TapStateChange::Tap => {
+                process_one_tap(state, player, obj_id, ability.source_id, events)?
+            }
             TapStateChange::Untap => process_one_untap(state, obj_id, events)?,
         };
         if let TapUntapOutcome::NeedsChoice(player) = outcome {
@@ -234,11 +238,25 @@ fn resolve_single(
 
 pub(crate) enum TapUntapOutcome {
     Complete,
-    NeedsChoice(crate::types::player::PlayerId),
+    NeedsChoice(PlayerId),
 }
 
+/// CR 608.2c + CR 608.2d: the player who carries out this tap instruction: the
+/// one it names ("they may tap"), otherwise the ability's controller.
+fn tapping_player(state: &GameState, ability: &ResolvedAbility) -> PlayerId {
+    ability
+        .optional_player
+        .as_ref()
+        .and_then(|filter| {
+            crate::game::targeting::resolve_effect_player_ref(state, ability, filter)
+        })
+        .unwrap_or(ability.controller)
+}
+
+/// CR 701.26a: `player` taps `object_id` because of an effect of `source_id`.
 pub(crate) fn process_one_tap(
     state: &mut GameState,
+    player: PlayerId,
     object_id: ObjectId,
     source_id: ObjectId,
     events: &mut Vec<GameEvent>,
@@ -270,6 +288,7 @@ pub(crate) fn process_one_tap(
                     events.push(GameEvent::permanent_tapped(
                         state,
                         object_id,
+                        Some(player),
                         Some(source_id),
                     ));
                 }
@@ -279,6 +298,46 @@ pub(crate) fn process_one_tap(
         ReplacementResult::Prevented => Ok(TapUntapOutcome::Complete),
         ReplacementResult::NeedsChoice(player) => Ok(TapUntapOutcome::NeedsChoice(player)),
     }
+}
+
+/// CR 122.1d: A stun counter replaces untapping with removing one counter.
+pub(crate) fn has_stun_counter(object: &crate::game::game_object::GameObject) -> bool {
+    object
+        .counters(Reader::Rule)
+        .contains_key(&CounterType::Stun)
+}
+
+/// CR 122.1d + CR 701.26b: Apply an allowed untap transition to one permanent.
+/// Shared by effect-driven untaps (`process_one_untap`) and the cost untap
+/// action (`restrictions::untap_permanent_for_cost`) so stun-counter
+/// replacement and the `PermanentUntapped` event stay single-authority.
+/// CR 122.1d: "If a permanent with a stun counter on it would become untapped,
+/// instead remove a stun counter from it." CR 101.2 keeps the permanent tapped
+/// when counter removal is prohibited.
+pub(crate) fn apply_untap_transition(
+    state: &mut GameState,
+    object_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let object = state
+        .objects
+        .get(&object_id)
+        .ok_or(EffectError::ObjectNotFound(object_id))?;
+    if has_stun_counter(object) {
+        if !super::counters::counter_removal_blocked(state, object_id, &CounterType::Stun) {
+            super::counters::apply_counter_removal(state, object_id, CounterType::Stun, 1, events);
+        }
+    } else if crate::game::object_state::resolve_and_apply_object_edit(
+        state,
+        object_id,
+        ResolvedObjectStatus::Tapped,
+        false,
+    )
+    .map_err(|_| EffectError::ObjectNotFound(object_id))?
+    {
+        events.push(GameEvent::PermanentUntapped { object_id });
+    }
+    Ok(())
 }
 
 pub(crate) fn process_one_untap(
@@ -294,41 +353,7 @@ pub(crate) fn process_one_untap(
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => {
             if let ProposedEvent::Untap { object_id, .. } = event {
-                let has_stun = state
-                    .objects
-                    .get(&object_id)
-                    .ok_or(EffectError::ObjectNotFound(object_id))?
-                    .counters(Reader::Rule)
-                    .contains_key(&CounterType::Stun);
-                // CR 122.1d: any attempted untap, including an effect-driven
-                // untap, removes one stun counter instead. CR 101.2 keeps the
-                // permanent tapped when counter removal is prohibited.
-                if has_stun {
-                    if !super::counters::counter_removal_blocked(
-                        state,
-                        object_id,
-                        &CounterType::Stun,
-                    ) {
-                        super::counters::apply_counter_removal(
-                            state,
-                            object_id,
-                            CounterType::Stun,
-                            1,
-                            events,
-                        );
-                    }
-                } else {
-                    if crate::game::object_state::resolve_and_apply_object_edit(
-                        state,
-                        object_id,
-                        ResolvedObjectStatus::Tapped,
-                        false,
-                    )
-                    .map_err(|_| EffectError::ObjectNotFound(object_id))?
-                    {
-                        events.push(GameEvent::PermanentUntapped { object_id });
-                    }
-                }
+                apply_untap_transition(state, object_id, events)?;
             }
             Ok(TapUntapOutcome::Complete)
         }
@@ -365,14 +390,16 @@ fn prompt_resolution_tap_untap_choice(
         // the requested tap state. Controller is deliberately not part of the
         // test: "You untap up to six lands" (Time Spiral) is open to any
         // player's tapped lands. CR 101.2: a permanent that can't become
-        // untapped (Blossombind) is no legal untap pick either, so it is left
-        // out of the pool and the bounds alike.
+        // tapped, or can't become untapped (Blossombind), is no legal pick
+        // either, so it is left out of the pool and the bounds alike.
         .filter(|id| {
             state.objects.get(id).is_some_and(|obj| match effect_kind {
                 EffectKind::Untap => {
                     obj.tapped && !crate::game::replacement::untap_would_be_prevented(state, *id)
                 }
-                EffectKind::Tap => !obj.tapped,
+                EffectKind::Tap => {
+                    !obj.tapped && !crate::game::restrictions::object_cant_tap(state, *id)
+                }
                 _ => true,
             })
         })
@@ -398,14 +425,13 @@ fn prompt_resolution_tap_untap_choice(
         // That is not a no-candidate situation and must NOT be silently treated
         // as resolved — re-check the exact predicate and let it fall through to
         // the normal target path (`return false`) so the unresolved-choice
-        // failure is preserved. A non-empty-but-under-filled pool likewise falls
-        // through so partial selections keep their existing behavior.
+        // failure is preserved.
         Err(_) => {
-            if eligible.is_empty()
-                && !crate::game::ability_utils::multi_target_needs_quantity_choice(
-                    state, ability, spec,
-                )
+            if crate::game::ability_utils::multi_target_needs_quantity_choice(state, ability, spec)
             {
+                return false;
+            }
+            if eligible.is_empty() {
                 events.push(GameEvent::EffectResolved {
                     kind: effect_kind,
                     source_id: ability.source_id,
@@ -413,7 +439,12 @@ fn prompt_resolution_tap_untap_choice(
                 });
                 return true;
             }
-            return false;
+            // CR 609.3: a non-empty pool smaller than the required minimum does
+            // as much as possible: every eligible permanent is picked.
+            crate::game::ability_utils::MultiTargetBounds {
+                min: eligible.len(),
+                max: eligible.len(),
+            }
         }
     };
 
@@ -429,7 +460,7 @@ fn prompt_resolution_tap_untap_choice(
     state.set_waiting_for(WaitingFor::EffectZoneChoice {
         prior_choices: Default::default(),
         performed_by: None,
-        player: ability.controller,
+        player: crate::game::targeting::target_choosing_player(state, ability),
         cards: eligible,
         count: bounds.max,
         min_count: bounds.min,
@@ -460,6 +491,7 @@ fn prompt_resolution_tap_untap_choice(
         // duration rides the round-trip.
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     });
     true
 }
@@ -467,7 +499,7 @@ fn prompt_resolution_tap_untap_choice(
 /// CR 608.2c: the permanents a mass "tap/untap all ..." instruction selects:
 /// every battlefield permanent its filter matches, whether or not its status
 /// changes. The resolver walks this set, and a following "they" names it.
-fn mass_tap_state_selection(
+pub(super) fn mass_tap_state_selection(
     state: &GameState,
     ability: &ResolvedAbility,
     target: &TargetFilter,
@@ -487,25 +519,6 @@ fn mass_tap_state_selection(
         .collect()
 }
 
-/// CR 608.2c + CR 701.26a: the population a mass tap/untap instruction is
-/// about to select, read on the board before it acts. Acting can change what
-/// the filter matches (an untap that removes a creature's only stun counter
-/// instead, CR 122.1d), so a following "they" binds this snapshot rather than
-/// a rescan. Empty for every other instruction, whose referents are its events.
-pub(crate) fn selection_before_resolution(
-    state: &GameState,
-    ability: &ResolvedAbility,
-) -> Vec<ObjectId> {
-    match &ability.effect {
-        Effect::SetTapState {
-            target,
-            scope: EffectScope::All,
-            ..
-        } => mass_tap_state_selection(state, ability, target),
-        _ => Vec::new(),
-    }
-}
-
 /// CR 701.26a (tap) / CR 701.26b (untap): Mass tap/untap of every permanent
 /// matching the filter (legacy `Effect::TapAll`/`Effect::UntapAll`). Unlike the
 /// single scope this never declares targets — it iterates the resolved
@@ -518,10 +531,13 @@ fn resolve_all(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let matching = mass_tap_state_selection(state, ability, target);
+    let player = tapping_player(state, ability);
 
     for obj_id in matching {
         let outcome = match change {
-            TapStateChange::Tap => process_one_tap(state, obj_id, ability.source_id, events)?,
+            TapStateChange::Tap => {
+                process_one_tap(state, player, obj_id, ability.source_id, events)?
+            }
             TapStateChange::Untap => process_one_untap(state, obj_id, events)?,
         };
         if let TapUntapOutcome::NeedsChoice(player) = outcome {
@@ -702,7 +718,7 @@ mod tests {
     /// referent, so per CR 608.2b the part of the effect that needs it doesn't
     /// happen. (Hulk's `SelfRef`-head "untap him" never reaches this arm — it is
     /// rewritten to `SelfRef` at parse time by
-    /// `sequence::patch_self_ref_head_tap_anaphor`, then binds the source via the
+    /// `lower::patch_self_ref_head_tap_anaphor`, then binds the source via the
     /// `SelfRef` arm above.)
     ///
     /// Discrimination: this is the regression fence for the rejected
@@ -892,6 +908,7 @@ mod tests {
                 ..Default::default()
             });
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(recipient),
             amount: 2,
@@ -1041,8 +1058,10 @@ mod tests {
         state.objects.get_mut(&source).unwrap().tapped = true;
         state.current_trigger_event = Some(GameEvent::PermanentTapped {
             object_id: tapped,
+            player: None,
             caused_by: None,
             incarnation: Some(state.objects[&tapped].incarnation),
+            origin: None,
         });
         let ability = ResolvedAbility::new(
             Effect::SetTapState {
@@ -2350,7 +2369,7 @@ mod tests {
         let other_install = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(eot_rider),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(other)],
             ObjectId(0),
@@ -2824,7 +2843,7 @@ mod tests {
             let mut install = ResolvedAbility::new(
                 Effect::AddTargetReplacement {
                     replacement: Box::new(rider),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
                 vec![TargetRef::Object(bear)],
                 ObjectId(0),
@@ -2860,7 +2879,7 @@ mod tests {
             let mut float_install = ResolvedAbility::new(
                 Effect::AddTargetReplacement {
                     replacement: Box::new(floating),
-                    target: TargetFilter::None,
+                    target: TargetFilter::None.into(),
                 },
                 vec![],
                 ObjectId(0),
@@ -2886,7 +2905,7 @@ mod tests {
             let mut player_install = ResolvedAbility::new(
                 Effect::AddTargetReplacement {
                     replacement: Box::new(player_rider),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
                 vec![TargetRef::Player(PlayerId(1))],
                 ObjectId(0),
@@ -2928,7 +2947,7 @@ mod tests {
             let mut install = ResolvedAbility::new(
                 Effect::AddTargetReplacement {
                     replacement: Box::new(untap_rider),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
                 vec![TargetRef::Object(bear)],
                 ObjectId(0),
@@ -2968,7 +2987,7 @@ mod tests {
         let mut install = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(untap_rider),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
             vec![TargetRef::Object(bear)],
             ObjectId(0),

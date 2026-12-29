@@ -194,7 +194,7 @@ fn ring_level_three_sacrifices_the_exact_mirror_match_blocker_at_end_of_combat()
             .resolve();
         assert_eq!(outcome.state().objects[&stifle].zone, Zone::Graveyard);
         let sacrificed = outcome.events().iter().any(|event| matches!(event,
-            GameEvent::PermanentSacrificed { object_id, player_id } if *object_id == copy && *player_id == P1
+            GameEvent::PermanentSacrificed { object_id, player_id, .. } if *object_id == copy && *player_id == P1
         ));
         if level == 3 {
             assert!(

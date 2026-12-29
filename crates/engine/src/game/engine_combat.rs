@@ -17,50 +17,155 @@ use super::turns;
 
 pub(super) fn handle_declare_attackers(
     state: &mut GameState,
-    player: PlayerId,
+    holder: PlayerId,
+    owner: PlayerId,
     attacks: &[(ObjectId, AttackTarget)],
     bands: &[Vec<ObjectId>],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 805.10b: `player` is the window holder (the attacking team's
-    // representative), not necessarily the submitter — any living teammate may
-    // have submitted the combined declaration (`authorized_submitters`), and
-    // the follow-up prompts below re-address per decider. The holder is still
-    // the active player, so this check is unchanged.
-    if state.active_player != player {
+    // CR 805.10b + CR 724.5: the share is keyed to the decision owner the
+    // boundary already authorized — the submitter's own seat, or the
+    // controlled seat under turn-decision control. It is never re-derived
+    // from the connection here: re-deriving returned WrongPlayer whenever
+    // the two differed (Mindslaver), because no unstaged seat maps back to
+    // the owner through the submitter mapping. Each living member stages
+    // exactly once; staged members cannot resubmit (locked once confirmed).
+    let unstaged = super::combat::unstaged_attacking_team_members(state);
+    if !unstaged.contains(&owner) {
         return Err(EngineError::WrongPlayer);
     }
-    // CR 508.1a–e: run the full strict legality check BEFORE any tax is quoted, so
-    // an illegal declaration is rejected outright (and never opens a tax prompt)
-    // and nothing is tapped or committed on rejection. This is the single engine
-    // authority — the human submission is accept-or-reject, never rewritten.
-    super::combat::validate_attack_declaration(state, attacks, bands)
+    // The prompt must still be live for an unstaged member; a stale prompt
+    // (reissued past this holder) cannot stage.
+    if !unstaged.contains(&holder) {
+        return Err(EngineError::WrongPlayer);
+    }
+    stage_attack_share(state, owner, attacks, bands, events)
+}
+
+/// Stage one teammate's share, then either commit the now-complete combined
+/// declaration or re-issue the prompt to the next declarer. Shared by live
+/// submissions and the auto-pass loop's pre-committed empty shares.
+pub(super) fn stage_attack_share(
+    state: &mut GameState,
+    submitter: PlayerId,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    match super::combat::stage_team_attack_declaration(state, submitter, attacks, bands)
+        .map_err(EngineError::InvalidAction)?
+    {
+        super::combat::StagedAttackProgress::Complete { attacks, bands } => {
+            // Perf: the stage just validated this exact merged declaration on
+            // this exact `state` (reusing its one constraints build), so commit
+            // it without a third model rebuild. The validating
+            // `commit_staged_attack_declaration` stays for paths where the board
+            // may have moved since staging (auto-pass commit of older shares).
+            commit_validated_staged_attack_declaration(state, &attacks, &bands, events)
+        }
+        super::combat::StagedAttackProgress::Incomplete {
+            next,
+            reopened_reason,
+        } => {
+            let mut waiting =
+                super::combat::build_declare_attackers_waiting_for_cached(state, next);
+            if let (
+                crate::types::game_state::WaitingFor::DeclareAttackers {
+                    reopened_reason: slot,
+                    ..
+                },
+                Some(reason),
+            ) = (&mut waiting, reopened_reason)
+            {
+                *slot = Some(reason);
+            }
+            Ok(waiting)
+        }
+    }
+}
+
+/// The teammate on whose behalf `actor` stages: the unstaged living member
+/// the actor is the authorized submitter for (usually the actor itself).
+///
+/// Owner-derivation authority for the collapsed [`super::engine::apply`]
+/// boundary, which authenticates only the connection: under turn-decision
+/// control the controller's submission belongs to the controlled seat. Split
+/// boundaries (interaction slots, [`super::engine::apply_as_current`]) carry
+/// the owner already and must not re-derive it. The reducer stages for the
+/// owner it is given, never through this lookup.
+pub(super) fn unstaged_attacking_member_for_actor(
+    state: &GameState,
+    actor: PlayerId,
+) -> Option<PlayerId> {
+    super::combat::unstaged_attacking_team_members(state)
+        .into_iter()
+        .find(|member| {
+            super::turn_control::authorized_submitter_for_player(state, *member) == actor
+        })
+}
+
+/// Commit the staged shares as one combined declaration through the single
+/// existing path: full validation (requirements bar included), then the
+/// attack-tax prompt or the immediate commit, exactly as a single complete
+/// submission always did. The staged data is consumed (cleared) here, so a
+/// retry after a validation failure stages fresh.
+pub(super) fn commit_staged_attack_declaration(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let (attacks, bands) = super::combat::merge_staged_attack_declarations(state);
+    // Re-validate: the board may have changed since the shares were staged
+    // (debug actions act mid-step). The per-submit checks already passed, so
+    // this is the requirements bar plus a final legality confirmation.
+    super::combat::validate_attack_declaration(state, &attacks, &bands)
         .map_err(EngineError::InvalidAction)?;
+    commit_validated_staged_attack_declaration(state, &attacks, &bands, events)
+}
+
+/// Commit an already-validated merged declaration: skip validation and run the
+/// attack-tax prompt or the immediate commit. The caller must have validated
+/// `attacks`/`bands` against this exact `state` (the completing stage just
+/// did, reusing its constraints build). The staged data is consumed (cleared)
+/// here, mirroring the validating path.
+fn commit_validated_staged_attack_declaration(
+    state: &mut GameState,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    state.staged_attack_declarations.clear();
+    state.cached_attack_target_support = None;
+
+    // CR 506.7: answered from the declaration itself, before a cost or a tap can
+    // change it.
+    let required_attackers = super::combat::required_attackers(state, attacks);
 
     // CR 508.1g + CR 508.1h: enumerate the UnlessPay statics (Ghostly Prison,
     // Propaganda, Sphere of Safety, …) and lock the aggregate total. If any tax
     // applies, pause WITHOUT tapping/committing — snapshot the (already-validated)
     // proposal as `ObjectIncarnationRef`s (CR 508.1k + CR 400.7) so a creature that
     // changes zones during the pause is dropped on accept rather than attacking
-    // from a stale id.
+    // from a stale id. The representative pays for the combined declaration,
+    // exactly as the sole submitter always did.
     if let Some((total_cost, per_creature)) = super::combat::compute_attack_tax(state, attacks) {
         let (snap_attacks, snap_bands) =
             super::combat::snapshot_attack_declaration(state, attacks, bands);
         return Ok(WaitingFor::CombatTaxPayment {
-            player,
+            player: state.active_player,
             context: CombatTaxContext::Attacking,
             total_cost,
             per_creature,
             pending: CombatTaxPending::Attack {
                 attacks: snap_attacks,
                 bands: snap_bands,
+                required_attackers,
             },
         });
     }
 
     // CR 508.1f + CR 508.1k: no tax — commit the validated declaration now.
     let declaration_start = events.len();
-    super::combat::commit_attack_declaration(state, attacks, bands, events);
+    super::combat::commit_attack_declaration(state, attacks, bands, &required_attackers, events);
     continue_declare_attackers_after_commit(state, attacks, declaration_start, events)
 }
 
@@ -327,6 +432,9 @@ pub(super) fn apply_attack_enlist(
         return Ok(());
     };
     let snapshot = CostPaidObjectSnapshot::capture(obj, obj.snapshot_public_characteristics());
+    // CR 702.154a + CR 109.5: "you may tap up to one untapped creature you control":
+    // the attacking creature's controller pays.
+    let payer = attack_cost_decider(state, attacker);
 
     // CR 508.1g + CR 702.154b + CR 701.26a: the enlisted creature is tapped to
     // pay an optional attack cost, so route it through the single tap-cost
@@ -335,7 +443,7 @@ pub(super) fn apply_attack_enlist(
     // which already excludes such creatures at the offer layer. Unlike the
     // attacker-declaration tap (CR 508.1f), this tap IS a cost and is not exempt.
     let tap_event_start = events.len();
-    crate::game::restrictions::tap_permanent_for_cost(state, tapped, events)?;
+    crate::game::restrictions::tap_permanent_for_cost(state, payer, tapped, events)?;
 
     let enlisted = GameEvent::CreatureEnlisted {
         attacker,
@@ -357,6 +465,12 @@ fn process_declaration_triggers_with_delayed_phase(
     trigger_events: &[GameEvent],
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
+    // CR 117.5 + CR 508.2 + CR 509.2: the declaration is over and the active player
+    // would receive priority, so its prompt no longer stands while state-based
+    // actions are checked and the batch is placed.
+    state.set_waiting_for(WaitingFor::Priority {
+        player: super::engine::living_priority_seat(state),
+    });
     let waiting_before = state.waiting_for.clone();
     let mut batch_events = vec![GameEvent::PhaseChanged { phase: state.phase }];
     batch_events.extend_from_slice(trigger_events);
@@ -434,8 +548,9 @@ pub(super) fn finish_declare_attackers(
         Ok(turns::advance_after_empty_attackers(state, events))
     } else {
         priority::reset_priority(state);
+        // CR 800.4j: the state-based check may have removed the active player.
         Ok(WaitingFor::Priority {
-            player: state.active_player,
+            player: super::engine::living_priority_seat(state),
         })
     }
 }
@@ -457,8 +572,12 @@ pub(super) fn handle_declare_blockers(
 
     // CR 509.1a-c: Validate the submitted whole declaration before quoting a
     // cost. A tax prompt must never bless an illegal or incomplete proposal.
-    super::combat::validate_blockers_for_player(state, player, assignments)
+    let acceptance = super::combat::judge_block_declaration_for_apply(state, player, assignments)
         .map_err(EngineError::InvalidAction)?;
+    // CR 509.1c + CR 805.10d: `apply` takes the declaration here (it lands now
+    // or once its block tax is settled), so this is where a last-resort
+    // acceptance is recorded; read-only checks of the same declaration are not.
+    super::combat::record_block_acceptance(player, assignments, acceptance);
 
     // CR 509.1c + CR 509.1d: Enumerate UnlessPay block-tax static abilities after
     // finalizing the blocker declaration. Defending player pays or declines the
@@ -475,13 +594,13 @@ pub(super) fn handle_declare_blockers(
             },
         });
     }
-    super::combat::declare_blockers_for_player(state, player, assignments, events)
+    super::combat::declare_blockers_for_player_validated(state, player, assignments, events)
         .map_err(EngineError::InvalidAction)?;
 
     next_blocker_or_finish_declaration(state, events)
 }
 
-/// CR 509.1c + CR 733.1 + CR 805.10d: why a staged block split is voided.
+/// CR 509.1c + CR 734.1 + CR 805.10d: why a staged block split is voided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BlockSplitVoidCause {
     /// A defender declined a block tax no tax-free declaration can advance.
@@ -529,7 +648,7 @@ fn restore_block_declaration_backup(
     }
 }
 
-/// CR 509.1c + CR 733.1 + CR 805.10d: void a staged block split. The
+/// CR 509.1c + CR 734.1 + CR 805.10d: void a staged block split. The
 /// descriptor (every provisional declaration and payment) is dropped, so
 /// nothing staged is retained for the abandoned split; the survivors then
 /// re-declare from the authoritative base via the ordinary drive.
@@ -643,9 +762,8 @@ fn maybe_reopen_block_declaration_on_tax_decline(
         return Ok(false);
     }
     // A tax-free way forward means the decline was a choice, not a
-    // strand: the helper proves empty legal first (no subset table), else
-    // the O1 fallback finds a tax-free witness past the subset cap gate,
-    // and full validation confirms it end to end.
+    // strand: the helper checks the empty declaration first, else searches
+    // for a tax-free declaration, and full validation confirms it.
     let can_advance = super::combat::block_tax_decline_can_advance(state, player);
     // B6 soft landing: inside a staged-split replay the intercept's peek
     // already decided advance (peek/replay disagreement is deterministically
@@ -714,11 +832,23 @@ pub(super) fn handle_pay_combat_tax(
         // is never required to pay). No tap, no partial commit, no
         // `declined_taxed_attackers` filter — rebuild a fresh `DeclareAttackers`
         // prompt so the active player re-declares.
-        CombatTaxPending::Attack { attacks, bands: _ } => {
+        CombatTaxPending::Attack {
+            attacks,
+            bands: _,
+            required_attackers: _,
+        } => {
             let dropped: Vec<ObjectId> = attacks.iter().map(|(r, _)| r.object_id).collect();
             events.push(GameEvent::CombatTaxDeclined { player, dropped });
             let _ = context;
-            Ok(super::combat::build_declare_attackers_waiting_for(state))
+            // Declining discards the whole staged declaration with the tax:
+            // every teammate re-stages from scratch, starting with the
+            // active player.
+            state.staged_attack_declarations.clear();
+            state.cached_attack_target_support = None;
+            Ok(super::combat::build_declare_attackers_waiting_for_cached(
+                state,
+                state.active_player,
+            ))
         }
         // CR 509.1d: declining discards the whole block proposal. Rebuild the
         // live prompt; do not commit a stale filtered subset or reuse its price.
@@ -787,7 +917,7 @@ fn accept_combat_tax(
     pending: CombatTaxPending,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 509.1d + CR 733.1 + CR 805.10d: a taxed block accept on a shared
+    // CR 509.1d + CR 734.1 + CR 805.10d: a taxed block accept on a shared
     // team turn stages the whole split through the payment-transaction
     // authority instead of committing seat by seat, so a later decline that
     // strands the split reopens with every provisional payment canceled —
@@ -867,13 +997,21 @@ fn accept_combat_tax(
         total_mana_value: total_cost.mana_value(),
     });
     match pending {
-        CombatTaxPending::Attack { attacks, bands } => {
+        CombatTaxPending::Attack {
+            attacks,
+            bands,
+            required_attackers,
+        } => {
             // CR 508.1k + CR 400.7: commit the already-validated snapshot,
             // keeping only current-incarnation, still-team-controlled refs.
             // Requirements/restrictions/taxes are NOT re-evaluated.
             let declaration_start = events.len();
             let committed = super::combat::commit_attack_declaration_from_snapshot(
-                state, &attacks, &bands, events,
+                state,
+                &attacks,
+                &bands,
+                &required_attackers,
+                events,
             );
             continue_declare_attackers_after_commit(state, &committed, declaration_start, events)
         }
@@ -911,7 +1049,7 @@ fn accept_combat_tax(
             // with the declaration (CR 509.1f forbids partial payments). In a
             // shared-turn combined declaration a teammate's payment stays
             // provisional until the combined declaration completes; voiding
-            // the split cancels it (CR 733.1). An empty survivor list lands
+            // the split cancels it (CR 734.1). An empty survivor list lands
             // as an empty declaration — never back through validation, where
             // a live floor (e.g. menace gained mid-payment) would see the
             // frozen pair and strand the paid tax.
@@ -1318,6 +1456,11 @@ pub(super) fn handle_empty_attackers(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // Nobody attacks: any staged shares are moot (the step ends with no
+    // attackers — reachable only when nothing was staged, or when an
+    // elimination emptied the step mid-declaration).
+    state.staged_attack_declarations.clear();
+    state.cached_attack_target_support = None;
     super::combat::declare_attackers(state, &[], events).map_err(EngineError::InvalidAction)?;
 
     let trigger_events = events.clone();
@@ -1489,9 +1632,10 @@ pub(super) fn next_blocker_or_finish_declaration(
     // CR 117.1c: The active player receives priority during the declare blockers step,
     // even when no blockers were declared. Required for instants and Ninjutsu-family
     // activations (CR 702.49) — notably Sneak, which is restricted to this step.
+    // CR 800.4j: the next player in turn order does when the active player has left.
     priority::reset_priority(state);
     Ok(WaitingFor::Priority {
-        player: state.active_player,
+        player: super::engine::living_priority_seat(state),
     })
 }
 
@@ -1598,8 +1742,39 @@ mod tests {
     fn declare_single_enlist_attacker(state: &mut GameState, attacker: ObjectId) -> WaitingFor {
         let attacks = vec![(attacker, AttackTarget::Player(PlayerId(1)))];
         let mut events = Vec::new();
-        handle_declare_attackers(state, PlayerId(0), &attacks, &[], &mut events)
+        handle_declare_attackers(state, PlayerId(0), PlayerId(0), &attacks, &[], &mut events)
             .expect("declare attackers")
+    }
+
+    /// Revert-failing perf: one complete staged submission (stage + commit)
+    /// builds the attack-declaration constraints ONCE — the completion check
+    /// reuses the stage's build and the commit takes the already-validated
+    /// declaration through without rebuilding. Pre-fix the same submission
+    /// swept the defender universe 3 times, which failed the Decision-cost
+    /// perf gate (`attackable_player_sweeps` 2327 vs 1606).
+    #[test]
+    fn complete_staged_declaration_sweeps_defenders_once() {
+        let mut state = setup();
+        let attacker = create_creature(&mut state, PlayerId(0), "Attacker", 2, 2);
+        let attacks = vec![(attacker, AttackTarget::Player(PlayerId(1)))];
+
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("declare attackers");
+        let snap = crate::game::perf_counters::snapshot();
+
+        assert_eq!(
+            snap.attackable_player_sweeps, 1,
+            "one defender-universe sweep per complete submission (revert-failing: pre-fix = 3)"
+        );
     }
 
     #[test]
@@ -2120,8 +2295,15 @@ mod tests {
 
         // Step 1: declare-attackers must pause for the tax (no deadlock).
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), &attacks, &[], &mut events)
-            .expect("declare-attackers must yield WaitingFor::CombatTaxPayment, not error");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("declare-attackers must yield WaitingFor::CombatTaxPayment, not error");
         let WaitingFor::CombatTaxPayment {
             player,
             total_cost,
@@ -2193,8 +2375,15 @@ mod tests {
 
         let attacks = vec![(a1, AttackTarget::Player(PlayerId(1)))];
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), &attacks, &[], &mut events)
-            .expect("declare-attackers must yield CombatTaxPayment");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("declare-attackers must yield CombatTaxPayment");
         assert!(matches!(waiting, WaitingFor::CombatTaxPayment { .. }));
 
         let mut events = Vec::new();
@@ -2224,8 +2413,15 @@ mod tests {
 
         let attacks = vec![(attacker, AttackTarget::Player(PlayerId(1)))];
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), &attacks, &[], &mut events)
-            .expect("attack declaration reaches the combat-tax choice");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("attack declaration reaches the combat-tax choice");
         assert!(matches!(waiting, WaitingFor::CombatTaxPayment { .. }));
 
         let mut events = Vec::new();
@@ -2275,8 +2471,15 @@ mod tests {
             (untaxed, AttackTarget::Player(PlayerId(2))),
         ];
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), &attacks, &[], &mut events)
-            .expect("attack declaration reaches the combat-tax choice");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("attack declaration reaches the combat-tax choice");
         // Reach-guard: only the goaded creature is taxed (proves the proposal really
         // mixes a taxed and an untaxed attacker before the decline).
         let WaitingFor::CombatTaxPayment { per_creature, .. } = &waiting else {

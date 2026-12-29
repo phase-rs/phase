@@ -1,13 +1,13 @@
 //! `ResourceVector`: the monotone resource axes a net-progress loop can pump, plus the
-//! resource-projected loop equality that distinguishes a beneficial (CR 732.2) loop from a
-//! mandatory-draw (CR 104.4b / CR 732.4) loop.
+//! resource-projected loop equality that distinguishes a beneficial (CR 733.2) loop from a
+//! mandatory-draw (CR 104.4b / CR 733.4) loop.
 //!
 //! CR 104.4b: a loop of *mandatory* actions that repeats a sequence "with no way to stop" is a
 //! draw, and the engine's `loop_states_equal` answers exactly that — two states are the same
 //! loop point only when life, damage, counters and mana also match, because a mandatory loop
 //! that keeps changing those is not repeating.
 //!
-//! CR 732.2a: a player may instead take a *shortcut* through a loop "that repeats a specified
+//! CR 733.2a: a player may instead take a *shortcut* through a loop "that repeats a specified
 //! number of times". That is how a *beneficial* loop terminates — net progress on some resource
 //! each cycle while the board returns to an identical configuration — so detecting it requires
 //! the **complement** of `loop_states_equal`: board/zones/tap-state identical, monotone
@@ -30,6 +30,7 @@ use crate::types::ability::{
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
+use crate::types::events::{GameEvent, Targeter};
 use crate::types::game_state::{
     active_trigger_ledger_bindings_equal, object_content_eq, AbilityUsageKey, DamageEventKey,
     DamageRecord, GameState, LKISnapshot, StackEntry, StackEntryKind, TrackedMemberOrigin,
@@ -48,7 +49,7 @@ use crate::types::zones::Zone;
 /// classification, which therefore still exhausts the budget and refuses fail-closed.
 pub(crate) const PROBE_BUDGET: u32 = 26;
 
-/// CR 732.2a: the spend the resolution probe charges against. A denied charge makes
+/// CR 733.2a: the spend the resolution probe charges against. A denied charge makes
 /// `probe_resolution` answer `Prompted`, the answer a real prompt gets.
 ///
 /// **Derive list pinned to exactly `#[derive(Debug)]`**: a derived `Default` would be a zero-cap
@@ -78,7 +79,7 @@ impl ProbeBudget {
     }
 }
 
-/// CR 732.2a: what the shortcut detector cost this drive, one field per **tick site**.
+/// CR 733.2a: what the shortcut detector cost this drive, one field per **tick site**.
 ///
 /// The unit is the tick site, not the part. A field fed by two sites cannot tell a deleted
 /// tick from a live sibling, so the parts are summed in the report and in the two derived
@@ -93,7 +94,7 @@ impl ProbeBudget {
 /// this thread; [`loop_detect_cost`] hands back a snapshot the caller owns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LoopDetectCost {
-    /// CR 732.5: the mandatory-vs-optional probe, per living seat.
+    /// CR 733.5: the mandatory-vs-optional probe, per living seat.
     pub mandatory_ns: u64,
     pub mandatory_calls: u32,
     /// The recorded road, below the reconcile block.
@@ -249,19 +250,6 @@ impl Drop for CostTimer {
     }
 }
 
-/// WUBRG + colorless, the canonical index order used by [`ResourceVector::mana`].
-///
-/// Matches `ManaColor::ALL` (WUBRG) with colorless appended, so index `i` of the
-/// mana array is `MANA_INDEX[i]`.
-const MANA_INDEX: [ManaType; 6] = [
-    ManaType::White,
-    ManaType::Blue,
-    ManaType::Black,
-    ManaType::Red,
-    ManaType::Green,
-    ManaType::Colorless,
-];
-
 /// CR 122.1: classification of the object/player a counter sits on, so a counter
 /// axis is keyed by *what kind of thing accumulates it* (a +1/+1 loop on a
 /// creature is a different unbounded resource than loyalty on a planeswalker).
@@ -360,13 +348,13 @@ pub enum TriggerKind {
 /// zero by `snapshot` and fed by the harness. Each field below says which.
 ///
 /// [`ResourceVector::delta`] gives the per-cycle change and [`Self::is_net_progress`]
-/// decides whether it is a beneficial (CR 732.2) loop. Serde exists because a delta
+/// decides whether it is a beneficial (CR 733.2) loop. Serde exists because a delta
 /// rides [`PeriodicDelta`] on the `WaitingFor::LoopShortcut` wire; see [`map_key_pairs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceVector {
-    /// CR 106.1: floating mana by color, indexed `[W, U, B, R, G, C]` (see
-    /// [`MANA_INDEX`]). Summed across all players' pools. **State-readable.**
-    pub mana: [i64; 6],
+    /// CR 106.4: unspent mana by the player whose pool holds it and by type. **State-readable.**
+    #[serde(with = "map_key_pairs")]
+    pub mana: BTreeMap<(PlayerId, ManaType), i64>,
 
     /// CR 119.1: per-player life total. **State-readable.**
     #[serde(with = "map_key_pairs")]
@@ -455,11 +443,10 @@ pub struct ResourceVector {
     pub generic_triggers: BTreeMap<TriggerKind, i64>,
 }
 
-/// Serde adaptor for every [`ResourceVector`] map whose key is not string-like:
-/// [`ResourceVector::counters`] (a `(CounterClass, ObjectClass)` TUPLE key) and the four
+/// Serde adaptor for every [`ResourceVector`] map whose key is not string-like: the TUPLE keys of
+/// [`ResourceVector::counters`] and [`ResourceVector::mana`], and the
 /// [`PlayerId`]-keyed maps, riding the wire as a pair SEQUENCE — the shape
-/// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode. Not
-/// `types::game_state::tuple_key_map`: it stringifies, and is monomorphic.
+/// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode.
 ///
 /// The `PlayerId` maps need it on the PRODUCTION path though they encode fine in isolation,
 /// and the reason is the ENCLOSING type: `WaitingFor` is adjacently tagged, so its payload
@@ -526,7 +513,7 @@ mod map_key_pairs {
     }
 }
 
-/// CR 732.2a: the resource signature of ONE repetition of a certified loop — what the
+/// CR 733.2a: the resource signature of ONE repetition of a certified loop — what the
 /// offer publishes so a bounded drive can check that each committed cycle actually
 /// conformed, and so the CR 704 count bound has a per-period magnitude to divide by. An offer
 /// publishes it inside a [`PeriodSignature`], which says which repetitions it states.
@@ -557,7 +544,7 @@ pub struct PeriodicDelta {
     /// where the victims are already visible in `delta.life`.
     ///
     /// ANNOUNCED, not PUBLISHED, and the distinction is load-bearing rather than pedantic:
-    /// CR 732.2a withholds a decision point for an announcement the PROPOSER does not make
+    /// CR 733.2a withholds a decision point for an announcement the PROPOSER does not make
     /// (`game::engine::TargetAnnouncement::NotProposerChoice` — its own doc enumerates the
     /// three routes: a single legal assignment, a CR 601.2c `target_chooser` seated on another
     /// player, or a non-`Chosen` `TargetSelectionMode`), but CR 119.3 charges that victim all
@@ -627,7 +614,7 @@ pub struct PeriodicDelta {
         with = "map_key_pairs::opt"
     )]
     pub instructed_mills: Option<BTreeMap<PlayerId, InstructedMill>>,
-    /// CR 732.2a: what each repetition adds to the one before it on `delta`; zero for a constant
+    /// CR 733.2a: what each repetition adds to the one before it on `delta`; zero for a constant
     /// period.
     #[serde(default, skip_serializing_if = "ResourceVector::is_zero")]
     pub growth: ResourceVector,
@@ -640,11 +627,22 @@ pub struct PeriodicDelta {
     /// slot's magnitude.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seat_takes: Vec<(BTreeSet<PlayerId>, DecisionSlot, PlayerId, i64)>,
-    /// CR 704.5g + CR 732.2a: per seat where a slot measured taking nothing at the offer, the
+    /// CR 704.5g + CR 733.2a: per seat where a slot measured taking nothing at the offer, the
     /// repetitions the period came round from the offer with every slot measured there declared
     /// there, where it then stopped with no seat gone; a seat absent here keeps its zero.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zero_lifetimes: Vec<(PlayerId, u32)>,
+    /// CR 401.2: the proposer's life the first repetition's firings on hidden departed cards are
+    /// assumed to cost; `delta.life` already states that loss.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub hidden_charge: i64,
+    /// CR 401.2 + CR 733.2a: what each repetition adds to the one before it on `hidden_charge`.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub hidden_charge_growth: i64,
+}
+
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
 }
 
 /// What the confirmer measured for [`PeriodicDelta::seat_takes`] and
@@ -703,7 +701,7 @@ pub struct InstructedMill {
     pub library: i64,
 }
 
-/// CR 732.2a: an offer's published per-period signature, by which repetitions it states. A
+/// CR 733.2a: an offer's published per-period signature, by which repetitions it states. A
 /// reader that multiplies it by a count names the scope it multiplies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeriodSignature {
@@ -753,7 +751,7 @@ impl PeriodSignature {
     }
 }
 
-/// CR 732.2a: the objects one repetition of an offered period names, by offer-frame identity —
+/// CR 733.2a: the objects one repetition of an offered period names, by offer-frame identity —
 /// the cards whose abilities make it up and the changes it leaves on objects that outlast it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeriodObjects {
@@ -838,7 +836,7 @@ impl PeriodObjects {
             );
         }
         changes.extend(
-            crate::game::engine::remade_tokens(before, after)
+            crate::game::engine::remade_objects(before, after)
                 .into_iter()
                 .map(|(spent, _)| spent)
                 .filter(|spent| {
@@ -855,6 +853,36 @@ impl PeriodObjects {
             delta: None,
         }
     }
+
+    /// CR 401.2 + CR 733.2a: what an offer by `proposer` states the repetition `before → after`
+    /// names among `frame`'s objects: [`PeriodObjects::measure`] less the +1/+1 counters the
+    /// certificate relieves on each writer.
+    pub(crate) fn published(
+        frame: &GameState,
+        executed: &ExecutedSources,
+        before: &GameState,
+        after: &GameState,
+        proposer: PlayerId,
+    ) -> Self {
+        let mut objects = Self::measure(frame, executed, before, after);
+        let Some(certified) =
+            certify_instructed_library_departure(before, after, [before, after], proposer)
+        else {
+            return objects;
+        };
+        for change in &mut objects.changes {
+            if let ObjectChange::Counters {
+                counter_type: CounterType::Plus1Plus1,
+                amount,
+            } = &mut change.change
+            {
+                *amount -= (certified.relieved_writes.get(&change.object)).map_or(0, |n| *n);
+            }
+        }
+        (objects.changes)
+            .retain(|change| !matches!(change.change, ObjectChange::Counters { amount: 0, .. }));
+        objects
+    }
 }
 
 /// CR 514.1: how a turn-cycle period moves its caster's hand toward the cleanup discard.
@@ -869,7 +897,7 @@ pub struct CleanupPair {
     pub discard: CleanupBound,
 }
 
-/// CR 514.1 + CR 732.2a: whether a turn-cycle period's cleanup discard ends its count.
+/// CR 514.1 + CR 733.2a: whether a turn-cycle period's cleanup discard ends its count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CleanupBound {
     /// The hand bounds the count: no repetition's cleanup discards.
@@ -879,7 +907,7 @@ pub enum CleanupBound {
     Answered { cards: AnswerCards },
 }
 
-/// CR 402.3 + CR 401.2 + CR 732.2a: which cards may answer a cleanup discard.
+/// CR 402.3 + CR 401.2 + CR 733.2a: which cards may answer a cleanup discard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnswerCards {
     /// Any card: nothing reads which card is discarded.
@@ -930,32 +958,43 @@ impl CleanupPair {
 /// takes it, `None` when unknown.
 type SeatDeparture = (u32, Option<usize>);
 
-/// CR 732.2a: what the second of two consecutive replayed repetitions adds to the first, given
-/// each one's frames (oldest first): on the endpoint delta, and on each seat's frame-wise life
-/// loss (CR 704.3), signed and sorted by seat; published as `proposer` offers it.
+/// CR 733.2a: what the second of two consecutive replayed repetitions adds to the first, given
+/// each one's frames (oldest first): on the endpoint delta, on each seat's frame-wise life loss
+/// (CR 704.3), signed and sorted by seat, and on the hidden-card charge; published as `proposer`
+/// offers it.
 pub(crate) fn repetition_growth(
     first: &[&GameState],
     second: &[&GameState],
     proposer: PlayerId,
-) -> (ResourceVector, Vec<(PlayerId, i64)>) {
-    let charge = |frames: &[&GameState]| -> (ResourceVector, BTreeMap<PlayerId, i64>) {
+) -> RepetitionGrowth {
+    let charge = |frames: &[&GameState]| -> (ResourceVector, BTreeMap<PlayerId, i64>, i64) {
         match (frames.first(), frames.last()) {
             (Some(&start), Some(&end)) => {
-                let delta = ResourceVector::published_period(start, end, proposer);
+                let (delta, hidden) = ResourceVector::published_period(start, end, proposer);
                 let frame_wise = delta.with_frame_wise_life_loss(frames).life;
-                (delta, frame_wise)
+                (delta, frame_wise, hidden)
             }
             _ => Default::default(),
         }
     };
-    let (first_delta, first_loss) = charge(first);
-    let (second_delta, second_loss) = charge(second);
+    let (first_delta, first_loss, first_hidden) = charge(first);
+    let (second_delta, second_loss, second_hidden) = charge(second);
     // Frame-wise entries are negative losses, so the loss grows by the first less the second.
     let loss_growth = map_delta(&second_loss, &first_loss).into_iter().collect();
-    (
-        ResourceVector::delta(&first_delta, &second_delta),
-        loss_growth,
-    )
+    RepetitionGrowth {
+        delta: ResourceVector::delta(&first_delta, &second_delta),
+        seat_life_charge: loss_growth,
+        hidden_charge: second_hidden - first_hidden,
+    }
+}
+
+/// What the second of two consecutive repetitions adds to the first, on the terms of
+/// [`PeriodicDelta`] its fields name.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RepetitionGrowth {
+    pub(crate) delta: ResourceVector,
+    pub(crate) seat_life_charge: Vec<(PlayerId, i64)>,
+    pub(crate) hidden_charge: i64,
 }
 
 /// The states inside a certified segment's two measured repetitions at which some seat's life
@@ -966,7 +1005,7 @@ pub(crate) struct SegmentLegs {
 }
 
 impl PeriodicDelta {
-    /// CR 704.3 + CR 732.2a: the period of a certified segment over its repetition starts
+    /// CR 704.3 + CR 733.2a: the period of a certified segment over its repetition starts
     /// `frames`, the literal the confirmer's replay builds: its first repetition is the one from
     /// `frames[2]`, the dip is charged over the second repetition's life legs, and an untargeted
     /// segment charges no slot. No certified segment crosses a turn boundary, so none passes a
@@ -988,11 +1027,15 @@ impl PeriodicDelta {
         }
         let [s0, s1, s2] = frames;
         let second = walk(s1, &legs.second, s2);
-        let (growth, seat_life_charge_growth) = match &legs.first {
+        let RepetitionGrowth {
+            delta: growth,
+            seat_life_charge: seat_life_charge_growth,
+            hidden_charge: hidden_charge_growth,
+        } = match &legs.first {
             Some(first) => repetition_growth(&walk(s0, first, s1), &second, holder),
             None => Default::default(),
         };
-        let period = ResourceVector::published_period(s1, s2, holder);
+        let (period, hidden_charge) = ResourceVector::published_period(s1, s2, holder);
         let mut charge: BTreeMap<PlayerId, i64> = period
             .with_frame_wise_life_loss(&second)
             .seat_life_charges_at(&[], &[])
@@ -1008,6 +1051,8 @@ impl PeriodicDelta {
             instructed_mills: period_instructed_mills(s2, s1, s2),
             growth,
             seat_life_charge_growth,
+            hidden_charge: hidden_charge.saturating_add(hidden_charge_growth),
+            hidden_charge_growth,
             cleanup: None,
             ..PeriodicDelta::default()
         }
@@ -1015,7 +1060,7 @@ impl PeriodicDelta {
 }
 
 impl PeriodicDelta {
-    /// CR 732.2a: repetition `k` of the offer, counted from 1 at its asking frame — the first
+    /// CR 733.2a: repetition `k` of the offer, counted from 1 at its asking frame — the first
     /// repetition's charge plus `k − 1` growths. Every reader that turns this signature into a
     /// count's consequence reads it here.
     pub fn repetition(&self, k: u32) -> Cow<'_, PeriodicDelta> {
@@ -1032,16 +1077,20 @@ impl PeriodicDelta {
             delta: self.delta.advanced_by(&self.growth, steps),
             // CR 119.3: a magnitude, so a seat it no longer charges leaves the divisor.
             seat_life_charge: charge.into_iter().filter(|&(_, m)| m > 0).collect(),
+            hidden_charge: (self.hidden_charge)
+                .saturating_add(self.hidden_charge_growth.saturating_mul(steps)),
             ..self.clone()
         })
     }
 
-    /// CR 732.2a: whether the period carries no growth, so every repetition moves what the first does.
+    /// CR 733.2a: whether the period carries no growth, so every repetition moves what the first does.
     fn is_constant(&self) -> bool {
-        self.growth.is_zero() && self.seat_life_charge_growth.is_empty()
+        self.growth.is_zero()
+            && self.seat_life_charge_growth.is_empty()
+            && self.hidden_charge_growth == 0
     }
 
-    /// CR 732.2a: what the first `n` repetitions move together — the sum of
+    /// CR 733.2a: what the first `n` repetitions move together — the sum of
     /// [`PeriodicDelta::repetition`]`(k).delta` for `k` in `1..=n`, in closed form.
     pub fn total_over(&self, n: u32) -> ResourceVector {
         let n = i64::from(n);
@@ -1143,7 +1192,7 @@ impl PeriodicDelta {
     /// direction a published ceiling and a drivability gate must fail in. At
     /// [`ChargeBound::Attributable`] the terms are the aims THIS declaration makes (`claimed`)
     /// less the aims the observation may have made (`leaving`), so no term charges the seat for
-    /// another declaration's choices — CR 732.2a quantifies over the predictable results OF THE
+    /// another declaration's choices — CR 733.2a quantifies over the predictable results OF THE
     /// SEQUENCE under test — and an unresolved term falls to the ADMITTING side instead.
     ///
     /// Where no charged slot reaches `seat` under either template every added term is zero and
@@ -1178,7 +1227,7 @@ impl PeriodicDelta {
     /// leaves. At [`ChargeBound::Attributable`] the same unknown is assumed to have been aimed
     /// here by the observation and not by this declaration, which maximises the subtraction and
     /// is that bound's own admitting side. A slot with no published
-    /// `Targets` point is a CR 732.2a withhold whose chooser is not the declarer, so neither
+    /// `Targets` point is a CR 733.2a withhold whose chooser is not the declarer, so neither
     /// template speaks for it, and a pin that does not resolve on `state`, a missing template,
     /// and a slot a template leaves unpinned are unknown too. A slot lands only on a seat in
     /// its published `legal_targets` (for a withheld slot, in
@@ -1291,7 +1340,7 @@ impl PeriodicDelta {
                 .find(|(charged, _)| *charged == seat)
                 .map_or(0, |(_, magnitude)| *magnitude)
         };
-        // CR 732.2a: each repetition's own floor and reserved charge.
+        // CR 733.2a: each repetition's own floor and reserved charge.
         let charges_at = move |iteration: IterationIndex| {
             let at = self.repetition(iteration.saturating_add(1));
             (
@@ -1395,7 +1444,7 @@ impl PeriodicDelta {
                         names_seat(declared, slot),
                         names_seat(seen.as_deref(), slot),
                     ),
-                    // CR 732.2a: a withheld slot's chooser is not the declarer, so neither
+                    // CR 733.2a: a withheld slot's chooser is not the declarer, so neither
                     // template speaks for it. Charged against every seat in the domain, a
                     // known over-charge (see the doc).
                     (None, None) => (in_domain, None, None),
@@ -1712,7 +1761,7 @@ impl PeriodicDelta {
     ///
     /// CR 800.4 + CR 102.1: an eliminated seat has left the game and is not one of the people in
     /// it, so the walk quantifies over living seats — including the proposer, exactly as the
-    /// single-crossing reduction does, because CR 732.2a's proposer "need not be the player
+    /// single-crossing reduction does, because CR 733.2a's proposer "need not be the player
     /// proposing the shortcut" who benefits.
     ///
     /// THE PROPOSER'S OWN CROSSING BOUNDS THE CASCADE RATHER THAN JOINING THE REST OF IT: it may
@@ -2080,10 +2129,10 @@ impl PeriodicDelta {
         None
     }
 
-    /// CR 732.2a: ONE legal declaration that exhibits a longer cascade than the offer's own — the
+    /// CR 733.2a: ONE legal declaration that exhibits a longer cascade than the offer's own — the
     /// witness a candidate ceiling quantifies over.
     ///
-    /// CR 732.2a admits a sequence "that may be legally taken", which quantifies EXISTENTIALLY,
+    /// CR 733.2a admits a sequence "that may be legally taken", which quantifies EXISTENTIALLY,
     /// so a ceiling backed by one exhibited legal declaration is a correct ceiling. This is a
     /// WITNESS AND NOT AN OPTIMUM: no claim is made that its greedy aim maximises the count,
     /// which is why its caller publishes the LARGER of this count and the offer's own rather than
@@ -2092,7 +2141,7 @@ impl PeriodicDelta {
     /// # The shape
     ///
     /// A [`TargetSchedule::Piecewise`] — the existing pre-declared switch-over, whose switch
-    /// points are fixed in advance and therefore CR 732.2a-predictable — replacing only the pins
+    /// points are fixed in advance and therefore CR 733.2a-predictable — replacing only the pins
     /// of the slots it re-aims on `observed`, the offer's own published declaration. Every other
     /// pin and the `ReplayMode` are carried through untouched, so the witness differs from a
     /// declaration the publisher already validated in exactly the aim.
@@ -2433,7 +2482,7 @@ pub(crate) fn cascade_horizon(state: &GameState) -> u32 {
         .fold(1u32, u32::saturating_add)
 }
 
-/// CR 732.2a: which direction a charge stream's error is required to land in. The model is asked
+/// CR 733.2a: which direction a charge stream's error is required to land in. The model is asked
 /// two questions whose safe failures are opposite, so the direction is a parameter of the one
 /// producer rather than a property of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2478,7 +2527,7 @@ impl<'a> AnnouncedLead<'a> {
     /// leading slot resolves the declaration under test.
     const LEADING: IterationIndex = 1;
 
-    /// CR 732.2a: the indices at which `templates` may resolve a repetition's charged slot
+    /// CR 733.2a: the indices at which `templates` may resolve a repetition's charged slot
     /// differently than at the index before, a leading slot's included, or `None` where a
     /// template has no finite list.
     pub(crate) fn change_points<'t>(
@@ -2557,7 +2606,7 @@ pub struct DeclaredLifeCharge {
 /// inside one call of `game::engine::bounded_offer_tail`. Nothing here reaches
 /// the wire — [`PeriodicDelta`]'s published `victim_slot` keeps its `(slot, magnitude)` shape,
 /// and a
-/// `Serialize` derive would be the first step toward publishing a seat identity CR 732.2a
+/// `Serialize` derive would be the first step toward publishing a seat identity CR 733.2a
 /// deliberately withholds for a non-`Chosen` announcement.
 ///
 /// ONE VALUE, NOT THREE PARALLEL COLLECTIONS: a caller handed a seat list, a magnitude map
@@ -2623,7 +2672,7 @@ impl SlotCharge {
 /// index can compare the wrong one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PredictedDeparture {
-    /// CR 732.2a: which repetition of the period this crossing falls on, counted from 1 — the
+    /// CR 733.2a: which repetition of the period this crossing falls on, counted from 1 — the
     /// same index a drive compares its own loop position against.
     pub(crate) repetition: u32,
     /// CR 704.5a: every seat whose threshold that repetition crosses. Non-empty by construction
@@ -2642,7 +2691,7 @@ impl PredictedDeparture {
     }
 }
 
-/// CR 732.2a: the most of `count` repetitions `holder` survives, so a suggested count never
+/// CR 733.2a: the most of `count` repetitions `holder` survives, so a suggested count never
 /// eliminates the proposer; only the last entry is read because a count stops at the holder's
 /// crossing.
 pub(crate) fn survived_repetitions(
@@ -2656,7 +2705,7 @@ pub(crate) fn survived_repetitions(
     }
 }
 
-/// CR 704.5a + CR 732.2a + CR 800.4a: the ORDERED cascade of CR 704 threshold crossings one
+/// CR 704.5a + CR 733.2a + CR 800.4a: the ORDERED cascade of CR 704 threshold crossings one
 /// accepted count carries the game through, under ONE declaration — every departure that count
 /// contains, not just the first.
 ///
@@ -2677,10 +2726,10 @@ pub(crate) fn survived_repetitions(
 ///
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EliminationCascade {
-    /// CR 732.2a: the largest count this declaration may legally be repeated — the last entry's
+    /// CR 733.2a: the largest count this declaration may legally be repeated — the last entry's
     /// own repetition, or the lower cleanup hand bound of a turn-cycle period (CR 514.1),
     /// because CR 704.3's sweep at that crossing is itself a place a player has
-    /// priority and therefore an ending point CR 732.2a admits.
+    /// priority and therefore an ending point CR 733.2a admits.
     count: u32,
     /// Every crossing, in departure order. Empty only when the cleanup's hand bound ends the
     /// count before any crossing (CR 514.1); otherwise a cascade with no entry is the outer
@@ -2710,7 +2759,7 @@ impl EliminationCascade {
     }
 }
 
-/// CR 704.5a + CR 732.2a: everything [`ResourceVector::elimination_bounds`] computes — the
+/// CR 704.5a + CR 733.2a: everything [`ResourceVector::elimination_bounds`] computes — the
 /// largest legal repetition count, and the CR 704 threshold crossing that count spends.
 ///
 /// The two halves ship together because they are one reduction: the relief that raises the
@@ -2753,10 +2802,11 @@ impl ResourceVector {
     pub fn snapshot(state: &GameState) -> ResourceVector {
         let mut v = ResourceVector::default();
 
-        // CR 106.1: floating mana, summed across every player's pool.
         for player in &state.players {
-            for (i, color) in MANA_INDEX.iter().enumerate() {
-                v.mana[i] += player.mana_pool.count_color(*color) as i64;
+            // CR 106.4: each player's own mana pool.
+            for mana in ManaType::ALL {
+                v.mana
+                    .insert((player.id, mana), player.mana_pool.count_color(mana) as i64);
             }
             // CR 119.1: per-player life.
             v.life.insert(player.id, player.life as i64);
@@ -2797,7 +2847,7 @@ impl ResourceVector {
         // does not net to zero. `steps_started_this_turn` resets each turn (in
         // `start_next_turn`), so across a turn boundary this axis can read negative
         // under `delta`; that is a benign false-NEGATIVE for a `Gained` axis
-        // (CR 732.2a `is_net_progress` only vetoes on negative `Consumed` axes).
+        // (CR 733.2a `is_net_progress` only vetoes on negative `Consumed` axes).
         let entered_extra_combats = state
             .steps_started_this_turn
             .count(Phase::BeginCombat)
@@ -2817,12 +2867,8 @@ impl ResourceVector {
     ///
     /// The result is the per-cycle change to feed [`Self::is_net_progress`].
     pub fn delta(before: &ResourceVector, after: &ResourceVector) -> ResourceVector {
-        let mut mana = [0i64; 6];
-        for (i, slot) in mana.iter_mut().enumerate() {
-            *slot = after.mana[i] - before.mana[i];
-        }
         ResourceVector {
-            mana,
+            mana: map_delta(&before.mana, &after.mana),
             life: map_delta(&before.life, &after.life),
             damage_dealt: map_delta(&before.damage_dealt, &after.damage_dealt),
             library_delta: map_delta(&before.library_delta, &after.library_delta),
@@ -2864,12 +2910,8 @@ impl ResourceVector {
             out.retain(|_, value| *value != 0);
             out
         }
-        let mut mana = self.mana;
-        for (slot, rate) in mana.iter_mut().zip(step.mana) {
-            *slot = slot.saturating_add(rate.saturating_mul(times));
-        }
         ResourceVector {
-            mana,
+            mana: sum(&self.mana, &step.mana, times),
             life: sum(&self.life, &step.life, times),
             damage_dealt: sum(&self.damage_dealt, &step.damage_dealt, times),
             library_delta: sum(&self.library_delta, &step.library_delta, times),
@@ -2908,7 +2950,7 @@ impl ResourceVector {
         }
     }
 
-    /// CR 732.2a: one repetition's resource change, measured the one way every producer of a
+    /// CR 733.2a: one repetition's resource change, measured the one way every producer of a
     /// per-period signature reads it.
     ///
     /// CR 111.1 + CR 111.2: `tokens_created` counts the battlefield objects `after` MINTED that
@@ -3013,11 +3055,7 @@ impl ResourceVector {
     /// with whether that axis is **consumed** (may legitimately be spent inside a
     /// beneficial loop, e.g. mana and life) — see [`Self::is_net_progress`].
     fn components(&self) -> impl Iterator<Item = (Component, i64)> + '_ {
-        let mana = self
-            .mana
-            .iter()
-            .map(|&n| (Component::Consumed, n))
-            .collect::<Vec<_>>();
+        let mana = self.mana.values().map(|&n| (Component::Consumed, n));
         let life = self.life.values().map(|&n| (Component::Consumed, n));
         let library = self.library_delta.values().map(|&n| (Component::Gained, n));
         let damage = self.damage_dealt.values().map(|&n| (Component::Gained, n));
@@ -3044,8 +3082,7 @@ impl ResourceVector {
         ]
         .map(|n| (Component::Gained, n));
 
-        mana.into_iter()
-            .chain(life)
+        mana.chain(life)
             .chain(library)
             .chain(damage)
             .chain(poison)
@@ -3055,7 +3092,7 @@ impl ResourceVector {
             .chain(scalars)
     }
 
-    /// CR 732.2a: is this delta a **net-progress** cycle — the signature of a
+    /// CR 733.2a: is this delta a **net-progress** cycle — the signature of a
     /// beneficial loop that should be shortcut rather than drawn?
     ///
     /// True iff:
@@ -3099,15 +3136,15 @@ impl ResourceVector {
     /// The distinction from `unbounded_components` is the SIGN, and it is the whole reason
     /// this exists: that method reports only what a loop *accrues*, so a drain loop's defining
     /// term — the victim's NEGATIVE `life` — is invisible through it. `game::interaction`'s
-    /// CR 732.2a shortcut preview states what a repetition COSTS and would otherwise show a
+    /// CR 733.2a shortcut preview states what a repetition COSTS and would otherwise show a
     /// lethal drain as producing nothing. Order is fixed (mana, life, damage, library, poison,
     /// energy, counters, triggers, then the scalar axes) over `BTreeMap`s, so the result is
     /// deterministic.
     pub fn axis_components(&self) -> Vec<(ResourceAxis, i64)> {
         let mut out = Vec::new();
-        for (i, &n) in self.mana.iter().enumerate() {
+        for (&(pid, mana), &n) in &self.mana {
             if n != 0 {
-                out.push((ResourceAxis::Mana(MANA_INDEX[i]), n));
+                out.push((ResourceAxis::Mana(pid, mana), n));
             }
         }
         for (pid, &n) in &self.life {
@@ -3191,7 +3228,7 @@ impl ResourceVector {
     /// [`PeriodicDelta::elimination_cascade`] reserves the headroom against.
     ///
     /// **MAX over seats, not SUM, and not the observed spread.** A pin is a
-    /// STATE-INDEPENDENT designation (CR 732.2a), so a declaration may aim *every*
+    /// STATE-INDEPENDENT designation (CR 733.2a), so a declaration may aim *every*
     /// iteration of a slot at *one* seat. Charging what the observed — unpinned —
     /// iteration happened to spread around would UNDER-charge and overstate the bound,
     /// which fails OPEN. Charging the sum over seats is not a loss any single seat can
@@ -3225,12 +3262,12 @@ impl ResourceVector {
     /// see aim at `p` contributed nothing there, so subtracting would credit `p` for a loss it
     /// never took; that slot stays charged additively.
     ///
-    /// CR 119.3 + CR 732.2a: the UNATTRIBUTED observed loss and every reaching slot's
+    /// CR 119.3 + CR 733.2a: the UNATTRIBUTED observed loss and every reaching slot's
     /// magnitude combine ADDITIVELY. Collapsing the two terms to their MAXIMUM stays refused,
     /// and the aim subtraction is exactly what re-scopes that refusal rather than lifting it:
     /// on an unattributed slot `(o - 0).max(0) + m` is `o + m`, so a victim carrying an
     /// untargeted drain of 1 AND a re-aimable slot of magnitude 1 still loses 2 per period,
-    /// where the maximum is 1 and permits the in-proposal elimination CR 732.2a forbids. On an
+    /// where the maximum is 1 and permits the in-proposal elimination CR 733.2a forbids. On an
     /// AIMED slot the two terms are the same drain, and `(o - m).max(0) + m` IS `max(o, m)` —
     /// the very identity forbidden for the unattributed case, computed here only because the
     /// window proved the attribution.
@@ -3344,17 +3381,17 @@ impl ResourceVector {
         floored.into_iter().collect()
     }
 
-    /// CR 732.2a + CR 704.5a / CR 704.5c / CR 104.3c + CR 121.4: the largest number of
+    /// CR 733.2a + CR 704.5a / CR 704.5c / CR 104.3c + CR 121.4: the largest number of
     /// times this per-period delta may legally be repeated in one shortcut proposal.
     ///
     /// `N` is the largest count whose sequence **contains no CR 704 threshold crossing
-    /// except as its final iteration**. CR 732.2a forbids a shortcut containing a
+    /// except as its final iteration**. CR 733.2a forbids a shortcut containing a
     /// conditional action and requires its ending point to be a place a player would
     /// receive priority; CR 704.3 checks state-based actions at every such point, so a
     /// MID-sequence CR 704.5a death makes the REMAINING declared choices unmakeable
     /// (CR 800.4a removes the seat). A crossing on the FINAL iteration has no remaining
     /// choices, and CR 704.3's own sweep is a place a player has priority, so it is an
-    /// ending point CR 732.2a admits rather than a conditional action.
+    /// ending point CR 733.2a admits rather than a conditional action.
     ///
     /// # The reduction, and why one seat's crossing is licensed while two are not
     ///
@@ -3507,7 +3544,7 @@ impl ResourceVector {
         seat_life_charge: &[(PlayerId, i64)],
     ) -> Option<i64> {
         // UNIFORM over EVERY living player, including the proposer: `net_progress_for`
-        // reads only the proposer's mana and life, so a proposer who drains themselves is
+        // reads only the proposer's life, so a proposer who drains themselves is
         // bounded here like anyone else. What this operator can still miss is a loss an
         // offsetting gain cancels INSIDE one frame, and a CR 704.3 sweep no frame
         // recorded — a property of the DIVISOR it is handed, which the mint derives frame by
@@ -3544,23 +3581,23 @@ impl ResourceVector {
         ])
     }
 
-    /// CR 732.2a: **controller-scoped** net-progress. Returns true iff the cycle makes
-    /// unbounded progress on ≥1 axis without leaving the loop's controller with an
-    /// unsustainable net deficit on a *consumed* axis (their own life or mana).
+    /// CR 733.2a: **controller-scoped** net-progress. Returns true iff the cycle makes
+    /// unbounded progress on ≥1 axis with no player's mana pool falling and without the
+    /// loop's controller losing life.
     ///
-    /// Distinct from [`Self::is_net_progress`] only in *who* the consumed-axis
-    /// constraint applies to: the controller's life going negative is unsustainable
+    /// Distinct from [`Self::is_net_progress`] only in whose life may not fall:
+    /// the controller's life going negative is unsustainable
     /// (false), but an *opponent's* life/library going negative is the drain/mill win
     /// (progress).
     pub(crate) fn net_progress_for(&self, controller: PlayerId) -> bool {
         self.progress_for(controller) && !self.life_falls_for(controller)
     }
 
-    /// CR 106.1 + CR 732.2a: no color of mana falls and at least one axis grows without bound.
-    /// Mana is not attributed per player in the summed `mana` array, so any net-negative color
-    /// is a controller-side deficit.
+    /// CR 118.3 + CR 733.2a: no type of mana falls in any player's pool and at least one axis grows
+    /// without bound. A player can spend only the mana in their own pool, so no other pool's gain
+    /// pays for one that falls.
     pub(crate) fn progress_for(&self, controller: PlayerId) -> bool {
-        self.mana.iter().all(|&n| n >= 0)
+        self.mana.values().all(|&n| n >= 0)
             && (!self.unbounded_axes_for(controller).is_empty()
                 || self.tokens_created_by_any_controller() > 0)
     }
@@ -3570,7 +3607,7 @@ impl ResourceVector {
         self.life.get(&controller).is_some_and(|&n| n < 0)
     }
 
-    /// CR 732.2a + CR 704.5a: the unbounded axes of this delta with the
+    /// CR 733.2a + CR 704.5a: the unbounded axes of this delta with the
     /// opponent-vs-controller sign rules a win classifier needs. Builds on
     /// [`Self::unbounded_components`] (every strictly-positive axis plus any
     /// nonzero library) and additionally surfaces an **opponent's life loss**
@@ -3585,7 +3622,7 @@ impl ResourceVector {
             .collect()
     }
 
-    /// CR 732.2a: the subset of [`Self::unbounded_axes_for`] this delta drives up, from the same
+    /// CR 733.2a: the subset of [`Self::unbounded_axes_for`] this delta drives up, from the same
     /// derivation; the rest (an opponent's drained life, CR 704.5a; a shrinking library) falls.
     pub fn rising_unbounded_axes_for(
         &self,
@@ -3670,8 +3707,9 @@ impl ResourceVector {
         out
     }
 
-    /// CR 119.3 + CR 401.2: this delta without the life the relieved mill observers gained, and
-    /// less the life the hidden firings are assumed to cost.
+    /// CR 119.3 + CR 122.1a + CR 401.2: this delta without the life the relieved mill observers
+    /// gained and the counters the relieved writers gained, and less the life the hidden firings
+    /// are assumed to cost.
     pub(crate) fn relieved_by(&self, certified: &CertifiedInstructedDeparture) -> Self {
         let mut out = self.clone();
         let charge = (certified.proposer, certified.identity_charge);
@@ -3687,20 +3725,27 @@ impl ResourceVector {
                 out.life.remove(&player);
             }
         }
+        for (class, growth) in &certified.relieved_counters {
+            let entry = out.counters.entry(*class).or_insert(0);
+            *entry -= growth;
+            if *entry == 0 {
+                out.counters.remove(class);
+            }
+        }
         out
     }
 
-    /// CR 401.2 + CR 732.2a: the delta an offer by `proposer` publishes for the period
-    /// `before` -> `after`.
+    /// CR 401.2 + CR 733.2a: the delta an offer by `proposer` publishes for the period
+    /// `before` -> `after`, and the life of `proposer`'s it charges for hidden cards.
     pub(crate) fn published_period(
         before: &GameState,
         after: &GameState,
         proposer: PlayerId,
-    ) -> ResourceVector {
+    ) -> (ResourceVector, i64) {
         let delta = Self::period(before, after);
         match certify_instructed_library_departure(before, after, [before, after], proposer) {
-            Some(certified) => delta.relieved_by(&certified),
-            None => delta,
+            Some(certified) => (delta.relieved_by(&certified), certified.identity_charge),
+            None => (delta, 0),
         }
     }
 }
@@ -3718,7 +3763,8 @@ enum Component {
 /// used by the `WinKind` classifier to describe a loop certificate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ResourceAxis {
-    Mana(ManaType),
+    /// CR 106.4: one type of mana in one player's pool.
+    Mana(PlayerId, ManaType),
     Life(PlayerId),
     DamageDealt(PlayerId),
     LibraryDelta(PlayerId),
@@ -3824,10 +3870,10 @@ fn cover_projection(state: &GameState) -> CoverProjection {
     }
 }
 
-/// CR 732.2a vs CR 104.4b: the RELAXED loop equality. The strict comparator
+/// CR 733.2a vs CR 104.4b: the RELAXED loop equality. The strict comparator
 /// (`types::game_state::loop_states_equal`) is the right question for a *mandatory* loop — a
 /// draw only if the game truly repeats with nothing changing. For a *beneficial* loop
-/// (CR 732.2a, the shortcut) the question asked here is identity in **board, zones and
+/// (CR 733.2a, the shortcut) the question asked here is identity in **board, zones and
 /// tap-state on the PROJECTED feed**: the transient sample normal form, then
 /// [`project_out_resources`], then the rank-free
 /// [`crate::types::game_state::projected_states_equal`] — plus the hand conjunct at the end of
@@ -3852,13 +3898,15 @@ fn cover_projection(state: &GameState) -> CoverProjection {
 /// next repeat differently from the one it extrapolates. The remaining assumption is a dormant
 /// intervening-if / static / replacement CONDITION reading a projected resource, which could
 /// arm mid-extrapolation; the shipped 2p drain detection depends on this behaviour and is
-/// regression-pinned. [`loop_states_cover_modulo_growth`] closes both surfaces by
+/// regression-pinned. The mandatory-loop draw and its offer guard it themselves
+/// (`MandatoryReading::awaited_crossings` in `game::period_confirm`); a forced win does not.
+/// [`loop_states_cover_modulo_growth`] closes both surfaces by
 /// construction rather than inheriting the assumption.
 ///
 /// The `compares_equal_modulo_resources` tick lives HERE and at no other site.
 pub fn loop_states_equal_modulo_resources(a: &GameState, b: &GameState) -> bool {
     bump_loop_detect_cost(|cost| cost.compares_equal_modulo_resources += 1);
-    // CR 601.2f + CR 732.2a: a live cost modifier that reads a projected journal (Blaster
+    // CR 601.2f + CR 733.2a: a live cost modifier that reads a projected journal (Blaster
     // Hulk's `EnergyPaidOrLostThisTurn`) prices the next repeat differently even when the
     // projected-out reserve is restored, so the recurrence is not constant. Reject before
     // projecting. Check BOTH the prior state and the current state, because a cost modifier
@@ -3902,7 +3950,7 @@ fn loyalty_activation_counts_match(a: &GameState, b: &GameState) -> bool {
     })
 }
 
-/// CR 601.2f + CR 732.2a: does a LIVE cost modifier's projected-journal multiplier observe a
+/// CR 601.2f + CR 733.2a: does a LIVE cost modifier's projected-journal multiplier observe a
 /// DIFFERENT value on the two compared frames?
 ///
 /// [`project_out_resources`] zeroes the per-turn journals on BOTH compared frames, so a pair
@@ -3911,7 +3959,7 @@ fn loyalty_activation_counts_match(a: &GameState, b: &GameState) -> bool {
 /// the modifier's presence in the state: a projected-reading modifier prices the next repeat
 /// differently only when the journal it reads actually MOVED across the compared period.
 ///
-/// Presence is not a dependency. CR 601.2f prices the spell actually cast, and CR 732.2a's
+/// Presence is not a dependency. CR 601.2f prices the spell actually cast, and CR 733.2a's
 /// "predictable results" are untouched by a value that does not move — so a modifier that
 /// prices an unmoved journal permits the recurrence. That matters because a self-spell
 /// reduction functions OFF the stack as well as on it (CR 113.6; Blaster Hulk's
@@ -4022,6 +4070,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
@@ -4117,7 +4166,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::CantHaveKeyword { .. }
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
-        | StaticMode::LegendRuleDoesntApply
+        | StaticMode::RuleModExemption { .. }
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }
@@ -4131,6 +4180,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -4214,7 +4264,7 @@ pub fn board_delta(before: &GameState, after: &GameState) -> BoardDelta {
     BoardDelta { added, removed }
 }
 
-/// CR 732.2a + CR 608.1: what ONE certified period actually announced and resolved.
+/// CR 733.2a + CR 608.1: what ONE certified period actually announced and resolved.
 ///
 /// Derived from the replayed period's window `[cert_prior .. current]` — never from
 /// the offer-beat stack snapshot. Its frames and entries are the replay's
@@ -4240,7 +4290,7 @@ pub(crate) struct PeriodTouch<'a> {
     pub(crate) resolved: Vec<(&'a GameState, &'a GameState, &'a StackEntry)>,
 }
 
-/// CR 732.2a: derive one window's [`PeriodTouch`].
+/// CR 733.2a: derive one window's [`PeriodTouch`].
 ///
 /// `window` is the replayed period's frames, oldest first; the observed frame
 /// sequence is `window ++ [current]`.
@@ -4249,7 +4299,7 @@ pub(crate) fn certified_period_touch<'a>(
     current: &'a GameState,
 ) -> PeriodTouch<'a> {
     if window.is_empty() {
-        // CR 608.1 + CR 732.2a: with NO window frame there is no transition to
+        // CR 608.1 + CR 733.2a: with NO window frame there is no transition to
         // observe, so there is no observed period; the
         // honest degenerate reading is "every current entry may announce",
         // which is exactly the snapshot mint this function's alias replaces.
@@ -4289,30 +4339,16 @@ pub(crate) fn certified_period_touch<'a>(
     }
 }
 
-/// CR 732.2a: the facts a CALLER has PROVED about the loop window it is asking a
+/// CR 733.2a: the facts a CALLER has PROVED about the loop window it is asking a
 /// window predicate to certify. Every field is a *proof obligation discharged by the
-/// caller*, never a request: a caller that has proved nothing passes
-/// [`LoopWindowScope::unproven`], so forgetting to thread a proof can only make a predicate
-/// refuse more, never less.
-///
-/// The `_scoped` predicates below stay identity for [`LoopWindowScope::unproven`] because
-/// every guard that reads a field sits inside an `if let Some(..)` / `is_some_and`.
+/// caller*, never a request: a caller that has proved nothing leaves a field `None`, so
+/// forgetting to thread a proof can only make a predicate refuse more, never less.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LoopWindowScope<'a> {
     /// CR 601.2f (cost determination reads static cost modifiers): `Some(ids)` iff the
     /// caller proved the EXACT set of card ids this window casts — `Some(&[])` for a
     /// window that provably casts nothing. `None` means NO PROOF, i.e. scan everything.
     cast_card_ids: Option<&'a [CardId]>,
-}
-
-impl LoopWindowScope<'static> {
-    /// The zero-proof scope. Every 2-arg wrapper passes this, which is what makes the
-    /// wrappers structurally identity rather than conditionally so.
-    pub(crate) const fn unproven() -> Self {
-        Self {
-            cast_card_ids: None,
-        }
-    }
 }
 
 /// CR 614.1 + CR 616.1: discharge one entry's resolution verdict against the
@@ -4377,7 +4413,8 @@ fn window_cast_card_ids(state: &GameState) -> Option<Vec<CardId>> {
 /// Karp–Miller-style ω-acceleration (Karp–Miller 1969; Finkel et al. 2021): `current` covers
 /// `prior` only when the object/board axes compare strictly ([`object_resource_axes_match`]) and
 /// no current-stack entry or fire-time condition reads a still-projected resource
-/// ([`stack_entry_reads_projected_resource`], [`fire_time_conditions_read_projected_resource`]).
+/// ([`stack_entry_reads_projected_resource`],
+/// [`fire_time_conditions_read_projected_resource_scoped`]).
 /// Depth-independence of top-of-stack resolution: CR 608.1 / CR 405.5. NOTE that the shipped
 /// constant-depth 2p path ([`loop_states_equal_modulo_resources`]) makes the SAME
 /// extrapolation with NONE of these — that assumption is documented there, not claimed as a
@@ -4401,7 +4438,7 @@ pub(crate) fn loop_states_cover_modulo_growth(prior: &GameState, current: &GameS
     if !(crate::types::game_state::projected_states_equal(&pa, &pb)
         && loyalty_activation_counts_match(&pa, &pb)
         && object_resource_axes_match(prior, current)
-        // CR 601.2f + CR 732.2a: a live cost modifier whose projected journal MOVED between
+        // CR 601.2f + CR 733.2a: a live cost modifier whose projected journal MOVED between
         // these frames makes the next repeat cost something else, so the covered recurrence is
         // not constant.
         && !cost_modifier_reads_changed_projected_resource(prior, current))
@@ -4450,7 +4487,7 @@ pub(crate) fn loop_states_cover_modulo_growth(prior: &GameState, current: &GameS
         return false;
     }
 
-    // (6) CR 732.2a + CR 608.2d: resolution-time choice gate, fail-closed, over EVERY
+    // (6) CR 733.2a + CR 608.2d: resolution-time choice gate, fail-closed, over EVERY
     // current-stack entry — the extrapolation models future resolutions the window never
     // observed (grown kinds) and re-runs observed kinds in states that differ on projected
     // axes, where a resolver's choice surface (proliferate eligibility over player counters,
@@ -4475,7 +4512,7 @@ pub(crate) fn loop_states_cover_modulo_growth(prior: &GameState, current: &GameS
 //
 // The object-axis analogue of `loop_states_cover_modulo_growth`: `current`'s
 // battlefield = `prior`'s + a set of INERT grown permanents G (Karp–Miller
-// ω-cover on the object axis, CR 732.2a), else equal modulo the projected
+// ω-cover on the object axis, CR 733.2a), else equal modulo the projected
 // monotone resources. Certifies a cover ONLY IF no observer's per-iteration
 // behavior can depend on |G| or G's members. OFFLINE: this predicate certifies
 // and rejects NOTHING at runtime — it is wired only into the offline classifier
@@ -4499,13 +4536,13 @@ fn battlefield_ids(state: &GameState) -> HashSet<ObjectId> {
 /// keywords, static grants) reflects the current continuous environment before any content
 /// compare or firewall scan — flush ONCE, up front, on both frames, because a stale layer
 /// state could hide a |G|-scaling grant.
-fn flush_clone(state: &GameState) -> GameState {
+pub(crate) fn flush_clone(state: &GameState) -> GameState {
     let mut clone = state.clone();
     crate::game::layers::flush_layers(&mut clone);
     clone
 }
 
-/// CR 732.2a object-axis cover: does `current` cover `prior` by pure inert
+/// CR 733.2a object-axis cover: does `current` cover `prior` by pure inert
 /// battlefield growth, with no observer able to read the growth set |G|?
 ///
 /// Mirrors `loop_states_cover_modulo_growth`'s scaffold, relaxing ONLY the board
@@ -4516,7 +4553,7 @@ fn flush_clone(state: &GameState) -> GameState {
 ///     in `prior`, object resource axes strict-match, and the non-object GameState remainder
 ///     covers ([`eq_except_growable`]);
 /// 2″. every grown object is churn-inert ([`grown_objects_are_inert`]);
-/// 4″. no cost surface references the growing class (CR 732.2a — the EXHAUSTIVE cost scan
+/// 4″. no cost surface references the growing class (CR 733.2a — the EXHAUSTIVE cost scan
 ///     plus the cost-keyword keystone rejectors). A cost modifier pricing a PROJECTED per-turn
 ///     journal is the one cost surface this scan does not answer: it is period-tied, not
 ///     presence-tied, and gate 1″ vetoes it only when the journal actually moved
@@ -4567,7 +4604,7 @@ pub(crate) fn loop_states_cover_modulo_object_growth(
     if !(board_covers(&pa, &pb, &grown_ids)
         && object_resource_axes_match(prior, current)
         && loyalty_activation_counts_match(&pa, &pb)
-        // CR 601.2f + CR 732.2a: a live cost modifier whose projected journal MOVED between
+        // CR 601.2f + CR 733.2a: a live cost modifier whose projected journal MOVED between
         // the compared frames prices the next repeat differently, so the covered recurrence is
         // not constant. Period-tied, not presence-tied — the same authority the constant-depth
         // equality and the stack-growth cover use, and the reason
@@ -4595,7 +4632,7 @@ pub(crate) fn loop_states_cover_modulo_object_growth(
         return false;
     }
 
-    // (4″) No cost surface references the growing class (CR 732.2a keystone).
+    // (4″) No cost surface references the growing class (CR 733.2a keystone).
     if cost_surface_references_growing_class(&cf) {
         return false;
     }
@@ -4621,7 +4658,7 @@ pub(crate) fn fodder_content_eq(a: &GameObject, b: &GameObject) -> bool {
     crate::types::game_state::object_content_eq(&probe, b)
 }
 
-/// CR 110.1 / CR 732.2a: the winning controller's *tapped* fodder-class members —
+/// CR 110.1 / CR 733.2a: the winning controller's *tapped* fodder-class members —
 /// the objects forming the visible "∞ pile" for an accepted object-growth loop
 /// shortcut. Filters `state.battlefield` to permanents that `controller` controls,
 /// are tapped, and match the fodder `class` by content (via [`fodder_content_eq`]).
@@ -4645,7 +4682,7 @@ pub(crate) fn tapped_fodder_members(
         .collect()
 }
 
-/// CR 110.1 / CR 732.2a: the fodder-axis board cover. Partitions the battlefield by
+/// CR 110.1 / CR 733.2a: the fodder-axis board cover. Partitions the battlefield by
 /// [`fodder_content_eq`] into a STABLE-ENGINE and a FODDER part:
 ///  * STABLE-ENGINE (non-fodder objects, ALL zones): id-keyed content equality via
 ///    [`objects_content_eq`]. REQUIRED, not redundant: `impl PartialEq for GameState`
@@ -4737,11 +4774,19 @@ pub(crate) struct CertifiedInstructedDeparture {
     pub(crate) per_victim: BTreeMap<PlayerId, i64>,
     /// CR 119.3: per controller, the life the relieved mill observers gain across the period.
     pub(crate) relieved_life: BTreeMap<PlayerId, i64>,
+    /// CR 122.1a: per (counter, object) class, the +1/+1 counters the relieved writers gained
+    /// across the period.
+    pub(crate) relieved_counters: BTreeMap<(CounterClass, ObjectClass), i64>,
     /// The seat the offer is proposed by.
     pub(crate) proposer: PlayerId,
     /// CR 401.2: the proposer's life the admitted observers' firings on hidden departed cards
     /// are assumed to cost ([`identity_charge`]).
     pub(crate) identity_charge: i64,
+    /// CR 122.1a: per own-counter writer whose growth the departures cause, the +1/+1 counters
+    /// they cause it to be put.
+    pub(crate) relieved_writes: BTreeMap<ObjectId, i64>,
+    /// The mill observers whose gains `relieved_life` sums.
+    pub(crate) relieved_gain_observers: BTreeSet<ObjectId>,
 }
 
 /// CR 701.17b: "If instructed to do so, they mill as many as possible." The certificate
@@ -4874,6 +4919,9 @@ pub(crate) fn certify_instructed_library_departure(
     libraries: [&GameState; 2],
     proposer: PlayerId,
 ) -> Option<CertifiedInstructedDeparture> {
+    use crate::game::replacement::ReplacementResult;
+    use crate::types::events::GameEvent;
+    use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
     // C1a, action conjunct.
     let drawn_this_period: HashSet<ObjectId> = drawn_between(prior, current)?
         .into_values()
@@ -4975,6 +5023,10 @@ pub(crate) fn certify_instructed_library_departure(
             || admitted_departure_loss(source, def).is_some()
             || (def.valid_card == Some(crate::types::ability::TargetFilter::SelfRef)
                 && source.zone != Zone::Library)
+            // CR 401.2 + CR 733.2a: an observer whose only act is a fixed +1/+1 write on its own
+            // source is admitted; its growth is relieved below.
+            || (crate::game::ability_scan::own_counter_write(def).is_some()
+                && source.zone == Zone::Battlefield)
     }) {
         return None;
     }
@@ -4986,19 +5038,217 @@ pub(crate) fn certify_instructed_library_departure(
                 departed_card_matches(current, source, def, id, card.zone, LibraryDeparture::Mill)
             })
     };
+    // CR 614.1a + CR 616.1: what one firing writes, as the frame's replacements modify it;
+    // `None` when that rests on a choice the frame does not fix.
+    let replaced_amount = |frame: &GameState, proposed: ProposedEvent| -> Option<i64> {
+        match crate::game::replacement::replace_event(&mut frame.clone(), proposed, &mut Vec::new())
+        {
+            ReplacementResult::Execute(ProposedEvent::LifeGain { amount, .. }) => {
+                Some(i64::from(amount))
+            }
+            ReplacementResult::Execute(ProposedEvent::AddCounter { count, .. }) => {
+                Some(i64::from(count))
+            }
+            ReplacementResult::Prevented => Some(0),
+            ReplacementResult::Execute(_) | ReplacementResult::NeedsChoice(_) => None,
+        }
+    };
+    // CR 603.2d: how many times `source`'s abilities trigger on one `event` at `frame`;
+    // collection writes ledgers, so it runs on a clone.
+    let instances = |frame: &GameState, source: ObjectId, event: GameEvent| -> i64 {
+        crate::game::triggers::collect_pending_triggers(
+            &mut frame.clone(),
+            std::slice::from_ref(&event),
+        )
+        .iter()
+        .filter(|context| context.pending.source_id == source)
+        .count() as i64
+    };
     let mut relieved_life: BTreeMap<PlayerId, i64> = BTreeMap::new();
+    // CR 119.9: per controller and per-gain amount, the relieved gains, each one life-gain event.
+    let mut relieved_gains: BTreeMap<(PlayerId, i64), i64> = BTreeMap::new();
+    let mut relieved_gain_observers: BTreeSet<ObjectId> = BTreeSet::new();
     for (source, def) in functioning_board_triggers(current) {
         if let Some(gain) = crate::game::triggers::milled_observer_life_gain(def) {
-            let fired = departed
+            relieved_gain_observers.insert(source.id);
+            let fired_on: Vec<ObjectId> = departed
                 .iter()
-                .filter(|&&id| fires(source, def, id))
-                .count();
+                .copied()
+                .filter(|&id| fires(source, def, id))
+                .collect();
+            // CR 603.2d: no doubler keys on a milled card's identity, so one event measures them all.
+            let per_card = fired_on
+                .first()
+                .and_then(|id| current.objects.get(id))
+                .map_or(1, |card| {
+                    instances(
+                        current,
+                        source.id,
+                        GameEvent::Milled {
+                            player_id: card.owner,
+                            object_id: card.id,
+                            to: card.zone,
+                        },
+                    )
+                });
+            let fired = fired_on.len() as i64 * per_card;
+            let gain = replaced_amount(
+                current,
+                ProposedEvent::LifeGain {
+                    player_id: source.controller,
+                    amount: u32::try_from(gain).ok()?,
+                    applied: HashSet::new(),
+                    damage_source: Default::default(),
+                },
+            )?;
             // CR 603.3a: the trigger's controller, who gains the life, is its source's.
-            *relieved_life.entry(source.controller).or_insert(0) += gain * fired as i64;
+            *relieved_life.entry(source.controller).or_insert(0) += gain * fired;
+            *relieved_gains.entry((source.controller, gain)).or_insert(0) += fired;
         }
     }
-    // CR 401.2: which hidden cards a take mills decides how often these fire, so nothing may
-    // read the life they write.
+    // CR 401.2 + CR 603.3a: per own-counter writer, the +1/+1 counters the departed cards cause
+    // it to be put, directly or through the relieved gains of its controller.
+    let mut writes: BTreeMap<ObjectId, i64> = BTreeMap::new();
+    for (source, def) in functioning_board_triggers(current_order) {
+        let Some(count) = crate::game::ability_scan::own_counter_write(def) else {
+            continue;
+        };
+        if source.zone != Zone::Battlefield {
+            continue;
+        }
+        let firings = if !class.excludes(def) {
+            let matched: Vec<ObjectId> = departed
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    current.objects.get(&id).is_some_and(|card| {
+                        departed_card_matches(
+                            current,
+                            source,
+                            def,
+                            id,
+                            card.zone,
+                            LibraryDeparture::Mill,
+                        )
+                    })
+                })
+                .collect();
+            // CR 603.2d: each departure triggers it as many times as its library move does.
+            let per_card = matched
+                .first()
+                .and_then(|&id| {
+                    current.zone_changes_this_turn.iter().rev().find(|record| {
+                        record.object_id == id && record.from_zone == Some(Zone::Library)
+                    })
+                })
+                .map_or(1, |record| {
+                    instances(
+                        current_order,
+                        source.id,
+                        GameEvent::ZoneChanged {
+                            object_id: record.object_id,
+                            from: record.from_zone,
+                            to: record.to_zone,
+                            record: Box::new(record.clone()),
+                        },
+                    )
+                });
+            matched.len() as i64 * per_card
+        } else if crate::game::trigger_index::keys_from_trigger_def(def)
+            .0
+            .contains(&crate::types::triggers::TriggerEventKey::LifeChanged)
+        {
+            let mut gains = relieved_gains
+                .range((source.controller, i64::MIN)..=(source.controller, i64::MAX))
+                .peekable();
+            if gains.peek().is_none() {
+                continue;
+            }
+            // CR 119.9 + CR 603.2d: each relieved gain of more than 0 is one life-gain event,
+            // triggering the writer as many times as that event does.
+            gains
+                .filter(|&(&(_, amount), &events)| amount > 0 && events > 0)
+                .map(|(&(player_id, amount), &events)| {
+                    events
+                        * instances(
+                            current_order,
+                            source.id,
+                            GameEvent::LifeChanged {
+                                position: crate::types::events::LifeChangePosition::Unreported,
+                                player_id,
+                                amount: i32::try_from(amount).unwrap_or(i32::MAX),
+                                new_total: Default::default(),
+                                damage_source: Default::default(),
+                            },
+                        )
+                })
+                .sum()
+        } else {
+            continue;
+        };
+        let count = replaced_amount(
+            current_order,
+            ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object {
+                    actor: source.controller,
+                    object_id: source.id,
+                    counter_type: CounterType::Plus1Plus1,
+                    cause: CounterCause::ResolvingEffect,
+                    ability_tag: def.execute.as_ref().and_then(|ability| ability.ability_tag),
+                },
+                count: u32::try_from(count).ok()?,
+                applied: HashSet::new(),
+            },
+        )?;
+        *writes.entry(source.id).or_insert(0) += count * firings;
+    }
+    let mut relieved_counters: BTreeMap<(CounterClass, ObjectClass), i64> = BTreeMap::new();
+    if !writes.is_empty() {
+        // CR 400.7 + CR 704.5q: each writer persists as the same object, and only its +1/+1
+        // counters move, by at least what the departures caused.
+        let plus_one = |object: &GameObject| {
+            i64::from(
+                object
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Plus1Plus1)
+                    .copied()
+                    .unwrap_or(0),
+            )
+        };
+        let other_counters = |object: &GameObject| -> HashMap<CounterType, u32> {
+            object
+                .counters(Reader::Outside)
+                .iter()
+                .filter(|(kind, count)| **kind != CounterType::Plus1Plus1 && **count > 0)
+                .map(|(kind, count)| (kind.clone(), *count))
+                .collect()
+        };
+        for (id, &caused) in &writes {
+            let (Some(before), Some(after)) =
+                (prior_order.objects.get(id), current_order.objects.get(id))
+            else {
+                return None;
+            };
+            if before.zone != Zone::Battlefield
+                || after.zone != Zone::Battlefield
+                || before.incarnation != after.incarnation
+                || other_counters(before) != other_counters(after)
+                || plus_one(after) - plus_one(before) < caused
+            {
+                return None;
+            }
+            if caused != 0 {
+                *relieved_counters
+                    .entry((
+                        CounterClass::Plus1Plus1,
+                        object_class(&after.card_types.core_types),
+                    ))
+                    .or_insert(0) += caused;
+            }
+        }
+    }
+    // CR 119.3 + CR 401.2: a relieved seat's life moves by the relieved gains alone, so the
+    // relief omits exactly the part the hidden cards decide.
     if !relieved_life.is_empty() {
         let life = |frame: &GameState, seat: PlayerId| {
             frame
@@ -5013,16 +5263,13 @@ pub(crate) fn certify_instructed_library_departure(
                 (Some(before), Some(after)) if after - before == gain
             )
         });
-        if !only_these_writes || life_growth_is_observed(current_order) {
+        if !only_these_writes {
             return None;
         }
     }
     let charge = identity_charge(&class, current, proposer);
-    // CR 401.2: hidden firings write life nothing may read, at a price nothing may change.
-    if charge != 0
-        && (life_growth_is_observed(current_order)
-            || identity_charge_is_scaled(current_order, proposer, &class))
-    {
+    // CR 401.2: one hidden firing must cost the charged seat exactly its amount.
+    if charge != 0 && identity_charge_is_scaled(current_order, proposer, &class) {
         return None;
     }
     // CR 614.6: a replacement that could divert the departure into a graveyard, or into an
@@ -5042,8 +5289,11 @@ pub(crate) fn certify_instructed_library_departure(
         departed,
         per_victim,
         relieved_life,
+        relieved_counters,
         proposer,
         identity_charge: charge,
+        relieved_writes: writes,
+        relieved_gain_observers,
     })
 }
 
@@ -5301,7 +5551,7 @@ pub(crate) fn performed_firing(
     closed.then_some(clone)
 }
 
-/// CR 732.2a fodder-axis cover: does `current` cover `prior` by pure inert, unobserved
+/// CR 733.2a fodder-axis cover: does `current` cover `prior` by pure inert, unobserved
 /// tapped-fodder growth (the convoke/affinity Sprout-Swarm shape)? A near-clone of
 /// [`loop_states_cover_modulo_object_growth`], swapping the board sub-predicate for the
 /// tapped-split multiset ([`board_covers_modulo_fodder`]) and DROPPING the
@@ -5460,7 +5710,7 @@ pub enum FodderCoverRefusal {
     SupersededStackPin,
 }
 
-/// CR 732.2a: the object-growth producer's verdict on its three settle frames, by the recurrence
+/// CR 733.2a: the object-growth producer's verdict on its three settle frames, by the recurrence
 /// arm that answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObjectGrowthVerdict {
@@ -5520,7 +5770,7 @@ pub(crate) fn fodder_classes_growth_cover_refusals(
     }
     let mut pa = project_out_resources(&pf);
     let mut pb = project_out_resources(&cf);
-    // CR 110.1 + CR 732.2a: compare battlefield permanents through the same
+    // CR 110.1 + CR 733.2a: compare battlefield permanents through the same
     // content authority before certifying predictable shortcut results.
     // The recipient quotient is narrower than `growing`: each present object
     // must belong to the battlefield class on BOTH feeds.
@@ -5613,17 +5863,29 @@ pub(crate) fn fodder_classes_growth_cover_refusals(
     // The growth-invariant non-object remainder, grown pile stripped. NOTE:
     // `GameState::PartialEq` compares only `objects.len()`, so stable-engine object CONTENT is
     // covered by `board_covers_modulo_fodder`'s `objects_content_eq` above, not here.
-    // CR 732.2a: history the period grew and no live surface reads is no part of the remainder.
-    // CR 608.2h + CR 111.7: this comparison drops the stack, so last-known records are judged
-    // only when neither frame held one.
+    // CR 733.2a: history the period grew and no live surface reads is no part of the remainder.
     let mut equalized = pb.clone();
     // CR 603.2c: the judges read the flushed frames, whose journals the projection clears.
-    let equalizes = equalize_history(&mut equalized.0, &pa, [&pf, &cf], reads);
-    let records_grew = pb.lki_cache != equalized.lki_cache
-        || pb.lki_copiable_values != equalized.lki_copiable_values;
-    let equalized_history =
-        equalizes && (!records_grew || (pf.stack.is_empty() && cf.stack.is_empty()));
-    if equalized_history {
+    if equalize_history(&mut equalized.0, &pa, [&pf, &cf], reads) {
+        let records_grew = pb.lki_cache != equalized.lki_cache
+            || pb.lki_copiable_values != equalized.lki_copiable_values;
+        // CR 405.5 + CR 608.2h + CR 113.7a: this comparison drops the stack, so a grown record
+        // that a carrier of either frame can still read is put back for the comparison.
+        if records_grew && !(pf.stack.is_empty() && cf.stack.is_empty()) {
+            let referenced: HashSet<ObjectId> = pf
+                .carrier_referenced_lki()
+                .into_iter()
+                .chain(cf.carrier_referenced_lki())
+                .map(|record| record.object_id)
+                .collect();
+            let grown_record = |id: &ObjectId| {
+                pa.lki_cache.get(id) != pb.lki_cache.get(id)
+                    || pa.lki_copiable_values.get(id) != pb.lki_copiable_values.get(id)
+            };
+            if referenced.iter().any(grown_record) {
+                HistoryMember::LastKnownRecords.equalize(&mut equalized.0, &pb.0);
+            }
+        }
         pb = equalized;
     }
     if !eq_except_growable(&pa, &pb, &growing, Some(&recipient_cohort)) {
@@ -5656,30 +5918,29 @@ pub(crate) fn frame_without<'a>(
     frame
 }
 
-/// CR 732.2a: which arm of the no-mint cover certified a frame pair.
+/// CR 733.2a: which arm of the no-mint cover certified a frame pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RecurrenceCover {
     /// Equal modulo projected resources.
     Equal,
     /// Covered modulo preserved-`Generic` counter growth.
     CounterGrowth,
-    /// Covered once a certified instructed departure is stripped.
-    Departure,
     /// Covered once per-turn and per-game history no live surface reads is equalized.
     History,
-    /// CR 121.1: covered within one turn once the caster's draws are put back in its library.
+    /// CR 121.1 + CR 701.17a: covered within one turn once the caster's draws are put back in its
+    /// library, or once a certified instructed library departure is set aside from both frames.
     LibraryDepartures,
     /// Covered once the caster's own turns and their draws are equalized.
     TurnCycle,
     /// CR 405.5 + CR 608.1: covered once the entries below each frame's floor, which never
     /// resolve while the period repeats, are set aside.
     StackGrowth,
-    /// CR 732.2a + CR 613.4c: covered once history a static reads, which grew, is equalized; each
+    /// CR 733.2a + CR 613.4c: covered once history a static reads, which grew, is equalized; each
     /// repetition then changes what the static does.
     GrowthRead,
 }
 
-/// CR 732.2a: what the no-mint cover answers of one frame pair.
+/// CR 733.2a: what the no-mint cover answers of one frame pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PairCover {
     /// The pair recurs: the arm that admitted it.
@@ -5704,7 +5965,7 @@ impl PairCover {
     }
 }
 
-/// CR 732.2a: the no-mint arm's cover of one frame pair: the certifying arm that admits it, or,
+/// CR 733.2a: the no-mint arm's cover of one frame pair: the certifying arm that admits it, or,
 /// when none does, a spend where one admits it with what `caster` spent across it set aside. The
 /// offer is declinable and never crowns a `GameOver`.
 pub(crate) fn resource_recurrence_covers(
@@ -5714,6 +5975,11 @@ pub(crate) fn resource_recurrence_covers(
     floors: Option<(usize, usize)>,
     executed: Option<&ExecutedSources>,
 ) -> Option<PairCover> {
+    let (prior, current) = (
+        without_departed_referent_triggers(prior),
+        without_departed_referent_triggers(current),
+    );
+    let (prior, current) = (prior.as_ref(), current.as_ref());
     let buried = floors.map(|(fp, fc)| (buried_ids(prior, fp), buried_ids(current, fc)));
     let buried = buried.as_ref();
     if let Some(cover) = certifying_cover(prior, current, caster, buried, executed) {
@@ -5856,10 +6122,10 @@ fn without_spend(
     Some((prior, frame_without(current, &left)))
 }
 
-/// CR 732.2a: the certifying arm of the no-mint cover that admits a frame pair. The pair covers when it is equal modulo projected resources or covers modulo
-/// preserved-`Generic` counter growth, or does so once the ids of a certified instructed
-/// departure are stripped from both frames, or once the history it grew that no live surface
-/// reads is equalized, or once the caster's own turns are.
+/// CR 733.2a: the certifying arm of the no-mint cover that admits a frame pair. The pair covers
+/// when it is equal modulo projected resources or covers modulo preserved-`Generic` counter
+/// growth, or once the history it grew that no live surface reads is equalized, or once the
+/// caster's own turns are, or once its library departures are accounted for.
 fn certifying_cover(
     prior: &GameState,
     current: &GameState,
@@ -5872,26 +6138,6 @@ fn certifying_cover(
     }
     if loop_states_cover_modulo_counter_growth(prior, current) {
         return Some(RecurrenceCover::CounterGrowth);
-    }
-    // CR 701.17b: the fodder arm's certificate, asked on the fodder arm's frames.
-    let cf = flush_clone(current);
-    let projected_prior = project_out_resources(&flush_clone(prior));
-    let projected_current = project_out_resources(&cf);
-    let departure = certify_instructed_library_departure(
-        &projected_prior,
-        &projected_current,
-        [prior, current],
-        caster,
-    )
-    .is_some_and(|certified| {
-        grown_objects_are_inert(&cf, &certified.departed)
-            && covers_modulo_resources(
-                &frame_without(prior, &certified.departed),
-                &frame_without(current, &certified.departed),
-            )
-    });
-    if departure {
-        return Some(RecurrenceCover::Departure);
     }
     if history_covers(prior, current, executed) {
         return Some(RecurrenceCover::History);
@@ -5921,7 +6167,7 @@ macro_rules! history_members {
         state { $($sv:ident => $sf:ident: $sa:literal),* $(,)? }
         player { $($pv:ident => $pf:ident: $pa:literal),* $(,)? }
     ) => {
-        /// CR 732.2a: a per-turn or per-game history record the equality comparand compares and a
+        /// CR 733.2a: a per-turn or per-game history record the equality comparand compares and a
         /// period may grow. A `player` member is the field on every player.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter, strum::EnumCount)]
         pub(crate) enum HistoryMember {
@@ -5937,6 +6183,8 @@ macro_rules! history_members {
             PlayerGraveyards,
             /// Dependency marker for the completed cycling ledger, outside history equalization.
             CompletedCyclingHistory,
+            /// The batched zone-change trigger records (CR 603.2c), each naming the move it fired on.
+            BatchedZoneChangeTriggerFired,
         }
 
         impl HistoryMember {
@@ -5972,6 +6220,10 @@ macro_rules! history_members {
                         equalize_field(&mut into.lki_copiable_values, &from.lki_copiable_values)
                             || records
                     }
+                    HistoryMember::BatchedZoneChangeTriggerFired => equalize_field(
+                        &mut into.batched_zone_change_trigger_fired,
+                        &from.batched_zone_change_trigger_fired,
+                    ),
                     HistoryMember::PlayerGraveyards | HistoryMember::CompletedCyclingHistory => false,
                 }
             }
@@ -5993,6 +6245,10 @@ macro_rules! history_members {
                         rise(&prior.tracked_object_sets, &current.tracked_object_sets)
                     }
                     HistoryMember::LastKnownRecords => rise(&prior.lki_cache, &current.lki_cache),
+                    HistoryMember::BatchedZoneChangeTriggerFired => rise(
+                        &prior.batched_zone_change_trigger_fired,
+                        &current.batched_zone_change_trigger_fired,
+                    ),
                     HistoryMember::CompletedCyclingHistory => 0,
                     HistoryMember::PlayerGraveyards => prior
                         .players
@@ -6014,10 +6270,43 @@ macro_rules! history_members {
                     HistoryMember::LastKnownRecords => false,
                     HistoryMember::PlayerGraveyards => true,
                     HistoryMember::CompletedCyclingHistory => false,
+                    HistoryMember::BatchedZoneChangeTriggerFired => true,
+                }
+            }
+
+            /// How `equalize_history` judges this member's growth.
+            fn growth_judge(self) -> GrowthJudge {
+                match self {
+                    $(HistoryMember::$sv => GrowthJudge::Unread,)*
+                    $(HistoryMember::$pv => GrowthJudge::Unread,)*
+                    HistoryMember::TrackedObjectSets => {
+                        GrowthJudge::UnreadAnd(tracked_sets_grow_unread)
+                    }
+                    HistoryMember::LastKnownRecords => {
+                        GrowthJudge::Own(last_known_records_grow_unread)
+                    }
+                    HistoryMember::BatchedZoneChangeTriggerFired => {
+                        GrowthJudge::Own(batched_records_grow_stale)
+                    }
+                    HistoryMember::PlayerGraveyards | HistoryMember::CompletedCyclingHistory => {
+                        GrowthJudge::Unread
+                    }
                 }
             }
         }
     };
+}
+
+/// How `equalize_history` judges a grown history member: it stays equalized only when this holds.
+#[derive(Clone, Copy)]
+enum GrowthJudge {
+    /// Attributed and unread.
+    Unread,
+    /// Attributed, unread, and its own predicate holds across the judged frames.
+    UnreadAnd(fn(&GameState, &GameState) -> bool),
+    /// CR 608.2h + CR 603.2c: read by id from whatever holds it, or only by the move it names, so
+    /// only its own predicate judges it.
+    Own(fn(&GameState, &GameState) -> bool),
 }
 
 history_members! {
@@ -6027,7 +6316,6 @@ history_members! {
         AttackedDefendersThisTurn => attacked_defenders_this_turn: false,
         AttackerDeclarationsThisTurn => attacker_declarations_this_turn: true,
         AttackingCreaturesThisTurn => attacking_creatures_this_turn: true,
-        BatchedZoneChangeTriggerFired => batched_zone_change_trigger_fired: true,
         CardsDiscardedThisTurnByPlayer => cards_discarded_this_turn_by_player: true,
         CardsExiledWithSourceThisTurn => cards_exiled_with_source_this_turn: false,
         CreatureAttackedDefendersThisTurn => creature_attacked_defenders_this_turn: false,
@@ -6239,7 +6527,7 @@ impl HistoryReads {
     }
 }
 
-/// CR 732.2a + CR 732.1b: `current` covers `prior` once the history members it grew are
+/// CR 733.2a + CR 733.1b: `current` covers `prior` once the history members it grew are
 /// equalized, when each grown member is attributed and no live surface of either frame reads
 /// it, and the equalized copy passes the equality or counter-growth disjunct.
 pub(crate) fn history_covers(
@@ -6271,10 +6559,11 @@ fn history_covers_reading(prior: &GameState, current: &GameState, reads: History
         && covers_modulo_resources(prior, &copy)
 }
 
-/// CR 732.2a + CR 732.1b: equalizes in `copy` the history members other than the turn cycle's
-/// that it grew from `prior`, and collapses its inserted unit run; whether something grew, each
-/// grown member is attributed and unread under `reads`, and each member judged by its own
-/// predicate passes it on `judged`, the unprojected frames that `prior` and `copy` stand for.
+/// CR 733.2a + CR 733.1b: equalizes in `copy` the history members other than the turn cycle's
+/// that it grew from `prior`, and collapses its inserted unit run; whether something grew or
+/// collapsed. A grown member stays equalized only when it is attributed and unread under `reads`,
+/// and, if judged by its own predicate, passes it on `judged`, the unprojected frames that `prior`
+/// and `copy` stand for; any other grown member is put back for the caller's comparison to judge.
 fn equalize_history(
     copy: &mut GameState,
     prior: &GameState,
@@ -6282,6 +6571,7 @@ fn equalize_history(
     reads: HistoryReads,
 ) -> bool {
     use strum::IntoEnumIterator;
+    let original = copy.clone();
     let grown: Vec<HistoryMember> = HistoryMember::iter()
         .filter(|member| !member.turn_cycle() && member.equalize(copy, prior))
         .collect();
@@ -6289,27 +6579,21 @@ fn equalize_history(
     if grown.is_empty() && !collapsed {
         return false;
     }
-    // A last-known record (CR 608.2h) is read by id from whatever holds the id, so the scanned
-    // reads cannot attribute it; its own predicate judges it below.
-    if grown.iter().any(|member| {
-        *member != HistoryMember::LastKnownRecords
-            && (!member.is_attributed() || reads.reads(*member))
-    }) {
-        return false;
-    }
     let [before, after] = judged;
-    let judge = |member: HistoryMember, holds: fn(&GameState, &GameState) -> bool| {
-        !grown.contains(&member) || holds(before, after)
-    };
-    judge(HistoryMember::TrackedObjectSets, tracked_sets_grow_unread)
-        && judge(
-            HistoryMember::LastKnownRecords,
-            last_known_records_grow_unread,
-        )
-        && judge(
-            HistoryMember::BatchedZoneChangeTriggerFired,
-            batched_records_grow_stale,
-        )
+    for member in grown {
+        let unread = || member.is_attributed() && !reads.reads(member);
+        let stays = match member.growth_judge() {
+            GrowthJudge::Unread => unread(),
+            GrowthJudge::UnreadAnd(holds) => unread() && holds(before, after),
+            GrowthJudge::Own(holds) => holds(before, after),
+        };
+        // CR 733.2a: a member some surface reads, or whose growth its judge refuses, is part of
+        // the remainder, so it is put back for the comparison.
+        if !stays {
+            member.equalize(copy, &original);
+        }
+    }
+    true
 }
 
 /// CR 603.2c: the period only added batched zone-change records, each naming a move this turn
@@ -6446,7 +6730,7 @@ pub fn history_covers_for_tests(prior: &GameState, current: &GameState) -> bool 
     history_covers(prior, current, None)
 }
 
-/// CR 500.1 + CR 504.1 + CR 732.2a: `current` covers `prior` once the caster's own turns between
+/// CR 500.1 + CR 504.1 + CR 733.2a: `current` covers `prior` once the caster's own turns between
 /// them are equalized. The caster is active in both frames; the turn count and the caster's turns
 /// taken grew alike; no other player took a turn or changed hand or library; the caster's only
 /// library-to-hand moves are at most one draw per turn, off the library's top; its cleanup discards
@@ -6525,7 +6809,7 @@ pub(crate) fn turn_cycle_covers(
     if !turn_stamps_keep_their_relation(prior, &copy) {
         return false;
     }
-    // CR 500.1 + CR 732.2a: aligning turns must preserve which completed cycles
+    // CR 500.1 + CR 733.2a: aligning turns must preserve which completed cycles
     // happened this turn so a current-turn count stays predictable.
     if current
         .cycles_completed_this_game_by_player
@@ -6552,7 +6836,7 @@ fn reads_discarded_card(reads: HistoryReads) -> bool {
     reads.reads(HistoryMember::PlayerGraveyards)
 }
 
-/// CR 514.1 + CR 732.2a: whether the proposal answers a turn-cycle period's cleanup discards on
+/// CR 514.1 + CR 733.2a: whether the proposal answers a turn-cycle period's cleanup discards on
 /// `frame`'s board, and with which cards. A card face down at the offer may be discarded
 /// (CR 401.2): `Bounds` when a live surface reads which card a graveyard holds; `Shown` when a
 /// functioning trigger that fires on the active player's discard reads which card it was, so
@@ -6753,11 +7037,12 @@ fn draws_restored(
     Some(copy)
 }
 
-/// CR 121.1 + CR 732.2a: `current` covers `prior` within one turn once the caster's draws are put
-/// back and no live surface reads its draw count, the triggers those draws put on the stack
-/// judged as in [`set_aside_unread_trigger_events`]: the restored copy passes the equality or
-/// counter-growth disjunct or the history cover, alone or with a certified instructed library
-/// departure stripped from both frames.
+/// CR 121.1 + CR 701.17a + CR 733.2a: `current` covers `prior` once the caster's draws within one
+/// turn are put back and no live surface reads its draw count, or, when the caster drew nothing,
+/// as it is; the triggers on the stack are judged as in [`set_aside_unread_trigger_events`]. A
+/// restored copy passes whole by the equality or counter-growth disjunct or the history cover;
+/// either copy passes by the same disjuncts with a certified instructed library departure
+/// stripped from both frames.
 fn library_departures_cover(
     prior: &GameState,
     current: &GameState,
@@ -6765,14 +7050,20 @@ fn library_departures_cover(
     executed: Option<&ExecutedSources>,
 ) -> bool {
     let reads = frame_history_reads(prior, current, executed);
-    let Some(mut copy) = draws_restored(prior, current, caster, reads) else {
+    let restored = draws_restored(prior, current, caster, reads);
+    let drew = restored.is_some();
+    let drew_nothing = || {
+        drawn_between(prior, current)
+            .is_some_and(|drawn| drawn.get(&caster).is_none_or(|cards| cards.is_empty()))
+    };
+    let Some(mut copy) = restored.or_else(|| drew_nothing().then(|| current.clone())) else {
         return false;
     };
     set_aside_unread_trigger_events(&mut copy, prior);
     let covers = |prior: &GameState, current: &GameState| {
         covers_modulo_resources(prior, current) || history_covers_reading(prior, current, reads)
     };
-    if covers(prior, &copy) {
+    if drew && covers(prior, &copy) {
         return true;
     }
     let restored = flush_clone(&copy);
@@ -6791,7 +7082,7 @@ fn library_departures_cover(
     })
 }
 
-/// CR 732.2a + CR 613.4c: the history members other than the turn cycle's that `current` grew
+/// CR 733.2a + CR 613.4c: the history members other than the turn cycle's that `current` grew
 /// from `prior` and that only a functioning static reads, which changes the static's effect each
 /// repetition.
 fn growth_read_members(
@@ -6818,7 +7109,7 @@ fn growth_read_members(
         .collect()
 }
 
-/// CR 732.2a + CR 613.4c: `current` covers `prior` once the history members only a functioning
+/// CR 733.2a + CR 613.4c: `current` covers `prior` once the history members only a functioning
 /// static reads are equalized, each having grown, beside the history the history cover equalizes,
 /// and the stack triggers whose resolution reads no event have their events set aside.
 fn growth_read_covers(
@@ -6870,7 +7161,7 @@ fn set_aside_unread_trigger_events(copy: &mut GameState, prior: &GameState) {
     }
 }
 
-/// CR 732.2a: each history member only a static reads grows by as much in the second pair of
+/// CR 733.2a: each history member only a static reads grows by as much in the second pair of
 /// `frames` as in the first, so the period repeats at a constant rise.
 pub(crate) fn growth_read_rises_match(
     frames: [&GameState; 3],
@@ -6928,18 +7219,23 @@ fn turn_stamps_keep_their_relation(prior: &GameState, current: &GameState) -> bo
 /// advance as members re-depart; comparing selection rather than identity
 /// keeps immaterial re-stamps (same characteristics) covered while a changed
 /// snapshot still refuses. Mirrors [`tracked_member_read_authority`]'s
-/// selection exactly (snapshot presence first, zone recording-kind second).
+/// selection for producing departures. An observation always reads live.
 fn origin_read_key<'s>(
     state: &'s GameState,
     member: ObjectId,
     origin: &TrackedMemberOrigin,
 ) -> (bool, Option<&'s LKISnapshot>) {
+    if origin.departed_from.is_none() {
+        return (false, None);
+    }
     let snapshot = state
         .lki_by_incarnation
         .get(&member)
         .and_then(|history| history.get(&origin.departure_incarnation));
     (
-        crate::game::quantity::zone_departure_records_lki(origin.departed_from),
+        origin
+            .departed_from
+            .is_some_and(crate::game::quantity::zone_departure_records_lki),
         snapshot,
     )
 }
@@ -7029,7 +7325,8 @@ fn tracked_sets_grow_unread(prior: &GameState, current: &GameState) -> bool {
 
 /// CR 500.8 + CR 500.9 + CR 500.10: when `copy`'s inserted-unit records extend `prior`'s by
 /// records equal in anchor and segment to `prior`'s last, each resuming at its own final step,
-/// the run unwinds to the same step at any length, so `copy` takes `prior`'s records.
+/// the run unwinds to the same step at any length, so `copy` takes `prior`'s records. Each frame's
+/// innermost combat is then the same one, unless a grant names an added combat (CR 611.2a).
 fn collapse_inserted_unit_run(copy: &mut GameState, prior: &GameState) -> bool {
     let (records, prior_records) = (&copy.extra_phase_resume, &prior.extra_phase_resume);
     let Some(last) = prior_records.last() else {
@@ -7047,20 +7344,32 @@ fn collapse_inserted_unit_run(copy: &mut GameState, prior: &GameState) -> bool {
             .iter()
             .all(self_resuming_repeat);
     if collapses {
+        let in_innermost_combat = |state: &GameState| {
+            state.current_added_combat == state.extra_phase_resume.last().map(|last| last.entry)
+                && !state.transient_continuous_effects.iter().any(|effect| {
+                    matches!(
+                        effect.duration,
+                        crate::types::ability::Duration::UntilEndOfAddedCombat { .. }
+                    )
+                })
+        };
+        if in_innermost_combat(copy) && in_innermost_combat(prior) {
+            copy.current_added_combat = prior.current_added_combat;
+        }
         copy.extra_phase_resume
             .clone_from(&prior.extra_phase_resume);
     }
     collapses
 }
 
-/// CR 732.2a: every history member a live surface of `state` reads — each stack entry, and off
+/// CR 733.2a: every history member a live surface of `state` reads — each stack entry, and off
 /// the stack every functioning definition, scanned whole unless `executed` scopes it.
 fn live_history_reads(state: &GameState, executed: Option<&ExecutedSources>) -> HistoryReads {
     let reads = live_history_reads_by_kind(state, executed);
     reads.statics.or(reads.others)
 }
 
-/// CR 732.2a: the objects whose abilities a replayed period carried out: each stack entry's
+/// CR 733.2a: the objects whose abilities a replayed period carried out: each stack entry's
 /// source that left the stack between two frames, and each source an activation, replacement or
 /// mana ability names. Object-level, so a superset of the definitions that acted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -7134,7 +7443,7 @@ fn live_history_reads_by_kind(
                 statics = statics.or(scan::static_definition_history(def));
             }
         }
-        // CR 602.2 + CR 732.2a: an ability nobody activated is not in the period's sequence.
+        // CR 602.2 + CR 733.2a: an ability nobody activated is not in the period's sequence.
         if obj.zone == Zone::Battlefield && acted(obj.id) {
             for def in obj.abilities.iter() {
                 reads = reads.or(scan::ability_definition_history(def));
@@ -7213,7 +7522,7 @@ fn generic_counter_is_growable(ct: &CounterType) -> bool {
         | CounterType::PowerToughness { .. }
         | CounterType::Loyalty
         | CounterType::Defense => false,
-        // CR 122.1b/c/d, 702.62a/63a, 702.32a, 702.24a, 714.3: preserved
+        // CR 122.1b/c/d, 702.62a/63a, 702.32a, 702.24a, 715.3: preserved
         // but SBA-/duration-gating (keyword / stun / shield / time / fade /
         // age / lore) — a loop that moves one is a real board change, so it
         // must compare strict-equal, never be equalized away as "growth".
@@ -7273,7 +7582,7 @@ fn classify_generic_counter_growth(
     }
 }
 
-/// CR 122.1 + CR 732.2a: the wildcard-free partition of `CounterType`s whose per-cycle
+/// CR 122.1 + CR 733.2a: the wildcard-free partition of `CounterType`s whose per-cycle
 /// growth across a delivered take the `∞` display announces as BENEFICIAL. SEPARATE from
 /// `generic_counter_is_growable` (the cover partition, unchanged): the cover only equalizes
 /// `Generic` markers, but +1/+1 / loyalty / defense counters are projected out by
@@ -7294,7 +7603,7 @@ pub(crate) fn counter_is_beneficial_materializable(ct: &CounterType) -> bool {
         // CR 122.1a + CR 613.4c: asymmetric / possibly-harmful, sign-dependent, rare —
         // non-materialized (ponytail: upgrade only if a real +X/+Y-counter growth loop appears).
         CounterType::PowerToughness { .. } => false,
-        // CR 122.1b/c/d/h + CR 702.32a + CR 702.24a + CR 714.3: SBA-/duration-gating counters
+        // CR 122.1b/c/d/h + CR 702.32a + CR 702.24a + CR 715.3: SBA-/duration-gating counters
         // (keyword / stun / lore / time / fade / age / shield / finality) — a loop moving one
         // is a real board change, never a beneficial materialization.
         CounterType::Stun
@@ -7308,7 +7617,7 @@ pub(crate) fn counter_is_beneficial_materializable(ct: &CounterType) -> bool {
     }
 }
 
-/// CR 122.1 + CR 732.2a: THE per-object counter derivation of an accepted period — the
+/// CR 122.1 + CR 733.2a: THE per-object counter derivation of an accepted period — the
 /// `(ObjectId, CounterType, delta)` triples whose BENEFICIAL-materializable counters strictly
 /// grew across it (`current` vs `prior`), feeding (projected to `(object, counter)`) the `∞`
 /// display a delivered take writes (`engine::write_unbounded_display`).
@@ -7387,7 +7696,7 @@ fn equalize_generic_counters(prior: &GameState, current: &GameState) -> GameStat
     eq
 }
 
-/// CR 122.1 + CR 732.2a: does `current` cover `prior` by pure PRESERVED-`Generic` counter
+/// CR 122.1 + CR 733.2a: does `current` cover `prior` by pure PRESERVED-`Generic` counter
 /// growth — the proliferate/charge (Pentad Prism) and burden (The One Ring) ω-cover shape?
 /// `true` iff (i) ≥1 `Generic` object counter strictly grew and none fell, and (ii) equalizing
 /// those counts back to `prior`'s makes the boards equal-modulo-resources. The axis is the
@@ -7444,7 +7753,7 @@ fn board_covers(prior: &GameState, current: &GameState, grown: &HashSet<ObjectId
     })
 }
 
-/// CR 732.2a: is `o` a churn-inert permanent — one whose presence cannot
+/// CR 733.2a: is `o` a churn-inert permanent — one whose presence cannot
 /// change any observer's per-iteration behavior no matter how many copies exist?
 /// Requires: NO functioning triggered / static / replacement definitions (so no
 /// CDA P/T either — CDAs are characteristic-defining STATICS, CR 604.3), NO
@@ -7520,7 +7829,7 @@ fn grown_token_triggers_only_on_itself(o: &GameObject) -> bool {
         })
 }
 
-/// CR 732.2a: every grown object is churn-inert.
+/// CR 733.2a: every grown object is churn-inert.
 fn grown_objects_are_inert(current: &GameState, grown: &HashSet<ObjectId>) -> bool {
     grown
         .iter()
@@ -7591,7 +7900,7 @@ fn ability_definition_only_creates_tokens(
     }
 }
 
-/// CR 603.2 + CR 732.2a: a token on the battlefield whose only triggers create tokens or copy itself
+/// CR 603.2 + CR 733.2a: a token on the battlefield whose only triggers create tokens or copy itself
 /// (e.g. Scute Swarm tokens in a self-copying loop) and cannot fire as it leaves the battlefield.
 fn grown_token_triggers_only_reproduce_self(o: &GameObject) -> bool {
     o.is_token
@@ -7788,10 +8097,10 @@ fn eq_except_growable(
     }
     // (`resolution_source_relatch` VARIES per iteration, so it MUST stay excluded.)
     for frame in [&mut a, &mut b] {
-        frame
-            .0
-            .delayed_triggers
-            .retain(|t| !delayed_trigger_acts_only_on_grown(t, grown, pa.phase));
+        let sets = frame.0.tracked_object_sets.clone();
+        frame.0.delayed_triggers.retain(|t| {
+            !delayed_trigger_acts_only_on(t, &|id| grown.contains(&id), &sets, pa.phase)
+        });
     }
     let window_floor = pa.next_tracked_set_id;
     b.0.tracked_object_sets.retain(|id, _| id.0 < window_floor);
@@ -7800,6 +8109,27 @@ fn eq_except_growable(
     b.0.tracked_set_member_origins
         .retain(|id, _| id.0 < window_floor);
     b.0.next_tracked_set_id = a.next_tracked_set_id;
+    // CR 508.1k + CR 508.1b: a grown attacker's attack records go with it; a kept attacker's stay.
+    for frame in [&mut a, &mut b] {
+        let kept = |id: &ObjectId| !grown.contains(id);
+        if let Some(combat) = frame.0.combat.as_mut() {
+            combat.attackers.retain(|info| kept(&info.object_id));
+            combat
+                .creature_attacked_defenders_this_combat
+                .retain(|id, _| kept(id));
+            combat
+                .attacking_incarnations_this_combat
+                .retain(|attacker| kept(&attacker.object_id));
+            combat
+                .required_attacker_incarnations_this_combat
+                .retain(|attacker| kept(&attacker.object_id));
+        }
+        frame.0.creatures_attacked_this_turn.retain(kept);
+        frame
+            .0
+            .creature_attacked_defenders_this_turn
+            .retain(|id, _| kept(id));
+    }
     if let Some(cohort) = fodder_recipients {
         // Quotient only the proven homogeneous recipient cohort. Ineligible
         // rows stay intact in the ordinary remainder, including legacy rows.
@@ -7846,7 +8176,7 @@ struct FodderRecipientGroup {
     facts: smallvec::SmallVec<[FodderRecipientFact; 4]>,
 }
 
-/// CR 400.7 + CR 608.2k + CR 732.2a: preserve original recipient sharing when
+/// CR 400.7 + CR 608.2k + CR 733.2a: preserve original recipient sharing when
 /// certifying predictable shortcut results. Group before forgetting an
 /// interchangeable id; no fake id, source renaming or class reselection.
 /// All ineligible rows remain full records in the remainder.
@@ -7923,10 +8253,11 @@ fn take_fodder_recipient_groups(
 }
 
 /// CR 603.7a + CR 603.7b: a one-shot delayed trigger for a step after the frame's, whose every
-/// instruction acts only on grown objects, is part of what the period grows, not remainder.
-fn delayed_trigger_acts_only_on_grown(
+/// instruction acts only on objects `disregarded` names, among them the members of `sets`.
+fn delayed_trigger_acts_only_on(
     trigger: &crate::types::game_state::DelayedTrigger,
-    grown: &HashSet<ObjectId>,
+    disregarded: &impl Fn(ObjectId) -> bool,
+    sets: &im::HashMap<crate::types::identifiers::TrackedSetId, Vec<ObjectId>>,
     frame_phase: Phase,
 ) -> bool {
     use crate::types::ability::DelayedTriggerCondition;
@@ -7935,44 +8266,171 @@ fn delayed_trigger_acts_only_on_grown(
         | DelayedTriggerCondition::AtNextPhaseForPlayer { phase, .. } => phase > frame_phase,
         _ => false,
     };
-    later_step && trigger.one_shot && ability_acts_only_on_grown(&trigger.ability, grown)
+    later_step && trigger.one_shot && ability_acts_only_on(&trigger.ability, disregarded, sets)
 }
 
-/// Every node of the chain targets only grown objects and moves them by sacrifice (CR 701.21a),
-/// exile or a return to hand, through a filter that reads the snapshotted targets (CR 603.7c).
-fn ability_acts_only_on_grown(
+/// Every node of the chain moves by sacrifice (CR 701.21a), exile or a return to hand only
+/// disregarded objects: its snapshotted targets (CR 603.7c), or every member of the tracked set it
+/// names (CR 608.2c).
+fn ability_acts_only_on(
     ability: &crate::types::ability::ResolvedAbility,
-    grown: &HashSet<ObjectId>,
+    disregarded: &impl Fn(ObjectId) -> bool,
+    sets: &im::HashMap<crate::types::identifiers::TrackedSetId, Vec<ObjectId>>,
 ) -> bool {
-    use crate::types::ability::{Effect, TargetFilter, TargetRef};
-    let references_grown = !ability.targets.is_empty()
+    use crate::types::ability::{Effect, TargetRef};
+    let targets_disregarded = !ability.targets.is_empty()
         && ability
             .targets
             .iter()
-            .all(|t| matches!(t, TargetRef::Object(id) if grown.contains(id)));
-    let target = match &ability.effect {
-        Effect::Sacrifice { target, .. }
-        | Effect::ChangeZone {
-            destination: Zone::Exile | Zone::Hand,
-            target,
-            ..
-        }
-        | Effect::Bounce {
-            destination: None | Some(Zone::Hand),
-            target,
-            ..
-        } => target,
-        _ => return false,
+            .all(|t| matches!(t, TargetRef::Object(id) if disregarded(*id)));
+    let set_disregarded = |id| {
+        sets.get(&id).is_some_and(|members| {
+            !members.is_empty() && members.iter().all(|member| disregarded(*member))
+        })
     };
-    references_grown
-        && matches!(
-            target,
-            TargetFilter::ParentTarget | TargetFilter::LastCreated
-        )
+    let to_exile_or_hand = matches!(
+        &ability.effect,
+        Effect::Sacrifice { .. }
+            | Effect::Bounce {
+                destination: None | Some(Zone::Hand),
+                ..
+            }
+            | Effect::ChangeZone {
+                destination: Zone::Exile | Zone::Hand,
+                ..
+            }
+            | Effect::ChangeZoneAll {
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Exile | Zone::Hand,
+                ..
+            }
+    );
+    let acts_only_on = to_exile_or_hand
+        && crate::types::ability::battlefield_departure_slot(&ability.effect).is_some_and(
+            |target| match filter_referent(target) {
+                FilterReferent::Targets | FilterReferent::Created => targets_disregarded,
+                FilterReferent::TrackedSet(id) => set_disregarded(id),
+                FilterReferent::All(_) | FilterReferent::Other => false,
+            },
+        );
+    acts_only_on
         && [&ability.sub_ability, &ability.else_ability]
             .into_iter()
             .flatten()
-            .all(|next| ability_acts_only_on_grown(next, grown))
+            .all(|next| ability_acts_only_on(next, disregarded, sets))
+}
+
+/// CR 603.7c + CR 608.2c: what an instruction's object filter names, as the covers read it.
+enum FilterReferent<'a> {
+    /// The ability's own targets.
+    Targets,
+    /// What an earlier instruction of its resolution made.
+    Created,
+    /// The tracked set it reads, whole or narrowed to some of its members.
+    TrackedSet(crate::types::identifiers::TrackedSetId),
+    /// The objects every one of these filters admits.
+    All(&'a [crate::types::ability::TargetFilter]),
+    /// Any other population.
+    Other,
+}
+
+/// What `filter` names.
+fn filter_referent(filter: &crate::types::ability::TargetFilter) -> FilterReferent<'_> {
+    use crate::types::ability::TargetFilter;
+    match filter {
+        TargetFilter::ParentTarget => FilterReferent::Targets,
+        TargetFilter::LastCreated => FilterReferent::Created,
+        TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. } => {
+            FilterReferent::TrackedSet(*id)
+        }
+        TargetFilter::And { filters } => FilterReferent::All(filters),
+        TargetFilter::Typed(_)
+        | TargetFilter::Or { .. }
+        | TargetFilter::Not { .. }
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::CastingSpell
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::HasChosenName
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::AllPlayers => FilterReferent::Other,
+    }
+}
+
+/// CR 603.7c + CR 400.7: `frame` without its delayed triggers that act only on referents gone
+/// from it: a pinned target none of whose pins names its current incarnation, or an unpinned
+/// referent no longer on the battlefield.
+fn without_departed_referent_triggers(frame: &GameState) -> Cow<'_, GameState> {
+    use crate::game::game_object::ObjectIncarnationRefExt;
+    let departed = |trigger: &crate::types::game_state::DelayedTrigger| {
+        let pins = &trigger.ability.target_incarnations;
+        let gone = |id: ObjectId| {
+            let mut pinned = pins.iter().filter(|pin| pin.object_id == id).peekable();
+            if pinned.peek().is_some() {
+                pinned.all(|pin| !pin.is_current(frame))
+            } else {
+                frame
+                    .objects
+                    .get(&id)
+                    .is_none_or(|object| object.zone != Zone::Battlefield)
+            }
+        };
+        delayed_trigger_acts_only_on(trigger, &gone, &frame.tracked_object_sets, frame.phase)
+    };
+    if !frame.delayed_triggers.iter().any(departed) {
+        return Cow::Borrowed(frame);
+    }
+    let mut kept = frame.clone();
+    kept.delayed_triggers.retain(|trigger| !departed(trigger));
+    Cow::Owned(kept)
 }
 
 /// One surface the fire-time firewall walks, borrowed from the frame.
@@ -8216,7 +8674,7 @@ impl Differing {
     }
 }
 
-/// CR 732.2a: does a functioning surface of `state`, other than those of the triggered abilities
+/// CR 733.2a: does a functioning surface of `state`, other than those of the triggered abilities
 /// `skip` names, read `member` where it `differing`?
 fn grown_member_read(
     state: &GameState,
@@ -8228,6 +8686,82 @@ fn grown_member_read(
     fire_time_surfaces(state, &mut |source, surface| {
         !skipped.iter().any(|def| surface.of_trigger(def))
             && sibling_reads_live(state, source, &surface.sibling_reads(), member, differing)
+    })
+}
+
+/// CR 733.2a: does a functioning surface of `current` read one of `members` where what it reads
+/// can change from one repetition to the next? Skipped are a member's own surfaces, the enters
+/// trigger of a permanent that is the same object in `prior` (CR 603.6a + CR 400.7: it cannot
+/// trigger again without leaving), and a read naming only what the reader's own resolution made
+/// (CR 608.2c + CR 603.7c).
+pub(crate) fn grown_objects_read_by_another(
+    prior: &GameState,
+    current: &GameState,
+    members: &[ObjectId],
+) -> bool {
+    use crate::game::ability_scan::{SiblingRead, SiblingReads};
+    use crate::types::ability::TargetFilter;
+    let dormant: Vec<&crate::types::ability::TriggerDefinition> = current
+        .objects
+        .values()
+        .filter(|obj| {
+            obj.zone == Zone::Battlefield
+                && prior.objects.get(&obj.id).is_some_and(|was| {
+                    was.zone == Zone::Battlefield && was.incarnation == obj.incarnation
+                })
+        })
+        .flat_map(|obj| {
+            crate::game::functioning_abilities::active_trigger_definitions(current, obj)
+        })
+        .map(|active| active.definition)
+        .filter(|def| {
+            def.mode == crate::types::triggers::TriggerMode::ChangesZone
+                && def.destination == Some(Zone::Battlefield)
+                && matches!(def.valid_card, Some(TargetFilter::SelfRef))
+        })
+        .collect();
+    // CR 608.2c + CR 603.7c: a set within what an earlier instruction of the reader's own
+    // resolution made.
+    fn names_only_own_made(filter: &TargetFilter) -> bool {
+        match filter_referent(filter) {
+            FilterReferent::Created | FilterReferent::TrackedSet(_) => true,
+            FilterReferent::All(filters) => filters.iter().any(names_only_own_made),
+            FilterReferent::Targets | FilterReferent::Other => false,
+        }
+    }
+    fire_time_surfaces(current, &mut |source, surface| {
+        if dormant.iter().any(|def| surface.of_trigger(def)) {
+            return false;
+        }
+        let reads = match surface.sibling_reads() {
+            SiblingReads::Reads(reads) => {
+                let kept: Vec<_> = reads
+                    .into_iter()
+                    .filter(|read| {
+                        !matches!(
+                            read,
+                            SiblingRead::Filtered { filter, .. } if names_only_own_made(filter)
+                        )
+                    })
+                    .collect();
+                if kept.is_empty() {
+                    SiblingReads::None
+                } else {
+                    SiblingReads::Reads(kept)
+                }
+            }
+            reads @ (SiblingReads::None | SiblingReads::Any) => reads,
+        };
+        // A surface that reads no sibling cannot read a grown member.
+        if !reads.is_read() {
+            return false;
+        }
+        members.iter().any(|&member| {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_grown_member_read_check();
+            source != Some(member)
+                && sibling_reads_live(current, source, &reads, member, Differing::Whole)
+        })
     })
 }
 
@@ -8248,7 +8782,7 @@ fn skipped_triggers<'a>(
         .collect()
 }
 
-/// CR 603.2 + CR 732.2a: does a surface functioning in `state`, other than those of the triggered
+/// CR 603.2 + CR 733.2a: does a surface functioning in `state`, other than those of the triggered
 /// abilities `skip` names, read `member`: a surface whose read is live for the whole member, or a
 /// trigger event matcher that admits it?
 pub(crate) fn written_member_read(
@@ -8349,7 +8883,7 @@ fn stack_entry_reads_grown(
     })
 }
 
-/// CR 601.2f + CR 732.2a: does ANY cost surface reference the growing class — a board
+/// CR 601.2f + CR 733.2a: does ANY cost surface reference the growing class — a board
 /// aggregate or a projected per-turn journal (both halves of
 /// [`crate::game::ability_scan`]'s `reads_growing_class`)? ONE predicate over EVERY cost
 /// surface on the FLUSHED current:
@@ -8363,7 +8897,7 @@ fn stack_entry_reads_grown(
 /// (3) the object-level `additional_cost`; (4) the full ability TREE's activation
 /// costs — the top-level `cost` plus every nested `sub_ability`/`else_ability`/
 /// `mode_abilities` cost — each via the EXHAUSTIVE `AbilityCost` scan (NO `_`).
-/// CR 732.2a keystone: the cost-affordability that the `ResourceVector` cannot
+/// CR 733.2a keystone: the cost-affordability that the `ResourceVector` cannot
 /// model. Each surface is fail-closed on anything it cannot classify.
 fn cost_surface_references_growing_class(state: &GameState) -> bool {
     use crate::game::ability_scan as scan;
@@ -8516,6 +9050,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
@@ -8614,7 +9149,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::CantHaveKeyword { .. }
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
-        | StaticMode::LegendRuleDoesntApply
+        | StaticMode::RuleModExemption { .. }
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }
@@ -8628,6 +9163,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -8849,7 +9385,7 @@ fn stack_entry_has_no_ordering_input(state: &GameState, entry: &StackEntry) -> b
     if ability.targets.is_empty() {
         return true;
     }
-    // CR 603.3d + CR 608.2b + CR 732.2a: a non-empty target list is NOT player
+    // CR 603.3d + CR 608.2b + CR 733.2a: a non-empty target list is NOT player
     // ordering input when exactly one legal assignment exists — the choice is
     // FORCED, so the shortcut stays deterministic. Re-derived per call against the
     // board the CALLER passes, and that board is load-bearing rather than incidental:
@@ -8860,7 +9396,7 @@ fn stack_entry_has_no_ordering_input(state: &GameState, entry: &StackEntry) -> b
     forced_unique_targeting(state, ability)
 }
 
-/// CR 603.3d / CR 608.2b / CR 732.2a: exactly one legal target assignment ⇒ the target choice
+/// CR 603.3d / CR 608.2b / CR 733.2a: exactly one legal target assignment ⇒ the target choice
 /// is FORCED, not player ordering input. Reuses the engine's own auto-target oracle
 /// (`auto_select_targets_for_ability => Ok(Some(_))`, limit=2, iff a single legal assignment
 /// exists) — the same authority `triggers::prepare_trigger_targets` uses: it routes
@@ -8868,7 +9404,7 @@ fn stack_entry_has_no_ordering_input(state: &GameState, entry: &StackEntry) -> b
 /// prompt) and `Ok(None)` to `NeedsPlayerChoice`, so `true` is exactly "the dispatcher
 /// announces this target itself and the player is never asked". Fail-closed on any build error,
 /// empty slots, or ≥2 legal assignments. `pub(crate)` for the publish side of the same question:
-/// [`crate::game::engine::entry_publishes_pin_slots`] must not publish a CR 732.2a decision
+/// [`crate::game::engine::entry_publishes_pin_slots`] must not publish a CR 733.2a decision
 /// point for a choice no player makes, and a second copy could disagree with it.
 ///
 /// THE BOARD IS THE VERDICT: pass the frame the rest of the derivation uses — a retained
@@ -8959,7 +9495,7 @@ fn stack_entry_resolution_choice_freedom(
             // entry is the one resolving" is the counterfactual being asked. The clone lands
             // only on the probe.
             //
-            // CR 732.2a: THE CHEAP BINDING PRECONDITION RUNS BEFORE THE CLONE. The
+            // CR 733.2a: THE CHEAP BINDING PRECONDITION RUNS BEFORE THE CLONE. The
             // whole-`GameState` clone below is the dominant per-entry work, and an entry the
             // classifier is about to reject on a pure AST gate (`optional`, `unless_pay`, a
             // modal header, an `UpTo` count, a non-allow-listed effect) would otherwise buy a
@@ -9016,14 +9552,8 @@ fn stack_entry_resolution_choice_freedom(
 /// rather than a hand-list. `game::triggers`'
 /// `granted_keyword_trigger_conditions_projected_reads_are_exactly_known_gaps` pins the
 /// flagged set so a NEW projected-reading granted-keyword condition surfaces as a signal.
-fn fire_time_conditions_read_projected_resource(state: &GameState) -> bool {
-    fire_time_conditions_read_projected_resource_scoped(state, LoopWindowScope::unproven())
-}
-
-/// Scoped sibling of [`fire_time_conditions_read_projected_resource`] — see
-/// [`LoopWindowScope`]. Reads `scope.cast_card_ids` (CR 601.2f, block (iii-static));
-/// that guard sits inside an `is_some_and`, so [`LoopWindowScope::unproven`] never
-/// reaches it and the 2-arg wrapper stays identity.
+///
+/// Reads `scope.cast_card_ids` ([`LoopWindowScope`]; CR 601.2f, block (iii-static)).
 fn fire_time_conditions_read_projected_resource_scoped(
     state: &GameState,
     scope: LoopWindowScope<'_>,
@@ -9158,15 +9688,9 @@ fn fire_time_conditions_read_projected_resource_scoped(
     false
 }
 
-/// CR 113.6 (CR 113.6k): every trigger definition that FUNCTIONS in its source's current zone.
-/// The shared board walk for the axis firewalls, so the zone gate has one authority.
-fn functioning_board_trigger_defs(
-    state: &GameState,
-) -> impl Iterator<Item = &crate::types::ability::TriggerDefinition> {
-    functioning_board_triggers(state).map(|(_, def)| def)
-}
-
-/// [`functioning_board_trigger_defs`], each beside its source.
+/// CR 113.6 (CR 113.6k): every trigger definition that FUNCTIONS in its source's current zone,
+/// each beside its source. The shared board walk for the axis firewalls, so the zone gate has one
+/// authority.
 pub(crate) fn functioning_board_triggers(
     state: &GameState,
 ) -> impl Iterator<Item = (&GameObject, &crate::types::ability::TriggerDefinition)> {
@@ -9180,26 +9704,9 @@ pub(crate) fn functioning_board_triggers(
     })
 }
 
-/// CR 603.2 + CR 113.6: does any battlefield/command-FUNCTIONING trigger fire on exactly
-/// `trig_key`? The payload-SENSITIVE trigger question, split out so an
-/// axis can pair it with a NARROWED replacement question instead of the unfiltered one.
-///
-/// Takes the key by reference because [`crate::types::triggers::TriggerEventKey`] is `Clone`, not
-/// `Copy` (its `EnterBattlefield`/`SpellCast` arms carry an `Option<CoreType>` payload).
-fn board_has_keyed_trigger(
-    state: &GameState,
-    trig_key: &crate::types::triggers::TriggerEventKey,
-) -> bool {
-    functioning_board_trigger_defs(state).any(|def| {
-        crate::game::trigger_index::keys_from_trigger_def(def)
-            .0
-            .contains(trig_key)
-    })
-}
-
 /// CR 614.1 / CR 113.6: every replacement definition FUNCTIONING on the battlefield or in the
 /// command zone. The shared walk the per-event replacement questions specialize — the mirror of
-/// [`functioning_board_trigger_defs`] on the replacement side, extracted (not copied) so each
+/// [`functioning_board_triggers`] on the replacement side, extracted (not copied) so each
 /// per-event question filters the same walk. The zone narrowing is this walk's whole contribution:
 /// `active_replacements` is all-zones, and dropping it would let a graveyard-resident replacement
 /// count as an observer. The host-zone test is paired with the per-definition CR 113.6b authority
@@ -9379,6 +9886,13 @@ impl FunctioningComparator {
         };
         Some((side(&read.lhs), side(&read.rhs)))
     }
+
+    /// Whether `other` is the same condition, read for the same players, on any source.
+    pub(crate) fn same_condition(&self, other: &Self) -> bool {
+        self.controller == other.controller
+            && self.scoped == other.scoped
+            && self.read == other.read
+    }
 }
 
 /// `reads` bound to `source` and `controller`; a per-player read becomes one record for each
@@ -9415,15 +9929,38 @@ pub(crate) fn bound_comparators(
 }
 
 /// CR 603.4 / CR 604.1 / CR 614.1a / CR 611.2b: every comparison a functioning condition on
-/// `state` reads — over the surfaces the firewall's fire-time scan walks: functioning triggers,
-/// both replacement stores, functioning statics, and transient effects' conditions and
-/// durations.
-pub(crate) fn functioning_comparators(state: &GameState) -> Vec<FunctioningComparator> {
+/// `state` reads — over the surfaces the firewall's fire-time scan walks: functioning triggers
+/// (the `triggers` part of each), both replacement stores, functioning statics, and transient
+/// effects' conditions and durations.
+pub(crate) fn functioning_comparators(
+    state: &GameState,
+    triggers: crate::game::ability_scan::DefinitionPart,
+) -> Vec<FunctioningComparator> {
+    comparators_with_triggers(state, triggers, |_| true)
+}
+
+/// CR 603.2b + CR 500.2: the comparisons [`functioning_comparators`] reads that a loop inside one
+/// step can consult. An ability that triggers when a phase or step begins cannot trigger before
+/// that step ends.
+pub(crate) fn in_step_comparators(state: &GameState) -> Vec<FunctioningComparator> {
+    comparators_with_triggers(
+        state,
+        crate::game::ability_scan::DefinitionPart::Whole,
+        |def| def.mode != crate::types::triggers::TriggerMode::Phase,
+    )
+}
+
+/// [`functioning_comparators`], reading only the triggers `admits` keeps.
+fn comparators_with_triggers(
+    state: &GameState,
+    triggers: crate::game::ability_scan::DefinitionPart,
+    admits: impl Fn(&crate::types::ability::TriggerDefinition) -> bool,
+) -> Vec<FunctioningComparator> {
     use crate::game::ability_scan as scan;
     let mut records = Vec::new();
-    for (obj, def) in functioning_board_triggers(state) {
+    for (obj, def) in functioning_board_triggers(state).filter(|(_, def)| admits(def)) {
         let mut reads = Vec::new();
-        scan::trigger_definition_comparators(def, &mut reads);
+        scan::trigger_definition_comparators(def, triggers, &mut reads);
         records.extend(bound_comparators(state, obj.id, obj.controller, reads));
     }
     for (host, _, def) in loop_window_replacement_defs(state) {
@@ -9478,7 +10015,7 @@ pub(crate) fn functioning_comparators(state: &GameState) -> Vec<FunctioningCompa
 pub fn functioning_comparator_seats_for_tests(
     state: &GameState,
 ) -> Vec<(ObjectId, Option<PlayerId>)> {
-    functioning_comparators(state)
+    functioning_comparators(state, crate::game::ability_scan::DefinitionPart::Whole)
         .into_iter()
         .map(|record| (record.source, record.scoped))
         .collect()
@@ -9488,9 +10025,6 @@ pub fn functioning_comparator_seats_for_tests(
 /// ANY of `repl_events` in a way that could apply to the event?
 /// Slice-taking so one board walk answers the whole set.
 ///
-/// [`life_growth_is_observed`]'s `GainLife` is not an entry question, so the entry rules below do
-/// not reach it; a `LifeGain` event has NO affected object (CR 119.3 — the subject of a life gain
-/// is a PLAYER), so a `valid_card: SelfRef` `GainLife` definition can NEVER match a life gain.
 /// An `AddCounter` question must not use this: its affected object is the RECIPIENT, so a SelfRef
 /// `AddCounter` definition matches whenever recipient == host.
 ///
@@ -9526,50 +10060,6 @@ pub(crate) fn board_has_active_replacement_among(
         // exclusion's premise is unsatisfiable here, and an unsatisfiable premise licenses
         // nothing. So: fail-closed.
         || live_floating_replacement_defs(state).any(|(_idx, def)| repl_events.contains(&def.event))
-}
-
-/// CR 732.2a + CR 119.3: is the growing LIFE axis OBSERVED — does any live trigger,
-/// replacement, or projected-life-total reader react to a life gain each cycle? An
-/// OVER-approximation (true ⇒ the relieved-mill cover refuses). Returns true iff ANY:
-/// - a player-level projected life-total read off-stack
-///   ([`fire_time_conditions_read_projected_resource`]) or on-stack
-///   ([`stack_entry_reads_projected_resource`]).
-/// - a battlefield-functioning `LifeChanged` trigger (Heliod "whenever you gain life …"; also
-///   `LifeLost` via the shared event key — an over-approximation).
-/// - an active battlefield/command `GainLife` replacement (Rhox's doubler), MINUS the
-///   self-scoped ones — see below.
-///
-/// CR 119.3: THE REPLACEMENT HALF EXCLUDES `valid_card: SelfRef`, via
-/// [`board_has_active_replacement_among`], because such a definition is STRUCTURALLY INERT on
-/// this event — not merely unlikely. A life gain's subject is a PLAYER, so
-/// `ProposedEvent::LifeGain`'s `affected_object_id()` returns `None`, and
-/// `replacement_valid_card_matches` therefore reaches its `.unwrap_or(false)` tail: NO
-/// `valid_card` filter of any shape can match a life gain when the definition is SelfRef-scoped.
-/// FRAGILITY IT DEPENDS ON: if that arm ever returns `Some(..)`, a SelfRef `GainLife` definition
-/// becomes matchable and this exclusion becomes unsound.
-///
-/// AND THE REACH IS NARROWER STILL: conjunct 1
-/// ([`fire_time_conditions_read_projected_resource`]) already returns `true` for any replacement
-/// whose body is `execute`-based, which is nearly every real `GainLife` definition. So conjunct 1
-/// DOMINATES the replacement half on essentially every real board, and this exclusion can only
-/// change an answer for a definition that is SelfRef AND `execute: None` AND carries no
-/// projected-reading condition / `runtime_execute` / `damage_modification`.
-///
-/// FLOATING (CR 611.2) DEFS ARE IN SCOPE ON THIS AXIS, and the firewall depends on no
-/// neighbour's gate for any axis. Walking object-attached defs only would make a `GainLife`
-/// doubler installed into `state.pending_damage_replacements` structurally invisible, and a
-/// NEIGHBOURING surface is no substitute: the loop-COVER guard declines to cover a floating life
-/// def, but through a LIFE-CLASS gate in `game::replacement`, not through this firewall — that
-/// gate does not cover the token or counter axis at all. [`loop_window_replacement_defs`] unions
-/// both stores, so every axis answers its own question from its own walk.
-///
-/// AXIS-SPECIFIC: a counter observer does NOT make life growth observed.
-pub(crate) fn life_growth_is_observed(state: &GameState) -> bool {
-    use crate::types::triggers::TriggerEventKey;
-    fire_time_conditions_read_projected_resource(state)
-        || state.stack.iter().any(stack_entry_reads_projected_resource)
-        || board_has_keyed_trigger(state, &TriggerEventKey::LifeChanged)
-        || board_has_active_replacement_among(state, &[ReplacementEvent::GainLife])
 }
 
 /// CR 614.1a: a replacement's BODY (not its `condition`) can read a projected
@@ -9705,7 +10195,7 @@ pub(crate) fn project_object_for_loop(object: &mut crate::game::game_object::Gam
     // P/T; CR 306.5b loyalty; CR 310.4c defense) — these are the pumped resource of a
     // +1/+1 or loyalty loop, so two cycles compare as the same board. PRESERVE
     // consumable/duration/state-gating counters (CR 122.1b/c/d stun/shield/keyword;
-    // CR 702.62a/63a time; CR 702.32a fade; CR 702.24a age; CR 714.3 lore; generic):
+    // CR 702.62a/63a time; CR 702.32a fade; CR 702.24a age; CR 715.3 lore; generic):
     // consuming one of these is a real board change, not a monotone pump, so it must
     // remain visible to `objects_content_eq` (game_state.rs counter comparison).
     object
@@ -9815,7 +10305,7 @@ fn loop_reader_owned_recipient_keys(
     (paired == carrier_events).then_some(keys)
 }
 
-/// CR 400.7 + CR 608.2k + CR 732.2a: reduce full damage history to the one
+/// CR 400.7 + CR 608.2k + CR 733.2a: reduce full damage history to the one
 /// recipient answer each retained damage carrier can still read — legacy (no
 /// matching stamp), all-stale, or live. Full damage history remains strict
 /// state; this bounded reduction belongs only to the resource projection.
@@ -9967,7 +10457,7 @@ fn projected_stale_rows(frame: &GameState) -> smallvec::SmallVec<[usize; 4]> {
         .collect()
 }
 
-/// CR 608.2i + CR 732.2a: keep one witness per observable answer, regardless
+/// CR 608.2i + CR 733.2a: keep one witness per observable answer, regardless
 /// of who controls the reader now. Specific kinds already witness Any. When
 /// only Any matched, choose a kind that cannot make a negative answer true.
 fn lifetime_damage_witnesses(
@@ -10036,10 +10526,10 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // Read from the unprojected state: the cost gates judge recorded facts
     // against the live statics, before any object is projected below.
     let observable_journal = crate::game::casting::cost_observable_activation_journal(state);
-    // CR 104.4b + CR 732.2a: unranked transient form, so the row-unbounded
+    // CR 104.4b + CR 733.2a: unranked transient form, so the row-unbounded
     // journal is reduced BEFORE any identity pass can walk it.
     let mut s = state.normalize_for_loop_sample();
-    // CR 732.2a: Pure turn-history ledger; erase before identity ranking so
+    // CR 733.2a: Pure turn-history ledger; erase before identity ranking so
     // `canonicalize_loop_identities` neither pollutes canonical incarnation
     // ranks with erased last-turn records nor increments
     // `LOOP_DAMAGE_JOURNAL_VISITS` on projected frames.
@@ -10073,7 +10563,7 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     for (_, object) in s.objects.iter_mut() {
         project_object_for_loop(object);
     }
-    // CR 120.2a + CR 120.2b + CR 732.2a: the damage-kind latch is compared only where something can read it.
+    // CR 120.2a + CR 120.2b + CR 733.2a: the damage-kind latch is compared only where something can read it.
     if !crate::game::effects::deal_damage::game_has_damage_history_reader(
         state,
         crate::types::ability::StaticCondition::reads_dealt_damage,
@@ -10175,7 +10665,7 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // the warmup-skipping steady-cycle measurement never re-counts. Projected out as
     // pure pumped history.
     s.ability_resolutions_this_turn.clear();
-    // CR 732.2a + CR 104.4b: the "added mana with this ability this turn" ledger is pumped
+    // CR 733.2a + CR 104.4b: the "added mana with this ability this turn" ledger is pumped
     // HISTORY, not a repetition-blocking gate, so it is CLEARED. Unlike the constraint-keyed
     // `triggers_fired_*` sets preserved below, EVERY triggered ability that deposits mana
     // writes it, and a blink or token loop mints a fresh `TriggerDefinitionRef` (new
@@ -10187,7 +10677,8 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // Strict `GameState::eq` still compares it. Soundness obligation: any condition that reads
     // this field must be classified `projected: true` in `ability_scan` (as
     // `AbilityUseCountThisTurn` is), which keeps the fire-time projected-read gate
-    // (`fire_time_conditions_read_projected_resource`) fail-closed while such a trigger is live.
+    // (`fire_time_conditions_read_projected_resource_scoped`) fail-closed while such a trigger is
+    // live.
     s.triggered_abilities_added_mana_this_turn.clear();
     s.loyalty_abilities_activated_this_turn.clear();
     s.extra_loyalty_activations_this_turn.clear();
@@ -10211,14 +10702,14 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // The per-object `dealt_damage_kinds` latch is projected above unless the game holds a
     // reader of either damage store: a per-kind condition reads the latch, and an any-kind
     // condition reads this set, which the damage writer keeps in lockstep with the latch, so
-    // the latch is what the covers compare for it (CR 732.2a). The set clear is retained
+    // the latch is what the covers compare for it (CR 733.2a). The set clear is retained
     // because strict `PartialEq` compares the set.
     s.objects_that_dealt_damage.clear();
     // CR 601: per-turn / per-game cast journals.
     s.spells_cast_this_turn_by_player.clear();
     s.spells_cast_this_game.clear();
     s.spells_cast_this_game_by_player.clear();
-    // CR 104.4b + CR 732.2a: retain completed cycling occurrences in position
+    // CR 104.4b + CR 733.2a: retain completed cycling occurrences in position
     // equality. A changed count can change the next action of a repeating sequence.
     // CR 602.2 + CR 611.3a: the per-turn activation journal is the activation
     // analog of the cast journal above, and every row of it is pumped history
@@ -10246,7 +10737,7 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // CR 500.1 + CR 500.8: the per-step tally an extra-phase loop pumps.
     s.steps_started_this_turn.clear();
 
-    // CR 104.4b / CR 732.2a — MODULO LAYER ONLY. This projection never calls the strict
+    // CR 104.4b / CR 733.2a — MODULO LAYER ONLY. This projection never calls the strict
     // `loop_states_equal` or `normalize_for_loop`; the strict comparator's semantics are
     // not widened here (it ranks the candidate pair itself).
     //
@@ -10272,8 +10763,31 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // raw stack id (`stack_paid_facts`, `pending_trigger_entry`, a `WaitingFor` carrying one) is
     // left AS-IS: a residual mismatch can only suppress a match, so canonicalizing the position
     // id can never MANUFACTURE a false positive.
+    //
+    // CR 113.7a: a becomes-target trigger names the ability that targeted by that same volatile
+    // id, so it follows its entry to the entry's position. One that names an ability no longer
+    // on the stack names nothing there.
+    let positions: HashMap<ObjectId, ObjectId> = s
+        .stack
+        .iter()
+        .enumerate()
+        .map(|(pos, entry)| (entry.id, ObjectId(pos as u64)))
+        .collect();
     let mut trigger_firings = std::mem::take(&mut s.stack_trigger_firings);
     for (pos, entry) in s.stack.iter_mut().enumerate() {
+        if let StackEntryKind::TriggeredAbility {
+            trigger_event:
+                Some(GameEvent::BecomesTarget {
+                    targeter: Some(Targeter::Ability(targeter)),
+                    ..
+                }),
+            ..
+        } = &mut entry.kind
+        {
+            targeter.stack_entry = targeter
+                .stack_entry
+                .and_then(|placed| positions.get(&placed).copied());
+        }
         let original_id = entry.id;
         let canonical_id = ObjectId(pos as u64);
         entry.id = canonical_id;
@@ -10520,7 +11034,7 @@ pub(crate) fn driving_resources_non_decreasing_carried(
     // (d) CR 704.5g: veto a controller-side `damage_marked` INCREASE. OPPOSITE polarity to
     //     the consumables above — a creature whose total marked damage reaches its toughness is
     //     destroyed, so a board-growing loop that ALSO accrues damage on the controller's own
-    //     engine each cycle is self-terminating, not a sustainable CR 732.2a shortcut.
+    //     engine each cycle is self-terminating, not a sustainable CR 733.2a shortcut.
     //     `project_out_resources` zeroes `damage_marked` (invisible to strict loop-equality);
     //     this recovers the sign. Summed across the controller's battlefield permanents that
     //     lethal damage can destroy (damage is one scalar per object, no per-kind split);
@@ -10628,7 +11142,7 @@ mod tests {
     use crate::types::events::GameEvent;
     use crate::types::proposed_event::CounterCause;
 
-    /// CR 732.2a: the member bit set and the last-turn damage-history
+    /// CR 733.2a: the member bit set and the last-turn damage-history
     /// diagnostic share one carrier but stay independent: `ALL` keeps every
     /// member bit and leaves the diagnostic clear, the diagnostic constructor
     /// sets no member bits, and `or` propagates both.
@@ -10841,6 +11355,7 @@ mod tests {
     }
     use super::*;
     use crate::analysis::decision_template::ChoicePoint;
+    use crate::game::ability_scan::DefinitionPart;
     use crate::game::game_object::GameObject;
     use crate::types::ability::{AggregateFunction, TriggerDefinitionRef};
     use crate::types::actions::ReplacementAutoChoice;
@@ -10919,6 +11434,7 @@ mod tests {
                     )),
                     condition: None,
                     trigger_event: Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: source,
                         source_incarnation: incarnation,
                         target_incarnation: None,
@@ -11345,7 +11861,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: `project_out_resources` clears `damage_dealt_last_turn` BEFORE
+    /// CR 733.2a: `project_out_resources` clears `damage_dealt_last_turn` BEFORE
     /// `canonicalize_projected_recipient_relations` so erased last-turn records
     /// neither pollute canonical incarnation ranks nor add to
     /// `LOOP_DAMAGE_JOURNAL_VISITS`.
@@ -11636,6 +12152,7 @@ mod tests {
                         scope: PreventionScope::AllDamage,
                         damage_source_filter: None,
                         prevention_duration: None,
+                        lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                     }
                 } else {
                     Effect::SetTapState {
@@ -11857,7 +12374,7 @@ mod tests {
                 "{carrier:?}: strict, live against stale"
             );
 
-            // Relaxed comparator (CR 732.2a): raw and sampled.
+            // Relaxed comparator (CR 733.2a): raw and sampled.
             assert_eq!(
                 relaxed_in_every_shape(&live, &later),
                 [true; 2],
@@ -12588,6 +13105,7 @@ mod tests {
             let doll = battlefield_creature(&mut state, 22, 1);
             state.objects.get_mut(&doll).unwrap().incarnation = 7;
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: dealer,
                 source_incarnation: Some(3),
                 target_incarnation: None,
@@ -12938,6 +13456,7 @@ mod tests {
             panic!("recipient fixture must retain its damage carrier");
         };
         let second_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(20),
             source_incarnation: Some(3),
             target_incarnation: None,
@@ -13798,19 +14317,17 @@ mod tests {
         );
     }
 
-    /// Inflate one of the real 4p dumps through the PRODUCTION decoder — the same
-    /// chokepoint the server's `from_persisted` and WASM's `decode_restored_game_state`
-    /// funnel through, never a bare `GameState` decode.
-    fn dump_state(gz: &[u8]) -> GameState {
-        use std::io::Read;
-        let mut json = String::new();
-        flate2::read::GzDecoder::new(gz)
-            .read_to_string(&mut json)
-            .expect("fixture .json.gz must inflate to UTF-8 JSON");
+    fn dina_test_scenario() -> serde_json::Value {
+        let dump = include_bytes!("../../tests/fixtures/dina_conqueror_4p.json.gz");
         let mut envelope: serde_json::Value =
-            serde_json::from_str(&json).expect("dump envelope parses as JSON");
-        // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
+            serde_json::from_reader(flate2::read::GzDecoder::new(&dump[..])).unwrap();
         crate::types::game_state::record_captured_onsets(&mut envelope);
+        envelope
+    }
+
+    /// Drive both boards through the production persisted-state decoder.
+    fn dump_state(scenario: TestScenario) -> GameState {
+        let envelope = scenario();
         serde_json::from_value::<crate::types::game_state::PersistedGameState>(
             envelope["gameState"].clone(),
         )
@@ -13830,7 +14347,7 @@ mod tests {
         // CR 117.3d: at a priority window this policy always passes, so dispatch the pass instead
         // of enumerating the whole per-viewer candidate set to find it. This reproduces both halves
         // of the enumerator's hatch — its structural predicate and the submitter identity it
-        // authorizes (CR 723.5) — so this arm stays inside the subset that hatch asserts equivalent
+        // authorizes (CR 724.5) — so this arm stays inside the subset that hatch asserts equivalent
         // to a simulated pass; every other shape falls through below.
         if let WaitingFor::Priority { player } = state.waiting_for {
             if crate::game::priority::pass_priority_structurally_legal(state, player) {
@@ -13877,20 +14394,18 @@ mod tests {
 
     /// The two 4p dumps every row in this module drives with the GENERIC policy
     /// ([`dump_drive_one_beat`]: pass at `Priority`, else the first legal non-terminal action),
-    /// as `(name, gzip)` pairs.
+    /// with their named test scenarios.
     ///
     /// `fantastic_four_bounded_loop_4p.json.gz` is deliberately excluded: the generic policy
     /// never reaches its loop — it prefers `GameAction::SelectTargets` while that dump raises
     /// `GameAction::ChooseTarget` — so rows here would measure nothing on it. Its rows live in
     /// `tests/integration/fantastic_four_bounded_loop.rs`, with the drive policy it requires.
-    const TRACKED_DUMPS: [(&str, &[u8]); 2] = [
-        (
-            "dina",
-            include_bytes!("../../tests/fixtures/dina_conqueror_4p.json.gz"),
-        ),
+    type TestScenario = fn() -> serde_json::Value;
+    const TRACKED_DUMPS: [(&str, TestScenario); 2] = [
+        ("dina", dina_test_scenario),
         (
             "dellian",
-            include_bytes!("../../tests/fixtures/dellian_emblem_conqueror_4p.json.gz"),
+            crate::types::game_state::dellian_loop_test_scenario,
         ),
     ];
 
@@ -13969,7 +14484,7 @@ mod tests {
     }
 
     /// The projection's decision over the power / toughness / loyalty / defense family is
-    /// BOARD-INDEPENDENT, so a constant-magnitude monotone pump keeps its CR 732.2a certificate
+    /// BOARD-INDEPENDENT, so a constant-magnitude monotone pump keeps its CR 733.2a certificate
     /// whatever else shares the board.
     ///
     /// Four arms on the shipped Priest of Titania + Umbral Mantle loop: unmodified; with Drove
@@ -14417,7 +14932,7 @@ mod tests {
         oid
     }
 
-    /// CR 104.4b vs CR 732.2a: two byte-identical states must compare equal under
+    /// CR 104.4b vs CR 733.2a: two byte-identical states must compare equal under
     /// BOTH the strict equality and the resource-modulo equality.
     #[test]
     fn identical_states_equal_under_both_comparisons() {
@@ -14610,7 +15125,7 @@ mod tests {
         check(&four, &restamped, [four_reads, four_reads]);
     }
 
-    /// THE KEY DISCRIMINATOR (CR 732.2a vs CR 104.4b): same board but different
+    /// THE KEY DISCRIMINATOR (CR 733.2a vs CR 104.4b): same board but different
     /// life, mana, and counters must be **modulo-resources equal** (a beneficial
     /// loop point) yet **strictly unequal** (not a mandatory-draw loop). This is
     /// the entire reason the modulo comparison exists; reverting the resource
@@ -14644,11 +15159,11 @@ mod tests {
         );
         assert!(
             loop_states_equal_modulo_resources(&a, &b),
-            "same board with only monotone resources differing must be modulo-resources equal (CR 732.2a net-progress loop point)"
+            "same board with only monotone resources differing must be modulo-resources equal (CR 733.2a net-progress loop point)"
         );
     }
 
-    /// CR 107.14 + CR 732.2a: a repeated period spends its seat's energy once per repetition.
+    /// CR 107.14 + CR 733.2a: a repeated period spends its seat's energy once per repetition.
     #[test]
     fn advanced_by_sums_each_seats_energy() {
         let step = ResourceVector {
@@ -14744,7 +15259,7 @@ mod tests {
         );
         assert!(
             loop_states_cover_modulo_counter_growth(&a, &b),
-            "strict Generic charge growth (CR 122.1) must be covered (CR 732.2a)"
+            "strict Generic charge growth (CR 122.1) must be covered (CR 733.2a)"
         );
         let recurrence =
             |current: &GameState| resource_recurrence_covers(&a, current, PlayerId(0), None, None);
@@ -14950,8 +15465,11 @@ mod tests {
 
         let delta = ResourceVector::delta(&before, &after);
 
-        // Green mana index is 4 in WUBRG+C order.
-        assert_eq!(delta.mana[4], 1, "one green mana floated");
+        assert_eq!(
+            delta.mana[&(PlayerId(0), ManaType::Green)],
+            1,
+            "one green mana floated"
+        );
         assert_eq!(
             delta.life.get(&pid(1)).copied(),
             Some(-5),
@@ -15112,7 +15630,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: the modulo projection clears the step tally, so two positions
+    /// CR 733.2a: the modulo projection clears the step tally, so two positions
     /// that differ only in steps begun this turn compare equal there (the strict
     /// CR 104.4b comparator keeps them apart:
     /// `types::game_state::tests::strict_loop_equality_compares_the_step_tally`).
@@ -15208,7 +15726,7 @@ mod tests {
         );
     }
 
-    /// CR 611.3a + CR 732.2a: a "first activated ability … each turn" discount
+    /// CR 611.3a + CR 733.2a: a "first activated ability … each turn" discount
     /// (Professor Hojo) is one-time within the turn, so a period that SPENDS it
     /// must not compare modulo-equal to one that hasn't: a certificate over that
     /// period would repeat the one-time discount. The journal is projected to
@@ -15275,7 +15793,7 @@ mod tests {
         );
     }
 
-    /// CR 611.3a + CR 732.2a: a DORMANT first-activation modifier (Professor
+    /// CR 611.3a + CR 733.2a: a DORMANT first-activation modifier (Professor
     /// Hojo in hand) reads the whole turn's journal the moment it takes effect,
     /// so the journal is cost-relevant before it does. A (no earlier qualifying
     /// activation) and B (one) must compare UNEQUAL: once Hojo is cast, the
@@ -15839,7 +16357,7 @@ mod tests {
         }
     }
 
-    /// CR 119.1 + CR 732.2a: two drain-cycle points whose stacks hold the same life-gain
+    /// CR 119.1 + CR 733.2a: two drain-cycle points whose stacks hold the same life-gain
     /// trigger, differing only in the life TOTAL (and its projection) that trigger's firing
     /// event reports
     /// (CR 603.7c), must compare modulo-EQUAL. The reported total is the projected
@@ -15852,15 +16370,24 @@ mod tests {
     /// assertion to `false`.
     #[test]
     fn modulo_equal_ignores_a_carried_life_total_reading() {
-        use crate::types::events::GameEvent;
+        use crate::types::events::{
+            GameEvent, LifeChangePosition,
+            LifeChangePosition::{First, Later},
+        };
         use crate::types::game_state::StackEntryKind;
 
-        fn cycle_point(amount: i32, reported_total: i32) -> GameState {
+        /// Capture a loss at a given point in the turn.
+        fn cycle_point(
+            amount: i32,
+            reported_total: i32,
+            position: LifeChangePosition,
+        ) -> GameState {
             let mut state = GameState::new_two_player(7);
             state.players[1].life = reported_total;
             let mut entry = trigger_entry(1, 500, 0);
             if let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut entry.kind {
                 *trigger_event = Some(GameEvent::LifeChanged {
+                    position,
                     player_id: PlayerId(1),
                     amount,
                     new_total: crate::types::events::LifeTotalReading(Some(
@@ -15880,14 +16407,60 @@ mod tests {
         }
 
         assert!(
-            loop_states_equal_modulo_resources(&cycle_point(-1, 199), &cycle_point(-1, 198)),
+            loop_states_equal_modulo_resources(
+                &cycle_point(-1, 199, Later),
+                &cycle_point(-1, 198, Later)
+            ),
             "two drain cycles differing only in the life total their firing event reports \
-             must stay modulo-equal (CR 732.2a), or the loop is never certified"
+             must stay modulo-equal (CR 733.2a), or the loop is never certified"
         );
         assert!(
-            !loop_states_equal_modulo_resources(&cycle_point(-1, 199), &cycle_point(-2, 198)),
+            !loop_states_equal_modulo_resources(
+                &cycle_point(-1, 199, Later),
+                &cycle_point(-2, 198, Later)
+            ),
             "a different life-change amount is a real difference in the period and must \
              still compare UNEQUAL"
+        );
+        assert!(!loop_states_equal_modulo_resources(
+            &cycle_point(-1, 199, First),
+            &cycle_point(-1, 199, Later)
+        ));
+    }
+
+    /// CR 104.4b + CR 113.7a: a becomes-target trigger names the ability that targeted by its
+    /// stack id, which is fresh each period. It follows that entry to its position: the same
+    /// shape compares equal, and naming a different entry does not.
+    #[test]
+    fn modulo_equal_follows_a_becomes_target_trigger_to_the_entry_that_targeted() {
+        use crate::types::events::AbilityTargeter;
+
+        let point = |first: u64, named: u64| {
+            let mut state = GameState::new_two_player(7);
+            state.stack.push_back(trigger_entry(first, 500, 0));
+            state.stack.push_back(trigger_entry(first + 1, 500, 0));
+            let mut ward = trigger_entry(first + 2, 501, 1);
+            if let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut ward.kind {
+                *trigger_event = Some(GameEvent::BecomesTarget {
+                    target: TargetRef::Object(ObjectId(501)),
+                    source_id: ObjectId(500),
+                    source_controller: PlayerId(0),
+                    targeter: Some(Targeter::Ability(AbilityTargeter {
+                        kind: crate::types::ability::StackAbilityKind::Triggered,
+                        stack_entry: Some(ObjectId(named)),
+                    })),
+                });
+            }
+            state.stack.push_back(ward);
+            state
+        };
+        assert!(
+            loop_states_equal_modulo_resources(&point(10, 10), &point(20, 20)),
+            "each period's ward trigger names the lower ability"
+        );
+        assert!(
+            !loop_states_equal_modulo_resources(&point(10, 10), &point(20, 21)),
+            "a ward trigger naming the other ability counters something else"
         );
     }
 
@@ -16278,6 +16851,7 @@ mod tests {
             unreachable!("the cover rig builds triggered entries");
         };
         *trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             source_incarnation: Some(3),
             target_incarnation: None,
@@ -16540,10 +17114,10 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: a FORCED target is not a game choice, so the mint must NOT publish a
+    /// CR 733.2a: a FORCED target is not a game choice, so the mint must NOT publish a
     /// decision point for it.
     ///
-    /// CR 732.2a describes a shortcut as "a sequence of game choices, for all players"; a
+    /// CR 733.2a describes a shortcut as "a sequence of game choices, for all players"; a
     /// published `DecisionPoint` stands for one such choice. When exactly one legal assignment
     /// exists, the announcing player makes none — `triggers::prepare_trigger_targets` routes
     /// this predicate's `Ok(Some(..))` straight to `AutoAssigned`, so no
@@ -16560,7 +17134,7 @@ mod tests {
     /// implementation keyed on "is this a 2-player game" passes (a) and (b) and FAILS (a′).
     ///
     /// REVERT-PROBE (delete the `forced_unique_targeting` withhold from
-    /// `entry_publishes_pin_slots`): the row FLIPS TO FAILING at arm (a) — "CR 732.2a: no
+    /// `entry_publishes_pin_slots`): the row FLIPS TO FAILING at arm (a) — "CR 733.2a: no
     /// choice is made here, so nothing is published". (a′) and (c) assert the SAME withhold
     /// on two further boards; (a) panics first, so each carries its own reach-guard instead.
     ///
@@ -16602,7 +17176,7 @@ mod tests {
         );
         assert!(
             entry_publishes_pin_slots(&c2, &c2.stack[2], PlayerId(0)).is_none(),
-            "CR 732.2a: no choice is made here, so nothing is published — and a mandatory \
+            "CR 733.2a: no choice is made here, so nothing is published — and a mandatory \
              drain has no CR 603.5 gate to publish either"
         );
         assert!(
@@ -16690,11 +17264,11 @@ mod tests {
     /// CR 119.3 — **WITHHOLDING A FORCED ANNOUNCEMENT FROM THE SCHEMA DOES NOT UNCHARGE ITS
     /// VICTIM: the bound is the SAME whether or not the point is published.**
     ///
-    /// The sibling row above asserts the CR 732.2a WITHHOLD (a forced announcement is not a
+    /// The sibling row above asserts the CR 733.2a WITHHOLD (a forced announcement is not a
     /// game choice, so no decision point is published). Deriving the charged slots and
     /// `PeriodicDelta::victim_slot` from the published point set would drop the forced victim
     /// out of every charge's reach, leaving it the bare `observed_life_loss` and GROWING the
-    /// bound — an offer declaring more repetitions legal than CR 732.2a permits, on the very
+    /// bound — an offer declaring more repetitions legal than CR 733.2a permits, on the very
     /// operator that proves the proposal "may be legally taken based on the current game
     /// state".
     ///
@@ -16753,7 +17327,7 @@ mod tests {
     /// REVERT-PROBE: RE-CONFLATE the two questions inside the charging mint — add
     /// `.filter(|t| t.announcement == TargetAnnouncement::Chosen)` to
     /// `game::engine::bounded_cycle_charged_targets_for_window`, which is precisely "charge
-    /// only what CR 732.2a publishes". The forced arm then charges NOTHING and the row FLIPS
+    /// only what CR 733.2a publishes". The forced arm then charges NOTHING and the row FLIPS
     /// TO FAILING at arm (A)'s first victim-set assertion: `[]` where `[PlayerId(1)]` is
     /// required. Arm (B) is not separately probed because (A) panics first; it carries its
     /// own exact-value assertion instead.
@@ -16814,7 +17388,7 @@ mod tests {
         // ── REACH-GUARDS: the two arms really are the withheld/published pair ────────────
         assert!(
             stack_pin_slots(&forced, PlayerId(0)).is_empty(),
-            "REACH-GUARD: the 2p arm's announcement must still be WITHHELD (CR 732.2a — one \
+            "REACH-GUARD: the 2p arm's announcement must still be WITHHELD (CR 733.2a — one \
              legal assignment is no game choice). Without this the row would be satisfied by \
              re-publishing the forced point, which is the change the sibling row forbids"
         );
@@ -16876,7 +17450,7 @@ mod tests {
             let uncharged_bound = bound_with(&delta, &forced, &[]);
             assert_eq!(
                 forced_bound, chosen_bound,
-                "{label}: CR 704.5a — the bound must not move because CR 732.2a declined to \
+                "{label}: CR 704.5a — the bound must not move because CR 733.2a declined to \
                  publish the announcement as a game choice. The victim loses the life either \
                  way; who chose the target is not an input to how much is lost"
             );
@@ -16954,7 +17528,7 @@ mod tests {
         frame
     }
 
-    /// CR 119.3 + CR 732.2a — **a slot ANNOUNCED TWICE in one window is charged the UNION of
+    /// CR 119.3 + CR 733.2a — **a slot ANNOUNCED TWICE in one window is charged the UNION of
     /// its legal sets, not the first frame's.**
     ///
     /// The two mints agree on WHICH entries the cycle accepts (both read `entry_announces`)
@@ -17300,7 +17874,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2c + CR 115.1 + CR 732.2a — **an announcement the PROPOSER does not make is
+    /// CR 601.2c + CR 115.1 + CR 733.2a — **an announcement the PROPOSER does not make is
     /// withheld from the schema and charged all the same, on all THREE of CR 601.2c's axes.**
     ///
     /// `TargetAnnouncement` answers "is announcing this a game choice the proposer makes".
@@ -18283,6 +18857,7 @@ mod tests {
         let grown = ObjectId(702);
         let incarnation = current.objects[&grown].incarnation;
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: grown,
             source_incarnation: Some(incarnation),
             target_incarnation: None,
@@ -18364,6 +18939,7 @@ mod tests {
                     )),
                     condition: None,
                     trigger_event: Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: target,
                         source_incarnation: Some(stamp),
                         target_incarnation: None,
@@ -18503,7 +19079,7 @@ mod tests {
     }
 
     /// The cover admits inert growth beside a permanent gated on a delegating hole condition;
-    /// whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn object_growth_adv3_delegating_hole_reaches_firewall() {
         use crate::types::ability::{
@@ -18526,7 +19102,7 @@ mod tests {
     }
 
     /// The cover admits inert growth beside an `untap all creatures` body and beside a
-    /// class-reading pump alike; whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// class-reading pump alike; whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn object_growth_adv5_relaxed_settap_body_covers() {
         use crate::types::ability::{
@@ -18551,7 +19127,7 @@ mod tests {
     }
 
     /// The cover admits inert growth beside an `EachSourceDealsDamage` body over creatures;
-    /// whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn object_growth_adv6_each_source_damage_body_vetoes() {
         use crate::types::ability::{
@@ -18910,7 +19486,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2f + CR 732.2a: the veto inspects BOTH compared frames. `object_content_eq`
+    /// CR 601.2f + CR 733.2a: the veto inspects BOTH compared frames. `object_content_eq`
     /// OMITS static definitions, so a projected-reading cost modifier installed only on the
     /// CURRENT frame — the shape a modifier that lands on the settled board after the prior
     /// sample takes — is invisible to a prior-only scan while the cumulative journal still
@@ -18957,7 +19533,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2f + CR 732.2a: the veto is the OBSERVED journal value, not the modifier's
+    /// CR 601.2f + CR 733.2a: the veto is the OBSERVED journal value, not the modifier's
     /// presence. A real Blaster Hulk's self-spell reduction opts into Hand and Library
     /// (`self_spell_cost_mod_active_zones`), so it FUNCTIONS while its card sits uncast in hand
     /// (CR 113.6). A period that pays no energy reads the same journal on both frames, so its
@@ -19023,7 +19599,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2f + CR 732.2a: the period tie is NOT a "the source must cast itself" carve-out.
+    /// CR 601.2f + CR 733.2a: the period tie is NOT a "the source must cast itself" carve-out.
     /// Rakdos, Lord of Riots — "Creature spells you cast cost {1} less to cast for each 1 life
     /// your opponents have lost this turn." — is a PRINTED battlefield reducer that prices
     /// ANOTHER spell off a projected per-turn journal (`LifeLost { Opponent, Sum }`,
@@ -19078,7 +19654,7 @@ mod tests {
     }
 
     /// The cover admits growth beside a non-grown permanent with an activated class-reading pump;
-    /// whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn object_growth_r_f_sibling_reading_ability_rejects() {
         use crate::types::ability::{AbilityDefinition, AbilityKind};
@@ -19112,7 +19688,7 @@ mod tests {
         );
     }
 
-    // ---- P2 (CR 732.2a): the firewall DESCENDS Token/Mana bodies (LoopFirewall) ----
+    // ---- P2 (CR 733.2a): the firewall DESCENDS Token/Mana bodies (LoopFirewall) ----
 
     /// CR 602.2a: an ability that gates on its OWN per-turn activation count
     /// (Dragon Whelp's "activated four or more times this turn") must keep that
@@ -19462,7 +20038,7 @@ mod tests {
 
     /// The instruction-boundary marks index the zone-change ledger, which the
     /// projection clears; two periods of a loop that passes an instruction
-    /// boundary differ only in them (CR 732.2a).
+    /// boundary differ only in them (CR 733.2a).
     #[test]
     fn project_out_resources_clears_instruction_boundary_marks() {
         let mut state = GameState::new_two_player(7);
@@ -19528,7 +20104,7 @@ mod tests {
     }
 
     /// The cover admits growth beside a non-grown permanent with a spell-kind class-reading pump;
-    /// whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn object_growth_r_s5_non_activated_ability_kind_rejects() {
         use crate::types::ability::{AbilityDefinition, AbilityKind};
@@ -19814,7 +20390,7 @@ mod tests {
         );
     }
 
-    /// CR 613.1f + CR 732.2a: Skycat Sovereign's "This creature gets +1/+1 for each other creature
+    /// CR 613.1f + CR 733.2a: Skycat Sovereign's "This creature gets +1/+1 for each other creature
     /// you control with flying." counts a grown flyer by its flying, so the flyer stays not inert;
     /// Crusader of Odric's "Crusader of Odric's power and toughness are each equal to the number of
     /// creatures you control." counts it by its type alone, which leaves its flying unread.
@@ -19868,7 +20444,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: a body reads what the mode its veto scans it in reads; a fixed self pump reads
+    /// CR 733.2a: a body reads what the mode its veto scans it in reads; a fixed self pump reads
     /// nothing only where the loop firewall descends into it, so a replacement's body and a
     /// `Conservative` definition read every object.
     #[test]
@@ -19998,7 +20574,7 @@ mod tests {
         };
         assert_eq!(read(&damaged(801)), (true, false));
         assert_eq!(read(&damaged(800)), (false, false));
-        // CR 111.1 / CR 704.5g / CR 732.2a: an object minted during the period enters with
+        // CR 111.1 / CR 704.5g / CR 733.2a: an object minted during the period enters with
         // damage, but did not exist in `prior`. It is growth, not a spent driving resource,
         // so both carried and uncarried readings exclude its entry damage.
         assert_eq!(read(&minted_damaged(802)), (true, true));
@@ -20243,7 +20819,7 @@ mod tests {
         crate::game::play_trace::install_plays_for_tests(current, &seat(current_plays));
     }
 
-    /// CR 732.2a: the cover judges the board, not the plays that made it — the period comes from
+    /// CR 733.2a: the cover judges the board, not the plays that made it — the period comes from
     /// the confirmer — so two frames whose traces record different casts still cover.
     #[test]
     fn fodder_cover_ignores_play_traces() {
@@ -20265,7 +20841,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: the equality gate likewise ignores the recorded plays.
+    /// CR 733.2a: the equality gate likewise ignores the recorded plays.
     #[test]
     fn loop_states_equal_ignores_play_traces() {
         use crate::game::play_trace::PlayLocus::Cast;
@@ -20283,7 +20859,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: two frames whose traces record different abilities of one source still cover.
+    /// CR 733.2a: two frames whose traces record different abilities of one source still cover.
     #[test]
     fn fodder_cover_ignores_heterogeneous_activation_traces() {
         use crate::game::play_trace::PlayLocus::Activate;
@@ -20304,7 +20880,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: a trace of two plays against one of a single play still covers.
+    /// CR 733.2a: a trace of two plays against one of a single play still covers.
     #[test]
     fn fodder_cover_trigger_driven_context_three_sided() {
         use crate::game::play_trace::PlayLocus::{Activate, Mana};
@@ -20325,7 +20901,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: the equality gate ignores a trace on one side only.
+    /// CR 733.2a: the equality gate ignores a trace on one side only.
     #[test]
     fn loop_states_equal_trigger_driven_context_three_sided() {
         use crate::game::play_trace::PlayLocus::Activate;
@@ -20343,35 +20919,7 @@ mod tests {
         );
     }
 
-    // ─────── CR 732.2a: persistent-axis collapse routing + δ + partition ───────
-
-    /// CR 119.3: `life_growth_is_observed` reads a per-event life observer — a `LifeGained` trigger
-    /// or a `GainLife` replacement — and nothing of the counter class.
-    #[test]
-    fn life_growth_is_observed_reads_life_observers_only() {
-        use crate::types::ability::{ReplacementDefinition, TriggerDefinition};
-        use crate::types::triggers::TriggerMode;
-
-        let observed_with = |set: fn(&mut GameObject)| {
-            let mut state = GameState::new_two_player(7);
-            let id = bf_object(&mut state, 100);
-            set(state.objects.get_mut(&id).unwrap());
-            life_growth_is_observed(&state)
-        };
-
-        assert!(!observed_with(|o| o.trigger_definitions =
-            vec![TriggerDefinition::new(TriggerMode::ChangesZone)].into()));
-        assert!(observed_with(|o| o.trigger_definitions =
-            vec![TriggerDefinition::new(TriggerMode::LifeGained)].into()));
-        assert!(!observed_with(|o| o.trigger_definitions =
-            vec![TriggerDefinition::new(TriggerMode::CounterAdded)].into()));
-        assert!(observed_with(|o| o.replacement_definitions =
-            vec![ReplacementDefinition::new(ReplacementEvent::GainLife)]
-                .into()));
-        assert!(!observed_with(|o| o.replacement_definitions =
-            vec![ReplacementDefinition::new(ReplacementEvent::AddCounter)]
-                .into()));
-    }
+    // ─────── CR 733.2a: persistent-axis collapse routing + δ + partition ───────
 
     /// CR 603.2 + CR 603.2c: Syr Konrad, the Grim ("... or a creature card is put into a graveyard
     /// from anywhere other than the battlefield, ...") matches a Grizzly Bears moved from its
@@ -20462,6 +21010,7 @@ mod tests {
         let flip = GameEvent::CoinFlipped {
             player_id: p0,
             won: true,
+            reading: None,
         };
         assert!(fires(minotaur, wins, flip), "reach: the win trigger fires");
         assert!((1..=20).all(|face| !fires(minotaur, wins, roll(p0, face))));
@@ -20514,7 +21063,7 @@ mod tests {
         );
     }
 
-    /// CR 120.2a + CR 120.2b + CR 732.2a: two frames that differ only in a creature's damage-kind
+    /// CR 120.2a + CR 120.2b + CR 733.2a: two frames that differ only in a creature's damage-kind
     /// latch compare equal unless something reads dealt damage: Ruric Thar, Magecrusher ("Ruric
     /// Thar has hexproof as long as they haven't dealt combat damage yet.") reads the combat kind,
     /// Karakyk Guardian ("This creature has hexproof as long as it hasn't dealt damage yet.") any.
@@ -20733,7 +21282,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: `counter_is_beneficial_materializable` is the wildcard-free
+    /// CR 733.2a: `counter_is_beneficial_materializable` is the wildcard-free
     /// partition — Generic / +1/+1 / loyalty / defense are materializable; every harmful /
     /// duration / SBA-gating counter is NOT. REVERT-PROBE: flip the `{Plus1Plus1, Loyalty,
     /// Defense}` arms to false ⇒ the beneficial rows flip (the probe-proven +1/+1 / loyalty /
@@ -20799,25 +21348,6 @@ mod tests {
             vec![(cid, CounterType::Plus1Plus1, 2)],
             "captures the +2 per-cycle +1/+1 growth"
         );
-    }
-
-    /// A battlefield permanent carrying ONE `TriggerMode::Phase` trigger whose step
-    /// (`Phase::End`) the state is NOT in — the "phase-gated observer" population.
-    /// CR 500.1: phases and steps proceed in a fixed order, so a window
-    /// that provably never leaves `PreCombatMain` never reaches this trigger's step.
-    fn phase_gated_observer_board(condition: crate::types::ability::TriggerCondition) -> GameState {
-        use crate::types::ability::TriggerDefinition;
-        use crate::types::triggers::TriggerMode;
-
-        let mut state = GameState::new_two_player(7);
-        state.phase = Phase::PreCombatMain;
-        let id = bf_object(&mut state, 100);
-        state.objects.get_mut(&id).unwrap().trigger_definitions =
-            vec![TriggerDefinition::new(TriggerMode::Phase)
-                .phase(Phase::End)
-                .condition(condition)]
-            .into();
-        state
     }
 
     // -----------------------------------------------------------------------
@@ -20995,7 +21525,7 @@ mod tests {
         );
     }
 
-    /// CR 704.5a / CR 704.5c / CR 104.3c + CR 121.4 + CR 732.2a: the bound's conventions,
+    /// CR 704.5a / CR 704.5c / CR 104.3c + CR 121.4 + CR 733.2a: the bound's conventions,
     /// case by case. Every case names the WRONG implementation it kills, so this row is a
     /// battery of discriminators rather than one assertion repeated.
     ///
@@ -21125,7 +21655,7 @@ mod tests {
         }
         // (h) the PROPOSER at life 3 losing 1/cycle ⇒ N <= 3. Kills the deleted
         //     `p == proposer => unbounded` special case: `net_progress_for` reads only the
-        //     proposer's mana and life, so it cannot see this at all.
+        //     proposer's life, never the bound it sets.
         assert!(bound_with(&life_loss_delta(&[(0, 1)]), &bound_board(&[3, 40]), &[]) <= 3);
         // (i) the PROPOSER gaining 3 poison/cycle from 0 ⇒ N <= 4. Same defect on the axis
         //     `net_progress_for` is entirely blind to.
@@ -21250,7 +21780,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a + CR 704.5a: **the relief's lemma guard, both ends of the class.** The bound
+    /// CR 733.2a + CR 704.5a: **the relief's lemma guard, both ends of the class.** The bound
     /// reaches the first crossing only when the crossing is unique; a board where two seats
     /// cross together admits two eliminations at the relieved count, and the reduction refuses
     /// it. The three arms are the same board shape with the second seat's life moved, so the
@@ -21296,12 +21826,12 @@ mod tests {
         );
         assert!(
             apart.players[2].life as i64 - n > 0,
-            "CR 732.2a: every OTHER consumed seat is still strictly inside its threshold at \
+            "CR 733.2a: every OTHER consumed seat is still strictly inside its threshold at \
              the relieved count — one crossing, and it is the last one"
         );
     }
 
-    /// CR 704.5a + CR 732.2a: **the reduction names the seat its final iteration spends, and
+    /// CR 704.5a + CR 733.2a: **the reduction names the seat its final iteration spends, and
     /// the iteration.** The relief is licensed BY there being exactly one seat at the strict
     /// floor, so the argmin is a fact the reduction has already established; publishing it
     /// beside the count is reading it out rather than deriving it a second time.
@@ -21346,7 +21876,7 @@ mod tests {
         assert_eq!(b.count, 11);
         assert_eq!(
             b.predicted_departure, None,
-            "CR 732.2a: at a refused relief every consumed seat is strictly inside its \
+            "CR 733.2a: at a refused relief every consumed seat is strictly inside its \
              threshold, so naming one would predict a departure that does not happen"
         );
         assert!(
@@ -21378,7 +21908,7 @@ mod tests {
         );
         assert!(
             second.players[1].life as i64 - i64::from(c.count) > 0,
-            "CR 732.2a: the seat NOT named is still strictly inside its threshold there"
+            "CR 733.2a: the seat NOT named is still strictly inside its threshold there"
         );
 
         // ⓓ nothing consumed at all: there is no count to predict against, so the whole
@@ -21599,6 +22129,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let points = [seat_point(&slot, &[0, 1])];
         let observed = seat_schedule_declaration(&[(&slot, &[1])]);
@@ -21801,6 +22332,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let points = [seat_point(&slot, &[0, 1])];
         let observed = seat_schedule_declaration(&[(&slot, &[1])]);
@@ -21886,6 +22418,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             dipping.seat_life_charge,
@@ -21950,6 +22483,7 @@ mod tests {
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
                 zero_lifetimes: Vec::new(),
+                ..Default::default()
             };
             let DeclaredLifeCharge { net, dip } = nth_charge(
                 &period,
@@ -22054,6 +22588,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let swap_points = [seat_point(&s1, &[0, 1]), seat_point(&s2, &[0, 1])];
         let swap_observed = seat_schedule_declaration(&[(&s1, &[0]), (&s2, &[1])]);
@@ -22120,6 +22655,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let away = seat_schedule_declaration(&[(&g, &[1])]);
         let kept = seat_schedule_declaration(&[(&g, &[0])]);
@@ -22167,6 +22703,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             nth_charge(&even, p0, None, None, &[], 0, &board, ChargeBound::Ceiling),
@@ -22229,6 +22766,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let landing_points = [seat_point(&s1, &[0, 1]), seat_point(&s2, &[1])];
         let both_on_p1 = seat_schedule_declaration(&[(&s1, &[1]), (&s2, &[1])]);
@@ -22281,6 +22819,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             leaving.declarable_victims,
@@ -22331,6 +22870,7 @@ mod tests {
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
                 zero_lifetimes: Vec::new(),
+                ..Default::default()
             }
         };
         let charge = |period: &PeriodicDelta| {
@@ -22347,11 +22887,11 @@ mod tests {
         assert_eq!(
             charge(&open),
             DeclaredLifeCharge { net: 4, dip: 4 },
-            "CR 732.2a: a withheld slot that could name another seat lands on P1 as well"
+            "CR 733.2a: a withheld slot that could name another seat lands on P1 as well"
         );
     }
 
-    /// CR 732.2a + CR 704.5a: **the relief is licensed by uniqueness alone, at any magnitude.**
+    /// CR 733.2a + CR 704.5a: **the relief is licensed by uniqueness alone, at any magnitude.**
     /// The repetition budget belongs to the producer that offers, so a crossing landing exactly
     /// ON it is still this reduction's own measurement. Both legs derive their lives from the
     /// constant.
@@ -22391,7 +22931,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: **no living seat is consumed ⇒ this reduction measured no threshold**, and
+    /// CR 733.2a: **no living seat is consumed ⇒ this reduction measured no threshold**, and
     /// says so as an absence rather than as a count a consumer has to recognize. Paired with the
     /// same board carrying one consumed seat, so the absence is a property of the delta rather
     /// than a function that could not answer on this board.
@@ -22464,8 +23004,8 @@ mod tests {
         );
     }
 
-    /// **V4** — CR 119.3 + CR 732.2a: **the REACH term charges a slot to a seat it can name
-    /// but was not observed naming.** CR 732.2a describes a sequence that "may be legally
+    /// **V4** — CR 119.3 + CR 733.2a: **the REACH term charges a slot to a seat it can name
+    /// but was not observed naming.** CR 733.2a describes a sequence that "may be legally
     /// taken", so every legal declaration must fit the bound, not only the one the window saw.
     ///
     /// The board is V1's with P2 starved to 2 life. P2 carries NO observed loss at all and the
@@ -22493,7 +23033,7 @@ mod tests {
         assert_eq!(
             bound_with(&delta, &starved, &charges),
             2,
-            "CR 732.2a: the declaration may re-aim this slot at P2 in every repetition, so \
+            "CR 733.2a: the declaration may re-aim this slot at P2 in every repetition, so \
              P2 is charged the slot's magnitude over its own headroom of 1 — and P2 is not \
              the seat the window saw the slot aim at"
         );
@@ -22566,7 +23106,7 @@ mod tests {
     /// published as the single iteration that crossing takes. `max` would charge 1 per period
     /// and publish 2 — a proposal whose FIRST iteration takes P1 from 2 to 0 with a SECOND
     /// still declared, i.e. a MID-sequence elimination (CR 704.5a) and exactly the conditional
-    /// action CR 732.2a forbids.
+    /// action CR 733.2a forbids.
     ///
     /// The AIMED sibling is the class BOUNDARY rather than a second verdict: with the aim
     /// settled on P1 the observed 1 IS the slot, the subtraction removes it, and 2 is the
@@ -22745,7 +23285,7 @@ mod tests {
         assert_eq!(
             delta.worst_seat_life_loss(),
             frame_wise.worst_seat_life_loss(),
-            "CR 732.2a: over ONE leg the negative-part sum IS the clamped endpoint fold"
+            "CR 733.2a: over ONE leg the negative-part sum IS the clamped endpoint fold"
         );
 
         let charges =
@@ -23157,11 +23697,6 @@ mod tests {
         ReplacementDefinition::new(ReplacementEvent::AddCounter)
             .quantity_modification(QuantityModification::DOUBLE)
     }
-    fn floating_life_doubler_def() -> crate::types::ability::ReplacementDefinition {
-        use crate::types::ability::{QuantityModification, ReplacementDefinition};
-        ReplacementDefinition::new(ReplacementEvent::GainLife)
-            .quantity_modification(QuantityModification::DOUBLE)
-    }
     /// One bare battlefield permanent so a `false` verdict is never "the board was empty".
     fn two_player_board_with_one_bare_permanent() -> GameState {
         let mut state = GameState::new_two_player(7);
@@ -23223,30 +23758,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn floating_life_doubler_must_be_observed() {
-        // The cover's rejection of floating LIFE defs is a life-class gate in
-        // game/replacement.rs, NOT the firewall. This row measures the FIREWALL on the life axis.
-        let quiet = two_player_board_with_one_bare_permanent();
-        assert_only_the_life_replacement_half_can_speak(&quiet);
-        assert!(
-            !life_growth_is_observed(&quiet),
-            "f7-1c-neg: a quiet board must NOT observe life growth"
-        );
-        let mut board = two_player_board_with_one_bare_permanent();
-        install_board_replacement(&mut board, 300, floating_life_doubler_def());
-        assert!(
-            life_growth_is_observed(&board),
-            "f7-1c-pos: the same def object-attached is observed"
-        );
-        let mut floating = two_player_board_with_one_bare_permanent();
-        install_floating_replacement(&mut floating, floating_life_doubler_def());
-        assert!(
-            life_growth_is_observed(&floating),
-            "F7-1c: a GainLife doubler in pending_damage_replacements MUST be observed"
-        );
-    }
-
     /// ★ THE ANTI-BLANKET DISCRIMINATOR. A fix that greens 1a/1b/1c by making the walk
     /// unconditionally `true` reds THIS row. Without it the three rows above are satisfiable by
     /// `fn ..._is_observed(_) -> bool { true }`.
@@ -23260,16 +23771,14 @@ mod tests {
         );
         assert!(
             !board_has_active_replacement_among(&off_axis, &[ReplacementEvent::CreateToken])
-                && !board_has_active_replacement_among(&off_axis, &[ReplacementEvent::AddCounter])
-                && !life_growth_is_observed(&off_axis),
+                && !board_has_active_replacement_among(&off_axis, &[ReplacementEvent::AddCounter]),
             "f7-2a: a floating Draw replacement is not an observer on ANY growth axis"
         );
         // (b) CROSS-AXIS DISCIPLINE: a floating token doubler must not move the counter/life axes.
         let mut token_only = two_player_board_with_one_bare_permanent();
         install_floating_replacement(&mut token_only, floating_token_doubler_def());
         assert!(
-            !board_has_active_replacement_among(&token_only, &[ReplacementEvent::AddCounter])
-                && !life_growth_is_observed(&token_only),
+            !board_has_active_replacement_among(&token_only, &[ReplacementEvent::AddCounter]),
             "f7-2b: the floating union must preserve the family's axis discipline"
         );
         // (c) LIVENESS GATE mirrors production: find_applicable_replacements skips `is_consumed`.
@@ -23569,35 +24078,11 @@ mod tests {
         );
     }
 
-    /// Asserts every conjunct of [`life_growth_is_observed`] EXCEPT the replacement half is
-    /// silent, so the row's verdict is attributable to that half alone.
-    fn assert_only_the_life_replacement_half_can_speak(state: &GameState) {
-        use crate::types::triggers::TriggerEventKey;
-        assert!(
-            !fire_time_conditions_read_projected_resource(state)
-                && !state.stack.iter().any(stack_entry_reads_projected_resource)
-                && !board_has_keyed_trigger(state, &TriggerEventKey::LifeChanged),
-            "reach-guard: the reader and trigger halves must be quiet, or the row below is not \
-             measuring the replacement half"
-        );
-    }
-
     /// LIFE AXIS — the SelfRef exclusion, as a matched pair one FIELD apart.
     ///
-    /// PREMISE (structural, verified in-tree): a life gain's subject is a PLAYER (CR 119.3), so
-    /// `ProposedEvent::LifeGain`'s `affected_object_id()` returns `None` and
-    /// `game::replacement`'s `replacement_valid_card_matches` falls to `.unwrap_or(false)`. A
-    /// `valid_card: SelfRef` `GainLife` definition therefore CANNOT match any life gain — DEV-PROBE
-    /// (development-time instrumentation, NOT reproduced by this row): such a `Times{2}` on the
-    /// board leaves 20→21, the byte-identical unfiltered def gives 20→22. What THIS row proves is
-    /// the predicate-level consequence, which is the part that must not regress. Counting such a
-    /// def as an observer was a pure false positive.
-    ///
-    /// CARD-CENSUS (`jq` over `card-data.json`, `.replacements[] | select(.event=="GainLife")`
-    /// grouped by `valid_card`; the file is gitignored and absent from a fresh worktree — run
-    /// `./scripts/gen-card-data.sh` first): every `GainLife` replacement definition carries
-    /// `valid_card: null`, so the excluded shape has no real-card population; this row pins the
-    /// rule, not a live card.
+    /// CR 119.3: a life loss's subject is a PLAYER, so `ProposedEvent::LifeLoss`'s
+    /// `affected_object_id()` is `None` and a `valid_card: SelfRef` `LoseLife` definition cannot
+    /// match it, while the same unfiltered definition can.
     ///
     /// REVERT PROBES (both required — one alone is satisfiable by a constant):
     /// - drop the `valid_card == SelfRef` exclusion in `board_has_active_replacement_among` ⇒ the
@@ -23610,7 +24095,7 @@ mod tests {
 
         let board_with = |valid_card: Option<TargetFilter>| {
             let mut state = GameState::new_two_player(7);
-            let mut def = ReplacementDefinition::new(ReplacementEvent::GainLife)
+            let mut def = ReplacementDefinition::new(ReplacementEvent::LoseLife)
                 .quantity_modification(QuantityModification::DOUBLE);
             if let Some(filter) = valid_card {
                 def = def.valid_card(filter);
@@ -23620,49 +24105,27 @@ mod tests {
             // filter's verdict and not a fixture that silently dropped its def.
             assert_eq!(
                 functioning_board_replacement_defs(&state)
-                    .filter(|(_, _, d)| d.event == ReplacementEvent::GainLife)
+                    .filter(|(_, _, d)| d.event == ReplacementEvent::LoseLife)
                     .count(),
                 1,
-                "reach-guard: one functioning battlefield `GainLife` replacement is installed"
+                "reach-guard: one functioning battlefield `LoseLife` replacement is installed"
             );
-            assert_only_the_life_replacement_half_can_speak(&state);
-            life_growth_is_observed(&state)
+            board_has_active_replacement_among(&state, &[ReplacementEvent::LoseLife])
         };
 
         assert!(
             !board_with(Some(TargetFilter::SelfRef)),
-            "SELFREF-FALSE: a board whose only life observer is a `valid_card: SelfRef` \
-             `GainLife` doubler does NOT observe life growth — `ProposedEvent::LifeGain` has no \
-             affected object, so that definition can never match a life gain"
+            "SELFREF-FALSE: a `valid_card: SelfRef` `LoseLife` replacement is not active on a \
+             life loss, which has no affected object"
         );
         assert!(
             board_with(None),
-            "UNFILTERED-TRUE: the SAME definition with `valid_card: None` (the field value all 22 \
-             real `GainLife` replacements share) DOES observe life growth. Without this half, excluding \
-             replacements unconditionally would still pass the row above"
+            "UNFILTERED-TRUE: the SAME definition with `valid_card: None` is active. Without this \
+             half, excluding replacements unconditionally would still pass the row above"
         );
     }
 
-    /// `life_growth_is_observed` keeps the unproven loop window, so a phase-unreachable life
-    /// observer still reads OBSERVED.
-    #[test]
-    fn observedness_callers_literal_expectation() {
-        use crate::types::ability::TriggerCondition;
-
-        // A PROJECTED (life) observer gated on a step the state is not in.
-        let projected = phase_gated_observer_board(TriggerCondition::GainedLife { minimum: 1 });
-        assert_eq!(projected.phase, Phase::PreCombatMain);
-        assert!(
-            life_growth_is_observed(&projected),
-            "G6-1: the life router must stay byte-identical for the same reason"
-        );
-
-        // PAIRED NEGATIVE: a board with no observer at all reports NOT observed.
-        let benign = GameState::new_two_player(7);
-        assert!(!life_growth_is_observed(&benign));
-    }
-
-    /// CR 732.2a — `PeriodicDelta` rides `WaitingFor::LoopShortcut` over the wire, so the
+    /// CR 733.2a — `PeriodicDelta` rides `WaitingFor::LoopShortcut` over the wire, so the
     /// whole payload must survive `serde_json`. TWO map-key hazards, both real: a
     /// `ResourceVector.counters` key is the `(CounterClass, ObjectClass)` TUPLE, and a
     /// `BTreeMap` keyed by `DecisionSlot` (a struct) would be the same failure — which is
@@ -23734,6 +24197,8 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            hidden_charge: 2,
+            hidden_charge_growth: 1,
         };
         let json = serde_json::to_string(&populated)
             .expect("a populated PeriodicDelta must serialize (engine-wasm PANICS otherwise)");
@@ -23762,7 +24227,7 @@ mod tests {
                 period: populated.clone(),
                 scope: SignatureScope::EveryRepetition,
             }),
-            // CR 732.2a: every `ObjectChange` leaf rides the payload.
+            // CR 733.2a: every `ObjectChange` leaf rides the payload.
             period_objects: PeriodObjects {
                 sources: vec![ObjectId(1), ObjectId(2)],
                 changes: vec![
@@ -23825,7 +24290,7 @@ mod tests {
         );
         assert!(!shipped_json.contains("period_objects"), "{shipped_json}");
 
-        // CR 732.2a: a signature's scope rides beside the period's own fields, named for every
+        // CR 733.2a: a signature's scope rides beside the period's own fields, named for every
         // scope but every repetition's, so a signature saved before the scope reads as that.
         let period_json = serde_json::to_value(&populated).expect("serializes");
         let every = PeriodSignature {
@@ -23961,7 +24426,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a — the PRODUCTION persistence path for a proposal that carries a per-cycle
+    /// CR 733.2a — the PRODUCTION persistence path for a proposal that carries a per-cycle
     /// signature. The row above is NOT a substitute: it round-trips with
     /// `to_string`/`from_str`, which returns `Ok` even against the unadapted map. The failure
     /// needs the enclosing shape:
@@ -24030,6 +24495,7 @@ mod tests {
                     seat_life_charge_growth: Vec::new(),
                     seat_takes: Vec::new(),
                     zero_lifetimes: Vec::new(),
+                    ..Default::default()
                 },
             }),
             shortened_by: None,
@@ -24371,6 +24837,7 @@ mod tests {
                     object_id: ObjectId(CHURN_SRC),
                     counter_type: crate::types::counter::CounterType::Loyalty,
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 },
                 count: 0,
                 applied: Default::default(),
@@ -24385,7 +24852,7 @@ mod tests {
                 &mut ProbeBudget::for_test(PROBE_BUDGET)
             ),
             ResolutionChoiceFreedom::MayPrompt,
-            "CR 732.2a: at zero the live pipeline draws no candidate (`count > 0`) and \
+            "CR 733.2a: at zero the live pipeline draws no candidate (`count > 0`) and \
              the resolution proposes nothing, so the probe refuses fail-CLOSED rather \
              than certifying an empty derivation"
         );
@@ -24512,8 +24979,8 @@ mod tests {
     fn r17_a_retired_stack_entry_id_never_returns_and_normalization_preserves_it() {
         use std::collections::HashSet;
 
-        for (name, gz) in TRACKED_DUMPS {
-            let mut state = dump_state(gz);
+        for (name, scenario) in TRACKED_DUMPS {
+            let mut state = dump_state(scenario);
             let mut retired: HashSet<ObjectId> = HashSet::new();
             let mut prev: HashSet<ObjectId> = HashSet::new();
             let mut announcements = 0usize;
@@ -24601,7 +25068,7 @@ mod tests {
 
     /// R14 — THE DEGENERATE WINDOW ANNOUNCES `current.stack`, ELEMENT FOR ELEMENT.
     ///
-    /// CR 732.2a + CR 608.1. With NO window frame there is no transition to observe, so the
+    /// CR 733.2a + CR 608.1. With NO window frame there is no transition to observe, so the
     /// honest degenerate reading is *"every current entry may announce"* — which is exactly
     /// what makes the empty-window call of the window enumerator the stack's own slot set
     /// rather than a second authority.
@@ -24838,7 +25305,7 @@ mod tests {
 
     /// F2b — **GUARD (b) WITHHOLDS A PIN THE CR 603.5 GATE CAN NEVER SPEND.**
     ///
-    /// CR 732.2a + CR 608.2d. The mint publishes a `MayChoice` slot so a declaration can pin
+    /// CR 733.2a + CR 608.2d. The mint publishes a `MayChoice` slot so a declaration can pin
     /// the ONE up-front window an entry opens. It must NOT mint that slot for two shapes that
     /// open no such window: an `optional_for` fan-out (an APNAP cascade of up to one window
     /// per living player — one slot standing for N prompts is the cardinality defect
@@ -24917,7 +25384,7 @@ mod tests {
         };
         assert!(
             !published_may(&plain, &o_entry),
-            "(O) CR 608.2d + CR 101.4 + CR 732.2a: a fan-out `may` is not ONE window — it is \
+            "(O) CR 608.2d + CR 101.4 + CR 733.2a: a fan-out `may` is not ONE window — it is \
              an APNAP cascade of up to one window per living player, and a shortcut must \
              describe THE sequence of choices. One published slot cannot stand for N prompts"
         );
@@ -25133,7 +25600,7 @@ mod tests {
     }
 
     /// The fodder cover admits Saproling growth beside Pit of Offerings' exiled-colour mana
-    /// ability, whether its mana target reads the class or not; whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// ability, whether its mana target reads the class or not; whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn s2_arm_is_reached_through_the_production_class_constructor() {
         use crate::types::ability::ManaTargetRole;
@@ -25665,10 +26132,10 @@ mod tests {
     }
 
     /// CR 119.3 + CR 401.2 + CR 603.3a: a bare life-gain mill observer is relieved only when its
-    /// controller's life moved by exactly its gain per departed card, each seat on its own, and
-    /// nothing reads life.
+    /// controller's life moved by exactly its gain per departed card, each seat on its own; a
+    /// trigger on that gain does not refuse it.
     #[test]
-    fn a_relieved_mill_observer_certifies_only_its_own_unread_gain() {
+    fn a_relieved_mill_observer_certifies_only_its_own_gain() {
         let (prior, mut unmoved, _) = cert_pair(Zone::Graveyard);
         cert_with_observer(&mut unmoved, glowing_one_milled());
         assert!(
@@ -25707,9 +26174,10 @@ mod tests {
             .get_mut(&reader)
             .expect("just-created board object")
             .trigger_definitions = vec![life_gained()].into();
-        assert!(
-            certify(&prior, &read).is_none(),
-            "a life-gain trigger reads it"
+        assert_eq!(
+            certify(&prior, &read).map(|certified| certified.relieved_life),
+            Some(BTreeMap::from([(CERT_VICTIM, 1)])),
+            "a life-gain trigger beside it"
         );
 
         let (prior, mut reader_alone, _) = cert_pair(Zone::Graveyard);
@@ -25720,7 +26188,7 @@ mod tests {
         );
     }
 
-    /// CR 401.2 + CR 732.2a: a repetition milling one card and the next milling two, beside a
+    /// CR 401.2 + CR 733.2a: a repetition milling one card and the next milling two, beside a
     /// relieved observer, grow the library axis and publish no growth in the life it gained.
     #[test]
     fn repetition_growth_publishes_no_relieved_life() {
@@ -25735,13 +26203,108 @@ mod tests {
             cert_depart(&mut third, card, Zone::Graveyard);
         }
         cert_gain(&mut third, CERT_VICTIM, 2);
-        let (growth, _) = repetition_growth(&[&first, &second], &[&second, &third], PlayerId(0));
+        let growth = repetition_growth(&[&first, &second], &[&second, &third], PlayerId(0)).delta;
         assert_eq!(
             (
                 growth.life.get(&CERT_VICTIM).copied(),
                 growth.library_delta.get(&CERT_VICTIM).copied()
             ),
             (None, Some(-1))
+        );
+    }
+
+    /// Slogurk, the Overslime's "Whenever a land card is put into your graveyard from anywhere, put
+    /// a +1/+1 counter on Slogurk." trigger.
+    fn slogurk_writer() -> crate::types::ability::TriggerDefinition {
+        crate::parser::parse_oracle_text(
+            "Trample\nWhenever a land card is put into your graveyard from anywhere, put a +1/+1 \
+             counter on Slogurk.\nRemove three +1/+1 counters from Slogurk: Return it to its \
+             owner's hand.\nWhen Slogurk leaves the battlefield, return up to three target land \
+             cards from your graveyard to your hand.",
+            "Slogurk, the Overslime",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        )
+        .triggers
+        .into_iter()
+        .find(|def| crate::game::ability_scan::own_counter_write(def).is_some())
+        .expect("Slogurk writes its own counter")
+    }
+
+    /// A one-land departure beside a creature carrying Slogurk's writer with `before` counters,
+    /// which `edit` changes in the departed frame.
+    fn writer_frames(
+        before: &[(CounterType, u32)],
+        edit: impl FnOnce(&mut GameObject),
+    ) -> (GameState, GameState) {
+        let mut prior = GameState::new_two_player(7);
+        let card = cert_library_card(&mut prior, 900, CERT_VICTIM);
+        prior
+            .objects
+            .get_mut(&card)
+            .expect("the card")
+            .card_types
+            .core_types = vec![CoreType::Land];
+        let writer = bf_object_owned_by(&mut prior, 100, CERT_VICTIM);
+        let object = prior.objects.get_mut(&writer).expect("the writer");
+        object.card_types.core_types = vec![CoreType::Creature];
+        object.trigger_definitions = vec![slogurk_writer()].into();
+        *object.counters_mut(Reader::Outside) = before.iter().cloned().collect();
+        let mut current = prior.clone();
+        cert_depart(&mut current, card, Zone::Graveyard);
+        edit(current.objects.get_mut(&writer).expect("the writer"));
+        (prior, current)
+    }
+
+    fn add_counter(object: &mut GameObject, kind: CounterType, n: u32) {
+        *object
+            .counters_mut(Reader::Outside)
+            .entry(kind)
+            .or_insert(0) += n;
+    }
+
+    /// CR 122.1a + CR 401.2: a persisting writer's +1/+1 growth is relieved, so the published
+    /// period omits it; CR 400.7 + CR 704.5q: a new object, other counter motion, or a falling
+    /// count refuses.
+    #[test]
+    fn a_persisting_writers_growth_is_relieved_counters() {
+        let key = (CounterClass::Plus1Plus1, ObjectClass::Creature);
+        let (prior, grown) = writer_frames(&[], |writer| {
+            add_counter(writer, CounterType::Plus1Plus1, 1)
+        });
+        let certified = certify(&prior, &grown).expect("a persisting writer certifies");
+        assert_eq!(certified.relieved_counters, BTreeMap::from([(key, 1)]));
+        let delta = ResourceVector::period(&prior, &grown);
+        assert_eq!(delta.counters.get(&key), Some(&1), "reach: the period grew");
+        assert_eq!(delta.relieved_by(&certified).counters.get(&key), None);
+
+        let (prior, reborn) = writer_frames(&[], |writer| {
+            add_counter(writer, CounterType::Plus1Plus1, 1);
+            writer.incarnation += 1;
+        });
+        assert!(certify(&prior, &reborn).is_none(), "a new incarnation");
+
+        let (prior, shrunk) = writer_frames(&[], |writer| {
+            add_counter(writer, CounterType::Plus1Plus1, 1);
+            add_counter(writer, CounterType::Minus1Minus1, 1);
+        });
+        assert!(certify(&prior, &shrunk).is_none(), "a -1/-1 counter");
+
+        let two = [(CounterType::Plus1Plus1, 2)];
+        let (prior, fell) = writer_frames(&two, |writer| {
+            writer
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
+        });
+        assert!(certify(&prior, &fell).is_none(), "the count fell");
+        let (prior, rose) = writer_frames(&two, |writer| {
+            add_counter(writer, CounterType::Plus1Plus1, 1);
+        });
+        assert_eq!(
+            certify(&prior, &rose).map(|certified| certified.relieved_counters),
+            Some(BTreeMap::from([(key, 1)])),
+            "the same frames rising certify"
         );
     }
 
@@ -26156,7 +26719,7 @@ mod tests {
             beside(no_mint_pair_with_departure(PlayerId(1), Zone::Graveyard));
         assert_eq!(
             resource_recurrence_covers(&prior, &current, PlayerId(0), None, None),
-            Some(PairCover::Certified(RecurrenceCover::Departure)),
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures)),
             "reach: the in-order pair certifies"
         );
         assert!(
@@ -26207,13 +26770,13 @@ mod tests {
         let (prior, current) = no_mint_pair_with_departure(PlayerId(1), Zone::Graveyard);
         assert_eq!(
             resource_recurrence_covers(&prior, &current, PlayerId(0), None, None),
-            Some(PairCover::Certified(RecurrenceCover::Departure))
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures))
         );
 
         let (prior, current) = no_mint_pair_with_departure(PlayerId(0), Zone::Graveyard);
         assert_eq!(
             resource_recurrence_covers(&prior, &current, PlayerId(0), None, None),
-            Some(PairCover::Certified(RecurrenceCover::Departure))
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures))
         );
 
         let (prior, mut current) = no_mint_pair_with_departure(PlayerId(0), Zone::Graveyard);
@@ -26241,7 +26804,7 @@ mod tests {
         cover_library_card(&mut current, 901, PlayerId(1));
         assert_eq!(
             resource_recurrence_covers(&prior, &current, PlayerId(0), None, None),
-            Some(PairCover::Certified(RecurrenceCover::Departure)),
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures)),
             "reach: a second, motionless library card does not disturb the cover"
         );
         current
@@ -26368,18 +26931,18 @@ mod tests {
         }
         assert_eq!(
             resource_recurrence_covers(&prior, &current, caster, None, None),
-            Some(PairCover::Certified(RecurrenceCover::Departure)),
-            "reach: the departure arm admits the unspent pair"
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures)),
+            "reach: the library-departures arm admits the unspent pair"
         );
         set_tapped(&mut current, 800, true);
         assert_eq!(
             resource_recurrence_covers(&prior, &current, caster, None, None),
             Some(PairCover::Spend),
-            "the departure arm admits the remainder"
+            "the library-departures arm admits the remainder"
         );
     }
 
-    /// CR 732.2a + CR 118.3: a period's two pairs are refused when either does not recur, a spend
+    /// CR 733.2a + CR 118.3: a period's two pairs are refused when either does not recur, a spend
     /// when either recurs only with a spend set aside, and otherwise covered by the latest arm.
     #[test]
     fn two_pairs_combine_a_refusal_over_a_spend_over_a_certified_cover() {
@@ -26516,7 +27079,7 @@ mod tests {
         assert!(!turn_cycle_covers(&prior, &current, caster, None));
     }
 
-    /// CR 504.1 + CR 732.2a: the turn-cycle cover equalizes a non-canonical caster's draw off
+    /// CR 504.1 + CR 733.2a: the turn-cycle cover equalizes a non-canonical caster's draw off
     /// the pile its library is stored in, and refuses a reordered pile or a draw from below the top.
     #[test]
     fn turn_cycle_cover_reads_the_shared_pile_library() {
@@ -26566,6 +27129,7 @@ mod tests {
         remove_from_zone(&mut current, card, Zone::Library, caster);
         add_to_zone(&mut current, card, Zone::Hand, caster);
         current.objects.get_mut(&card).expect("drawn card").zone = Zone::Hand;
+        crate::game::effects::drawn_this_turn_choice::record_drawn_card(&mut current, caster, card);
         (prior, current)
     }
 
@@ -26592,14 +27156,11 @@ mod tests {
 
     #[test]
     fn phase4_v7_library_movement_and_spend_retain_cycling_history() {
-        use crate::game::effects::drawn_this_turn_choice::record_drawn_card;
-
         let caster = PlayerId(0);
         let recurrence = |prior: &GameState, current: &GameState| {
             resource_recurrence_covers(prior, current, caster, None, None)
         };
-        let (prior, mut current) = in_step_draw(0);
-        record_drawn_card(&mut current, caster, prior.library_of(caster)[0]);
+        let (prior, current) = in_step_draw(0);
         assert!(library_departures_cover(&prior, &current, caster, None));
         assert_eq!(
             recurrence(&prior, &current),
@@ -26617,7 +27178,7 @@ mod tests {
         }
         assert_eq!(
             recurrence(&prior, &current),
-            Some(PairCover::Certified(RecurrenceCover::Departure,))
+            Some(PairCover::Certified(RecurrenceCover::LibraryDepartures,))
         );
         assert_eq!(recurrence(&prior, &with_added_cycle(&current)), None);
 
@@ -26754,7 +27315,7 @@ mod tests {
         state
     }
 
-    /// CR 732.2a + CR 613.4c + CR 508.1a: the attack count Moraug's static reads is covered by the
+    /// CR 733.2a + CR 613.4c + CR 508.1a: the attack count Moraug's static reads is covered by the
     /// growth-read arm only when it grew, and repeats only when it grows alike in both pairs.
     #[test]
     fn a_growth_read_repeats_only_at_a_constant_rise() {
@@ -26794,10 +27355,9 @@ mod tests {
         ));
     }
 
-    /// CR 603.2c: Bess, Soul Nourisher's batched record of a move this turn already made is stale;
-    /// one naming a move not yet made, or another turn's, is not.
-    #[test]
-    fn batched_zone_change_records_grow_stale_only_for_moves_already_made() {
+    /// Bess, Soul Nourisher on turn 3 after one creature entered, and the frame that adds its
+    /// batched record of move `index` on `turn`.
+    fn bess_batched_frames() -> (GameState, impl Fn(usize, u32) -> GameState) {
         use crate::game::zones::create_object;
         use crate::types::game_state::ZoneChangeRecord;
         let mut prior = GameState::new_two_player(42);
@@ -26837,16 +27397,39 @@ mod tests {
                 None,
                 Zone::Battlefield,
             ));
-        let with = |index: usize, turn: u32| {
-            let mut current = prior.clone();
+        let base = prior.clone();
+        let with = move |index: usize, turn: u32| {
+            let mut current = base.clone();
             current
                 .batched_zone_change_trigger_fired
                 .insert((definition.clone(), turn, index));
             current
         };
+        (prior, with)
+    }
+
+    /// CR 603.2c: Bess, Soul Nourisher's batched record of a move this turn already made is stale;
+    /// one naming a move not yet made, or another turn's, is not.
+    #[test]
+    fn batched_zone_change_records_grow_stale_only_for_moves_already_made() {
+        let (prior, with) = bess_batched_frames();
         assert!(batched_records_grow_stale(&prior, &with(0, 3)));
         assert!(!batched_records_grow_stale(&prior, &with(1, 3)));
         assert!(!batched_records_grow_stale(&prior, &with(0, 2)));
+    }
+
+    /// CR 603.2c: a read batched record of a move already made is judged by its own predicate and
+    /// equalizes; one naming a move not yet made does not.
+    #[test]
+    fn a_read_batched_record_is_judged_by_its_own_predicate() {
+        let (prior, with) = bess_batched_frames();
+        let read = HistoryReads::of(HistoryMember::BatchedZoneChangeTriggerFired);
+        assert!(
+            history_covers_reading(&prior, &with(0, 3), HistoryReads::NONE),
+            "reach: the unread stale record equalizes"
+        );
+        assert!(history_covers_reading(&prior, &with(0, 3), read));
+        assert!(!history_covers_reading(&prior, &with(1, 3), read));
     }
 
     /// CR 603.2c: the fodder cover judges a batched record its period added on the flushed frames,
@@ -27066,7 +27649,7 @@ mod tests {
                 .insert(
                     member,
                     TrackedMemberOrigin {
-                        departed_from: zone,
+                        departed_from: Some(zone),
                         departure_incarnation: incarnation,
                     },
                 );
@@ -27158,7 +27741,7 @@ mod tests {
                     .insert(
                         member,
                         TrackedMemberOrigin {
-                            departed_from: Zone::Battlefield,
+                            departed_from: Some(Zone::Battlefield),
                             departure_incarnation: *incarnation,
                         },
                     );
@@ -27242,7 +27825,7 @@ mod tests {
             .insert(
                 member,
                 TrackedMemberOrigin {
-                    departed_from: zone,
+                    departed_from: Some(zone),
                     departure_incarnation: incarnation,
                 },
             );
@@ -27313,8 +27896,10 @@ mod tests {
         );
         pending.trigger_event = Some(crate::types::events::GameEvent::PermanentTapped {
             object_id: member,
+            player: None,
             caused_by: None,
             incarnation: Some(incarnation),
+            origin: None,
         });
         state.deferred_triggers.projection_mut().clear();
         state
@@ -27644,6 +28229,52 @@ mod tests {
         let mut copy = at_end_of_combat(vec![elsewhere; 2]);
         assert!(!collapse_inserted_unit_run(&mut copy, &prior));
         assert_eq!(copy.extra_phase_resume.len(), 2);
+    }
+
+    /// CR 500.8 + CR 611.2a: a collapsed run compares its innermost combats alike, but a frame in
+    /// an outer combat, or one whose grant names an added combat, keeps its own.
+    #[test]
+    fn a_collapsed_run_keeps_apart_combats_that_a_grant_or_position_tells_apart() {
+        use crate::types::ability::{ContinuousModification, Duration, TargetFilter};
+        use crate::types::game_state::InsertedPhaseResume;
+        use crate::types::statics::StaticMode;
+        let frame = |entries: &[u64], current: u64| {
+            let mut state = GameState::new_two_player(42);
+            state.extra_phase_resume = entries
+                .iter()
+                .map(|&entry| InsertedPhaseResume {
+                    anchor: Phase::EndCombat,
+                    segment: TurnSegment::Phase(PhaseGroup::Combat),
+                    entry: ExtraPhaseId(entry),
+                })
+                .collect();
+            state.current_added_combat = Some(ExtraPhaseId(current));
+            state
+        };
+        let collapsed = |mut copy: GameState, prior: &GameState| {
+            assert!(collapse_inserted_unit_run(&mut copy, prior));
+            copy.current_added_combat == prior.current_added_combat
+        };
+        let granted = |mut state: GameState| {
+            state.add_transient_continuous_effect(
+                ObjectId(90),
+                PlayerId(0),
+                Duration::UntilEndOfAddedCombat {
+                    entry: Some(ExtraPhaseId(1)),
+                },
+                TargetFilter::Any,
+                vec![ContinuousModification::AddStaticMode {
+                    mode: StaticMode::MustAttack,
+                }],
+                None,
+            );
+            state
+        };
+        let prior = frame(&[1], 1);
+        assert!(collapsed(frame(&[1, 2], 2), &prior));
+        assert!(collapsed(frame(&[1, 2, 3], 3), &prior));
+        assert!(!collapsed(frame(&[1, 2, 3], 2), &prior));
+        assert!(!collapsed(granted(frame(&[1, 2], 2)), &granted(prior)));
     }
 
     #[derive(Clone, Copy)]
@@ -28086,6 +28717,43 @@ mod tests {
         );
     }
 
+    /// CR 508.1k + CR 508.1b: a grown attacker's combat and turn attack records leave the
+    /// remainder with it; a kept attacker's stay compared.
+    #[test]
+    fn eq_except_growable_sets_aside_a_grown_attackers_records_only() {
+        use crate::game::combat::{AttackerInfo, CombatState};
+        let (celebrant, token) = (ObjectId(10), ObjectId(50));
+        let attacks = |frame: &mut GameState, attacker: ObjectId| {
+            let combat = frame.combat.get_or_insert_with(CombatState::default);
+            combat
+                .attackers
+                .push(AttackerInfo::attacking_player(attacker, PlayerId(1)));
+            combat
+                .creature_attacked_defenders_this_combat
+                .insert(attacker, HashSet::from([PlayerId(1)]));
+            frame.creatures_attacked_this_turn.insert(attacker);
+            frame
+                .creature_attacked_defenders_this_turn
+                .insert(attacker, HashSet::from([PlayerId(1)]));
+        };
+        let mut prior = GameState::new_two_player(7);
+        prior.combat = Some(CombatState::default());
+        let mut grown = prior.clone();
+        attacks(&mut grown, token);
+        let compared = |current: &GameState| {
+            eq_except_growable(
+                &project_out_resources(&prior),
+                &project_out_resources(current),
+                &HashSet::from([token]),
+                None,
+            )
+        };
+        assert!(compared(&grown), "the grown token's attack records");
+        let mut kept = prior.clone();
+        attacks(&mut kept, celebrant);
+        assert!(!compared(&kept), "the kept Celebrant's attack records");
+    }
+
     /// **`without_certified_departure` adds the certified magnitude back into
     /// `library_delta`, and only that much.**
     ///
@@ -28118,7 +28786,7 @@ mod tests {
     }
 
     /// The fodder cover admits an accounted departure beside a permanent counting distinct card
-    /// types among creatures; whether it reads the growing class is the confirmer's replay to answer (CR 732.2a).
+    /// types among creatures; whether it reads the growing class is the confirmer's replay to answer (CR 733.2a).
     #[test]
     fn the_keep_test_does_not_relieve_a_genuine_battlefield_class_reader() {
         use crate::types::ability::{
@@ -28179,7 +28847,7 @@ mod tests {
         }
     }
 
-    /// CR 704.5a + CR 732.2a: a growing loss crosses where its arithmetic stream first reaches
+    /// CR 704.5a + CR 733.2a: a growing loss crosses where its arithmetic stream first reaches
     /// the seat's life — 9 + 10 + … + 21 = 195 ≥ 192 at the thirteenth repetition — while the
     /// same period without its growth crosses at ⌈192 / 9⌉ = 22. The stepping walk over the
     /// charges and `PeriodicDelta::declared_seat_life_crossing` give each answer.
@@ -28313,7 +28981,7 @@ mod tests {
         assert_eq!(life_crossing(&period, &state, 1), Some(2));
     }
 
-    /// CR 732.2a: what the first n repetitions move together is the sum of each one's charge.
+    /// CR 733.2a: what the first n repetitions move together is the sum of each one's charge.
     #[test]
     fn a_growing_period_totals_the_sum_of_its_repetitions() {
         let period = growing_loss(9, 1);
@@ -28322,6 +28990,21 @@ mod tests {
         });
         assert_eq!(period.total_over(4), summed);
         assert_eq!(period.total_over(4), victim_life(&[(1, -42)]));
+    }
+
+    /// CR 401.2: a hidden-card charge that grows makes each repetition charge one step more.
+    #[test]
+    fn a_growing_hidden_charge_steps_each_repetition() {
+        let period = PeriodicDelta {
+            hidden_charge: 2,
+            hidden_charge_growth: 1,
+            ..PeriodicDelta::default()
+        };
+        assert!(!period.is_constant());
+        let charges: Vec<i64> = (1..=3)
+            .map(|k| period.repetition(k).hidden_charge)
+            .collect();
+        assert_eq!(charges, vec![2, 3, 4]);
     }
 
     /// `domain` is the CR 704.5a seat set the bound reserved for. Every row states it, so no
@@ -28344,6 +29027,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -28482,7 +29166,7 @@ mod tests {
                 .last()
                 .expect("asserted non-empty above")
                 .repetition,
-            "`count` is the LAST entry's repetition — the ending point CR 732.2a admits, not the \
+            "`count` is the LAST entry's repetition — the ending point CR 733.2a admits, not the \
              number of entries"
         );
     }
@@ -28630,7 +29314,7 @@ mod tests {
         );
     }
 
-    /// CR 704.5c + CR 732.2a: the cascade's poison crossing is measured against the poison-loss
+    /// CR 704.5c + CR 733.2a: the cascade's poison crossing is measured against the poison-loss
     /// rule the SBA applies (`players::poison_loss_measure`), so the count a bounded shortcut
     /// offers moves with the format's configured threshold, and a format with no individual
     /// threshold arms no poison axis at all.
@@ -28815,7 +29499,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: a stack entry is asked whether it reads a grown member, so a move of one
+    /// CR 733.2a: a stack entry is asked whether it reads a grown member, so a move of one
     /// particular object reads none, and a sweep over every creature reads a grown creature but
     /// not a grown artifact its filter does not admit.
     #[test]
@@ -29639,7 +30323,7 @@ mod tests {
         state
     }
 
-    /// CR 104.4b + CR 732.2a: both comparators refuse the pair. The `PartialEq` reach-guard
+    /// CR 104.4b + CR 733.2a: both comparators refuse the pair. The `PartialEq` reach-guard
     /// proves the refusal is the shield conjunct's — `PartialEq` skips the whole registry — and
     /// the registry `assert_ne!` proves the rows are not degenerate.
     fn assert_shield_frames_differ(a: &GameState, b: &GameState) {
@@ -29680,7 +30364,7 @@ mod tests {
         );
     }
 
-    /// CR 614.3 + CR 732.2a: synthetic spent-entry fixture with an inline `execute` naming
+    /// CR 614.3 + CR 733.2a: synthetic spent-entry fixture with an inline `execute` naming
     /// `id`. It isolates the differing inline-payload axis of the Mystic Reflection cover
     /// regression, not that card's event/filter definition. The caller marks each definition
     /// consumed before comparison; the fixture is never applied to an event.
@@ -29911,7 +30595,7 @@ mod tests {
         assert_shield_frames_match(&a, &grown);
     }
 
-    /// CR 614.3 + CR 615.3 + CR 732.2a: the differing spent-payload axis of the pinned
+    /// CR 614.3 + CR 615.3 + CR 733.2a: the differing spent-payload axis of the pinned
     /// `Mystic Reflection` regression — each period appends one more USED-UP copy effect whose
     /// inline `execute` names a DIFFERENT per-period Spawn token, so the raw registries grow in
     /// length AND differ in content.
@@ -29941,7 +30625,7 @@ mod tests {
     /// CR 104.4b: two loop samples taken after 3 and 4 iterations, each of which
     /// installed an `==` rider and re-pointed the pending shield at it, are the same
     /// game position: the arena is allocation history and is not compared, at loop
-    /// equality or at the CR 732.2a cover gate. Positive control: a remembered CR 616.1
+    /// equality or at the CR 733.2a cover gate. Positive control: a remembered CR 616.1
     /// choice whose rider differs is still compared, and makes the samples unequal.
     #[test]
     fn loop_samples_differing_only_in_continuation_allocation_compare_equal() {
@@ -30027,7 +30711,7 @@ mod tests {
         ));
     }
 
-    /// CR 732.2a + CR 615.5: a live shield's history reads include those of the runtime
+    /// CR 733.2a + CR 615.5: a live shield's history reads include those of the runtime
     /// continuation its handle names. The scanner walks the rider it is passed, and
     /// `live_history_reads` resolves the handle to that rider. Control: the same shield
     /// naming no continuation reads nothing.
@@ -30089,10 +30773,11 @@ mod tests {
         let mut scenario = GameScenario::new_n_player(2, 7);
         let ward = scenario.add_real_card(PlayerId(1), "Ward of Bones", Zone::Battlefield, db);
         let runner = scenario.build();
-        let records: Vec<FunctioningComparator> = functioning_comparators(runner.state())
-            .into_iter()
-            .filter(|record| record.source == ward)
-            .collect();
+        let records: Vec<FunctioningComparator> =
+            functioning_comparators(runner.state(), DefinitionPart::Whole)
+                .into_iter()
+                .filter(|record| record.source == ward)
+                .collect();
         assert_eq!(records.len(), 8, "{records:?}");
         for pair in records.chunks(2) {
             assert_eq!(
@@ -30103,6 +30788,71 @@ mod tests {
             assert_eq!(pair[0].read, pair[1].read);
             assert_eq!(pair[0].controller, PlayerId(1));
         }
+    }
+
+    /// CR 603.4 + CR 603.8 + CR 608.2c: a trigger's `Gate` reads its intervening-if or, for a state
+    /// trigger, its trigger condition; `Whole` adds the conditions its effect reads as it resolves.
+    #[test]
+    fn a_trigger_gate_reads_its_intervening_if_but_not_its_effect_conditions() {
+        use crate::game::ability_scan::ComparatorRead;
+        use crate::game::scenario::GameScenario;
+        const MEREN: &str = "Whenever another creature you control dies, you get an experience counter.\nAt the beginning of your end step, choose target creature card in your graveyard. If that card's mana value is less than or equal to the number of experience counters you have, return it to the battlefield. Otherwise, put it into your hand.";
+        const FELIDAR: &str = "Vigilance (Attacking doesn't cause this creature to tap.)\nLifelink (Damage dealt by this creature also causes you to gain that much life.)\nAt the beginning of your upkeep, if you have 40 or more life, you win the game.";
+        const PIANIST: &str = "Whenever you cast an instant or sorcery spell, create a 1/1 blue and red Elemental creature token. If that spell's mana value is 5 or greater, create three of those tokens instead.";
+        const SPAWN: &str = "Spectacle {1}{B}{B} (You may cast this spell for its spectacle cost rather than its mana cost if an opponent lost life this turn.)\nFlying, trample\nAt the beginning of your upkeep, this creature deals 1 damage to each player. Then if you have 10 or less life, put a +1/+1 counter on this creature.";
+        const SCUTE: &str = "Landfall — Whenever a land you control enters, create a 1/1 green Insect creature token. If you control six or more lands, create a token that's a copy of this creature instead.";
+        let mut scenario = GameScenario::new_n_player(2, 7);
+        let meren = scenario
+            .add_creature_from_oracle(PlayerId(1), "Meren of Clan Nel Toth", 3, 4, MEREN)
+            .id();
+        let felidar = scenario
+            .add_creature_from_oracle(PlayerId(1), "Felidar Sovereign", 4, 6, FELIDAR)
+            .id();
+        let scute = scenario
+            .add_creature_from_oracle(PlayerId(1), "Scute Swarm", 1, 1, SCUTE)
+            .id();
+        let pianist = scenario
+            .add_creature_from_oracle(PlayerId(1), "Prismari Pianist", 2, 1, PIANIST)
+            .id();
+        let spawn = scenario
+            .add_creature_from_oracle(PlayerId(1), "Spawn of Mayhem", 4, 4, SPAWN)
+            .id();
+        let runner = scenario.build();
+        let reads = |source: ObjectId, part: DefinitionPart| -> Vec<ComparatorRead> {
+            functioning_comparators(runner.state(), part)
+                .into_iter()
+                .filter(|record| record.source == source)
+                .map(|record| record.read)
+                .collect()
+        };
+        assert_eq!(
+            reads(meren, DefinitionPart::Whole),
+            vec![ComparatorRead::Unstated]
+        );
+        assert_eq!(reads(meren, DefinitionPart::Gate), Vec::new());
+        let felidar_gate = reads(felidar, DefinitionPart::Gate);
+        assert!(
+            matches!(felidar_gate.as_slice(), [ComparatorRead::Stated(_)]),
+            "{felidar_gate:?}"
+        );
+        assert_eq!(reads(felidar, DefinitionPart::Whole), felidar_gate);
+        let scute_whole = reads(scute, DefinitionPart::Whole);
+        assert!(
+            matches!(scute_whole.as_slice(), [ComparatorRead::Stated(_)]),
+            "{scute_whole:?}"
+        );
+        assert_eq!(reads(scute, DefinitionPart::Gate), Vec::new());
+        assert_eq!(
+            reads(pianist, DefinitionPart::Whole),
+            vec![ComparatorRead::Unstated]
+        );
+        assert_eq!(reads(pianist, DefinitionPart::Gate), Vec::new());
+        let spawn_whole = reads(spawn, DefinitionPart::Whole);
+        assert!(
+            matches!(spawn_whole.as_slice(), [ComparatorRead::Stated(_)]),
+            "{spawn_whole:?}"
+        );
+        assert_eq!(reads(spawn, DefinitionPart::Gate), Vec::new());
     }
 
     /// CR 611.2b: Aquitect's Will ("Put a flood counter on target land. That land is an Island in
@@ -30124,7 +30874,10 @@ mod tests {
         }
         let will = scenario.add_real_card(PlayerId(0), "Aquitect's Will", Zone::Hand, db);
         let mut runner = scenario.build();
-        assert_eq!(functioning_comparators(runner.state()), Vec::new());
+        assert_eq!(
+            functioning_comparators(runner.state(), DefinitionPart::Whole),
+            Vec::new()
+        );
         runner.cast(will).target_objects(&[land]).resolve();
         assert_eq!(
             runner.state().transient_continuous_effects.len(),
@@ -30132,7 +30885,7 @@ mod tests {
             "reach: the type change is installed"
         );
         assert_eq!(
-            functioning_comparators(runner.state()),
+            functioning_comparators(runner.state(), DefinitionPart::Whole),
             vec![FunctioningComparator {
                 source: will,
                 controller: PlayerId(0),
@@ -30284,5 +31037,673 @@ mod tests {
                 "{name} straddles its threshold: {answers:?}"
             );
         }
+    }
+
+    /// Plays `action`, then drives to the next priority over an empty stack, answering each prompt
+    /// with the legal action that names most of `prefer` (accepting a "may", targeting `player`,
+    /// and choosing no further target).
+    fn play_and_settle(
+        runner: &mut crate::game::scenario::GameRunner,
+        action: crate::types::actions::GameAction,
+        prefer: &[ObjectId],
+        player: PlayerId,
+    ) {
+        use crate::types::actions::GameAction;
+        let shown = format!("{action:?}");
+        runner
+            .act(action)
+            .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"));
+        let score = |action: &GameAction| {
+            let named = action.related_object_ids();
+            prefer.iter().filter(|id| named.contains(id)).count() as i32 * 2
+                + i32::from(matches!(
+                    action,
+                    GameAction::DecideOptionalEffect { accept: true }
+                        | GameAction::ChooseTarget { target: None }
+                ))
+                + 2 * i32::from(matches!(
+                    action,
+                    GameAction::ChooseTarget { target: Some(TargetRef::Player(p)) } if *p == player
+                ))
+        };
+        let settled = |s: &GameState| {
+            s.stack.is_empty()
+                && matches!(
+                    s.waiting_for,
+                    crate::types::game_state::WaitingFor::Priority { .. }
+                )
+        };
+        crate::test_support::drive_until(runner, settled, score);
+    }
+
+    fn cast_action(state: &GameState, object_id: ObjectId) -> crate::types::actions::GameAction {
+        crate::types::actions::GameAction::CastSpell {
+            object_id,
+            card_id: state.objects[&object_id].card_id,
+            targets: vec![],
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        }
+    }
+
+    fn activate_action(
+        state: &GameState,
+        source_id: ObjectId,
+    ) -> crate::types::actions::GameAction {
+        crate::types::actions::GameAction::ActivateAbility {
+            source_id,
+            ability_index: state.objects[&source_id]
+                .abilities
+                .iter()
+                .position(|a| {
+                    a.kind == crate::types::ability::AbilityKind::Activated
+                        && !crate::game::mana_abilities::is_mana_ability(a)
+                })
+                .expect("a non-mana activated ability"),
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        }
+    }
+
+    /// The battlefield token named `name` that `state` holds and `before` does not.
+    fn new_token(before: &GameState, state: &GameState, name: &str) -> ObjectId {
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| {
+                !before.objects.contains_key(id)
+                    && state.objects[id].is_token
+                    && state.objects[id].name == name
+            })
+            .expect("the new token")
+    }
+
+    /// Which of `frame`'s delayed triggers the no-mint cover sets aside.
+    fn set_aside(frame: &GameState) -> Vec<bool> {
+        let kept = without_departed_referent_triggers(frame);
+        frame
+            .delayed_triggers
+            .iter()
+            .map(|trigger| !kept.delayed_triggers.contains(trigger))
+            .collect()
+    }
+
+    /// CR 603.7c + CR 400.7 + CR 702.26d: Kiki-Jiki, Mirror Breaker's "Sacrifice it at the
+    /// beginning of the next end step" is set aside once the token is sacrificed to Altar of
+    /// Dementia, and kept while it is on the battlefield, phased out by Slip Out the Back, or
+    /// controlled by P1 through Ray of Command; Through the Breach's "Sacrifice that creature at the
+    /// beginning of the next end step" is kept for its Grizzly Bears and set aside once Cloudshift
+    /// returns it as a new object.
+    #[test]
+    fn a_delayed_trigger_is_set_aside_only_when_its_referent_is_gone() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let board = || {
+            let mut sc = GameScenario::new();
+            sc.at_phase(Phase::PreCombatMain);
+            let kiki = sc.add_real_card(p0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+            let bears = sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db);
+            let altar = sc.add_real_card(p0, "Altar of Dementia", Zone::Battlefield, db);
+            let hand = [
+                "Slip Out the Back",
+                "Through the Breach",
+                "Grizzly Bears",
+                "Cloudshift",
+            ]
+            .map(|name| sc.add_real_card(p0, name, Zone::Hand, db));
+            for (name, n) in [("Island", 2), ("Mountain", 1), ("Plains", 6)] {
+                for _ in 0..n {
+                    sc.add_real_card(p0, name, Zone::Battlefield, db);
+                }
+            }
+            let ray = sc.add_real_card(p1, "Ray of Command", Zone::Hand, db);
+            for _ in 0..4 {
+                sc.add_real_card(p1, "Island", Zone::Battlefield, db);
+            }
+            let mut runner = sc.build();
+            runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+            let before = runner.state().clone();
+            let action = activate_action(runner.state(), kiki);
+            play_and_settle(&mut runner, action, &[bears], p1);
+            let token = new_token(&before, runner.state(), "Grizzly Bears");
+            (runner, token, altar, hand, ray)
+        };
+
+        let (runner, token, ..) = board();
+        assert!(runner.state().battlefield.contains(&token));
+        assert_eq!(set_aside(runner.state()), [false], "present");
+
+        let (mut runner, token_phased, _, [slip, ..], _) = board();
+        let action = cast_action(runner.state(), slip);
+        play_and_settle(&mut runner, action, &[token_phased], p0);
+        assert!(runner.state().objects[&token_phased].is_phased_out());
+        assert_eq!(set_aside(runner.state()), [false], "phased out");
+
+        let (mut runner, token_taken, _, _, ray) = board();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes to P1");
+        let action = cast_action(runner.state(), ray);
+        play_and_settle(&mut runner, action, &[token_taken], p0);
+        assert_eq!(runner.state().objects[&token_taken].controller, p1);
+        assert_eq!(set_aside(runner.state()), [false], "under P1");
+
+        let (mut runner, token_spent, altar, ..) = board();
+        let action = activate_action(runner.state(), altar);
+        play_and_settle(&mut runner, action, &[token_spent], p1);
+        assert!(!runner.state().battlefield.contains(&token_spent));
+        assert_eq!(set_aside(runner.state()), [true], "sacrificed");
+
+        let (mut runner, _, _, [_, breach, sneaked, cloudshift], _) = board();
+        let action = cast_action(runner.state(), breach);
+        play_and_settle(&mut runner, action, &[sneaked], p0);
+        let entered = runner.state().objects[&sneaked].incarnation;
+        assert_eq!(runner.state().objects[&sneaked].zone, Zone::Battlefield);
+        assert_eq!(
+            set_aside(runner.state()),
+            [false, false],
+            "Through the Breach"
+        );
+        let action = cast_action(runner.state(), cloudshift);
+        play_and_settle(&mut runner, action, &[sneaked], p0);
+        let returned = &runner.state().objects[&sneaked];
+        assert_eq!(returned.zone, Zone::Battlefield);
+        assert_ne!(returned.incarnation, entered);
+        assert_eq!(set_aside(runner.state()), [false, true], "flickered");
+    }
+
+    /// CR 608.2c + CR 603.7c: Twinflame's "Exile those tokens at the beginning of the next end
+    /// step" over two tokens acts only on what is disregarded when both are: grown, or sacrificed
+    /// to Altar of Dementia.
+    #[test]
+    fn a_tracked_set_trigger_is_set_aside_only_when_every_member_is_disregarded() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let bears = [0, 1].map(|_| sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db));
+        let altar = sc.add_real_card(p0, "Altar of Dementia", Zone::Battlefield, db);
+        let twinflame = sc.add_real_card(p0, "Twinflame", Zone::Hand, db);
+        for _ in 0..5 {
+            sc.add_real_card(p0, "Mountain", Zone::Battlefield, db);
+        }
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let action = cast_action(runner.state(), twinflame);
+        play_and_settle(&mut runner, action, &bears, p0);
+        let made = runner.state().clone();
+        let tokens: Vec<ObjectId> = made
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| !before.objects.contains_key(id) && made.objects[id].is_token)
+            .collect();
+        assert_eq!(tokens.len(), 2, "reach: a token for each Grizzly Bears");
+        let [trigger] = &made.delayed_triggers[..] else {
+            panic!("one delayed trigger: {:?}", made.delayed_triggers);
+        };
+        let grown = |members: &[ObjectId]| {
+            delayed_trigger_acts_only_on(
+                trigger,
+                &|id| members.contains(&id),
+                &made.tracked_object_sets,
+                made.phase,
+            )
+        };
+        assert!(grown(&tokens), "both tokens grown");
+        assert!(!grown(&tokens[..1]), "one token grown");
+
+        assert_eq!(set_aside(&made), [false], "both tokens present");
+        let action = activate_action(runner.state(), altar);
+        play_and_settle(&mut runner, action, &tokens[..1], p1);
+        assert!(!runner.state().battlefield.contains(&tokens[0]));
+        assert_eq!(set_aside(runner.state()), [false], "one token sacrificed");
+        let action = activate_action(runner.state(), altar);
+        play_and_settle(&mut runner, action, &tokens[1..], p1);
+        assert!(!runner.state().battlefield.contains(&tokens[1]));
+        assert_eq!(set_aside(runner.state()), [true], "both tokens sacrificed");
+    }
+
+    /// CR 603.7c + CR 701.21a: Thatcher Revolt's "Sacrifice those tokens at the beginning of the
+    /// next end step", pinned to its three tokens, acts only on what is disregarded when all three
+    /// are: grown, or sacrificed to Altar of Dementia.
+    #[test]
+    fn a_pinned_tracked_set_trigger_is_set_aside_only_when_every_member_is_disregarded() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let altar = sc.add_real_card(p0, "Altar of Dementia", Zone::Battlefield, db);
+        let revolt = sc.add_real_card(p0, "Thatcher Revolt", Zone::Hand, db);
+        for _ in 0..3 {
+            sc.add_real_card(p0, "Mountain", Zone::Battlefield, db);
+        }
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let action = cast_action(runner.state(), revolt);
+        play_and_settle(&mut runner, action, &[], p0);
+        let made = runner.state().clone();
+        let tokens: Vec<ObjectId> = made
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| !before.objects.contains_key(id) && made.objects[id].is_token)
+            .collect();
+        assert_eq!(tokens.len(), 3, "reach: three Human tokens");
+        let [trigger] = &made.delayed_triggers[..] else {
+            panic!("one delayed trigger: {:?}", made.delayed_triggers);
+        };
+        assert!(
+            matches!(
+                &trigger.ability.effect,
+                crate::types::ability::Effect::Sacrifice {
+                    target: crate::types::ability::TargetFilter::TrackedSetFiltered { .. },
+                    ..
+                }
+            ),
+            "reach: the sacrifice is pinned to its tokens: {:?}",
+            trigger.ability.effect
+        );
+        let grown = |members: &[ObjectId]| {
+            delayed_trigger_acts_only_on(
+                trigger,
+                &|id| members.contains(&id),
+                &made.tracked_object_sets,
+                made.phase,
+            )
+        };
+        assert!(grown(&tokens), "all three tokens grown");
+        assert!(!grown(&tokens[..2]), "two tokens grown");
+
+        assert_eq!(set_aside(&made), [false], "all three tokens present");
+        for spent in &tokens[..2] {
+            let action = activate_action(runner.state(), altar);
+            play_and_settle(&mut runner, action, &[*spent], p1);
+            assert!(!runner.state().battlefield.contains(spent));
+        }
+        assert_eq!(set_aside(runner.state()), [false], "two tokens sacrificed");
+        let action = activate_action(runner.state(), altar);
+        play_and_settle(&mut runner, action, &tokens[2..], p1);
+        assert!(!runner.state().battlefield.contains(&tokens[2]));
+        assert_eq!(
+            set_aside(runner.state()),
+            [true],
+            "all three tokens sacrificed"
+        );
+    }
+
+    /// CR 603.6a: Dualcaster Mage's "When this creature enters, copy target instant or sorcery
+    /// spell" is a self-enter trigger. This comparison test checks that the conservative scanner
+    /// skips it for an unchanged Dualcaster Mage. Twinflame's "Exile those tokens at the beginning
+    /// of the next end step" names the tokens its resolution created (CR 608.2c, CR 603.7c).
+    #[test]
+    fn the_growth_reader_walk_skips_a_dormant_enters_trigger_and_a_read_of_its_own_tokens() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let dualcaster = sc.add_real_card(p0, "Dualcaster Mage", Zone::Battlefield, db);
+        let bears = sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db);
+        let twinflame = sc.add_real_card(p0, "Twinflame", Zone::Hand, db);
+        for _ in 0..2 {
+            sc.add_real_card(p0, "Mountain", Zone::Battlefield, db);
+        }
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let prior = runner.state().clone();
+        let action = cast_action(runner.state(), twinflame);
+        play_and_settle(&mut runner, action, &[bears], p0);
+        let current = runner.state().clone();
+        let minted = crate::game::engine::minted_battlefield_ids(&prior, &current);
+        assert_eq!(minted.len(), 1, "reach: Twinflame's token");
+        assert!(
+            current.delayed_triggers.iter().any(|t| matches!(
+                &t.ability.effect,
+                crate::types::ability::Effect::ChangeZoneAll {
+                    target: crate::types::ability::TargetFilter::TrackedSet { .. },
+                    ..
+                }
+            )),
+            "reach: Twinflame's exile over its tracked set"
+        );
+        let read = |prior: &GameState, current: &GameState| {
+            grown_objects_read_by_another(prior, &flush_clone(current), &minted)
+        };
+        assert!(!read(&prior, &current));
+        assert!(
+            read(&frame_without(&prior, [&dualcaster]), &current),
+            "the scanner retains the enters trigger when Dualcaster Mage is absent from the prior frame"
+        );
+        assert!(!read(
+            &frame_without(&prior, [&dualcaster]),
+            &frame_without(&current, [&dualcaster])
+        ));
+    }
+
+    /// Llanowar Elves's "{T}: Add {G}." reads no sibling, so the growth reader walk tests it
+    /// against no grown Grizzly Bears, while Gaea's Cradle's "{T}: Add {G} for each creature you
+    /// control." is tested until it reads one.
+    #[test]
+    fn the_growth_reader_walk_tests_no_member_against_a_surface_that_reads_no_sibling() {
+        use crate::game::perf_counters::{
+            grown_member_read_checks, reset_grown_member_read_checks,
+        };
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let walk = |reader: &str| {
+            let mut sc = GameScenario::new();
+            sc.at_phase(Phase::PreCombatMain);
+            sc.add_real_card(p0, reader, Zone::Battlefield, db);
+            let bears: Vec<ObjectId> = (0..2)
+                .map(|_| sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db))
+                .collect();
+            let current = sc.build().state().clone();
+            let prior = frame_without(&current, &bears);
+            reset_grown_member_read_checks();
+            let read = grown_objects_read_by_another(&prior, &flush_clone(&current), &bears);
+            (read, grown_member_read_checks())
+        };
+        assert_eq!(walk("Llanowar Elves"), (false, 0));
+        let (_, cradle_checks) = walk("Gaea's Cradle");
+        assert!(cradle_checks > 0, "reach: Gaea's Cradle's read is tested");
+    }
+
+    /// CR 608.2h + CR 405.5: Altar of Dementia's "Sacrifice a creature: Target player mills cards
+    /// equal to the sacrificed creature's power", paid with a Kiki-Jiki, Mirror Breaker token
+    /// copying Su-Chi, reads that token's last-known power while the activation is on the stack,
+    /// so the carrier walk holds the token's incarnation, and the comparison that drops the stack
+    /// keeps that record while the activation is on the stack, but not a record no carrier names
+    /// (CR 608.2h).
+    #[test]
+    fn the_carrier_walk_reaches_a_sacrificed_token_an_activation_on_the_stack_reads() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::identifiers::ObjectIncarnationRef;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let kiki = sc.add_real_card(p0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+        let su_chi = sc.add_real_card(p0, "Su-Chi", Zone::Battlefield, db);
+        let altar = sc.add_real_card(p0, "Altar of Dementia", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let action = activate_action(runner.state(), kiki);
+        play_and_settle(&mut runner, action, &[su_chi], p1);
+        let token = new_token(&before, runner.state(), "Su-Chi");
+        let paid = ObjectIncarnationRef::of(token, runner.state().objects[&token].incarnation);
+        let action = activate_action(runner.state(), altar);
+        runner.act(action).expect("Altar of Dementia is activated");
+        crate::test_support::drive_until(
+            &mut runner,
+            |s| {
+                !s.stack.is_empty()
+                    && matches!(
+                        s.waiting_for,
+                        crate::types::game_state::WaitingFor::Priority { .. }
+                    )
+            },
+            |action| {
+                2 * i32::from(action.related_object_ids().contains(&token))
+                    + i32::from(matches!(
+                        action,
+                        GameAction::ChooseTarget { target: Some(TargetRef::Player(p)) } if *p == p1
+                    ))
+            },
+        );
+        let state = runner.state();
+        assert!(!state.battlefield.contains(&token), "reach: sacrificed");
+        let mut altar_only = state.clone();
+        altar_only.stack.retain(|entry| entry.source_id == altar);
+        assert_eq!(
+            altar_only.stack.len(),
+            1,
+            "reach: Altar's activation on the stack"
+        );
+        assert!(altar_only.carrier_referenced_lki().contains(&paid));
+
+        let mut prior = state.clone();
+        prior.lki_cache.remove(&token);
+        prior.lki_copiable_values.remove(&token);
+        assert!(
+            state.lki_cache.contains_key(&token) && !prior.stack.is_empty(),
+            "reach: the record grew while the stacks stand"
+        );
+        // The unread record differs from the live one only in an id no carrier names.
+        let mut unread = prior.clone();
+        let unnamed = ObjectId(state.next_object_id);
+        unread
+            .lki_cache
+            .insert(unnamed, state.lki_cache[&token].clone());
+        if let Some(values) = state.lki_copiable_values.get(&token) {
+            unread.lki_copiable_values.insert(unnamed, values.clone());
+        }
+        let refusals = |current: &GameState| {
+            fodder_classes_growth_cover_refusals(
+                &prior,
+                current,
+                std::slice::from_ref(&state.objects[&su_chi]),
+                p0,
+            )
+        };
+        assert!(
+            refusals(state).contains(&FodderCoverRefusal::NonObjectRemainder),
+            "live"
+        );
+        assert!(
+            !refusals(&unread).contains(&FodderCoverRefusal::NonObjectRemainder),
+            "unread"
+        );
+    }
+
+    /// CR 603.7c: Saheeli Rai's "Exile it at the beginning of the next end step." refers to the
+    /// token its -2 made, so with that token disregarded the delayed trigger acts only on it; the
+    /// same trigger expecting its object in the graveyard may still act, since the token's absence
+    /// from the battlefield says nothing of the graveyard. The graveyard origin is hand-set: no
+    /// printed delayed exile of one object from the graveyard reaches this predicate.
+    #[test]
+    fn a_delayed_exile_acts_only_on_its_referent_only_from_the_battlefield() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{Effect, TargetFilter};
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let saheeli = sc.add_real_card(p0, "Saheeli Rai", Zone::Battlefield, db);
+        let bears = sc.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let minus_two = crate::types::actions::GameAction::ActivateAbility {
+            source_id: saheeli,
+            ability_index: 1,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        };
+        play_and_settle(&mut runner, minus_two, &[bears], p0);
+        let made = runner.state();
+        let token = new_token(&before, made, "Grizzly Bears");
+        let [trigger] = &made.delayed_triggers[..] else {
+            panic!("one delayed trigger: {:?}", made.delayed_triggers);
+        };
+        assert!(
+            matches!(
+                trigger.ability.effect,
+                Effect::ChangeZone {
+                    origin: Some(Zone::Battlefield),
+                    destination: Zone::Exile,
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ),
+            "reach: {:?}",
+            trigger.ability.effect
+        );
+        assert_eq!(trigger.ability.targets, [TargetRef::Object(token)], "reach");
+        let acts_only_on_token = |trigger: &crate::types::game_state::DelayedTrigger| {
+            delayed_trigger_acts_only_on(
+                trigger,
+                &|id| id == token,
+                &made.tracked_object_sets,
+                made.phase,
+            )
+        };
+        assert!(acts_only_on_token(trigger), "printed");
+        let mut from_graveyard = trigger.clone();
+        if let Effect::ChangeZone { origin, .. } = &mut from_graveyard.ability.effect {
+            *origin = Some(Zone::Graveyard);
+        }
+        assert!(!acts_only_on_token(&from_graveyard), "graveyard origin");
+    }
+
+    /// CR 733.2a + CR 608.2c: Springheart Nantuko bestowed on Dryad Arbor reads its own "If you
+    /// didn't create a token this way", `And([LastCreated, Typed{Token}])`, only of the token its
+    /// resolution made, so it reads no grown Arbor token; the same count over a set that is not a
+    /// subset of what it made (`Typed{Token}`, `Or(LastCreated, …)`, `Not(LastCreated)`) does.
+    /// The swapped counts are hostile shapes, not printed text; Springheart Nantuko is the nearest printed card.
+    #[test]
+    fn the_growth_reader_walk_skips_a_conjunction_naming_only_the_readers_own_tokens() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{AbilityCondition, QuantityExpr, QuantityRef, TargetFilter};
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::WaitingFor;
+        use crate::types::identifiers::TrackedSetId;
+        use crate::types::mana::{ManaType, ManaUnit};
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let nantuko = sc.add_real_card(p0, "Springheart Nantuko", Zone::Battlefield, db);
+        let arbor = sc.add_real_card(p0, "Dryad Arbor", Zone::Battlefield, db);
+        let forest = sc.add_real_card(p0, "Forest", Zone::Hand, db);
+        sc.with_mana_pool(
+            p0,
+            [ManaType::Green, ManaType::Colorless]
+                .repeat(2)
+                .into_iter()
+                .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = sc.build();
+        runner.attach_as_bestowed_aura(nantuko, arbor);
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let card_id = runner.state().objects[&forest].card_id;
+        runner
+            .act(GameAction::PlayLand {
+                object_id: forest,
+                card_id,
+            })
+            .expect("P0 plays Forest");
+        let mut tokens = Vec::new();
+        let mut prior = runner.state().clone();
+        for _ in 0..2 {
+            while !matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { .. }
+            ) {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+            prior = runner.state().clone();
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .expect("pay {1}{G}");
+            tokens.push(new_token(&prior, runner.state(), "Dryad Arbor"));
+        }
+        let mut current = runner.state().clone();
+        assert_eq!(current.last_created_token_ids, tokens[1..], "reach");
+        assert!(
+            current.stack.last().is_some_and(|e| e.source_id == nantuko),
+            "reach: the second token's landfall trigger on the stack"
+        );
+        let bound = TrackedSetId(900);
+        current.tracked_object_sets.insert(bound, tokens.clone());
+
+        let with_count = |filter: Option<TargetFilter>| {
+            let mut frame = current.clone();
+            let obj = frame.objects.get_mut(&nantuko).expect("Nantuko");
+            let mut found = None;
+            for def in std::sync::Arc::make_mut(&mut obj.base_trigger_definitions) {
+                let Some(AbilityCondition::Or { conditions }) = def
+                    .execute
+                    .as_mut()
+                    .and_then(|e| e.sub_ability.as_mut())
+                    .and_then(|e| e.sub_ability.as_mut())
+                    .and_then(|e| e.condition.as_mut())
+                else {
+                    continue;
+                };
+                if let Some(AbilityCondition::QuantityCheck {
+                    lhs:
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectCount { filter: count },
+                        },
+                    ..
+                }) = conditions.get_mut(1)
+                {
+                    found = Some(count.clone());
+                    if let Some(filter) = &filter {
+                        *count = filter.clone();
+                    }
+                }
+            }
+            obj.materialize_base_trigger_definitions();
+            let read = grown_objects_read_by_another(&prior, &flush_clone(&frame), &tokens);
+            (found.expect("Nantuko's token count"), read)
+        };
+        let (printed, read) = with_count(None);
+        let TargetFilter::And { filters } = &printed else {
+            panic!("Nantuko's count: {printed:?}");
+        };
+        let [TargetFilter::LastCreated, typed @ TargetFilter::Typed(_)] = &filters[..] else {
+            panic!("Nantuko's count: {printed:?}");
+        };
+        assert!(!read, "Nantuko's printed And(LastCreated, Token) count");
+        let nested = TargetFilter::And {
+            filters: vec![typed.clone(), printed.clone()],
+        };
+        assert!(!with_count(Some(nested)).1, "a nested And(LastCreated, …)");
+        let bound_tokens = TargetFilter::TrackedSetFiltered {
+            id: bound,
+            filter: Box::new(typed.clone()),
+            caused_by: None,
+        };
+        assert!(
+            !with_count(Some(bound_tokens)).1,
+            "a count of the tokens a tracked set holds"
+        );
+        assert!(with_count(Some(typed.clone())).1, "Typed{{Token}}");
+        let either = TargetFilter::Or {
+            filters: vec![TargetFilter::LastCreated, typed.clone()],
+        };
+        assert!(
+            with_count(Some(either.clone())).1,
+            "Or(LastCreated, Typed{{Token}})"
+        );
+        let either_in_and = TargetFilter::And {
+            filters: vec![typed.clone(), either],
+        };
+        assert!(
+            with_count(Some(either_in_and)).1,
+            "And(Typed{{Token}}, Or(LastCreated, Typed{{Token}}))"
+        );
+        let not = TargetFilter::Not {
+            filter: Box::new(TargetFilter::LastCreated),
+        };
+        assert!(with_count(Some(not)).1, "Not(LastCreated)");
     }
 }

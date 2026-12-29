@@ -17,6 +17,7 @@ import { AdapterError, AdapterErrorCode } from "../adapter/types";
 import { P2PHostAdapter, P2PGuestAdapter } from "../adapter/p2p-adapter";
 import type { P2PAdapterEvent } from "../adapter/p2p-adapter";
 import { WasmAdapter, getSharedAdapter } from "../adapter/wasm-adapter";
+import { cutAnnouncements } from "../animation/announcedEvents";
 import {
   NativeEngineVersionMismatchError,
   WebSocketAdapter,
@@ -45,7 +46,7 @@ import {
 import { pickRandomDeckCandidate } from "../services/randomDeckSelection";
 import { withCatalogSavedNames } from "../services/randomPoolSelection";
 import { cedhSeatProblem, pickAiSeatDecks, resolveRandomDrawPool } from "../services/aiRandomPool";
-import { resolveLocalAiSeatPlan, type LocalAiSeatPlan } from "../services/localAiSeatPlan";
+import { launchedAiSeats, resolveLocalAiSeatPlan, type LocalAiSeatPlan } from "../services/localAiSeatPlan";
 import { adoptLoadedReturnMode, priorityModeAtLoadStart } from "../stores/loadedReturnMode";
 import { AI_DECK_RANDOM, usePreferencesStore } from "../stores/preferencesStore";
 import { CEDH_DIFFICULTY, effectiveAiDifficulty } from "../services/cedhLock";
@@ -55,6 +56,7 @@ import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { debugLog } from "../game/debugLog";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { useGameplayPreferencesSync } from "../hooks/useGameplayPreferencesSync";
+import { useLoopRecordingKey } from "../hooks/useLoopRecordingKey";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { hostRoom, joinRoom } from "../network/connection";
 import type { BrokerClient } from "../services/brokerClient";
@@ -89,6 +91,7 @@ import {
   loadP2PHostSessionStrict,
   markNativeSoloSessionTerminal,
   type NativeSoloSessionIdentity,
+  type AiSeatMeta,
 } from "../services/gamePersistence";
 import type { DraftRunState } from "../services/quickDraftPersistence";
 import { draftSessionFormatConfig } from "../services/draftFormatConfig";
@@ -114,6 +117,7 @@ import {
   useGameStore,
   type LocalGameSetup,
 } from "../stores/gameStore";
+import { presentTerminalResult } from "../stores/terminalResult";
 import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
@@ -130,19 +134,19 @@ import { getSeatCount } from "../viewmodel/seatCount";
 import { releaseEngineOnLeave } from "../game/engineRecovery";
 
 /** Build per-seat AI controller bindings for a game about to start. Reads
- *  the session-scoped `aiSeats` snapshot from `ActiveGameMeta` (written at
- *  game start by the setup page); falls back to a flat `difficulty` applied
- *  to every seat when no snapshot exists (e.g. resuming a pre-multi-AI save). */
+ *  the seats the game was launched with; falls back to a flat `difficulty`
+ *  applied to every seat when there are none (e.g. resuming a pre-multi-AI
+ *  save). */
 function resolveAiSeatBindings(
   gameId: string,
   playerCount: number | undefined,
   fallbackDifficulty: string | undefined,
+  launchAiSeats: AiSeatMeta[] | undefined,
 ): AISeatBinding[] | undefined {
   const count = playerCount ?? 2;
   const opponentCount = Math.max(0, count - 1);
   if (opponentCount === 0) return undefined;
-  const meta = loadActiveGame();
-  const snapshot = meta?.id === gameId ? meta.aiSeats : undefined;
+  const snapshot = launchedAiSeats(gameId, launchAiSeats);
   const fallback = fallbackDifficulty ?? "Medium";
   return Array.from({ length: opponentCount }, (_, i) => ({
     playerId: i + 1,
@@ -517,18 +521,20 @@ function saveWasmAiResumePointer(
   playerCount: number | undefined,
   formatConfig: FormatConfig | undefined,
   pile: string | undefined,
+  launchAiSeats: AiSeatMeta[] | undefined,
 ): void {
-  // A start flow that already wrote this game's seat snapshot (Host Game's
-  // all-AI path) owns the per-seat difficulty and deck: keep it rather than
+  // A start flow that chose this game's seats (Host Game's all-AI path, a deck
+  // link) owns the per-seat difficulty and deck: keep it rather than
   // re-deriving the seats from single-player preferences.
   const existing = loadActiveGame();
-  if (existing?.id === gameId && existing.aiSeats && existing.aiSeats.length > 0) {
+  const launched = launchedAiSeats(gameId, launchAiSeats);
+  if (launched && launched.length > 0) {
     saveActiveGame({
       id: gameId,
       mode: "ai",
-      difficulty: existing.aiSeats[0].difficulty,
-      aiSeats: existing.aiSeats,
-      formatConfig: existing.formatConfig ?? formatConfig,
+      difficulty: launched[0].difficulty,
+      aiSeats: launched,
+      formatConfig: (existing?.id === gameId ? existing.formatConfig : undefined) ?? formatConfig,
       pile,
     });
     return;
@@ -894,7 +900,10 @@ export interface GameProviderProps {
   /** Only the Start Match push that allocated this ID, never reload or Back. */
   freshAiLaunch?: boolean;
   launchDeck?: LaunchDeckSnapshot;
+  /** The AI seats this game was launched with, used when its resume pointer could not be stored. */
+  launchAiSeats?: AiSeatMeta[];
   onWsEvent?: (event: WsAdapterEvent) => void;
+  onWatchFailed?: () => void;
   onP2PEvent?: (event: P2PAdapterEvent) => void;
   onReady?: () => void;
   onCardDataMissing?: () => void;
@@ -925,8 +934,10 @@ export function GameProvider({
   serverUrl: originUrl,
   pile,
   launchDeck,
+  launchAiSeats,
   freshAiLaunch = false,
   onWsEvent,
+  onWatchFailed,
   onP2PEvent,
   onReady,
   onCardDataMissing,
@@ -940,10 +951,13 @@ export function GameProvider({
   // Sync persistent gameplay preferences into engine-owned state so the
   // engine remains the single authority for priority recommendations.
   useGameplayPreferencesSync();
+  // CR 733.2a: report the local seat's loop-recording key under Tournament loop detection.
+  useLoopRecordingKey();
 
   // Refs for callback props — these are notifications that should never
   // cause the game setup effect to re-run.
   const onWsEventRef = useRef(onWsEvent);
+  const onWatchFailedRef = useRef(onWatchFailed);
   const onP2PEventRef = useRef(onP2PEvent);
   const onReadyRef = useRef(onReady);
   const onCardDataMissingRef = useRef(onCardDataMissing);
@@ -955,6 +969,7 @@ export function GameProvider({
   // switch must not re-run the heavy initGame/resumeGame pipeline.
   const tRef = useRef(t);
   onWsEventRef.current = onWsEvent;
+  onWatchFailedRef.current = onWatchFailed;
   onP2PEventRef.current = onP2PEvent;
   onReadyRef.current = onReady;
   onCardDataMissingRef.current = onCardDataMissing;
@@ -970,7 +985,7 @@ export function GameProvider({
     // cleanup have to share an effect. This is a deliberate re-division of the
     // name/avatar authority `setupDraftMatchAvatars` holds for 1v1 pod matches,
     // not the repair of an oversight: the modes above take their names from a
-    // LOBBY (hence `preservePlayerNames`), and a 1v1 pod match has neither a
+    // LOBBY or the server (hence `preservePlayerNames`), and a 1v1 pod match has neither a
     // lobby nor more than two seats. An N-seat Commander game has no lobby names
     // either — it has commanders, which is exactly what `setupCommanderAvatars`
     // already derives an N-player identity map from.
@@ -1069,7 +1084,10 @@ export function GameProvider({
         useMultiplayerStore.setState({ playerNames: new Map(), playerAvatars: new Map() });
       }
     }
-    const hasSession = loadWsSession() !== null;
+    // Names are not kept per game. A waiting room gets its own only with
+    // GameStarted, and must not show the last game's until then.
+    if (isOnline) useMultiplayerStore.setState({ playerNames: new Map(), opponentDisplayName: null });
+    const hasSession = !isSpectate && loadWsSession() !== null;
     const isReconnect = isOnline && !joinCode && hasSession;
 
     // AbortController threaded through the P2P setup pipeline (below).
@@ -1184,6 +1202,8 @@ export function GameProvider({
           if (event.type === "guestConnected") {
             notifyOpponentJoined(tRef.current);
           }
+          // An engine fault ends a peer-to-peer game without a loss event.
+          if (event.type === "error") cutAnnouncements();
           if (event.type === "terminalResult"
             && !(adapter instanceof P2PHostAdapter && adapter.usesNativeEngine())) {
             void clearGame(gameId);
@@ -1275,6 +1295,12 @@ export function GameProvider({
             const adapter = useMultiplayerStore.getState().takeActiveP2PHost(gameId);
             if (adapter) {
               p2pAdapter = adapter;
+              // A replay loaded since the names were announced has cleared them.
+              useMultiplayerStore.setState({
+                playerNames: new Map(
+                  adapter.getPlayerSlots().filter((slot) => slot.name).map((slot) => [slot.playerId, slot.name]),
+                ),
+              });
               wireP2PEvents(adapter);
               await resumeP2PHost(gameId, adapter);
               signal.throwIfAborted();
@@ -1644,6 +1670,15 @@ export function GameProvider({
 
       // Track adapter for cleanup (needed for StrictMode double-mount)
       let wsAdapter: WebSocketAdapter | null = null;
+      let watchBootstrapped = false;
+      let watchRefusal: string | undefined;
+      const failWatch = () => {
+        wsAdapter?.dispose();
+        wsAdapter = null;
+        mpStore.setConnectionStatus("disconnected");
+        mpStore.showToast(watchRefusal ?? tRef.current("gameProvider.toasts.connectionFailed"));
+        onWatchFailedRef.current?.();
+      };
 
       // Password bridging: prefer sessionStorage over URL params so the
       // password never appears in the URL bar, browser history, or
@@ -1675,8 +1710,13 @@ export function GameProvider({
       const setupWs = async () => {
         if (cancelled) return;
         const reconnectSession = isReconnect ? loadWsSession() : null;
-        if (wsMode === "host" && !reconnectSession) {
-          // Online play is entered by a join code or a saved session; with neither there is no game to attach to.
+        if (!joinCode && !reconnectSession) {
+          // Online play is entered by a join code or a saved session, watching only by the code; without them
+          // there is no game to attach to.
+          if (isSpectate) {
+            failWatch();
+            return;
+          }
           useMultiplayerStore.getState().setConnectionStatus("disconnected");
           useMultiplayerStore.getState().showToast(tRef.current("gameProvider.toasts.connectionFailed"));
           onWsEventRef.current?.({ type: "reconnectFailed" });
@@ -1730,7 +1770,8 @@ export function GameProvider({
           serverUrl,
           wsMode,
           deck,
-          wsMode === "join" ? joinCode : undefined,
+          // A watcher names the game too: the adapter sends it in `SpectatorJoin`.
+          wsMode === "host" ? undefined : joinCode,
           wsMode === "join" ? password : undefined,
           undefined,
           useMultiplayerStore.getState().displayName || "Player",
@@ -1760,6 +1801,19 @@ export function GameProvider({
         // store action: its first board is the load.
         let rejoinedOn = isReconnect ? priorityModeAtLoadStart() : undefined;
         wsUnsubscribe = wsAdapter.onEvent((event) => {
+          // The initialization rejection owns the watch failure and redirect.
+          // Capture the server's reason before that promise settles.
+          if (isSpectate && !watchBootstrapped) {
+            if (event.type === "error" || event.type === "operationFailed") {
+              watchRefusal ??= event.message;
+              return;
+            }
+            if (event.type === "passwordRequired") {
+              watchRefusal ??= tRef.current("multiplayer:lobbyView.passwordRequired");
+              return;
+            }
+            if (event.type === "reconnectFailed") return;
+          }
           if (event.type === "playerIdentity") {
             useMultiplayerStore.getState().setActivePlayerId(event.playerId);
             bindFreshJoinSleeve(event.playerId);
@@ -1798,9 +1852,12 @@ export function GameProvider({
             });
             useMultiplayerStore.getState().setConnectionStatus("connected");
             const wsState = event.snapshot.state;
+            // A watcher's active game is one of their own, not the one that ended here.
             if (
-              wsState.match_phase === "Completed"
-              || (!wsState.match_phase && wsState.waiting_for.type === "GameOver")
+              !isSpectate && (
+                wsState.match_phase === "Completed"
+                || (!wsState.match_phase && wsState.waiting_for.type === "GameOver")
+              )
             ) {
               clearActiveGame();
             }
@@ -1882,11 +1939,16 @@ export function GameProvider({
         } else {
           initGame(gameId, wsAdapter, undefined, undefined, undefined, matchConfig).then(() => {
             if (cancelled) return;
+            watchBootstrapped = true;
             useMultiplayerStore.getState().setConnectionStatus("connected");
             onReadyRef.current?.();
             audioManager.setContext("battlefield");
           }).catch((err) => {
             if (cancelled) return;
+            if (isSpectate) {
+              failWatch();
+              return;
+            }
             useMultiplayerStore.getState().setConnectionStatus("disconnected");
             if (isDeckRejectedError(err)) {
               onWsEventRef.current?.({ type: "deckRejected", reason: err.message });
@@ -1897,7 +1959,13 @@ export function GameProvider({
         }
       };
 
-      setupWs();
+      if (isSpectate) {
+        void setupWs().catch(() => {
+          if (!cancelled) failWatch();
+        });
+      } else {
+        void setupWs();
+      }
 
       return () => {
         cancelled = true;
@@ -1942,7 +2010,7 @@ export function GameProvider({
         localSelection.bracket,
         localSelection.combo,
         suppliedPile,
-        resolveLocalAiSeatPlan(gameId, playerCount ?? 2),
+        resolveLocalAiSeatPlan(gameId, playerCount ?? 2, launchAiSeats),
         localSelection,
         localSleeves,
       );
@@ -2024,7 +2092,7 @@ export function GameProvider({
           if (cancelled || outcome !== "installed") return;
           controller = createGameLoopController({
             mode: mode === "local" ? "local" : "ai", difficulty,
-            aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty), playerCount,
+            aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty, launchAiSeats), playerCount,
           });
           controller.start();
           if (cancelled) return;
@@ -2056,7 +2124,7 @@ export function GameProvider({
           if (cancelled || outcome !== "installed") return;
           controller = createGameLoopController({
             mode: mode === "local" ? "local" : "ai", difficulty,
-            aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty), playerCount,
+            aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty, launchAiSeats), playerCount,
           });
           controller.start();
           if (!cancelled) audioManager.setContext("battlefield");
@@ -2125,7 +2193,7 @@ export function GameProvider({
           const resumedPlayerCount = persistedGameStateView(savedState).players.length;
           controller = createGameLoopController({
             mode: mode === "local" ? "local" : "ai", difficulty,
-            aiSeats: resolveAiSeatBindings(gameId, resumedPlayerCount, difficulty),
+            aiSeats: resolveAiSeatBindings(gameId, resumedPlayerCount, difficulty, launchAiSeats),
             playerCount: resumedPlayerCount,
           });
           controller.start();
@@ -2159,7 +2227,7 @@ export function GameProvider({
           controller = createGameLoopController({
             mode: mode === "local" ? "local" : "ai",
             difficulty,
-            aiSeats: resolveAiSeatBindings(gameId, resumedPlayerCount, difficulty),
+            aiSeats: resolveAiSeatBindings(gameId, resumedPlayerCount, difficulty, launchAiSeats),
             playerCount: resumedPlayerCount,
           });
           controller.start();
@@ -2173,6 +2241,13 @@ export function GameProvider({
           if (err instanceof AdapterError && err.code === AdapterErrorCode.ENGINE_OCCUPIED) {
             // An occupied engine has not inspected the save. Keep it and its
             // checkpoints intact so the same URL can resume after host exit.
+            onNoDeckRef.current?.(err.message);
+            return;
+          }
+          if (err instanceof AdapterError && err.code === AdapterErrorCode.RESTORE_INCOMPATIBLE) {
+            // The save is intact, but this version cannot continue it. Deleting
+            // it is the player's decision, so keep it and its checkpoints and
+            // show the engine's explanation.
             onNoDeckRef.current?.(err.message);
             return;
           }
@@ -2206,7 +2281,7 @@ export function GameProvider({
             controller = createGameLoopController({
               mode: mode === "local" ? "local" : "ai",
               difficulty,
-              aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty),
+              aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty, launchAiSeats),
               playerCount,
             });
             controller.start();
@@ -2275,7 +2350,7 @@ export function GameProvider({
         controller = createGameLoopController({
           mode: mode === "local" ? "local" : "ai",
           difficulty,
-          aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty),
+          aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty, launchAiSeats),
           playerCount,
         });
         controller.start();
@@ -2532,10 +2607,7 @@ export function GameProvider({
               if (nativeSessionLive) onWsEventRef.current?.(event);
             }
             if (event.type === "terminalDelivery") {
-              useGameStore.setState({
-                waitingFor: { type: "GameOver", data: { winner: event.delivery.display.winner } },
-                ...(event.delivery.finalView ? { gameState: event.delivery.finalView } : {}),
-              });
+              presentTerminalResult(event.delivery.display.winner, event.delivery.finalView);
               controller?.dispose();
               controller = null;
               if (nativeSessionLive) onWsEventRef.current?.(event);
@@ -2555,6 +2627,8 @@ export function GameProvider({
               }
             }
             if (event.type === "reconnectFailed" || event.type === "error") {
+              // An error ends a native game's connection without a loss event.
+              cutAnnouncements();
               const adapter = nativeAdapter;
               nativeAdapter = null;
               useMultiplayerStore.getState().setStateWithheld(null);
@@ -2667,7 +2741,7 @@ export function GameProvider({
                 : "common:engineBadge.inBrowserTooltip",
             ),
           );
-          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig, pile);
+          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig, pile, launchAiSeats);
           await setupLocal(deckList);
         }
       };
@@ -2696,7 +2770,7 @@ export function GameProvider({
       audioManager.setContext("menu");
       resetLocalStore();
     };
-  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, hostBroker, roomName, source, draftId, originUrl, pile, launchDeck, freshAiLaunch]);
+  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, hostBroker, roomName, source, draftId, originUrl, pile, launchDeck, launchAiSeats, freshAiLaunch]);
 
   // Seat identities derive AFTER the setup effect above: setup re-seeds the
   // random fallback on every mount, so a derivation placed before it would

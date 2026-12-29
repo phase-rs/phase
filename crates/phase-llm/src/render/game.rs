@@ -1389,8 +1389,8 @@ mod tests {
             ],
         );
         // Thought Lash's cumulative upkeep cost is "Exile the top card of your
-        // library." Detritivore has suspend X, at a cost of {X}{3}{R}. Both
-        // keywords as the card data encodes them; neither can print whole.
+        // library.", which can't print whole. Detritivore has suspend X, at a cost
+        // of {X}{3}{R}. Both keywords as the card data encodes them.
         let keyword = |json: serde_json::Value| serde_json::from_value::<Keyword>(json).unwrap();
         permanent(
             "Thought Lash",
@@ -1407,8 +1407,8 @@ mod tests {
             "Detritivore",
             vec![keyword(serde_json::json!({
                 "Suspend": {
-                    "count": 0,
-                    "cost": { "type": "Cost", "shards": [], "generic": 0 },
+                    "count": { "type": "X", "data": { "min": 1 } },
+                    "cost": { "type": "Cost", "shards": ["X", "Red"], "generic": 3 },
                 },
             }))],
         );
@@ -1422,7 +1422,7 @@ mod tests {
             "- Aspect of Lamprey | untapped | Enchant\n",
             "- Steel Seraph | untapped | Prototype {1}{W}{W} — 3/3, Flying\n",
             "- Thought Lash | untapped | Cumulative upkeep\n",
-            "- Detritivore | untapped | Suspend\n",
+            "- Detritivore | untapped | Suspend X—{3}{X}{R}\n",
         ] {
             assert!(board.contains(line), "missing {line:?} in\n{board}");
         }

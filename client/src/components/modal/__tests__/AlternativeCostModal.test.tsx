@@ -13,7 +13,11 @@ import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/fact
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { AlternativeCostModal } from "../AlternativeCostModal.tsx";
 
-const dispatchMock = vi.fn();
+const dispatchMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchMock,
+}));
 
 const RED_COST: ManaCost = { type: "Cost", shards: ["Red"], generic: 0 };
 
@@ -65,7 +69,6 @@ function setSpectacleChoice(
   useGameStore.setState({
     gameState,
     waitingFor,
-    dispatch: dispatchMock,
     gameMode: "ai",
   });
 }

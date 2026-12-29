@@ -1949,7 +1949,7 @@ describe("ServerDraftAdapter", () => {
       { code: "WS_CLOSED", message: "Adapter disposed before draft started", recoverable: true },
     ]);
     await expect(adapter.submitInteraction(interactionSubmission("after-dispose"), 0)).rejects.toMatchObject({
-      code: "WS_ERROR",
+      code: AdapterErrorCode.ACTION_NOT_SENT, message: "WebSocket not connected", recoverable: false,
     });
   });
 
@@ -1962,7 +1962,7 @@ describe("ServerDraftAdapter", () => {
 
     expect(await pending()).toMatchObject({ code: "WS_CLOSED" });
     await expect(adapter.submitInteraction(interactionSubmission("after-close"), 0)).rejects.toMatchObject({
-      code: "WS_ERROR",
+      code: AdapterErrorCode.ACTION_NOT_SENT, message: "WebSocket not connected", recoverable: false,
     });
   });
 
@@ -2439,7 +2439,7 @@ describe("ServerDraftAdapter game-command correlation", () => {
         // A reply older than the delivered board is dropped, so the board a caller reads is a newer one.
         await expect(outcome()).resolves.toEqual({ resolvedWith: plain
           ? { events: [], log_entries: undefined }
-          : { events: [], log_entries: undefined, delivery: "advanced" } });
+          : { events: [], log_entries: undefined, delivery: "advanced", stale: true } });
       } finally {
         seat.dispose();
       }
@@ -5065,7 +5065,7 @@ describe("ServerDraftAdapter — negotiated StateCodecV1", () => {
     adapter.dispose();
   });
 
-  it("retires the incumbent when a written ReconnectDraft candidate closes before adoption", async () => {
+  it("retires the incumbent and marks Stop unsent when a written ReconnectDraft candidate closes before adoption", async () => {
     const session = draftCodecSession(decodeEnvelope);
     const candidateSession = draftCodecSession(decodeEnvelope);
     const { adapter, ws, provider } = await startCodecDraft(session.session);
@@ -5087,8 +5087,8 @@ describe("ServerDraftAdapter — negotiated StateCodecV1", () => {
     expect(candidate.send).toHaveBeenCalledWith(expect.stringContaining('"type":"ReconnectDraft"'));
     await expect(reconnecting()).resolves.toMatchObject({ code: "WS_CLOSED" });
     expect(ws.close).toHaveBeenCalledOnce();
-    await expect(adapter.submitAction({ type: "PassPriority" } as GameAction, 0)).rejects
-      .toMatchObject({ message: "WebSocket not connected" });
+    await expect(adapter.submitAction({ type: "CancelAutoPass" }, 0)).rejects
+      .toMatchObject({ code: AdapterErrorCode.ACTION_NOT_SENT, message: "WebSocket not connected" });
     adapter.dispose();
   });
 
@@ -8722,6 +8722,7 @@ describe("ServerDraftAdapter — commands across socket replacement", () => {
       expect(result.events).toEqual([{ marker: "retired-answer" }]);
       // A reply older than the replacement's board is not applied and is not the command's pair.
       expect(result.delivery).toBe(stale ? "advanced" : undefined);
+      expect(result.stale).toBe(stale ? true : undefined);
       expect(await labelOf(adapter)).toMatchObject({ label: "replacement-own" });
       adapter.dispose();
     });

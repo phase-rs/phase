@@ -44,7 +44,7 @@ describe("a request's owner", () => {
   const shown = () => ({ inspectedObjectId: state().inspectedObjectId, previewSticky: state().previewSticky });
 
   it("closes only what it asked for", () => {
-    act(() => state().inspectObjectSticky(5, 0, "cursor", undefined, "stack", "stack:1"));
+    act(() => state().inspectObjectSticky(5, undefined, "cursor", undefined, "stack", "stack:1"));
     expect(state().closePreviewOf("stack:2")).toBe(false);
     expect(shown()).toEqual({ inspectedObjectId: 5, previewSticky: true });
     act(() => { state().closePreviewOf("stack:1"); });
@@ -54,7 +54,7 @@ describe("a request's owner", () => {
 
   it("forgets a request a hover replaced when its owner closes, so a refusal does not bring it back", () => {
     act(() => {
-      state().inspectObjectSticky(5, 0, "cursor", undefined, "stack", "stack:1");
+      state().inspectObjectSticky(5, undefined, "cursor", undefined, "stack", "stack:1");
       state().inspectObject(9, undefined, "immediate", "cursor", "playerHand");
       state().closePreviewOf("stack:1");
       state().suppressCardReturnPreview("refusal", { restoreRequestsSince: 0 });
@@ -69,7 +69,7 @@ describe("a request's owner", () => {
   ])("%s", (_name, ownerCloses) => {
     act(() => {
       state().suppressCardReturnPreview("refusal");
-      state().inspectObjectSticky(5, 0, "cursor", undefined, "stack", "stack:1");
+      state().inspectObjectSticky(5, undefined, "cursor", undefined, "stack", "stack:1");
       state().inspectObject(6, undefined, "hover", "cursor", "stack", "stack:2");
       if (ownerCloses) state().closePreviewOf("stack:1");
       else state().closePreviewOf("stack:2");
@@ -80,9 +80,9 @@ describe("a request's owner", () => {
 
   it("restores a request with its owner, so only that owner's close takes it away", () => {
     act(() => {
-      state().inspectObjectSticky(5, 0, "cursor", undefined, "stack", "stack:1");
+      state().inspectObjectSticky(5, undefined, "cursor", undefined, "stack", "stack:1");
       const mark = state().previewRequestMark();
-      state().inspectObjectSticky(6, 0, "cursor", undefined, "stack", "stack:1");
+      state().inspectObjectSticky(6, undefined, "cursor", undefined, "stack", "stack:1");
       state().inspectObject(9, undefined, "immediate", "cursor", "stack", "stack:2");
       state().suppressCardReturnPreview("refusal", { restoreRequestsSince: mark });
       state().releaseCardReturnPreview("refusal");
@@ -166,7 +166,7 @@ describe("the preview ordering matrix", () => {
       for (const event of events) {
         switch (event[0]) {
           case "mark": mark = state().previewRequestMark(); break;
-          case "sticky": state().inspectObjectSticky(ID[event[1]], 0, "cursor", undefined, event[2] ? "stack" : undefined, event[2]); break;
+          case "sticky": state().inspectObjectSticky(ID[event[1]], undefined, "cursor", undefined, event[2] ? "stack" : undefined, event[2]); break;
           case "enter": state().inspectObject(ID[event[1]], undefined, "immediate", "cursor", event[2] ? "stack" : undefined, event[2]); break;
           case "leave": state().inspectObject(null); break;
           case "leaveOf": state().leaveInspect(ID[event[1]]); break;

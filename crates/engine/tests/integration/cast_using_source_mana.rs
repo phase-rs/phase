@@ -674,7 +674,7 @@ fn a_same_named_copy_answers_only_for_its_own_mana() {
     assert_eq!(gnome_soldiers(&runner), 1);
 }
 
-/// CR 712.18: transforming does not make a new object, so the real Thousand Moons Smithy answers
+/// CR 712.15: transforming does not make a new object, so the real Thousand Moons Smithy answers
 /// for its own mana once it is Barracks, through the back face's printed trigger.
 #[test]
 fn real_smithy_transforms_and_triggers_from_its_back_face() {
@@ -1273,7 +1273,7 @@ fn a_waterbend_tap_cannot_fund_a_mana_ability() {
     assert_eq!(tap_markers(&board.runner), 1, "the tap was not spent");
 }
 
-/// CR 733.1: withdrawing the activation undoes the tap made toward it, marker and all.
+/// CR 734.1: withdrawing the activation undoes the tap made toward it, marker and all.
 #[test]
 fn cancelling_a_waterbend_activation_untaps_the_helper() {
     let mut board = ascension_board();
@@ -1294,7 +1294,7 @@ fn cancelling_a_waterbend_activation_untaps_the_helper() {
     assert!(board.runner.state().stack.is_empty());
 }
 
-/// CR 733.1: the same for a spell: its cast reversal restores the tap.
+/// CR 734.1: the same for a spell: its cast reversal restores the tap.
 #[test]
 fn cancelling_a_waterbend_cast_untaps_barracks() {
     let mut board = spirit_board();
@@ -1593,6 +1593,111 @@ fn a_spell_payment_releases_its_spare_improvise_tap() {
     assert_spare_taps_released(&runner, &artifacts, 4);
 }
 
+#[test]
+fn public_log_planar_die_has_one_timeline_row_per_face_not_its_generic_mirror() {
+    use engine::game::planechase::{active_plane, PlanarDieFace};
+    use engine::types::format::FormatConfig;
+    use engine::types::game_state::{GameRng, RandomDraw};
+    use engine::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
+    use rand::Rng;
+
+    // CR 901.3a: the planar die has three kinds of faces, all of which are public.
+    for (natural, face, label) in [
+        (1, PlanarDieFace::Planeswalk, "planeswalk"),
+        (2, PlanarDieFace::Chaos, "chaos"),
+        (3, PlanarDieFace::Blank, "blank"),
+    ] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::planechase(), 2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let plane = real(&mut scenario, P0, "Ood Sphere", Zone::Command);
+        let mut runner = scenario.build();
+        runner.state_mut().planar_controller = Some(P0);
+        assert_eq!(active_plane(runner.state()), Some(plane));
+        let seed = (0..64)
+            .find(|&seed| {
+                GameRng::seed_from_u64(seed)
+                    .draw(RandomDraw::Outcome)
+                    .random_range(1..=6)
+                    == natural
+            })
+            .expect("a seed for the planar die face");
+        runner.state_mut().rng = GameRng::seed_from_u64(seed);
+
+        let result = runner
+            .act(GameAction::RollPlanarDie)
+            .expect("take the planar die action");
+        assert_eq!(
+            result
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event, GameEvent::PlanarDieRolled { player_id: P0, face: got } if *got == face
+                ))
+                .count(),
+            1
+        );
+        // CR 901.9d: the same roll also fires generic die triggers, but has no numeric result.
+        assert_eq!(
+            result
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    GameEvent::DieRolled {
+                        player_id: P0,
+                        sides: 6,
+                        result: None,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+        let rows: Vec<_> = result
+            .log_entries
+            .iter()
+            .filter(|row| {
+                row.presentation.importance != LogImportance::Detail
+                    && row.segments.iter().any(|segment| {
+                        matches!(
+                            segment, LogSegment::Text(text) if text.contains("planar die")
+                        )
+                    })
+            })
+            .collect();
+        let [row] = rows.as_slice() else {
+            panic!("expected one Timeline planar row for {label}, got {rows:?}");
+        };
+        assert_eq!(row.category, LogCategory::Special);
+        assert_eq!(row.presentation.importance, LogImportance::Context);
+        assert_eq!(row.presentation.visibility, LogVisibility::Public);
+        let player = LogSegment::PlayerName {
+            player_id: P0,
+            name: "Player 1".into(),
+        };
+        assert_eq!(
+            row.segments,
+            [
+                player.clone(),
+                LogSegment::Text(" rolls the planar die: ".into()),
+                LogSegment::Text(label.into()),
+            ]
+        );
+        let mirrors: Vec<_> = result.log_entries.iter().filter(|row| {
+            matches!(row.segments.last(), Some(LogSegment::Text(text)) if text == " rolls the planar die")
+        }).collect();
+        let [mirror] = mirrors.as_slice() else {
+            panic!("expected the generic roll only in Details, got {mirrors:?}");
+        };
+        assert_eq!(
+            mirror.segments,
+            [player, LogSegment::Text(" rolls the planar die".into())]
+        );
+        assert_eq!(mirror.category, LogCategory::Special);
+        assert_eq!(mirror.presentation.importance, LogImportance::Detail);
+    }
+}
+
 /// CR 101.2 + CR 701.67a: Waterbend cannot count a creature prohibited from tapping.
 #[test]
 fn waterbend_x_excludes_a_permanent_that_cannot_tap() {
@@ -1691,6 +1796,9 @@ fn waterbend_x_excludes_a_permanent_that_cannot_tap() {
                     WaitingFor::DeclareAttackers {
                         player: _,
                         valid_attacker_ids: _,
+                        declarer_valid_attacker_ids: _,
+                        valid_attacker_ids_by_owner: _,
+                        reopened_reason: _,
                         valid_attack_targets: _,
                         valid_attack_targets_by_attacker: _,
                         attacker_constraints: _,

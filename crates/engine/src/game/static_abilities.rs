@@ -20,8 +20,8 @@ use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::statics::{
     CombatAloneAction, CombatAloneRequirement, CostPaymentProhibition, CrewAction,
-    CrewContributionKind, DefendingPlayerAnchorPolarity, ProhibitionScope, StaticMode,
-    StaticModeKind,
+    CrewContributionKind, DefendingPlayerAnchorPolarity, ProhibitionScope, RuleModExemptionAction,
+    StaticMode, StaticModeKind,
 };
 use crate::types::zones::Zone;
 
@@ -273,9 +273,40 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     // via player_has_cant_win(). Per CR 104.2a, the last-player-standing case
     // is not blocked by this static and is enforced by elimination::check_game_over.
     registry.insert(StaticMode::CantWinTheGame, handle_rule_mod);
-    // CR 704.5j: LegendRuleDoesntApply — affected permanents are excluded from
-    // the legend-rule SBA. Runtime enforcement is in sba.rs::legend_rule_exempt().
-    registry.insert(StaticMode::LegendRuleDoesntApply, handle_rule_mod);
+    // CR 704.5j: RuleModExemption { action: LegendRule } — affected permanents
+    // are excluded from the legend-rule SBA. Runtime enforcement is in
+    // sba.rs::legend_rule_exempt() / check_legend_rule().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        },
+        handle_rule_mod,
+    );
+    // CR 704.5i: RuleModExemption { action: ZeroLoyalty } — affected
+    // planeswalkers are excluded from the zero-loyalty SBA. Runtime enforcement
+    // is in sba.rs::check_zero_loyalty().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        },
+        handle_rule_mod,
+    );
+    // CR 704.5a / CR 704.5b: RuleModExemption { action: ZeroLife } and
+    // { action: EmptyLibraryDraw } — affected players skip that one loss.
+    // Runtime enforcement is in sba.rs::player_survives_zero_life() and
+    // sba.rs::collect_draw_from_empty_losers().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife,
+        },
+        handle_rule_mod,
+    );
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::EmptyLibraryDraw,
+        },
+        handle_rule_mod,
+    );
     // CR 702.179e: Card-specific rule modification allowing speed to exceed 4.
     registry.insert(StaticMode::SpeedCanIncreaseBeyondFour, handle_rule_mod);
     // CR 609.4b: "You may spend mana as though it were mana of any color."
@@ -340,6 +371,10 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     // Diffusion). Runtime enforcement is in combat.rs via `can_block_shadow_attacker`,
     // consulted by both validate_blockers_for_player and can_block_pair.
     registry.insert(StaticMode::CanBlockShadow, handle_rule_mod);
+    // CR 509.1a + CR 609.4: CanBlockWhileTapped — affected creatures can block
+    // while tapped (Masako the Humorless). Runtime enforcement is in
+    // combat.rs::tapped_status_bars_block.
+    registry.insert(StaticMode::CanBlockWhileTapped, handle_rule_mod);
     // CR 510.1a: AssignNoCombatDamage — creature assigns no combat damage.
     // Runtime enforcement is in combat_damage.rs::combat_damage_amount().
     registry.insert(StaticMode::AssignNoCombatDamage, handle_rule_mod);
@@ -394,7 +429,7 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     registry.insert(StaticMode::EmblemStatic, handle_rule_mod);
     // CR 701.38d: GrantsExtraVote — "While voting, you may vote an additional time."
     // Runtime enforcement is in game/effects/vote.rs::votes_per_session_for(), which
-    // scans active_static_definitions at vote-session start. No continuous-effect
+    // scans active_static_definitions for votes_due(). No continuous-effect
     // plumbing needed; registered here so coverage marks the card as supported.
     registry.insert(StaticMode::GrantsExtraVote, handle_rule_mod);
     // CR 701.55c: GrantsExtraVillainousChoice — "If an opponent would face a
@@ -1123,23 +1158,61 @@ fn active_player_transient_effects(
     player_scoped_transient_effects(state, Some(player))
 }
 
-/// CR 611.2 + CR 611.2c: the live player-scoped `GrantStaticAbility`
-/// definitions, each with the transient effect's source and controller — the
-/// one authority for which transient grants a player has. `player = None`
-/// selects every player, for the presence probe that answers a
-/// player-independent question.
+/// One static ability a player holds through a live transient effect.
+pub(crate) struct PlayerHeldGrant<'a> {
+    pub(crate) effect: &'a TransientContinuousEffect,
+    /// Index of the grant in `effect.modifications`.
+    pub(crate) ordinal: usize,
+    pub(crate) definition: &'a StaticDefinition,
+}
+
+/// CR 611.2 + CR 611.2c: the live player-scoped `GrantStaticAbility` grants —
+/// the one authority for which transient grants a player has. `player = None`
+/// selects every player, for the probes that answer a player-independent
+/// question.
+pub(crate) fn player_held_grants(
+    state: &GameState,
+    player: Option<PlayerId>,
+) -> impl Iterator<Item = PlayerHeldGrant<'_>> {
+    player_scoped_transient_effects(state, player).flat_map(|effect| {
+        effect
+            .modifications
+            .iter()
+            .enumerate()
+            .filter_map(move |(ordinal, modification)| {
+                let ContinuousModification::GrantStaticAbility { definition } = modification else {
+                    return None;
+                };
+                Some(PlayerHeldGrant {
+                    effect,
+                    ordinal,
+                    definition,
+                })
+            })
+    })
+}
+
+/// [`player_held_grants`] as each definition with its transient effect's source
+/// and controller.
 pub(crate) fn player_scoped_transient_grant_definitions(
     state: &GameState,
     player: Option<PlayerId>,
 ) -> impl Iterator<Item = (ObjectId, PlayerId, &StaticDefinition)> {
-    player_scoped_transient_effects(state, player).flat_map(|tce| {
-        tce.modifications.iter().filter_map(move |modification| {
-            let ContinuousModification::GrantStaticAbility { definition } = modification else {
-                return None;
-            };
-            Some((tce.source_id, tce.controller, definition.as_ref()))
-        })
+    player_held_grants(state, player).map(|grant| {
+        (
+            grant.effect.source_id,
+            grant.effect.controller,
+            grant.definition,
+        )
     })
+}
+
+/// CR 604.1 + CR 611.2a: whether a static of `kind` is in force, either on a
+/// functioning object or held by a player through a transient effect. The
+/// `static_kind_present` index covers only the former.
+pub fn static_kind_in_force(state: &GameState, kind: StaticModeKind) -> bool {
+    static_kind_present(state, kind)
+        || player_held_grants(state, None).any(|grant| grant.definition.mode.kind() == kind)
 }
 
 pub(crate) fn player_transient_static_modes(
@@ -1267,9 +1340,8 @@ pub(crate) fn transient_grants_static_mode_to_object(
         {
             continue;
         }
-        // CR 611.2a + CR 500.7: a granted-turn window holds only during its
-        // bound turn.
-        if !crate::game::layers::granted_turn_duration_window_holds(state, &tce.duration) {
+        // CR 611.2a: a named window holds only while its unit is in progress.
+        if !crate::game::layers::identity_window_holds(state, &tce.duration) {
             continue;
         }
         let grants_mode = tce.modifications.iter().any(|m| {
@@ -3046,7 +3118,11 @@ pub fn object_has_static_other(state: &GameState, object_id: ObjectId, name: &st
 /// CR 109.5 + CR 701.21a: actor-aware object sacrifice prohibition — the
 /// single legality authority for "can't be sacrificed" shared by selection
 /// (`find_eligible_sacrifice_targets`), cost guards, and execution
-/// (`sacrifice_permanent`).
+/// (`sacrifice_permanent`). Permanents that are named together for one payment are
+/// asked about before the first of them leaves and then moved without asking again
+/// (`sacrifice_payment_member`, `consult_sacrifice_payment_member`). A spell asks again
+/// for each of its payments, and a mana ability or a cost that asks for one permanent
+/// per prompt (Ward, Hecatomb, Sphinx's Herald) for each permanent.
 ///
 /// A resolution-created "you can't sacrifice those <objects>" (Call for Aid)
 /// binds its "you" to the installing caster (CR 109.5): the installed TCE
@@ -3057,10 +3133,15 @@ pub fn object_has_static_other(state: &GameState, object_id: ObjectId, name: &st
 /// can't be sacrificed" granted — Stilt-Man) carry no binding and bar every
 /// actor.
 ///
-/// Both scans below consult the SAME stored binding — the TCE scan for
-/// pre-derivation timing, the functioning-defs scan per graft — so exactly
-/// the actor-bound graft is exempted for other actors while an independent
-/// object-wide grant on the same object keeps barring them.
+/// The TCE scan below answers only for a restriction the resolved spell states.
+/// That lasts as long as the spell says, whatever abilities the object loses
+/// (CR 611.2a), and it bars payment before the layer pass installs its graft.
+/// An ability the object "gains" (CR 113.10) ends when a later effect removes
+/// it (CR 613.1f + CR 613.7), so a stored grant never answers by itself: while
+/// the layers are not applied yet, it makes the functioning-defs scan read a
+/// copy that has them applied. Both scans consult the SAME stored binding, so
+/// exactly the actor-bound graft is exempted for other actors while an
+/// independent object-wide grant on the same object keeps barring them.
 ///
 /// A player-scoped `CantSacrifice` static (Quark, Humble Proprietor: "You can't
 /// sacrifice Treasure tokens.") bars its scoped actors for the permanents its
@@ -3078,14 +3159,16 @@ pub(crate) fn object_cant_be_sacrificed_by(
         return true;
     }
     let mode = StaticMode::Other("CantBeSacrificed".to_string());
-    // The live grant can already bar payment before the layer pass installs
-    // the recipient's functioning definition.
-    let tce_bars = |tce: &crate::types::game_state::TransientContinuousEffect| -> bool {
-        let pins_object = matches!(
+    let pins_object = |tce: &crate::types::game_state::TransientContinuousEffect| -> bool {
+        matches!(
             &tce.affected,
             TargetFilter::SpecificObject { id: pinned, .. } if *pinned == object_id
-        );
-        if !pins_object {
+        )
+    };
+    // The live restriction can already bar payment before the layer pass
+    // installs the recipient's functioning definition.
+    let tce_bars = |tce: &crate::types::game_state::TransientContinuousEffect| -> bool {
+        if !pins_object(tce) {
             return false;
         }
         // CR 611.2b + CR 611.3a: every gate of a resolution-created effect
@@ -3101,10 +3184,6 @@ pub(crate) fn object_cant_be_sacrificed_by(
                 modification,
                 ContinuousModification::AddStaticMode { mode: granted }
                     if *granted == mode && tce.bound_actor.is_none_or(|bound| bound == actor)
-            ) || matches!(
-                modification,
-                ContinuousModification::GrantStaticAbility { definition }
-                    if definition.has_legacy_static_mode_shape() && definition.mode == mode
             )
         })
     };
@@ -3118,6 +3197,30 @@ pub(crate) fn object_cant_be_sacrificed_by(
             return true;
         }
     }
+    // CR 113.10 + CR 613.1f: a granted ability bars the sacrifice only while
+    // the object has it, and until the layers are applied `state` may show
+    // neither the ability (Stilt-Man) nor its removal (Dress Down after Jon
+    // Irenicus). So an object with such a stored grant is read on a copy with
+    // the layers applied. This runs once per candidate permanent, so every
+    // other call reads `state` itself.
+    let mut scratch;
+    let state = if state.layers_dirty.is_dirty()
+        && state.transient_continuous_effects.iter().any(|tce| {
+            pins_object(tce)
+                && tce.modifications.iter().any(|modification| {
+                    matches!(
+                        modification,
+                        ContinuousModification::GrantStaticAbility { definition }
+                            if definition.mode == mode
+                    )
+                })
+        }) {
+        scratch = state.clone();
+        crate::game::layers::flush_layers(&mut scratch);
+        &scratch
+    } else {
+        state
+    };
     // Functioning-defs scan: each graft carries its own exact provenance
     // (`source_controller`, stamped by the layer-6 arm from the backing
     // TCE), so the exemption applies graft-by-graft — an installer-bound
@@ -3131,7 +3234,8 @@ pub(crate) fn object_cant_be_sacrificed_by(
         target_id: Some(object_id),
         ..Default::default()
     };
-    crate::game::functioning_abilities::game_functioning_statics(state).any(|(obj, def)| {
+    let mut functioning = crate::game::functioning_abilities::game_functioning_statics(state);
+    functioning.any(|(obj, def)| {
         def.mode == mode
             && static_ability_match_applies(state, &mode, &context, obj, def)
             && (obj.base_static_definitions.contains(def)
@@ -3326,6 +3430,25 @@ pub fn additional_land_drops(state: &GameState, player: PlayerId) -> u8 {
     total
 }
 
+/// CR 305.2a + CR 305.2b + CR 805.4c: whether `player` has played every land
+/// their allowance permits this turn. Shared team turns count each player's own
+/// plays. Otherwise only the active player plays lands, on the single counter.
+pub(crate) fn land_allowance_reached(state: &GameState, player: PlayerId) -> bool {
+    let limit = state
+        .max_lands_per_turn
+        .saturating_add(additional_land_drops(state, player));
+    let played = if state.format_config.topology().has_shared_team_turns() {
+        state
+            .players
+            .iter()
+            .find(|p| p.id == player)
+            .map_or(0, |p| p.lands_played_this_turn)
+    } else {
+        state.lands_played_this_turn
+    };
+    played >= limit
+}
+
 /// CR 305.2 + CR 611.2c: Sum the additional land drops a player is granted by
 /// transient continuous effects (e.g. Escape to the Wilds' "play an additional
 /// land this turn"). The typed-summing twin of
@@ -3382,6 +3505,100 @@ mod tests {
 
     fn setup() -> GameState {
         GameState::new_two_player(42)
+    }
+
+    /// CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: the static registry must
+    /// register every concrete `RuleModExemption` action under the shared
+    /// rule-modification handler, each reporting its display name.
+    #[test]
+    fn rule_mod_exemption_registry_registers_every_action() {
+        let registry = build_static_registry();
+        let state = setup();
+        for (action, name) in [
+            (RuleModExemptionAction::LegendRule, "LegendRuleDoesntApply"),
+            (
+                RuleModExemptionAction::ZeroLoyalty,
+                "ZeroLoyaltyGraveyardExemption",
+            ),
+            (RuleModExemptionAction::ZeroLife, "ZeroLifeLossExemption"),
+            (
+                RuleModExemptionAction::EmptyLibraryDraw,
+                "EmptyLibraryDrawLossExemption",
+            ),
+        ] {
+            let mode = StaticMode::RuleModExemption { action };
+            let handler = registry
+                .get(&mode)
+                .unwrap_or_else(|| panic!("missing registry entry for {name}"));
+            assert_eq!(
+                handler(&state, &mode, ObjectId(1)),
+                vec![StaticEffect::RuleModification {
+                    mode: name.to_string(),
+                }]
+            );
+        }
+    }
+
+    /// CR 704.5j / CR 704.5i: committed fixtures stored the legacy bare-string
+    /// mode names; both the top-level `StaticDefinition.mode` (Mirror Gallery)
+    /// and the nested `GenericEffect` definition and `AddStaticMode`
+    /// modification (Hall of Echoes) must load as the unified action.
+    #[test]
+    fn committed_fixture_loads_legacy_rule_mod_exemption_names() {
+        use crate::types::ability::{ContinuousModification, Effect};
+
+        let db = crate::test_support::shared_card_db();
+        let legend_mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        };
+
+        let gallery = db
+            .get_face_by_name("Mirror Gallery")
+            .expect("Mirror Gallery is in the committed integration fixture");
+        let gallery_def = gallery
+            .static_abilities
+            .iter()
+            .find(|def| def.mode == legend_mode)
+            .expect("Mirror Gallery's legacy mode must load as unified LegendRule");
+        assert!(gallery_def.affected.is_none());
+
+        let hall = db
+            .get_face_by_name("Hall of Echoes")
+            .expect("Hall of Echoes is in the committed integration fixture");
+        let mut saw_nested_definition = false;
+        let mut saw_add_static_mode = false;
+        for ability in &hall.abilities {
+            let Some(sub) = ability.sub_ability.as_deref() else {
+                continue;
+            };
+            let Effect::GenericEffect {
+                static_abilities, ..
+            } = sub.effect.as_ref()
+            else {
+                continue;
+            };
+            for def in static_abilities {
+                if def.mode == legend_mode {
+                    saw_nested_definition = true;
+                }
+                for modification in &def.modifications {
+                    if matches!(
+                        modification,
+                        ContinuousModification::AddStaticMode { mode } if *mode == legend_mode
+                    ) {
+                        saw_add_static_mode = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            saw_nested_definition,
+            "Hall of Echoes nested static definition must load as unified LegendRule"
+        );
+        assert!(
+            saw_add_static_mode,
+            "Hall of Echoes AddStaticMode modification must load as unified LegendRule"
+        );
     }
 
     // ===== ROW B — the polarity-typed deferral rule, BEHAVIOURAL half =====
@@ -5326,6 +5543,117 @@ mod tests {
             token,
             PlayerId(0),
         ));
+    }
+
+    /// CR 113.10 + CR 613.1f + CR 613.7: a creature that gained "can't be sacrificed" loses it to a
+    /// later effect that removes its abilities, whether or not the layers were applied since.
+    /// CR 611.2a: a restriction a spell states lasts as long as the spell says, whatever abilities
+    /// the creature loses.
+    #[test]
+    fn sacrifice_ban_ends_with_the_ability_that_states_it() {
+        use crate::game::layers::flush_layers;
+        use crate::types::ability::Duration;
+        use crate::types::game_state::TransientContinuousEffectBindings;
+        use crate::types::identifiers::ObjectId;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum AbilityRemoval {
+            Never,
+            BeforeTheBan,
+            AfterTheBan,
+        }
+
+        let player = PlayerId(0);
+        let ban_mode = || StaticMode::Other("CantBeSacrificed".to_string());
+        let bans = [
+            // Jon Irenicus, Shattered One: "it gains 'This creature can't be sacrificed.'"
+            (
+                "quoted ability",
+                ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(
+                        StaticDefinition::new(ban_mode()).affected(TargetFilter::SelfRef),
+                    ),
+                },
+                Duration::Permanent,
+                None,
+            ),
+            // Call for Aid: "You can't sacrifice those creatures this turn." "You" is its caster.
+            (
+                "restriction",
+                ContinuousModification::AddStaticMode { mode: ban_mode() },
+                Duration::UntilEndOfTurn,
+                Some(player),
+            ),
+        ];
+
+        // The rows, over the whole table, in which the player may sacrifice the creature.
+        let mut free = Vec::new();
+        for (kind, ban, ban_duration, bound_actor) in &bans {
+            for removal in [
+                AbilityRemoval::Never,
+                AbilityRemoval::BeforeTheBan,
+                AbilityRemoval::AfterTheBan,
+            ] {
+                for layers_applied in [false, true] {
+                    let mut state = setup();
+                    let creature = create_object(
+                        &mut state,
+                        CardId(1),
+                        player,
+                        "Grizzly Bears".to_string(),
+                        Zone::Battlefield,
+                    );
+                    flush_layers(&mut state);
+                    // The entry a resolving spell or ability stores its effects through
+                    // (`effects::effect::install_transient`).
+                    let mut store = |modification, duration, bound_actor| {
+                        let stored = state.add_transient_continuous_effect_inner(
+                            ObjectId(999),
+                            player,
+                            duration,
+                            TargetFilter::SpecificObject { id: creature },
+                            vec![modification],
+                            None,
+                            None,
+                            TransientContinuousEffectBindings::default(),
+                            bound_actor,
+                            None,
+                        );
+                        assert!(stored.is_some(), "the effect is stored");
+                    };
+                    // Turn to Frog: "Until end of turn, target creature loses all abilities and
+                    // becomes a blue Frog with base power and toughness 1/1."
+                    let frog = ContinuousModification::RemoveAllAbilities;
+                    if removal == AbilityRemoval::BeforeTheBan {
+                        store(frog.clone(), Duration::UntilEndOfTurn, None);
+                    }
+                    store(ban.clone(), ban_duration.clone(), *bound_actor);
+                    if removal == AbilityRemoval::AfterTheBan {
+                        store(frog, Duration::UntilEndOfTurn, None);
+                    }
+                    if layers_applied {
+                        flush_layers(&mut state);
+                    }
+                    assert_eq!(
+                        state.layers_dirty.is_dirty(),
+                        !layers_applied,
+                        "{kind}, {removal:?}: the row tests the layer state it names"
+                    );
+
+                    if !object_cant_be_sacrificed_by(&state, player, creature) {
+                        free.push((*kind, removal, layers_applied));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            free,
+            vec![
+                ("quoted ability", AbilityRemoval::AfterTheBan, false),
+                ("quoted ability", AbilityRemoval::AfterTheBan, true),
+            ],
+            "only a later ability removal ends the ban, and only when the ban is an ability"
+        );
     }
 
     /// CR 702.184a + CR 702.184c: Stoic Star-Captain ("Each creature you

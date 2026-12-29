@@ -45,6 +45,24 @@ function currentLocalPlayerId(): PlayerId {
   );
 }
 
+/**
+ * The decision owner a viewer answers for on a DeclareAttackers prompt:
+ * the binding whose authorized actor is the viewer, or null when the
+ * viewer holds none (not their share to stage). The engine publishes one
+ * scoped attacker list per living team member; the client looks the
+ * viewer's owner up in that map instead of filtering by controller, so a
+ * teammate sees their own creatures and a Mindslaver controller sees the
+ * controlled seat's.
+ */
+export function resolveDeclareAttackersOwner(
+  gameState: GameState | null | undefined,
+  playerId: PlayerId,
+): PlayerId | null {
+  if (gameState?.waiting_for?.type !== "DeclareAttackers") return null;
+  const bindings = gameState.derived?.declare_attackers_decision_bindings;
+  return bindings?.find((binding) => binding.authorized_actor === playerId)?.semantic_owner ?? null;
+}
+
 /** React hook: the seat this client occupies. Solo modes are seat 0 by
  *  construction; every mode that takes its seat off a wire reads the assignment
  *  the server, P2P host, or draft pod delivered. */
@@ -89,7 +107,7 @@ export function waitingPlayer(waitingFor: WaitingFor | null): PlayerId | null {
   if (waitingFor.type === "AssistPayment") {
     return waitingFor.data.chosen;
   }
-  // CR 732.2a: LoopShortcut routes authorization to the proposer, whose data
+  // CR 733.2a: LoopShortcut routes authorization to the proposer, whose data
   // field is `proposer` (not `player`); mirror engine `acting_player()`
   // (game_state.rs). Without this the declare modal's actor gate returns false
   // and it never renders. `RespondToShortcut` carries `player` → default below.
@@ -111,7 +129,7 @@ export function waitingPlayer(waitingFor: WaitingFor | null): PlayerId | null {
 /**
  * Whether the engine issued this client an answer to the live Resolve All
  * consent prompt. The engine freezes the submitter at proposal time, which a
- * control effect (CR 723.5) makes differ from the `representative`, and the
+ * control effect (CR 724.5) makes differ from the `representative`, and the
  * client cannot see that record, so seat identity cannot decide this.
  */
 function consentAnswerIssued(
@@ -128,7 +146,7 @@ function consentAnswerIssued(
 
 /**
  * Whether the engine issued this viewer a submittable schema of the given type.
- * CR 723.5 + CR 805.8: a player who controls another player's team makes that
+ * CR 724.5 + CR 805.8: a player who controls another player's team makes that
  * player's decisions, so the engine's issued opportunity, not the named
  * chooser's seat, decides who answers. `undefined` when the projection is
  * absent, leaving authorization to the engine-projected submitter fields.
@@ -180,9 +198,9 @@ function canActForWaitingState(
   if (semanticPlayer == null) return false;
   if (waitingFor?.type === "ResolveAllConsent") return answerIssued;
   // The engine's own answer to "may this viewer submit": it covers a rotated
-  // team window and a controlled seat alike (CR 805.5a, CR 723.5).
+  // team window and a controlled seat alike (CR 805.5a, CR 724.5).
   if (priorityAnswer !== undefined) return priorityAnswer;
-  // CR 723.5 + CR 805.8: when the engine projects a unique authorized
+  // CR 724.5 + CR 805.8: when the engine projects a unique authorized
   // submitter (single-actor prompts including UntapChoice, ChooseUntapSubset,
   // ChooseDrawStepOrder, and controlled shared-team turns), defer to it rather
   // than comparing against active_player — a controlled teammate's prompt names
@@ -190,7 +208,7 @@ function canActForWaitingState(
   if (gameState.derived?.unique_authorized_submitter != null) {
     return gameState.derived.unique_authorized_submitter === playerId;
   }
-  // CR 805.5a + CR 723.5: on a shared-team priority window `waitingFor` names
+  // CR 805.5a + CR 724.5: on a shared-team priority window `waitingFor` names
   // only the parked representative. The engine publishes every unpassed owner
   // with its authorized submitter, and that submitter may act too. This only
   // adds: the holder keeps the controls it had, which the engine still accepts.
@@ -236,11 +254,20 @@ export function getCanActForWaitingState(): boolean {
   );
 }
 
+function perspectivePlayerId(playerId: PlayerId, gameState: GameState | null): PlayerId {
+  return gameState?.turn_decision_controller === playerId ? gameState.active_player : playerId;
+}
+
 export function usePerspectivePlayerId(): PlayerId {
   const playerId = usePlayerId();
-  const gameState = useGameStore((s) => s.gameState);
-  if (!gameState) return playerId;
-  return gameState.turn_decision_controller === playerId ? gameState.active_player : playerId;
+  return useGameStore((s) => perspectivePlayerId(playerId, s.gameState));
+}
+
+/** The board's bottom seat at the instant a presentation launches. */
+export function getPerspectivePlayerId(): PlayerId {
+  const { gameMode, gameState } = useGameStore.getState();
+  const { activePlayerId } = useMultiplayerStore.getState();
+  return perspectivePlayerId(resolveLocalSeat(gameMode, activePlayerId, PLAYER_ID), gameState);
 }
 
 export function useCanActForWaitingState(): boolean {

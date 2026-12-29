@@ -13,6 +13,7 @@ pub mod blitz;
 #[cfg(test)]
 #[path = "blitz_tests.rs"]
 mod blitz_tests;
+mod block_requirement_solver;
 pub mod boosters;
 pub mod bracket_estimate;
 // The bracket corpus harness: labelled-deck fixtures, the scorer, and the
@@ -78,12 +79,14 @@ pub(crate) mod engine_stack;
 pub mod end_continuous_effect;
 pub(crate) mod exert;
 pub(crate) mod exile_links;
+pub(crate) mod exile_window_memo;
 pub mod extremum;
 pub mod filter;
 // CR 710: Kamigawa flip cards (flipping, alternative-face application).
 pub mod flip;
 pub mod functioning_abilities;
 pub mod game_object;
+mod game_record;
 pub mod gap_analysis;
 pub mod haunt;
 pub mod interaction;
@@ -234,6 +237,7 @@ pub mod turns;
 pub mod un_actions;
 pub mod visibility;
 pub(crate) mod wish_scope;
+pub(crate) mod x_funding;
 pub mod zone_pipeline;
 // Zone-mutation primitives. Production code outside the engine crate must go
 // through zone_pipeline::move_object — the module is only public to test
@@ -263,7 +267,7 @@ pub use bracket_estimate::{
     Barometer, BarometerAuthority, BracketAxis, BracketCheck, BracketCheckOutcome, BracketCoverage,
     BracketEstimate, BracketEstimateRequest, ComboBarometer, ComboCheck, ComboDeclaration,
     ComboFloorRule, ComboFloorTrigger, ComboWindow, CommanderBracketTier, DeclarationVerdict,
-    EstimateConfidence, FloorRule, FloorRuleSource, EARLY_ASSEMBLE_CEILING,
+    EstimateConfidence, FloorRule, FloorRuleSource,
 };
 pub use bracket_explanation::{
     BracketCard, BracketCardRole, BracketCut, BracketExplanation, BracketLadderStep, BracketReason,

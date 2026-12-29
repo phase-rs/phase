@@ -22,7 +22,9 @@ const BUNDLED_LISTS_JSON: &str = include_str!("../../../../data/bracket_lists.js
 
 /// **Frozen wire DTO.** Per-card bracket signal flags stamped onto every
 /// `CardExportEntry`. Its field names, order, defaults, and derives preserve
-/// the existing `card-data.json` and AI-worker subset representation.
+/// the existing `card-data.json` and AI-worker subset representation. New
+/// flags are appended last with `#[serde(default)]`, so earlier exports
+/// deserialize unchanged.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BracketSignals {
     #[serde(default)]
@@ -33,6 +35,8 @@ pub struct BracketSignals {
     pub extra_turn: bool,
     #[serde(default)]
     pub efficient_tutor: bool,
+    #[serde(default)]
+    pub permanent_fast_mana: bool,
 }
 
 impl BracketSignals {
@@ -44,6 +48,7 @@ impl BracketSignals {
         BracketAxis::iter()
             .filter(|axis| match axis {
                 BracketAxis::GameChangers => self.game_changer,
+                BracketAxis::PermanentFastMana => self.permanent_fast_mana,
                 BracketAxis::MassLandDenial => self.mass_land_denial,
                 BracketAxis::ExtraTurns => self.extra_turn,
                 BracketAxis::EfficientTutors => self.efficient_tutor,
@@ -60,11 +65,16 @@ impl BracketSignals {
             mass_land_denial: axes.contains(&BracketAxis::MassLandDenial),
             extra_turn: axes.contains(&BracketAxis::ExtraTurns),
             efficient_tutor: axes.contains(&BracketAxis::EfficientTutors),
+            permanent_fast_mana: axes.contains(&BracketAxis::PermanentFastMana),
         }
     }
 
     pub fn is_clean(self) -> bool {
-        !self.game_changer && !self.mass_land_denial && !self.extra_turn && !self.efficient_tutor
+        !self.game_changer
+            && !self.mass_land_denial
+            && !self.extra_turn
+            && !self.efficient_tutor
+            && !self.permanent_fast_mana
     }
 }
 
@@ -74,6 +84,9 @@ impl BracketSignals {
 pub enum BracketCardClass {
     /// WotC's published Game Changers list, authoritative over MTGJSON when present.
     GameChangers,
+    /// WotC's Permanent Fast Mana category of the Game Changers list; every
+    /// name is also a Game Changer (validated on load).
+    PermanentFastMana,
     /// One-shot mass destruction, exile, or bounce of lands.
     MassLandSweepers,
     /// Persistent land tap-down or mana-type changes.
@@ -87,8 +100,9 @@ pub enum BracketCardClass {
 }
 
 impl BracketCardClass {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::GameChangers,
+        Self::PermanentFastMana,
         Self::MassLandSweepers,
         Self::MassManaDenial,
         Self::ExtraTurns,
@@ -192,6 +206,29 @@ impl BracketLists {
             );
         }
 
+        // WotC sorts Game Changers into categories, Permanent Fast Mana among
+        // them, so a Permanent Fast Mana name off the Game Changers list is a
+        // data error.
+        if let Some(permanent_fast_mana) = lists.get(&BracketCardClass::PermanentFastMana) {
+            let outside: Vec<&str> = match lists.get(&BracketCardClass::GameChangers) {
+                Some(game_changers) => permanent_fast_mana
+                    .names
+                    .difference(&game_changers.names)
+                    .map(String::as_str)
+                    .collect(),
+                None => permanent_fast_mana
+                    .names
+                    .iter()
+                    .map(String::as_str)
+                    .collect(),
+            };
+            if !outside.is_empty() {
+                return Err(validation_error(format!(
+                    "permanent_fast_mana names must also be on game_changers: {outside:?}"
+                )));
+            }
+        }
+
         Ok(Self {
             version: parsed.version,
             lists,
@@ -219,6 +256,35 @@ impl BracketLists {
             version: version.clone(),
             lists: BTreeMap::new(),
         }
+    }
+
+    /// Which lists an export-loaded database attaches: the full compiled-in
+    /// revision when the export predates the Permanent Fast Mana field
+    /// entirely (no record stamps it) — the export's stamps are then stored
+    /// but not read, since the bundled lists are the authority and a union
+    /// cannot express the removals between revisions; the version-only
+    /// revision otherwise, reading the export's stamps alone. Export loaders
+    /// and the fixture-cache decoder share this rule so a cached database
+    /// observes the same signals as the load it stands in for.
+    pub(crate) fn for_export_stamps(export_has_permanent_fast_mana: bool) -> Self {
+        if export_has_permanent_fast_mana {
+            Self::bundled_revision()
+        } else {
+            Self::bundled_lists()
+        }
+    }
+
+    /// The full compiled-in revision: every curated list with its names. See
+    /// [`Self::for_export_stamps`] for when export loaders attach it.
+    pub(crate) fn bundled_lists() -> Self {
+        static LISTS: OnceLock<BracketLists> = OnceLock::new();
+        LISTS
+            .get_or_init(|| {
+                Self::from_json_str(BUNDLED_LISTS_JSON).unwrap_or_else(|error| {
+                    panic!("compiled-in bracket lists are invalid: {error}")
+                })
+            })
+            .clone()
     }
 
     /// Test/builder constructor that avoids hand-writing schema JSON.
@@ -279,6 +345,7 @@ impl BracketLists {
         for class in self.classes_for(name) {
             match class {
                 BracketCardClass::GameChangers => signals.game_changer = true,
+                BracketCardClass::PermanentFastMana => signals.permanent_fast_mana = true,
                 BracketCardClass::MassLandSweepers | BracketCardClass::MassManaDenial => {
                     signals.mass_land_denial = true;
                 }
@@ -295,7 +362,7 @@ impl BracketLists {
         !self.classes_for(name).is_empty()
     }
 
-    /// Iterate every distinct lowercased card name across all six lists.
+    /// Iterate every distinct lowercased card name across every list.
     pub fn all_names(&self) -> impl Iterator<Item = &str> {
         self.lists
             .values()
@@ -349,7 +416,15 @@ mod tests {
                     "published": "2026-02-09",
                     "retrieved": "2026-09-12"
                 },
-                "names": ["Demonic Tutor"]
+                "names": ["Demonic Tutor", "Mox Diamond"]
+            },
+            "permanent_fast_mana": {
+                "source": {
+                    "url": "https://example.test/pfm",
+                    "published": "2026-12-14",
+                    "retrieved": "2026-12-17"
+                },
+                "names": ["Mox Diamond"]
             },
             "mass_land_sweepers": {
                 "source": {
@@ -519,9 +594,9 @@ mod tests {
     }
 
     #[test]
-    fn all_names_dedups_across_six_lists() {
+    fn all_names_dedups_across_seven_lists() {
         let lists = BracketLists::from_json_str(SAMPLE).unwrap();
-        assert_eq!(lists.all_names().count(), 6);
+        assert_eq!(lists.all_names().count(), 7);
     }
 
     #[test]
@@ -531,7 +606,16 @@ mod tests {
         let signals = BracketSignals::from_axes(&BTreeSet::from([BracketAxis::GameChangers]));
         assert_eq!(
             serde_json::to_string(&signals).unwrap(),
-            r#"{"game_changer":true,"mass_land_denial":false,"extra_turn":false,"efficient_tutor":false}"#
+            r#"{"game_changer":true,"mass_land_denial":false,"extra_turn":false,"efficient_tutor":false,"permanent_fast_mana":false}"#
+        );
+        let permanent_fast_mana = BracketSignals {
+            game_changer: true,
+            permanent_fast_mana: true,
+            ..BracketSignals::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&permanent_fast_mana).unwrap(),
+            r#"{"game_changer":true,"mass_land_denial":false,"extra_turn":false,"efficient_tutor":false,"permanent_fast_mana":true}"#
         );
     }
 
@@ -541,10 +625,10 @@ mod tests {
 
         let signals: BracketSignals = serde_json::from_str(r#"{"game_changer":true}"#).unwrap();
         assert_eq!(signals.axes(), BTreeSet::from([BracketAxis::GameChangers]));
-        assert!(serde_json::from_str::<BracketSignals>("{}")
-            .unwrap()
-            .axes()
-            .is_empty());
+        assert!(!signals.permanent_fast_mana);
+        let empty = serde_json::from_str::<BracketSignals>("{}").unwrap();
+        assert!(empty.axes().is_empty());
+        assert!(!empty.permanent_fast_mana);
     }
 
     #[test]

@@ -180,9 +180,9 @@ pub(crate) fn team_id(state: &GameState, player: PlayerId) -> TeamId {
 
 /// Which seats an APNAP or team walk admits. Live rules walks admit only
 /// players still in the game (CR 800.4a); `IncludingDeparted` exists for
-/// restore-time reconstruction of a population fixed before players left, and
+/// restore-time reconstruction of a population fixed before players left,
 /// for the winning team of CR 104.2c, whose members win even after they left
-/// (see [`winning_side`]).
+/// (see [`winning_side`]), and for the hands a viewer's copy shows (CR 808.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SeatAdmission {
     Living,
@@ -256,7 +256,9 @@ pub(crate) fn side_takes_shared_turn(state: &GameState, player: PlayerId) -> boo
     side_of(state, player).is_some_and(|s| s.turn_structure == TurnStructure::SharedTeamTurns)
 }
 
-fn team_members_admitting(
+/// The members of `player`'s side, `player` among them, whom `admission` admits. An id without
+/// a seat, such as a spectator's, has no side and gets an empty list.
+pub(crate) fn team_members_admitting(
     state: &GameState,
     player: PlayerId,
     admission: SeatAdmission,
@@ -555,6 +557,17 @@ pub(crate) fn normalize_shared_turn_recipient(state: &GameState, player: PlayerI
         .into_iter()
         .next()
         .unwrap_or(player)
+}
+
+/// CR 102.1 + CR 805.4: whether the turn `turn_player` takes is also `player`'s
+/// turn. A shared team turn is every member's, except on a two-Horde side, whose
+/// commanders alternate turns.
+pub(crate) fn is_turn_of(state: &GameState, turn_player: PlayerId, player: PlayerId) -> bool {
+    if two_horde_seats(state).is_some_and(|hordes| hordes.contains(&turn_player)) {
+        return player == turn_player;
+    }
+    normalize_shared_turn_recipient(state, player)
+        == normalize_shared_turn_recipient(state, turn_player)
 }
 
 /// The Horde side's active commander for turn/priority purposes in a two-Horde

@@ -160,7 +160,7 @@ fn tower_worker_reads_its_companions_in_the_order_auto_payment_activates_sources
         .position(|event| {
             matches!(
                 event,
-                GameEvent::PermanentSacrificed { object_id, player_id: P0 } if *object_id == mine
+                GameEvent::PermanentSacrificed { object_id, player_id: P0, .. } if *object_id == mine
             )
         })
         .expect("Mine Worker supplies green through Wild Cantor's granted ability");
@@ -282,7 +282,7 @@ fn tome_produces_base_or_full_replacement_with_the_initiative() {
                 WaitingFor::Priority { player: P0 }
             ));
         }
-        // CR 726.1: the Tome's ETB grants the initiative only in the cast case.
+        // CR 727.1: the Tome's ETB grants the initiative only in the cast case.
         assert_eq!(runner.state().initiative, take_initiative.then_some(P0));
         assert_production(
             &mut runner,
