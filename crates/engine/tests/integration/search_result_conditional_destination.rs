@@ -4425,7 +4425,7 @@ const CRYSTAL_BALL: &str = "{1}, {T}: Scry 2.";
 const JAYEMDAE_TOME: &str = "{4}, {T}: Draw a card.";
 const COAT_OF_ARMS: &str = "Each creature gets +1/+1 for each other creature on the battlefield that shares at least one creature type with it.";
 const DIRE_MIMIC: &str = "Flash\n{T}, Sacrifice this artifact: Add one mana of any color.\n{3}: This artifact becomes a Shapeshifter artifact creature with base power and toughness 5/5 until end of turn.";
-const TREASURE: &str = "{T}, Sacrifice this artifact: Add one mana of any color.";
+const LOTUS_PETAL: &str = "{T}, Sacrifice this artifact: Add one mana of any color.";
 
 type ArtifactSpec = (&'static str, &'static str, u32);
 
@@ -4658,8 +4658,8 @@ fn transmute_artifact_compares_the_chosen_artifact() {
 }
 
 #[test]
-fn transmute_artifact_difference_can_be_paid_with_a_treasure() {
-    let board = [MILLSTONE_MV2, ("Treasure", TREASURE, 0)];
+fn transmute_artifact_difference_can_be_paid_with_lotus_petal() {
+    let board = [MILLSTONE_MV2, ("Lotus Petal", LOTUS_PETAL, 0)];
     let mut t = transmute_setup(TRANSMUTE, &board, COAT_MV5, 2);
     let sacrifice = t.board[0];
     let run = transmute_drive(&mut t, Some(sacrifice), true, true);
