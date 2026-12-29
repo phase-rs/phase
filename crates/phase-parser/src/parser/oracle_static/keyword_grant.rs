@@ -289,18 +289,7 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
     let condition = scoped_tp.as_ref().map(|_| StaticCondition::DuringYourTurn);
     let tp = scoped_tp.as_ref().unwrap_or(tp);
 
-    // CR 702.74a: keyword-grant lines that read "... gain <keyword> as you cast
-    // them" (Ashling, the Limitless) carry a trailing " as you cast them" after
-    // the keyword text. Strip it structurally (period then suffix) BEFORE the
-    // separator split so the keyword residue is "evoke {4}" rather than
-    // "evoke {4} as you cast them" — `parse_keyword_with_where_x` takes up to the
-    // first comma as keyword_text, and `parse_granted_keyword_fragment` would reject
-    // the trailing clause. Mirror the existing trailing-period handling.
     let trimmed_tp = tp.trim_end_matches('.');
-    let trimmed_tp = trimmed_tp
-        // allow-noncombinator: structural trailing-clause cleanup on the pre-delimited grant phrase, not parsing dispatch (mirrors the trim_end_matches period strip above).
-        .strip_suffix(" as you cast them")
-        .unwrap_or(trimmed_tp);
     let tp = &trimmed_tp;
 
     // Pattern 1: "[type] spell(s) you cast [from zone] have/has/gain/gains [keyword]."
@@ -335,6 +324,16 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
         })?;
     let subject = &tp.lower[..have_pos];
     let keyword_str = tp.lower[have_pos + have_len..].trim();
+    // CR 610.5 + CR 601.2a: "As you cast them" belongs to the grant. The spell
+    // gains the ability as it goes on the stack, in time to announce additional
+    // costs such as offspring (CR 702.175a) and squad (CR 702.157a), or an
+    // alternative cost such as evoke (CR 702.74a).
+    let keyword_str = all_consuming(terminated(
+        take_until::<_, _, VE<'_>>(" as you cast them"),
+        tag(" as you cast them"),
+    ))
+    .parse(keyword_str)
+    .map_or(keyword_str, |(_, keyword)| keyword);
 
     // Parse the keyword — must be a valid keyword. A trailing "where X is …"
     // clause binds an earlier variable-X mana-value qualifier on the subject.
