@@ -3091,7 +3091,6 @@ impl SpellContext {
                         | AdditionalCostOrigin::Replicate
                         | AdditionalCostOrigin::Conspire => false,
                         AdditionalCostOrigin::Kicker
-                        | AdditionalCostOrigin::Buyback
                         | AdditionalCostOrigin::Bargain
                         | AdditionalCostOrigin::Teamwork
                         | AdditionalCostOrigin::Gift

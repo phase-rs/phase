@@ -880,7 +880,6 @@ fn response_costs(name: &str, budget: &str, origin: Origin) {
             | Origin::Conspire
             | Origin::Bargain
             | Origin::Teamwork
-            | Origin::Buyback
             | Origin::Printed => panic!("unexpected response origin {origin:?}"),
         }
     }

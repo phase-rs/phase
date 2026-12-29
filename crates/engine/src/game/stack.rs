@@ -3,12 +3,11 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::object_reads::Reader;
 use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
-    cost_paid_object_snapshot_ids_eq, AbilityKind, AdditionalCostOrigin, ContinuousEffectOnset,
-    ContinuousModification, CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind,
-    IllegalTargetsDisposition, InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr,
-    ReplacementPurpose, ResolvedAbility, SiblingCondition, SpellContext,
-    SpellStackToGraveyardReplacement, SubAbilityLink, TargetChoiceTiming, TargetFilter,
-    TargetReadOrigin, TargetRef, TargetSelectionMode, TriggerCondition, TriggerDefinitionRef,
+    cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
+    CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind, IllegalTargetsDisposition,
+    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ResolvedAbility, SiblingCondition,
+    SpellContext, SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
+    TargetSelectionMode, TriggerCondition, TriggerDefinitionRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -1410,7 +1409,6 @@ fn deliver_resolved_spell_off_stack(
     spell_id: ObjectId,
     spell_controller: PlayerId,
     dest: Zone,
-    ability: Option<&ResolvedAbility>,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     let stack_exile_link_source = stack_exile_linked_source(state, spell_id);
@@ -1422,27 +1420,6 @@ fn deliver_resolved_spell_off_stack(
         .objects
         .get(&spell_id)
         .and_then(|o| o.exile_from_stack_rider.clone());
-    // CR 702.27a + CR 616.1: paid buyback applies to the final move of a
-    // resolving spell and competes with other redirects of that move.
-    if dest == Zone::Graveyard
-        && ability.is_some_and(|a| {
-            a.context
-                .instance_payment_count(AdditionalCostOrigin::Buyback)
-                > 0
-        })
-    {
-        let mut buyback = super::casting_costs::spell_graveyard_replacement_def(
-            SpellStackToGraveyardReplacement::Hand,
-        );
-        buyback.source_object = Some(spell_id);
-        buyback.purpose = Some(ReplacementPurpose::PaidBuyback);
-        buyback.description = Some("Buyback: return it to its owner's hand instead".into());
-        state
-            .objects
-            .get_mut(&spell_id)
-            .unwrap()
-            .install_resolution_replacement(buyback);
-    }
     let req = ZoneMoveRequest::spell_resolution_default(spell_id, dest);
     let result = zone_pipeline::move_object_with_terminal(state, req, &[], events);
     if matches!(
@@ -2558,6 +2535,7 @@ pub(crate) fn stack_exit_exile_applies(state: &GameState, object_id: ObjectId, t
 fn resolved_spell_destination(
     state: &GameState,
     entry_id: ObjectId,
+    ability: Option<&ResolvedAbility>,
     casting_variant: CastingVariant,
     arming: OnResolutionArming,
 ) -> Zone {
@@ -2587,6 +2565,21 @@ fn resolved_spell_destination(
     } else if is_permanent_spell(state, entry_id) {
         // CR 608.3: Permanent spells enter the battlefield.
         Zone::Battlefield
+    } else if ability.is_some_and(|ability| ability.context.additional_cost_paid)
+        && state.objects.get(&entry_id).is_some_and(|object| {
+            // allow-raw-authority: buyback keeps reading the announced spell's keyword list.
+            object
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, crate::types::keywords::Keyword::Buyback(_)))
+        })
+        && !casting_variant.replaces_stack_to_graveyard_with_exile()
+        && !super::casting::aftermath_spell_cast_from_graveyard(state, entry_id)
+    {
+        // CR 702.27a + CR 614.1a: preserve buyback's resolution destination.
+        // Casts that already take precedence over buyback propose a graveyard
+        // move so the exile replacement can apply.
+        Zone::Hand
     } else {
         // CR 608.2n: Non-permanent spells are put into owner's graveyard.
         Zone::Graveyard
@@ -2864,18 +2857,12 @@ pub(super) fn finish_deferred_spell_resolution(
         state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: owed.spell });
         return DeferredFinalPart::Parked;
     };
-    let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
+    let dest =
+        resolved_spell_destination(state, entry.id, ability.as_ref(), casting_variant, arming);
     // `spell_awaiting_final_part` admits only a spell still on the stack, so
     // the inline path's stack-residency guard holds here by construction.
     let start = events.len();
-    match deliver_resolved_spell_off_stack(
-        state,
-        entry.id,
-        entry.controller,
-        dest,
-        ability.as_ref(),
-        events,
-    ) {
+    match deliver_resolved_spell_off_stack(state, entry.id, entry.controller, dest, events) {
         ZoneMoveTerminalResult::Completed(_) => {
             finish_spell_stack_exit(state, entry.id, casting_variant, events);
             let owed = take_final_part(state, entry.id);
@@ -3653,7 +3640,13 @@ fn finish_stack_resolution(
             }
         )
     {
-        let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
+        let dest = resolved_spell_destination(
+            state,
+            entry.id,
+            ability.as_deref(),
+            casting_variant,
+            arming,
+        );
         if dest == Zone::Battlefield {
             // CR 707.10f + CR 608.3f: A copy of a permanent spell becomes a token
             // permanent AS it resolves onto the battlefield — BEFORE the ETB
@@ -4194,7 +4187,6 @@ fn finish_stack_resolution(
                     entry.id,
                     entry.controller,
                     dest,
-                    ability.as_deref(),
                     events,
                 ) {
                     ZoneMoveTerminalResult::Completed(_) => {}
@@ -11932,7 +11924,7 @@ mod tests {
 
     /// CR 702.27a: Build an instant spell on the stack with a draw effect and
     /// a `Keyword::Buyback` on the game object. `buyback_paid` controls
-    /// the spell's buyback payment record. Returns the spell's object id.
+    /// `ability.context.additional_cost_paid`. Returns the spell's object id.
     fn push_buyback_spell(state: &mut GameState, buyback_paid: bool) -> ObjectId {
         let spell_id = create_object(
             state,
@@ -11960,11 +11952,7 @@ mod tests {
             spell_id,
             PlayerId(0),
         );
-        if buyback_paid {
-            resolved
-                .context
-                .record_additional_cost_payment(AdditionalCostOrigin::Buyback, 1);
-        }
+        resolved.context.additional_cost_paid = buyback_paid;
 
         state.stack.push_back(StackEntry {
             id: spell_id,

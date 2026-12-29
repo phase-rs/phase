@@ -1547,21 +1547,7 @@ fn restore_origin_and_old_saves() {
             ) {
                 answer(&mut twin, 1);
             }
-            let ability = finished(&twin, id, &[], base + if i == 0 { extra } else { 0 });
-            if keyword == "Buyback" {
-                assert_eq!(
-                    ability
-                        .unwrap()
-                        .context
-                        .instance_payment_count(Origin::Buyback),
-                    u32::from(i == 0)
-                );
-                twin.resolve_top();
-                assert_eq!(
-                    zone(&twin, id),
-                    if i == 0 { Zone::Hand } else { Zone::Graveyard }
-                );
-            }
+            finished(&twin, id, &[], base + if i == 0 { extra } else { 0 });
         }
     }
 }

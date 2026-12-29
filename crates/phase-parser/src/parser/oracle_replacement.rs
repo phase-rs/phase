@@ -9252,11 +9252,7 @@ fn graveyard_replacement_subject_filter(subject: &str) -> Option<TargetFilter> {
 /// excludes them.
 fn parse_graveyard_object_categories(input: &str) -> OracleResult<'_, TargetFilter> {
     let (input, _) = nom_primitives::parse_article.parse(input)?;
-    let (input, colors) = terminated(
-        separated_list1(tag(" or "), nom_primitives::parse_color),
-        multispace1,
-    )
-    .parse(input)?;
+    let (input, color) = terminated(parse_color_disjunction, multispace1).parse(input)?;
     let in_zone = |zone| constrain_filter_to_origin_zone(None, zone);
     let (input, categories) = verify(
         separated_list1(
@@ -9283,19 +9279,11 @@ fn parse_graveyard_object_categories(input: &str) -> OracleResult<'_, TargetFilt
         |categories: &Vec<_>| categories.len() > 1,
     )
     .parse(input)?;
-    let colors = colors
-        .into_iter()
-        .map(|color| {
-            TargetFilter::Typed(
-                TypedFilter::default().properties(vec![FilterProp::HasColor { color }]),
-            )
-        })
-        .collect();
     Ok((
         input,
         TargetFilter::And {
             filters: vec![
-                TargetFilter::Or { filters: colors },
+                TargetFilter::Typed(TypedFilter::default().properties(vec![color])),
                 TargetFilter::Or {
                     filters: categories,
                 },

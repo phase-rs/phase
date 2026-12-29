@@ -1201,7 +1201,6 @@ type AdditionalCostOrigin =
   | "Squad"
   | "Replicate"
   | "Conspire"
-  | "Buyback"
   | "Bargain"
   | "Teamwork"
   | "Gift"

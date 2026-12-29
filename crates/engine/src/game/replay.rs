@@ -26,7 +26,9 @@ use crate::types::ability::{
     PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
-use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
+use crate::types::events::{
+    CoinFlipReading, EventObjectSnapshot, GameEvent, StackResolutionOutcome,
+};
 use crate::types::game_state::{
     ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
     PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StoredFaceCleanupRules,
@@ -1247,7 +1249,19 @@ fn reject_pre_stack_exit_exile_recording(
                 to,
                 record,
             } if record.cast_from_zone == Some(Zone::Graveyard) => {
-                let changed_destination = matches!(to, Zone::Hand | Zone::Library)
+                // CR 702.27a: a resolving buyback spell could already return
+                // to hand. Read the departure and resolution from this step,
+                // which can have cast the spell as well.
+                let buyback_return = *to == Zone::Hand
+                    // allow-raw-authority: replay reads the keyword snapshot at stack exit.
+                    && record.keywords.iter().any(|keyword| matches!(keyword, Keyword::Buyback(_)))
+                    && events.iter().any(|event| matches!(
+                        event,
+                        GameEvent::StackResolved { object_id: resolved, outcome: StackResolutionOutcome::Resolved }
+                            if resolved == object_id
+                    ));
+                let changed_destination = (matches!(to, Zone::Hand | Zone::Library)
+                    && !buyback_return)
                     || (*to == Zone::Exile
                         && (record.keywords.contains(&Keyword::Cipher) // allow-raw-authority: replay reads the keyword snapshot at stack exit.
                             || state.objects.get(object_id).is_some_and(|object| {

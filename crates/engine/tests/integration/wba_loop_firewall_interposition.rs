@@ -2,17 +2,13 @@
 //! loop-shortcut offer, since CR 733.2b gives every other player the deviation mechanism.
 
 use engine::game::object_reads::Reader;
-use engine::game::printed_cards::apply_card_face_to_object;
-use engine::game::scenario::GameRunner;
 use std::sync::Arc;
 
 use engine::game::zones::create_object;
 use engine::types::ability::{
     AbilityKind, Effect, ReplacementCondition, ReplacementDefinition, TargetFilter, TypedFilter,
 };
-use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::counter::CounterType;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::player::PlayerId;
@@ -20,10 +16,8 @@ use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
 use super::sprout_inalla_realistic_offer::{drive_sprout_cast, load_realistic_dump};
-use crate::support::shared_card_db;
 
 const P0: PlayerId = PlayerId(0);
-const SPROUT: ObjectId = ObjectId(405);
 
 /// The three census lands this row drives, each with its VERBATIM Oracle text and its printed
 /// subtypes. All three parse to one `UnlessControlsMatching` entry replacement — a live
@@ -167,7 +161,7 @@ fn drive_and_report(state: GameState, why: &str) -> bool {
     let before = count_saprolings(&state, P0);
     let outcome = drive_sprout_cast(state);
     assert_eq!(
-        outcome.zone_of(SPROUT),
+        outcome.zone_of(ObjectId(405)),
         Zone::Hand,
         "{why} reach-guard: Buyback must return Sprout Swarm to P0's hand, i.e. the cast really \
          resolved"
@@ -854,6 +848,13 @@ fn battlefield_scoped_mill_observer_in_the_proposers_own_hand() -> GameState {
     hand_mill_observer(P0, Zone::Battlefield)
 }
 
+fn graveyard_diverting_replacement() -> GameState {
+    let mut state = mill_base();
+    let def = ReplacementDefinition::new(ReplacementEvent::Moved).destination_zone(Zone::Graveyard);
+    graft_census_land(&mut state, "Graveyard Diverter", def);
+    state
+}
+
 fn real_tapland_self_entry() -> GameState {
     let mut state = mill_base();
     let (name, oracle, subtypes) = CENSUS_LANDS[0];
@@ -1026,67 +1027,28 @@ fn a_hand_mill_observer_vetoes_only_in_the_proposers_own_hand() {
     ]);
 }
 
-/// CR 614.6 + CR 733.2a: Dauthi can divert the resolving spell. A tapland's
-/// self-entry replacement cannot affect the repeated cast.
+/// **A replacement that could divert the certified departure keeps the veto, and an ordinary
+/// tapland does not.** CR 614.6 lets a replacement send a card that would go to a graveyard
+/// somewhere else, so a `Moved` definition pinned to Graveyard — or pinned nowhere — observes
+/// the very move the certificate promises. The `destination_zone` narrowing is what keeps the
+/// measured corpus signature `(Moved, SelfRef, Battlefield)` from vetoing every real board, and
+/// the paired row is a REAL card carrying exactly that triple.
 #[test]
 fn a_graveyard_diverting_replacement_vetoes_and_a_real_tapland_does_not() {
-    let mut board = mill_base();
-    let face = shared_card_db()
-        .unwrap()
-        .get_face_by_name("Dauthi Voidwalker")
-        .unwrap();
-    let card_id = CardId(board.next_object_id);
-    let dauthi = create_object(
-        &mut board,
-        card_id,
-        P1,
-        face.name.clone(),
-        Zone::Battlefield,
-    );
-    apply_card_face_to_object(board.objects.get_mut(&dauthi).unwrap(), face);
-    let before = count_saprolings(&board, P0);
-    let outcome = drive_sprout_cast(board);
-    // CR 702.27a + CR 616.1: the chosen replacement controls the final move.
-    let WaitingFor::ReplacementChoice {
-        player: P0,
-        candidates,
-        ..
-    } = outcome.final_waiting_for()
-    else {
-        panic!("expected a choice between buyback and Dauthi");
-    };
-    assert_eq!(candidates.len(), 2);
-    for (source, destination, void_counters) in [(SPROUT, Zone::Hand, 0), (dauthi, Zone::Exile, 1)]
-    {
-        let index = candidates
-            .iter()
-            .position(|candidate| candidate.source_id == source)
-            .expect("the resolving spell offers both replacements");
-        let mut runner = GameRunner::from_state(outcome.state().clone());
-        runner.act(GameAction::ChooseReplacement { index }).unwrap();
-        runner.advance_until_stack_empty();
-        let settled = runner.state();
-        assert!(settled.stack.is_empty());
-        assert_eq!(settled.objects[&SPROUT].zone, destination);
-        assert_eq!(
-            settled.objects[&SPROUT]
-                .counters(Reader::Outside)
-                .get(&CounterType::Generic("void".into()))
-                .copied()
-                .unwrap_or(0),
-            void_counters
-        );
-        assert_eq!(count_saprolings(settled, P0), before + 1);
-        assert!(matches!(
-            settled.waiting_for,
-            WaitingFor::Priority { player: P0 }
-        ));
-    }
-
-    assert!(drive_and_report(
-        real_tapland_self_entry(),
-        "a self-entry tapland observes no graveyard departure"
-    ));
+    run_rows(&[
+        MillRow {
+            what: "CR 614.6: a Moved replacement pinned to the graveyard could divert the \
+                   certified departure, so the certificate must refuse",
+            board: graveyard_diverting_replacement,
+            expect_offer: false,
+        },
+        MillRow {
+            what: "PAIRED POSITIVE: a real entry-census tapland's own CR 614.1d self-entry \
+                   replacement is pinned to Battlefield and observes no departure",
+            board: real_tapland_self_entry,
+            expect_offer: true,
+        },
+    ]);
 }
 
 /// **A mill the proposer may decline is not certified.** The row is a SECOND Altar of the Brood
@@ -1189,6 +1151,8 @@ use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::analysis::resource::ResourceAxis;
 use engine::game::engine::apply;
+use engine::game::scenario::GameRunner;
+use engine::types::actions::GameAction;
 
 /// The board driven by one real buyback+convoke recast to its CR 733.2a offer.
 pub(crate) fn offer_state(state: GameState) -> GameState {

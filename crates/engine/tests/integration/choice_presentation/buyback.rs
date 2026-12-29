@@ -172,7 +172,7 @@ fn finish(r: &mut GameRunner, id: ObjectId, i: usize, spent: u32) -> &ResolvedAb
         prior.objects_paid = 1;
     }
     if i == 0 {
-        records.push(Payment::new(Origin::Buyback, 1));
+        records.push(Payment::new(Origin::Other, 1));
     }
     answer(r, i);
     if matches!(r.state().waiting_for, WaitingFor::ChooseXValue { .. }) {

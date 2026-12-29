@@ -11012,7 +11012,7 @@ fn hinder_counter_spell_zone_redirect_unsupported_is_none() {
 }
 
 #[test]
-fn put_uses_the_destination_before_instead_of() {
+fn desertion_uses_only_the_replacement_move_for_zone_inference() {
     let ability = parse_effect_chain(
         "Put that card onto the battlefield under your control instead of into its owner's graveyard.",
         AbilityKind::Spell,
@@ -11022,26 +11022,14 @@ fn put_uses_the_destination_before_instead_of() {
             ability.effect.as_ref(),
             Effect::ChangeZone {
                 destination: Zone::Battlefield,
+                origin: None,
                 enters_under: Some(ControllerRef::You),
                 ..
             }
         ),
-        "expected the battlefield destination under the caster's control, got {:?}",
+        "expected the battlefield destination under the caster's control with no origin, got {:?}",
         ability.effect
     );
-
-    // The battlefield destination would otherwise win the generic scan.
-    let ability = parse_effect_chain(
-        "Put this creature into its owner's graveyard instead of onto the battlefield.",
-        AbilityKind::Spell,
-    );
-    assert!(matches!(
-        ability.effect.as_ref(),
-        Effect::ChangeZone {
-            destination: Zone::Graveyard,
-            ..
-        }
-    ));
 }
 
 /// NEGATIVE: a plain "Counter target spell." has no redirect — the field

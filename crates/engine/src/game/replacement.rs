@@ -17,8 +17,8 @@ use crate::types::ability::{
     PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
     PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
     RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, ReplacementPurpose, ResolvedAbility, RoundingMode, SacrificeSelection,
-    ShieldKind, SplitDamagePortion, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
+    ReplacementMode, ResolvedAbility, RoundingMode, SacrificeSelection, ShieldKind,
+    SplitDamagePortion, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -372,12 +372,11 @@ pub(super) fn is_stack_exit_exile_replacement(rid: ReplacementId) -> bool {
 
 pub(super) fn pending_has_stack_exit_replacement(state: &GameState) -> bool {
     let has_stack_exit_replacement = |pending: &PendingReplacement| {
-        pending.candidates.iter().copied().any(|rid| {
-            is_stack_exit_exile_replacement(rid)
-                || replacement_definition_for_id(state, rid).is_some_and(|definition| {
-                    definition.purpose == Some(ReplacementPurpose::PaidBuyback)
-                })
-        })
+        pending
+            .candidates
+            .iter()
+            .copied()
+            .any(is_stack_exit_exile_replacement)
     };
     matches!(
         state.waiting_for,

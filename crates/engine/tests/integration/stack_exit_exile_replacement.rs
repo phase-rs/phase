@@ -1,6 +1,7 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::stack_reach::stack_entry_node_reach;
+use engine::game::engine::apply;
 use engine::game::engine_resolve_batch::resolve_all_ready_prefix;
 use engine::game::object_reads::Reader;
 use engine::game::rehydrate_game_from_card_db;
@@ -12,8 +13,8 @@ use engine::types::actions::{GameAction, ResolveAllConsentDecision, ResolveAllSc
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
-    AutoPassMode, CastPaymentMode, CastingVariant, GameState, PersistedGameState, TurnBoundary,
-    WaitingFor,
+    AutoPassMode, CastPaymentMode, CastingVariant, GameState, PersistedGameState,
+    PriorityPassingMode, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -765,126 +766,117 @@ fn kess_rider_competes_with_dauthi() {
 }
 
 #[test]
-fn paid_buyback_and_kess_offer_both_destinations() {
-    let mut scenario = board();
-    let kess = scenario.add_real_card(P0, KESS, Zone::Battlefield, db());
-    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Graveyard, db());
-    let mut runner = start(scenario);
-    runner
-        .cast(spell)
-        .casting_variant(kess_variant(kess))
-        .accept_optional()
-        .commit();
-    let drawn = runner.state().library_of(P0)[0];
-    let mut runner = restore_choice(&runner);
-    resolve(&mut runner);
-    assert_eq!(zone(&runner, drawn), Zone::Hand);
-    let WaitingFor::ReplacementChoice {
-        player: P0,
-        candidates,
-        ..
-    } = &runner.state().waiting_for
-    else {
-        panic!("paid buyback and the cast permission must offer a choice");
-    };
-    assert_eq!(candidates.len(), 2);
-    assert!(candidates
-        .iter()
-        .all(|candidate| candidate.source_id == spell));
-    let buyback = candidates
-        .iter()
-        .position(|candidate| candidate.description.contains("Buyback"))
-        .unwrap();
-    for (index, destination) in [(buyback, Zone::Hand), (1 - buyback, Zone::Exile)] {
-        let mut restored = restore_choice(&runner);
-        act(&mut restored, GameAction::ChooseReplacement { index });
-        assert_eq!(zone(&restored, spell), destination);
-        assert_settled(&restored);
+fn restored_buyback_preserves_the_legacy_payment_and_destination() {
+    for (origin, destination) in [(Zone::Hand, Zone::Hand), (Zone::Graveyard, Zone::Exile)] {
+        let mut scenario = board();
+        let kess = (origin == Zone::Graveyard)
+            .then(|| scenario.add_real_card(P0, KESS, Zone::Battlefield, db()));
+        let spell = scenario.add_real_card(P0, "Whispers of the Muse", origin, db());
+        let mut runner = start(scenario);
+        let cast = runner.cast(spell).accept_optional();
+        if let Some(kess) = kess {
+            cast.casting_variant(kess_variant(kess)).commit();
+        } else {
+            cast.commit();
+        }
+        let drawn = runner.state().library_of(P0)[0];
+        let [payment] = runner.state().objects[&spell]
+            .additional_cost_payments
+            .as_slice()
+        else {
+            panic!("expected one paid additional cost");
+        };
+        assert_eq!(payment.origin, AdditionalCostOrigin::Other);
+
+        let mut recording = ExitRecording::new(restore_choice(&runner));
+        recording.resolve();
+        assert_eq!(zone(&recording.runner, drawn), Zone::Hand);
+        recording.check(spell, destination, None);
     }
 }
 
 #[test]
-fn paid_buyback_survives_a_saved_resolution_choice() {
+fn version_22_replays_buyback_cast_and_resolved_in_one_action() {
     let mut scenario = board();
-    let spell = scenario.add_real_card(P0, "Clockspinning", Zone::Hand, db());
-    let permanent = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
-    scenario.with_counter(permanent, CounterType::Stun, 1);
-    scenario.with_counter(permanent, CounterType::Shield, 1);
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Graveyard, db());
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db());
+    let fodder = (0..3)
+        .map(|_| scenario.add_real_card(P0, "Island", Zone::Graveyard, db()))
+        .collect::<Vec<_>>();
     let mut runner = start(scenario);
-    runner
-        .cast(spell)
-        .target_object(permanent)
-        .accept_optional()
-        .commit();
-    resolve(&mut runner);
-    let WaitingFor::NamedChoice {
-        player: P0,
-        options,
-        ..
-    } = &runner.state().waiting_for
-    else {
-        panic!("Clockspinning must offer a choice of counter");
+    for player in [P0, P1] {
+        let boundary = runner.state().auto_pass_boundary(player);
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass,
+                boundary: Some(boundary),
+            },
+        )
+        .unwrap();
+    }
+    let mut recording = ExitRecording::new(runner);
+    let card_id = recording.runner.state().objects[&spell].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    let terminal_events = loop {
+        let action = match &recording.runner.state().waiting_for {
+            WaitingFor::CastingVariantChoice { options, .. } => GameAction::ChooseCastingVariant {
+                index: options
+                    .iter()
+                    .position(|option| option.variant == CastingVariant::Escape)
+                    .unwrap(),
+            },
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            WaitingFor::PayCost { .. } => GameAction::SelectCards {
+                cards: fodder.clone(),
+            },
+            other => panic!("expected a casting choice, got {other:?}"),
+        };
+        let events = recording.act(action);
+        if reports(&events, spell) == [StackResolutionOutcome::Resolved] {
+            break events;
+        }
     };
-    let choice = options
-        .iter()
-        .find(|option| option.eq_ignore_ascii_case("stun"))
-        .unwrap()
-        .clone();
-    let mut runner = restore_choice(&runner);
-    act(&mut runner, GameAction::ChooseOption { choice });
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::ChooseOneOfBranch { player: P0, .. }
-    ));
-    act(&mut runner, GameAction::ChooseBranch { index: 1 });
-    assert_eq!(
-        runner.state().objects[&permanent].counters(Reader::Outside)[&CounterType::Stun],
-        2
-    );
-    assert_eq!(zone(&runner, spell), Zone::Hand);
-    assert_settled(&runner);
+    assert!(terminal_events.iter().any(|event| matches!(
+        event, GameEvent::SpellCast { object_id, .. } if *object_id == spell
+    )));
+    recording.check(spell, Zone::Hand, None);
 }
 
 #[test]
-fn paying_casualty_does_not_pay_buyback() {
+fn version_22_replays_casualty_paid_and_buyback_declined() {
     let mut scenario = board();
-    let kess = scenario.add_real_card(P0, KESS, Zone::Battlefield, db());
     scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db());
     let sacrifice = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
-    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Graveyard, db());
-    let mut runner = start(scenario);
-    let card_id = runner.state().objects[&spell].card_id;
-    act(
-        &mut runner,
-        GameAction::CastSpell {
-            object_id: spell,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        },
-    );
-    if let WaitingFor::CastingVariantChoice { options, .. } = &runner.state().waiting_for {
-        let index = options
-            .iter()
-            .position(|option| option.variant == kess_variant(kess))
-            .expect("Kess offers the graveyard cast");
-        act(&mut runner, GameAction::ChooseCastingVariant { index });
-    }
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db());
+    let mut recording = ExitRecording::new(start(scenario));
+    let card_id = recording.runner.state().objects[&spell].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
     let mut declined_buyback = false;
     let mut paid_casualty = false;
-    while let WaitingFor::OptionalCostChoice { origin, cost, .. } = &runner.state().waiting_for {
+    while let WaitingFor::OptionalCostChoice { origin, cost, .. } =
+        &recording.runner.state().waiting_for
+    {
         match origin {
             AdditionalCostOrigin::Casualty => {
                 assert!(!paid_casualty);
-                act(&mut runner, GameAction::DecideOptionalCost { index: 0 });
-                assert!(matches!(&runner.state().waiting_for,
+                recording.act(GameAction::DecideOptionalCost { index: 0 });
+                assert!(matches!(&recording.runner.state().waiting_for,
                     WaitingFor::PayCost { choices, .. } if choices.contains(&sacrifice)));
-                act(
-                    &mut runner,
-                    GameAction::SelectCards {
-                        cards: vec![sacrifice],
-                    },
-                );
+                recording.act(GameAction::SelectCards {
+                    cards: vec![sacrifice],
+                });
                 paid_casualty = true;
             }
             _ => {
@@ -896,22 +888,20 @@ fn paying_casualty_does_not_pay_buyback() {
                         ..
                     }
                 ));
-                act(&mut runner, GameAction::DecideOptionalCost { index: 1 });
+                recording.act(GameAction::DecideOptionalCost { index: 1 });
                 declined_buyback = true;
             }
         }
     }
     assert!(paid_casualty && declined_buyback);
-    assert_eq!(zone(&runner, sacrifice), Zone::Graveyard);
-    assert_eq!(zone(&runner, spell), Zone::Stack);
-    let mut runner = restore_choice(&runner);
-    assert!(resolve(&mut runner).iter().any(|event| matches!(
+    assert_eq!(zone(&recording.runner, sacrifice), Zone::Graveyard);
+    assert_eq!(zone(&recording.runner, spell), Zone::Stack);
+    assert!(recording.resolve().iter().any(|event| matches!(
         event, GameEvent::SpellCopied { original_id, .. } if *original_id == spell
     )));
-    resolve(&mut runner);
-    resolve(&mut runner);
-    assert_eq!(zone(&runner, spell), Zone::Exile);
-    assert_settled(&runner);
+    recording.resolve();
+    recording.resolve();
+    recording.check(spell, Zone::Hand, None);
 }
 
 #[test]
@@ -1108,10 +1098,6 @@ fn a_copy_of_a_flashback_spell_does_not_prompt() {
 
 #[test]
 fn sanctifier_exiles_red_spell_copies() {
-    const SANCTIFIER: &str = "Protection from black and from red\n\
-When this creature enters, exile all cards that are black or red from all graveyards.\n\
-If a black or red permanent, spell, or card not on the battlefield would be put into a graveyard, exile it instead.";
-
     for (name, destination) in [
         ("Lightning Bolt", Zone::Exile),
         ("Think Twice", Zone::Graveyard),
@@ -1119,7 +1105,7 @@ If a black or red permanent, spell, or card not on the battlefield would be put 
         let mut scenario = board();
         let spell = scenario.add_real_card(P0, name, Zone::Hand, db());
         let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db());
-        scenario.add_creature_from_oracle(P1, "Sanctifier en-Vec", 2, 2, SANCTIFIER);
+        scenario.add_real_card(P1, "Sanctifier en-Vec", Zone::Battlefield, db());
         let mut runner = start(scenario);
         let cast = runner.cast(spell);
         if name == "Lightning Bolt" {
