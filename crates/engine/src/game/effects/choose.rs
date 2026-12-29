@@ -480,8 +480,6 @@ pub(crate) fn bind_named_choice(
         .as_deref()
         .filter(|source| source.is_exact_object_and_resolution())
         .cloned();
-    let persisting_color_answer =
-        exact_object_source.is_some() && matches!(choice_type, ChoiceType::Color { .. });
     if let Some(pid) = persist_player.filter(|_| matches!(choice_type, ChoiceType::Labeled { .. }))
     {
         // CR 607.2d / CR 607.2m (by analogy): per-player anchor. Unlike an
@@ -574,42 +572,26 @@ pub(crate) fn bind_named_choice(
         }
     }
 
-    // CR 608.2d then CR 607.2d: record the colour THIS
-    // resolution announced, for `resolution_chosen_color`'s primary read.
-    // Gated on the exact-object binding captured above, so a `persist: false`
-    // printed `Choose a color.` (the F1 class) still writes nothing here and
-    // still falls through to `resolution_chosen_color`'s fallback.
-    if persisting_color_answer {
-        state.chosen_color_this_resolution = ChoiceValue::from_choice(choice_type, choice)
-            .and_then(|value| match value {
-                ChoiceValue::Color(color) => Some(color),
-                _ => None,
-            });
-    }
-
     state.last_named_choice = answer;
     updated_context
 }
 
-/// CR 608.2d then CR 607.2d, in that order: the colour a grant
-/// created by THIS resolution must use.
+/// CR 608.2d then CR 607.2d, in that order: the colour an effect created by
+/// THIS resolution must use.
 ///
-/// The resolution slot answers "what did the effect being applied announce"; the
-/// fallback answers "what did this object's linked supplier choose". A grant
-/// whose own chain announced no colour — a CR 607.2d anaphoric reader whose
-/// chooser was suppressed by `LinkedColorChoice` — falls through to the linked
-/// answer and is therefore immune to any later independent choice on the same
-/// object.
+/// `named_color_this_resolution` answers "what did the effect being applied
+/// announce", whether or not the chooser persists it (Brave the Elements,
+/// Mother of Runes). The fallback answers "what did this object's linked
+/// supplier choose": a grant whose own resolution announced no colour (Floating
+/// Shield's sacrifice ability) reads the linked answer and is therefore immune
+/// to any later independent choice on the same object.
 pub(crate) fn resolution_chosen_color(
     state: &GameState,
     source_id: crate::types::identifiers::ObjectId,
 ) -> Option<ManaColor> {
-    state.chosen_color_this_resolution.or_else(|| {
-        state
-            .objects
-            .get(&source_id)
-            .and_then(|src| src.chosen_color())
-    })
+    state
+        .named_color_this_resolution
+        .or_else(|| state.objects.get(&source_id)?.chosen_color())
 }
 
 /// CR 608.2d then CR 607.2d, in that order: the subtype (creature type or basic
@@ -1041,10 +1023,9 @@ fn apply_choice_attributes(
     //   - `GameObject::chosen_color()` — CR 607.2d, the LINKED read: "what did
     //     this object's supplier choose". Oldest-since-entry (first match).
     //   - `choose::resolution_chosen_color()` — CR 608.2d, "what did THIS
-    //     resolution announce". Reads `state.chosen_color_this_resolution`
-    //     (written below by the exact-object binding path), falling back to
-    //     `chosen_color()` for a linked anaphoric reader whose own chooser was
-    //     suppressed.
+    //     resolution announce". Reads `state.named_color_this_resolution`,
+    //     falling back to `chosen_color()` for a linked anaphoric reader whose
+    //     own chooser was suppressed.
     //   - `GameObject::current_chosen_color()` — "the current answer". Newest
     //     (last match): `game/filter.rs`'s two `ChosenColorBy::Source` arms and
     //     `game/effects/prevent_damage.rs`'s prevention-shield read all want the
@@ -1539,6 +1520,42 @@ mod tests {
             ObjectId(100),
             PlayerId(0),
         )
+    }
+
+    /// CR 608.2d then CR 607.2d: an answer given in this resolution wins, whether or
+    /// not its chooser had a source to persist it on; otherwise the source's oldest
+    /// (linked) answer is read.
+    #[test]
+    fn resolution_chosen_color_prefers_this_resolution_then_the_linked_answer() {
+        let mut state = GameState::new_two_player(42);
+        let mut source = |name: &str, colors: &[ManaColor]| {
+            let id = crate::game::zones::create_object(
+                &mut state,
+                crate::types::identifiers::CardId(1),
+                PlayerId(0),
+                name.to_string(),
+                crate::types::zones::Zone::Battlefield,
+            );
+            state.objects.get_mut(&id).unwrap().chosen_attributes =
+                colors.iter().map(|c| ChosenAttribute::Color(*c)).collect();
+            id
+        };
+        let linked = source("Linked", &[ManaColor::Blue, ManaColor::Green]);
+        let bare = source("Bare", &[]);
+
+        assert_eq!(
+            resolution_chosen_color(&state, linked),
+            Some(ManaColor::Blue)
+        );
+        assert_eq!(resolution_chosen_color(&state, bare), None);
+
+        bind_named_choice(&mut state, &ChoiceType::color(), "Red", None, None, None);
+        assert_eq!(
+            resolution_chosen_color(&state, linked),
+            Some(ManaColor::Red)
+        );
+        assert_eq!(resolution_chosen_color(&state, bare), Some(ManaColor::Red));
+        assert!(state.objects[&bare].chosen_attributes.is_empty());
     }
 
     /// T9a (BUILDING BLOCK) — CR 607.2d + CR 400.7 + CR 608.2d. `Color`

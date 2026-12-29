@@ -31,6 +31,7 @@ mod replacement_choice_remember;
 mod replacement_mill_double_application;
 mod replacement_mill_trigger_collection;
 mod replicate_non_mana_costs;
+mod reported_card_regressions;
 mod repro_pilot_crew;
 mod resolution_cast_triggered_mana_settlement;
 mod resolution_choice_completion_triggers;

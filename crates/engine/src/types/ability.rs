@@ -2655,6 +2655,9 @@ pub struct SpellContext {
     /// frame, so inline it widened every recursive frame by its size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_discard_result: Option<Box<DiscardedCardResult>>,
+    /// CR 603.2g: Token named by the attachment instruction before replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructed_token_name: Option<Box<str>>,
     /// CR 608.2c + CR 614.9: The result of the immediately preceding damage
     /// instruction — what a slotless "if a [type] is dealt damage this way"
     /// rider reads. Stamped only by a damage instruction;

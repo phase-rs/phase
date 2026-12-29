@@ -1941,7 +1941,7 @@ mod tests {
                         target_creature: ObjectIncarnationRef::of(ObjectId(3), LEGACY_INCARNATION),
                     },
                 },
-                "pending Equip is missing the Equipment or target creature incarnation",
+                "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Equip is missing the Equipment or target creature incarnation",
             ),
         ] {
             let mut state = GameState::new_two_player(7);
