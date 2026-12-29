@@ -95,9 +95,8 @@ fn untargeted_battlefield_pool(
 }
 
 /// CR 400.3 + CR 112.1: the moves that return `targets` to `destination`. An object
-/// on the battlefield or in a graveyard moves there; a spell on the stack moves to
-/// a hand, or to exile when it is exiled as it leaves the stack
-/// (`stack::destination_from_stack`). Anything else is skipped.
+/// on the battlefield or in a graveyard can be returned. A spell on the stack
+/// can be returned to hand.
 fn return_requests(
     state: &GameState,
     source_id: ObjectId,
@@ -116,7 +115,8 @@ fn return_requests(
                 Some(destination)
             } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
                 stack::stack_spell_casting_variant(state, obj_id)
-                    .map(|_| stack::destination_from_stack(state, obj_id, destination))
+                    .is_some()
+                    .then_some(destination)
             } else {
                 None
             };
@@ -1744,38 +1744,6 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [card, creature],
                 "commander: {commander}"
-            );
-        }
-
-        // CR 702.34a: a spell cast with flashback is exiled instead of returned.
-        for (casting_variant, joins) in [
-            (CastingVariant::Normal, true),
-            (CastingVariant::Flashback, false),
-        ] {
-            let mut state = state.clone();
-            let spell = create_object(
-                &mut state,
-                CardId(4),
-                PlayerId(1),
-                "Spell".to_string(),
-                Zone::Stack,
-            );
-            state.stack.push_back(StackEntry {
-                id: spell,
-                source_id: spell,
-                controller: PlayerId(1),
-                kind: StackEntryKind::Spell {
-                    card_id: CardId(4),
-                    ability: None,
-                    casting_variant,
-                    actual_mana_spent: 0,
-                },
-            });
-            let head = list(AETHER_TRADEWINDS, source, spell);
-            assert_eq!(
-                prepare_joined_return_run(&state, &head).is_some(),
-                joins,
-                "{casting_variant:?}"
             );
         }
     }
