@@ -20543,14 +20543,14 @@ fn effect_its_controller_manifests_top_card() {
 }
 
 /// The all-player shuffle target normalizer owns the complete parser-marked
-/// hand-to-library wheel chain. It must neither retarget unrelated library
+/// zone-to-library wheel chain. It must neither retarget unrelated library
 /// moves nor overwrite a concrete/anaphoric player target.
 #[test]
-fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
-    fn move_to_library(origin: Zone, target: TargetFilter) -> Effect {
+fn all_player_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
+    fn move_to_library(origin: impl Into<Option<Zone>>, target: TargetFilter) -> Effect {
         Effect::ChangeZoneAll {
             actor: crate::types::ability::LibraryInstructionActor::Controller,
-            origin: Some(origin),
+            origin: origin.into(),
             destination: Zone::Library,
             target,
             enters_under: None,
@@ -20602,24 +20602,25 @@ fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
         }
     ));
 
-    let mut non_hand = all_player_chain(vec![
-        move_to_library(Zone::Graveyard, TargetFilter::Controller),
+    // A move that names no zone isn't part of an ordinary wheel.
+    let mut no_named_zone = all_player_chain(vec![
+        move_to_library(None, TargetFilter::Controller),
         Effect::Shuffle {
             target: TargetFilter::Controller,
         },
     ]);
-    normalize_all_player_library_shuffle_chain(&mut non_hand);
+    normalize_all_player_library_shuffle_chain(&mut no_named_zone);
     assert!(matches!(
-        &*non_hand.effect,
+        &*no_named_zone.effect,
         Effect::ChangeZoneAll {
             target: TargetFilter::Controller,
             ..
         }
     ));
     assert!(matches!(
-        &*non_hand
+        &*no_named_zone
             .sub_ability
-            .expect("shuffle after non-hand move")
+            .expect("shuffle after a move that names no zone")
             .effect,
         Effect::Shuffle {
             target: TargetFilter::Controller,
@@ -20661,6 +20662,12 @@ fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
             target: TargetFilter::Controller,
         },
     ]);
+    // "then draws seven cards" carries the "each player" subject onto the draw.
+    let mut draw = &mut multi_origin_wheel;
+    while let Some(next) = draw.sub_ability.as_deref_mut() {
+        draw = next;
+    }
+    draw.player_scope = Some(PlayerFilter::All);
     normalize_all_player_library_shuffle_chain(&mut multi_origin_wheel);
     assert!(matches!(
         &*multi_origin_wheel.effect,
@@ -22011,6 +22018,105 @@ fn controller_subject_shuffle_up_to_keeps_the_caster_shuffle() {
     }
 }
 
+/// CR 608.2c + CR 701.24d: "each player shuffles their [zones] into their library"
+/// binds every move and the shuffle to the player whose iteration is resolving,
+/// whichever zones it names.
+#[test]
+fn each_player_zone_shuffles_bind_every_step_to_that_player() {
+    for (zones, origins) in [
+        ("their graveyard", [Zone::Graveyard].as_slice()),
+        ("the cards from their graveyard", &[Zone::Graveyard]),
+        ("their hand", &[Zone::Hand]),
+        ("their hand and graveyard", &[Zone::Hand, Zone::Graveyard]),
+        ("their graveyard and hand", &[Zone::Graveyard, Zone::Hand]),
+    ] {
+        let def = parse_effect_chain(
+            &format!("Each player shuffles {zones} into their library."),
+            AbilityKind::Spell,
+        );
+        assert_eq!(def.player_scope, Some(PlayerFilter::All), "{zones}");
+        let mut step = &def;
+        for expected in origins {
+            assert!(
+                matches!(
+                    step.effect.as_ref(),
+                    Effect::ChangeZoneAll {
+                        origin: Some(origin),
+                        destination: Zone::Library,
+                        target: TargetFilter::ScopedPlayer,
+                        library_shuffle: LibraryShuffleMode::TerminalShuffle,
+                        ..
+                    } if origin == expected
+                ),
+                "{zones}: {def:#?}"
+            );
+            step = step.sub_ability.as_deref().expect("the next step");
+        }
+        assert!(
+            matches!(
+                step.effect.as_ref(),
+                Effect::Shuffle {
+                    target: TargetFilter::ScopedPlayer
+                }
+            ),
+            "{zones}: {def:#?}"
+        );
+    }
+}
+
+/// CR 608.2c + CR 109.5: after "each player shuffles their [zones] into their library",
+/// "then draws" is each player's own draw, while "you draw" is the controller's alone.
+#[test]
+fn a_draw_after_an_each_player_shuffle_keeps_its_own_subject() {
+    let each_player = (
+        Some(PlayerFilter::All),
+        SubAbilityLink::ContinuationStep,
+        TargetFilter::ScopedPlayer,
+    );
+    let caster = (
+        None,
+        SubAbilityLink::ContinuationStep,
+        TargetFilter::Controller,
+    );
+    // A separate sentence resolves once, after every player's shuffle.
+    let separate_sentence = (
+        None,
+        SubAbilityLink::SequentialSibling,
+        TargetFilter::ScopedPlayer,
+    );
+    for zones in ["graveyard", "hand", "hand and graveyard"] {
+        for (tail, count, expected) in [
+            (", then draws a card.", 1, &each_player),
+            (", then draws seven cards.", 7, &each_player),
+            (", then you draw a card.", 1, &caster),
+            (", then you draw seven cards.", 7, &caster),
+            (" and you draw a card.", 1, &caster),
+            (". Draw a card.", 1, &separate_sentence),
+            (". You draw a card.", 1, &separate_sentence),
+        ] {
+            let text = format!("Each player shuffles their {zones} into their library{tail}");
+            let def = parse_effect_chain(&text, AbilityKind::Spell);
+            let mut draw = &def;
+            while let Some(next) = draw.sub_ability.as_deref() {
+                draw = next;
+            }
+            let Effect::Draw {
+                count: drawn,
+                target,
+            } = draw.effect.as_ref()
+            else {
+                panic!("{text}: {def:#?}");
+            };
+            assert_eq!(*drawn, QuantityExpr::Fixed { value: count }, "{text}");
+            assert_eq!(
+                (draw.player_scope.clone(), draw.sub_link, target.clone()),
+                *expected,
+                "{text}"
+            );
+        }
+    }
+}
+
 /// CR 115.1 + CR 701.24a + CR 608.2c: whole-graveyard ("their graveyard") and
 /// owner ("its owner shuffles their graveyard") library moves keep their
 /// existing bindings — the sibling mass arm is untouched.
@@ -22051,40 +22157,6 @@ fn mass_and_owner_graveyard_shuffles_keep_their_bindings() {
             })
         ),
         "Gaea's Blessing trigger shuffle must stay on the controller: {gaea:#?}"
-    );
-
-    let nexus = parse_oracle_text(
-        "Each player shuffles their graveyard into their library.",
-        "Mnemonic Nexus",
-        &[],
-        &["Instant".to_string()],
-        &[],
-    );
-    let nexus_root = &nexus.abilities[0];
-    assert_eq!(nexus_root.player_scope, Some(PlayerFilter::All));
-    assert!(
-        matches!(
-            nexus_root.effect.as_ref(),
-            Effect::ChangeZoneAll {
-                origin: Some(Zone::Graveyard),
-                destination: Zone::Library,
-                library_shuffle: LibraryShuffleMode::TerminalShuffle,
-                ..
-            }
-        ),
-        "Mnemonic Nexus must keep one scoped mass move: {nexus:#?}"
-    );
-    assert!(
-        matches!(
-            nexus_root
-                .sub_ability
-                .as_deref()
-                .map(|shuffle| shuffle.effect.as_ref()),
-            Some(Effect::Shuffle {
-                target: TargetFilter::Controller
-            })
-        ),
-        "Mnemonic Nexus shuffle stays scoped, not anchored: {nexus:#?}"
     );
 
     for (card_name, oracle_text, card_type) in [

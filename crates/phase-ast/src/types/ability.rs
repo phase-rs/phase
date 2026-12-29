@@ -12222,6 +12222,73 @@ pub fn ledger_filter_is_evaluable(filter: &TargetFilter) -> bool {
     }
 }
 
+/// CR 601.2i: can `spell_record_matches_filter` answer this filter from a
+/// `SpellCastRecord`, the snapshot taken as a spell becomes cast?
+///
+/// The matcher answers `false` for anything the record does not hold, and `Not`
+/// turns that into `true`, so a count over such a filter is silently wrong. A
+/// parser that counts past spells refuses a filter this function rejects.
+///
+/// An allow-list, like [`ledger_filter_is_evaluable`]: a property added later is
+/// refused until it is listed. Each entry has a row in
+/// `spell_history_guard_agrees_with_matcher` (`game/filter.rs`); add both together.
+///
+/// Names are refused although the matcher compares them: the record stores one, and
+/// a fused split spell has two (CR 709.4d, CR 201.2a).
+///
+/// Known limit: keyword properties are answered from the spell's own keywords. A
+/// keyword that another effect gives the spell while it is being cast is not in the
+/// record. The filter for the spell being cast reads the same keywords, so the count
+/// and the effect that depends on it still agree.
+///
+/// `type_filters` is not screened, because the matcher reads every `TypeFilter`
+/// from the record.
+pub fn spell_history_filter_is_evaluable(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Any => true,
+        // The matcher does not compare a controller with the caster.
+        TargetFilter::Typed(typed) => {
+            typed.controller.is_none()
+                && typed.properties.iter().all(spell_history_prop_is_evaluable)
+        }
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            filters.iter().all(spell_history_filter_is_evaluable)
+        }
+        TargetFilter::Not { filter } => spell_history_filter_is_evaluable(filter),
+        _ => false,
+    }
+}
+
+fn spell_history_prop_is_evaluable(prop: &FilterProp) -> bool {
+    match prop {
+        FilterProp::WithKeyword { .. }
+        | FilterProp::WithoutKeyword { .. }
+        | FilterProp::HasKeywordKind { .. }
+        | FilterProp::WithoutKeywordKind { .. }
+        | FilterProp::HasColor { .. }
+        | FilterProp::NotColor { .. }
+        | FilterProp::ColorCount { .. }
+        | FilterProp::HasSupertype { .. }
+        | FilterProp::NotSupertype { .. }
+        | FilterProp::CardTypeCount { .. }
+        | FilterProp::Historic
+        | FilterProp::NotHistoric
+        | FilterProp::HasXInManaCost
+        | FilterProp::HasAdventure
+        | FilterProp::WasKicked
+        | FilterProp::FaceDown
+        | FilterProp::PrepareSpell
+        | FilterProp::CastFromZone { .. }
+        | FilterProp::InZone { .. }
+        | FilterProp::InAnyZone { .. } => true,
+        FilterProp::Cmc { value, .. } => matches!(value, QuantityExpr::Fixed { .. }),
+        FilterProp::ManaValueParity { parity } => matches!(parity, ParitySource::Fixed(_)),
+        FilterProp::AnyOf { props } => props.iter().all(spell_history_prop_is_evaluable),
+        FilterProp::Not { prop } => spell_history_prop_is_evaluable(prop),
+        _ => false,
+    }
+}
+
 /// Whether the host operand of `Effect::Attach` consumes an explicit target.
 ///
 /// Single authority for "would this host filter claim a declared target slot?".
@@ -47031,13 +47098,13 @@ impl OriginConstraint {
     }
 
     /// CR 601.2a + CR 400.11: Does a spell cast from `origin` satisfy this
-    /// cast-origin constraint? `origin = None` is a cast from OUTSIDE the game
-    /// (CR 707.13: the copy Garth One-Eye creates), where "outside the game is not
-    /// a zone" (CR 400.11). Unlike [`Self::matches_from`], where `None` is "no
-    /// prior zone" and fails every negative constraint, an outside-the-game cast
-    /// IS a cast from somewhere other than any named zone: it satisfies
-    /// `NotEquals(z)` ("from anywhere other than your hand") for every `z`, and
-    /// fails `Equals` and `OneOf`.
+    /// cast-origin constraint? `Zone::Hand` is the caster's own hand. `origin = None`
+    /// is a cast from another player's hand, or from OUTSIDE the game (CR 707.13: the
+    /// copy Garth One-Eye creates), where "outside the game is not a zone"
+    /// (CR 400.11). Unlike [`Self::matches_from`], where `None` is "no prior zone" and
+    /// fails every negative constraint, such a cast IS a cast from somewhere other
+    /// than any named zone: it satisfies `NotEquals(z)` ("from anywhere other than
+    /// your hand") for every `z`, and fails `Equals` and `OneOf`.
     pub fn matches_cast_origin(&self, origin: Option<Zone>) -> bool {
         match self {
             OriginConstraint::Any => true,

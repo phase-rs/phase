@@ -499,7 +499,8 @@ fn counter_destination(
     obj_id: ObjectId,
     casting_variant: CastingVariant,
 ) -> (ZoneMoveRequest, Option<crate::types::ability::ThisWayCause>) {
-    let exiles_on_counter = casting_variant.replaces_stack_to_graveyard_with_exile();
+    let exiles_on_counter = casting_variant.replaces_stack_to_graveyard_with_exile()
+        || stack::spell_is_exiled_on_leaving_stack(state, obj_id, casting_variant);
     let countered_spell_zone = match &ability.effect {
         Effect::Counter {
             countered_spell_zone,
