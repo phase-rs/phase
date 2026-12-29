@@ -1952,7 +1952,7 @@ fn an_enchanted_players_step_is_that_players_on_a_team_turn() {
     }
 }
 
-/// CR 728.1 + CR 805.4d: the rad-counter rule trigger of "each player's precombat main phase"
+/// CR 729.1 + CR 805.4d: the rad-counter rule trigger of "each player's precombat main phase"
 /// triggers for each player of the active team with rad counters.
 #[test]
 fn each_player_of_the_active_team_processes_its_rad_counters() {
@@ -1987,7 +1987,7 @@ fn your_draw_step_is_each_team_members() {
     assert_eq!(drawn(&runner, &before), [2, 3]);
 }
 
-/// CR 725.2 + CR 805.4: "At the beginning of the monarch's end step, that player draws a card"
+/// CR 726.2 + CR 805.4: "At the beginning of the monarch's end step, that player draws a card"
 /// triggers in the team's end step whichever of its players is the monarch.
 #[test]
 fn the_monarchs_end_step_is_its_teams() {
@@ -2045,7 +2045,7 @@ fn priority_to(runner: &mut GameRunner, seat: PlayerId) {
     state.waiting_for = WaitingFor::Priority { player: seat };
 }
 
-/// CR 726.2 + CR 805.4: "At the beginning of the upkeep of the player who has the initiative,
+/// CR 727.2 + CR 805.4: "At the beginning of the upkeep of the player who has the initiative,
 /// that player ventures into Undercity" triggers in the team's upkeep whichever of its players has
 /// the initiative.
 #[test]

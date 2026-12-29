@@ -1,4 +1,4 @@
-//! CR 202.1b + CR 202.3b + CR 712.8a: a transform/flip/meld BACK face must
+//! CR 202.1b + CR 202.3b + CR 712.6a + CR 713.5a: a transform/flip/meld BACK face must
 //! never be a Momir-pickable creature card.
 //!
 //! Outside the battlefield a double-faced card has only its front face's

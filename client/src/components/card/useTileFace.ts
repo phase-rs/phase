@@ -10,7 +10,7 @@ import { skipsDrawMotion } from "../../animation/cardFlightTiming.ts";
 import { faceKey } from "../../animation/cardTurn.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { decodeCardImage, imageKey } from "./DecodedCardImage.tsx";
+import { decodeCardImage, imageKey } from "./cardImageDecode.ts";
 
 export interface TileFace {
   /** The permanent occurrence the tile stands for. */

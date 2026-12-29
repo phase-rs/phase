@@ -1,7 +1,9 @@
-import { useCallback, useLayoutEffect, useState } from "react";
-import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { motion, AnimatePresence, useReducedMotion, type AnimationDefinition } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { turnBannerPaint } from "../../animation/phasingCues";
+import { TURN_BANNER_FADE_MS } from "../../animation/types";
 import { usePlayerId } from "../../hooks/usePlayerId";
 import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -48,8 +50,35 @@ export function TurnBanner() {
     setPunchInScale(titleElement ? fitScaleFor(titleElement, PUNCH_IN_SCALE) : 1);
   }, [titleElement, turnBannerText]);
 
+  // Reserve on show; release when the root fades, even if descendants are
+  // still exiting. Unmount also releases if the fade never completes.
+  const suppressed = startingRoll || choosingHand;
+  const bannerRoot = useRef<HTMLDivElement | null>(null);
+  const bannerRef = useCallback((node: HTMLDivElement | null) => {
+    bannerRoot.current = node;
+    turnBannerPaint.setState(node !== null, true);
+  }, []);
+  const onBannerAnimationComplete = (played: AnimationDefinition) => {
+    if (typeof played === "object" && "opacity" in played && played.opacity === 0
+        && !useUiStore.getState().showTurnBanner) {
+      turnBannerPaint.setState(false, true);
+    }
+  };
+  useLayoutEffect(() => {
+    if (suppressed) return;
+    const unsubscribe = useUiStore.subscribe((state, previous) => {
+      if (state.showTurnBanner !== previous.showTurnBanner) {
+        turnBannerPaint.setState(state.showTurnBanner || bannerRoot.current !== null, true);
+      }
+    });
+    return () => {
+      unsubscribe();
+      turnBannerPaint.setState(false, true);
+    };
+  }, [suppressed]);
+
   // Opening screens own the centre, including while an old banner would exit.
-  if (startingRoll || choosingHand) return null;
+  if (suppressed) return null;
 
   const colors = isYourTurn
     ? {
@@ -77,11 +106,13 @@ export function TurnBanner() {
         {showTurnBanner && (
           <motion.div
             className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
+            ref={bannerRef}
             role="status"
             aria-live="polite"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            onAnimationComplete={onBannerAnimationComplete}
             transition={{ duration: 0.2 }}
           >
             <div className="absolute inset-0 bg-black/50" />
@@ -113,12 +144,14 @@ export function TurnBanner() {
       {showTurnBanner && (
         <motion.div
           className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
+          ref={bannerRef}
           role="status"
           aria-live="polite"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.25 }}
+          onAnimationComplete={onBannerAnimationComplete}
+          transition={{ duration: TURN_BANNER_FADE_MS / 1000 }}
         >
           {/* Dark overlay */}
           <motion.div

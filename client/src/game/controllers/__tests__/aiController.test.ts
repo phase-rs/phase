@@ -233,7 +233,7 @@ describe("AI proposal controller", () => {
     controller.dispose();
   });
 
-  it("schedules an AI controller of human teammates on a controlled park (CR 723.5)", async () => {
+  it("schedules an AI controller of human teammates on a controlled park (CR 724.5)", async () => {
     const issued: AiActionProposal = {
       token: "engine-bound",
       semanticOwner: 0,
@@ -269,7 +269,7 @@ describe("AI proposal controller", () => {
     controller.dispose();
   });
 
-  it("idles when the local human controls the parked team (CR 723.5)", async () => {
+  it("idles when the local human controls the parked team (CR 724.5)", async () => {
     const getAiActionProposal = vi.fn(async () => proposal(PASS));
     const parked = { type: "Priority", data: { player: 0 } } as WaitingFor;
     const state = buildGameState({
@@ -296,7 +296,7 @@ describe("AI proposal controller", () => {
     controller.dispose();
   });
 
-  it("refuses a proposal whose (owner, actor) pair matches no binding (CR 723.5)", async () => {
+  it("refuses a proposal whose (owner, actor) pair matches no binding (CR 724.5)", async () => {
     const stale: AiActionProposal = {
       token: "engine-bound",
       semanticOwner: 1,
@@ -334,7 +334,7 @@ describe("AI proposal controller", () => {
     controller.dispose();
   });
 
-  it("dispatches a proposal whose (owner, actor) pair matches a binding (CR 723.5)", async () => {
+  it("dispatches a proposal whose (owner, actor) pair matches a binding (CR 724.5)", async () => {
     const issued: AiActionProposal = {
       token: "engine-bound",
       semanticOwner: 1,

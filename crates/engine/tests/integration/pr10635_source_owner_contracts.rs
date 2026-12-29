@@ -186,7 +186,7 @@ fn ceased_stolen_dragon_token_still_shuffles_its_owners_library() {
     assert!(state.resolution_stack.is_empty());
 }
 
-// CR 400.7e + CR 730.3c: a merged permanent that dies is one departure, and the
+// CR 400.7e + CR 731.3c: a merged permanent that dies is one departure, and the
 // dies trigger's "shuffle it" finds every object that merged permanent became.
 // Both the survivor and its absorbed component must arrive before the one shuffle.
 #[test]
@@ -247,7 +247,7 @@ fn alabaster_dragon_death_shuffles_the_whole_merged_pile_once() {
     assert!(state.resolution_stack.is_empty());
 }
 
-// CR 400.7e + CR 730.3c: an activated "return this card from your graveyard"
+// CR 400.7e + CR 731.3c: an activated "return this card from your graveyard"
 // names the object that activated it, not the departure that split a former
 // merged permanent. Its split sibling must stay in the graveyard.
 #[test]
@@ -305,7 +305,7 @@ fn activated_graveyard_return_does_not_sweep_the_former_merge_sibling() {
     );
 }
 
-// CR 400.7e + CR 730.3c + CR 609.3: responding to the dies trigger by exiling the
+// CR 400.7e + CR 731.3c + CR 609.3: responding to the dies trigger by exiling the
 // survivor alone must not erase the sibling that is still the same public-zone
 // successor. The effect acts on the successor it can still find.
 #[test]
@@ -460,8 +460,8 @@ const AVENGING_ANGEL: &str =
 /// move component of a terminal shuffle (`LibraryShuffleMode::TerminalShuffle`).
 /// An ordered "put it on top" keeps the base placement: the dies trigger places
 /// the one object it found and the absorbed component stays where the split
-/// left it. Placing every component in an owner-chosen order (CR 730.3a +
-/// CR 730.3c) is not implemented for this path (known gap, #10759).
+/// left it. Placing every component in an owner-chosen order (CR 731.3a +
+/// CR 731.3c) is not implemented for this path (known gap, #10759).
 #[test]
 fn merged_ordered_placement_keeps_the_single_chosen_card() {
     let mut scenario = GameScenario::new();
@@ -518,7 +518,7 @@ fn merged_ordered_placement_keeps_the_single_chosen_card() {
 /// nearest printed analogue. CR 701.24a: the later instruction shuffles the
 /// controller's library on its own; it does not make the ordered placement the
 /// move component of a terminal shuffle. Only the move's own
-/// `LibraryShuffleMode` widens a departure (CR 730.3c), so the component stays
+/// `LibraryShuffleMode` widens a departure (CR 731.3c), so the component stays
 /// in the graveyard and the shuffle happens once.
 const ANGEL_THEN_UNRELATED_SHUFFLE: &str = "Flying\nWhen this creature dies, you may put it on top of its owner's library. Then shuffle your library.";
 
@@ -585,7 +585,7 @@ const BUTCHER_GHOUL: &str = "Undying (When this creature dies, if it had no +1/+
 /// Base-behavior control, not a rules claim. A recorded departure widens only
 /// the move component of a terminal shuffle (CR 701.24a). Undying's return is
 /// not one, so it keeps the merge-base population: the card the trigger names
-/// returns and the absorbed component stays in the graveyard. CR 730.3c would
+/// returns and the absorbed component stays in the graveyard. CR 731.3c would
 /// return each card; that gap predates this branch and is not claimed here.
 /// This test passes unchanged at the merge base.
 #[test]
@@ -631,7 +631,7 @@ fn undying_return_of_a_merged_permanent_keeps_the_base_population() {
 // Full Oracle verified against https://api.scryfall.com/cards/named?exact=Tel-Jilad%20Stylus
 const TEL_JILAD_STYLUS: &str = "{T}: Put target permanent you own on the bottom of your library.";
 
-/// CR 730.3a + CR 401.4: Tel-Jilad Stylus is an ordinary placement, not a
+/// CR 731.3a + CR 401.4: Tel-Jilad Stylus is an ordinary placement, not a
 /// terminal shuffle. With the staged component batches of #10637 a live merged
 /// permanent's cards are put on the bottom of their owner's library together,
 /// and their owner arranges them: the cards land below the existing library in
@@ -730,7 +730,7 @@ fn stylus_on_a_live_merged_permanent_lets_its_owner_arrange_the_cards_on_the_bot
 // Oracle text from the repo's card data export.
 const CHAOS_WARP: &str = "The owner of target permanent shuffles it into their library, then reveals the top card of their library. If it's a permanent card, they put it onto the battlefield.";
 
-/// CR 701.24a + CR 730.3: Chaos Warp on a live merged permanent is a terminal
+/// CR 701.24a + CR 731.3: Chaos Warp on a live merged permanent is a terminal
 /// shuffle, so its cards' library position is transient: their owner is not
 /// asked to arrange them, the library is shuffled exactly once, and the reveal
 /// that follows completes.
@@ -807,7 +807,7 @@ const DEBT_TO_THE_KAMI: &str = "Choose one —\n• Target opponent exiles a cre
 /// resolution-time choice that is not a terminal shuffle, so this branch does
 /// not change its candidate population: as on `main`, the scan still offers
 /// the merged creature's absorbed component beside the permanent itself
-/// (CR 730.2 would offer only the permanent; tracked with the merged-arrival
+/// (CR 731.2 would offer only the permanent; tracked with the merged-arrival
 /// work in #10759). Only a terminal-shuffle move's scan excludes absorbed
 /// components. This test passes unchanged at the merge base.
 #[test]

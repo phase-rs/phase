@@ -1979,7 +1979,7 @@ mod post_load_creators {
                 main_deck: names(&[("Plains", 10), ("Swamp", 10)]),
                 commander: names(&[(WERNOG, 1)]),
                 companion: vec![key.clone()],
-                // Dropped from the pool by `SideboardPolicy::Forbidden` (CR 903.5e), but its
+                // Dropped from the pool by `SideboardPolicy::Forbidden` (CR 903.5f), but its
                 // row is normalized against the payload and retained.
                 sideboard: vec![LURRUS.to_string()],
                 printings: vec![decoy.clone(), companion_row.clone()],

@@ -14,6 +14,7 @@
 //! Every card below is driven from its verbatim MTGJSON Oracle text. Rows are
 //! labeled VM R1–R20 per the implementation plan's verification matrix.
 
+use std::collections::HashSet;
 use std::io::Read;
 use std::sync::{Arc, OnceLock};
 
@@ -23,6 +24,8 @@ use engine::game::ability_utils::{
 };
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach;
+use engine::game::engine::EngineError;
+use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::AttachTarget as AttachTo;
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
@@ -31,26 +34,30 @@ use engine::game::printed_cards::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::static_abilities::object_has_static_other;
 use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::game::zones::move_to_library_position;
 use engine::types::ability::{
-    give_control_recipient_slot_filter, AbilityKind, Effect, EffectKind, ResolvedAbility,
-    TargetFilter, TargetRef,
+    give_control_recipient_slot_filter, AbilityKind, AdditionalCostOrigin, ContinuousModification,
+    Effect, EffectKind, FilterProp, ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
 };
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
-    CastPaymentMode, CopyChoiceMode, GameState, PersistedGameState, PersistedRestoreError,
-    PersistedRestoreFinalization, TargetSelectionSlot, WaitingFor,
+    CastPaymentMode, CopyChoiceMode, GameState, PayCostKind, PersistedGameState,
+    PersistedRestoreError, PersistedRestoreFinalization, TargetSelectionSlot,
+    TransientContinuousEffect, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{battlefield_departures, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -64,6 +71,7 @@ const WITCH_HUNT: &str = "Players can't gain life.\nAt the beginning of your upk
 const BLIM: &str = "Flying\nWhenever Blim deals combat damage to a player, that player gains control of target permanent you control. Then each player loses life and discards cards equal to the number of permanents they control but don't own.";
 const BLOSSOMING_CALM: &str = "You gain hexproof until your next turn. You gain 2 life.\nRebound (If you cast this spell from your hand, exile it as it resolves. At the beginning of your next upkeep, you may cast this card from exile without paying its mana cost.)";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const VISCERA_SEER: &str = "Sacrifice a creature: Scry 1. (Look at the top card of your library. You may put that card on the bottom.)";
 const DONATE: &str = "Target player gains control of target permanent you control.";
 const HARMLESS_OFFERING: &str = "Target opponent gains control of target permanent you control.";
 const WITCH_ENGINE: &str = "Swampwalk (This creature can't be blocked as long as defending player controls a Swamp.)\n{T}: Add {B}{B}{B}{B}. Target opponent gains control of this creature. (Activate only as an instant.)";
@@ -158,15 +166,15 @@ fn advance_to_end_step_past_combat(runner: &mut GameRunner) {
 /// passes cannot resolve anything away first).
 fn pass_until_priority(runner: &mut GameRunner, player: PlayerId) {
     for _ in 0..8 {
-        if matches!(
-            runner.state().waiting_for,
-            WaitingFor::Priority { player: p } if p == player
-        ) {
-            return;
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { player: holder } if *holder == player => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes around the table");
+            }
+            other => panic!("unexpected prompt before {player:?} has priority: {other:?}"),
         }
-        runner
-            .act(GameAction::PassPriority)
-            .expect("priority passes around the table");
     }
     panic!(
         "priority never reached {player:?}: {:?}",
@@ -261,6 +269,201 @@ fn assert_priority_and_empty_stack(runner: &GameRunner, label: &str) {
         "{label}: expected an empty stack, found {:?}",
         runner.state().stack
     );
+}
+
+/// CR 701.15b: the live goad designation, read through the engine's filter.
+fn is_goaded(runner: &GameRunner, id: ObjectId) -> bool {
+    matches_target_filter(
+        runner.state(),
+        id,
+        &TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::Goaded])),
+        &FilterContext::neutral(),
+    )
+}
+
+/// Three players at P0's precombat main. P0 controls Jon Irenicus and Grizzly
+/// Bears (no rules text). Returns the scenario, Jon and the bear.
+fn jon_scenario() -> (GameScenario, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let jon = scenario
+        .add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS)
+        .id();
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    (scenario, jon, bear)
+}
+
+/// Reach P0's end step and target P2 and `creature` with Jon's trigger.
+fn target_p2_and(runner: &mut GameRunner, creature: ObjectId) {
+    advance_to_end_step_past_combat(runner);
+    current_target_prompt(runner, "Jon recipient slot");
+    choose_target(runner, Some(TargetRef::Player(P2)));
+    current_target_prompt(runner, "Jon object run");
+    choose_target(runner, Some(TargetRef::Object(creature)));
+}
+
+/// Resolve Jon's trigger, which must be on top of the stack, and everything
+/// below it. Reach guard: the trigger resolves instead of being removed for
+/// having only illegal targets.
+#[track_caller]
+fn resolve_jon_trigger(runner: &mut GameRunner, jon: ObjectId) {
+    let top = runner
+        .state()
+        .stack
+        .last()
+        .expect("Jon's trigger is on the stack");
+    assert_eq!(top.source_id, jon, "Jon's trigger is on top of the stack");
+    let trigger = top.id;
+    let (offered, events) = settle_with_optional_collecting(runner, true);
+    assert!(!offered, "Jon's first ability asks for no optional choice");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::StackResolved {
+                object_id,
+                outcome: StackResolutionOutcome::Resolved,
+            } if *object_id == trigger
+        )),
+        "Jon's trigger resolves: {events:?}"
+    );
+}
+
+/// `creature` got what the later sentences of Jon's first ability give "it":
+/// two +1/+1 counters, tapped, goaded.
+#[track_caller]
+fn assert_jon_riders_on(runner: &GameRunner, creature: ObjectId) {
+    assert_eq!(p1p1_count(runner, creature), 2, "two +1/+1 counters on it");
+    assert!(runner.state().objects[&creature].tapped, "it is tapped");
+    assert!(is_goaded(runner, creature), "it is goaded");
+}
+
+/// Jon stays untouched when a different creature or no creature is chosen.
+#[track_caller]
+fn assert_jon_untouched(runner: &GameRunner, jon: ObjectId) {
+    let object = &runner.state().objects[&jon];
+    let counters = object.counters(Reader::Outside);
+    assert!(counters.is_empty(), "Jon has counters: {counters:?}");
+    assert!(!object.tapped, "Jon is tapped");
+    assert_eq!(object.controller, P0, "Jon changed controller");
+    assert!(!is_goaded(runner, jon), "Jon is goaded");
+}
+
+/// The continuous effects stored with Jon as their source.
+fn stored_by_jon(runner: &GameRunner, jon: ObjectId) -> Vec<&TransientContinuousEffect> {
+    runner
+        .state()
+        .transient_continuous_effects
+        .iter()
+        .filter(|effect| effect.source_id == jon)
+        .collect()
+}
+
+/// Pass priority to `expected`'s next precombat main, declaring no attackers
+/// and no blockers on the way.
+fn next_turn(runner: &mut GameRunner, expected: PlayerId) {
+    for _ in 0..400 {
+        let state = runner.state();
+        if state.active_player == expected
+            && state.phase == Phase::PreCombatMain
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("declare no attackers");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("declare no blockers");
+            }
+            other => panic!("unexpected prompt before {expected:?}'s turn: {other:?}"),
+        }
+    }
+    panic!("{expected:?}'s turn never arrived");
+}
+
+/// Pass priority to the active player's declare-attackers prompt and return the
+/// creatures it offers.
+fn attack_prompt(runner: &mut GameRunner) -> Vec<ObjectId> {
+    for _ in 0..50 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers {
+                valid_attacker_ids, ..
+            } => return valid_attacker_ids.clone(),
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt before the attack: {other:?}"),
+        }
+    }
+    panic!("no declare-attackers prompt");
+}
+
+/// Try an attack declaration on a clone.
+fn declare(runner: &GameRunner, attacks: &[(ObjectId, AttackTarget)]) -> Result<(), String> {
+    GameRunner::from_state(runner.state().clone())
+        .declare_attackers(attacks)
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// CR 701.15b: at the declare-attackers prompt, `creature`, which P0 goaded,
+/// may neither stay home nor attack P0 while it can attack P1.
+#[track_caller]
+fn assert_goad_refuses_other_attacks(runner: &GameRunner, creature: ObjectId, label: &str) {
+    for attacks in [vec![], vec![(creature, AttackTarget::Player(P0))]] {
+        let refusal =
+            declare(runner, &attacks).expect_err("a declaration that ignores the goad is refused");
+        assert!(
+            refusal.contains("attack requirement(s) but"),
+            "{label}: {attacks:?}: {refusal}"
+        );
+    }
+}
+
+/// The creatures the sacrifice prompt of the cost being paid offers.
+#[track_caller]
+fn offered_sacrifices(runner: &GameRunner) -> HashSet<ObjectId> {
+    match &runner.state().waiting_for {
+        WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            choices,
+            ..
+        } => choices.iter().copied().collect(),
+        other => panic!("expected a sacrifice prompt, found {other:?}"),
+    }
+}
+
+/// The creatures Viscera Seer's cost offers to sacrifice, read on a clone.
+fn seer_sacrifice_choices(runner: &GameRunner, seer: ObjectId) -> HashSet<ObjectId> {
+    let mut probe = GameRunner::from_state(runner.state().clone());
+    probe
+        .act(GameAction::ActivateAbility {
+            source_id: seer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Viscera Seer activates");
+    offered_sacrifices(&probe)
+}
+
+/// The creatures Village Rites' additional cost offers to sacrifice, read on a
+/// clone.
+fn rites_sacrifice_choices(runner: &GameRunner, rites: ObjectId) -> HashSet<ObjectId> {
+    let mut probe = GameRunner::from_state(runner.state().clone());
+    let card_id = runner.state().objects[&rites].card_id;
+    probe
+        .act(GameAction::CastSpell {
+            object_id: rites,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Village Rites is announced");
+    offered_sacrifices(&probe)
 }
 
 /// VM R1: 3-player Iroh. Both slots are announced (recipient first); choosing
@@ -558,15 +761,11 @@ fn vislor_untargeted_recipient_claims_no_slot() {
 /// VM R10 (0-object): Jon Irenicus in 3-player. The recipient prompt is NOT
 /// skippable (`None` is rejected for the required recipient), while the
 /// up-to-one object run accepts zero objects and resolves with no handoff.
-/// Note: Jon's "Put two +1/+1 counters on it and tap it" riders currently have
-/// a pre-existing parser anaphor binding to `SelfRef` outside #8057, so those
-/// misbound rider outcomes are intentionally left unasserted here.
+/// With no creature chosen, the riders name nothing (CR 115.6), so neither the
+/// bear nor Jon is marked.
 #[test]
 fn jon_up_to_one_recipient_required_objects_optional() {
-    let mut scenario = GameScenario::new_n_player(3, 7);
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS);
-    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let (scenario, jon, bear) = jon_scenario();
     let mut runner = scenario.build();
     advance_to_end_step_past_combat(&mut runner);
 
@@ -594,42 +793,1021 @@ fn jon_up_to_one_recipient_required_objects_optional() {
     // The up-to-one object run: declining (zero objects) is legal.
     current_target_prompt(&runner, "Jon object run");
     choose_target(&mut runner, None);
-    runner.advance_until_stack_empty();
+    resolve_jon_trigger(&mut runner, jon);
 
-    // No handoff; the bear stays with P0 and is un-goaded.
+    // No handoff, and no rider: Jon and the bear are as they were.
+    let stored = stored_by_jon(&runner, jon);
+    assert!(stored.is_empty(), "nothing to act on: {stored:?}");
+    assert_jon_untouched(&runner, jon);
     assert_eq!(runner.state().objects[&bear].controller, P0);
-    assert!(
-        runner.state().objects[&bear].goaded_by.is_empty(),
-        "the bear is untouched: un-goaded"
-    );
+    assert_eq!(p1p1_count(&runner, bear), 0);
+    assert!(!runner.state().objects[&bear].tapped);
+    assert!(!is_goaded(&runner, bear));
     assert_priority_and_empty_stack(&runner, "R10-zero");
 }
 
 /// VM R10 (1-object sibling): the same trigger with a chosen creature hands it
-/// to P2 (P0 still owns it) and goads it via propagation. Pre-existing `SelfRef`
-/// rider binding for counters/tap on Jon is intentionally unasserted here.
+/// to P2 (P0 still owns it), and every rider lands on the bear, not on Jon
+/// (CR 608.2c).
 #[test]
 fn jon_up_to_one_success_hands_over_with_counters() {
-    let mut scenario = GameScenario::new_n_player(3, 7);
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS);
-    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let (scenario, jon, bear) = jon_scenario();
     let mut runner = scenario.build();
-    advance_to_end_step_past_combat(&mut runner);
-
-    current_target_prompt(&runner, "Jon recipient slot");
-    choose_target(&mut runner, Some(TargetRef::Player(P2)));
-    current_target_prompt(&runner, "Jon object run");
-    choose_target(&mut runner, Some(TargetRef::Object(bear)));
-    runner.advance_until_stack_empty();
+    target_p2_and(&mut runner, bear);
+    resolve_jon_trigger(&mut runner, jon);
 
     assert_eq!(runner.state().objects[&bear].controller, P2);
     assert_eq!(runner.state().objects[&bear].owner, P0);
-    assert!(
-        runner.state().objects[&bear].goaded_by.contains(&P0),
-        "the handed bear is goaded via propagation"
+    assert_jon_riders_on(&runner, bear);
+    let stored = stored_by_jon(&runner, jon);
+    let recipients = |is_rider: fn(&ContinuousModification) -> bool| -> Vec<&TargetFilter> {
+        stored
+            .iter()
+            .filter(|effect| effect.modifications.iter().any(is_rider))
+            .map(|effect| &effect.affected)
+            .collect()
+    };
+    let the_bear = TargetFilter::SpecificObject { id: bear };
+    assert_eq!(
+        recipients(|modification| matches!(
+            modification,
+            ContinuousModification::AddStaticMode {
+                mode: StaticMode::Goaded
+            }
+        )),
+        [&the_bear],
+        "the goad"
     );
+    assert_eq!(
+        recipients(|modification| matches!(
+            modification,
+            ContinuousModification::GrantStaticAbility { definition }
+                if matches!(&definition.mode, StaticMode::Other(name) if name == "CantBeSacrificed")
+        )),
+        [&the_bear],
+        "the quoted ability"
+    );
+    assert_jon_untouched(&runner, jon);
     assert_priority_and_empty_stack(&runner, "R10-one");
+}
+
+/// CR 611.2a: Jon's goad lasts "for the rest of the game", and the quoted
+/// ability it grants states no end. Both still hold on P2's second turn: past
+/// P0's next turn, where a goad with no stated duration ends (CR 701.15a), and
+/// with Jon back in P0's hand.
+#[test]
+fn jon_goad_and_sacrifice_ban_outlast_jon() {
+    let (mut scenario, jon, bear) = jon_scenario();
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    let seer = scenario
+        .add_creature_from_oracle(P2, "Viscera Seer", 1, 1, VISCERA_SEER)
+        .id();
+    let spare = scenario.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    let unsummon = scenario
+        .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    target_p2_and(&mut runner, bear);
+    resolve_jon_trigger(&mut runner, jon);
+    assert_eq!(runner.state().objects[&bear].controller, P2);
+    runner.cast(unsummon).target_object(jon).resolve();
+
+    for round in 1..=2 {
+        next_turn(&mut runner, P2);
+        assert_eq!(runner.state().objects[&jon].zone, Zone::Hand);
+        assert_eq!(
+            seer_sacrifice_choices(&runner, seer),
+            HashSet::from([seer, spare]),
+            "round {round}: P2 may sacrifice its other creatures, not the bear {bear:?}"
+        );
+
+        // CR 701.15b: the bear must attack, and not P0 while it can attack P1.
+        let attackers = attack_prompt(&mut runner);
+        assert!(
+            attackers.contains(&bear),
+            "round {round}: the bear may attack: {attackers:?}"
+        );
+        assert_goad_refuses_other_attacks(&runner, bear, &format!("round {round}"));
+        runner
+            .declare_attackers(&[(bear, AttackTarget::Player(P1))])
+            .expect("the goaded bear attacks P1");
+
+        next_turn(&mut runner, P0);
+        assert!(
+            is_goaded(&runner, bear),
+            "round {round}: still goaded on P0's turn"
+        );
+    }
+}
+
+/// CR 113.10 + CR 613.1f + CR 613.7: Jon's creature "gains" the ability that it
+/// can't be sacrificed, so P2's later Dress Down ("Creatures lose all
+/// abilities.") removes it, and P2 may sacrifice the bear to Village Rites. The
+/// goad is not an ability (CR 701.15b), so the bear stays goaded.
+#[test]
+fn dress_down_lets_p2_sacrifice_the_creature_jon_gave_away() {
+    let db = shared_card_db().expect("fixture database");
+    let (mut scenario, jon, bear) = jon_scenario();
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    let spare = scenario.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    for color in [ManaColor::Blue, ManaColor::Black] {
+        scenario.add_basic_land(P2, color);
+        scenario.add_basic_land(P2, color);
+    }
+    let dress_down = scenario.add_real_card(P2, "Dress Down", Zone::Hand, db);
+    let rites = scenario.add_real_card(P2, "Village Rites", Zone::Hand, db);
+    let mut runner = scenario.build();
+    target_p2_and(&mut runner, bear);
+    resolve_jon_trigger(&mut runner, jon);
+    assert_eq!(runner.state().objects[&bear].controller, P2);
+    next_turn(&mut runner, P2);
+    assert_eq!(
+        rites_sacrifice_choices(&runner, rites),
+        HashSet::from([spare]),
+        "the bear {bear:?} has the ability that it can't be sacrificed"
+    );
+
+    let dress_down_cast = runner.cast(dress_down).resolve();
+    dress_down_cast.assert_zone(&[dress_down], Zone::Battlefield);
+    dress_down_cast.assert_hand_drawn(P2, 1);
+    assert_priority_and_empty_stack(&runner, "Dress Down");
+    assert_eq!(
+        rites_sacrifice_choices(&runner, rites),
+        HashSet::from([spare, bear]),
+        "the bear {bear:?} lost its abilities"
+    );
+
+    // CR 701.15b: the bear must still attack, and not P0 while it can attack P1.
+    assert!(is_goaded(&runner, bear));
+    let mut combat = GameRunner::from_state(runner.state().clone());
+    let attackers = attack_prompt(&mut combat);
+    assert!(
+        attackers.contains(&bear),
+        "the bear may attack: {attackers:?}"
+    );
+    assert_goad_refuses_other_attacks(&combat, bear, "with Dress Down");
+    declare(&combat, &[(bear, AttackTarget::Player(P1))]).expect("the goaded bear attacks P1");
+
+    let rites_cast = runner.cast(rites).sacrifice_with(&[bear]).resolve();
+    rites_cast.assert_hand_drawn(P2, 2);
+    assert!(
+        runner.state().players[0].graveyard.contains(&bear),
+        "the bear is in the graveyard of its owner P0"
+    );
+    assert_priority_and_empty_stack(&runner, "Village Rites");
+}
+
+/// P2's first turn with the bear Jon gave away, which can't be sacrificed. P2 has
+/// eight Islands and whatever `setup` adds.
+fn p2_turn_with_jons_bear<T>(
+    setup: impl FnOnce(&mut GameScenario) -> T,
+) -> (GameRunner, ObjectId, T) {
+    let (mut scenario, jon, bear) = jon_scenario();
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    for _ in 0..8 {
+        scenario.add_basic_land(P2, ManaColor::Blue);
+    }
+    let added = setup(&mut scenario);
+    let mut runner = scenario.build();
+    target_p2_and(&mut runner, bear);
+    resolve_jon_trigger(&mut runner, jon);
+    next_turn(&mut runner, P2);
+    assert_eq!(runner.state().objects[&bear].controller, P2);
+    assert!(
+        object_has_static_other(runner.state(), bear, "CantBeSacrificed"),
+        "the bear can't be sacrificed"
+    );
+    (runner, bear, added)
+}
+
+/// The active player casts Sludge Monster and puts its slime counter on the bear.
+/// "Non-Horror creatures with slime counters on them lose all abilities and have
+/// base power and toughness 2/2."
+fn slime_the_bear(runner: &mut GameRunner, sludge: ObjectId, bear: ObjectId) {
+    runner.cast(sludge).commit();
+    runner.resolve_top();
+    choose_target(runner, Some(TargetRef::Object(bear)));
+    pass_until_stack_empty(runner);
+    let counters = runner.state().objects[&bear].counters(Reader::Outside);
+    assert_eq!(
+        counters.get(&CounterType::Generic("slime".to_string())),
+        Some(&1)
+    );
+}
+
+/// P2 answers one sacrifice prompt after the other, naming the permanents of each in
+/// that order. They end in their owners' graveyards, or in exile when P1 has Rest in
+/// Peace and Leyline of the Void. Then each of them waits for P2 to choose which of
+/// the two exiles it (CR 616.1).
+#[track_caller]
+fn sacrifice_as_one_payment(runner: &mut GameRunner, prompts: &[&[ObjectId]], exiled: bool) {
+    for named in prompts {
+        runner
+            .act(GameAction::SelectCards {
+                cards: named.to_vec(),
+            })
+            .expect("the selection pays the cost");
+    }
+    let payment = prompts.concat();
+    let (zone, choices) = if exiled {
+        (Zone::Exile, payment.len())
+    } else {
+        (Zone::Graveyard, 0)
+    };
+    for _ in 0..choices {
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P2, .. }
+            ),
+            "expected a replacement choice, found {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("the payment goes on after the choice");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected Priority after the payment, found {:?}",
+        runner.state().waiting_for
+    );
+    for id in payment {
+        assert_eq!(runner.state().objects[&id].zone, zone, "{id:?} is paid");
+    }
+}
+
+/// CR 601.2h: a cost is paid in full or not at all, so the ten sacrifices are legal
+/// when they were legal before the first one. P2 pays Bolas's Citadel ("{T},
+/// Sacrifice ten nonland permanents: Each opponent loses 10 life.") and names Dress
+/// Down, which took the bear's ability away, before the bear.
+#[test]
+fn citadel_is_paid_with_dress_down_named_before_the_bear() {
+    let db = shared_card_db().expect("fixture database");
+    for exilers in [&[][..], &["Rest in Peace", "Leyline of the Void"][..]] {
+        let (mut runner, bear, (citadel, dress_down, others)) =
+            p2_turn_with_jons_bear(|scenario| {
+                for name in exilers {
+                    scenario.add_real_card(P1, name, Zone::Battlefield, db);
+                }
+                let others: Vec<ObjectId> = (0..8)
+                    .map(|_| scenario.add_creature(P2, "Grizzly Bears", 2, 2).id())
+                    .collect();
+                (
+                    scenario.add_real_card(P2, "Bolas's Citadel", Zone::Battlefield, db),
+                    scenario.add_real_card(P2, "Dress Down", Zone::Hand, db),
+                    others,
+                )
+            });
+        runner
+            .cast(dress_down)
+            .resolve()
+            .assert_zone(&[dress_down], Zone::Battlefield);
+        let life_before = [runner.life(P0), runner.life(P1)];
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: citadel,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Bolas's Citadel activates");
+        let payment = [vec![dress_down, bear], others].concat();
+        sacrifice_as_one_payment(&mut runner, &[&payment], !exilers.is_empty());
+        pass_until_stack_empty(&mut runner);
+        assert_priority_and_empty_stack(&runner, "Bolas's Citadel");
+        assert_eq!(
+            [runner.life(P0), runner.life(P1)],
+            life_before.map(|life| life - 10),
+            "each opponent loses 10 life"
+        );
+    }
+}
+
+/// CR 601.2h: a spell's costs are paid in any order, and "Unpayable costs can't be
+/// paid." P2 casts Village Rites ("As an additional cost to cast this spell, sacrifice
+/// a creature.") with casualty from Anhelo, the Painter ("The first instant or sorcery
+/// spell you cast each turn has casualty 2."). The game asks for casualty first, and P2
+/// names Sludge Monster, which took the bear's ability away. The bear can be sacrificed
+/// only while Sludge Monster is on the battlefield, so the bear leaves first.
+#[test]
+fn village_rites_is_paid_with_sludge_monster_named_before_the_bear() {
+    let db = shared_card_db().expect("fixture database");
+    // What P1 and P2 control, and how many of the two creatures wait for P2 to choose
+    // which enchantment exiles them (CR 616.1). "If a card would be put into an
+    // opponent's graveyard from anywhere, exile it instead." covers the bear, which P0
+    // owns, when Leyline of the Void is P2's.
+    for (p1_controls, p2_controls, choices) in [
+        (&[][..], &[][..], 0),
+        (&["Rest in Peace", "Leyline of the Void"][..], &[][..], 2),
+        (&["Rest in Peace"][..], &["Leyline of the Void"][..], 1),
+    ] {
+        let (mut runner, bear, (sludge, rites)) = p2_turn_with_jons_bear(|scenario| {
+            for name in p1_controls {
+                scenario.add_real_card(P1, name, Zone::Battlefield, db);
+            }
+            for name in p2_controls {
+                scenario.add_real_card(P2, name, Zone::Battlefield, db);
+            }
+            scenario.add_real_card(P2, "Anhelo, the Painter", Zone::Battlefield, db);
+            scenario.add_basic_land(P2, ManaColor::Black);
+            (
+                scenario.add_real_card(P2, "Sludge Monster", Zone::Hand, db),
+                scenario.add_real_card(P2, "Village Rites", Zone::Hand, db),
+            )
+        });
+        slime_the_bear(&mut runner, sludge, bear);
+        let card_id = runner.state().objects[&rites].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: rites,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Village Rites is announced");
+        runner
+            .act(GameAction::DecideOptionalCost { index: 0 })
+            .expect("P2 pays casualty");
+        let mut events = Vec::new();
+        for named in [sludge, bear] {
+            let result = runner
+                .act(GameAction::SelectCards { cards: vec![named] })
+                .expect("the creature pays the cost");
+            events.extend(result.events);
+        }
+        for _ in 0..choices {
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::ReplacementChoice { player: P2, .. }
+                ),
+                "expected a replacement choice, found {:?}",
+                runner.state().waiting_for
+            );
+            assert_eq!(
+                runner.state().objects[&sludge].zone,
+                Zone::Battlefield,
+                "Sludge Monster stays until the bear has left"
+            );
+            let result = runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .expect("the payment goes on after the choice");
+            events.extend(result.events);
+        }
+        assert_eq!(
+            battlefield_departures(&events),
+            [bear, sludge],
+            "{p1_controls:?}"
+        );
+
+        // The bear paid for Village Rites itself, so Sludge Monster paid casualty.
+        let stack = &runner.state().stack;
+        assert_eq!(
+            stack.len(),
+            2,
+            "Village Rites and the casualty trigger that copies it"
+        );
+        let spell = stack.front().expect("Village Rites is on the stack");
+        assert_eq!(spell.id, rites);
+        let paid = spell
+            .ability()
+            .and_then(|ability| ability.cost_paid_object.as_ref())
+            .expect("Village Rites knows what was sacrificed for it");
+        assert_eq!(
+            (paid.object_id, paid.cost_origin),
+            (bear, AdditionalCostOrigin::Printed)
+        );
+    }
+}
+
+/// CR 601.2h + CR 734.1: P2 casts Village Rites, naming Hill Giant for casualty and then the bear,
+/// which can be sacrificed only because P1's Sludge Monster took its ability away. While P2 chooses
+/// which enchantment exiles one of the two (CR 616.1), P1 concedes, and Sludge Monster leaves the
+/// game. Or P0 concedes, and the bear leaves, which P0 owns. "Unpayable costs can't be paid", so
+/// the cast is reversed with what was already paid for it, and only the concession stays: Super
+/// Shredder ("Whenever another permanent leaves the battlefield, put a +1/+1 counter on Super
+/// Shredder.") triggers for the permanents that left with the player, and not for Hill Giant.
+/// P2 "retains" priority, also during P1's turn (CR 734.2).
+#[test]
+fn village_rites_is_reversed_when_a_concession_makes_the_bear_unpayable() {
+    let db = shared_card_db().expect("fixture database");
+    let [rest, leyline, omniscience] = ["Rest in Peace", "Leyline of the Void", "Omniscience"];
+    // Whose turn it is, what each player controls, who concedes, where Hill Giant is when they do,
+    // and whether P2 still chooses what exiles a creature: after the concession, and in the second
+    // cast.
+    for (turn, controls, leaver, giant_zone, asked) in [
+        // P2 chooses for Hill Giant, and the payment goes on with that answer.
+        (
+            P2,
+            [&[rest, leyline][..], &[], &[]],
+            P1,
+            Zone::Battlefield,
+            [true, true],
+        ),
+        (
+            P1,
+            [&[], &[rest, leyline], &[]],
+            P0,
+            Zone::Battlefield,
+            [true, true],
+        ),
+        // The concession leaves nothing to choose, so the payment goes on with it.
+        (
+            P2,
+            [&[leyline], &[rest], &[]],
+            P1,
+            Zone::Battlefield,
+            [false, false],
+        ),
+        (
+            P2,
+            [&[rest, leyline], &[], &[]],
+            P0,
+            Zone::Battlefield,
+            [false, false],
+        ),
+        (
+            P1,
+            [&[leyline], &[rest], &[]],
+            P0,
+            Zone::Battlefield,
+            [false, false],
+        ),
+        // P2's own Leyline of the Void applies only to the bear, so Hill Giant has left.
+        (
+            P2,
+            [&[rest], &[], &[leyline]],
+            P1,
+            Zone::Exile,
+            [true, false],
+        ),
+        // "You may cast spells from your hand without paying their mana costs."
+        (
+            P2,
+            [&[rest, leyline], &[], &[omniscience]],
+            P1,
+            Zone::Battlefield,
+            [true, true],
+        ),
+        (
+            P2,
+            [&[rest], &[], &[leyline, omniscience]],
+            P1,
+            Zone::Exile,
+            [true, false],
+        ),
+    ] {
+        let (mut scenario, jon, bear) = jon_scenario();
+        for (player, names) in [P0, P1, P2].into_iter().zip(controls) {
+            scenario.with_library_top(player, &["Forest"; 10]);
+            for name in names {
+                scenario.add_real_card(player, name, Zone::Battlefield, db);
+            }
+        }
+        for _ in 0..5 {
+            scenario.add_basic_land(P1, ManaColor::Blue);
+        }
+        let sludge = scenario.add_real_card(P1, "Sludge Monster", Zone::Hand, db);
+        // Without mana, P2 can only cast Village Rites for free.
+        let swamp = (!controls[2].contains(&omniscience))
+            .then(|| scenario.add_basic_land(P2, ManaColor::Black));
+        scenario.add_real_card(P2, "Anhelo, the Painter", Zone::Battlefield, db);
+        let giant = scenario.add_real_card(P2, "Hill Giant", Zone::Battlefield, db);
+        let shredder = scenario.add_real_card(P2, "Super Shredder", Zone::Battlefield, db);
+        let rites = scenario.add_real_card(P2, "Village Rites", Zone::Hand, db);
+        let mut runner = scenario.build();
+        target_p2_and(&mut runner, bear);
+        resolve_jon_trigger(&mut runner, jon);
+        next_turn(&mut runner, P1);
+        slime_the_bear(&mut runner, sludge, bear);
+        next_turn(&mut runner, turn);
+        pass_until_priority(&mut runner, P2);
+
+        let card_id = runner.state().objects[&rites].card_id;
+        let cast = GameAction::CastSpell {
+            object_id: rites,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        };
+        for action in [
+            cast.clone(),
+            GameAction::DecideOptionalCost { index: 0 },
+            GameAction::SelectCards { cards: vec![giant] },
+            GameAction::SelectCards { cards: vec![bear] },
+        ] {
+            runner.act(action).expect("P2 casts Village Rites");
+        }
+        let chooses = |runner: &GameRunner| {
+            let waiting_for = &runner.state().waiting_for;
+            matches!(
+                waiting_for,
+                WaitingFor::ReplacementChoice { player: P2, .. }
+            )
+        };
+        assert!(chooses(&runner), "{:?}", runner.state().waiting_for);
+        assert_eq!(runner.state().objects[&giant].zone, giant_zone);
+        let state = runner.state();
+        let leaving = state
+            .battlefield
+            .iter()
+            .filter(|id| state.objects[*id].owner == leaver)
+            .count();
+
+        runner
+            .act(GameAction::Concede { player_id: leaver })
+            .expect("a player can concede at any time");
+        assert_eq!(chooses(&runner), asked[0], "{controls:?}, {leaver:?}");
+        if asked[0] {
+            runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .expect("the choice is still P2's");
+        }
+        let state = runner.state();
+        for (id, stays) in [(bear, leaver != P0), (giant, true)] {
+            let object = state.objects.get(&id);
+            let on_battlefield = object
+                .is_some_and(|object| object.zone == Zone::Battlefield && object.controller == P2);
+            assert_eq!(on_battlefield, stays, "{controls:?}, {leaver:?}");
+        }
+        assert_eq!(state.objects[&rites].zone, Zone::Hand);
+        assert!(swamp.is_none_or(|swamp| !state.objects[&swamp].tapped));
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P2 }),
+            "{:?}",
+            state.waiting_for
+        );
+        let triggers: Vec<_> = state.stack.iter().map(|entry| entry.source_id).collect();
+        assert_eq!(triggers, vec![shredder; leaving], "{controls:?}");
+
+        // Nothing of the reversed cast is left: Village Rites is again the first spell that P2
+        // casts this turn, and P2 pays for it with Hill Giant alone.
+        pass_until_stack_empty(&mut runner);
+        pass_until_priority(&mut runner, P2);
+        let library = runner.state().players[2].library.len();
+        for action in [
+            cast,
+            GameAction::DecideOptionalCost { index: 1 },
+            GameAction::SelectCards { cards: vec![giant] },
+        ] {
+            runner.act(action).expect("P2 casts Village Rites again");
+        }
+        assert_eq!(chooses(&runner), asked[1], "{controls:?}, {leaver:?}");
+        if asked[1] {
+            runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .expect("P2 chooses what exiles Hill Giant");
+        }
+        pass_until_stack_empty(&mut runner);
+        assert_ne!(runner.state().objects[&giant].zone, Zone::Battlefield);
+        assert_eq!(runner.state().players[2].library.len(), library - 2);
+    }
+}
+
+/// Passes priority until a resolving spell or ability offers P2 a card to cast.
+#[track_caller]
+fn pass_until_p2_is_offered_a_cast(runner: &mut GameRunner) {
+    for _ in 0..12 {
+        match &runner.state().waiting_for {
+            WaitingFor::CastOffer { player: P2, .. } => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            other => panic!("expected an offer to P2, found {other:?}"),
+        }
+    }
+    panic!("P2 is offered nothing: {:?}", runner.state().waiting_for);
+}
+
+/// CR 608.2g + CR 734.1: P2 casts Village Rites while Bloodbraid Elf's cascade or Geological
+/// Appraiser's discover resolves. Both check its mana value before P2 pays for it. P0 concedes
+/// while P2 chooses what exiles Hill Giant, and the bear leaves, which P0 owns. The cast is
+/// reversed, and the ability goes on with a card that wasn't cast: cascade puts it on the bottom
+/// of the library (CR 702.85a), and discover into P2's hand (CR 701.57a). That completes the
+/// discover, so Curator of Sun's Creation triggers ("Whenever you discover, discover again for
+/// the same value. This ability triggers only once each turn.", CR 701.57b).
+#[test]
+fn village_rites_cast_while_an_ability_resolves_is_reversed_when_the_bear_leaves() {
+    let db = shared_card_db().expect("fixture database");
+    let choice = CastChoice::Cast;
+    for (name, offered, not_cast) in [
+        (
+            "Bloodbraid Elf",
+            GameAction::CascadeChoice { choice },
+            Zone::Library,
+        ),
+        (
+            "Geological Appraiser",
+            GameAction::DiscoverChoice { choice },
+            Zone::Hand,
+        ),
+    ] {
+        let (mut runner, bear, (giant, curator, sludge, source, rites)) =
+            p2_turn_with_jons_bear(|scenario| {
+                for exiler in ["Rest in Peace", "Leyline of the Void"] {
+                    scenario.add_real_card(P1, exiler, Zone::Battlefield, db);
+                }
+                for color in [ManaColor::Red, ManaColor::Red, ManaColor::Green] {
+                    scenario.add_basic_land(P2, color);
+                }
+                scenario.add_real_card(P2, "Anhelo, the Painter", Zone::Battlefield, db);
+                (
+                    scenario.add_real_card(P2, "Hill Giant", Zone::Battlefield, db),
+                    scenario.add_real_card(P2, "Curator of Sun's Creation", Zone::Battlefield, db),
+                    scenario.add_real_card(P2, "Sludge Monster", Zone::Hand, db),
+                    scenario.add_real_card(P2, name, Zone::Hand, db),
+                    scenario.add_real_card(P2, "Village Rites", Zone::Library, db),
+                )
+            });
+        slime_the_bear(&mut runner, sludge, bear);
+        move_to_library_position(runner.state_mut(), rites, true, &mut Vec::new());
+        runner.cast(source).commit();
+        pass_until_p2_is_offered_a_cast(&mut runner);
+        for action in [
+            offered,
+            GameAction::DecideOptionalCost { index: 0 },
+            GameAction::SelectCards { cards: vec![giant] },
+            GameAction::SelectCards { cards: vec![bear] },
+            GameAction::Concede { player_id: P0 },
+            GameAction::ChooseReplacement { index: 0 },
+        ] {
+            runner.act(action).expect("P2 pays, and P0 concedes");
+        }
+
+        let zone = |runner: &GameRunner, id| runner.state().objects[&id].zone;
+        assert_eq!(zone(&runner, giant), Zone::Battlefield, "{name}");
+        assert_eq!(zone(&runner, rites), not_cast, "{name}");
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P2 }),
+            "{name}: {:?}",
+            state.waiting_for
+        );
+        // Bloodbraid Elf itself still has to resolve. Geological Appraiser has entered.
+        let left = if not_cast == Zone::Hand {
+            curator
+        } else {
+            source
+        };
+        let stack: Vec<_> = state.stack.iter().map(|entry| entry.source_id).collect();
+        assert_eq!(stack, [left], "{name}");
+        runner.resolve_top();
+        assert_eq!(zone(&runner, source), Zone::Battlefield, "{name}");
+    }
+}
+
+/// P2 casts Hit the Mother Lode ("Discover 10. If the discovered card's mana value is less than 10,
+/// create a number of tapped Treasure tokens equal to the difference."), accepts Plumb the Forbidden
+/// while it resolves, and chooses to sacrifice creatures for it. P2 controls Hill Giant, the bear,
+/// which can be sacrificed, and `observers`. P1 controls Rest in Peace, and `leyline` Leyline of the
+/// Void. Returns the two creatures, the observers, Hit the Mother Lode and Plumb the Forbidden.
+fn hit_the_mother_lode_offers_plumb_the_forbidden<const N: usize>(
+    leyline: PlayerId,
+    observers: [&str; N],
+) -> (GameRunner, [ObjectId; 2], [ObjectId; N], [ObjectId; 2]) {
+    let db = shared_card_db().expect("fixture database");
+    let (mut runner, bear, (giant, observers, sludge, lode, plumb)) =
+        p2_turn_with_jons_bear(|scenario| {
+            scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
+            scenario.add_real_card(leyline, "Leyline of the Void", Zone::Battlefield, db);
+            for _ in 0..7 {
+                scenario.add_basic_land(P2, ManaColor::Red);
+            }
+            (
+                scenario.add_real_card(P2, "Hill Giant", Zone::Battlefield, db),
+                observers.map(|name| scenario.add_real_card(P2, name, Zone::Battlefield, db)),
+                scenario.add_real_card(P2, "Sludge Monster", Zone::Hand, db),
+                scenario.add_real_card(P2, "Hit the Mother Lode", Zone::Hand, db),
+                scenario.add_real_card(P2, "Plumb the Forbidden", Zone::Library, db),
+            )
+        });
+    slime_the_bear(&mut runner, sludge, bear);
+    move_to_library_position(runner.state_mut(), plumb, true, &mut Vec::new());
+    runner.cast(lode).commit();
+    pass_until_p2_is_offered_a_cast(&mut runner);
+    let choice = CastChoice::Cast;
+    for action in [
+        GameAction::DiscoverChoice { choice },
+        GameAction::DecideOptionalCost { index: 0 },
+    ] {
+        runner.act(action).expect("P2 casts Plumb the Forbidden");
+    }
+    (runner, [giant, bear], observers, [lode, plumb])
+}
+
+/// The permanents whose replacement effects P2 chooses between.
+#[track_caller]
+fn p2_chooses_between(runner: &GameRunner) -> Vec<&str> {
+    match &runner.state().waiting_for {
+        WaitingFor::ReplacementChoice {
+            player: P2,
+            candidates,
+            ..
+        } => candidates
+            .iter()
+            .map(|candidate| candidate.source_name.as_str())
+            .collect(),
+        other => panic!("expected a choice of P2, found {other:?}"),
+    }
+}
+
+/// CR 603.2 + CR 734.1: P0 concedes while P2 chooses what exiles Hill Giant for Plumb the Forbidden,
+/// and the bear leaves, so the cast is reversed. Only the cast: Plumb the Forbidden goes into P2's
+/// hand, and 8 Treasures enter. Reckless Fireweaver ("Whenever an artifact you control enters, this
+/// creature deals 1 damage to each opponent.") triggers for each of them, although P2 first chooses
+/// what exiles Hit the Mother Lode.
+#[test]
+fn treasures_trigger_reckless_fireweaver_after_plumb_the_forbidden_is_reversed() {
+    let (mut runner, pays, [fireweaver], [lode, plumb]) =
+        hit_the_mother_lode_offers_plumb_the_forbidden(P1, ["Reckless Fireweaver"]);
+    for action in [
+        GameAction::SelectCards {
+            cards: pays.to_vec(),
+        },
+        GameAction::Concede { player_id: P0 },
+        // What exiles Hill Giant. Then the bear can't be sacrificed.
+        GameAction::ChooseReplacement { index: 0 },
+    ] {
+        runner.act(action).expect("P2 pays, and P0 concedes");
+    }
+    assert_eq!(runner.state().objects[&pays[0]].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&plumb].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&lode].zone, Zone::Stack);
+    let exilers = ["Leyline of the Void", "Rest in Peace"];
+    assert_eq!(p2_chooses_between(&runner), exilers);
+
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P2 chooses what exiles Hit the Mother Lode");
+    let state = runner.state();
+    assert_eq!(state.objects[&lode].zone, Zone::Exile);
+    let triggers: Vec<_> = state.stack.iter().map(|entry| entry.source_id).collect();
+    assert_eq!(triggers, [fireweaver; 8]);
+}
+
+/// CR 603.2 + CR 608.2g: P2 casts Plumb the Forbidden while Hit the Mother Lode resolves, and the
+/// cast is undone: by P2's answer after a concession, by the concession, or because P2 cancels it.
+/// Hit the Mother Lode then stops at the next choice, whether Jinnie Fay replaces the Treasures ("If
+/// you would create one or more tokens, you may instead create that many 2/2 green Cat creature
+/// tokens with haste or that many 3/1 green Dog creature tokens with vigilance."). P2 has already
+/// discovered, so Curator of Sun's Creation triggers ("Whenever you discover, discover again for the
+/// same value. This ability triggers only once each turn.").
+#[test]
+fn curator_triggers_when_a_discover_stops_at_a_choice_after_its_cast_is_undone() {
+    type Undo = fn(Vec<ObjectId>) -> Vec<GameAction>;
+    let rows: [(PlayerId, Undo); 3] = [
+        (P1, |cards| {
+            vec![
+                GameAction::SelectCards { cards },
+                GameAction::Concede { player_id: P0 },
+                GameAction::ChooseReplacement { index: 0 },
+            ]
+        }),
+        // P0's Leyline of the Void leaves too, so there is nothing left to choose.
+        (P0, |cards| {
+            vec![
+                GameAction::SelectCards { cards },
+                GameAction::Concede { player_id: P0 },
+            ]
+        }),
+        (P1, |_| vec![GameAction::CancelCast]),
+    ];
+    for (leyline, undo) in rows {
+        let jinnie = "Jinnie Fay, Jetmir's Second";
+        let (mut runner, pays, [curator, _], [_, plumb]) =
+            hit_the_mother_lode_offers_plumb_the_forbidden(
+                leyline,
+                ["Curator of Sun's Creation", jinnie],
+            );
+        for action in undo(pays.to_vec()) {
+            runner.act(action).expect("the cast is undone");
+        }
+        assert_eq!(runner.state().objects[&pays[0]].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&plumb].zone, Zone::Hand);
+        assert!(p2_chooses_between(&runner).contains(&jinnie));
+
+        for action in [
+            GameAction::ChooseReplacement { index: 0 },
+            GameAction::ChooseBranch { index: 0 },
+        ] {
+            runner.act(action).expect("P2 creates Cats instead");
+        }
+        assert_eq!(tokens_named(&runner, "Cat").len(), 8);
+        if leyline == P1 {
+            runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .expect("P2 chooses what exiles Hit the Mother Lode");
+        }
+        let state = runner.state();
+        let triggers: Vec<_> = state.stack.iter().map(|entry| entry.source_id).collect();
+        assert_eq!(triggers, [curator], "{leyline:?}");
+    }
+}
+
+/// CR 601.2h + CR 118.3: P2 casts Kaervek's Spite ("As an additional cost to cast this spell,
+/// sacrifice all permanents you control and discard your hand.") with casualty from Anhelo, the
+/// Painter. Once Sludge Monster has left for casualty, the bear can't be sacrificed, and paying for
+/// Spite first takes Sludge Monster too. So Sludge Monster can't pay casualty, and nothing leaves.
+/// Hill Giant can: then Sludge Monster and the bear leave together with P2's other permanents.
+#[test]
+fn kaerveks_spite_cannot_be_paid_after_sludge_monster_leaves_for_casualty() {
+    let db = shared_card_db().expect("fixture database");
+    let (mut runner, bear, (giant, sludge, spite)) = p2_turn_with_jons_bear(|scenario| {
+        for _ in 0..3 {
+            scenario.add_basic_land(P2, ManaColor::Black);
+        }
+        scenario.add_real_card(P2, "Anhelo, the Painter", Zone::Battlefield, db);
+        (
+            scenario.add_real_card(P2, "Hill Giant", Zone::Battlefield, db),
+            scenario.add_real_card(P2, "Sludge Monster", Zone::Hand, db),
+            scenario.add_real_card(P2, "Kaervek's Spite", Zone::Hand, db),
+        )
+    });
+    slime_the_bear(&mut runner, sludge, bear);
+    let battlefield = runner.state().battlefield.clone();
+
+    let refused = runner
+        .cast(spite)
+        .accept_optional()
+        .sacrifice_with(&[sludge])
+        .target_player(P1)
+        .try_resolve();
+    assert!(matches!(refused, Err(EngineError::ActionNotAllowed(_))));
+    assert_eq!(runner.state().battlefield, battlefield);
+    runner
+        .act(GameAction::CancelCast)
+        .expect("P2 takes Kaervek's Spite back");
+
+    // P2 also arranges its own cards for its graveyard (CR 404.3).
+    let state = runner.state();
+    let others: Vec<_> = battlefield
+        .into_iter()
+        .filter(|id| state.objects[id].controller == P2 && *id != giant)
+        .collect();
+    let mut named = vec![giant];
+    named.extend(others.iter().filter(|id| state.objects[id].owner == P2));
+    let cast = runner
+        .cast(spite)
+        .accept_optional()
+        .sacrifice_with(&named)
+        .target_player(P1)
+        .commit();
+    let departures = battlefield_departures(cast.events());
+    assert_eq!(departures[0], giant);
+    assert!(others.contains(&sludge) && others.contains(&bear));
+    assert_eq!(
+        HashSet::<ObjectId>::from_iter(departures[1..].iter().copied()),
+        HashSet::from_iter(others)
+    );
+}
+
+/// CR 118.12a: P2 may sacrifice other creatures for Phyrexian Dreadnought
+/// ("sacrifice it unless you sacrifice any number of creatures with total power 12
+/// or greater"). Sludge Monster (5), the bear (4) and Hill Giant (3) pay together,
+/// also when P2 names Sludge Monster, which took the bear's ability away, first.
+#[test]
+fn dreadnought_is_paid_with_sludge_monster_named_before_the_bear() {
+    let db = shared_card_db().expect("fixture database");
+    for exilers in [&[][..], &["Rest in Peace", "Leyline of the Void"][..]] {
+        let (mut runner, bear, (giant, sludge, dreadnought)) = p2_turn_with_jons_bear(|scenario| {
+            for name in exilers {
+                scenario.add_real_card(P1, name, Zone::Battlefield, db);
+            }
+            (
+                scenario.add_creature(P2, "Hill Giant", 3, 3).id(),
+                scenario.add_real_card(P2, "Sludge Monster", Zone::Hand, db),
+                scenario.add_real_card(P2, "Phyrexian Dreadnought", Zone::Hand, db),
+            )
+        });
+        slime_the_bear(&mut runner, sludge, bear);
+        runner.cast(dreadnought).commit();
+        runner.resolve_top();
+        runner.resolve_top();
+        runner
+            .act(GameAction::PayUnlessCost { pay: true })
+            .expect("P2 pays to keep the Dreadnought");
+        sacrifice_as_one_payment(&mut runner, &[&[sludge, bear, giant]], !exilers.is_empty());
+        assert_priority_and_empty_stack(&runner, "Phyrexian Dreadnought");
+        assert_eq!(
+            runner.state().objects[&dreadnought].zone,
+            Zone::Battlefield,
+            "the cost is paid, so the Dreadnought stays"
+        );
+    }
+}
+
+/// CR 702.37e: Skirk Volcanist ("Morph—Sacrifice two Mountains.") turns face up for
+/// Sludge Monster and the bear, named in that order. Ashaya, Soul of the Wild
+/// ("Nontoken creatures you control are Forest lands in addition to their other
+/// types.") and Prismatic Omen ("Lands you control are every basic land type in
+/// addition to their other types.") make both Mountains.
+#[test]
+fn volcanist_is_turned_up_with_sludge_monster_named_before_the_bear() {
+    let db = shared_card_db().expect("fixture database");
+    let (mut runner, bear, (sludge, volcanist)) = p2_turn_with_jons_bear(|scenario| {
+        for name in ["Ashaya, Soul of the Wild", "Prismatic Omen"] {
+            scenario.add_real_card(P2, name, Zone::Battlefield, db);
+        }
+        (
+            scenario.add_real_card(P2, "Sludge Monster", Zone::Hand, db),
+            scenario.add_real_card(P2, "Skirk Volcanist", Zone::Hand, db),
+        )
+    });
+    slime_the_bear(&mut runner, sludge, bear);
+    let card_id = runner.state().objects[&volcanist].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: volcanist,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Skirk Volcanist is announced");
+    runner
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .expect("P2 casts it face down");
+    runner.resolve_top();
+    assert!(runner.state().objects[&volcanist].face_down);
+
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: volcanist,
+            x: Some(0),
+        })
+        .expect("P2 turns it face up");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![sludge, bear],
+        })
+        .expect("two Mountains pay the morph cost");
+    assert!(!runner.state().objects[&volcanist].face_down);
+    for id in [sludge, bear] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
+}
+
+/// CR 608.2b: P2 gains hexproof (CR 702.11c), so the opponent is an illegal
+/// target and gains nothing. The creature is still legal, so the riders act on
+/// it.
+#[test]
+fn jon_illegal_opponent_still_marks_the_creature() {
+    let (mut scenario, jon, bear) = jon_scenario();
+    let calm = scenario
+        .add_spell_to_hand_from_oracle(P2, "Blossoming Calm", true, BLOSSOMING_CALM)
+        .from_oracle_text_with_keywords(&["Rebound"], BLOSSOMING_CALM)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    let p2_life_before = runner.life(P2);
+    target_p2_and(&mut runner, bear);
+
+    pass_until_priority(&mut runner, P2);
+    runner.cast(calm).commit();
+    runner.resolve_top();
+    assert_eq!(
+        runner.life(P2),
+        p2_life_before + 2,
+        "Blossoming Calm resolved (P2 gained 2 life and hexproof)"
+    );
+    resolve_jon_trigger(&mut runner, jon);
+
+    assert_eq!(runner.state().objects[&bear].controller, P0, "no handoff");
+    assert_jon_riders_on(&runner, bear);
+    assert_jon_untouched(&runner, jon);
+}
+
+/// CR 608.2b: P2 returns the bear to P0's hand, so the creature is an illegal
+/// target and the riders do nothing. They never fall back to Jon.
+#[test]
+fn jon_illegal_creature_leaves_jon_untouched() {
+    let (mut scenario, jon, bear) = jon_scenario();
+    let unsummon = scenario
+        .add_spell_to_hand_from_oracle(P2, "Unsummon", true, UNSUMMON)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    target_p2_and(&mut runner, bear);
+
+    pass_until_priority(&mut runner, P2);
+    runner.cast(unsummon).target_objects(&[bear]).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Hand);
+    resolve_jon_trigger(&mut runner, jon);
+
+    let stored = stored_by_jon(&runner, jon);
+    assert!(stored.is_empty(), "nothing to act on: {stored:?}");
+    assert_jon_untouched(&runner, jon);
 }
 
 /// VM R11: Blim's gate-`None` (`TriggeringPlayer`) recipient keeps the object
