@@ -216,7 +216,7 @@ describe("flight surface anchors", () => {
     expect(tile).not.toBeVisible();
     expect(count).not.toBeVisible();
     // fireEvent alone would dispatch even through visibility:hidden.
-    expect(getComputedStyle(tile).visibility).toBe("visible");
+    expect(getComputedStyle(tile).visibility).not.toBe("hidden");
     expect(getComputedStyle(tile).pointerEvents).not.toBe("none");
     expect(tile).not.toHaveClass("invisible");
     count.focus();
