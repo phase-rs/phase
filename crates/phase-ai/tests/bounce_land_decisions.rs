@@ -1498,6 +1498,11 @@ mod timing {
                     done(&r);
                     assert_eq!(r.state().objects[&returned].zone, Hand);
                     assert_eq!(r.state().objects[&ch].zone, Battlefield);
+                    if n == 2 {
+                        let other = *lands.iter().find(|&&id| id != returned).unwrap();
+                        assert_eq!(r.state().objects[&other].zone, Battlefield);
+                        assert!(r.state().objects[&other].tapped);
+                    }
                     drops += 1;
                 }
             }
@@ -1558,6 +1563,7 @@ mod timing {
     #[test]
     fn class_and_modal_face() {
         for name in [
+            "Karoo",
             ARCH,
             "Azorius Chancery",
             "Boros Garrison",
@@ -1570,10 +1576,9 @@ mod timing {
             "Rakdos Carnarium",
             SANCTUARY,
             CHAMBER,
-            "Karoo",
         ] {
-            let (s, _, h) = setup(&[F, "Plains"], &[name, ELVES]);
-            let r = s.build();
+            let (s, b, h) = setup(&[F, "Plains"], &[name, ELVES]);
+            let mut r = s.build();
             let st = r.state();
             let defs = st.objects[&h[0]].trigger_definitions.as_slice();
             assert!(!defs.is_empty());
@@ -1585,7 +1590,49 @@ mod timing {
             if name != "Karoo" {
                 held(st, h[0]);
             } else {
-                assert_eq!(first(st), land(st, h[0]));
+                let plains = b[1];
+                assert!(cast(st, h[1]).is_some());
+                let selected = first(st);
+                assert_eq!(selected, land(st, h[0]));
+                r.act(selected).unwrap();
+                assert_eq!(r.state().lands_played_this_turn, 1);
+                assert_eq!(r.state().objects[&h[0]].zone, Battlefield);
+                assert!(r.state().objects[&h[0]].tapped);
+                assert_eq!(r.state().stack.back().unwrap().source_id, h[0]);
+                r.resolve_top();
+                // CR 118.12a: returning an untapped Plains is an optional payment.
+                let st = r.state();
+                assert!(matches!(
+                    st.waiting_for,
+                    WaitingFor::UnlessPayment { player: P0, .. }
+                ));
+                assert!(!st.objects[&plains].tapped);
+                assert!(mandatory_land_return_prompt(st, P0).is_none());
+                let payment = issued(st);
+                let decline = GameAction::PayUnlessCost { pay: false };
+                let pay = GameAction::PayUnlessCost { pay: true };
+                assert!(payment.contains_action(st, &decline));
+                assert!(payment.contains_action(st, &pay));
+                let mut sacrifice = GameRunner::from_state(st.clone());
+                sacrifice.act(decline).unwrap();
+                done(&sacrifice);
+                assert_eq!(sacrifice.state().objects[&h[0]].zone, Zone::Graveyard);
+                assert_eq!(sacrifice.state().objects[&plains].zone, Battlefield);
+                r.act(pay).unwrap();
+                let st = r.state();
+                assert!(
+                    matches!(&st.waiting_for,WaitingFor::UnlessBounceChoice{player:P0,permanents,..} if permanents==&[plains])
+                );
+                assert!(mandatory_land_return_prompt(st, P0).is_none());
+                let choices = issued(st);
+                assert_eq!(choices.candidates.len(), 1);
+                assert_eq!(choices.candidates[0].action, select(plains));
+                r.act(choices.candidates[0].action.clone()).unwrap();
+                done(&r);
+                assert_eq!(r.state().objects[&plains].zone, Hand);
+                assert_eq!(r.state().objects[&h[0]].zone, Battlefield);
+                assert_eq!(r.state().objects[&b[0]].zone, Battlefield);
+                eprintln!("Karoo paid and declined from the same unless prompt");
             }
         }
         let (s, _, h) = setup(&[F], &[CHAMBER, "Valakut Awakening", ELVES]);
@@ -1702,6 +1749,8 @@ mod timing {
             (P1, "Ankh of Mishra", Battlefield),
             (P1, "Lotus Cobra", Battlefield),
             (P0, "Lotus Cobra", Zone::Graveyard),
+            (P0, "Soul Warden", Battlefield),
+            (P0, "Elvish Visionary", Battlefield),
             (P0, "Lotus Cobra", Battlefield),
             (P0, "Amulet of Vigor", Battlefield),
             (P0, "Akoum Hellhound", Battlefield),
@@ -1740,7 +1789,10 @@ mod timing {
                 assert_eq!(a, land(r.state(), h[0]));
                 r.resolve_top();
                 assert_eq!(r.state().players[0].life, 18);
-            } else if p == P0 && zone == Battlefield {
+            } else if p == P0
+                && zone == Battlefield
+                && !matches!(name, "Soul Warden" | "Elvish Visionary")
+            {
                 assert!(facts.lands[0].is_none());
                 assert_eq!(a, land(r.state(), h[0]));
                 assert!(
@@ -1837,6 +1889,178 @@ mod timing {
                 }
             }
         }
+    }
+
+    #[test]
+    fn alternative_land_trajectories() {
+        let mut mismatches = vec![];
+        for (row, field, hand, spell) in [
+            ("T6", vec![F], vec![CHAMBER, COMMONS, ELVES], 2),
+            ("T7a", vec![F], vec![CHAMBER, ISLAND, ELVES], 2),
+            (
+                "T7b",
+                vec![F, F],
+                vec![CHAMBER, ISLAND, M, ELVES, "Divination"],
+                3,
+            ),
+            (
+                "T7c-I",
+                vec!["Reflecting Pool"],
+                vec![CHAMBER, ISLAND, "Thriving Bluff", THOPTER, "Ponder"],
+                3,
+            ),
+            (
+                "T7c-G",
+                vec!["Reflecting Pool"],
+                vec![
+                    CHAMBER,
+                    "Dimir Guildgate",
+                    "Thriving Bluff",
+                    THOPTER,
+                    "Ponder",
+                ],
+                3,
+            ),
+        ] {
+            for reverse in [false, true] {
+                let mut order = hand.clone();
+                if reverse {
+                    order.reverse();
+                }
+                let (mut s, field_ids, mut h) = setup(&field, &order);
+                if reverse {
+                    h.reverse();
+                }
+                add(&mut s, P0, F, Library);
+                add(&mut s, P0, M, Library);
+                libraries(&mut s);
+                let initial = s.build();
+                let st = initial.state();
+                let facts = forecast(st).unwrap();
+                assert_eq!(facts.lands.len(), spell);
+                let scores = score_candidates(st, P0, &config());
+                assert!(!scores.is_empty());
+                let mut wrong_offer = vec![];
+                for (&name, &id) in hand[..spell].iter().zip(&h[..spell]) {
+                    let slot = facts.lands.iter().flatten().find(|f| f.land == id).unwrap();
+                    let bounce = matches!(name, CHAMBER | COMMONS);
+                    assert_eq!(slot.sole_return_trigger.is_some(), bounce);
+                    if scores.iter().any(|(a, _)| *a == land(st, id)) == bounce {
+                        wrong_offer.push((name, id));
+                    }
+                }
+                if !wrong_offer.is_empty() {
+                    mismatches.push((row, reverse, wrong_offer));
+                    continue;
+                }
+                let creature = cast(st, h[spell]).unwrap();
+                let mut first_counts = vec![0; spell + 1];
+                let mut plays = vec![0; spell];
+                let mut pass_first = 0;
+                let mut late = 0;
+                let mut lost = vec![];
+                'trial: for seed in 0..64 {
+                    let mut r = GameRunner::from_state(st.clone());
+                    let session = AiSession::arc_from_game(st);
+                    let mut rng = SmallRng::seed_from_u64(seed);
+                    let mut action = step(&mut r, &session, &mut rng);
+                    if action == creature {
+                        first_counts[spell] += 1;
+                    } else if action == GameAction::PassPriority {
+                        pass_first += 1;
+                    } else {
+                        let i = h[..spell]
+                            .iter()
+                            .position(|&id| action == land(st, id))
+                            .unwrap();
+                        assert!(!matches!(hand[i], CHAMBER | COMMONS));
+                        first_counts[i] += 1;
+                    }
+                    let object_id = loop {
+                        if let GameAction::PlayLand { object_id, .. } = action {
+                            break object_id;
+                        }
+                        if action == creature {
+                            r.resolve_top();
+                            done(&r);
+                            assert_eq!(r.state().objects[&h[spell]].zone, Battlefield);
+                        } else {
+                            // CR 117.4 + CR 511.3: a pass can defer the drop until after combat.
+                            assert_eq!(action, GameAction::PassPriority);
+                            assert!(matches!(
+                                r.state().waiting_for,
+                                WaitingFor::Priority { player: P1 }
+                            ));
+                            if r.state().phase == Phase::PostCombatMain {
+                                r.pass_holding_team().unwrap();
+                                assert_ne!(r.state().phase, Phase::PostCombatMain);
+                                assert_eq!(r.state().lands_played_this_turn, 0);
+                                lost.push(seed);
+                                continue 'trial;
+                            }
+                            assert_eq!(r.state().phase, Phase::PreCombatMain);
+                            for _ in 0..16 {
+                                if r.state().phase == Phase::PostCombatMain {
+                                    break;
+                                }
+                                if matches!(
+                                    r.state().waiting_for,
+                                    WaitingFor::DeclareAttackers { .. }
+                                ) {
+                                    r.declare_attackers(&[]).unwrap();
+                                } else {
+                                    r.pass_holding_team().unwrap();
+                                }
+                            }
+                            assert_eq!(r.state().phase, Phase::PostCombatMain);
+                        }
+                        let c = issued(r.state());
+                        for &id in &h[..spell] {
+                            assert!(c.contains_action(r.state(), &land(r.state(), id)));
+                        }
+                        action = step(&mut r, &session, &mut rng);
+                    };
+                    let index = h[..spell].iter().position(|&id| id == object_id).unwrap();
+                    late += usize::from(r.state().phase == Phase::PostCombatMain);
+                    plays[index] += 1;
+                    if matches!(hand[index], CHAMBER | COMMONS) {
+                        assert_eq!(r.state().stack.back().unwrap().source_id, object_id);
+                        r.resolve_top();
+                        let mut pool = field_ids.clone();
+                        pool.push(object_id);
+                        contract(r.state(), P0, object_id, &pool);
+                        let GameAction::SelectCards { cards } = step(&mut r, &session, &mut rng)
+                        else {
+                            panic!("expected return")
+                        };
+                        assert_eq!(cards.len(), 1);
+                        assert!(field_ids.contains(&cards[0]));
+                        assert_eq!(r.state().objects[&cards[0]].zone, Hand);
+                    } else if hand[index] == "Thriving Bluff" {
+                        // CR 614.12a: finish the entry choice before checking the play.
+                        assert!(matches!(
+                            r.state().waiting_for,
+                            WaitingFor::NamedChoice { player: P0, .. }
+                        ));
+                        r.act(GameAction::ChooseOption {
+                            choice: "Blue".into(),
+                        })
+                        .unwrap();
+                    }
+                    done(&r);
+                    assert_eq!(r.state().lands_played_this_turn, 1);
+                    assert_eq!(r.state().objects[&object_id].zone, Battlefield);
+                }
+                assert_eq!(first_counts.iter().sum::<usize>() + pass_first, 64);
+                assert_eq!(plays.iter().sum::<usize>() + lost.len(), 64);
+                assert!(plays.iter().any(|&n| n > 0));
+                eprintln!(
+                    "{row} reverse={reverse} order={:?} first={first_counts:?} pass_first={pass_first} plays={plays:?} late={late} lost={lost:?}",
+                    &hand[..=spell]
+                );
+            }
+        }
+        assert!(mismatches.is_empty(), "wrong land offers: {mismatches:?}");
     }
 
     #[test]
@@ -2628,7 +2852,7 @@ mod timing {
             assert!(issued(r.state()).contains_action(r.state(), &GameAction::PassPriority));
             assert!(!issued(r.state()).contains_action(r.state(), &land(r.state(), denied)));
             for mixed in [false, true] {
-                let (mut s, _, _) = setup(&[F, grant], &[ELVES]);
+                let (mut s, b, _) = setup(&[F, grant], &[ELVES]);
                 let ch = add(&mut s, P0, CHAMBER, zone);
                 if mixed {
                     add(&mut s, P0, ISLAND, Hand);
@@ -2640,6 +2864,9 @@ mod timing {
                     .iter()
                     .any(|(a, _)| a == &land(r.state(), ch)));
                 enter(&mut r, ch);
+                r.resolve_top();
+                decide(&mut r, ch, &[b[0], ch], b[0]);
+                done(&r);
             }
         }
     }
@@ -2686,6 +2913,9 @@ mod timing {
                     assert_eq!(first(r.state()), land(r.state(), id));
                 }
                 enter(&mut r, id);
+                r.resolve_top();
+                decide(&mut r, id, &[b[0], b[1], b[2], id], b[0]);
+                done(&r);
             } else {
                 let expired = expiry.state();
                 let play = land(expired, h[1]);
@@ -2700,6 +2930,12 @@ mod timing {
                 r.resolve_top();
                 done(&r);
                 assert_eq!(r.state().objects[&id].zone, Battlefield);
+                let after = issued(r.state());
+                assert!(!after
+                    .candidates
+                    .iter()
+                    .any(|row| matches!(row.action, GameAction::CastSpell { .. })));
+                assert_eq!(first(r.state()), land(r.state(), h[1]));
                 held(&before, h[1]);
             }
         }
@@ -3075,6 +3311,38 @@ mod timing {
     }
 
     #[test]
+    fn established_elves_pay_before_island_returns() {
+        let (s, b, h) = setup(&[ELVES, ISLAND], &[CHAMBER, ELVES]);
+        let mut r = s.build();
+        let session = AiSession::arc_from_game(r.state());
+        let mut rng = SmallRng::seed_from_u64(42);
+        let spell = cast(r.state(), h[1]).unwrap();
+        let chamber = land(r.state(), h[0]);
+        assert!(issued(r.state()).contains_action(r.state(), &chamber));
+        assert_ne!(b[0], h[1]);
+        // CR 601.2h: the established creature pays for the second one.
+        assert_eq!(step(&mut r, &session, &mut rng), spell);
+        assert!(r.state().objects[&b[0]].tapped);
+        assert!(!r.state().objects[&b[1]].tapped);
+        r.resolve_top();
+        done(&r);
+        assert_eq!(r.state().objects[&h[1]].zone, Battlefield);
+        // CR 603.6a + CR 608.2d: return a land when the entry trigger resolves.
+        assert_eq!(step(&mut r, &session, &mut rng), chamber);
+        assert_eq!(r.state().lands_played_this_turn, 1);
+        assert_eq!(r.state().objects[&h[0]].zone, Battlefield);
+        assert_eq!(r.state().stack.back().unwrap().source_id, h[0]);
+        r.resolve_top();
+        contract(r.state(), P0, h[0], &[b[1], h[0]]);
+        assert!(!r.state().objects[&b[1]].tapped);
+        assert_eq!(step(&mut r, &session, &mut rng), select(b[1]));
+        done(&r);
+        assert_eq!(r.state().objects[&b[1]].zone, Hand);
+        assert_eq!(r.state().objects[&h[0]].zone, Battlefield);
+        assert!(r.state().objects[&h[0]].tapped);
+    }
+
+    #[test]
     fn independent_payments() {
         for (field, spell) in [
             (vec![F], THOPTER),
@@ -3084,7 +3352,6 @@ mod timing {
             (vec![ISLAND, ISLAND], "Gush"),
             (vec![], "Walking Ballista"),
             (vec![F, F], "Walking Ballista"),
-            (vec![ELVES, ISLAND], ELVES),
         ] {
             let (mut s, b, h) = setup(&field, &[CHAMBER, spell]);
             let draws = [add(&mut s, P0, F, Library), add(&mut s, P0, M, Library)];
@@ -3115,7 +3382,15 @@ mod timing {
                     2 => 1,
                     n => panic!("unexpected Ballista mana {n}"),
                 };
-                r.cast(h[1]).x(x).resolve();
+                r.act(action).unwrap();
+                assert!(
+                    matches!(&r.state().waiting_for,WaitingFor::ChooseXValue { player:P0,min:0,max,pending_cast,.. } if pending_cast.object_id==h[1] && *max==x)
+                );
+                let choice = GameAction::ChooseX { value: x };
+                assert!(issued(r.state()).contains_action(r.state(), &choice));
+                r.act(choice).unwrap();
+                assert_eq!(r.state().stack.back().unwrap().source_id, h[1]);
+                r.resolve_top();
                 assert_eq!(
                     r.state().objects[&h[1]].zone,
                     if x == 0 { Zone::Graveyard } else { Battlefield }
@@ -3131,8 +3406,21 @@ mod timing {
                 assert!(r.state().objects[&b[0]].tapped);
                 assert!(!r.state().objects[&b[1]].tapped);
             } else if matches!(spell, THOPTER | "Grizzly Bears") {
+                assert_eq!(r.state().objects[&h[1]].zone, Battlefield);
                 assert!(!r.state().objects[&b[0]].tapped);
-            } else if spell != "Gush" && !field.is_empty() {
+                assert_eq!(first(r.state()), land(r.state(), h[0]));
+                enter(&mut r, h[0]);
+                r.resolve_top();
+                decide(&mut r, h[0], &[b[0], h[0]], b[0]);
+                done(&r);
+            } else if spell == "Gush" {
+                // CR 603.6a: both Islands are in hand, so Chamber returns itself.
+                enter(&mut r, h[0]);
+                r.resolve_top();
+                done(&r);
+                assert_eq!(r.state().objects[&h[0]].zone, Hand);
+                assert_eq!(r.state().lands_played_this_turn, 1);
+            } else if !field.is_empty() {
                 assert_eq!(b.len(), field.len());
                 assert!(b.iter().all(|id| r.state().objects[id].tapped));
             }

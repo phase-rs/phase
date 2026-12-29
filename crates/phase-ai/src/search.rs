@@ -35160,6 +35160,10 @@ mod land_root_tests {
                     LandSelection::PreferHighest(preference.ranked_lands())
                 });
             assert_eq!(selection, root.land_selection);
+            let preference = ChooserPreference {
+                land_selection: selection,
+                ranks_x: mana_x_preference(&st.waiting_for),
+            };
             let mut ordered = result.scores;
             ordered.sort_by(|l, r| l.0.cmp_stable(&r.0));
             let position = |id| {
@@ -35185,7 +35189,7 @@ mod land_root_tests {
                         (sampled == target).then_some((seed, rng, sampled))
                     })
                     .expect("each offered land must have a reachable draw");
-                let selected = preferred_land_index(&ordered, sampled, &selection);
+                let selected = preference.select(&ordered, sampled);
                 let expected = if alternative == "Mountain" {
                     left
                 } else if alternative == "Island" {
@@ -35200,7 +35204,7 @@ mod land_root_tests {
                     &ordered,
                     sampled,
                     selected,
-                    &selection,
+                    &preference,
                     measurement.temperature,
                     chosen.clone(),
                 );
