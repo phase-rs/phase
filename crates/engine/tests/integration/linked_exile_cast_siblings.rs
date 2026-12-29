@@ -469,6 +469,118 @@ fn forgers_foundry_window_casts_during_resolution() {
     );
 }
 
+/// V12a: Skyway Robber escapes from the graveyard (Uro
+/// `issue_3281_uro_escape` pattern): 5 synthetic fodder exiled with CastCost
+/// links keyed to Skyway, Skyway on the battlefield. The fodder is synthetic
+/// (exiled as cost, identity never read — B37). Escape production ONLY — the
+/// granted trigger leg is the V12b half of the test below (direct inner
+/// text, since the escapes-with wrapper is
+/// `Unimplemented{effect_structure}`).
+#[test]
+fn skyway_robber_escapes_with_five_exiled_and_links() {
+    use engine::types::game_state::PayCostKind;
+    use engine::types::zones::ExileCostSourceZone;
+
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let skyway = scenario.add_real_card(P0, "Skyway Robber", Zone::Graveyard, db);
+    let ring_fodder = scenario.add_artifact_to_graveyard(P0, "Sol Ring").id();
+    let bolt_fodder = scenario
+        .add_spell_to_graveyard(P0, "Lightning Bolt", true)
+        .id();
+    let div_fodder = scenario
+        .add_spell_to_graveyard(P0, "Divination", false)
+        .id();
+    let filler_a = scenario
+        .add_creature_to_graveyard(P0, "Escape Filler A", 1, 1)
+        .id();
+    let filler_b = scenario
+        .add_creature_to_graveyard(P0, "Escape Filler B", 1, 1)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    let fodder = vec![ring_fodder, bolt_fodder, div_fodder, filler_a, filler_b];
+
+    // Setup guard: Skyway is castable via escape with 5 other cards.
+    assert!(
+        spell_objects_available_to_cast(runner.state(), P0).contains(&skyway),
+        "Skyway is castable via escape"
+    );
+    let card_id = runner.state().objects[&skyway].card_id;
+    let result = runner
+        .act(GameAction::CastSpell {
+            object_id: skyway,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Skyway escape cast enters the pipeline");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::ExileFromZone {
+                zone: ExileCostSourceZone::Graveyard,
+            },
+        count,
+        choices,
+        ..
+    } = result.waiting_for
+    else {
+        panic!(
+            "escape must pause to exile five other graveyard cards, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert_eq!(count, 5, "escape exiles five others");
+    assert!(!choices.contains(&skyway), "Skyway can't exile itself");
+    assert!(
+        fodder.iter().all(|id| choices.contains(id)),
+        "all five fodder are exilable"
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: fodder.clone(),
+        })
+        .expect("exile the five fodder");
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "Skyway is on the stack via escape"
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&skyway].zone,
+        Zone::Battlefield,
+        "the escaped Skyway resolved to the battlefield"
+    );
+    let cast_cost_links = runner
+        .state()
+        .exile_links
+        .iter()
+        .filter(|link| {
+            link.source_id == skyway
+                && link.kind == ExileLinkKind::CastCost
+                && fodder.contains(&link.exiled_id)
+        })
+        .count();
+    assert_eq!(
+        cast_cost_links, 5,
+        "all five fodder carry CastCost links keyed to Skyway"
+    );
+}
+
 /// V12a + V12b: Skyway Robber, split in two because the escapes-with wrapper
 /// is `Unimplemented{effect_structure}` per card-data, so the escaped bird's
 /// granted trigger never fires and the trigger leg drives the inner text
