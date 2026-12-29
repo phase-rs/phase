@@ -371,6 +371,7 @@ mod teferi_temporal_pilgrim_opponent_choice;
 mod teferi_time_raveler_sorcery_speed_lock;
 mod teferi_who_slows_the_sunset;
 mod teferis_puzzle_box_4241;
+mod teferis_reproach_target_opponent_next_turn;
 mod tell_me_what_you_see_etb;
 mod telling_time_rest_split;
 mod temporal_anchor;
