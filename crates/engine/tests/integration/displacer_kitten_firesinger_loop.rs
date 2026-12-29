@@ -139,7 +139,7 @@ fn interactive_mode_offers_the_red_mana_loop() {
             assert!(
                 certificate
                     .unbounded
-                    .contains(&ResourceAxis::Mana(ManaType::Red)),
+                    .contains(&ResourceAxis::Mana(P0, ManaType::Red)),
                 "red mana is an unbounded axis (got {:?})",
                 certificate.unbounded
             );

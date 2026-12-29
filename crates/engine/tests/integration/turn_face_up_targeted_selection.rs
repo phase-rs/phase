@@ -1006,7 +1006,7 @@ fn zimone_save_with_second_landfall_trigger_restores_and_legacy_branch_is_refuse
     assert_eq!(
         error,
         PersistedRestoreError::UnsupportedStackObject(
-            "targeted TurnFaceUp stack object is missing its recorded target"
+            "RESTORE_INCOMPATIBLE_TURN_FACE_UP_TARGET: targeted TurnFaceUp stack object is missing its recorded target"
         )
     );
 }
@@ -1525,7 +1525,7 @@ fn legacy_turn_face_up_stack_entry_without_target_is_refused_and_current_save_lo
     assert_eq!(
         error,
         PersistedRestoreError::UnsupportedStackObject(
-            "targeted TurnFaceUp stack object is missing its recorded target"
+            "RESTORE_INCOMPATIBLE_TURN_FACE_UP_TARGET: targeted TurnFaceUp stack object is missing its recorded target"
         )
     );
 }
@@ -1634,7 +1634,7 @@ fn break_open_pending_cast_during_manual_payment_refuses_legacy_targetless_save(
     assert_eq!(
         error,
         PersistedRestoreError::UnsupportedStackObject(
-            "targeted TurnFaceUp stack object is missing its recorded target"
+            "RESTORE_INCOMPATIBLE_TURN_FACE_UP_TARGET: targeted TurnFaceUp stack object is missing its recorded target"
         )
     );
 }
@@ -1735,7 +1735,7 @@ fn break_open_post_target_optional_cost_choice_refuses_legacy_targetless_save() 
     assert_eq!(
         error,
         PersistedRestoreError::UnsupportedStackObject(
-            "targeted TurnFaceUp stack object is missing its recorded target"
+            "RESTORE_INCOMPATIBLE_TURN_FACE_UP_TARGET: targeted TurnFaceUp stack object is missing its recorded target"
         )
     );
 }
