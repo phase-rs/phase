@@ -133342,6 +133342,16 @@ fn spell_damage_anaphor_binds_the_declared_target_slot() {
             "Instant",
             "Choose target creature. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Harnessed Lightning deals that much damage to that creature.",
         ),
+        (
+            "Judge Unworthy",
+            "Instant",
+            "Choose target attacking or blocking creature. Scry 3, then reveal the top card of your library. Judge Unworthy deals damage equal to that card's mana value to that creature.",
+        ),
+        (
+            "Spark of Creativity",
+            "Sorcery",
+            "Choose target creature. Exile the top card of your library. You may have Spark of Creativity deal damage to that creature equal to the exiled card's mana value. If you don't, you may play that card until end of turn.",
+        ),
     ] {
         assert_eq!(
             damage_recipients(name, core_type, text),
