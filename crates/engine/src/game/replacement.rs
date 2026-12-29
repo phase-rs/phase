@@ -1895,7 +1895,7 @@ pub fn replacement_choice_waiting_for(player: PlayerId, state: &GameState) -> Wa
         .as_ref()
         .map(|p| match &p.proposed {
             // CR 703.4q + CR 616.1: Sentinel-source dispatch. Descriptions are
-            // read from the per-phase handler list rather than per-object
+            // read from the pending handler list rather than per-object
             // replacement_definitions; each handler still names its source
             // static's object.
             ProposedEvent::EmptyManaPool { .. } => {
@@ -10869,7 +10869,7 @@ fn produce_mana_applier(
     }
 }
 
-// --- LoseMana (CR 703.4q step-end empty-mana replacement) ---
+// --- LoseMana (CR 106.4 unspent-mana loss replacement) ---
 
 /// CR 703.4q + CR 614.1a + CR 614.5: An `EmptyManaPool` event is applicable to
 /// a `StepEndManaScanEntry` iff it carries at least one unit with `Drop`
@@ -10885,7 +10885,7 @@ fn empty_mana_pool_matcher(event: &ProposedEvent, _source: ObjectId, state: &Gam
     // Sentinel scan path: `find_applicable_replacements` only calls this with
     // the sentinel source `ObjectId(0)`; per-source scans never produce
     // EmptyManaPool candidates. Look up the handler entry currently being
-    // tested via the per-phase handler list.
+    // tested via the pending handler list.
     //
     // The handler index is not threaded into the matcher signature, so this
     // function approves any event with at least one Drop-disposition unit;
@@ -11898,8 +11898,8 @@ pub fn build_replacement_registry() -> IndexMap<ReplacementEvent, ReplacementHan
         },
     );
 
-    // CR 703.4q + CR 614.1a + CR 614.6: LoseMana routes step-end empty-mana
-    // events through the replacement pipeline so CR 616.1 player-choice
+    // CR 703.4q + CR 614.1a + CR 614.6: LoseMana routes unspent-mana
+    // losses through the replacement pipeline so CR 616.1 player-choice
     // ordering applies when ≥2 handlers (Upwelling, Horizon Stone, Kruphix,
     // Omnath, …) match the same emptying event. The applier registered here
     // is a debug-assert stub because the path A carve-out
@@ -16559,7 +16559,7 @@ fn find_applicable_replacements_for_batch(
         }
     }
 
-    // CR 703.4q + CR 614.1a + CR 616.1: Step-end empty-mana sentinel scan.
+    // CR 703.4q + CR 614.1a + CR 616.1: Unspent-mana loss sentinel scan.
     // Each entry in `pending_step_end_mana_handlers` is a candidate handler
     // for an `EmptyManaPool` event; addressed via sentinel source
     // `ObjectId(0)` + `index`. The per-handler filter is enforced here (not
@@ -18442,7 +18442,7 @@ fn rule_derived_candidate_executes(
 }
 
 /// Positions in `pending.candidates` the replacement authority can execute,
-/// in stored order. They are the options of a step-end mana prompt
+/// in stored order. They are the options of an unspent-mana loss prompt
 /// ([`pending_replacement_option_count`]); every other prompt counts and
 /// indexes its stored candidates, and an answer to a prompt with a stale one
 /// re-proposes the event ([`pending_candidates_are_current`]).
@@ -18505,7 +18505,7 @@ fn apply_replacement_with(
         &mut Vec<GameEvent>,
     ) -> ApplyResult,
 ) -> Result<ProposedEvent, ApplyResult> {
-    // CR 703.4q + CR 614.1a: Path A carve-out for step-end empty-mana events.
+    // CR 703.4q + CR 614.1a: Path A carve-out for unspent-mana losses.
     // Step-end mana handlers carry no `ReplacementDefinition` (no execute /
     // decline ability, no event-modifier sub-ability work, no runtime_execute)
     // so `branch` and `registry` are intentionally ignored — the carve-out IS

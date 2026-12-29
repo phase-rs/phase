@@ -78,8 +78,9 @@ fn static_source_reads_unspent_mana(state: &GameState) -> bool {
     found
 }
 
-/// Whether `player`'s mana pool is exempt from the CR 500.5 / CR 106.4 step-end empty: the
-/// debug infinite-mana toggle or the Horde's "infinite mana" rule, never a loop's mark.
+/// Whether `player`'s mana pool is exempt from losing unspent mana (CR 106.4), as a step or
+/// phase ends (CR 500.5) or to an instruction: the debug infinite-mana toggle or the Horde's
+/// "infinite mana" rule, never a loop's mark.
 pub(crate) fn keeps_infinite_mana(state: &GameState, player: PlayerId) -> bool {
     state.debug_infinite_mana.contains(&player)
         || super::horde::has_horde_infinite_mana(state, player)
@@ -92,9 +93,9 @@ pub(crate) fn keeps_infinite_mana(state: &GameState, player: PlayerId) -> bool {
 ///
 /// Idempotent — only the shortfall is added — and returns immediately when no
 /// player is flagged, so it is cheap to call after every action. Paired with the
-/// `UnitDisposition::Keep` override in `turns::drain_pending_phase_transition_progress`
-/// (which suppresses the CR 500.4 end-of-step empty for flagged players), this
-/// keeps the pool continuously full. Both the affordability check
+/// `UnitDisposition::Keep` override in `turns::propose_unspent_mana_loss`
+/// (which stops flagged players losing unspent mana, as a step or phase ends
+/// (CR 500.5) or to an instruction), this keeps the pool continuously full. Both the affordability check
 /// (`reduce_cost_by_pool`) and the real payment path read the same
 /// `player.mana_pool`, so a flagged player can pay any cost without divergence
 /// between "shows castable" and "actually pays".

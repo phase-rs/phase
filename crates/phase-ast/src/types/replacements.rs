@@ -99,9 +99,9 @@ pub enum ReplacementEvent {
     GameLoss,
     GameWin,
     Learn,
-    /// CR 703.4q + CR 614.1a + CR 614.6: Replaces the CR 703.4q "any unspent
-    /// mana in a player's mana pool empties" event at end of each step or
-    /// phase. The replacement-effect family covers two leaf actions:
+    /// CR 106.4 + CR 614.1a + CR 614.6: Replaces a player's loss of unspent
+    /// mana, as a step or phase ends (CR 703.4q) or to an instruction (Mana
+    /// Short). The replacement-effect family covers two leaf actions:
     /// `Retain` (CR 614.6 — the loss event is replaced with nothing, e.g.
     /// Upwelling, Omnath Locus of Mana) and `Transform(_)` (CR 614.1a —
     /// the loss event is replaced with a recolor, e.g. Horizon Stone,

@@ -159,8 +159,8 @@ impl CouldProduceMeasure {
     }
 }
 
-/// CR 614.1a + CR 703.4q: What happens to an affected unspent-mana unit at the
-/// CR 703.4q "any unspent mana left in a player's mana pool empties" event.
+/// CR 106.4 + CR 614.1a: What happens to an affected unspent-mana unit when its
+/// player would lose it.
 ///
 /// Two leaf-level actions today, both replacement effects on an unspent-mana
 /// loss; `Retain` applies only as a step or phase ends, `Transform` to any loss:

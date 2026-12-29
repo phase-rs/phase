@@ -1248,8 +1248,9 @@ impl ManaPool {
 /// CR 614.1a + CR 614.6 + CR 703.4q: Apply per-unit dispositions decided by
 /// the replacement pipeline to a player's mana pool. Single authority for
 /// the disposition→pool-mutation walk; called by
-/// `drain_pending_phase_transition_progress` and by the
-/// `EmptyManaPool` resume arm of `handle_replacement_choice`.
+/// `turns::apply_empty_mana_pool_event`, which the phase-transition drain,
+/// the "lose all unspent mana" resolver and the `EmptyManaPool` resume arm of
+/// `handle_replacement_choice` share.
 ///
 /// Walks `units` in descending `pool_index` order so removals do not
 /// invalidate later indices. Disposition resolution:
