@@ -44042,7 +44042,27 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                 // when representable; an X-form (Rod of Absorption —
                 // activation-chosen, unrepresentable in the static window)
                 // keeps the lingering permission by explicit naming below.
-                match suffix.and_then(parse_from_among_total_mv_budget) {
+                //
+                // The value reader delegates to a comparator that folds X to
+                // 0 (`parse_number_or_x`), so the X-form must be detected
+                // BEFORE value-parsing: only a literal digit at the value
+                // position routes to the window. The numeric lookahead mirrors
+                // `search::parse_fixed_total_mana_value_budget`'s
+                // `peek(parse_number)` guard; the anchor scan reuses this
+                // arm's `many_till` + `tag` form.
+                let numeric_suffix_budget = suffix.and_then(|suffix| {
+                    let (after_anchor, _) = many_till(
+                        anychar,
+                        tag::<_, _, OracleError<'_>>("with total mana value "),
+                    )
+                    .parse(suffix)
+                    .ok()?;
+                    peek(nom_primitives::parse_number)
+                        .parse(after_anchor)
+                        .ok()?;
+                    parse_from_among_total_mv_budget(suffix)
+                });
+                match numeric_suffix_budget {
                     Some(_) if !without_paying => {
                         return Some(Effect::unimplemented(PAID_RESOLUTION_WINDOW_GAP, rest))
                     }

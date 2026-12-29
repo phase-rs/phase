@@ -67478,9 +67478,10 @@ fn skyway_three_list_casts_during_resolution() {
     );
 }
 
-/// CR 608.2g: Shell of the Last Kappa's bare "a spell" carries no type legs,
-/// so the target is the bare exile anaphor — and the no-duration singular
-/// head still casts during resolution.
+/// CR 608.2g: Shell of the Last Kappa's bare "a spell" reads the generic
+/// `Card` type leg, so the target ANDs that typed filter with the exile
+/// anaphor — and the no-duration singular head still casts during
+/// resolution.
 #[test]
 fn shell_bare_spell_tail_casts_during_resolution() {
     let e =
@@ -67488,11 +67489,29 @@ fn shell_bare_spell_tail_casts_during_resolution() {
     let Effect::CastFromZone { target, driver, .. } = e else {
         panic!("expected CastFromZone, got {:?}", e);
     };
+    let TargetFilter::And { filters } = target else {
+        panic!(
+            "expected AND of typed filter + ExiledBySource, got {:?}",
+            target
+        );
+    };
+    let typed = filters
+        .iter()
+        .find_map(|f| match f {
+            TargetFilter::Typed(tf) => Some(tf),
+            _ => None,
+        })
+        .expect("expected typed-filter leg in AND");
     assert_eq!(
-        target,
-        TargetFilter::ExiledBySource,
-        "a bare 'spell' reads no type legs, got {:?}",
-        target
+        typed.type_filters,
+        vec![TypeFilter::Card],
+        "a bare 'spell' reads the generic Card leg, got {:?}",
+        typed.type_filters
+    );
+    assert!(
+        filters.contains(&TargetFilter::ExiledBySource),
+        "expected the ExiledBySource leg in AND, got {:?}",
+        filters
     );
     assert_eq!(
         driver,
