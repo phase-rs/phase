@@ -66,6 +66,15 @@ describe("MeldChoiceModal attack targets", () => {
     expect(screen.getByRole("button", { name: "Seat 3 (Seat 3)" })).toBeInTheDocument();
   });
 
+  it("drops direction controls, so a name cannot read like another player's", () => {
+    renderControlledAttack(new Map([[1, "Alex"], [2, "\u202exelA\u202c"]]));
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Alex", "xelA", "You"]);
+
+    act(() => useMultiplayerStore.setState({ playerNames: new Map([[1, "Alex"], [2, "\u2067Alex"]]) }));
+    expect(screen.getAllByRole("button").map((button) => button.textContent))
+      .toEqual(["Alex (Seat 2)", "Alex (Seat 3)", "You"]);
+  });
+
   it("reserves You for the viewer when controlling another player's attack", () => {
     renderControlledAttack(new Map([[0, "Dana"], [1, "Morgan"], [2, "Alex"]]));
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([

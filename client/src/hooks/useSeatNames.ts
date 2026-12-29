@@ -17,9 +17,10 @@ export function useSeatNames(viewer?: PlayerId) {
     const seats = new Set(playerNames.keys());
     for (const player of players ?? []) seats.add(player.id);
     seats.add(seat);
+    // Direction controls could make a name read like another one or turn the sentence around.
     // A word joiner between two braces keeps i18next from filling in a name like "{{responder}}".
-    const table = new Map(Array.from(seats, (id) =>
-      [id, getPlayerDisplayName(id, viewer, "seat").replace(/\{(?=\{)/g, "{\u2060")]));
+    const table = new Map(Array.from(seats, (id) => [id, getPlayerDisplayName(id, viewer, "seat")
+      .replace(/\p{Bidi_Control}/gu, "").replace(/\{(?=\{)/g, "{\u2060")]));
     return distinctSeatNames([seat], table,
       (name, id) => t("markers.playerAtSeat", { name, seat: id + 1 }), taken)[0];
   };
