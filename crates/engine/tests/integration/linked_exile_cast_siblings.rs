@@ -2011,10 +2011,11 @@ fn living_lore_decline_legs_cast_nothing() {
 /// all would mean the tail never ran), offering exactly {Shock}.
 ///
 /// Depends-on (pre-existing defects, out of scope): the middle's wrong_zone
-/// (Bolt lands in P0's hand via ChangeZoneAll instead of staying exiled)
-/// and the chosen-opponent performer routing (every prompt names P0, the
-/// measured performer, instead of the derived P1). When both land, rewrite
-/// this as a derived migration pin: P1 prompted, the exiled card cast
+/// (#13077; Bolt lands in P0's hand via ChangeZoneAll instead of staying
+/// exiled) and the chosen-opponent performer routing (#13078; every prompt
+/// names P0, the measured performer, instead of the derived P1). When both
+/// land, rewrite this as a derived migration pin: P1 prompted, the exiled
+/// card cast
 /// during resolution. N9f is the migration pin for this exact stamp (bare
 /// free Cast DuringResolution) — Allure's tail is the identical stamp,
 /// unreachable only because of the misparsed middle.
