@@ -22,6 +22,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::shared_card_db;
+
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 
@@ -246,12 +248,8 @@ fn timetwister_at_commander_prompt(
     players: u8,
 ) -> (GameRunner, ObjectId, ObjectId, Vec<GameEvent>) {
     let mut scenario = commander_game(players);
-    let spell = scenario.add_real_card(
-        P0,
-        "Timetwister",
-        Zone::Hand,
-        crate::support::shared_card_db().expect("integration card fixture"),
-    );
+    let db = shared_card_db().expect("integration card fixture");
+    let spell = scenario.add_real_card(P0, "Timetwister", Zone::Hand, db);
     scenario.with_mana_pool(
         P0,
         vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 3],
@@ -259,8 +257,14 @@ fn timetwister_at_commander_prompt(
     for player in (0..players).map(PlayerId) {
         seat(&mut scenario, player, &["H1", "H2", "H3"]);
     }
-    let commander = commander_in_hand(&mut scenario, P1);
+    let commander = scenario.add_real_card(P1, "Isamaru, Hound of Konda", Zone::Hand, db);
     let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&commander)
+        .unwrap()
+        .is_commander = true;
     let outcome = runner.cast(spell).resolve();
     let WaitingFor::ReplacementChoice {
         player: P1,
@@ -684,7 +688,13 @@ fn great_aurora_seat_zero_accept_draws_each_players_own_count() {
         "each player is offered the land drop, in turn order"
     );
     assert_eq!(runner.state().objects[&spell].zone, Zone::Exile);
-    assert_draws_follow_own_shuffle(&resolution.events, &[P0, P1]);
+    assert_eq!(shuffled_players(&resolution.events), [P0, P1]);
+    let first_draw = resolution
+        .events
+        .iter()
+        .position(|event| matches!(event, GameEvent::CardDrawn { .. }))
+        .expect("players drew cards");
+    assert!(shuffle_index(&resolution.events, P1) < first_draw);
 }
 
 /// CR 903.9b + CR 614.6: the paused last seat reads its own arrivals, not the
