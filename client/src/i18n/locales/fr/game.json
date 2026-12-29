@@ -3334,8 +3334,8 @@
     "waitingFor": "On attend <player/>",
     "waitingForReason": "On attend <player/> — {{reason}}",
     "reason": {
-      "declareAttackers": "déclaration des attaquants",
-      "declareBlockers": "déclaration des bloqueurs",
+      "declareAttackers": "attaquants à déclarer",
+      "declareBlockers": "bloqueurs à déclarer",
       "assigningDamage": "assignation des blessures de combat",
       "choosingTargets": "choix des cibles",
       "payingCost": "paiement d'un coût",
