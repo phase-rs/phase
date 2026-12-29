@@ -2244,6 +2244,13 @@ export function GameProvider({
             onNoDeckRef.current?.(err.message);
             return;
           }
+          if (err instanceof AdapterError && err.code === AdapterErrorCode.RESTORE_INCOMPATIBLE) {
+            // The save is intact, but this version cannot continue it. Deleting
+            // it is the player's decision, so keep it and its checkpoints and
+            // show the engine's explanation.
+            onNoDeckRef.current?.(err.message);
+            return;
+          }
           console.warn("Failed to resume saved game, starting fresh:", err);
           const wasAutoUpdate = consumeRecentAutoUpdateMarker();
           const reason = wasAutoUpdate

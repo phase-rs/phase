@@ -2403,7 +2403,8 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         } if *source_id == frame.ability.source_id => cards.clone(),
         _ => return Ok(()),
     };
-    const UNESTABLISHED: &str = "legacy per-player pool owner cannot be established";
+    const UNESTABLISHED: &str =
+        "RESTORE_INCOMPATIBLE_POOL_OWNER: legacy per-player pool owner cannot be established";
     let scope = match &frame.ability.effect {
         Effect::ChooseFromZone {
             zone_owner: ZoneOwner::Each(scope),
@@ -2440,7 +2441,7 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         })
         .all(|id| pool.contains(id));
     if !consistent {
-        return Err("legacy per-player pool prompt is inconsistent with its owner".to_string());
+        return Err("RESTORE_INCOMPATIBLE_POOL_OWNER: legacy per-player pool prompt is inconsistent with its owner".to_string());
     }
     let mut frame = state
         .resolution_stack
@@ -8018,7 +8019,11 @@ mod tests {
             .unwrap();
         frame.current = None;
         missing.push_per_player_zone_choice(frame);
-        assert!(migrate_legacy_per_player_frame_on_restore(&mut missing).is_err());
+        let refusal = migrate_legacy_per_player_frame_on_restore(&mut missing).unwrap_err();
+        assert!(
+            crate::types::game_state::is_incompatible_save_refusal(&refusal),
+            "{refusal}"
+        );
         for mutation in 0..10 {
             let mut invalid = valid.clone();
             let Effect::ChooseFromZone {

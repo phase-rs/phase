@@ -4627,53 +4627,44 @@ source's LINKED reader still binds the earlier choice regardless of how many
 later colours the source has since accumulated. Regressed by
 `crates/engine/tests/integration/chosen_color_rechoose_same_source.rs`.
 
-**F1 — `persist: false` colour choosers write nothing.** `ChoiceType::Color` is
-absent from the `persist:` match in
-`crates/engine/src/parser/oracle_effect/imperative.rs` (and from
-`needs_choice_source_context` in `crates/engine/src/types/ability.rs`), so a
-printed `Choose a color.` writes no `ChosenAttribute::Color`. Every downstream
-`FilterProp::IsChosenColor` / `HexproofFrom(ChosenColor)` read is fail-closed
-(`is_some_and`), so it matches NOTHING — with no `Effect::Unimplemented` and no
-parse warning. Observably wrong on **Skrelv, Defector Mite** and **Sungold
-Sentinel** ("can't be blocked by creatures of that color"). Measured blast
-radius: 51 cards carry a `persist: false` colour chooser. The natural hazard —
-flipping 51 choosers to persisted makes them WRITE to their source, and eight of
-them (Akroma's Blessing, Brave the Elements, Bathe in Light, Reverent Mantra,
-Prismatic Boon, Glory, Aven Warcraft, Kabira Evangel) can choose repeatedly — is
-removed by the accessor split, not by a single-current-colour invariant: each of
-the three accessors over `ChosenAttribute::Color`
-(`GameObject::chosen_color` / `choose::resolution_chosen_color` /
-`GameObject::current_chosen_color`) reads a well-defined end of the
-accumulated list regardless of how many prior choices the source holds, so a
-newly-persisted repeated chooser's writes stay unambiguous by construction.
-**F1's *code* fix is out of scope for the chosen-colour work; this entry
-records it, not implements it.** Four riders, added by the follow-up phase that
-built the per-clause chosen-colour provenance channel:
-(a) `ChoiceType::Color` is also absent from
-`types/ability.rs::needs_choice_source_context`, so `named_choice_authority`
-returns `(None, None)` and a `persist: false` colour choice writes no
-`ChosenAttribute::Color` anywhere, confirming the gap is not merely the
-`persist:` match.
-(b) A distinct sub-population from the 51 above: of the pool cards whose
-chosen-colour grant reaches
-`game/effects/effect.rs::snapshot_transient_modifications`, some have no
-persisting colour chooser at all — Akroma's Blessing, Aven Warcraft, Bathe in
-Light, Brave the Elements, Glory, Mondo Gecko, Prismatic Boon, Reverent Mantra,
-Skrelv, Sungold Sentinel, and trigger-borne Kabira Evangel. The 51 counts
-printed `persist: false` colour choosers pool-wide; this named set counts
-latched-grant cards lacking a persisting chooser — a different denominator
-entirely. Regenerate with `bin/pool.rs census` before citing a count; an
-earlier round's **47** here was measured, independently, to overstate the
-candidate's own card data by 3 cards, so no number is repeated here.
-(c) The recommended shape: mark a printed colour chooser `persist: true`
-exactly when the document contains a reader of it, reusing the per-clause
-provenance channel `ClauseIr.chosen_color_grant` this phase built for the
-CR 607.2d linkage seam (`parser/oracle_nom/filter.rs::classify_chosen_color_grant`).
-(d) When F1 lands, the `AddStaticMode { … IsChosenColor }` arm of
-`snapshot_transient_modifications` must land with it, phase 1's
-`None => modification.clone()` fallback gains its first discriminating test at
-the same moment, and **Chromatic Armor** becomes the first pool permanent able
-to hold two persisting colour answers.
+**F1 — `persist: false` colour choosers write nothing.** PARTLY CLOSED.
+`ChoiceType::Color` is absent from the `persist:` match in
+`parser/oracle_effect/imperative.rs` (and from `needs_choice_source_context` in
+`types/ability.rs`), so a printed `Choose a color.` writes no
+`ChosenAttribute::Color`. Measured blast radius: 51 cards carry a
+`persist: false` colour chooser.
+
+Closed: a grant created by the resolution that chose the colour. Every colour
+answer, persisting or not, is recorded in
+`GameState::named_color_this_resolution`.
+`game/effects/choose.rs::resolution_chosen_color` reads it, and
+`game/effects/effect.rs::snapshot_transient_modifications` latches it into the
+effect as it is applied (CR 608.2d + CR 608.2h), for keyword grants
+(`Protection` / `HexproofFrom(ChosenColor)`) and for `CantBeBlockedBy` grants
+("can't be blocked by creatures of that color"). Fixed: Akroma's Blessing, Aven
+Warcraft, Brave the Elements, Glory, Kabira Evangel, Prismatic Boon, Reverent
+Mantra, **Skrelv, Defector Mite** and **Sungold Sentinel**. Partly fixed: Bathe
+in Light (its target only; see its own entry below) and Mondo Gecko (its
+hexproof only; see S3). Regressed by
+`crates/engine/tests/integration/chosen_color_latched_grants.rs`.
+
+An earlier revision of this entry said an unresolved reader "matches NOTHING".
+That is wrong for a granted `CantBeBlockedBy`: `game/layers.rs` strips the
+colour from the filter when no colour was chosen, so no creature could block the
+target of Skrelv or a Sungold Sentinel.
+
+This entry used to recommend marking a chooser `persist: true` when its document
+contains a reader. That shape was not used. It needs document-level reader
+detection, changes the lowered card data of the class, and writes a lasting
+colour onto the source for a choice that only the current resolution uses.
+
+Still open: `AddChosenColor` after a non-persisting chooser (S3). Also, an object
+filter whose `FilterProp::IsChosenColor { chosen_by: Source }` reads the source's
+`ChosenAttribute::Color` live is fail-closed (`is_some_and`): after a
+non-persisting chooser it matches nothing, with no `Effect::Unimplemented` and no
+parse warning. A delayed trigger's condition filter is not affected (Zombie Boa):
+`game/effects/delayed_trigger.rs` captures `named_color_this_resolution` when it
+creates the trigger.
 
 **F1-subtype — `persist: false` creature-type / basic-land-type choosers write nothing.**
 CLOSED. The "becomes the creature type / basic land type of your choice" class
@@ -4839,14 +4830,20 @@ the chosen-colour work.
 **F13 — Sudden Demise drops the chosen-colour FILTER, not just the
 binding.** Its lowered shape is `Choose { Color, persist: false }` →
 `DamageAll { Typed { properties: ["Creature"], .. } }` — the colour filter
-itself is dropped at lowering, not merely left unbound. Persisting the choice
-(F1's fix) would NOT repair this card, because there is no
-`FilterProp::HasColor` in the lowered filter for a persisted colour to bind
-into. Same family as the Wash Out / Root Greevil object-filter route this PR's
-earlier work fixed (a printed colour choice must reach the object filter, not
-just the keyword-grant path), and a DISTINCT item from F1 — the two entries
+itself is dropped at lowering, not merely left unbound. Neither persisting nor
+latching the choice repairs this card, because there is no colour property in
+the lowered filter for the chosen colour to bind into. Same family as the Wash
+Out / Root Greevil object-filter route this PR's earlier work fixed (a printed
+colour choice must reach the object filter, not just the keyword-grant path), and a DISTINCT item from F1 — the two entries
 must not be conflated as the same fix. Filed rather than fixed; out of scope
 for the chosen-colour work.
+
+**Bathe in Light — "and each other creature that shares a color with it" is
+dropped.** The spell lowers to `Choose { Color }` followed by a `GenericEffect`
+whose only `affected` is `ParentTarget`, so the target gains protection from the
+chosen color and no other creature does, with no `Effect::Unimplemented`. The
+clause needs the set of creatures that share a color with the target, checked as
+the spell resolves. Filed rather than fixed.
 
 **Avacyn, Guardian Angel — `by sources of the color of your choice` is dropped.**
 Both activated abilities export `Effect::PreventDamage` with NO
@@ -4899,4 +4896,5 @@ slot before the effect is applied.
 color[s] of your choice" class (Wild Mongrel, Kavu Chameleon, Shyft, Greater
 Morphling, Mondo Gecko) is not touched by this latch — its `AddChosenColor`
 still reads the source's chosen colour at layer time and is tracked by F1 in
-the chosen-colour follow-ups above.
+the chosen-colour follow-ups above. Mondo Gecko's "gains hexproof from that
+color" half is fixed; its colour change is not.

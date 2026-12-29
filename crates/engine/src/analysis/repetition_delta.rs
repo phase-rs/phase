@@ -893,7 +893,6 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         resolving_begin_game_abilities,
         last_named_choice,
         chosen_counter_kind_this_resolution,
-        chosen_color_this_resolution,
         named_color_this_resolution,
         named_label_this_resolution,
         named_card_name_this_resolution,
@@ -1118,7 +1117,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         may_trigger_auto_choices, un_actions, say_payment, replacement_auto_choices,
         replacement_auto_choice_tail, decision_templates, priority_yields,
         pending_begin_game_abilities, resolving_begin_game_abilities, last_named_choice,
-        chosen_counter_kind_this_resolution, chosen_color_this_resolution,
+        chosen_counter_kind_this_resolution,
         named_color_this_resolution, named_label_this_resolution, named_card_name_this_resolution,
         placed_sticker_this_resolution, noted_numbers_this_resolution, last_chosen_damage_source,
         all_creature_types, all_card_names, card_identity_rules, copied_card_data, stored_face_cleanup_rules, booster_shelf,
@@ -4472,6 +4471,7 @@ impl AdvanceOperands for SpellContext {
             loyalty_counters_removed: _,
             mana_tap_state: _,
             direct_discard_result: _,
+            instructed_token_name: _,
             direct_damage_result: _,
             damage_delivery_owner: _,
             damage_batch_id: _,
@@ -4632,6 +4632,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             instruction_join: _,
             effect_context_object,
             amassed_army_object,
+            sacrificed_object,
             ability_index: _,
             may_trigger_origin,
             target_selection_mode: _,
@@ -4692,6 +4693,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
         cost_paid_objects.operands(f);
         effect_context_object.operands(f);
         amassed_army_object.operands(f);
+        sacrificed_object.operands(f);
         may_trigger_origin.operands(f);
     }
     if head && ability.trigger_source.is_some() {
