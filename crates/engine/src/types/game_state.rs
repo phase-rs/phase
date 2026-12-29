@@ -31658,9 +31658,9 @@ impl UnavailableMode {
 }
 
 /// Decodes a modal prompt's `unavailable_modes`, including the bare mode
-/// indices that saves from v0.152.0 and earlier hold. Such an index stays
-/// excluded as [`ModeUnavailableReason::Unavailable`], because the save does
-/// not record why.
+/// indices in saves written before each entry carried a reason. Such an index
+/// stays excluded as [`ModeUnavailableReason::Unavailable`], because the save
+/// does not record why.
 fn deserialize_unavailable_modes<'de, D>(deserializer: D) -> Result<Vec<UnavailableMode>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -97644,9 +97644,9 @@ mod client_unread_journal_tests {
         ));
     }
 
-    /// Saves from v0.152.0 and earlier hold `unavailable_modes` as bare
-    /// indices. Both modal prompts must still load, raw and trusted, with the
-    /// mode still excluded.
+    /// Saves written before each entry carried a reason hold
+    /// `unavailable_modes` as bare indices. Both modal prompts must still load,
+    /// raw and trusted, with the mode still excluded.
     #[test]
     fn saved_bare_index_unavailable_modes_restore_as_unavailable() {
         let player = PlayerId(0);
