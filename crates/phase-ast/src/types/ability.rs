@@ -31436,10 +31436,10 @@ pub fn is_declared_opponent_recipient_shape(filter: &TargetFilter) -> bool {
 /// Declared by construction: the only producer of an `AllExcept {
 /// SourceOwner }` recipient is the targeted arm in `parse_target` — untargeted
 /// "each player other than ..." scopes lower to per-player scopes, never to a
-/// `GiveControl` recipient, and no untargeted wording names the source's owner
-/// (corpus survey of "other than" + control-change wordings: only Crown of
-/// Doom). A future untargeted `SourceOwner`-exclusion producer must extend this
-/// predicate with its own declared-shape test, or the gate stays closed for it.
+/// `GiveControl` recipient, and Crown of Doom is the only printed control-change
+/// wording with this exclusion. A future untargeted `SourceOwner`-exclusion
+/// producer must extend this predicate with its own declared-shape test, or the
+/// gate stays closed for it.
 pub fn is_declared_source_owner_exclusion_shape(filter: &TargetFilter) -> bool {
     matches!(
         filter,

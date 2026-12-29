@@ -65,8 +65,8 @@ fn offered_player_targets(runner: &GameRunner) -> Vec<PlayerId> {
 }
 
 /// CR 115.1 + CR 108.3 (2-player): the owner is not a legal announcement
-/// target; the opponent is. Choosing the owner is refused, choosing the
-/// opponent transfers control while ownership stays with P0.
+/// target, so the lone opponent is auto-assigned; control transfers while
+/// ownership stays with P0.
 #[test]
 fn crown_of_doom_excludes_owner_offers_opponent_and_transfers_control() {
     let (mut runner, crown) = crown_board(2);
