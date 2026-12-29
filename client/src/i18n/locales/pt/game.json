@@ -476,8 +476,8 @@
     "attackAll": "Atacar Todos",
     "splitAttacks": "Dividir Ataques",
     "confirmSplitAttacks": "Confirmar Divisão de Ataques",
-    "attackWith_one": "Atacar <name>{{label}}</name> com {{count}} criatura",
-    "attackWith_other": "Atacar <name>{{label}}</name> com {{count}} criaturas",
+    "attackWith_one": "Atacar <name/> com {{count}} criatura",
+    "attackWith_other": "Atacar <name/> com {{count}} criaturas",
     "allTo": "Todos → <name>{{label}}</name>",
     "creatureFallback": "Criatura #{{id}}",
     "planeswalkerFallback": "Planeswalker #{{id}}",
@@ -2795,6 +2795,21 @@
     "keep": "Não descartar um terreno"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "Devolver {{card}} para sua mão",
+      "handQuestion": "Devolver {{card}} para sua mão?",
+      "handPlayer": "Devolver {{card}} para a mão de {{player}}",
+      "handPlayerQuestion": "Devolver {{card}} para a mão de {{player}}?",
+      "field": "Devolver {{card}} ao campo de batalha",
+      "fieldQuestion": "Devolver {{card}} ao campo de batalha?",
+      "fieldPlayer": "Devolver {{card}} ao campo de batalha sob o controle de {{player}}",
+      "fieldPlayerQuestion": "Devolver {{card}} ao campo de batalha sob o controle de {{player}}?",
+      "putYouQuestion": "Colocar {{card}} no campo de batalha sob seu controle?",
+      "putPlayerQuestion": "Colocar {{card}} no campo de batalha sob o controle de {{player}}?",
+      "put": "Colocar {{card}} no campo de batalha",
+      "leave": "Deixar {{card}} em seu cemitério",
+      "leavePlayer": "Deixar {{card}} no cemitério de {{player}}"
+    },
     "payDrawQuestion_one": "Pagar {{cost}} para comprar um card?",
     "payDrawQuestion_few": "Pagar {{cost}} para comprar {{count}} cards?",
     "payDrawQuestion_many": "Pagar {{cost}} para comprar {{count}} cards?",
@@ -3313,8 +3328,8 @@
     "chooseAttackers": "Escolha atacantes",
     "yourPriority": "Sua prioridade",
     "yourPriorityReason": "Sua prioridade — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",

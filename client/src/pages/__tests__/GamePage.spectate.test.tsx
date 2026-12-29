@@ -404,6 +404,19 @@ describe("GamePage watching a game", () => {
     expect((await screen.findAllByText(shows)).length).toBeGreaterThan(0);
   });
 
+  it("names the token whose attack target is chosen", async () => {
+    act(() => useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false }));
+    showGame("join", {
+      type: "EntryAttackTargetChoice",
+      data: {
+        player: 0, object_id: 7, purpose: { type: "MustAttack" },
+        valid_targets: [{ type: "Player", data: 1 }, { type: "Player", data: 2 }],
+      },
+    });
+
+    expect(await screen.findByText("Choose what Ragavan attacks")).toBeInTheDocument();
+  });
+
   it.each(PROMPTS)("does not show a watcher $name", async ({ waitingFor, shows }) => {
     act(() => useMultiplayerStore.setState({ activePlayerId: SPECTATOR_PLAYER_ID, isSpectator: true }));
     showGame("spectate", waitingFor);

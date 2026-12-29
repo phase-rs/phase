@@ -476,8 +476,8 @@
     "attackAll": "Attaquer tous",
     "splitAttacks": "Répartir les attaques",
     "confirmSplitAttacks": "Confirmer la répartition des attaques",
-    "attackWith_one": "Attaquer <name>{{label}}</name> avec {{count}} créature",
-    "attackWith_other": "Attaquer <name>{{label}}</name> avec {{count}} créatures",
+    "attackWith_one": "Attaquer <name/> avec {{count}} créature",
+    "attackWith_other": "Attaquer <name/> avec {{count}} créatures",
     "allTo": "Tous → <name>{{label}}</name>",
     "creatureFallback": "Créature n°{{id}}",
     "planeswalkerFallback": "Planeswalker n°{{id}}",
@@ -2795,6 +2795,21 @@
     "keep": "Ne pas se défausser d’un terrain"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "Renvoyer {{card}} dans votre main",
+      "handQuestion": "Renvoyer {{card}} dans votre main ?",
+      "handPlayer": "Renvoyer {{card}} dans la main du joueur {{player}}",
+      "handPlayerQuestion": "Renvoyer {{card}} dans la main du joueur {{player}} ?",
+      "field": "Renvoyer {{card}} sur le champ de bataille",
+      "fieldQuestion": "Renvoyer {{card}} sur le champ de bataille ?",
+      "fieldPlayer": "Renvoyer {{card}} sur le champ de bataille sous le contrôle du joueur {{player}}",
+      "fieldPlayerQuestion": "Renvoyer {{card}} sur le champ de bataille sous le contrôle du joueur {{player}} ?",
+      "putYouQuestion": "Mettre {{card}} sur le champ de bataille sous votre contrôle ?",
+      "putPlayerQuestion": "Mettre {{card}} sur le champ de bataille sous le contrôle du joueur {{player}} ?",
+      "put": "Mettre {{card}} sur le champ de bataille",
+      "leave": "Laisser {{card}} dans votre cimetière",
+      "leavePlayer": "Laisser {{card}} dans le cimetière du joueur {{player}}"
+    },
     "payDrawQuestion_one": "Payer {{cost}} pour piocher une carte ?",
     "payDrawQuestion_few": "Payer {{cost}} pour piocher {{count}} cartes ?",
     "payDrawQuestion_many": "Payer {{cost}} pour piocher {{count}} cartes ?",
@@ -3313,8 +3328,8 @@
     "chooseAttackers": "Choisir attaquants",
     "yourPriority": "Votre priorité",
     "yourPriorityReason": "Votre priorité — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",

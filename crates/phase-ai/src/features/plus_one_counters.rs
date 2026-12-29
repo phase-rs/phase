@@ -590,6 +590,7 @@ mod tests {
         face.abilities.push(AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Construct".to_string(),
                 power: engine::types::ability::PtValue::Fixed(0),

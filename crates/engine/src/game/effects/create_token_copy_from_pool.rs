@@ -149,6 +149,7 @@ pub fn resolve(
         owner: token_owner,
         count,
         copy: Box::new(CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(values),
