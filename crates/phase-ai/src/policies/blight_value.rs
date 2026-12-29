@@ -23,7 +23,7 @@ pub struct BlightValuePolicy;
 /// cost equals its full sacrifice value. Otherwise, the creature loses
 /// roughly `counters / toughness` of its stat line, so cost scales inversely with
 /// toughness.
-fn blight_cost(
+pub(super) fn blight_cost(
     state: &GameState,
     obj_id: ObjectId,
     counters: u32,
