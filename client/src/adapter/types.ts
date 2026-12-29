@@ -2818,7 +2818,12 @@ export type CastingCostOperand =
   | { type: "Energy"; amount: number }
   | { type: "CollectEvidence"; amount: number };
 
+export interface VisibleCard { object_id: ObjectId; name: string }
+export type MoveOrigin = { type: "Graveyard"; player: PlayerRef };
+export type MoveDestination = { type: "Hand"; player: PlayerRef } | { type: "Battlefield"; controller: PlayerRef };
+
 export type ChoiceQuestion =
+  | { type: "MoveCard"; card: VisibleCard; from: MoveOrigin; to: MoveDestination }
   | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
   | {
@@ -2834,6 +2839,7 @@ export type ChoiceQuestion =
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | { type: "MoveCard"; answer: AutoMayChoice }
   | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
   | (LifeEntry & { life: { before: number; after: number } | null })
