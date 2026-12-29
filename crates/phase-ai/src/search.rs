@@ -1117,6 +1117,22 @@ pub(crate) fn is_shortcut_accept(action: &GameAction) -> bool {
     )
 }
 
+/// CR 733.2b + CR 733.2c: `ai_player`'s zero-place shorten at `state` and the actions of an answer
+/// there, each of its choices admitted by the policies, proven to stop the sequence.
+pub fn zero_place_answer(
+    state: &GameState,
+    ai_player: PlayerId,
+    config: &AiConfig,
+    session: &Arc<AiSession>,
+) -> Option<(GameAction, Vec<GameAction>)> {
+    let zero = engine::ai_support::zero_place(state, ai_player)?;
+    let admit = |board: &GameState, candidates| {
+        admitted_candidates(board, ai_player, candidates, config, session)
+    };
+    let actions = proven_stop(state, &zero, admit)?;
+    Some((zero.shorten, actions))
+}
+
 /// CR 733.2b + CR 733.2c: the responder's answer from the issued `domain`: the zero-place shorten
 /// when an answer there, each of its choices admitted by [`admitted_candidates`], is proven to stop
 /// the sequence, its actions queued in `session` to be played; otherwise the issued shorten at a
@@ -1131,19 +1147,14 @@ fn shortcut_answer(
 ) -> Option<GameAction> {
     let issued = engine::ai_support::zero_place_shorten(state, ai_player)
         .is_some_and(|(shorten, _)| domain.contains(&shorten));
-    if let Some(zero) = issued
-        .then(|| engine::ai_support::zero_place(state, ai_player))
+    if let Some((shorten, actions)) = issued
+        .then(|| zero_place_answer(state, ai_player, config, session))
         .flatten()
     {
-        let admit = |board: &GameState, candidates| {
-            admitted_candidates(board, ai_player, candidates, config, session)
-        };
-        if let Some(actions) = proven_stop(state, &zero, admit) {
-            if let Ok(mut stops) = session.zero_place_stop.write() {
-                stops.insert(ai_player, OwedSteps::new(actions));
-            }
-            return Some(zero.shorten.clone());
+        if let Ok(mut stops) = session.zero_place_stop.write() {
+            stops.insert(ai_player, OwedSteps::new(actions));
         }
+        return Some(shorten);
     }
     let acts_at_place = |shorten: &&GameAction| {
         engine::ai_support::shortened_priority_state(state, ai_player, shorten)

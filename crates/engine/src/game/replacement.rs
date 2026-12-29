@@ -19230,10 +19230,10 @@ fn apply_replacement_with(
                         _ => {}
                     }
                 }
-                if let (Some(copy_spec), ProposedEvent::CreateToken { copy, .. }) =
+                if let (Some(copy_spec), ProposedEvent::CreateToken { spec, copy, .. }) =
                     (entry_copy.clone(), &mut new_event)
                 {
-                    *copy = Some(Box::new(copy_spec));
+                    enter_token_batch_as_copy(spec, copy, copy_spec);
                 }
                 if let (
                     Some(copy_spec),
@@ -20238,7 +20238,8 @@ fn creating_instruction_entry_counters(
 /// "Anything else specified in the effect creating the tokens ... still
 /// applies"): single CR 614.6 creating-instruction entry-rider authority
 /// shared by all three token-substitution paths (`substitute`, `ensure_specs`,
-/// and `substitute_token_batch`).
+/// and `substitute_token_batch`) and by the entry-copy rewrite
+/// (`enter_token_batch_as_copy`).
 fn keep_creating_instruction_entry(
     orig_spec: &TokenSpec,
     orig_copy: Option<&CopyTokenSpec>,
@@ -20283,6 +20284,34 @@ fn keep_creating_instruction_entry(
     if !entry_counters.is_empty() {
         sub.extend_enter_with_counters(&entry_counters);
     }
+}
+
+/// CR 614.6 + CR 614.12 + CR 509.4 + CR 508.4: an "enter as a copy" replacement
+/// (Mystic Reflection) changes what this batch's tokens enter as. Everything else
+/// the creating instruction specified still governs the entry: who blocks or
+/// attacks whom, tapped, entry counters, and whose effect it is, so a choice left
+/// to the entrant's controller is not asked of the replacement's controller.
+fn enter_token_batch_as_copy(
+    spec: &mut TokenSpec,
+    copy: &mut Option<Box<CopyTokenSpec>>,
+    mut entry_copy: CopyTokenSpec,
+) {
+    entry_copy.source_id = spec.source_id;
+    entry_copy.controller = spec.controller;
+    keep_creating_instruction_entry(
+        spec,
+        copy.as_deref(),
+        AdmittedBlocking::of_spec(spec, copy.as_deref()).into_request(),
+        ReplacedTokenBatchRole::Primary,
+        &mut entry_copy,
+    );
+    // CR 122.6a: a copy batch's entry counters ride the wrapper spec; the replaced
+    // copy's own ("except it enters with an additional +1/+1 counter on it", Littjara
+    // Mirrorlake) move there. CR 707.9e drops such an exception only when a replacement
+    // effect generated the copy; here the creating instruction did.
+    spec.enter_with_counters =
+        creating_instruction_entry_counters(spec, copy.as_deref(), entry_copy.core_types());
+    *copy = Some(Box::new(entry_copy));
 }
 
 /// CR 614.6: rewrite one covered `CreateToken` view of the event with an
