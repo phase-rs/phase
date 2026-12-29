@@ -2295,21 +2295,21 @@ mod tests {
             "suite",
             &[
                 ("short", 10),
-                ("a", 59),
-                ("b", 59),
-                ("c", 59),
-                ("d", 59),
+                ("a", 99),
+                ("b", 99),
+                ("c", 99),
+                ("d", 99),
                 ("late short", 10),
             ],
         );
-        let brawl = FormatConfig::brawl();
+        let commander = FormatConfig::commander();
         let (decks, skipped) =
-            suite_decks(&db, &root, "feed.json", Some(&brawl)).expect("feed loads");
-        assert_eq!(decks.len(), 4);
-        assert!(decks.iter().all(|deck| deck.main_deck.len() == 59));
+            suite_decks(&db, &root, "feed.json", Some(&commander)).expect("feed loads");
+        assert_eq!(decks.len(), 4, "{skipped:?}");
+        assert!(decks.iter().all(|deck| deck.main_deck.len() == 99));
         assert_eq!(skipped.len(), 1, "{skipped:?}");
         assert!(
-            skipped[0].starts_with("short: refused by Brawl: "),
+            skipped[0].starts_with("short: refused by Commander: "),
             "{skipped:?}"
         );
 
