@@ -513,7 +513,7 @@
     "assignRemaining_other": "Assegna ancora {{count}}",
     "confirmDistribute_one": "Dichiara {{count}} attaccante",
     "confirmDistribute_other": "Dichiara {{count}} attaccanti",
-    "noCommonTarget": "Nessun bersaglio comune — passa a Distribuisci per assegnare ogni attaccante.",
+    "noCommonTarget": "Nessun bersaglio comune — passa a Distribuisci per assegnare un bersaglio a ogni attaccante.",
     "totalsHeading": "Totali d'attacco",
     "targetTotal_few": "{{count}} attaccanti · {{damage}} danni",
     "targetTotal_many": "{{count}} attaccanti · {{damage}} danni",
