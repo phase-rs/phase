@@ -206,14 +206,17 @@ describe("HelpSheet focus return", () => {
   });
 
   it("leaves focus in a field that took it while Help was open when Escape closes Help", () => {
-    useUiStore.setState({ helpSheetOpen: true });
+    useUiStore.setState({ helpSheetOpen: false });
     render(
       <>
         <div data-focus-fallback="" tabIndex={-1} />
+        <button type="button">Opener</button>
         <input aria-label="Card name" />
         <HelpSheet />
       </>,
     );
+    screen.getByRole("button", { name: "Opener" }).focus();
+    act(() => useUiStore.setState({ helpSheetOpen: true }));
     const field = screen.getByRole("textbox", { name: "Card name" });
     field.focus();
 
