@@ -11,8 +11,7 @@ import { BOLT_SAVE, openSave, openScene, PLANAR_SAVE, savedGame, sceneState } fr
 //   its drawn box, so the drawn size is asserted unchanged where only the hit area grows);
 // - tablets and desktops are untouched: none of the phone-only rules applies to them.
 
-// Limit the row's reach so the card underneath (Island in portrait, Mountain in landscape) keeps
-// a usable share of its taps. At 568x320 the extension stops 7px past the 16px face, for 17px after overlap.
+// A wider or deeper capped area takes more taps from the card underneath than stolenTaps allows.
 const PHONES = [
   { width: 375, height: 812, badgeWidth: 19, badgeDepth: 44 },
   { width: 390, height: 844, badgeWidth: 22, badgeDepth: 44 },
@@ -173,8 +172,29 @@ async function stolenTaps(page: Page, allowOwnBadgeTab = false): Promise<string[
   }, allowOwnBadgeTab);
 }
 
-async function expectBadgeReach(row: Locator, badgeDepth: number, singleBadgeWidth?: number) {
-  const hit = await row.evaluate((button, { badgeDepth, singleBadgeWidth }) => {
+async function largestAllowedBadgeSize(row: Locator, axis: "width" | "depth", size: number): Promise<number> {
+  const page = row.page();
+  const bottom = axis === "depth"
+    ? await row.evaluate((button) => parseFloat(getComputedStyle(button, "::before").bottom))
+    : 0;
+  const style = await page.addStyleTag({ content: "" });
+  try {
+    // The unmodified target already passed. Changing only width keeps the extension centred.
+    for (let candidate = size + 1; candidate <= 44; candidate++) {
+      const declaration = axis === "width" ? `width: ${candidate}px` : `bottom: ${bottom - (candidate - size)}px`;
+      await style.evaluate((tag, declaration) => {
+        tag.textContent = `[data-testid="tab-more-badges"]::before { ${declaration} !important; }`;
+      }, declaration);
+      if ((await stolenTaps(page, true)).length > 0) return candidate - 1;
+    }
+    return 44;
+  } finally {
+    await style.evaluate((tag) => tag.remove());
+  }
+}
+
+async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: number, singleBadge: boolean) {
+  const hit = await row.evaluate((button, { badgeDepth, badgeWidth }) => {
     const { left, top, bottom, width } = button.getBoundingClientRect();
     const tab = button.closest("[data-hud-tab-badges]")!.parentElement!.querySelector(":scope > button[data-player-hud]")!;
     const center = left + width / 2;
@@ -183,17 +203,16 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, singleBadgeWid
     const hits = Array.from({ length: 6 + badgeDepth }, (_, dy) => document.elementFromPoint(center, top + dy + 0.5));
     const overlap = hits.findIndex((element) => button.contains(element));
 
-    // On a one-badge row, measure the entire extension: the painted badge is only 16px wide.
+    // Measure below the face, which is wider than the extension on a three-badge row.
     let missingExtensionPoints = 0;
-    if (singleBadgeWidth !== undefined) {
-      for (let y = bottom + 0.25; y <= foot - 0.25; y += 0.5) {
-        for (let x = center - singleBadgeWidth / 2 + 0.25; x < center + singleBadgeWidth / 2; x += 0.5) {
-          if (!landsOnRow(x, y)) missingExtensionPoints++;
-        }
+    for (let y = bottom + 0.25; y <= foot - 0.25; y += 0.5) {
+      for (let x = center - badgeWidth / 2 + 0.25; x < center + badgeWidth / 2; x += 0.5) {
+        if (!landsOnRow(x, y)) missingExtensionPoints++;
       }
     }
     return {
       width,
+      extensionWidth: parseFloat(getComputedStyle(button, "::before").width),
       overlap,
       onlyOwnTabAbove: hits.slice(0, overlap).every((element) => tab.contains(element)),
       uninterruptedDepth: overlap < 0 || hits.slice(overlap).some((element) => !button.contains(element))
@@ -201,9 +220,10 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, singleBadgeWid
       missingExtensionPoints,
       hitsBelowExtension: landsOnRow(center, foot + 0.5),
     };
-  }, { badgeDepth, singleBadgeWidth });
+  }, { badgeDepth, badgeWidth });
 
-  if (singleBadgeWidth !== undefined) expect(hit.width).toBe(16);
+  if (singleBadge) expect(hit.width).toBe(16);
+  expect(hit.extensionWidth).toBe(badgeWidth);
   expect(hit.overlap).toBeGreaterThan(0);
   expect(hit.overlap).toBeLessThanOrEqual(6);
   expect(hit.uninterruptedDepth).toBeGreaterThanOrEqual(badgeDepth);
@@ -212,6 +232,14 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, singleBadgeWid
     missingExtensionPoints: 0,
     hitsBelowExtension: false,
   });
+
+  expect(await stolenTaps(row.page(), true)).toEqual([]);
+  for (const [axis, size] of [["width", hit.extensionWidth], ["depth", hit.uninterruptedDepth]] as const) {
+    if (size >= 44) continue;
+    const largest = await largestAllowedBadgeSize(row, axis, size);
+    // The 2px sampling grid can leave one extra pixel before it sees another lost tap.
+    expect(largest - size, `badge ${axis}: ships ${size}px; largest allowed is ${largest}px`).toBeLessThanOrEqual(1);
+  }
 }
 
 for (const { width, height, badgeDepth, badgeWidth } of PHONES.filter(({ width, height }) => width < height)) {
@@ -225,8 +253,7 @@ for (const { width, height, badgeDepth, badgeWidth } of PHONES.filter(({ width, 
         const row = page.getByTestId("tab-more-badges");
         await expect(row.locator("[data-hud-badge]")).toHaveCount(count);
         await settled(page);
-        await expectBadgeReach(row, badgeDepth, count === 1 ? badgeWidth : undefined);
-        expect(await stolenTaps(page, true)).toEqual([]);
+        await expectBadgeReach(row, badgeDepth, badgeWidth, count === 1);
       });
     }
   });
@@ -685,9 +712,10 @@ for (const { width, height, badgeDepth, badgeWidth } of PHONES) {
         if (landscapeBadge) {
           const row = page.getByTestId("tab-more-badges");
           await expect(row.locator("[data-hud-badge]")).toHaveCount(1);
-          await expectBadgeReach(row, badgeDepth, badgeWidth);
+          await expectBadgeReach(row, badgeDepth, badgeWidth, true);
+        } else {
+          expect(await stolenTaps(page, true)).toEqual([]);
         }
-        expect(await stolenTaps(page, true)).toEqual([]);
       });
     }
 
