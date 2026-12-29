@@ -14916,9 +14916,7 @@ pub(crate) fn run_batch_completion(
             // resolving continuation is the stack top for the stamp below.
             let _ = state.take_change_zone_batch_marker(tail.group_id);
             match &tail.count {
-                // CR 608.2c + CR 614.6: an in-leg or single-chain "that many" reads this
-                // population's own arrivals per owner; a member put elsewhere instead never
-                // arrived.
+                // CR 608.2c + CR 614.6: "that many" reads this population's move counts per owner.
                 ChangeZoneCountPolicy::MassAllMembers => {
                     effects::publish_paused_change_zone_all_counts(
                         state,

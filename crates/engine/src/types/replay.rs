@@ -135,7 +135,15 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// earlier recordings when a new choice or a changed destination can affect play.
 /// Version 23 finishes each action for every player before starting the next
 /// (CR 608.2e). Earlier recordings retain their per-seat continuations.
-pub const REPLAY_FORMAT_VERSION: u32 = PLAYER_ACTION_ORDER_FORMAT_VERSION;
+/// Version 24 shuffles both hands and permanents for The Great Aurora, skips
+/// immovable library tokens for draws, mills and dredge, and counts
+/// departing permanents once in mass moves. A player whose only object paused a
+/// mass move finishes before the next player acts (CR 608.2c). Earlier
+/// recordings are refused at an affected action or Resolve All boundary.
+pub const REPLAY_FORMAT_VERSION: u32 = LIBRARY_TOKEN_AND_MASS_MOVE_FORMAT_VERSION;
+
+/// First format with cross-zone shuffles, filtered library reads, and mass-move counts.
+pub const LIBRARY_TOKEN_AND_MASS_MOVE_FORMAT_VERSION: u32 = 24;
 
 /// First format version with separately scoped actions resolved in rounds.
 pub const PLAYER_ACTION_ORDER_FORMAT_VERSION: u32 = 23;

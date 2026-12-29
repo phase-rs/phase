@@ -1,6 +1,7 @@
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
+use crate::game::zones::library_cards;
 use crate::types::ability::{Effect, EffectError, EffectKind, LibraryPosition, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -159,21 +160,18 @@ pub fn apply_mill_after_replacement(
 /// CR 401.2 + CR 609.3: The available cards on `player`'s library edge named
 /// by `position`, up to `count`, in the order the instruction takes them.
 /// For milling specifically, CR 701.17b limits the number milled to the
-/// cards in the library. A placement-only `LibraryPosition` names no edge
-/// and yields nothing.
+/// cards in the library. CR 108.2b + CR 111.8: skip immovable tokens.
+/// A placement-only `LibraryPosition` names no edge and yields nothing.
 fn library_edge_cards(
     state: &GameState,
     player_id: crate::types::player::PlayerId,
     count: u32,
     position: &LibraryPosition,
 ) -> Vec<ObjectId> {
-    let library = state.library_of(player_id);
-    let count = (count as usize).min(library.len());
-    // CR 401.2: the library is a single ordered pile; `library[0]` is the top,
-    // so the bottommost card is the last element.
+    let library = library_cards(state, player_id);
     match position {
-        LibraryPosition::Top => library.iter().take(count).copied().collect(),
-        LibraryPosition::Bottom => library.iter().rev().take(count).copied().collect(),
+        LibraryPosition::Top => library.take(count as usize).collect(),
+        LibraryPosition::Bottom => library.rev().take(count as usize).collect(),
         LibraryPosition::NthFromTop { .. }
         | LibraryPosition::BeneathTop { .. }
         | LibraryPosition::RandomWithinTop { .. } => Vec::new(),

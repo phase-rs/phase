@@ -21562,6 +21562,8 @@ fn great_aurora_scopes_the_draw_round_separately() {
         panic!("Great Aurora must begin with one union ChangeZoneAll: {def:#?}");
     };
     assert_eq!(filters.len(), 2);
+    assert_eq!(filters[0].extract_zones(), [Zone::Hand]);
+    assert_eq!(filters[1].extract_zones(), [Zone::Battlefield]);
     let shuffle = def.sub_ability.as_deref().expect("terminal shuffle");
     assert!(matches!(
         shuffle.effect.as_ref(),

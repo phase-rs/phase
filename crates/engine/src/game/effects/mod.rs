@@ -3700,7 +3700,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
             duration,
             track_exiled_by_source,
             face_down_in_exile,
-            mut moved_count,
+            moved_count,
             face_down_profile,
             with_entry_effect,
             host_restriction,
@@ -3710,6 +3710,8 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
             enter_attached_to,
             effect_kind,
         } = pending;
+        let mass_move = effect_kind == EffectKind::ChangeZoneAll;
+        let mut moved_count = moved_count.filter(|_| !mass_move);
         // CR 603.10 + CR 603.6a + CR 611.2e: a parked later "is/has" instruction of this
         // resolution may still apply with the resumed entries, so they are checked once that
         // effect exists — unless a parked instruction that starts after the entry may act on a
@@ -4098,40 +4100,48 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
             .take_active_change_zone_frame()
             .expect("settled ChangeZone must consume the active owner once");
         settle_forwarded_zone_result(state, &logical_zone_change_group, None);
-        if let Some(count) = moved_count {
-            state.last_effect_count = Some(count);
-            if let Some(cause) = this_way_cause_for_zone(destination) {
-                stamp_active_player_action_completion(
-                    state,
-                    source_id,
-                    EffectResolutionResult {
-                        cause,
-                        count: usize::try_from(count.max(0))
-                            .expect("nonnegative moved count fits usize"),
-                    },
-                );
-            }
-        }
-        // CR 608.2c: the paused instruction published only what had moved before
-        // the pause; a later "this way" reads every object the instruction moved.
         // The group's terminal outcomes cover only members that left the
-        // battlefield, so the moves are read from its occurrences.
-        state.last_zone_changed_ids = logical_zone_change_group
+        // battlefield, so every announced member's move is read from its occurrences.
+        let moved_records: Vec<ZoneChangeRecord> = logical_zone_change_group
             .all_origin_occurrences
             .iter()
             .filter_map(|occurrence| {
-                let GameEvent::ZoneChanged {
-                    object_id, record, ..
-                } = &occurrence.event
-                else {
+                let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
                     return None;
                 };
                 let departed = record.trigger_source_context()?.identity.reference;
                 logical_zone_change_group
                     .announced_members()
                     .contains(&departed)
-                    .then_some(*object_id)
+                    .then(|| (**record).clone())
             })
+            .collect();
+        let arrivals = if mass_move {
+            publish_paused_change_zone_all_counts(state, destination, &moved_records);
+            Some(
+                moved_records
+                    .iter()
+                    .filter(|record| record.to_zone == destination)
+                    .count(),
+            )
+        } else if let Some(count) = moved_count {
+            state.last_effect_count = Some(count);
+            Some(usize::try_from(count.max(0)).expect("nonnegative moved count fits usize"))
+        } else {
+            None
+        };
+        if let (Some(cause), Some(count)) = (this_way_cause_for_zone(destination), arrivals) {
+            stamp_active_player_action_completion(
+                state,
+                source_id,
+                EffectResolutionResult { cause, count },
+            );
+        }
+        // CR 608.2c: the paused instruction published only what had moved before
+        // the pause; a later "this way" reads every object the instruction moved.
+        state.last_zone_changed_ids = moved_records
+            .iter()
+            .map(|record| record.object_id)
             .collect();
         state.supersede_discard_zone_change_ledger();
         events.push(GameEvent::EffectResolved {
@@ -27930,28 +27940,27 @@ fn is_per_player_count_producer(kind: EffectKind) -> bool {
     )
 }
 
-/// CR 608.2c + CR 608.2i: each owner's count of the cards a completed mass move moved; with a
-/// zone, only those that arrived there.
+/// CR 608.2c + CR 608.2i: count moved permanents and cards for each owner.
+/// CR 731.3: a merged permanent contributes only its battlefield departure.
 fn change_zone_arrivals_by_owner<'a>(
     records: impl IntoIterator<Item = &'a ZoneChangeRecord>,
     arrival_zone: Option<Zone>,
 ) -> HashMap<PlayerId, i32> {
     let mut counts = HashMap::new();
-    // CR 614.6: a member a replacement put elsewhere never arrived in the instruction's
-    // destination, so an arrival count excludes it. The record's own destination is read, never
-    // the object's live zone: a token that arrived and then ceased to exist (CR 704.5d) still
-    // counts.
-    for record in records
-        .into_iter()
-        .filter(|record| arrival_zone.is_none_or(|zone| record.to_zone == zone))
-    {
+    // CR 614.6: the arrival check applies to cards from other zones.
+    // CR 704.5d: a token counts by its departure even after it ceases to exist.
+    for record in records.into_iter().filter(|record| match record.from_zone {
+        None => false,
+        Some(Zone::Battlefield) => true,
+        Some(_) => arrival_zone.is_none_or(|zone| record.to_zone == zone),
+    }) {
         *counts.entry(record.arrival.owner).or_insert(0) += 1;
     }
     counts
 }
 
 /// [`previous_effect_counts_by_player_from_events`] with an opt-in arrival filter: with
-/// `arrival_zone`, a `ChangeZoneAll` window counts only the moved cards that arrived there.
+/// `arrival_zone`, cards from outside the battlefield must arrive there to count.
 fn effect_counts_by_player_in_window(
     kind: EffectKind,
     source_id: ObjectId,
@@ -28085,7 +28094,7 @@ fn apply_qualifying_count(state: &mut GameState, player: PlayerId, qualifying: u
 /// CR 608.2c + CR 608.2i + CR 614.6: a paused `ChangeZoneAll` population
 /// completes outside its chain driver, so its settle publishes what the
 /// driver's postlude publishes for one that did not pause: each owner's
-/// count of the moved cards that arrived in the destination, and their sum.
+/// move count and their sum. Cards from outside the battlefield must arrive.
 pub(crate) fn publish_paused_change_zone_all_counts(
     state: &mut GameState,
     destination: Zone,
@@ -34946,6 +34955,13 @@ fn resolve_chain_body(
                             .expect(
                                 "the replacement's subtree must remain above the enclosing tail",
                             );
+                    } else if let Some(own) = state
+                        .resolution_stack
+                        .ability_continuation_of_paused_zone_change_mut(child_stack_start)
+                    {
+                        // CR 608.2c: this seat finishes its own instruction
+                        // before the next seat begins.
+                        super::ability_utils::append_to_sub_chain(&mut own.pending.chain, *tail);
                     } else {
                         append_to_pending_continuation(state, Some(tail));
                     }
@@ -35091,18 +35107,30 @@ fn resolve_chain_body(
                             .collect(),
                     }),
                 };
-                match paused_legs {
-                    // CR 616.1: the legs may sit beneath a replacement-choice
-                    // child, so the sidecar rides the frame that holds them.
-                    Some(legs) => {
-                        append_to_pending_continuation_with_scope(state, legs, Some(scope));
+                // CR 608.2c: this seat finishes its own instruction before the
+                // next seat begins, and the sidecar waits for them all.
+                if let Some(own) = state
+                    .resolution_stack
+                    .ability_continuation_of_paused_zone_change_mut(child_stack_start)
+                {
+                    if let Some(legs) = paused_legs {
+                        super::ability_utils::append_to_sub_chain(&mut own.pending.chain, *legs);
                     }
-                    None => {
-                        if let Some(frame) = state.active_ability_continuation_frame_mut() {
-                            frame.pending.player_scope_tail = Some(scope);
-                        } else {
-                            let placeholder = scope.after_scope.as_ref().clone();
-                            park_player_scope_queue_end(state, placeholder, Some(scope));
+                    own.pending.install_player_scope_tail(Some(scope));
+                } else {
+                    match paused_legs {
+                        // CR 616.1: the legs may sit beneath a replacement-choice
+                        // child, so the sidecar rides the frame that holds them.
+                        Some(legs) => {
+                            append_to_pending_continuation_with_scope(state, legs, Some(scope));
+                        }
+                        None => {
+                            if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                                frame.pending.player_scope_tail = Some(scope);
+                            } else {
+                                let placeholder = scope.after_scope.as_ref().clone();
+                                park_player_scope_queue_end(state, placeholder, Some(scope));
+                            }
                         }
                     }
                 }
@@ -84314,6 +84342,24 @@ mod tests {
             ),
             Some(HashMap::from([(PlayerId(0), 4)])),
             "the unfiltered count is unchanged"
+        );
+    }
+
+    /// CR 608.2i + CR 731.3: count the departing permanent once, including
+    /// when a replacement changes its destination.
+    #[test]
+    fn change_zone_all_count_tracks_permanents_without_their_components() {
+        let records = [
+            ZoneChangeRecord::test_minimal(ObjectId(1), Some(Zone::Battlefield), Zone::Command),
+            ZoneChangeRecord::test_minimal(ObjectId(2), None, Zone::Library),
+        ];
+        assert_eq!(
+            change_zone_arrivals_by_owner(&records, Some(Zone::Library)),
+            HashMap::from([(PlayerId(0), 1)])
+        );
+        assert_eq!(
+            change_zone_arrivals_by_owner(&records, None),
+            HashMap::from([(PlayerId(0), 1)])
         );
     }
 

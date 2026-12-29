@@ -5499,7 +5499,7 @@ pub(crate) struct AttachCompletion {
 ///   `after_scope` resolves, exactly as a clause that completes without a
 ///   pause publishes its whole event span;
 /// - the clause's per-seat arrival counts (CR 608.2c + CR 608.2i), live when
-///   `arrival_counts` is `Some`: each seat's count of the cards that arrived
+///   `arrival_counts` is `Some`: each seat's count of moved permanents and arriving cards
 ///   in `destination` (CR 614.6: a card a replacement put elsewhere instead
 ///   never arrived), published as `last_effect_counts_by_player` before
 ///   `after_scope` resolves.
@@ -5522,8 +5522,8 @@ pub(crate) struct PendingPlayerScopeTail {
     pub arrival_counts: Option<ClauseArrivalCounts>,
 }
 
-/// CR 608.2c + CR 608.2i: a paused player-scope move clause's per-seat count of
-/// the cards that arrived in its destination, for a detached "that many" tail.
+/// CR 608.2c + CR 608.2i: a paused player-scope move clause's per-seat count for
+/// a detached "that many" tail.
 /// Ordered by `PlayerId` so the sidecar serializes deterministically.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ClauseArrivalCounts {
@@ -7886,9 +7886,8 @@ pub struct PendingChangeZoneIteration {
         skip_serializing_if = "crate::types::ability::ExileConcealment::is_public"
     )]
     pub face_down_in_exile: crate::types::ability::ExileConcealment,
-    /// CR 608.2c: Optional mass-move count carried by `ChangeZoneAll` resume
-    /// paths so a paused Aura host choice still leaves "that many" chained
-    /// effects with the same count the uninterrupted mass path records.
+    /// CR 608.2c: Arrival count carried by selected-move resume paths.
+    /// `ChangeZoneAll` derives its count from the settled move records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_count: Option<i32>,
     /// CR 708.2a + CR 708.3: face-down entry profile carried across a
@@ -13959,7 +13958,7 @@ pub enum ChangeZoneCountPolicy {
     TargetedArrivals { selected: Vec<ObjectId> },
     /// Mass `ChangeZoneAll`: every non-abandoned member regardless of terminal.
     /// This is the synchronous producer's scalar; a population that paused
-    /// publishes each owner's arrivals and their sum instead
+    /// publishes each owner's move count and their sum instead
     /// (`publish_paused_change_zone_all_counts`).
     MassAllMembers,
     /// Effect `EffectZoneChoice`: the synchronous producer keeps

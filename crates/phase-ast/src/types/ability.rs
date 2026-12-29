@@ -34623,8 +34623,9 @@ impl TargetFilter {
 
     /// CR 608.2c + CR 701.24c: True only for the mixed-zone owner population
     /// used by compound all-player shuffles. One operand is the iterated
-    /// player's hand; the other is every permanent that player owns. Ordinary
-    /// private-zone wheels retain explicit origins and do not use this shape.
+    /// player's hand; the other is every permanent on the battlefield that player
+    /// owns. Ordinary private-zone wheels retain explicit origins and do not use
+    /// this shape.
     pub fn is_all_player_owner_shuffle_population(&self) -> bool {
         let TargetFilter::Or { filters } = self else {
             return false;
@@ -34652,9 +34653,12 @@ impl TargetFilter {
                     controller: None,
                     properties,
                 }) if type_filters.as_slice() == [TypeFilter::Permanent]
-                    && properties.as_slice() == [FilterProp::Owned {
-                        controller: ControllerRef::ScopedPlayer,
-                    }]
+                    && properties.as_slice() == [
+                        FilterProp::Owned {
+                            controller: ControllerRef::ScopedPlayer,
+                        },
+                        FilterProp::InZone { zone: Zone::Battlefield },
+                    ]
             )
         };
 

@@ -586,6 +586,81 @@ fn winds_of_change_middle_seat_draw_pause_keeps_the_last_seats_count() {
     assert_eq!(draws_since(&runner, &before), [3, 2, 3]);
 }
 
+/// CR 608.2c + CR 903.9b: a commander that is a seat's only card moves alone. That seat
+/// still shuffles before the next one acts, and every seat draws its own count.
+#[test]
+fn winds_of_change_lone_commander_keeps_the_rest_of_the_spell() {
+    for (owner, answer, draws) in [
+        (P0, DECLINE, [1, 2]),
+        (P0, ACCEPT, [0, 2]),
+        (P1, DECLINE, [2, 1]),
+        (P1, ACCEPT, [2, 0]),
+    ] {
+        let mut scenario = commander_game(2);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Winds of Change", false, WINDS_OF_CHANGE)
+            .id();
+        for player in [P0, P1] {
+            let hand: &[&str] = if player == owner { &[] } else { &["H1", "H2"] };
+            seat(&mut scenario, player, hand);
+        }
+        commander_in_hand(&mut scenario, owner);
+        let mut runner = scenario.build();
+        let before = drawn(&runner);
+
+        let resolution = cast_and_finish(&mut runner, spell, &[answer]);
+
+        assert_eq!(resolution.prompted, [owner]);
+        assert_eq!(shuffled_players(&resolution.events), [P0, P1]);
+        assert_eq!(draws_since(&runner, &before), draws);
+    }
+}
+
+/// CR 608.2c + CR 903.9b: two seats in a row pause on a lone commander, and the last seat
+/// still acts after both.
+#[test]
+fn winds_of_change_two_lone_commanders_keep_turn_order() {
+    let mut scenario = commander_game(3);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Winds of Change", false, WINDS_OF_CHANGE)
+        .id();
+    seat(&mut scenario, P0, &[]);
+    seat(&mut scenario, P1, &[]);
+    seat(&mut scenario, P2, &["H1", "H2"]);
+    commander_in_hand(&mut scenario, P0);
+    commander_in_hand(&mut scenario, P1);
+    let mut runner = scenario.build();
+    let before = drawn(&runner);
+
+    let resolution = cast_and_finish(&mut runner, spell, &[DECLINE, ACCEPT]);
+
+    assert_eq!(resolution.prompted, [P0, P1]);
+    assert_eq!(shuffled_players(&resolution.events), [P0, P1, P2]);
+    assert_eq!(draws_since(&runner, &before), [1, 0, 2]);
+}
+
+/// CR 608.2c + CR 903.9b: the fixed-count wheel keeps the same order and its seven draws.
+#[test]
+fn timetwister_lone_commander_shuffles_in_turn_order() {
+    let mut scenario = commander_game(2);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Timetwister", false, TIMETWISTER)
+        .id();
+    let commander = commander_in_hand(&mut scenario, P0);
+    for player in [P0, P1] {
+        scenario.with_library_top(player, &["1", "2", "3", "4", "5", "6", "7", "8"]);
+    }
+    let mut runner = scenario.build();
+    let before = drawn(&runner);
+
+    let resolution = cast_and_finish(&mut runner, spell, &[ACCEPT]);
+
+    assert_eq!(resolution.prompted, [P0]);
+    assert_eq!(runner.state().objects[&commander].zone, Zone::Command);
+    assert_eq!(shuffled_players(&resolution.events), [P0, P1]);
+    assert_eq!(draws_since(&runner, &before), [7, 7]);
+}
+
 /// CR 608.2c: without a commander nothing pauses (guard for the rows above).
 #[test]
 fn timetwister_without_a_commander_completes() {
@@ -642,6 +717,36 @@ fn whirlpool_warrior_etb_commander_accept_draws_the_shuffled_count() {
     assert_eq!(runner.state().objects[&commander].zone, Zone::Command);
     assert_eq!(draws_since(&runner, &before)[0], 2);
     assert_eq!(hand_and_library(&runner, P0).0, 2);
+}
+
+/// CR 608.2c + CR 903.9b: a commander that is the only card in hand moves alone. Declined,
+/// it was shuffled in, so "that many" is one.
+#[test]
+fn whirlpool_warrior_etb_lone_commander_decline_draws_one() {
+    let mut scenario = commander_game(2);
+    let commander = commander_in_hand(&mut scenario, P0);
+
+    let (runner, before, resolution) = whirlpool_warrior_etb(scenario, &[DECLINE]);
+
+    assert_eq!(resolution.prompted, [P0]);
+    assert_not_in_command(&runner, commander);
+    assert_eq!(draws_since(&runner, &before)[0], 1);
+    assert_eq!(hand_and_library(&runner, P0), (1, 5));
+}
+
+/// CR 614.6 + CR 903.9b: put into the command zone instead, the lone commander was never
+/// shuffled in, so nothing is drawn.
+#[test]
+fn whirlpool_warrior_etb_lone_commander_accept_draws_nothing() {
+    let mut scenario = commander_game(2);
+    let commander = commander_in_hand(&mut scenario, P0);
+
+    let (runner, before, resolution) = whirlpool_warrior_etb(scenario, &[ACCEPT]);
+
+    assert_eq!(resolution.prompted, [P0]);
+    assert_eq!(runner.state().objects[&commander].zone, Zone::Command);
+    assert_eq!(draws_since(&runner, &before)[0], 0);
+    assert_eq!(hand_and_library(&runner, P0), (0, 5));
 }
 
 /// CR 608.2c: the unpaused single chain draws its moved count (reach guard for
