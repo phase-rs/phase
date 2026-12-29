@@ -12,8 +12,6 @@ interface Props {
    *  INSIDE the panel as outside and dismiss it. Touch has no hover to fall
    *  back on, so without this the pinning gesture defeats itself. */
   panelRef?: RefObject<HTMLDivElement | null>;
-  /** Let presses on a pinned map keep keyboard events inside its owning list. */
-  focusable?: boolean;
   /** Engine projection of the dungeon and where this player's marker sits.
    *  Every value rendered here is engine-authored (CR 309.4); this component
    *  positions and styles them and computes nothing about the game. */
@@ -54,7 +52,7 @@ const CARD_ASPECT = 680 / 488;
  * `pointer-events-none` — it is hoverable so the pointer can travel from the
  * badge into the card without dismissing it.
  */
-export function DungeonMapPopover({ anchorEl, view, panelRef, focusable, announceAllRooms }: Props) {
+export function DungeonMapPopover({ anchorEl, view, panelRef, announceAllRooms }: Props) {
   const { t } = useTranslation("game");
   const [pos, setPos] = useState<{
     left: number;
@@ -100,7 +98,7 @@ export function DungeonMapPopover({ anchorEl, view, panelRef, focusable, announc
     <div
       ref={panelRef}
       data-dungeon-map-for={anchorEl.id || undefined}
-      tabIndex={focusable ? -1 : undefined}
+      onMouseDown={(event) => event.preventDefault()}
       className="fixed z-[130]"
       style={{ left: pos.left, top: pos.top, transform }}
       role="dialog"

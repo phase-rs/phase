@@ -385,7 +385,7 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
       )}
       {open && chipRef.current ? (
         <span onMouseEnter={onEnter} onMouseLeave={onLeave}>
-          <DungeonMapPopover anchorEl={chipRef.current} view={room} panelRef={panelRef} focusable={mode === "inline" && pinned} />
+          <DungeonMapPopover anchorEl={chipRef.current} view={room} panelRef={panelRef} />
         </span>
       ) : null}
     </>

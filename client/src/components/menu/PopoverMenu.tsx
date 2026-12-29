@@ -11,7 +11,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { canRestoreBoardFocus } from "../ui/FocusScope.tsx";
 import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 
 /** The element Tab reaches after `anchor` in the page's tab order, outside any open menu. */
@@ -57,7 +56,7 @@ interface PopoverMenuProps {
    *  out of global game shortcuts, and keep an open menu's Escape to closing
    *  it. A `renderTrigger` element handles its own activation keys. */
   ownsActivationKeys?: boolean;
-  /** Ignore Escape from outside the panel, its trigger, and surfaces owned via `isInsidePress`. */
+  /** Ignore Escape from outside the panel and its trigger. */
   escapeFromInsideOnly?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
@@ -81,7 +80,7 @@ interface PopoverMenuProps {
   onOpenChange?: (open: boolean) => void;
   /** While true the menu closes and stays closed — e.g. its host is leaving and has gone inert. */
   dismissed?: boolean;
-  /** Close when the anchor moves or the trigger leaves view, using `returnFocus` if focus was inside. */
+  /** Close when the anchor moves or the trigger leaves view. */
   dismissWhenClipped?: RefObject<HTMLElement | null>;
   /** Treat a press on an owned surface outside the panel (e.g. a nested portal) as an inside press. */
   isInsidePress?: (target: Element, panel: HTMLElement) => boolean;
@@ -195,13 +194,14 @@ export function PopoverMenu({
     if (hadFocus) focusTrigger();
   }, [changeOpen, dismissed, focusTrigger, open]);
 
-  // Record ownership before removing the portal, then let the new layout and any
-  // arriving FocusScope commit before resolving the fallback.
-  useLayoutEffect(() => () => {
-    restoreFocusIfLostRef.current = menuRef.current?.contains(document.activeElement) ?? false;
-  }, []);
-  useEffect(() => () => {
-    if (restoreFocusIfLostRef.current && canRestoreBoardFocus()) returnFocusRef.current?.();
+  // Unmounting with focus inside the open menu (its host went away with it): straight to the
+  // fallback, since the trigger leaves too. Layout cleanups run before the portal leaves the
+  // DOM, so focus is still inside it here.
+  useLayoutEffect(() => {
+    const menu = menuRef;
+    return () => {
+      if (menu.current?.contains(document.activeElement)) returnFocusRef.current?.();
+    };
   }, []);
 
   const position = useCallback(() => {
@@ -277,19 +277,17 @@ export function PopoverMenu({
     }
   }, [focusTrigger, open, variant]);
 
-  const isInside = useCallback((target: EventTarget | null) => {
-    if (!(target instanceof Node)) return false;
-    const panel = menuRef.current;
-    if (triggerRef.current?.contains(target) || panel?.contains(target)) return true;
-    return Boolean(isInsidePress && panel && target instanceof Element && isInsidePress(target, panel));
-  }, [isInsidePress]);
+  const isInside = useCallback((target: EventTarget | null) =>
+    target instanceof Node && Boolean(triggerRef.current?.contains(target) || menuRef.current?.contains(target)), []);
   const acceptsEscape = useCallback((target: EventTarget | null) =>
     !escapeFromInsideOnly || isInside(target), [escapeFromInsideOnly, isInside]);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (!isInside(event.target)) close();
+      const panel = menuRef.current;
+      if (isInside(event.target) || (panel && event.target instanceof Element && isInsidePress?.(event.target, panel))) return;
+      close();
     };
     const closeOnEscape = () => {
       close();
@@ -348,25 +346,24 @@ export function PopoverMenu({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, acceptsEscape, close, focusTrigger, isInside, ownsActivationKeys, position, variant]);
+  }, [open, acceptsEscape, close, focusTrigger, isInside, isInsidePress, ownsActivationKeys, position, variant]);
 
   useEffect(() => {
     const anchor = dismissWhenClipped?.current;
     const trigger = triggerRef.current;
     if (!open || !anchor || !trigger || typeof IntersectionObserver === "undefined") return;
-    const dismiss = () => {
-      if (menuRef.current?.contains(document.activeElement)) returnFocusRef.current?.();
-      changeOpen(false);
-    };
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => !entry.isIntersecting)) dismiss();
+      if (entries.some((entry) => !entry.isIntersecting)) changeOpen(false);
     });
     observer.observe(trigger);
     // A seat can move without crossing an intersection threshold.
     const start = anchor.getBoundingClientRect();
     const check = () => {
       const box = anchor.getBoundingClientRect();
-      if (box.x !== start.x || box.y !== start.y) return dismiss();
+      if (box.x !== start.x || box.y !== start.y) {
+        changeOpen(false);
+        return;
+      }
       frame = requestAnimationFrame(check);
     };
     let frame = requestAnimationFrame(check);

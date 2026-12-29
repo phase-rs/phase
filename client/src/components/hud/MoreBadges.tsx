@@ -26,12 +26,11 @@ interface MoreBadgesProps {
   testId: "bar-more-badges" | "tab-more-badges";
   badgeCap?: number;
   tabRef?: RefObject<HTMLButtonElement | null>;
-  returnFocus?: () => void;
   faces?: ReactNode;
   children: ReactNode;
 }
 
-export function MoreBadges({ count, label, testId, badgeCap, tabRef, returnFocus, faces, children }: MoreBadgesProps) {
+export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, children }: MoreBadgesProps) {
   const boardInputGated = useContext(BoardInputGatedContext);
   const dismissed = !!tabRef && boardInputGated;
 
@@ -48,7 +47,6 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, returnFocus
       dismissed={dismissed}
       dismissWhenClipped={tabRef}
       isInsidePress={tabRef ? isOwnedDungeonMap : undefined}
-      returnFocus={dismissed ? undefined : returnFocus}
       renderTrigger={({ ref, open, toggle }) => (
         <button
           ref={ref}

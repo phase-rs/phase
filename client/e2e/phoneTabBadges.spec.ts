@@ -311,40 +311,6 @@ test.describe("short landscape phone", () => {
   });
 });
 
-test.describe("phone 390x844, three players", () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-
-  test("when the other opponent concedes, keyboard focus stays with the surviving seat unless a prompt has it", async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    const state = dungeonState(3);
-    const { deliver, sockets, takebackResponses } = await openOnlineFixture(page, state, {
-      database, playerCount: 3, preferences: { multiplayerBoardLayout: "focused" },
-    });
-    const tab = page.locator('[data-opponent-strip] button[data-player-hud="1"]');
-    const row = tab.locator("..").getByTestId("tab-more-badges");
-    const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
-    const survivingControl = page.locator('div[data-player-hud="1"]').getByRole("button", { name: /^Venturing in Tomb of Annihilation, / });
-    const afterConcede = { ...state, eliminated_players: [2] };
-
-    await row.press("Enter");
-    await expect(list).toBeFocused();
-    deliver(afterConcede, []);
-    await expect(list).toHaveCount(0);
-    await expect(survivingControl).toBeFocused();
-
-    deliver(state, []);
-    await row.press("Enter");
-    await expect(list).toBeFocused();
-    const decline = requestTakeback(page, sockets[0], [0, 2]);
-    await expect(decline).toBeFocused();
-    deliver(afterConcede, []);
-    await expect(list).toHaveCount(0);
-    await expect(decline).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect.poll(() => takebackResponses).toEqual([false]);
-  });
-});
-
 test.describe("phone 390x844, 4 players", () => {
     const width = 390, height = 844, seats = 4;
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
@@ -433,7 +399,7 @@ test.describe("phone 390x844, 4 players", () => {
       await expectInside(capped.getByText("99+", { exact: true }), capped, true);
     });
 
-    test("Escape from clicked Dungeon artwork closes both badge surfaces without cancelling a cast", async ({ page }) => {
+    test("clicking Dungeon artwork leaves Escape with the badge list or the focused prompt", async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       const state = { ...sceneState("target", seats), derived: dungeonState(seats).derived };
       const artPath = "/test-dungeon-map.svg";
@@ -458,23 +424,31 @@ test.describe("phone 390x844, 4 players", () => {
       const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
       const dungeonName = /^Venturing in Tomb of Annihilation, /;
       const map = page.getByRole("dialog", { name: dungeonName });
-      const clickArtwork = async () => {
+      const chip = list.getByRole("button", { name: dungeonName });
+      const artwork = map.getByRole("img", { name: "Tomb of Annihilation" });
+      const pinMap = async () => {
         await tapRow(page, row);
-        await list.getByRole("button", { name: dungeonName }).tap();
-        await map.getByRole("img", { name: "Tomb of Annihilation" }).click();
-        await expect(list).toBeVisible();
+        await chip.tap();
+        await expect(artwork).toBeVisible();
       };
       const cancellations = () => actions.filter(({ action }) => action.type === "CancelCast").length;
 
-      await clickArtwork();
+      await pinMap();
+      await chip.focus();
+      await expect(chip).toBeFocused();
+      await artwork.click();
+      await expect(chip).toBeFocused();
+      await expect(list).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(list).toHaveCount(0);
       await expect(map).toHaveCount(0);
       await expect(row).toBeFocused();
       expect(cancellations()).toBe(0);
 
-      await clickArtwork();
+      await pinMap();
       const decline = requestTakeback(page, sockets[0], [0, 2, 3]);
+      await expect(decline).toBeFocused();
+      await artwork.click();
       await expect(decline).toBeFocused();
       await page.keyboard.press("Escape");
       await expect.poll(() => takebackResponses).toEqual([false]);

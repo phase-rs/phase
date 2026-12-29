@@ -118,13 +118,14 @@ async function settled(page: Page): Promise<void> {
   }, undefined, { polling: 100, timeout: 20_000 });
 }
 
+const TAP_CONTROLS = 'button, a[href], [role="button"], [role="tab"], [role="switch"], [data-player-hud]';
+
 /** The controls whose drawn face loses taps to another control's added tap area: a point of the face that lands on the
  *  other control, outside that control's own box, and would land on this one without it. A battlefield or hand card
  *  may lose a strip to one: a card that loses more than a fifth of its bounding box, or more than a third of what a
  *  finger could otherwise reach (chips already lie over some cards), is listed too. */
 async function stolenTaps(page: Page, allowOwnBadgeTab = false): Promise<string[]> {
-  return page.evaluate((allowOwnBadgeTab) => {
-    const controls = 'button, a[href], [role="button"], [role="tab"], [role="switch"], [data-player-hud]';
+  return page.evaluate(({ allowOwnBadgeTab, controls }) => {
     const name = (el: Element) => (el.getAttribute("aria-label") || el.textContent || el.tagName).trim().slice(0, 40);
     const stolen = new Set<string>();
     for (const control of Array.from(document.querySelectorAll(`${controls}, [data-object-id]`))) {
@@ -169,7 +170,7 @@ async function stolenTaps(page: Page, allowOwnBadgeTab = false): Promise<string[
       if (taken > all / 5 || taken > points / 3) stolen.add(`added tap areas take too much of ${name(control)}`);
     }
     return [...stolen];
-  }, allowOwnBadgeTab);
+  }, { allowOwnBadgeTab, controls: TAP_CONTROLS });
 }
 
 async function largestAllowedBadgeSize(row: Locator, axis: "width" | "depth", size: number, stolenAnyway: string[]): Promise<number> {
@@ -193,14 +194,14 @@ async function largestAllowedBadgeSize(row: Locator, axis: "width" | "depth", si
   }
 }
 
-/** At the 44th pixel, the same point must hit a real control at 43px and the row at 44px. */
+/** At the 44th pixel, the same point must hit a control's face at 43px and the row at 44px.
+ *  The tap-loss rule forbids any loss from a control; losing one card tap would not prove that 44px is too deep. */
 async function expectNarrowDepthLimit(row: Locator) {
-  const losesTap = await row.evaluate((button) => {
+  const losesTap = await row.evaluate((button, controls) => {
     const face = button.getBoundingClientRect();
     const zoom = face.height / (button as HTMLElement).offsetHeight;
     const extensionWidth = parseFloat(getComputedStyle(button, "::before").width) * zoom;
     const center = face.left + face.width / 2;
-    const controls = 'button, a[href], [role="button"], [role="tab"], [role="switch"], [data-object-id]';
     const tapPoints: { x: number; y: number }[] = [];
     for (let y = face.top + 49.125 * zoom; y < face.top + 50 * zoom; y += 0.25 * zoom) {
       for (let x = center - extensionWidth / 2 + 0.25; x < center + extensionWidth / 2; x += 0.5) {
@@ -218,8 +219,8 @@ async function expectNarrowDepthLimit(row: Locator) {
     } finally {
       style.remove();
     }
-  });
-  expect(losesTap, "the control below keeps its tap at 43px but the 44th pixel takes it").toBe(true);
+  }, TAP_CONTROLS);
+  expect(losesTap, "a control's face keeps its tap at 43px but the 44th pixel takes it").toBe(true);
 }
 
 async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: number, singleBadge: boolean) {
@@ -228,6 +229,7 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: nu
     const tab = button.closest("[data-hud-tab-badges]")!.parentElement!.querySelector(":scope > button[data-player-hud]")!;
     const center = left + width / 2;
     const foot = top + 6 + badgeDepth;
+    const extension = getComputedStyle(button, "::before");
     const landsOnRow = (x: number, y: number) => button.contains(document.elementFromPoint(x, y));
     const hits = Array.from({ length: 6 + badgeDepth }, (_, dy) => document.elementFromPoint(center, top + dy + 0.5));
     const overlap = hits.findIndex((element) => button.contains(element));
@@ -241,7 +243,8 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: nu
     }
     return {
       width,
-      extensionWidth: parseFloat(getComputedStyle(button, "::before").width),
+      extensionWidth: parseFloat(extension.width),
+      extensionHeight: parseFloat(extension.height),
       overlap,
       onlyOwnTabAbove: hits.slice(0, overlap).every((element) => tab.contains(element)),
       uninterruptedDepth: overlap < 0 || hits.slice(overlap).some((element) => !button.contains(element))
@@ -253,6 +256,7 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: nu
 
   if (singleBadge) expect(hit.width).toBe(16);
   expect(hit.extensionWidth).toBe(badgeWidth);
+  expect(hit.extensionHeight).toBe(6 + badgeDepth);
   expect(hit.overlap).toBeGreaterThan(0);
   expect(hit.overlap).toBeLessThanOrEqual(6);
   expect(hit.uninterruptedDepth).toBeGreaterThanOrEqual(badgeDepth);

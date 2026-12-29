@@ -450,31 +450,6 @@ describe("PopoverMenu", () => {
       expect(screen.queryByRole("dialog", { name: "Host menu" })).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Fallback target" })).toHaveFocus();
     });
-
-    it.each([false, true])("hands focus to a replacement mounted in the same commit (prompt focused: %s)", (prompt) => {
-      function Replacement({ replaced }: { replaced?: boolean }) {
-        return replaced ? (
-          <>
-            <button type="button">Surviving control</button>
-            {prompt && <button type="button" autoFocus>Prompt action</button>}
-          </>
-        ) : (
-          <PopoverMenu
-            ariaLabel="Leaving menu"
-            variant="dialog"
-            returnFocus={() => screen.queryByRole("button", { name: "Surviving control" })?.focus()}
-          >
-            {() => <button type="button">Menu action</button>}
-          </PopoverMenu>
-        );
-      }
-
-      const { rerender } = render(<Replacement />);
-      fireEvent.click(screen.getByRole("button", { name: "Leaving menu" }));
-      expect(screen.getByRole("dialog", { name: "Leaving menu" })).toHaveFocus();
-      rerender(<Replacement replaced />);
-      expect(screen.getByRole("button", { name: prompt ? "Prompt action" : "Surviving control" })).toHaveFocus();
-    });
   });
 
   it("does not leak menu-item pointer/click events to the ancestor that rendered it", () => {
