@@ -39,7 +39,6 @@ face = [
   { key = "aggravate", class = "wrong_object", clauses = ["Each creature dealt damage this way attacks this turn if able."] },
   { key = "aggressive instinct", class = "wrong_player", clauses = ["Target creature you control deals damage equal to its power to target creature you don't control."] },
   { key = "agonizing memories", class = "missing_effect", clauses = ["choose two cards from it.", "Put them on top of that player's library in any order."] },
-  { key = "agrus kos, wojek veteran", class = "missing_effect", clauses = ["attacking white creatures get +0/+2 until end of turn."] },
   { key = "airlift chaplain", class = "dropped_qualifier", clauses = ["You may put a Plains card or a creature card with mana value 3 or less from among the cards milled this way into your hand."] },
   { key = "ajani's aid", class = "wrong_object", clauses = ["When this enchantment enters, you may search your library and/or graveyard for a card named Ajani, Valiant Protector, reveal it, and put it into your hand.", "If you search your library this way, shuffle.", "Sacrifice this enchantment: Prevent all combat damage a creature of your choice would deal this turn."] },
   { key = "akki lavarunner", class = "trigger_wrong", clauses = ["Whenever this creature deals damage to an opponent, flip it."] },
