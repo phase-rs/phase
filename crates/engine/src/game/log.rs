@@ -1741,6 +1741,9 @@ fn format_segments_inner(
                 AbilityTag::Augment => " activates augment: ",
                 // CR 702.43a: Modular's tagged ability is triggered — it never emits a KeywordAbilityActivated event, so this arm is unreachable.
                 AbilityTag::Modular => " activates modular: ",
+                // CR 702.82a: Devour is a static ability — it never emits a
+                // `KeywordAbilityActivated` event, so this arm is unreachable.
+                AbilityTag::Devour => " activates devour: ",
             };
             vec![
                 player_seg(state, *player_id),

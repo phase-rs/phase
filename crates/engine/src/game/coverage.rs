@@ -2468,6 +2468,9 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             }
         }
         QuantityRef::ConvokedCreatureCount => "creatures that convoked this spell".into(),
+        QuantityRef::DevouredCount { filter } => {
+            format!("{} it devoured", fmt_target(filter))
+        }
         QuantityRef::CrewHistoryCount { relation } => match relation {
             CrewRelation::CrewedSource => "creatures that crewed it this turn".into(),
             CrewRelation::CrewedBySource => "Vehicles it crewed this turn".into(),
@@ -12929,6 +12932,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::DevouredCount { .. }
         | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
@@ -13566,6 +13570,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ("AdditionalCostPaymentCountFor", Handled)
         }
         QuantityRef::ConvokedCreatureCount => ("ConvokedCreatureCount", Handled),
+        QuantityRef::DevouredCount { .. } => ("DevouredCount", Handled),
         QuantityRef::CrewHistoryCount { .. } => ("CrewHistoryCount", Handled),
         QuantityRef::TimesCostPaidThisResolution => ("TimesCostPaidThisResolution", Handled),
         QuantityRef::ManaSpentToCast { .. } => ("ManaSpentToCast", Handled),

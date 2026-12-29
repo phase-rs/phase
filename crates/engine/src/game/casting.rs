@@ -34900,6 +34900,7 @@ fn alternative_keyword_kind(tag: AbilityTag) -> Option<KeywordKind> {
         | AbilityTag::Backup
         | AbilityTag::PowerUp
         | AbilityTag::Augment
+        | AbilityTag::Devour
         | AbilityTag::Modular => None,
     }
 }
@@ -44300,6 +44301,7 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::CountersOnObjects { filter, .. }
         | QuantityRef::ControlledByEachPlayer { filter, .. }
         | QuantityRef::EnteredThisTurn { filter }
+        | QuantityRef::DevouredCount { filter }
         | QuantityRef::ZoneChangeCountThisTurn { filter, .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { filter, .. }
         | QuantityRef::DistinctCounterKindsAmong { filter } => {

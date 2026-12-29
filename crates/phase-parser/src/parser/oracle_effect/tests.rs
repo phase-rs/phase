@@ -116557,22 +116557,34 @@ mod controller_anaphor_antecedent_writer_tests {
         );
     }
 
-    /// V2's object-pronoun sibling: the composite branch parses under an
-    /// antecedent-only context, so "it" in the amount has no subject to
-    /// resolve through and the amount stays an honest strict failure.
+    /// V2's object-pronoun sibling (CR 702.82b): "it devoured" names the source, so the
+    /// composite amount is twice the devoured Goblins.
     #[test]
-    fn damage_amount_object_pronoun_composite_stays_unimplemented() {
+    fn damage_amount_composite_reads_goblins_the_source_devoured() {
         let parsed = parse_named_face(
             "Flying\nDevour 1 (As this creature enters, you may sacrifice any number of creatures. It enters with that many +1/+1 counters on it.)\nWhen this creature enters, it deals damage to any target equal to twice the number of Goblins it devoured.",
             "Voracious Dragon",
             &["Creature"],
         );
-        let json = to_json(&parsed);
-        assert!(
-            serialized_effects(&json, "Unimplemented")
-                .iter()
-                .any(|effect| effect["name"] == "unparsed_quantity"),
-            "the devoured-Goblins amount stays unparsed: {json}"
+        let [trigger] = &parsed.triggers[..] else {
+            panic!("one enters trigger: {:?}", parsed.triggers);
+        };
+        let effect = &*trigger.execute.as_ref().expect("the trigger body").effect;
+        let Effect::DealDamage { amount, .. } = effect else {
+            panic!("expected DealDamage, got {effect:?}");
+        };
+        assert_eq!(
+            *amount,
+            QuantityExpr::Multiply {
+                factor: 2,
+                inner: Box::new(QuantityExpr::Ref {
+                    qty: QuantityRef::DevouredCount {
+                        filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype(
+                            "Goblin".to_string()
+                        ))),
+                    },
+                }),
+            }
         );
     }
 

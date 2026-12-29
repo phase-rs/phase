@@ -1,7 +1,8 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
+use crate::game::game_object::DevourChoice;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
-    ControllerRef, Effect, EffectError, EffectKind, EffectResolutionResult, FilterProp,
+    AbilityTag, ControllerRef, Effect, EffectError, EffectKind, EffectResolutionResult, FilterProp,
     QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, ThisWayCause,
 };
 use crate::types::events::GameEvent;
@@ -1198,6 +1199,20 @@ pub(super) fn resolve_with_occurrence(
             privacy_zones: None,
             entry_withheld: None,
         });
+        // CR 702.82b: only a devour ability's own sacrifice counts as devoured, so
+        // each prompt states whether it is one.
+        let devour_choice = match ability.context.ability_tag {
+            Some(AbilityTag::Devour) => DevourChoice::Open,
+            Some(_) | None => DevourChoice::Settled,
+        };
+        if state
+            .entering_or_live_object(ability.source_id)
+            .is_some_and(|source| source.devour.choice != devour_choice)
+        {
+            if let Some(devour) = state.devour_record_mut(ability.source_id) {
+                devour.choice = devour_choice;
+            }
+        }
 
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
         // (matching the DiscardChoice pattern — single authority for the event).

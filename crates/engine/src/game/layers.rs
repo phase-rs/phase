@@ -5504,6 +5504,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::DevouredCount { .. }
         | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::CostXPaid
         | QuantityRef::CounterAddedThisTurn { .. }
@@ -5823,6 +5824,7 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::DistinctCounterKindsAmong { filter }
         | QuantityRef::EnteredThisTurn { filter }
         | QuantityRef::SacrificedThisTurn { filter, .. }
+        | QuantityRef::DevouredCount { filter }
         | QuantityRef::BattlefieldEntriesThisTurn { filter, .. }
         | QuantityRef::ZoneChangeCountThisTurn { filter, .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { filter, .. }

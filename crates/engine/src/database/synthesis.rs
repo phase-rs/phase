@@ -9452,7 +9452,7 @@ pub fn synthesize_devour(face: &mut CardFace) {
         // permanents" — a ranged `UpTo` choice bounded by the controller's
         // eligible pool of `quality` permanents, `min_count: 0` so an empty
         // choice is legal. `quality` is `Creature` for the CR 702.82a default.
-        let sacrifice = AbilityDefinition::new(
+        let mut sacrifice = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Sacrifice {
                 target: TargetFilter::Typed(
@@ -9475,6 +9475,8 @@ pub fn synthesize_devour(face: &mut CardFace) {
             if n == 1 { "" } else { "s" }
         ))
         .sub_ability(put_counters);
+        // CR 702.82b: only a sacrifice made for a devour ability is "devoured".
+        sacrifice.ability_tag = Some(AbilityTag::Devour);
 
         let replacement = ReplacementDefinition {
             event: ReplacementEvent::Moved,
@@ -25973,6 +25975,24 @@ mod devour_synthesis_tests {
             .filter(|r| is_devour_etb_replacement(r, 2, &TypeFilter::Creature))
             .count();
         assert_eq!(count, 1, "running synthesis twice must not duplicate");
+    }
+
+    /// CR 702.82b: only the sacrifice is stamped as devour's, and the stamp keeps
+    /// synthesis idempotent.
+    #[test]
+    fn synthesize_devour_tags_only_the_sacrifice() {
+        let mut face = face_with_devour(2);
+        synthesize_devour(&mut face);
+        synthesize_devour(&mut face);
+        let [replacement] = &face.replacements[..] else {
+            panic!("one devour replacement: {:?}", face.replacements);
+        };
+        let sacrifice = replacement.execute.as_deref().unwrap();
+        assert!(matches!(*sacrifice.effect, Effect::Sacrifice { .. }));
+        assert_eq!(sacrifice.ability_tag, Some(AbilityTag::Devour));
+        let counters = sacrifice.sub_ability.as_deref().unwrap();
+        assert!(matches!(*counters.effect, Effect::PutCounter { .. }));
+        assert_eq!(counters.ability_tag, None);
     }
 
     /// A face with no Devour keyword gets no Devour replacement.

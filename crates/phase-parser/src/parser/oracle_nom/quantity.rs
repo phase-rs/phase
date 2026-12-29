@@ -2755,6 +2755,8 @@ fn parse_number_of_inner(input: &str) -> OracleResult<'_, QuantityRef> {
             // the creature phrasings keep their existing lowering.
             parse_number_of_objects_put_into_graveyards_from_battlefield,
             parse_number_of_sacrificed_this_turn,
+            // CR 702.82b: "[type] it devoured".
+            parse_objects_source_devoured,
             parse_number_of_descended_this_turn,
             // CR 404.1 + CR 111.7 + CR 303.4b: "cards put into [possessive]
             // graveyard from anywhere this turn" (Fraying Sanity where-X) —
@@ -7375,7 +7377,12 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
             // CR 701.21a: "[type] you['ve] sacrificed this turn" — event-based count
             // of sacrifice events. Must precede `parse_for_each_controlled_type` so the
             // leading type token does not commit to the generic `<type> you control` arm.
-            parse_for_each_sacrificed_this_turn,
+            // CR 702.82b: "[type] it devoured" shares the reason, and is nested to keep
+            // the outer `alt` within nom's tuple arity (21 items).
+            alt((
+                parse_for_each_sacrificed_this_turn,
+                parse_objects_source_devoured,
+            )),
             // CR 400.7 + CR 603.10a: "creature that left the battlefield under your
             // control this turn" — destination-agnostic zone-change count, distinct
             // from the graveyard-only "died" arm above.
@@ -8673,6 +8680,22 @@ fn parse_sacrificed_this_turn_filter(input: &str) -> OracleResult<'_, TargetFilt
     Ok((rest, filter))
 }
 
+/// CR 702.82b: "[type] <self> devoured" ("creature it devoured", "Goblins it
+/// devoured") → `QuantityRef::DevouredCount`. Shared by the "the number of" and
+/// "for each" grammars.
+fn parse_objects_source_devoured(input: &str) -> OracleResult<'_, QuantityRef> {
+    let (filter, rest) = parse_type_phrase_folding(input);
+    if !quantity_filter_has_meaningful_content(&filter) {
+        return Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Fail,
+        )));
+    }
+    let (rest, _) = (tag(" "), parse_source_self_anaphor, tag(" devoured")).parse(rest)?;
+    let (rest, _) = peek(alt((eof, tag(" "), tag(","), tag(".")))).parse(rest)?;
+    Ok((rest, QuantityRef::DevouredCount { filter }))
+}
+
 /// CR 701.21a: "the number of [type] you['ve] sacrificed this turn" →
 /// `QuantityRef::SacrificedThisTurn`. Wired into the nested inner alt of
 /// `parse_number_of_inner` alongside `parse_entered_this_turn_ref` and
@@ -9798,6 +9821,34 @@ mod tests {
         // The trailing space is part of the quantifier.
         assert!(parse_selection_floor_quantifier("one or more").is_err());
         assert!(parse_selection_floor_quantifier("any number of").is_err());
+    }
+
+    /// CR 702.82b: "[type] it devoured" (Skullmulcher, Voracious Dragon).
+    #[test]
+    fn objects_the_source_devoured_count_by_type() {
+        assert_eq!(
+            parse_for_each_clause_ref("creature it devoured"),
+            Ok((
+                "",
+                QuantityRef::DevouredCount {
+                    filter: TargetFilter::Typed(TypedFilter::creature()),
+                }
+            ))
+        );
+        assert_eq!(
+            parse_quantity_ref("the number of goblins it devoured"),
+            Ok((
+                "",
+                QuantityRef::DevouredCount {
+                    filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype(
+                        "Goblin".to_string()
+                    ))),
+                }
+            ))
+        );
+        // The devoured quality has to be a type the grammar reads.
+        assert!(parse_objects_source_devoured("creature it devoured").is_ok());
+        assert!(parse_objects_source_devoured("snacks it devoured").is_err());
     }
 
     fn fixed_legs(values: &[i32]) -> Vec<QuantityExpr> {

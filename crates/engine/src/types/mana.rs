@@ -571,6 +571,7 @@ fn ability_tag_rank(value: AbilityTag) -> u8 {
         AbilityTag::Equip => 7,
         AbilityTag::Augment => 8,
         AbilityTag::Modular => 9,
+        AbilityTag::Devour => 10,
     }
 }
 

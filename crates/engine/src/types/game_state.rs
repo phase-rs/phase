@@ -127,7 +127,7 @@ use crate::game::target_occurrences::{
 use crate::game::triggers::trigger_source_context_for_latch;
 
 use crate::game::game_object::{
-    AttachTarget, BackFaceData, CaseState, GameObject, LinkedColor, PhaseStatus,
+    AttachTarget, BackFaceData, CaseState, DevourRecord, GameObject, LinkedColor, PhaseStatus,
 };
 
 fn default_rng() -> GameRng {
@@ -1497,6 +1497,9 @@ pub struct TriggerSourceContext {
     pub saddled_by: Vec<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub convoked_creatures: Vec<ObjectId>,
+    /// CR 702.82b + CR 113.7a: what the source had devoured when it was observed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devoured: Vec<CostPaidObjectSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_state: Option<CaseState>,
     /// Class level is a source characteristic used by "becomes level N"
@@ -1632,6 +1635,7 @@ impl PartialEq for TriggerSourceContext {
             harnessed,
             saddled_by,
             convoked_creatures,
+            devoured,
             case_state,
             class_level,
             trigger_entries,
@@ -1681,6 +1685,7 @@ impl PartialEq for TriggerSourceContext {
             && harnessed == &other.harnessed
             && saddled_by == &other.saddled_by
             && convoked_creatures == &other.convoked_creatures
+            && devoured == &other.devoured
             && case_state == &other.case_state
             && class_level == &other.class_level
             && trigger_entries == &other.trigger_entries
@@ -1737,6 +1742,7 @@ impl std::fmt::Debug for TriggerSourceContext {
             harnessed,
             saddled_by,
             convoked_creatures,
+            devoured,
             case_state,
             class_level,
             trigger_entries,
@@ -1799,6 +1805,9 @@ impl std::fmt::Debug for TriggerSourceContext {
         }
         if !convoked_creatures.is_empty() {
             debug.field("convoked_creatures", convoked_creatures);
+        }
+        if !devoured.is_empty() {
+            debug.field("devoured", devoured);
         }
         if case_state.is_some() {
             debug.field("case_state", case_state);
@@ -2241,6 +2250,14 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         match self {
             Self::ExactLive(object) => object.convoked_creatures.clone(),
             Self::Latched(context) => context.convoked_creatures.clone(),
+        }
+    }
+
+    /// CR 702.82b + CR 113.7a: what the source devoured as it entered.
+    pub fn devoured(self) -> Vec<CostPaidObjectSnapshot> {
+        match self {
+            Self::ExactLive(object) => object.devour.devoured.clone(),
+            Self::Latched(context) => context.devoured.clone(),
         }
     }
 
@@ -9212,6 +9229,12 @@ pub enum PendingPlayerScopeSacrificeFollowUp {
         exploiter: ObjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exploiter_incarnation: Option<u64>,
+    },
+    /// CR 702.82b: Record each permanent sacrificed as a result of `devourer`'s
+    /// devour ability on that permanent.
+    Devour {
+        devourer: ObjectId,
+        devourer_incarnation: u64,
     },
 }
 
@@ -38656,6 +38679,11 @@ impl TokenProjection {
     pub fn linked_color_mut(&mut self) -> &mut LinkedColor {
         &mut self.0.linked_color
     }
+
+    /// CR 702.82b: the entrant's devour record, narrow for the same reason.
+    pub fn devour_record_mut(&mut self) -> &mut DevourRecord {
+        &mut self.0.devour
+    }
 }
 
 /// CR 614.12: the entrant of a liminal (decided-but-not-yet-entered) projection.
@@ -38719,6 +38747,15 @@ impl LiminalEntrant {
         match self {
             Self::Token(token) => token.linked_color_mut(),
             Self::Card(object) => &mut object.linked_color,
+        }
+    }
+
+    /// CR 702.82b: the entrant's devour record. See
+    /// [`TokenProjection::devour_record_mut`].
+    pub fn devour_record_mut(&mut self) -> &mut DevourRecord {
+        match self {
+            Self::Token(token) => token.devour_record_mut(),
+            Self::Card(object) => &mut object.devour,
         }
     }
 
@@ -55070,6 +55107,15 @@ impl GameState {
             .map(|object| &mut object.linked_color)
     }
 
+    /// CR 702.82b: the devour record of the object `id` names, with the same
+    /// liminal precedence as [`GameState::chosen_attributes_mut`].
+    pub fn devour_record_mut(&mut self, id: ObjectId) -> Option<&mut DevourRecord> {
+        if let Some(entry) = self.liminal_entries.get_mut(&id) {
+            return Some(entry.object.devour_record_mut());
+        }
+        self.objects.get_mut(&id).map(|object| &mut object.devour)
+    }
+
     /// CR 614.1c + CR 122.6a: schedule counters onto a TOKEN entrant whose entry
     /// has been decided but has not yet committed, so they are placed AS it enters
     /// rather than added to it afterwards.
@@ -57938,7 +57984,7 @@ impl GameState {
         /// the LKI snapshot, the attachments and linked-exile snapshots, the trigger
         /// entries' occurrences and layer-6 grant generations, the captured combat
         /// target, the saddle riders, every mana-spent source snapshot, the cast's paid
-        /// object and the granting object.
+        /// object, the devoured permanents and the granting object.
         fn trigger_source_context_incarnations<I, G>(
             context: &mut TriggerSourceContext,
             incarnations: &mut I,
@@ -57965,6 +58011,7 @@ impl GameState {
                 harnessed: _,
                 saddled_by,
                 convoked_creatures: _,
+                devoured,
                 case_state: _,
                 class_level: _,
                 trigger_entries,
@@ -58023,13 +58070,13 @@ impl GameState {
             for ManaSpentSourceSnapshot { source_id: _, lki } in mana_spent_source_snapshots {
                 lki_incarnations(lki, incarnations);
             }
-            if let Some(CostPaidObjectSnapshot {
+            for CostPaidObjectSnapshot {
                 object_id,
                 lki,
                 incarnation,
                 resolution_read_zone: _,
                 cost_origin: _,
-            }) = cast_cost_paid_object
+            } in cast_cost_paid_object.iter_mut().chain(devoured)
             {
                 incarnations(*object_id, incarnation);
                 lki_incarnations(lki, incarnations);

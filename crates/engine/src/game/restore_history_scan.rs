@@ -20,7 +20,7 @@ use crate::game::ability_scan::{
     trigger_definition_history, trigger_entry_history,
 };
 use crate::game::game_object::{
-    CleaveFormState, GameObject, ProtectionProvenance, ProtectionStartGrant,
+    CleaveFormState, DevourRecord, GameObject, ProtectionProvenance, ProtectionStartGrant,
     ProtectionStartSnapshot,
 };
 use crate::types::ability::{
@@ -166,6 +166,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         additional_cost_payment_count: _,
         additional_cost_payments: _,
         convoked_creatures: _,
+        devour,
         chosen_modes: _,
         bestow_form: _,
         prototype_form: _,
@@ -406,18 +407,17 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
     {
         return true;
     }
-    if let Some(snapshot) = cast_cost_paid_object {
-        let CostPaidObjectSnapshot {
-            // Ids and the origin/zone tags are provenance only.
-            object_id: _,
-            lki,
-            incarnation: _,
-            resolution_read_zone: _,
-            cost_origin: _,
-        } = snapshot;
-        if lki_snapshot_reads(lki) {
-            return true;
-        }
+    let DevourRecord {
+        devoured,
+        // Prompt state, a leaf enum.
+        choice: _,
+    } = devour;
+    if cast_cost_paid_object
+        .iter()
+        .chain(devoured)
+        .any(cost_paid_object_snapshot_reads)
+    {
+        return true;
     }
     if mana_spent_source_snapshots
         .iter()
@@ -463,6 +463,18 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
     mana_spent_source_snapshots
         .iter()
         .any(mana_spent_source_snapshot_reads)
+}
+
+fn cost_paid_object_snapshot_reads(snapshot: &CostPaidObjectSnapshot) -> bool {
+    let CostPaidObjectSnapshot {
+        // Ids and the origin/zone tags are provenance only.
+        object_id: _,
+        lki,
+        incarnation: _,
+        resolution_read_zone: _,
+        cost_origin: _,
+    } = snapshot;
+    lki_snapshot_reads(lki)
 }
 
 fn mana_spent_source_snapshot_reads(snapshot: &ManaSpentSourceSnapshot) -> bool {

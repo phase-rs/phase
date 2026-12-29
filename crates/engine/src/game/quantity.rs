@@ -2733,6 +2733,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::DevouredCount { .. }
         | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
@@ -3095,6 +3096,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::DevouredCount { .. }
         | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
@@ -3438,6 +3440,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::DevouredCount { .. }
         | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
@@ -3744,6 +3747,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::DevouredCount { .. }
         | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
@@ -8324,6 +8328,30 @@ fn resolve_ref_exact(
                     .map(|object| usize_to_i32_saturating(object.convoked_creatures.len()))
             })
             .unwrap_or(0),
+        // CR 702.82b + CR 608.2h + CR 113.7a: count what the source devoured, each as
+        // it last existed on the battlefield. A source that has left answers from the
+        // ability's latched context.
+        QuantityRef::DevouredCount { filter } => {
+            let count = |devoured: &[crate::types::ability::CostPaidObjectSnapshot]| {
+                u32_to_i32_saturating(crate::game::filter::count_cost_paid_snapshots(
+                    state,
+                    devoured,
+                    filter,
+                    &filter_ctx,
+                ))
+            };
+            ctx.trigger_source
+                .as_ref()
+                .filter(|_| ctx.entering.is_none())
+                .map(|source| count(&source.source_read(state).devoured()))
+                .or_else(|| {
+                    state
+                        .objects
+                        .get(&ctx.self_object())
+                        .map(|object| count(&object.devour.devoured))
+                })
+                .unwrap_or(0)
+        }
         // CR 603.12a: Number of times the controller paid the repeated optional
         // cost during THIS resolution. The active repeated-payment frame keeps
         // it through the reflexive prompt; it is never read from an object.

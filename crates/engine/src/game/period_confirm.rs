@@ -6277,6 +6277,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::AdditionalCostPaymentCount
         | Q::AdditionalCostPaymentCountFor { .. }
         | Q::ConvokedCreatureCount
+        | Q::DevouredCount { .. }
         | Q::TimesCostPaidThisResolution
         | Q::ManaSpentToCast { .. }
         | Q::ColorsInCommandersColorIdentity
