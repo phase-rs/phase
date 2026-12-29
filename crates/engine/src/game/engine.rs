@@ -16866,7 +16866,7 @@ fn apply_non_priority_pass_action(
                 state, *player, *object_id, *card_id,
             );
             if resolution_permission.is_none()
-                && casting::library_spell_face_choice(state, *object_id)
+                && casting::spell_face_choice_is_filtered(state, *object_id)
                 && !casting::spell_face_is_castable(
                     state,
                     *player,
@@ -16875,7 +16875,7 @@ fn apply_non_priority_pass_action(
                 )
             {
                 return Err(EngineError::InvalidAction(
-                    "That face cannot be cast from the library now".to_string(),
+                    "That face cannot be cast now".to_string(),
                 ));
             }
             // Validate the exact indexed paid-cleanup root before changing the

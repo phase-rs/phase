@@ -1695,6 +1695,28 @@ pub(crate) fn resolve_event_referent(
     resolve_event_referent_for(state, ability, filter, state.current_trigger_event.as_ref())
 }
 
+/// CR 400.7 + CR 608.2k + CR 702.26b: whether every trigger event published for
+/// the resolving ability names, for an untargeted `ParentTarget`, an object the
+/// ability can no longer affect. The caller has checked that no object target was
+/// propagated. False when an event names no object, the ability's own findable
+/// source, or an object it recorded no incarnation for, so the caller's own
+/// fallbacks stand. A batch with one findable member is not unfindable.
+pub(crate) fn untargeted_parent_referent_is_unfindable(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    let events = if state.current_trigger_events.is_empty() {
+        state.current_trigger_event.as_slice()
+    } else {
+        state.current_trigger_events.as_slice()
+    };
+    !events.is_empty()
+        && events.iter().all(|event| {
+            resolve_event_referent_for(state, ability, &TargetFilter::ParentTarget, Some(event))
+                == EventReferentBinding::Unfindable
+        })
+}
+
 fn resolve_event_referent_for(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -4067,8 +4089,8 @@ pub(crate) fn blocked_attacker_from_event(
     {
         return Some(*blocker);
     }
-    // CR 509.3c: an effect-driven "becomes blocked" carries only the attacker
-    // (the blocked creature); "that creature" resolves to that attacker.
+    // CR 509.3c: an attacker-side "becomes blocked" firing carries only the
+    // attacker (the blocked creature); "that creature" resolves to that attacker.
     if let crate::types::events::GameEvent::AttackerBecameBlocked { attacker, .. } = event {
         return Some(*attacker);
     }
@@ -4084,12 +4106,11 @@ pub(crate) fn blocked_attacker_from_event(
     if let Some(first) = blocked.next() {
         return blocked.all(|attacker| attacker == first).then_some(first);
     }
-    // CR 509.1 + CR 608.2c (issue #4599): For a `BecomesBlocked` trigger
-    // ("Whenever a Hero you control becomes blocked, put a +1/+1 counter on that
-    // Hero …" — She-Hulk, Wallbreaker) the source is the ATTACKER (the blocked
-    // creature), or an observer of it, never the blocker — so the blocker-side
-    // filter above is empty. The matcher narrows the event to the single
-    // matched `(blocker, attacker)` pair, so "that [creature]" is that attacker.
+    // CR 509.1 + CR 608.2c: a saved game may hold a bare `BecomesBlocked` firing
+    // in this older shape (current firings are `AttackerBecameBlocked`, above).
+    // Its source is the attacker or an observer of it, never the blocker, so the
+    // blocker-side filter above is empty and the single matched pair names the
+    // attacker.
     let mut attackers = assignments.iter().map(|(_, attacker)| *attacker);
     let first = attackers.next()?;
     attackers.all(|attacker| attacker == first).then_some(first)
@@ -4396,7 +4417,7 @@ pub(crate) fn extract_source_from_event(
             let first = blockers.next()?;
             blockers.all(|blocker| blocker == first).then_some(first)
         }
-        // CR 509.3c: an effect-driven "becomes blocked" trigger's source is the
+        // CR 509.3c: an attacker-side "becomes blocked" firing's source is the
         // attacker that became blocked.
         GameEvent::AttackerBecameBlocked { attacker, .. } => Some(*attacker),
         // CR 509.3d: a per-blocker filtered `BecomesBlocked`/`Blocks` firing
@@ -12658,6 +12679,92 @@ mod inferred_source_anaphor_tests {
             &ability,
             &TargetFilter::ParentTarget
         ));
+    }
+
+    fn became_blocked(state: &GameState, attacker: ObjectId) -> GameEvent {
+        GameEvent::AttackerBecameBlocked {
+            attacker,
+            attacker_incarnation: Some(state.objects[&attacker].incarnation),
+        }
+    }
+
+    /// CR 400.7 + CR 608.2k: only an event that stamped an object the ability can
+    /// no longer find makes an untargeted parent referent unfindable.
+    #[test]
+    fn an_untargeted_parent_referent_is_unfindable_only_when_its_stamped_object_is_gone() {
+        let mut state = GameState::new_two_player(7);
+        let source = creature(&mut state, 1);
+        let attacker = creature(&mut state, 2);
+        let ability = triggered(&state, source);
+        let unfindable =
+            |state: &GameState| untargeted_parent_referent_is_unfindable(state, &ability);
+        assert!(!unfindable(&state), "no event");
+
+        state.current_trigger_event = Some(became_blocked(&state, attacker));
+        assert!(!unfindable(&state), "the attacker is still that object");
+        blink(&mut state, attacker);
+        assert!(unfindable(&state), "the attacker is a new object");
+
+        state.current_trigger_event = Some(GameEvent::AttackerBecameBlocked {
+            attacker,
+            attacker_incarnation: None,
+        });
+        assert!(!unfindable(&state), "an unstamped event proves nothing");
+
+        state.current_trigger_event = Some(became_blocked(&state, source));
+        assert!(!unfindable(&state), "the live source as the attacker");
+
+        // An event naming no object for `ParentTarget`: the attached host answers.
+        state.objects.get_mut(&source).unwrap().attached_to =
+            Some(crate::game::game_object::AttachTarget::Object(attacker));
+        state.current_trigger_event = Some(GameEvent::AttackersDeclared {
+            attacker_ids: vec![attacker],
+            defending_player: PlayerId(1),
+            attacks: Vec::new(),
+            declaration_records: Vec::new(),
+        });
+        assert!(!unfindable(&state), "a live attached host");
+    }
+
+    /// CR 603.2c + CR 400.7: a batch is unfindable only when every member is.
+    #[test]
+    fn a_batch_with_one_findable_member_is_not_unfindable() {
+        let mut state = GameState::new_two_player(7);
+        let source = creature(&mut state, 1);
+        let entrants = [2, 3].map(|card| creature(&mut state, card));
+        let ability = triggered(&state, source);
+        let mut events = Vec::new();
+        for id in entrants {
+            move_to_zone(&mut state, id, Zone::Exile, &mut events);
+            move_to_zone(&mut state, id, Zone::Battlefield, &mut events);
+        }
+        let entries: Vec<GameEvent> = events
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::ZoneChanged {
+                        to: Zone::Battlefield,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(entries.len(), 2, "reach guard: both entries are recorded");
+        state.current_trigger_event = entries.first().cloned();
+        state.current_trigger_events = entries;
+
+        assert!(!untargeted_parent_referent_is_unfindable(&state, &ability));
+        blink(&mut state, entrants[0]);
+        assert!(
+            !untargeted_parent_referent_is_unfindable(&state, &ability),
+            "one stale, one findable"
+        );
+        blink(&mut state, entrants[1]);
+        assert!(
+            untargeted_parent_referent_is_unfindable(&state, &ability),
+            "both stale"
+        );
     }
 }
 
