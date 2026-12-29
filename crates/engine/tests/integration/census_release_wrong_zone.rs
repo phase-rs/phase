@@ -16,9 +16,8 @@
 //! - Gifts Ungiven was NOT released here: "Target opponent chooses" then parsed as an untargeted
 //!   Opponent chooser (CR 115.1a, CR 601.2c). The targeted chooser is now announced at cast time
 //!   and bound to the choice; `gifts_given_opponent_partition.rs` holds its witnesses.
-//! - Peer Through Depths is NOT released: Peer Through Depths' ordinary DigChoice continuation
-//!   does not offer an order choice for the rest pile, so "in any order" is ignored. Its census
-//!   row stays.
+//! - Peer Through Depths is NOT released: its "look at the top five cards" is lowered as a public
+//!   reveal, so the opponent sees all five cards. Its census row stays.
 
 use engine::game::engine::apply;
 use engine::game::object_reads::Reader;

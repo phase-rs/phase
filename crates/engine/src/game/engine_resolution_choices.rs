@@ -14358,12 +14358,33 @@ pub(crate) fn run_batch_completion(
                     );
                 }
             }
+            // CR 401.4 + CR 608.2c: once the kept cards have arrived, the player orders
+            // the rest of their own library's pile. CR 406.3: a card kept in exile may
+            // still have to be turned face down, so that keep does not pause here.
+            let order_source = source_id.filter(|_| {
+                delivery_stage == crate::types::game_state::DigDeliveryStage::Kept
+                    && matches!(
+                        kept_delivery.destination,
+                        Some(Zone::Hand | Zone::Battlefield)
+                    )
+                    && rest_remainder.is_route()
+                    && rest_destination == Zone::Library
+                    && rest_order == DigRestOrder::PlayerChoice
+                    && rest_split_top_count.is_none()
+                    && rest_cards.len() > 1
+                    && rest_cards.iter().all(|id| {
+                        state.objects.get(id).is_some_and(|card| {
+                            state.object_in_players_zone(card, Zone::Library, player)
+                        })
+                    })
+            });
             // CR 701.20e: a silent remainder is never moved. The pile is still
             // reported so the drain knows what the instruction covered, but it
             // contributes no card to the rest mover and the arm falls straight
             // through to the reveal-marker cleanup, tracked-set publication, and
             // continuation below.
-            let routes_rest = rest_remainder.is_route() && !rest_cards.is_empty();
+            let routes_rest =
+                order_source.is_none() && rest_remainder.is_route() && !rest_cards.is_empty();
             // CR 608.2c + CR 614.1 + CR 616.1: A kept Dig delivery can pause
             // before its rest pile starts. Keep its completion in the same
             // typed carrier, then advance it to the rest stage before routing
@@ -14657,6 +14678,11 @@ pub(crate) fn run_batch_completion(
             // publish (same gate, same battlefield filter).
             if let Some(manifested) = manifested_for_continuation {
                 effects::publish_battlefield_object_for_pending_continuation(state, manifested);
+            }
+            if let Some(source_id) = order_source {
+                state.advance_library_knowledge_epoch(player);
+                effects::dig::pause_bottom_order(state, player, source_id, rest_cards);
+                return crate::game::zone_pipeline::BatchMoveResult::NeedsChoice;
             }
             finish_with_continuation(state, player, events);
             crate::game::zone_pipeline::BatchMoveResult::Done

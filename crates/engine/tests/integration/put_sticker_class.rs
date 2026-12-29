@@ -273,6 +273,7 @@ fn drive(
                     cards: selectable_cards.into_iter().take(keep_count).collect(),
                 }
             }
+            WaitingFor::DigBottomOrder { cards, .. } => GameAction::SelectCards { cards },
             WaitingFor::TriggerTargetSelection {
                 target_slots,
                 selection,

@@ -2821,7 +2821,6 @@ per-player target announcement.
 - Into the Pit
 - Jadzi, Oracle of Arcavios
 - Jandor's Ring
-- Jar of Eyeballs
 - Kaervek's Spite
 - Kazuul's Fury
 - Kentaro, the Smiling Cat

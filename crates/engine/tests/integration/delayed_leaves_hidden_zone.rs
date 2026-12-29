@@ -161,6 +161,7 @@ fn drive(runner: &mut GameRunner, answers: &Answers, run: &mut Run) {
             WaitingFor::DigChoice { .. } => GameAction::SelectCards {
                 cards: answers.dig.clone(),
             },
+            WaitingFor::DigBottomOrder { cards, .. } => GameAction::SelectCards { cards },
             other => panic!("unhandled prompt: {other:?}"),
         };
         run.events

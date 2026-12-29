@@ -32222,10 +32222,10 @@ pub enum WaitingFor {
     /// are put on the bottom of the library "in any order"
     /// (`DigRestOrder::PlayerChoice`), the controller announces the order for the
     /// cards: all of them (PriorLook source), or the rest after a keep that stays on
-    /// top. The response is `GameAction::SelectCards { cards }` carrying a permutation
-    /// of `cards`; the engine places them on the library bottom in that submitted
-    /// order. Raised only when 2+ cards are bottomed — a single card has no ordering
-    /// choice.
+    /// top or goes to a hand or the battlefield. The response is
+    /// `GameAction::SelectCards { cards }` carrying a permutation of `cards`; the
+    /// engine places them on the library bottom in that submitted order. Raised only
+    /// when 2+ cards are bottomed — a single card has no ordering choice.
     DigBottomOrder {
         player: PlayerId,
         source_id: ObjectId,

@@ -91,7 +91,9 @@ fn drive_single_proliferate_action(
     events: &mut Vec<GameEvent>,
 ) -> bool {
     let eligible = collect_proliferate_eligible(state);
-    if eligible.is_empty() {
+    // CR 800.4a + CR 609.3 + CR 608.2m: a player who has left the game makes no
+    // choice, and the resolution still finishes.
+    if eligible.is_empty() || !crate::game::players::is_alive(state, actor) {
         emit_empty_proliferate_action(actor, events);
         return true;
     }

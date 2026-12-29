@@ -154,6 +154,7 @@ fn run(
         exiled,
     } = board(mode, entry, card_name, exiled);
     let leaves = leaves_description(runner.state(), card);
+    let mut bottom_ordered = false;
     let mut ordered = false;
     let mut enters_on_top_after_order = None;
     let mut exiled_zone_at_leaves = None;
@@ -205,6 +206,16 @@ fn run(
                 GameAction::OrderTriggers { order }
             }
             WaitingFor::DigChoice { .. } => GameAction::SelectCards { cards: vec![card] },
+            WaitingFor::DigBottomOrder { cards, .. } => {
+                // CR 704.3 + CR 603.3b: neither happens before the spell is done.
+                assert_eq!(state.objects[&card].zone, Zone::Battlefield, "{mode:?}");
+                assert!(state.stack.iter().all(|e| e.source_id != card), "{mode:?}");
+                assert!(!ordered, "{mode:?}: the rest is ordered first");
+                bottom_ordered = true;
+                GameAction::SelectCards {
+                    cards: cards.clone(),
+                }
+            }
             WaitingFor::TriggerTargetSelection { .. } => {
                 target_prompted = true;
                 GameAction::SelectTargets {
@@ -222,6 +233,8 @@ fn run(
         "{mode:?}: ends at priority"
     );
     assert!(ordered, "{mode:?}: the ordering prompt was reached");
+    let from_library = matches!(entry, Entry::CollectedCompany);
+    assert_eq!(bottom_ordered, from_library, "{mode:?}");
     assert_eq!(state.objects[&card].zone, Zone::Graveyard, "{mode:?}");
     Run {
         runner,

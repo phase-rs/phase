@@ -4,17 +4,21 @@ use engine::ai_support::legal_actions;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::apply;
 use engine::game::interaction::derive_viewer_interaction;
+use engine::game::object_reads::Reader;
 use engine::game::players::is_alive;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
     filter_events_for_viewer, filter_state_for_unseated_viewer, filter_state_for_viewer,
 };
-use engine::types::ability::EffectKind;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction::{
-    self, Concede, DecideOptionalEffect, PassPriority, PlayLand, SelectCards, SetPhaseStops,
+    self, ChooseReplacement, ChooseTarget, Concede, DecideOptionalEffect, PassPriority, PlayLand,
+    SelectCards, SelectTargets, SetPhaseStops,
 };
+use engine::types::counter::{parse_counter_type, CounterType};
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     ActionResult, GameState, PersistedGameState, PersistedRestoreFinalization, RandomDraw,
     WaitingFor,
@@ -22,6 +26,7 @@ use engine::types::game_state::{
 use engine::types::identifiers::ObjectId;
 use engine::types::log::LogSegment;
 use engine::types::mana::ManaColor::{self, Black, Blue, Green, Red, White};
+use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone::{self, Battlefield, Hand, Library};
@@ -562,4 +567,213 @@ fn random_rest() {
         assert_eq!(r.state().objects[&chosen].tapped, tapped);
         random_pick(&mut pass, n, &[], dest);
     }
+}
+
+const AUGURY: &str = "Look at the top three cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order. Proliferate. (Choose any number of permanents and/or players, then give each another counter of each kind already there.)";
+
+/// The second of three cards is kept; `owner` has a creature with a +1/+1 counter.
+fn augury(seats: u8, owner: PlayerId) -> (GameRunner, ObjectId, [ObjectId; 4]) {
+    let mut s = GameScenario::new_n_player(seats, 42);
+    s.at_phase(Phase::PreCombatMain);
+    for _ in 0..2 {
+        s.add_basic_land(P0, Blue);
+    }
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Experimental Augury", true, AUGURY)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        })
+        .id();
+    let grown = s
+        .add_creature(owner, "Grizzly Bears", 2, 2)
+        .with_plus_counters(1)
+        .id();
+    let mut ids: [ObjectId; 4] = std::array::from_fn(|_| armodon(&mut s));
+    ids.reverse();
+    let mut r = s.build();
+    r.cast(spell).resolve();
+    private_keep(&r, &ids[..3], false);
+    r.act(select(&ids[1..2])).unwrap();
+    assert_eq!(r.state().objects[&ids[1]].zone, Hand);
+    order(r.state(), &[ids[0], ids[2]]);
+    assert_eq!(plus(r.state(), grown), 1);
+    (r, grown, ids)
+}
+
+fn plus(state: &GameState, id: ObjectId) -> u32 {
+    state.objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1]
+}
+
+fn proliferated(state: &mut GameState, grown: ObjectId, library: &[ObjectId]) {
+    let targets = vec![TargetRef::Object(grown)];
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ProliferateChoice { player: P0, eligible } if *eligible == targets)
+    );
+    assert_eq!(plus(state, grown), 1);
+    apply(state, P0, SelectTargets { targets }).unwrap();
+    assert_eq!(plus(state, grown), 2);
+    done(state, library);
+}
+
+// CR 401.4 + CR 608.2c: the rest is ordered before the next instruction.
+#[test]
+fn augury_order_contract() {
+    let (mut r, grown, [a, b, c, d]) = augury(3, P0);
+    private_order(r.state(), &[a, c]);
+    let actions = legal_actions(r.state());
+    for cards in [[a, c], [c, a]] {
+        assert!(actions.contains(&select(&cards)));
+        for mut state in copies(r.state()) {
+            order(&state, &[a, c]);
+            apply(&mut state, P0, select(&cards)).unwrap();
+            proliferated(&mut state, grown, &[d, cards[0], cards[1]]);
+        }
+    }
+    assert!(apply(r.state_mut(), P1, select(&[a, c])).is_err());
+    for bad in [vec![a], vec![a, a], vec![a, b], vec![a, d]] {
+        assert!(r.act(select(&bad)).is_err());
+    }
+    order(r.state(), &[a, c]);
+}
+
+// CR 800.4a + CR 608.2m: a player who has left makes no proliferate choice.
+#[test]
+fn augury_departure() {
+    let (r, grown, [a, _, c, d]) = augury(3, P1);
+    let mut state = r.state().clone();
+    apply(&mut state, P1, Concede { player_id: P1 }).unwrap();
+    order(&state, &[a, c]);
+    apply(&mut state, P0, select(&[c, a])).unwrap();
+    done(&state, &[d, c, a]);
+    let mut state = r.state().clone();
+    assert!(state.active_ability_continuation().is_some());
+    apply(&mut state, P0, Concede { player_id: P0 }).unwrap();
+    assert!(state.active_ability_continuation().is_none());
+    assert!(state.resolving_stack_entry.is_none());
+    done(&state, &[]);
+    assert_eq!(plus(&state, grown), 1);
+    let player = state.priority_player;
+    apply(&mut state, player, PassPriority).unwrap();
+}
+
+fn bolt(n: usize) -> (GameRunner, Vec<ObjectId>) {
+    let mut s = table([Blue, Red, Red, Red, Red], n);
+    let bolt = printed(&mut s, P0, "Prophetic Bolt", Hand);
+    let mut r = s.build();
+    let ids = pile(&r);
+    let cast = r.cast(bolt).target_player(P1).resolve();
+    cast.assert_life_delta(P1, -4);
+    private_keep(&r, &ids[..n.min(4)], false);
+    (r, ids)
+}
+
+#[test]
+fn bolt_order() {
+    let (mut r, ids) = bolt(5);
+    let [a, b, c, d, e]: [_; 5] = ids.as_slice().try_into().unwrap();
+    r.act(select(&[b])).unwrap();
+    assert_eq!(r.state().objects[&b].zone, Hand);
+    order(r.state(), &[a, c, d]);
+    r.act(select(&[d, a, c])).unwrap();
+    done(r.state(), &[e, d, a, c]);
+}
+
+// CR 401.4: fewer than two cards have no order.
+#[test]
+fn bolt_short_library() {
+    for n in [1, 2] {
+        let (mut r, ids) = bolt(n);
+        r.act(select(&ids[..1])).unwrap();
+        assert_eq!(r.state().objects[&ids[0]].zone, Hand);
+        done(r.state(), &ids[1..]);
+    }
+}
+
+#[test]
+fn jar_order() {
+    let mut s = table([Blue; 3], 5);
+    let jar = printed(&mut s, P0, "Jar of Eyeballs", Battlefield);
+    s.with_counter(jar, parse_counter_type("eyeball"), 3);
+    let mut r = s.build();
+    let ids = pile(&r);
+    let [a, b, c, d, e]: [_; 5] = ids.as_slice().try_into().unwrap();
+    r.activate(jar, 0).resolve();
+    private_keep(&r, &[a, b, c], false);
+    r.act(select(&[b])).unwrap();
+    assert_eq!(r.state().objects[&b].zone, Hand);
+    order(r.state(), &[a, c]);
+    r.act(select(&[c, a])).unwrap();
+    done(r.state(), &[d, e, c, a]);
+}
+
+// CR 614.12a: the copy is chosen before the creature enters, so before the order.
+#[test]
+fn company_order() {
+    let mut s = table([Green; 4], 0);
+    let company = printed(&mut s, P0, "Collected Company", Hand);
+    let bears = printed(&mut s, P0, "Grizzly Bears", Battlefield);
+    let image = printed(&mut s, P0, "Phantasmal Image", Library);
+    for _ in 0..6 {
+        printed(&mut s, P0, "Murder", Library);
+    }
+    let mut r = s.build();
+    let ids = pile(&r);
+    r.cast(company).resolve();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::DigChoice { player: P0, cards, selectable_cards, .. }
+        if cards == &ids[..6] && selectable_cards == &[image])
+    );
+    for kept in [&ids[..1], &[]] {
+        let mut r = GameRunner::from_state(r.state().clone());
+        r.act(select(kept)).unwrap();
+        if !kept.is_empty() {
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P0, .. }
+            ));
+            r.act(ChooseReplacement { index: 0 }).unwrap();
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::CopyTargetChoice { player: P0, .. }
+            ));
+            let target = Some(TargetRef::Object(bears));
+            r.act(ChooseTarget { target }).unwrap();
+            assert_eq!(r.state().objects[&image].name, "Grizzly Bears");
+            assert_eq!(r.state().objects[&image].zone, Battlefield);
+        }
+        let mut rest = ids[kept.len()..6].to_vec();
+        order(r.state(), &rest);
+        rest.reverse();
+        r.act(select(&rest)).unwrap();
+        done(r.state(), &[&ids[6..], &rest[..]].concat());
+    }
+}
+
+// CR 401.4: the player told to order a shared library's cards does so.
+#[test]
+fn shared_library_order() {
+    let mut s = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let impulse = printed(&mut s, P1, "Impulse", Hand);
+    for _ in 0..2 {
+        s.add_basic_land(P1, Blue);
+    }
+    let ids: [ObjectId; 5] = std::array::from_fn(|_| printed(&mut s, P0, "Murder", Library));
+    let mut r = s.build();
+    r.act(PassPriority).unwrap();
+    r.cast(impulse).resolve();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::DigChoice { player: P1, cards, .. } if cards == &ids[..4])
+    );
+    r.act(select(&ids[..1])).unwrap();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::DigBottomOrder { player: P1, cards, .. } if cards == &ids[1..4])
+    );
+    assert_eq!(r.state().private_look_player, Some(P1));
+    r.act(select(&[ids[3], ids[1], ids[2]])).unwrap();
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    assert!(r.state().players[1].hand.contains(&ids[0]));
+    let expected = [ids[4], ids[3], ids[1], ids[2]];
+    assert!(r.state().library_of(P1).iter().eq(&expected));
 }

@@ -329,6 +329,9 @@ fn drive(runner: &mut GameRunner, stop: impl Fn(&GameState) -> bool, answers: &m
                     cards: cards.iter().copied().take(*keep_count).collect(),
                 }
             }
+            WaitingFor::DigBottomOrder { cards, .. } => GameAction::SelectCards {
+                cards: cards.clone(),
+            },
             WaitingFor::ChooseManaColor { .. } => GameAction::ChooseManaColor {
                 choice: ManaChoice::SingleColor(
                     answers.mana_color.expect("a mana colour for this row"),
