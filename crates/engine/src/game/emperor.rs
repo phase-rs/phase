@@ -508,4 +508,44 @@ mod tests {
         crate::game::layers::flush_layers(&mut state);
         assert_eq!(state.objects[&creature].controller, PlayerId(1));
     }
+
+    #[test]
+    fn emperor_commander_starts_at_40_unshared_with_emperor_rules() {
+        let mut state = GameState::new(FormatConfig::emperor_commander(), 6, 23);
+        state.range_snapshot = range::snapshot(&state);
+        assert_eq!(state.players.len(), 6);
+        for p in &state.players {
+            assert_eq!(
+                p.life, 40,
+                "CR 809.7 + CR 903.7: each Emperor Commander seat starts at full 40 life"
+            );
+            assert!(!topology::has_shared_life(&state, p.id));
+            assert!(!topology::has_shared_poison(&state, p.id));
+        }
+        assert!(is_emperor(&state, PlayerId(1)));
+        assert!(is_emperor(&state, PlayerId(4)));
+
+        // Asymmetric ROI carries through: general 0 has range 1, emperor 1 has range 2.
+        let snap = state
+            .range_snapshot
+            .as_ref()
+            .expect("Emperor Commander enables CR 801 limited ROI");
+        assert_eq!(snap.0.get(&PlayerId(0)).unwrap().len(), 3);
+        assert_eq!(snap.0.get(&PlayerId(1)).unwrap().len(), 5);
+
+        // CR 809.3c: general 0 may attack only adjacent opponent 5.
+        state.active_player = PlayerId(0);
+        assert_eq!(
+            get_valid_attack_targets(&state),
+            vec![AttackTarget::Player(PlayerId(5))]
+        );
+
+        // CR 809.5: eliminating emperor 4 wins the game for team 0.
+        let mut events = Vec::new();
+        elimination::eliminate_player(&mut state, PlayerId(4), LossReason::LifeTotal, &mut events);
+        assert_eq!(
+            elimination::game_winners(&state),
+            vec![PlayerId(0), PlayerId(1), PlayerId(2)]
+        );
+    }
 }

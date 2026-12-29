@@ -473,4 +473,28 @@ mod tests {
             Some(ManaColor::Black)
         );
     }
+
+    #[test]
+    fn star_commander_starts_at_40_with_enemy_win_rule_and_unlimited_roi() {
+        use crate::game::elimination;
+        use crate::types::events::LossReason;
+        use crate::types::format::FormatConfig;
+        use crate::types::GameState;
+
+        let mut state = GameState::new(FormatConfig::star_commander(), 5, 29);
+        assert_eq!(state.players.len(), 5);
+        for p in &state.players {
+            assert_eq!(p.life, 40);
+        }
+        assert!(
+            state.range_snapshot.is_none(),
+            "Star Commander ROI stays unlimited"
+        );
+
+        // Eliminating seat 0's two enemies (seats 2 and 3) wins immediately for seat 0.
+        let mut events = Vec::new();
+        elimination::eliminate_player(&mut state, PlayerId(2), LossReason::LifeTotal, &mut events);
+        elimination::eliminate_player(&mut state, PlayerId(3), LossReason::LifeTotal, &mut events);
+        assert_eq!(elimination::game_winners(&state), vec![PlayerId(0)]);
+    }
 }

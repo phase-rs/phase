@@ -8731,6 +8731,173 @@ mod tests {
             .any(|reason| reason.contains("Commander Banned")));
     }
 
+    #[test]
+    fn star_commander_accepts_mono_color_and_rejects_multicolor_deck() {
+        let mut cards: Map<String, serde_json::Value> =
+            serde_json::from_str(&test_db_json()).unwrap();
+        cards.insert(
+            "azorius commander".to_string(),
+            serde_json::json!({
+                "name": "Azorius Commander",
+                "mana_cost": { "type": "Cost", "shards": ["White", "Blue"], "generic": 0 },
+                "card_type": {
+                    "supertypes": ["Legendary"],
+                    "core_types": ["Creature"],
+                    "subtypes": []
+                },
+                "power": null,
+                "toughness": null,
+                "loyalty": null,
+                "defense": null,
+                "oracle_text": null,
+                "non_ability_text": null,
+                "flavor_name": null,
+                "keywords": [],
+                "abilities": [],
+                "triggers": [],
+                "static_abilities": [],
+                "replacements": [],
+                "color_override": null,
+                "scryfall_oracle_id": null,
+                "legalities": { "commander": "legal" }
+            }),
+        );
+        let db = CardDatabase::from_json_str(&serde_json::to_string(&cards).unwrap()).unwrap();
+
+        let mono_valid = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            commander: vec!["Legal Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::StarCommander)),
+            player_count: 5,
+            summary_only: false,
+            ..Default::default()
+        };
+        let full = evaluate_deck_compatibility(&db, &mono_valid);
+        assert_eq!(
+            full.selected_format_compatible,
+            Some(true),
+            "{:?}",
+            full.selected_format_reasons
+        );
+        let summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..mono_valid
+            },
+        );
+        assert_eq!(summary.selected_format_compatible, Some(true));
+
+        // A two-color legendary commander satisfies CR 903 color identity,
+        // so only Star's mono-colour rule rejects it.
+        let multi = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            commander: vec!["Azorius Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::StarCommander)),
+            player_count: 5,
+            summary_only: false,
+            ..Default::default()
+        };
+        let multi_full = evaluate_deck_compatibility(&db, &multi);
+        assert_eq!(multi_full.selected_format_compatible, Some(false));
+        assert!(
+            multi_full
+                .selected_format_reasons
+                .iter()
+                .any(|reason| reason.contains("only one color")),
+            "expected Star mono-colour rejection: {:?}",
+            multi_full.selected_format_reasons
+        );
+        let multi_summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..multi
+            },
+        );
+        assert_eq!(multi_summary.selected_format_compatible, Some(false));
+        assert!(multi_summary
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("only one color")));
+
+        // Wrong deck size (60 cards) is rejected by Commander's 100-card rule.
+        let short = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 59),
+            commander: vec!["Legal Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::StarCommander)),
+            player_count: 5,
+            summary_only: false,
+            ..Default::default()
+        };
+        let short_res = evaluate_deck_compatibility(&db, &short);
+        assert_eq!(short_res.selected_format_compatible, Some(false));
+        assert!(short_res
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("Star Commander deck must have")));
+    }
+
+    #[test]
+    fn emperor_commander_accepts_100_card_and_rejects_ineligible_and_banned() {
+        let db = CardDatabase::from_json_str(&test_db_json()).unwrap();
+        let valid = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            commander: vec!["Legal Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::EmperorCommander)),
+            player_count: 6,
+            summary_only: false,
+            ..Default::default()
+        };
+        let full = evaluate_deck_compatibility(&db, &valid);
+        assert_eq!(
+            full.selected_format_compatible,
+            Some(true),
+            "{:?}",
+            full.selected_format_reasons
+        );
+        let summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..valid
+            },
+        );
+        assert_eq!(summary.selected_format_compatible, Some(true));
+
+        let ineligible = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            commander: vec!["Legal Standard".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::EmperorCommander)),
+            player_count: 6,
+            summary_only: false,
+            ..Default::default()
+        };
+        let inel_res = evaluate_deck_compatibility(&db, &ineligible);
+        assert_eq!(inel_res.selected_format_compatible, Some(false));
+        assert!(inel_res
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("Emperor Commander cards must be")));
+
+        let mut banned_main = expand("Plains", 98);
+        banned_main.push("Commander Banned".to_string());
+        let banned = DeckCompatibilityRequest {
+            main_deck: banned_main,
+            commander: vec!["Legal Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::EmperorCommander)),
+            player_count: 6,
+            summary_only: false,
+            ..Default::default()
+        };
+        let banned_res = evaluate_deck_compatibility(&db, &banned);
+        assert_eq!(banned_res.selected_format_compatible, Some(false));
+        assert!(banned_res
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("Commander Banned")));
+    }
+
     fn archenemy_commander_test_db() -> CardDatabase {
         let mut cards = Map::new();
         insert_planechase_card(&mut cards, "Legal Commander", &["Legendary"], &["Creature"]);
