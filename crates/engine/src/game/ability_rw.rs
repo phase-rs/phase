@@ -2086,6 +2086,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::SourceAttackedThisCombat
         | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
         | TriggerCondition::SourceIsFaceDown
@@ -8194,6 +8195,9 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         TriggerCondition::Not { condition } => rw_trigger_condition(condition),
         TriggerCondition::EventTime { condition } => rw_trigger_condition(condition),
         TriggerCondition::AttackersDeclaredCount { .. } => RwProfile::empty(),
+        // CR 720.3b: a solved permanent stays solved until it leaves the
+        // battlefield, so no sibling's resolution can change this read.
+        TriggerCondition::SourceIsSolved => RwProfile::empty(),
         TriggerCondition::Descended
         | TriggerCondition::EchoDue
         | TriggerCondition::MinCoAttackers { .. }
@@ -9368,6 +9372,15 @@ mod tests {
             format!("{:?}", ability_rw_profile(&base)),
             format!("{:?}", ability_rw_profile(&divided))
         );
+    }
+    /// CR 603.3b + CR 720.3b: the solved gate of a Case's Solved triggered
+    /// ability must not make two copies' triggers order-dependent.
+    #[test]
+    fn solved_trigger_gate_is_order_inert() {
+        let gate = TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::SourceIsSolved),
+        };
+        assert!(trigger_condition_rw_profile(&gate).source_independent());
     }
     fn cond(mut a: ResolvedAbility, c: AbilityCondition) -> ResolvedAbility {
         a.condition = Some(c);

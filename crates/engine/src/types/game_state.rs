@@ -27370,6 +27370,7 @@ impl GameState {
     fn settle_older_card_identity(&mut self) {
         self.card_identity_rules = CardIdentityRules::default();
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
+        self.solved_trigger_rules = SolvedTriggerRules::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -39835,6 +39836,17 @@ pub enum StoredFaceCleanupRules {
     StaysInStoredFace,
 }
 
+/// Whether a "Solved" triggered ability of an unsolved Case triggers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SolvedTriggerRules {
+    /// CR 702.169c: such an ability triggers only if its Case is solved.
+    #[default]
+    OnlyWhileSolved,
+    /// As games were played before replay format version 22: it triggers whether or not its Case
+    /// is solved.
+    AlsoWhileUnsolved,
+}
+
 /// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
 /// the ability holds neither.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42372,6 +42384,10 @@ declare_game_state! {
     /// game is set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub stored_face_cleanup_rules: StoredFaceCleanupRules,
+    /// Whether a "Solved" triggered ability of an unsolved Case triggers. Fixed when the game is
+    /// set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub solved_trigger_rules: SolvedTriggerRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -54674,6 +54690,7 @@ impl GameState {
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
             stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
+            solved_trigger_rules: SolvedTriggerRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -59598,6 +59615,7 @@ impl GameState {
             card_identity_rules: _,
             copied_card_data: _,
             stored_face_cleanup_rules: _,
+            solved_trigger_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -61127,6 +61145,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_identity_rules: _,
         copied_card_data: _,
         stored_face_cleanup_rules: _,
+        solved_trigger_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
