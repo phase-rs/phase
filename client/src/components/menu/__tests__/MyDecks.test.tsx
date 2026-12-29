@@ -79,9 +79,9 @@ vi.mock("../../../services/deckCompatibility", async (importOriginal) => ({
   evaluateDeckCompatibilityBatch: vi.fn(),
 }));
 
-vi.mock("../../../hooks/useDecks", () => ({
+vi.mock("../../../hooks/useDecks", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../hooks/useDecks")>(),
   loadPreconDeckMap: vi.fn(),
-  isCommanderPreconDeck: (deck: { type: string }) => deck.type === "Commander Deck",
   useDecks: vi.fn(() => ({ decks: null, status: "loading" as const })),
 }));
 
@@ -779,6 +779,52 @@ describe("MyDecks", () => {
     expect(onSelectDeck).toHaveBeenCalledWith("[Pre-built] Secrets of Strixhaven (SOS)");
     expect(localStorage.getItem(`${STORAGE_KEY_PREFIX}[Pre-built] Secrets of Strixhaven (SOS)`)).toBeTruthy();
     expect(loadPreconDeckMap).toHaveBeenCalled();
+  });
+
+  it("lists each precon only under the format its product line is played in", async () => {
+    const elves = {
+      code: "DD1",
+      name: "Elves",
+      type: "Duel Deck",
+      releaseDate: "2007-11-16",
+      coveragePct: 100,
+      mainBoard: [{ name: "Forest", count: 60 }],
+    };
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({ ...commanderPrecon(), Elves_DD1: elves });
+    vi.mocked(evaluateDeckCompatibilityBatch).mockResolvedValue({});
+    const renderDecks = (format: "Commander" | "Freeform") => (
+      <MyDecks mode="select" selectedFormat={format} activeDeckName={null} onSelectDeck={vi.fn()} />
+    );
+
+    const { rerender } = render(renderDecks("Commander"));
+    expect(await screen.findByText("Secrets of Strixhaven (SOS)")).toBeInTheDocument();
+    expect(screen.queryByText("Elves (DD1)")).not.toBeInTheDocument();
+
+    rerender(renderDecks("Freeform"));
+    expect(await screen.findByText("Elves (DD1)")).toBeInTheDocument();
+    expect(screen.queryByText("Secrets of Strixhaven (SOS)")).not.toBeInTheDocument();
+  });
+
+  it("lists a deck its caller saved and selected while the format stayed the same", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({});
+    vi.mocked(evaluateDeckCompatibilityBatch).mockResolvedValue({});
+    const renderDecks = (activeDeckName: string | null) => (
+      <MyDecks
+        mode="select"
+        selectedFormat="Freeform"
+        activeDeckName={activeDeckName}
+        onSelectDeck={vi.fn()}
+        onEditDeck={vi.fn()}
+      />
+    );
+    saveDeck("Already Here", { main: [{ name: "Island", count: 60 }], sideboard: [] });
+    const { rerender } = render(renderDecks(null));
+    expect(await screen.findByText("Already Here")).toBeInTheDocument();
+
+    saveDeck("Saved By Caller", { main: [{ name: "Forest", count: 60 }], sideboard: [] });
+    rerender(renderDecks("Saved By Caller"));
+
+    expect(await screen.findByRole("button", { name: /Edit Saved By Caller/ })).toBeInTheDocument();
   });
 
   it("selecting a precon refused by a busy library shows the busy toast and does not select the deck", async () => {

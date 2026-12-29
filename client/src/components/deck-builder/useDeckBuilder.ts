@@ -33,7 +33,7 @@ import { SavedDeckChangedError, withSavedDeckLibrary } from "../../services/save
 import { canonicalizeDeckNames } from "../../services/canonicalCardNames";
 import { attemptSavedDeckWrite } from "../../services/savedDeckWriteFailure";
 import { loadPreconDeckMap } from "../../hooks/useDecks";
-import { preconDeckEntryToParsedDeck } from "../../services/preconDecks";
+import { PRECON_DECK_PREFIX, preconDeckEntryToParsedDeck, preconDisplayName } from "../../services/preconDecks";
 import { useDeckCardData } from "../../hooks/useDeckCardData";
 import type { CardSearchFilters } from "./CardSearch";
 import { hasSearchCriteria } from "./searchFilters";
@@ -62,8 +62,6 @@ import {
 } from "../../services/engineRuntime";
 
 export type SupplementarySection = keyof Pick<ParsedDeck, "attraction_deck" | "contraption_deck" | "sticker_sheets">;
-
-const PRECON_PREFIX = "[Pre-built] ";
 
 /** "saved-then-changed": the write committed, but the editor changed while it was pending, so it no longer holds what was written. */
 export type SaveOutcome = "refused" | "saved" | "saved-then-changed";
@@ -874,9 +872,9 @@ export function useDeckBuilder({
     const parsed = loadSavedDeck(name);
     const stored = captureSavedDeck(name);
     if (!parsed || stored.raw === null) {
-      if (!name.startsWith(PRECON_PREFIX)) return false;
+      if (!name.startsWith(PRECON_DECK_PREFIX)) return false;
       const decks = await loadPreconDeckMap();
-      const found = Object.entries(decks ?? {}).find(([, entry]) => PRECON_PREFIX + `${entry.name} (${entry.code})` === name);
+      const found = Object.entries(decks ?? {}).find(([, entry]) => PRECON_DECK_PREFIX + preconDisplayName(entry) === name);
       if (!found) return false;
       const [deckId, deckEntry] = found;
       const resolved = repairParsedDeck(preconDeckEntryToParsedDeck(deckEntry));

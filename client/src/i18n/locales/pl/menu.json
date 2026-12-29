@@ -200,6 +200,17 @@
     "importedSuccessTitle": "Talia zaimportowana",
     "importedSuccessDescription": "„{{name}}” została dodana do twoich talii."
   },
+  "duelDecks": {
+    "title": "Duel Decks",
+    "tileDescription": "Dwie gotowe talie stworzone do gry przeciwko sobie",
+    "subtitle": "Wybierz talię, którą zagrasz. SI zagra drugą. Obowiązują zasady Freeform.",
+    "matchup": "{{first}} kontra {{second}}",
+    "play": "Zagraj: {{name}}",
+    "showLists": "Pokaż listy kart",
+    "hideLists": "Ukryj listy kart",
+    "unsupportedCard": "jeszcze nie w pełni obsługiwana",
+    "empty": "Brak dostępnych Duel Decks."
+  },
   "precon": {
     "savePrompt": "Zapisz gotową talię jako:",
     "overwriteConfirm": "„{{name}}” już istnieje. Nadpisać?",

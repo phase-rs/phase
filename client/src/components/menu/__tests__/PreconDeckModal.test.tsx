@@ -35,6 +35,22 @@ const decks: DeckMap = {
     sideBoard: [],
     commander: [{ name: "Teferi", count: 1 }],
   },
+  elves: {
+    code: "DD1",
+    name: "Elves",
+    type: "Duel Deck",
+    releaseDate: "2007-11-16",
+    coveragePct: 100,
+    mainBoard: [{ name: "Forest", count: 60 }],
+  },
+  starter: {
+    code: "STA",
+    name: "Unoffered Starter",
+    type: "Starter Deck",
+    releaseDate: "2026-01-03",
+    coveragePct: 100,
+    mainBoard: [{ name: "Plains", count: 60 }],
+  },
 };
 
 vi.mock("../../../hooks/useDecks", async () => {
@@ -59,6 +75,14 @@ afterEach(() => {
 });
 
 describe("PreconDeckModal", () => {
+  it("lists Duel Decks beside Commander decks, and no product line the client does not offer", () => {
+    render(<PreconDeckModal open onClose={vi.fn()} onImported={vi.fn()} />);
+
+    expect(screen.getByRole("button", { name: /^Aggro Deck/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Elves/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Unoffered Starter/ })).not.toBeInTheDocument();
+  });
+
   it("re-confirms overwrite when the chosen name was claimed during the transaction wait", async () => {
     // Nothing occupies "Aggro Deck (SET)" when the user is prompted (existed=false at click
     // time), so the modal's own pre-check sees no conflict — a holder claims the name only

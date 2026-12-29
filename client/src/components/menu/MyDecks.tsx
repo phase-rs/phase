@@ -77,7 +77,7 @@ import { RandomPoolTree } from "./RandomPoolTree";
 import { ImportDeckModal, type ImportDeckLaunchRequest } from "./ImportDeckModal";
 import { PreconDeckModal } from "./PreconDeckModal";
 import type { ImportSession } from "./importSession";
-import { savePreconDeck } from "../../services/preconDecks";
+import { PRECON_DECK_PREFIX, savePreconDeck } from "../../services/preconDecks";
 import type { DeckEntry as PreconDeckEntry } from "../../hooks/useDecks";
 import { MenuPanel } from "./MenuShell";
 import { menuButtonClass } from "./buttonStyles";
@@ -95,7 +95,7 @@ import { MenuSelect } from "../ui/MenuSelect";
 import { TextPromptDialog } from "../ui/TextPromptDialog";
 import { useBracketEstimate } from "../../hooks/useBracketEstimate";
 import { isCommanderFamilyFormat, type CommanderBracket } from "../../types/bracket";
-const PRECON_PREFIX = "[Pre-built] ";
+
 const PRECON_PAGE_SIZE = 12;
 /** Sentinel section ids for the virtual/system folders in the collapse set. */
 const STARRED_SECTION_ID = "__starred__";
@@ -198,8 +198,8 @@ const FORMAT_FILTERS: Array<{ key: DeckFilter; label: string; aetherhubUrl?: str
 const PRECON_SET_ALL = "__all__";
 
 function savedPreconSetCode(deckName: string): string | null {
-  if (!deckName.startsWith(PRECON_PREFIX)) return null;
-  return deckName.slice(PRECON_PREFIX.length).match(/\(([^()]+)\)$/)?.[1] ?? null;
+  if (!deckName.startsWith(PRECON_DECK_PREFIX)) return null;
+  return deckName.slice(PRECON_DECK_PREFIX.length).match(/\(([^()]+)\)$/)?.[1] ?? null;
 }
 
 function savedPreconMatchesSetFilter(deckName: string, setFilter: string): boolean {
@@ -320,8 +320,8 @@ const DeckTile = memo(function DeckTile({ deckName, isActive, compatibility, onC
   const feedOrigin = getDeckFeedOrigin(deckName);
   const feedForBadge = useCachedFeed(feedOrigin ?? "");
   const feedBadge = !hideFeedBadge && feedOrigin ? (feedForBadge?.name ?? t("deckTile.feedBadge")) : null;
-  const isPrecon = deckName.startsWith(PRECON_PREFIX);
-  const displayName = isPrecon ? deckName.slice(PRECON_PREFIX.length) : deckName;
+  const isPrecon = deckName.startsWith(PRECON_DECK_PREFIX);
+  const displayName = isPrecon ? deckName.slice(PRECON_DECK_PREFIX.length) : deckName;
   const coverage = compatibility?.coverage ?? coverageFromPct(preconDeckOverride?.coveragePct);
 
   return (
@@ -829,7 +829,7 @@ export function MyDecks({
     const tags = new Map<string, BracketTaggedCandidate>();
     for (const candidate of aiCatalog?.candidates ?? []) {
       if (candidate.source.type !== "precon") continue;
-      tags.set(PRECON_PREFIX + candidate.name, {
+      tags.set(PRECON_DECK_PREFIX + candidate.name, {
         bracket: candidate.bracket,
         declaredBracket: candidate.declaredBracket,
       });
@@ -962,6 +962,14 @@ export function MyDecks({
     onSelectDeck(stored);
   }, [mode, activeDeckName, deckNames, onSelectDeck]);
 
+  // The caller can select a deck it saved itself (the Duel Decks picker); list it
+  // even when neither the format nor anything else here changed.
+  useEffect(() => {
+    if (mode !== "select" || !activeDeckName || deckNames.includes(activeDeckName)) return;
+    const names = listSavedDeckNames();
+    if (names.includes(activeDeckName)) setDeckNames(names);
+  }, [mode, activeDeckName, deckNames]);
+
   const deckCandidatesByName = useMemo(() => {
     const decks = new Map<string, DeckCatalogCandidate>();
     for (const candidate of catalogCandidates) decks.set(candidate.name, candidate);
@@ -973,7 +981,7 @@ export function MyDecks({
       const candidate = deckCandidatesByName.get(deckName);
       const id = candidate?.id ?? savedDeckCatalogId(deckName);
       const catalogTag = legalBracketTags.get(id);
-      const preconTag = deckName.startsWith(PRECON_PREFIX)
+      const preconTag = deckName.startsWith(PRECON_DECK_PREFIX)
         ? preconBracketTagsByDeckName.get(deckName)
         : undefined;
       const catalogHasOwnTag =
@@ -1173,13 +1181,16 @@ export function MyDecks({
     });
   }, [mode, preconSetFilter, searchFiltered, selectSourceFilter]);
 
+  // Precons are offered only under the format their product line is played in.
   const filteredPreconCandidates = useMemo(() => {
+    if (!selectedFormatForCompatibility) return [];
     const saved = new Set(deckNames);
     const q = searchQuery.toLowerCase();
     return catalogCandidates
-      .filter((candidate) => candidate.source.type === "precon")
+      .filter((candidate) =>
+        candidate.source.type === "precon" && candidate.knownFormat === selectedFormatForCompatibility)
       .filter((candidate) => {
-        const prefixed = PRECON_PREFIX + candidate.name;
+        const prefixed = PRECON_DECK_PREFIX + candidate.name;
         if (saved.has(prefixed) || saved.has(candidate.name)) return false;
         return !q || prefixed.toLowerCase().includes(q);
       })
@@ -1188,10 +1199,9 @@ export function MyDecks({
           .localeCompare(a.source.type === "precon" ? a.source.releaseDate ?? "" : "");
         return dateCompare || a.name.localeCompare(b.name);
       });
-  }, [catalogCandidates, deckNames, searchQuery]);
+  }, [catalogCandidates, deckNames, searchQuery, selectedFormatForCompatibility]);
 
   const legalPreconCandidates = useMemo(() => {
-    if (selectedFormatForCompatibility !== "Commander") return [];
     if (deckBracketConstraint === null) return filteredPreconCandidates;
     const bracketFilterActive =
       deckBracketConstraint.cedhMode || deckBracketConstraint.bracketFilter.length > 0;
@@ -1202,7 +1212,6 @@ export function MyDecks({
     });
   }, [
     filteredPreconCandidates,
-    selectedFormatForCompatibility,
     deckBracketConstraint,
     legalBracketTags,
   ]);
@@ -1210,10 +1219,9 @@ export function MyDecks({
   // Sets are listed before the bracket filter narrows the grid, so turning a
   // bracket on and off keeps the selected set.
   const preconSetMenuItems = useMemo(() => {
-    const offeredPrecons = selectedFormatForCompatibility === "Commander" ? filteredPreconCandidates : [];
     const codes = Array.from(new Set(
       [
-        ...offeredPrecons.flatMap((candidate) =>
+        ...filteredPreconCandidates.flatMap((candidate) =>
           candidate.source.type === "precon" ? [candidate.source.code] : [],
         ),
         ...filteredDeckNames.flatMap((deckName) => savedPreconSetCode(deckName) ?? []),
@@ -1223,7 +1231,7 @@ export function MyDecks({
       { value: PRECON_SET_ALL, label: t("myDecks.preconSetFilterAll") },
       ...codes.map((code) => ({ value: code, label: code })),
     ];
-  }, [filteredDeckNames, filteredPreconCandidates, selectedFormatForCompatibility, t]);
+  }, [filteredDeckNames, filteredPreconCandidates, t]);
 
   const preconSetMenuLabel =
     preconSetMenuItems.find((item) => item.value === preconSetFilter)?.label
@@ -1247,7 +1255,7 @@ export function MyDecks({
 
   const legalPreconByName = useMemo(() => {
     const entries = visiblePreconCandidates.map((candidate) => [
-      PRECON_PREFIX + candidate.name,
+      PRECON_DECK_PREFIX + candidate.name,
       candidate,
     ] as const);
     return new Map(entries);
@@ -1402,7 +1410,7 @@ export function MyDecks({
     return withCatalogSavedNames(
       catalogCandidates.map((candidate) => {
         const deckName = candidate.source.type === "precon"
-          ? PRECON_PREFIX + candidate.name
+          ? PRECON_DECK_PREFIX + candidate.name
           : candidate.name;
         return {
           id: candidate.id,
@@ -1429,7 +1437,7 @@ export function MyDecks({
     return withCatalogSavedNames(
       aiCatalog.allCandidates.map((candidate) => {
         const deckName = candidate.source.type === "precon"
-          ? PRECON_PREFIX + candidate.name
+          ? PRECON_DECK_PREFIX + candidate.name
           : candidate.name;
         return {
           id: candidate.id,

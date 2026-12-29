@@ -200,6 +200,17 @@
     "importedSuccessTitle": "Mazo importado",
     "importedSuccessDescription": "\"{{name}}\" se añadió a tus mazos."
   },
+  "duelDecks": {
+    "title": "Duel Decks",
+    "tileDescription": "Dos mazos preconstruidos pensados para enfrentarse",
+    "subtitle": "Elige el mazo que jugarás. La IA juega el otro. Se usan las reglas de Freeform.",
+    "matchup": "{{first}} contra {{second}}",
+    "play": "Jugar {{name}}",
+    "showLists": "Mostrar listas de mazos",
+    "hideLists": "Ocultar listas de mazos",
+    "unsupportedCard": "aún sin compatibilidad completa",
+    "empty": "No hay Duel Decks disponibles."
+  },
   "precon": {
     "savePrompt": "Guardar mazo preconstruido como:",
     "overwriteConfirm": "\"{{name}}\" ya existe. ¿Sobrescribir?",

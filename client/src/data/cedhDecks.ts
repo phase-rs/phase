@@ -9,8 +9,8 @@ import type { DeckEntry } from "../hooks/useDecks";
  * - These entries are authored in TypeScript and surface through the same
  *   precon-source path in buildDeckCatalog, but with bracket: 5 baked in.
  *
- * Each entry MUST set type === "Commander Deck" so isCommanderPreconDeck
- * accepts it and the precon flow in deckCatalog.ts doesn't filter it out.
+ * Each entry MUST set type === "Commander Deck" so preconFormat resolves it
+ * to Commander and the precon flow in deckCatalog.ts doesn't filter it out.
  *
  * IDs MUST use the `BundledCedh_` prefix so they cannot collide with
  * MTGJSON-derived deck ids (which use the `<DeckName>_<SetCode>` convention).

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { isCommanderPreconDeck, useDecks, type DeckEntry } from "../../hooks/useDecks";
-import { preconExists, savePreconDeck } from "../../services/preconDecks";
+import { preconFormat, useDecks, type DeckEntry } from "../../hooks/useDecks";
+import { preconDisplayName, preconExists, savePreconDeck } from "../../services/preconDecks";
 import { attemptSavedDeckWrite, notifySavedDeckChanged } from "../../services/savedDeckWriteFailure";
 import { captureSavedDeck } from "../../constants/storage";
 import { menuButtonClass } from "./buttonStyles";
+import { coverageTone } from "./deckHelpers";
 import { MenuSelect } from "../ui/MenuSelect";
 import { useImportSession, type ImportSession } from "./importSession";
 
@@ -31,15 +32,6 @@ function matchesQuery(deck: DeckEntry, q: string): boolean {
 
 function mainBoardCount(deck: DeckEntry): number {
   return deck.mainBoard.reduce((n, c) => n + c.count, 0);
-}
-
-/** Color the coverage % badge so a glance tells the user what to expect.
- *  Mirrors the AiOpponentConfig coverage threshold UX. */
-function coverageTone(pct: number): string {
-  if (pct >= 100) return "text-emerald-300";
-  if (pct >= 90) return "text-lime-300";
-  if (pct >= 75) return "text-amber-300";
-  return "text-rose-400";
 }
 
 export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalProps) {
@@ -70,7 +62,7 @@ export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalPr
     const q = query.trim().toLowerCase();
     const counts = new Map<string, number>();
     for (const d of Object.values(decks)) {
-      if (!isCommanderPreconDeck(d)) continue;
+      if (!preconFormat(d)) continue;
       if (!matchesQuery(d, q)) continue;
       counts.set(d.type, (counts.get(d.type) ?? 0) + 1);
     }
@@ -87,7 +79,7 @@ export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalPr
     const q = query.trim().toLowerCase();
     return Object.entries(decks)
       .filter(([, d]) => {
-        if (!isCommanderPreconDeck(d)) return false;
+        if (!preconFormat(d)) return false;
         if (typeFilter !== ALL_TYPES && d.type !== typeFilter) return false;
         return matchesQuery(d, q);
       })
@@ -123,7 +115,7 @@ export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalPr
 
   const handlePick = async (deck: DeckEntry) => {
     const started = importSession.begin();
-    const suggested = `${deck.name} (${deck.code})`;
+    const suggested = preconDisplayName(deck);
     const chosen = prompt(t("precon.savePrompt"), suggested);
     if (!chosen) return;
     // Captured at this same confirm click: what "replace" below must still find to proceed.
@@ -177,7 +169,7 @@ export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalPr
     for (const id of selectedIds) {
       const deck = decks[id];
       if (!deck) continue;
-      picks.push({ id, savedName: `${deck.name} (${deck.code})`, deck });
+      picks.push({ id, savedName: preconDisplayName(deck), deck });
     }
     if (picks.length === 0) return;
 
@@ -261,7 +253,7 @@ export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalPr
               {t("precon.subtitle")}
               {decks && (
                 <span className="ml-1 text-slate-500">
-                  {t("precon.totalCount", { count: Object.values(decks).filter(isCommanderPreconDeck).length })}
+                  {t("precon.totalCount", { count: Object.values(decks).filter(preconFormat).length })}
                 </span>
               )}
             </p>

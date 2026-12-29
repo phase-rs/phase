@@ -22,12 +22,12 @@ import { BUNDLED_CEDH_DECKS } from "../data/cedhDecks";
 import { CEDH_BRACKET } from "./cedhLock";
 import type { Feed, FeedDeck } from "../types/feed";
 import {
-  isCommanderPreconDeck,
   loadPreconDeckMap,
+  preconFormat,
   type DeckEntry as PreconDeckEntry,
 } from "../hooks/useDecks";
 import type { ParsedDeck } from "./deckParser";
-import { preconDeckEntryToParsedDeck } from "./preconDecks";
+import { preconDeckEntryToParsedDeck, preconDisplayName } from "./preconDecks";
 
 export type DeckCatalogSource =
   | { type: "saved"; feedId?: string }
@@ -82,6 +82,16 @@ export function preconDeckCatalogId(deckId: string): string {
   return `precon:${deckId}`;
 }
 
+/**
+ * The id `buildDeckCatalog` lists a precon under right now. A saved deck with the
+ * precon's own display name takes its place in the catalog, so a seat pinned to
+ * the `precon:` id would not be found and would draw a random deck instead.
+ */
+export function offeredPreconCatalogId(deckId: string, deck: PreconDeckEntry): string {
+  const name = preconDisplayName(deck);
+  return loadSavedDeck(name) ? savedDeckCatalogId(name) : preconDeckCatalogId(deckId);
+}
+
 export function knownFormatForSavedDeck(
   deckName: string,
   feedCache?: Record<string, Feed>,
@@ -105,9 +115,9 @@ function cachedFeed(feedId: string, feedCache?: Record<string, Feed>): Feed | nu
  * (kept at the call site, not pushed in here).
  *
  * Mutates `candidates` and `savedDisplayNames` in place — they are the
- * loop accumulators owned by `buildDeckCatalog`. Skips non-Commander
- * decks and decks whose display name collides with an already-emitted
- * candidate, matching the pre-extraction behavior exactly.
+ * loop accumulators owned by `buildDeckCatalog`. Skips product lines the
+ * client does not offer (`preconFormat`) and decks whose display name
+ * collides with an already-emitted candidate.
  */
 function pushPreconCandidate(
   candidates: DeckCatalogCandidate[],
@@ -116,8 +126,9 @@ function pushPreconCandidate(
   deck: PreconDeckEntry,
   bracket: CommanderBracket | null,
 ): void {
-  if (!isCommanderPreconDeck(deck)) return;
-  const name = `${deck.name} (${deck.code})`;
+  const knownFormat = preconFormat(deck);
+  if (!knownFormat) return;
+  const name = preconDisplayName(deck);
   if (savedDisplayNames.has(name)) return;
   savedDisplayNames.add(name);
   candidates.push({
@@ -125,7 +136,7 @@ function pushPreconCandidate(
     name,
     source: { type: "precon", deckId, code: deck.code, releaseDate: deck.releaseDate },
     deck: preconDeckEntryToParsedDeck(deck),
-    knownFormat: "Commander",
+    knownFormat,
     coveragePct: deck.coveragePct,
     bracket,
     comboDeclaration: UNDECLARED_COMBO,

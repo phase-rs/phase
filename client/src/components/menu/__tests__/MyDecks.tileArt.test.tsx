@@ -26,9 +26,9 @@ vi.mock("../../../services/deckCompatibility", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../services/deckCompatibility")>(),
   evaluateDeckCompatibilityBatch: vi.fn(async () => ({})),
 }));
-vi.mock("../../../hooks/useDecks", () => ({
+vi.mock("../../../hooks/useDecks", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../hooks/useDecks")>(),
   loadPreconDeckMap: vi.fn(async () => ({})),
-  isCommanderPreconDeck: () => false,
   useDecks: () => ({ decks: null, status: "loading" as const }),
 }));
 vi.mock("../../../services/visualPacks/repository.ts", () => ({

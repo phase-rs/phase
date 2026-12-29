@@ -9,6 +9,14 @@ import type { DeckEntry } from "../hooks/useDecks";
 import type { ParsedDeck } from "./deckParser";
 import { withSavedDeckLibrary } from "./savedDeckTransaction";
 
+/** Prefix of the saved copy made when a precon is picked straight from a deck selector. */
+export const PRECON_DECK_PREFIX = "[Pre-built] ";
+
+/** A precon's name with its set code, the form the deck library and catalog list it under. */
+export function preconDisplayName(deck: Pick<DeckEntry, "name" | "code">): string {
+  return `${deck.name} (${deck.code})`;
+}
+
 export function preconDeckEntryToParsedDeck(deck: DeckEntry): ParsedDeck {
   return {
     main: deck.mainBoard.map((c) => ({ name: c.name, count: c.count })),

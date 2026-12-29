@@ -200,6 +200,17 @@
     "importedSuccessTitle": "Deck imported",
     "importedSuccessDescription": "\"{{name}}\" was added to your decks."
   },
+  "duelDecks": {
+    "title": "Duel Decks",
+    "tileDescription": "Two preconstructed decks built to face each other",
+    "subtitle": "Pick the deck you'll play. The AI plays the other one. Matches use Freeform rules.",
+    "matchup": "{{first}} vs. {{second}}",
+    "play": "Play {{name}}",
+    "showLists": "Show deck lists",
+    "hideLists": "Hide deck lists",
+    "unsupportedCard": "not fully supported yet",
+    "empty": "No Duel Decks are available."
+  },
   "precon": {
     "savePrompt": "Save preconstructed deck as:",
     "overwriteConfirm": "\"{{name}}\" already exists. Overwrite?",

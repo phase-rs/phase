@@ -25,6 +25,7 @@ import {
   useSettledAiCatalog,
 } from "../services/aiDeckCatalog";
 import { PileSourceChoice } from "../components/menu/PileSourceChoice";
+import { DuelDeckPicker } from "../components/menu/DuelDeckPicker";
 import { FormatPicker } from "../components/menu/FormatPicker";
 import { MenuParticles } from "../components/menu/MenuParticles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
@@ -47,6 +48,7 @@ import {
 } from "../constants/storage";
 import { withSavedDeckLibraryOrSkip } from "../services/savedDeckTransaction";
 import { useCardImage } from "../hooks/useCardImage";
+import { preconFormat } from "../hooks/useDecks";
 import { BRACKET_LABEL } from "../types/bracket";
 import { effectiveAiDifficulty, isDeckCedhLegal } from "../services/cedhLock";
 import { canAttemptNativeEngine } from "../services/nativeEngine";
@@ -54,6 +56,10 @@ import { FORMAT_DEFAULTS } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useCardDataStore } from "../stores/cardDataStore";
 import { launchAiGame } from "../services/aiGameLaunch";
+import { offeredPreconCatalogId } from "../services/deckCatalog";
+import type { DuelDeckHalf } from "../services/duelDecks";
+import { PRECON_DECK_PREFIX, preconDisplayName, savePreconDeck } from "../services/preconDecks";
+import { attemptSavedDeckWrite } from "../services/savedDeckWriteFailure";
 import type { DeckCompatibilityResult } from "../services/deckCompatibility";
 import { DEFAULT_PILE_CHOICE, pileSourceParam, type PileChoice } from "../services/pileSource";
 
@@ -100,6 +106,10 @@ export function GameSetupPage() {
   // gets a full-screen sheet via <ModalPanelShell>; desktop centers it.
   const [formatPickerOpen, setFormatPickerOpen] = useState(false);
   const formatPickerTriggerRef = useRef<HTMLButtonElement>(null);
+  const [duelDecksOpen, setDuelDecksOpen] = useState(false);
+  // Bumped by every matchup pick and by closing the picker, so a pick whose save
+  // finishes after either no longer applies.
+  const duelDeckRequest = useRef(0);
 
   // Format & config state
   const [selectedFormat, setSelectedFormat] = useState<GameFormat | null>(null);
@@ -256,6 +266,28 @@ export function GameSetupPage() {
     },
     [location.pathname, location.search, navigate, selectedFormat],
   );
+
+  function closeDuelDecks() {
+    duelDeckRequest.current += 1;
+    setDuelDecksOpen(false);
+  }
+
+  /** Set the table up as a Duel Decks match: the picked half for the player, the other for the AI. */
+  async function handleDuelDeckPick(chosen: DuelDeckHalf, opposing: DuelDeckHalf) {
+    const format = preconFormat(chosen.deck);
+    if (!format) return;
+    const request = ++duelDeckRequest.current;
+    const deckName = PRECON_DECK_PREFIX + preconDisplayName(chosen.deck);
+    // "keep": a copy the player already has may carry their own edits.
+    const saved = await attemptSavedDeckWrite("save", () =>
+      savePreconDeck(deckName, chosen.deck, { type: "keep" }),
+    );
+    if (!saved.ok || request !== duelDeckRequest.current) return;
+    handleSelectDeck(deckName);
+    applyFormat(format);
+    usePreferencesStore.getState().setAiSeatDeckId(0, offeredPreconCatalogId(opposing.deckId, opposing.deck));
+    closeDuelDecks();
+  }
 
   const handleStartAI = () => {
     if (!formatConfig) return;
@@ -866,9 +898,20 @@ export function GameSetupPage() {
               applyFormat(format);
               setFormatPickerOpen(false);
             }}
+            onDuelDecksSelect={() => {
+              setFormatPickerOpen(false);
+              setDuelDecksOpen(true);
+            }}
           />
         </div>
       </ModalPanelShell>
+
+      <DuelDeckPicker
+        open={duelDecksOpen}
+        onClose={closeDuelDecks}
+        onPick={(chosen, opposing) => void handleDuelDeckPick(chosen, opposing)}
+        returnFocusRef={formatPickerTriggerRef}
+      />
     </div>
   );
 }

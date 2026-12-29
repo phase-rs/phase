@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import type { GameFormat } from "../adapter/types";
+
 export interface DeckCardEntry {
   name: string;
   count: number;
@@ -23,8 +25,23 @@ export interface DeckEntry {
 
 export type DeckMap = Record<string, DeckEntry>;
 
-export function isCommanderPreconDeck(deck: DeckEntry): boolean {
-  return deck.type === "Commander Deck";
+/** MTGJSON product types sold as two decks meant to be played against each other. */
+const DUEL_DECK_TYPES: ReadonlySet<string> = new Set(["Duel Deck", "MTGO Duel Deck"]);
+
+export function isDuelDeck(deck: DeckEntry): boolean {
+  return DUEL_DECK_TYPES.has(deck.type);
+}
+
+/**
+ * The format a precon's product line is offered under, or `undefined` for a line
+ * the client does not offer. Duel Decks were never built for a sanctioned format:
+ * they span many sets, and a withdrawn card leaves one a card short of sixty.
+ * Freeform is the format with no card pool, ban list or deck minimum. Whether a
+ * listed deck is legal there stays the engine's answer.
+ */
+export function preconFormat(deck: DeckEntry): GameFormat | undefined {
+  if (deck.type === "Commander Deck") return "Commander";
+  return isDuelDeck(deck) ? "Freeform" : undefined;
 }
 
 let cached: DeckMap | null = null;

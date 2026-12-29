@@ -200,6 +200,17 @@
     "importedSuccessTitle": "デッキをインポートしました",
     "importedSuccessDescription": "「{{name}}」をデッキに追加しました。"
   },
+  "duelDecks": {
+    "title": "Duel Decks",
+    "tileDescription": "互いに対戦するために作られた2つの構築済みデッキ",
+    "subtitle": "使用するデッキを選択してください。もう一方はAIが使用します。Freeformのルールで対戦します。",
+    "matchup": "{{first}} 対 {{second}}",
+    "play": "{{name}}を使用",
+    "showLists": "デッキリストを表示",
+    "hideLists": "デッキリストを隠す",
+    "unsupportedCard": "まだ完全には対応していません",
+    "empty": "利用できるDuel Decksがありません。"
+  },
   "precon": {
     "savePrompt": "構築済みデッキを次の名前で保存:",
     "overwriteConfirm": "「{{name}}」はすでに存在します。上書きしますか？",
