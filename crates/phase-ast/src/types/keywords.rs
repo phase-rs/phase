@@ -3494,20 +3494,15 @@ fn parse_parameterized(name: &str, p: &str) -> Option<Keyword> {
         "offspring" => Keyword::Offspring(parse_keyword_mana_cost(p)?),
         "impending" => {
             // CR 702.176a: Impending N—[cost]. Compact legacy costs omit N.
-            let (counters, cost_str) = if let Ok((cost, count)) =
-                terminated(take_till::<_, _, OracleError<'_>>(|c| c == '—'), char('—')).parse(p)
-            {
-                let cost = cost.trim();
-                if cost.is_empty() {
-                    return None;
-                }
-                (count.trim().parse().unwrap_or(0), cost)
-            } else {
-                (0, p)
-            };
+            let (cost_str, counters) = opt(terminated(
+                map_res(digit1::<_, OracleError<'_>>, str::parse),
+                (parse_dash_separator, not(eof)),
+            ))
+            .parse(p)
+            .ok()?;
             Keyword::Impending {
                 cost: parse_keyword_mana_cost(cost_str)?,
-                counters,
+                counters: counters.unwrap_or(0),
             }
         }
         "levelup" | "level up" => Keyword::LevelUp(parse_keyword_mana_cost(p)?),
@@ -3634,7 +3629,9 @@ impl FromStr for Keyword {
     type Err = Infallible;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if let Some((name, param)) = s.split_once(':') {
+        if let Ok((param, name)) =
+            terminated(take_till::<_, _, OracleError<'_>>(|c| c == ':'), char(':')).parse(s)
+        {
             let name = name.to_ascii_lowercase();
             return Ok(
                 parse_parameterized(&name, param).unwrap_or_else(|| Keyword::Unknown(s.to_owned()))
@@ -6640,6 +6637,10 @@ mod tests {
             }
             other => panic!("expected Impending, got {other:?}"),
         }
+        assert_eq!(
+            Keyword::from_str("Impending 5--{1}{B}"),
+            Keyword::from_str("Impending 5\u{2014}{1}{B}")
+        );
 
         // "Impending 3—{2}{U}{U}"
         let kw2 = Keyword::from_str("Impending 3\u{2014}{2}{U}{U}").unwrap();

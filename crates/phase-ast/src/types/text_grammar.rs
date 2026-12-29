@@ -507,12 +507,6 @@ fn takes_es_plural(word: &str) -> bool {
 
 // --- from parser/oracle_nom/target.rs ---
 
-/// Parse the dash between a keyword's count and its cost ("Awaken 3—{5}{W}"),
-/// typed as an em dash or in ASCII, with any spaces around it.
-pub fn parse_dash_separator(input: &str) -> OracleResult<'_, ()> {
-    value((), (space0, alt((tag("—"), tag("--"), tag("-"))), space0)).parse(input)
-}
-
 /// Parse a "non" prefix: "non" or "non-" followed by implicit word boundary.
 pub fn parse_non_prefix(input: &str) -> OracleResult<'_, &str> {
     alt((tag("non-"), tag("non"))).parse(input)
@@ -1505,6 +1499,12 @@ pub(crate) fn parse_enchant_player_base(input: &str) -> OracleResult<'_, TargetF
 }
 
 // --- from parser/oracle_keyword.rs ---
+
+/// Parse the dash between a keyword's count and its cost ("Awaken 3—{5}{W}"),
+/// typed as an em dash or in ASCII, with any spaces around it.
+pub fn parse_dash_separator(input: &str) -> OracleResult<'_, ()> {
+    value((), (space0, alt((tag("—"), tag("--"), tag("-"))), space0)).parse(input)
+}
 
 /// CR 702.167b: Build the typed materials filter for a Craft ability. A bare
 /// type/subtype in the materials clause matches *either* a permanent on the
