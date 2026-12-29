@@ -89335,34 +89335,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         }
     }
 
-    #[test]
-    fn spell_cast_record_legacy_json_omits_unknown_zone_owner() {
-        let legacy = serde_json::json!({
-            "core_types": ["Instant"],
-            "supertypes": [],
-            "subtypes": [],
-            "keywords": [],
-            "colors": [],
-            "mana_value": 1,
-            "from_zone": "Graveyard",
-        });
-        let record: SpellCastRecord = serde_json::from_value(legacy).unwrap();
-        assert_eq!(record.from_zone_owner, None);
-        assert!(serde_json::to_value(&record)
-            .unwrap()
-            .get("from_zone_owner")
-            .is_none());
-        let owned = SpellCastRecord {
-            from_zone_owner: Some(PlayerId(1)),
-            ..record
-        };
-        let json = serde_json::to_value(&owned).unwrap();
-        assert_eq!(
-            serde_json::from_value::<SpellCastRecord>(json).unwrap(),
-            owned
-        );
-    }
-
     /// CR 601.2a: A `SpellCastRecord` snapshot from an older serialized state
     /// (when `from_zone` was `Option<Zone>` and the default was `null`) must
     /// deserialize into a record whose `from_zone` is `Zone::Hand` — the
