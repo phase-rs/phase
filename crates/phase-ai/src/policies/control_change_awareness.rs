@@ -475,11 +475,7 @@ mod tests {
         Arc::make_mut(&mut state.objects.get_mut(&crown).unwrap().abilities)
             .push(crown_of_doom_ability());
 
-        assert_score(
-            score_activation(&state, crown),
-            0.0,
-            "control_change_ok",
-        );
+        assert_score(score_activation(&state, crown), 0.0, "control_change_ok");
     }
 
     #[test]

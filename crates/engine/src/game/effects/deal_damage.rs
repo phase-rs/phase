@@ -9449,8 +9449,7 @@ fn collect_matching_players(
                     // damage population CAN name it — read through the
                     // shared lookup.
                     PlayerFilter::SourceOwner => {
-                        super::source_owner_of(state, source_id)
-                            .is_some_and(|owner| owner == p.id)
+                        super::source_owner_of(state, source_id).is_some_and(|owner| owner == p.id)
                     }
                     // CR 109.4 + CR 108.3 + CR 601.2a + CR 115.1: the parent-object-target
                     // anchors, the declared-player-target anchor, the resolution-scoped
@@ -9898,10 +9897,8 @@ fn collect_each_player_damage<'a>(
                     // source's owner resolves with no ability.targets, so a
                     // damage population CAN name it — read through the
                     // shared lookup.
-                    PlayerFilter::SourceOwner => {
-                        super::source_owner_of(state, ability.source_id)
-                            .is_some_and(|owner| owner == p.id)
-                    }
+                    PlayerFilter::SourceOwner => super::source_owner_of(state, ability.source_id)
+                        .is_some_and(|owner| owner == p.id),
                     // CR 109.4 + CR 108.3 + CR 601.2a + CR 115.1: the parent-object-target
                     // anchors, the declared-player-target anchor, the resolution-scoped
                     // chosen-player anchor and the unlatched granter caster have no

@@ -43378,8 +43378,9 @@ fn scoped_player_matches_filter(
         // lookup. Unlike the parent-target anchors below, this needs no
         // ability.targets, so it resolves here instead of failing
         // closed. Uses the source object, never the rebound controller.
-        PlayerFilter::SourceOwner => source_owner_of(state, ability.source_id)
-            .is_some_and(|owner| owner == candidate),
+        PlayerFilter::SourceOwner => {
+            source_owner_of(state, ability.source_id).is_some_and(|owner| owner == candidate)
+        }
         PlayerFilter::OpponentLostLife => {
             crate::game::players::is_opponent(state, controller, candidate)
                 && state
