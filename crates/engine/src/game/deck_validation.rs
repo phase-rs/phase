@@ -2453,11 +2453,6 @@ fn evaluate_brawl(
         }
     }
 
-    // CR 702.139a/b + CR 903.11a: match `quick_brawl_check` (via
-    // `quick_commander_check`) by enforcing companion count, condition, and
-    // color identity on the full Brawl / Historic Brawl validator too.
-    validate_commander_companion(db, request, format_rules, &mut reasons);
-
     CompatibilityCheck {
         compatible: reasons.is_empty(),
         reasons,
@@ -3770,9 +3765,10 @@ fn quick_commander_check(
     // CR 702.139b: A companion is outside the Commander starting deck. Check
     // its format legality separately without contributing to the starting
     // deck's size or singleton count.
+    let companion_legality_format = legality_format.filter(|_| rules.enforce_card_legality);
     for name in &request.companion {
         // CR 903.13e: as above — no legality table, nothing to check.
-        let Some(legality_format) = legality_format else {
+        let Some(legality_format) = companion_legality_format else {
             break;
         };
         match db.legality_status(name, legality_format) {
@@ -10174,30 +10170,52 @@ mod tests {
             }
         });
         let db = CardDatabase::from_json_str(&json.to_string()).unwrap();
-        let request = DeckCompatibilityRequest {
-            main_deck: expand("Plains", 59),
-            commander: vec!["Legal Commander".to_string()],
-            companion: vec!["Gyruda, Doom of Depths".to_string()],
-            selected_format: Some(SelectedFormat::Tag(GameFormat::HistoricBrawl)),
-            player_count: default_player_count(),
-            ..Default::default()
-        };
+        for (format, main_count) in [(GameFormat::Brawl, 59), (GameFormat::HistoricBrawl, 99)] {
+            let request = DeckCompatibilityRequest {
+                main_deck: expand("Plains", main_count),
+                commander: vec!["Legal Commander".to_string()],
+                companion: vec!["Gyruda, Doom of Depths".to_string()],
+                selected_format: Some(SelectedFormat::Tag(format)),
+                player_count: default_player_count(),
+                ..Default::default()
+            };
 
-        let full = evaluate_deck_compatibility(&db, &request);
-        assert_eq!(full.selected_format_compatible, Some(false));
-        assert!(full
-            .selected_format_reasons
-            .iter()
-            .any(|r| r.contains("Gyruda, Doom of Depths") && r.contains("not a legal companion")));
+            let full = evaluate_deck_compatibility(&db, &request);
+            assert_eq!(full.selected_format_compatible, Some(false), "{format:?}");
+            let full_companion_reasons: Vec<_> = full
+                .selected_format_reasons
+                .iter()
+                .filter(|r| {
+                    r.contains("Gyruda, Doom of Depths") && r.contains("not a legal companion")
+                })
+                .collect();
+            assert_eq!(
+                full_companion_reasons.len(),
+                1,
+                "{format:?}: expected exactly one companion reason, got {:?}",
+                full.selected_format_reasons
+            );
 
-        let summary = evaluate_deck_compatibility(
-            &db,
-            &DeckCompatibilityRequest {
-                summary_only: true,
-                ..request
-            },
-        );
-        assert_eq!(summary.selected_format_compatible, Some(false));
+            let summary = evaluate_deck_compatibility(
+                &db,
+                &DeckCompatibilityRequest {
+                    summary_only: true,
+                    ..request
+                },
+            );
+            assert_eq!(
+                summary.selected_format_compatible,
+                Some(false),
+                "{format:?}"
+            );
+            assert!(
+                summary.selected_format_reasons.iter().any(|r| {
+                    r.contains("Gyruda, Doom of Depths") && r.contains("not a legal companion")
+                }),
+                "{format:?}: summary reasons did not report companion rejection: {:?}",
+                summary.selected_format_reasons
+            );
+        }
     }
 
     #[test]
