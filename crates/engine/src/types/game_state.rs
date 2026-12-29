@@ -31526,20 +31526,6 @@ pub enum NamedChoicePurpose {
 /// `phase_ast::types::ability::UnlessPaymentKind`.
 pub use crate::types::ability::UnlessPaymentKind;
 
-// clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
-// `GameState`; the stack budget that matters is the `GameState` ceiling in
-// `types/game_state_size.rs`, and this enum's inline size is already inside
-// that measurement. Measured on x86_64-pc-windows-msvc at `nightly-2026-04-19`
-// after the exert-as-cost / manual-activation-payment merge: `WaitingFor` is
-// 1,672 B, set by its largest variant `NamedChoice` (dominated by
-// `NamedChoiceSource`, 1,600 B), against roughly 1,456 B for `ChooseOneOfBranch`
-// (each variant measured as a tuple of its fields). These numbers drift with
-// every field change; the `GameState` ceiling is the gate, not this comment.
-// Boxing the cold `OpponentGuess.owner` earlier removed the previous outlier.
-// Boxing the next-largest variant only moves the outlier down and puts an
-// allocation on every common prompt without reducing the inline size any
-// `GameState` pays for. Follows the documented allows on `StackEntryKind`,
-// `Effect` and `CastingPermission`.
 /// CR 700.2a-b: Why a mode of a modal spell or ability cannot be chosen at a
 /// `ModeChoice` or `AbilityModeChoice` prompt.
 ///
@@ -31610,6 +31596,20 @@ impl UnavailableMode {
     }
 }
 
+// clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
+// `GameState`; the stack budget that matters is the `GameState` ceiling in
+// `types/game_state_size.rs`, and this enum's inline size is already inside
+// that measurement. Measured on x86_64-pc-windows-msvc at `nightly-2026-04-19`
+// after the exert-as-cost / manual-activation-payment merge: `WaitingFor` is
+// 1,672 B, set by its largest variant `NamedChoice` (dominated by
+// `NamedChoiceSource`, 1,600 B), against roughly 1,456 B for `ChooseOneOfBranch`
+// (each variant measured as a tuple of its fields). These numbers drift with
+// every field change; the `GameState` ceiling is the gate, not this comment.
+// Boxing the cold `OpponentGuess.owner` earlier removed the previous outlier.
+// Boxing the next-largest variant only moves the outlier down and puts an
+// allocation on every common prompt without reducing the inline size any
+// `GameState` pays for. Follows the documented allows on `StackEntryKind`,
+// `Effect` and `CastingPermission`.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]

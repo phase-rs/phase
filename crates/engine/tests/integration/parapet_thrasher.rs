@@ -552,9 +552,9 @@ fn mixed_no_legal_target_and_already_chosen_reasons_in_one_prompt() {
     assert_priority_with_stack(&runner, 2);
 }
 
-/// CR 700.2: When a mode is BOTH previously chosen this turn AND lacks a legal
-/// target on the next firing, `AlreadyChosen` takes precedence over
-/// `NoLegalTarget`.
+/// Display precedence (an engine convention, no CR rule orders the reasons): when
+/// a mode is BOTH previously chosen this turn AND lacks a legal target on the next
+/// firing, `AlreadyChosen` takes precedence over `NoLegalTarget`.
 #[test]
 fn already_chosen_takes_precedence_over_no_legal_target() {
     let mut scenario = board();
@@ -591,7 +591,7 @@ fn already_chosen_takes_precedence_over_no_legal_target() {
     assert_eq!(
         unavailable_modes(&runner, parapet),
         &[UnavailableMode::already_chosen(DESTROY)],
-        "CR 700.2: AlreadyChosen must take precedence over NoLegalTarget when both apply"
+        "AlreadyChosen is reported ahead of NoLegalTarget when both apply"
     );
     select_mode(&mut runner, parapet, BURN);
     assert_priority_with_stack(&runner, 2);
