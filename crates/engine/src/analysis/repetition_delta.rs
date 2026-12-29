@@ -1001,6 +1001,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_trigger_construction_priority_recipient,
         active_accepted_triggered_mana_node,
         mana_subresolution_depth,
+        unasked_mana_tail,
         // A debug witness reset at action entry, never part of state equality.
         trigger_construction_finisher_ran_this_action: _,
         // Execution-local: `resolve_chain_body` sets it for one step and restores it after.
@@ -1154,7 +1155,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         last_discover_value, cost_payment_failed_flag, current_triggered_mana_override,
         pending_cost_move_resume, pending_deferred_life_cost_resume, pending_triggered_mana_resume,
         pending_trigger_construction_priority_recipient, active_accepted_triggered_mana_node,
-        mana_subresolution_depth, pending_discard_for_cost, pending_cast,
+        mana_subresolution_depth, unasked_mana_tail, pending_discard_for_cost, pending_cast,
         legacy_unrouted_pending_casts, in_flight_spell_trigger_carrier, announcement_event_scope,
         planar_deck, planar_controller, scheme_deck, archenemy, horde_wave_remaining,
         horde_wave_nontokens_remaining, horde_turn_index, horde_postcombat_activation_queue,

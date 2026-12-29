@@ -4000,7 +4000,8 @@ pub(super) struct BegunManaAbilityRoot<'a> {
 ///    `ManaTriggerFixedPointResume::Parent` with no parked cost move (it does
 ///    not fall through to the live prompt);
 /// 2. a parked cost move: that predicate also requires the live wait to be a
-///    `WaitingFor::ReplacementChoice`; this walk only requires
+///    `WaitingFor::ReplacementChoice`, or any wait but `Priority` once the ability
+///    has added its mana; this walk only requires
 ///    `PendingCostMoveResume::ManaAbilityPayment`;
 /// 3. a deferred life payment (`DeferredLifeCostResume::ManaRoot`) is a
 ///    carrier for this walk only;
