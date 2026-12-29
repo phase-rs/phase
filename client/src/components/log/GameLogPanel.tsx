@@ -278,7 +278,11 @@ export function GameLogPanel() {
   return (
         <aside
           data-game-log-panel=""
-          onKeyDown={keepActivationKeysLocal}
+          onKeyDown={(event) => {
+            // A held Enter presses a control once, also one that was clicked first.
+            if (event.repeat && event.key === "Enter") event.preventDefault();
+            keepActivationKeysLocal(event);
+          }}
           onScroll={handleScroll}
           role="region"
           aria-label={t("log.panelLabel")}

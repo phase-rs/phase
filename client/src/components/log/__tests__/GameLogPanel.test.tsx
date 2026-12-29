@@ -779,6 +779,23 @@ describe("GameLogPanel", () => {
     }
   });
 
+  it("activates a clicked log control once while Enter is held", async () => {
+    const user = userEvent.setup();
+    const gameState = buildGameState({ waiting_for: buildPriorityWaitingFor() });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, gameMode: "ai", logHistory: [] });
+    render(<LogPanelWithShortcuts />);
+    const details = screen.getByRole("button", { name: "Details" });
+    await user.click(details);
+    expect(details).toHaveFocus();
+
+    // The browser clicks the button for every Enter keydown that isn't prevented.
+    const press = (repeat: boolean) => fireEvent.keyDown(details, { key: "Enter", code: "Enter", repeat });
+    expect(press(false)).toBe(true);
+    expect(press(true)).toBe(false);
+    fireEvent.keyUp(details, { key: "Enter", code: "Enter" });
+    expect(press(false)).toBe(true);
+  });
+
   it("copies filtered entries with their translated context and announces success", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
