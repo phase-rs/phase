@@ -52908,12 +52908,12 @@ fn durational_this_turn_same_chain_cast_stays_lingering() {
     );
 }
 
-/// CR 608.2g + CR 607.2a (gate-exclusion shape; pre-existing engine lowering,
-/// out of scope): linked-exile "from among cards exiled with it" is not the
-/// bare same-chain-exile class because no prior clause of the trigger chain
-/// exiled the cards; current lowering stays lingering.
+/// CR 608.2g + CR 607.2a: a paid "from among cards exiled with it" cast that
+/// states no duration is made as the trigger resolves, from the source's linked
+/// exile. No prior clause of the trigger chain exiled the cards, so this is not
+/// the bare same-chain-exile class.
 #[test]
-fn linked_exile_paid_cast_stays_lingering() {
+fn linked_exile_paid_cast_without_duration_is_during_resolution() {
     let kylox = parse_oracle_text(
         "Collect evidence 6: This Vehicle becomes an artifact creature until end of turn.\nWhenever this Vehicle attacks, you may cast an instant or sorcery spell from among cards exiled with it. If that spell would be put into a graveyard, put it on the bottom of its owner's library instead.\nCrew 2",
         "Kylox's Voltstrider",
@@ -52947,13 +52947,13 @@ fn linked_exile_paid_cast_stays_lingering() {
     };
     assert_eq!(
         *driver,
-        CastFromZoneDriver::PER_OBJECT_LINGERING,
-        "Kylox's Voltstrider: gate-exclusion shape — current lingering lowering stays"
+        CastFromZoneDriver::DuringResolution,
+        "Kylox's Voltstrider: no stated duration, so the cast happens during resolution"
     );
     assert!(!*without_paying_mana_cost, "Kylox's Voltstrider: paid cast");
     assert!(
         cast.optional,
-        "Kylox's Voltstrider: gate-exclusion shape — optional stays true"
+        "Kylox's Voltstrider: the attack trigger's \"you may\" keeps the cast optional"
     );
     assert!(
         target.references_exiled_by_source(),
