@@ -3,75 +3,145 @@
 //! face down. Then you may cast a Hero or noncreature spell from among cards
 //! exiled with Scarlet Witch without paying its mana cost."
 //!
-//! CR 406.3: a player instructed to look at cards and then exile them face down
-//! may continue to look at them. The look-then-exile fold keeps the
-//! controller's look via a conceal on the just-published exiled set — without
-//! it the cards are redacted even from their controller. Scope: look access
-//! only. This test declines the trailing cast offer; accepted-cast
-//! resolution-time selection (one eligible spell onto the stack during
-//! resolution, CR 608.2g) is a separate pre-existing defect, still open.
+//! CR 406.3 + CR 608.2g: the look-then-exile-then-cast chain. The look latches
+//! so the controller keeps examining the face-down exiles; the cast tail
+//! offers exactly one card from the source's LIVE pile as the trigger
+//! resolves, and the picked spell lands on the stack above the still-resolving
+//! trigger. Rows:
+//!
+//! (V1) First hit, accept: the offer is exactly {Bolt, Shock} with the
+//!      exactly-one tail (count 1, up_to); picking Bolt puts [trigger, Bolt]
+//!      on the stack; post-resolution P1 is at 14 and Shock sits grantless
+//!      in exile — no lingering permission is written.
+//! (V2) Sorcery leg: Divination + Bolt top the library; picking the
+//!      sorcery puts [trigger, Divination] on the stack and P0's hand
+//!      grows by 2 (R120).
+//! (V3) Two hits, cross-resolution pile: hit 1 exiles Bolt + Shock and casts
+//!      Shock; hit 2 exiles two lands and offers exactly {Bolt}; declining
+//!      leaves the pile intact.
+//! (V4) Control change: P1's hit offers exactly P1's exiles (P0's stay
+//!      P1-blind); the mirror re-offers exactly P0's exiles (P1's stay
+//!      P0-blind) and exiles nothing new from P0's empty library.
+//! (V5) Two Scarlets: each trigger's offer is scoped to its own source's
+//!      pile (R26/R93).
+//! (V6) Declines and the empty library: an empty pick, an optional decline,
+//!      and a hit with an empty library all cast nothing.
+//! (V10) Optionals through the pick: a free X spell casts with X=0 (Blaze),
+//!      and kicker stays payable through the pick (Into the Roil).
+//!
+//! All Scarlets here are non-legendary stand-ins (no `.as_legendary()` —
+//! B40): V5 fields two copies, so the legend rule must never engage.
 
+use engine::game::casting::spell_objects_available_to_cast;
+use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::game::visibility::filter_state_for_viewer;
-use engine::types::ability::{CastingPermission, ExileGrantCostProvenance};
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{ExileLinkKind, WaitingFor};
+use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
-use engine::types::ObjectId;
 
 use super::rules::run_combat;
 use crate::support::shared_card_db;
 
 const SCARLET_ORACLE: &str = "Flying\nWhenever Scarlet Witch deals combat damage to a player, look at the top two cards of your library, then exile them face down. Then you may cast a Hero or noncreature spell from among cards exiled with Scarlet Witch without paying its mana cost.";
 
-fn top_ids(
-    runner: &GameRunner,
-    player: engine::types::player::PlayerId,
-    n: usize,
-) -> Vec<ObjectId> {
-    runner.state().players[player.0 as usize]
-        .library
-        .iter()
-        .take(n)
-        .copied()
-        .collect()
+/// Re-seat `ids` (top-first) above everything else in `player`'s library.
+///
+/// `add_real_card` appends to the library bottom while the `_top` land pushes
+/// prepend, so a stack with real spells above stocked lands needs one setup
+/// re-seat. Setup scaffolding only: every caller asserts the re-seated order
+/// through a setup guard before attacking.
+fn reseat_library_top(runner: &mut GameRunner, player: PlayerId, ids: &[ObjectId]) {
+    for id in ids {
+        runner.state_mut().players[player.0 as usize]
+            .library
+            .retain(|kept| kept != id);
+    }
+    for id in ids.iter().rev() {
+        runner.state_mut().players[player.0 as usize]
+            .library
+            .push_front(*id);
+    }
 }
 
-#[test]
-fn scarlet_witch_exile_keeps_controller_look_but_hides_from_opponent() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    for i in (1..=4).rev() {
-        scenario.add_card_to_library_top(P0, &format!("Lib Card {i}"));
-    }
-    let scarlet = scenario
-        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
-        .id();
-    let mut runner = scenario.build();
+/// CR 607.1c: the pile's live membership — links the source still holds whose
+/// card is still in exile. A cast-away link (Shock resolving to the graveyard)
+/// reads stale here, exactly as the offer pool reads it.
+fn live_linked_exile_count(state: &GameState, source: ObjectId) -> usize {
+    state
+        .exile_links
+        .iter()
+        .filter(|link| link.source_id == source)
+        .filter(|link| {
+            state
+                .objects
+                .get(&link.exiled_id)
+                .is_some_and(|obj| obj.zone == Zone::Exile)
+        })
+        .count()
+}
 
-    let top_two = top_ids(&runner, P0, 2);
-    assert_eq!(top_two.len(), 2);
-
-    run_combat(&mut runner, vec![scarlet], vec![]);
-    let mut declined = 0;
+/// Drive Scarlet's trigger from wherever `run_combat` left it to the cast
+/// offer: order triggers, pass priority through the exile + conceal steps,
+/// accept the `OptionalEffectChoice`, and return with the `EffectZoneChoice`
+/// current. Panics on any other prompt — no silent prompt is ever skipped.
+fn accept_scarlet_offer(runner: &mut GameRunner, player: PlayerId, scarlet: ObjectId) {
     for _ in 0..96 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::OrderTriggers { triggers, .. } => {
-                let order: Vec<usize> = (0..triggers.len()).collect();
-                runner
-                    .act(GameAction::OrderTriggers { order })
-                    .expect("order triggers");
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
             }
             WaitingFor::Priority { .. } => {
                 if runner.state().stack.is_empty() {
-                    break;
+                    panic!("the trigger never reached its cast offer");
                 }
                 runner.act(GameAction::PassPriority).expect("pass priority");
             }
-            WaitingFor::OptionalEffectChoice { .. } => {
-                declined += 1;
+            WaitingFor::OptionalEffectChoice {
+                player: offer_player,
+                source_id,
+                ..
+            } => {
+                assert_eq!(offer_player, player, "the offer goes to the attacker");
+                assert_eq!(source_id, scarlet, "the offer comes from Scarlet Witch");
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept the cast");
+                return;
+            }
+            other => panic!("unexpected prompt while driving Scarlet's trigger: {other:?}"),
+        }
+    }
+    panic!("the trigger never reached its cast offer");
+}
+
+/// Drive Scarlet's trigger to the cast offer and decline it. Returns with the
+/// trigger resolved and priority current.
+fn decline_scarlet_offer(runner: &mut GameRunner, player: PlayerId, scarlet: ObjectId) {
+    for _ in 0..96 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    return;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice {
+                player: offer_player,
+                source_id,
+                ..
+            } => {
+                assert_eq!(offer_player, player, "the offer goes to the attacker");
+                assert_eq!(source_id, scarlet, "the offer comes from Scarlet Witch");
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: false })
                     .expect("decline the cast");
@@ -79,62 +149,16 @@ fn scarlet_witch_exile_keeps_controller_look_but_hides_from_opponent() {
             other => panic!("unexpected prompt while driving Scarlet's trigger: {other:?}"),
         }
     }
-    assert_eq!(declined, 1, "the optional cast was offered exactly once");
-
-    let state = runner.state();
-    for id in &top_two {
-        assert_eq!(state.objects[id].zone, Zone::Exile, "top two are exiled");
-        assert!(
-            state.objects[id].face_down,
-            "exiled cards are face down (CR 406.3)"
-        );
-        let link = state
-            .exile_links
-            .iter()
-            .find(|link| link.exiled_id == *id)
-            .expect("look link for the exiled card");
-        match &link.kind {
-            ExileLinkKind::HideawayLookable { lookers, .. } => {
-                assert!(
-                    lookers.contains(&P0),
-                    "the controller keeps the look (CR 406.3)"
-                );
-                assert!(!lookers.contains(&P1), "the opponent was never admitted");
-            }
-            other => panic!("expected a look link, got {other:?}"),
-        }
-    }
-
-    let controller_view = filter_state_for_viewer(state, P0);
-    let opponent_view = filter_state_for_viewer(state, P1);
-    for id in &top_two {
-        assert!(
-            controller_view.objects[id].display_visible_to_viewer,
-            "controller examines the exiled cards"
-        );
-        assert!(
-            !opponent_view.objects[id].display_visible_to_viewer,
-            "opponent cannot examine the exiled cards"
-        );
-    }
+    panic!("the trigger never finished resolving");
 }
 
-/// F1: on Scarlet Witch's FIRST unblocked hit the two just-exiled spells must
-/// reach the accepted cast path through the conceal step, even though the
-/// linked pile starts empty.
-///
-/// CR 406.3b: "A player may cast such a spell only if they are allowed to
-/// look at the face-down card in exile and if the resulting spell has the
-/// specified qualities." Real Lightning Bolt + Shock (noncreature spells)
-/// sit atop the controller's library. Under the standing
-/// `PER_OBJECT_LINGERING` driver (F2, still open) "reach" means the accept
-/// writes the without-paying grant on each of them — this test accepts and
-/// asserts both grants, not a resolution-time selection (which F2 covers).
-/// Concealment emits no zone moves, so a fix that only preserves the ledger
-/// or the pile read — but not the current resolution's exile batch — leaves
-/// both grants missing and fails here.
+/// V1: the first hit exiles Bolt + Shock face down, then offers exactly those
+/// two with the exactly-one tail; picking Bolt puts [trigger, Bolt] on the
+/// stack. A snapshot-bound pool fails on the offer (the trigger-time snapshot
+/// is empty on the first hit); a lingering driver fails on the stack (nothing
+/// is cast during resolution).
 #[test]
-fn scarlet_witch_first_hit_accept_grants_both_exiled_spells() {
+fn scarlet_witch_accept_casts_one_during_resolution() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -149,7 +173,19 @@ fn scarlet_witch_first_hit_accept_grants_both_exiled_spells() {
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
-    // Precondition: first hit — nothing exiled with Scarlet Witch yet.
+    // Setup guard: both spells top the library (order-free: both are exiled).
+    let top_two: Vec<ObjectId> = runner
+        .state()
+        .library_of(P0)
+        .iter()
+        .take(2)
+        .copied()
+        .collect();
+    assert_eq!(top_two.len(), 2, "two spells top the library");
+    assert!(
+        top_two.contains(&bolt) && top_two.contains(&shock),
+        "Bolt + Shock top the library"
+    );
     assert!(
         runner
             .state()
@@ -160,14 +196,665 @@ fn scarlet_witch_first_hit_accept_grants_both_exiled_spells() {
     );
 
     run_combat(&mut runner, vec![scarlet], vec![]);
-    let mut accepted = 0;
-    for _ in 0..96 {
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+
+    // The offer: exactly the two just-exiled spells, with the exactly-one tail.
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        count,
+        min_count,
+        up_to,
+        zone,
+        source_id,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0, "the offer goes to Scarlet's controller");
+    assert_eq!(source_id, scarlet, "the offer comes from Scarlet Witch");
+    assert_eq!(zone, Zone::Exile, "the offer reads the exile pile");
+    assert_eq!(
+        (count, min_count, up_to),
+        (1, 0, true),
+        "the tail enforces exactly one (up-to-one)"
+    );
+    assert_eq!(cards.len(), 2, "offer == exactly two cards");
+    assert!(
+        cards.contains(&bolt) && cards.contains(&shock),
+        "offer == exactly {{Bolt, Shock}}, got {cards:?}"
+    );
+
+    // Reach guards: both exiled face down, live-linked, P0-lookable.
+    for id in [bolt, shock] {
+        assert_eq!(
+            runner.state().objects[&id].zone,
+            Zone::Exile,
+            "both top cards are exiled"
+        );
+        assert!(
+            runner.state().objects[&id].face_down,
+            "exiled cards are face down (CR 406.3)"
+        );
+    }
+    assert_eq!(
+        live_linked_exile_count(runner.state(), scarlet),
+        2,
+        "both exiles link to Scarlet"
+    );
+    let view = filter_state_for_viewer(runner.state(), P0);
+    assert!(
+        view.objects[&bolt].display_visible_to_viewer
+            && view.objects[&shock].display_visible_to_viewer,
+        "the controller examines the exiled cards"
+    );
+    let opponent_view = filter_state_for_viewer(runner.state(), P1);
+    assert!(
+        !opponent_view.objects[&bolt].display_visible_to_viewer
+            && !opponent_view.objects[&shock].display_visible_to_viewer,
+        "the opponent cannot examine the exiled cards"
+    );
+
+    // Nothing is castable from exile yet: no lingering grant was written.
+    assert!(
+        spell_objects_available_to_cast(runner.state(), P0).is_empty(),
+        "no lingering permission precedes the pick"
+    );
+
+    // Pick Bolt, target P1: [trigger, Bolt] on the stack.
+    runner
+        .act(GameAction::SelectCards { cards: vec![bolt] })
+        .expect("pick Bolt");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!("Bolt needs a target, got {:?}", runner.state().waiting_for);
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 2, "trigger below, picked spell on top");
+    assert!(
+        matches!(&stack[0].kind, StackEntryKind::TriggeredAbility { .. })
+            && stack[0].source_id == scarlet,
+        "the still-resolving trigger stays below"
+    );
+    assert_eq!(stack[1].id, bolt, "the picked spell goes on top");
+    assert!(
+        matches!(&stack[1].kind, StackEntryKind::Spell { .. }),
+        "the pick is a spell on the stack"
+    );
+
+    // No lingering permission was written: Shock stays a plain exiled card.
+    assert!(
+        runner.state().objects[&shock]
+            .casting_permissions
+            .is_empty(),
+        "Shock carries no lingering grant"
+    );
+
+    // Post-resolution: Bolt resolved for 3 after 3 combat; Shock grantless.
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(runner.life(P1), 14, "Bolt resolved for 3 after 3 combat");
+    assert_eq!(
+        runner.state().objects[&bolt].zone,
+        Zone::Graveyard,
+        "the cast Bolt resolves to the graveyard"
+    );
+    assert_eq!(
+        runner.state().objects[&shock].zone,
+        Zone::Exile,
+        "the unpicked Shock stays exiled"
+    );
+    assert!(
+        runner.state().objects[&shock]
+            .casting_permissions
+            .is_empty(),
+        "Shock carries no lingering grant after resolution"
+    );
+}
+
+/// Park the game at the end of P0's turn, so the next two `advance_to_phase`
+/// calls reach P1's, then P0's, precombat main (CR 500.1: beginning,
+/// precombat main, combat, postcombat main, ending, in order). File-local
+/// copy of the `summon_esper_valigarmanda_9213` helper with the
+/// turn-structure cite corrected (the source's 714.3c names Saga lore
+/// counters — bleed-over from that file's Saga subject).
+fn park_for_next_p0_precombat_main(runner: &mut GameRunner) {
+    let state = runner.state_mut();
+    state.turn_number = 1;
+    state.active_player = P0;
+    state.phase = Phase::End;
+    state.priority_player = P0;
+    state.waiting_for = WaitingFor::Priority { player: P0 };
+}
+
+/// Advance to P0's next precombat main through production turn structure
+/// (untap, upkeep, draw). Verbatim copy of the
+/// `summon_esper_valigarmanda_9213` helper: P1 attacks with nothing on the
+/// way through. Every library that draws on this path is seeded with a
+/// draw-filler land (B42) — an empty draw would eliminate the drawer
+/// (CR 704.5b), not merely pass.
+fn to_next_p0_precombat_main(runner: &mut GameRunner) {
+    park_for_next_p0_precombat_main(runner);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    runner.pass_both_players();
+    for _ in 0..4 {
+        runner.advance_to_phase(Phase::PreCombatMain);
+        if runner.state().active_player == P0 && runner.state().phase == Phase::PreCombatMain {
+            return;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("P1 does not attack");
+            }
+            _ => panic!("next P0 main stopped at {:?}", runner.state().waiting_for),
+        }
+    }
+    panic!("next P0 main was not reached");
+}
+
+/// P1 attacks with one creature, unblocked: the local combat driver for P1's
+/// hit (the shared `run_combat` hardcodes P1 as the defender). Darksteel
+/// shape, minus the `active_player` surgery — production turn structure makes
+/// P1 active on this path.
+fn run_p1_combat(runner: &mut GameRunner, attacker: ObjectId) {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P0))])
+        .expect("declare attackers");
+    for _ in 0..8 {
+        if runner.waiting_for_kind() == "DeclareBlockers" {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority into the declare-blockers step");
+    }
+    runner.declare_blockers(&[]).expect("declare blockers");
+    runner.combat_damage();
+}
+
+/// V3: hit 1 exiles Bolt + Shock and casts Shock; hit 2 exiles two lands and
+/// offers exactly {Bolt} from the cross-resolution pile; declining the second
+/// offer leaves the pile intact. A batch-only pool fails on hit 2 (Bolt is
+/// not in hit 2's batch); a gods-eye pool fails on the lands.
+#[test]
+fn scarlet_second_hit_offers_prior_pile() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // Lands first (each `_top` push prepends), then the spells (real cards
+    // append), then one re-seat: final stack top-to-bottom is
+    // [Bolt, Shock, LandDrawn, LandA, LandB].
+    let land_b = scenario.add_land_to_library_top(P0, "V3 Land B").id();
+    let land_a = scenario.add_land_to_library_top(P0, "V3 Land A").id();
+    let land_drawn = scenario.add_land_to_library_top(P0, "V3 Land Drawn").id();
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    // P1's draw-filler (B42): P1 draws during the turn advance below.
+    scenario.add_land_to_library_top(P1, "V3 P1 Draw");
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    reseat_library_top(&mut runner, P0, &[bolt, shock]);
+
+    // Setup guard: the exact stack, top-first.
+    let stack_order: Vec<ObjectId> = runner.state().library_of(P0).iter().copied().collect();
+    assert_eq!(
+        stack_order,
+        vec![bolt, shock, land_drawn, land_a, land_b],
+        "library stacks [Bolt, Shock, LandDrawn, LandA, LandB]"
+    );
+
+    // Hit 1: offer {Bolt, Shock}, cast Shock at P1.
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the hit-1 cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2, "hit-1 offer == exactly two cards");
+    assert!(
+        cards.contains(&bolt) && cards.contains(&shock),
+        "hit-1 offer == exactly {{Bolt, Shock}}, got {cards:?}"
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![shock] })
+        .expect("pick Shock");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!("Shock needs a target, got {:?}", runner.state().waiting_for);
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "hit 1 resolves to an empty stack"
+    );
+    // 3 combat + 2 Shock.
+    assert_eq!(runner.life(P1), 15, "Shock resolved for 2 after 3 combat");
+    assert_eq!(
+        runner.state().objects[&shock].zone,
+        Zone::Graveyard,
+        "the cast Shock resolves to the graveyard"
+    );
+    assert_eq!(
+        runner.state().objects[&bolt].zone,
+        Zone::Exile,
+        "the unpicked Bolt stays exiled"
+    );
+    assert_eq!(
+        live_linked_exile_count(runner.state(), scarlet),
+        1,
+        "Shock's link reads stale after it left exile"
+    );
+
+    // Advance: P0's draw consumes LandDrawn; P1's draw consumes its filler.
+    to_next_p0_precombat_main(&mut runner);
+    let top_two: Vec<ObjectId> = runner
+        .state()
+        .library_of(P0)
+        .iter()
+        .take(2)
+        .copied()
+        .collect();
+    assert_eq!(
+        top_two,
+        vec![land_a, land_b],
+        "hit-2 top is LandA + LandB after the draw"
+    );
+
+    // Hit 2: two lands exiled; the offer is exactly {Bolt}.
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the hit-2 cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards, vec![bolt], "hit-2 offer == exactly {{Bolt}}");
+    assert_eq!(
+        live_linked_exile_count(runner.state(), scarlet),
+        3,
+        "Bolt + two lands live-linked"
+    );
+
+    // Decline at the pick: the pile stays intact.
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("decline the pick");
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "hit 2 resolves to an empty stack"
+    );
+    for id in [bolt, land_a, land_b] {
+        assert_eq!(
+            runner.state().objects[&id].zone,
+            Zone::Exile,
+            "the declined pile stays exiled"
+        );
+    }
+    assert_eq!(
+        live_linked_exile_count(runner.state(), scarlet),
+        3,
+        "the declined pile stays linked"
+    );
+}
+
+/// V4: Scarlet changes controllers mid-game. P1's hit offers exactly P1's
+/// exiles (P0's stay P1-blind); after the mirror surgery P0's hit offers
+/// exactly P0's exiles (P1's stay P0-blind) and exiles nothing new from P0's
+/// empty library. A look-blind pool fails both offers; a batch-bound pool
+/// fails the mirror (nothing was exiled that resolution).
+#[test]
+fn scarlet_control_change_excludes_unlookable() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // P0: [Bolt, Shock, MirrorDraw] — the filler sits beneath the spells and
+    // is consumed by P0's mirror-advance draw (B42), so P0's library is empty
+    // at the mirror and the trigger exiles nothing new.
+    scenario.add_land_to_library_top(P0, "V4 Mirror Draw");
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    // P1: [DrawFiller, Divination, Opt] — the filler is pushed last so it
+    // sits on top and is consumed by P1's first draw.
+    let divination = scenario.add_real_card(P1, "Divination", Zone::Library, db);
+    let opt = scenario.add_real_card(P1, "Opt", Zone::Library, db);
+    scenario.add_land_to_library_top(P1, "V4 P1 Draw");
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    reseat_library_top(&mut runner, P0, &[bolt, shock]);
+
+    // Setup guards: the exact stacks, top-first.
+    let p0_stack: Vec<ObjectId> = runner.state().library_of(P0).iter().copied().collect();
+    assert_eq!(p0_stack.len(), 3, "P0 stacks two spells over one filler");
+    assert_eq!(&p0_stack[0..2], &[bolt, shock], "Bolt + Shock top P0");
+    let p1_stack: Vec<ObjectId> = runner.state().library_of(P1).iter().copied().collect();
+    assert_eq!(p1_stack.len(), 3, "P1 stacks one filler over two spells");
+    assert_eq!(
+        &p1_stack[1..3],
+        &[divination, opt],
+        "Divination + Opt sit under P1's filler"
+    );
+
+    // Hit 1 (P0): exile Bolt + Shock, decline the offer; the pile stays intact.
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    decline_scarlet_offer(&mut runner, P0, scarlet);
+    assert_eq!(
+        live_linked_exile_count(runner.state(), scarlet),
+        2,
+        "hit 1 links Bolt + Shock"
+    );
+
+    // Control change, then P1's next precombat main through production turn
+    // structure: P1's untap frees Scarlet, sickness clears (control predates
+    // P1's turn), and P1's draw consumes the filler.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&scarlet)
+        .unwrap()
+        .controller = P1;
+    park_for_next_p0_precombat_main(&mut runner);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    runner.pass_both_players();
+    assert_eq!(runner.state().active_player, P1, "P1's turn begins");
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    let p1_top: Vec<ObjectId> = runner.state().library_of(P1).iter().copied().collect();
+    assert_eq!(
+        p1_top,
+        vec![divination, opt],
+        "P1's draw consumed the filler"
+    );
+    assert!(
+        !runner.state().objects[&scarlet].tapped,
+        "P1's untap frees Scarlet"
+    );
+
+    // P1's hit: exiles Divination + Opt; the offer is exactly those two —
+    // P0's Bolt + Shock are P1-blind and excluded.
+    run_p1_combat(&mut runner, scarlet);
+    accept_scarlet_offer(&mut runner, P1, scarlet);
+    let WaitingFor::EffectZoneChoice { player, cards, .. } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected P1's cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P1, "the offer goes to P1");
+    assert_eq!(cards.len(), 2, "P1's offer == exactly two cards");
+    assert!(
+        cards.contains(&divination) && cards.contains(&opt),
+        "P1's offer == exactly {{Divination, Opt}}, got {cards:?}"
+    );
+    assert_eq!(
+        live_linked_exile_count(runner.state(), scarlet),
+        4,
+        "both hits link to the same source"
+    );
+    // Reach guard: P0's exiles stay linked but P1-blind; P1's are P1-seen.
+    let p1_view = filter_state_for_viewer(runner.state(), P1);
+    assert!(
+        !p1_view.objects[&bolt].display_visible_to_viewer
+            && !p1_view.objects[&shock].display_visible_to_viewer,
+        "P1 cannot examine P0's exiles"
+    );
+    assert!(
+        p1_view.objects[&divination].display_visible_to_viewer
+            && p1_view.objects[&opt].display_visible_to_viewer,
+        "P1 examines P1's own exiles"
+    );
+    // Decline at the pick: both piles stay intact.
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("decline the pick");
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        live_linked_exile_count(runner.state(), scarlet),
+        4,
+        "the declined piles stay linked"
+    );
+
+    // Mirror: control back to P0, then P0's next precombat main DIRECTLY (no
+    // park — a park would route a spurious P1 turn through here). P0's draw
+    // consumes MirrorDraw, so P0's library is empty at the mirror.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&scarlet)
+        .unwrap()
+        .controller = P0;
+    for _ in 0..4 {
+        runner.advance_to_phase(Phase::PreCombatMain);
+        if runner.state().active_player == P0 && runner.state().phase == Phase::PreCombatMain {
+            break;
+        }
+    }
+    assert_eq!(runner.state().active_player, P0, "P0's turn begins");
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert!(
+        runner.state().library_of(P0).is_empty(),
+        "P0's library is empty at the mirror"
+    );
+    assert!(
+        !runner.state().objects[&scarlet].tapped,
+        "P0's untap frees Scarlet"
+    );
+
+    // Mirror hit: the trigger exiles nothing new, and the offer reads the
+    // live pile minus P1's P0-blind exiles — exactly {Bolt, Shock}.
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the mirror cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2, "mirror offer == exactly two cards");
+    assert!(
+        cards.contains(&bolt) && cards.contains(&shock),
+        "mirror offer == exactly {{Bolt, Shock}}, got {cards:?}"
+    );
+    assert_eq!(
+        live_linked_exile_count(runner.state(), scarlet),
+        4,
+        "the mirror exiled nothing new"
+    );
+
+    // The mirror offer casts: pick Bolt, target P1, [trigger, Bolt].
+    runner
+        .act(GameAction::SelectCards { cards: vec![bolt] })
+        .expect("pick Bolt");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!("Bolt needs a target, got {:?}", runner.state().waiting_for);
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 2, "trigger below, picked spell on top");
+    assert!(
+        matches!(&stack[0].kind, StackEntryKind::TriggeredAbility { .. })
+            && stack[0].source_id == scarlet,
+        "the still-resolving trigger stays below"
+    );
+    assert_eq!(stack[1].id, bolt, "the picked spell goes on top");
+}
+
+/// V2: the sorcery leg. Divination + Bolt top the library (two draw-fillers
+/// beneath feed Divination's draw, B42); picking the sorcery puts
+/// [trigger, Divination] on the stack and P0's hand grows by 2 — a sorcery
+/// is castable during resolution (R120), not only at sorcery timing.
+#[test]
+fn scarlet_witch_sorcery_casts_during_resolution() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_land_to_library_top(P0, "V2 Draw B");
+    scenario.add_land_to_library_top(P0, "V2 Draw A");
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Library, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    reseat_library_top(&mut runner, P0, &[divination, bolt]);
+
+    // Setup guard: the sorcery and Bolt top the library, fillers beneath.
+    let top_two: Vec<ObjectId> = runner
+        .state()
+        .library_of(P0)
+        .iter()
+        .take(2)
+        .copied()
+        .collect();
+    assert_eq!(
+        top_two,
+        vec![divination, bolt],
+        "Divination + Bolt top the library"
+    );
+    assert_eq!(
+        runner.state().library_of(P0).len(),
+        4,
+        "two draw-fillers sit beneath"
+    );
+    assert!(
+        runner.state().players[0].hand.is_empty(),
+        "P0's hand starts empty"
+    );
+
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2, "offer == exactly two cards");
+    assert!(
+        cards.contains(&divination) && cards.contains(&bolt),
+        "offer == exactly {{Divination, Bolt}}, got {cards:?}"
+    );
+
+    // Pick the sorcery (target-free): [trigger, Divination] on the stack.
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![divination],
+        })
+        .expect("pick Divination");
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 2, "trigger below, picked spell on top");
+    assert!(
+        matches!(&stack[0].kind, StackEntryKind::TriggeredAbility { .. })
+            && stack[0].source_id == scarlet,
+        "the still-resolving trigger stays below"
+    );
+    assert_eq!(stack[1].id, divination, "the picked spell goes on top");
+    assert!(
+        matches!(&stack[1].kind, StackEntryKind::Spell { .. }),
+        "the pick is a spell on the stack"
+    );
+
+    // Post-resolution: Divination drew 2 (R120 — sorcery timing waived).
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        2,
+        "Divination drew two cards"
+    );
+    assert_eq!(
+        runner.state().objects[&divination].zone,
+        Zone::Graveyard,
+        "the cast Divination resolves to the graveyard"
+    );
+    assert_eq!(runner.life(P1), 17, "3 combat, no burn this hit");
+}
+
+/// V5: two Scarlets attack together; each trigger's offer is scoped to its
+/// own source's pile (R26/R93). Both offers are declined at the pick, so no
+/// target steps run and nothing is cast — the offered sets alone prove the
+/// scoping, computed per-trigger from `ExileLink.source_id`, order-free.
+#[test]
+fn linked_exile_pick_scoped_to_source() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Library, db);
+    let opt = scenario.add_real_card(P0, "Opt", Zone::Library, db);
+    // Non-legendary stand-ins (B40): two copies must never see ChooseLegend.
+    let scarlet_a = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let scarlet_b = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Setup guard: all four spells stack top-first in add order.
+    let stack_order: Vec<ObjectId> = runner.state().library_of(P0).iter().copied().collect();
+    assert_eq!(
+        stack_order,
+        vec![bolt, shock, divination, opt],
+        "the library stacks [Bolt, Shock, Divination, Opt]"
+    );
+
+    run_combat(&mut runner, vec![scarlet_a, scarlet_b], vec![]);
+
+    // Resolve both triggers: accept each optional, assert the offer equals
+    // that trigger's own source pile, decline at the pick.
+    let mut offers_seen = 0;
+    for _ in 0..128 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::OrderTriggers { triggers, .. } => {
-                let order: Vec<usize> = (0..triggers.len()).collect();
-                runner
-                    .act(GameAction::OrderTriggers { order })
-                    .expect("order triggers");
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
             }
             WaitingFor::Priority { .. } => {
                 if runner.state().stack.is_empty() {
@@ -178,54 +865,418 @@ fn scarlet_witch_first_hit_accept_grants_both_exiled_spells() {
             WaitingFor::OptionalEffectChoice {
                 player, source_id, ..
             } => {
-                assert_eq!(player, P0, "the offer goes to Scarlet's controller");
-                assert_eq!(source_id, scarlet, "the offer comes from Scarlet Witch");
-                accepted += 1;
+                assert_eq!(player, P0, "each offer goes to the attacker");
+                assert!(
+                    source_id == scarlet_a || source_id == scarlet_b,
+                    "each offer comes from a Scarlet"
+                );
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: true })
                     .expect("accept the cast");
+                let WaitingFor::EffectZoneChoice {
+                    player: offer_player,
+                    source_id: offer_source,
+                    cards,
+                    ..
+                } = runner.state().waiting_for.clone()
+                else {
+                    panic!(
+                        "expected the cast offer, got {:?}",
+                        runner.state().waiting_for
+                    );
+                };
+                assert_eq!(offer_player, P0, "the offer goes to the attacker");
+                assert_eq!(
+                    offer_source, source_id,
+                    "the offer comes from the resolving trigger's source"
+                );
+                // The offer is exactly this source's own pile — order-free.
+                let own_pile: Vec<ObjectId> = runner
+                    .state()
+                    .exile_links
+                    .iter()
+                    .filter(|link| link.source_id == source_id)
+                    .map(|link| link.exiled_id)
+                    .collect();
+                assert_eq!(own_pile.len(), 2, "each source exiled two cards");
+                assert_eq!(cards.len(), 2, "each offer names two cards");
+                assert!(
+                    cards.iter().all(|id| own_pile.contains(id)),
+                    "offer {cards:?} == own pile {own_pile:?}"
+                );
+                offers_seen += 1;
+                runner
+                    .act(GameAction::SelectCards { cards: vec![] })
+                    .expect("decline the pick");
             }
-            other => panic!("unexpected prompt while driving Scarlet's trigger: {other:?}"),
+            other => panic!("unexpected prompt while driving two Scarlets: {other:?}"),
         }
     }
-    assert_eq!(accepted, 1, "the optional cast was offered exactly once");
+    assert_eq!(offers_seen, 2, "both triggers offered");
+    assert!(runner.state().stack.is_empty(), "both triggers resolved");
+
+    // Nothing was cast: all four stay exiled, two per source.
+    for id in [bolt, shock, divination, opt] {
+        assert_eq!(
+            runner.state().objects[&id].zone,
+            Zone::Exile,
+            "nothing was cast"
+        );
+        assert!(
+            runner.state().objects[&id].casting_permissions.is_empty(),
+            "no lingering grants were written"
+        );
+    }
+    assert_eq!(
+        live_linked_exile_count(runner.state(), scarlet_a)
+            + live_linked_exile_count(runner.state(), scarlet_b),
+        4,
+        "four live links across the two piles"
+    );
+}
+
+/// Build a V1-shaped board: Scarlet plus Bolt + Shock topping P0's library.
+/// Fresh per leg — no board is shared across legs.
+fn v1_shaped_board(
+    db: &'static engine::database::card_db::CardDatabase,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    (runner, scarlet, bolt, shock)
+}
+
+/// V6 (legs 1–2): declining casts nothing. An empty pick at the offer and an
+/// optional decline both end with an empty stack, priority, zero grants, and
+/// both spells still exiled. Today's accept path grants (no offer exists),
+/// so both legs fail on the base.
+#[test]
+fn scarlet_witch_declines_cast_nothing() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    // Leg 1: accept the optional, then pick nothing at the offer.
+    let (mut runner, scarlet, bolt, shock) = v1_shaped_board(db);
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2, "the offer opens before the empty pick");
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("decline the pick");
+    runner.advance_until_stack_empty();
     assert!(
         runner.state().stack.is_empty(),
-        "resolution returns to an empty stack"
+        "the empty pick resolves to an empty stack"
     );
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "resolution returns to priority after acceptance"
+        "priority is current after the empty pick"
     );
-
-    let state = runner.state();
     for id in [bolt, shock] {
         assert_eq!(
-            state.objects[&id].zone,
+            runner.state().objects[&id].zone,
             Zone::Exile,
-            "both top cards are exiled"
+            "the declined spells stay exiled"
         );
         assert!(
-            state.objects[&id].face_down,
-            "exiled cards are face down (CR 406.3)"
-        );
-        assert!(
-            state.objects[&id]
-                .casting_permissions
-                .iter()
-                .any(|permission| matches!(
-                    permission,
-                    CastingPermission::ExileWithAltCost {
-                        cost,
-                        cost_provenance: ExileGrantCostProvenance::Alternative,
-                        granted_to: Some(grantee),
-                        source_id: Some(source),
-                        ..
-                    } if *grantee == P0
-                        && *source == scarlet
-                        && *cost == engine::types::mana::ManaCost::zero()
-                )),
-            "the existing lingering driver receives this first-hit candidate"
+            runner.state().objects[&id].casting_permissions.is_empty(),
+            "the empty pick writes no grants"
         );
     }
+
+    // Leg 2: decline the optional itself — no offer ever opens.
+    let (mut runner, scarlet, bolt, shock) = v1_shaped_board(db);
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    decline_scarlet_offer(&mut runner, P0, scarlet);
+    assert!(
+        runner.state().stack.is_empty(),
+        "the decline resolves to an empty stack"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current after the decline"
+    );
+    for id in [bolt, shock] {
+        assert_eq!(
+            runner.state().objects[&id].zone,
+            Zone::Exile,
+            "the declined spells stay exiled"
+        );
+        assert!(
+            runner.state().objects[&id].casting_permissions.is_empty(),
+            "the decline writes no grants"
+        );
+    }
+}
+
+/// V6 (leg 3): a hit with an empty library looks at nothing, links nothing,
+/// and opens no offer — the gate's empty exit. Reach-guards: the trigger
+/// resolved (3 combat damage landed), nothing is exiled, and no prompt ever
+/// names a choice.
+#[test]
+fn scarlet_witch_empty_library_hit_offers_nothing() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let _ = db;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    assert!(
+        runner.state().library_of(P0).is_empty(),
+        "P0's library starts empty"
+    );
+
+    run_combat(&mut runner, vec![scarlet], vec![]);
+
+    // Drive to quiescence: no optional and no offer may ever open.
+    for _ in 0..96 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                panic!("no offer opens on an empty library");
+            }
+            WaitingFor::EffectZoneChoice { .. } => {
+                panic!("no pick opens on an empty library");
+            }
+            other => panic!("unexpected prompt on an empty library: {other:?}"),
+        }
+    }
+    assert!(runner.state().stack.is_empty(), "the trigger resolved");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current"
+    );
+    assert_eq!(runner.life(P1), 17, "3 combat damage landed");
+    assert_eq!(
+        live_linked_exile_count(runner.state(), scarlet),
+        0,
+        "nothing was linked"
+    );
+}
+
+/// V10 (Blaze leg): an X spell cast free chooses X=0. Blaze tops the library
+/// with Shock beneath; picking Blaze targets P1 with no ChooseX step, and
+/// post-resolution P1 sits at 17 (Scarlet damage only — any X>0 would put P1
+/// below 17) with Blaze in the graveyard (R35/R46).
+#[test]
+fn scarlet_witch_free_x_spell_casts_with_x_zero() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let blaze = scenario.add_real_card(P0, "Blaze", Zone::Library, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Setup guard: Blaze on top, Shock beneath.
+    let top_two: Vec<ObjectId> = runner
+        .state()
+        .library_of(P0)
+        .iter()
+        .take(2)
+        .copied()
+        .collect();
+    assert_eq!(top_two, vec![blaze, shock], "Blaze tops the library");
+
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2, "offer == exactly two cards");
+    assert!(
+        cards.contains(&blaze) && cards.contains(&shock),
+        "offer == exactly {{Blaze, Shock}}, got {cards:?}"
+    );
+
+    // Pick Blaze: targets P1 with no ChooseX step (X=0, R35/R46).
+    runner
+        .act(GameAction::SelectCards { cards: vec![blaze] })
+        .expect("pick Blaze");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "Blaze needs a target (X defaults to 0), got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 2, "trigger below, picked spell on top");
+    assert_eq!(stack[1].id, blaze, "the picked spell goes on top");
+
+    // Post-resolution: X=0 dealt nothing; Scarlet's 3 is the only damage.
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(runner.life(P1), 17, "Scarlet damage only — X was 0");
+    assert_eq!(
+        runner.state().objects[&blaze].zone,
+        Zone::Graveyard,
+        "Blaze resolves to the graveyard"
+    );
+}
+
+/// V10 (Roil leg): kicker stays payable through the pick. Into the Roil +
+/// Shock top the library (one filler beneath feeds the kicked draw, B42);
+/// P1 fields a vanilla Bear as the bounce target and P0's pool holds {1}{U}.
+/// Picking Roil targets the Bear, elects kicker, and pays it: post-resolution
+/// the Bear sits in P1's hand and P0's hand grew by 1 (the kicked draw).
+#[test]
+fn scarlet_witch_kicker_payable_through_the_pick() {
+    use engine::types::mana::{ManaType, ManaUnit};
+
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_land_to_library_top(P0, "V10 Roil Draw");
+    let roil = scenario.add_real_card(P0, "Into the Roil", Zone::Library, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let bear = scenario
+        .add_creature_from_oracle(P1, "P1 Bear", 2, 2, "")
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    reseat_library_top(&mut runner, P0, &[roil, shock]);
+
+    // Setup guards: Roil + Shock top P0's library over the draw filler.
+    let top_two: Vec<ObjectId> = runner
+        .state()
+        .library_of(P0)
+        .iter()
+        .take(2)
+        .copied()
+        .collect();
+    assert_eq!(top_two, vec![roil, shock], "Roil + Shock top the library");
+    assert_eq!(
+        runner.state().objects[&bear].zone,
+        Zone::Battlefield,
+        "the Bear starts on P1's battlefield"
+    );
+    assert!(
+        runner.state().players[0].hand.is_empty(),
+        "P0's hand starts empty"
+    );
+
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2, "offer == exactly two cards");
+    assert!(
+        cards.contains(&roil) && cards.contains(&shock),
+        "offer == exactly {{Roil, Shock}}, got {cards:?}"
+    );
+
+    // Pick Roil: target the Bear, elect kicker, pay {1}{U} from the pool.
+    runner
+        .act(GameAction::SelectCards { cards: vec![roil] })
+        .expect("pick Roil");
+    let mut kicker_elected = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Object(bear)],
+                    })
+                    .expect("target the Bear");
+            }
+            WaitingFor::OptionalCostChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalCost { index: 0 })
+                    .expect("elect kicker");
+                kicker_elected = true;
+            }
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pay kicker from the pool");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.len() == 2 => break,
+            other => panic!("unexpected prompt while casting Roil: {other:?}"),
+        }
+    }
+    assert!(kicker_elected, "kicker was elected and paid");
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 2, "trigger below, picked spell on top");
+    assert_eq!(stack[1].id, roil, "the picked spell goes on top");
+
+    // Post-resolution: the Bear bounced and the kicked draw drew 1.
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(
+        runner.state().objects[&bear].zone,
+        Zone::Hand,
+        "Roil returned the Bear to P1's hand"
+    );
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        1,
+        "the kicked Roil drew one card"
+    );
+    assert!(
+        runner.state().players[0].mana_pool.is_empty(),
+        "kicker spent the pool"
+    );
 }

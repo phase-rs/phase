@@ -3218,7 +3218,12 @@ pub enum CastMechanism {
     /// CR 608.2g: cast exactly ONE card as the granting ability resolves. The
     /// self-library-peek form ("look at the top four cards of your library. You
     /// may cast a spell from among them …"), whose private-library selection
-    /// also owns the "put the rest on the bottom" cleanup.
+    /// also owns the "put the rest on the bottom" cleanup — and the
+    /// source-linked exile form ("you may cast a Hero or noncreature spell
+    /// from among cards exiled with ~"), free or paid: cost branches in the
+    /// resume (`private_resolution_cast_request`), not the mechanism, and the
+    /// `EffectZoneChoice { count: 1, up_to: true }` tail enforces the cap of
+    /// one either way.
     SingleCardDuringResolution,
     /// CR 608.2g: exactly one card, chosen from a PRIVATE zone the resolution
     /// just revealed — the hand-bound `from among those cards` anaphor

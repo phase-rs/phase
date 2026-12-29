@@ -41826,6 +41826,15 @@ fn from_among_batch_bounds(rest: &str) -> Option<ResolutionCastWindow> {
 /// engine cannot carry. A single constant so the parser, the regression suite,
 /// and any later coverage audit all name the same gap.
 const UNREPRESENTABLE_CAST_CAP_GAP: &str = "unrepresentable_cast_cap";
+/// CR 608.2g + CR 118.9: the parser gap name for a paid plural or budgeted
+/// "from among cards exiled with ~" cast clause. The free-cast window
+/// primitive models no mana payment (`window_bounds` is filtered by
+/// `without_paying`), so stamping a window would silently fall through to a
+/// lingering grant; the clause is refused instead until a window cost channel
+/// exists. No printed card prints this shape; the nearest printed cards each
+/// carry one axis (Rod of Absorption the plural-plus-budget axis, free;
+/// Kylox's Voltstrider the paid axis, singular).
+const PAID_RESOLUTION_WINDOW_GAP: &str = "paid_resolution_window";
 
 /// CR 115.1 + CR 601.2c: The parser gap name for a cast clause that names a
 /// declared target ("cast up to one target instant card and up to one target
@@ -42264,6 +42273,25 @@ fn from_among_head(rest: &str) -> Option<&str> {
         .parse(rest)
         .ok()
         .map(|(_, head)| head)
+}
+
+/// The clause remainder following the `from among` anchor.
+///
+/// The suffix-side complement of [`from_among_head`]: a total-mana-value
+/// budget printed AFTER the anchor ("… from among cards exiled with ~ with
+/// total mana value N or less" — the numeric suffix-value form) is read from
+/// here, so a pre-anchor phrase belonging to a different instruction cannot
+/// trigger the cast-tail deferral. Consumes the anchor with the file's
+/// established `take_until` + `tag` anchor readers; the pair's remainder IS
+/// the suffix.
+fn from_among_suffix(rest: &str) -> Option<&str> {
+    pair(
+        take_until::<_, _, OracleError<'_>>("from among"),
+        tag::<_, _, OracleError<'_>>("from among"),
+    )
+    .parse(rest)
+    .ok()
+    .map(|(suffix, _)| suffix)
 }
 
 /// CR 202.3: The cross-selection running-total budget ("with total mana value 10
@@ -43907,13 +43935,15 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // the printed cap therefore stays unenforced, a known rules deviation
     // from CR 608.2c's "a spell" = one cast, exactly as on the base.
     //
-    // KNOWN RESIDUAL (pre-existing, deliberately NOT closed here): the singular
-    // members that state NO duration (Jeleva, Kylox's Voltstrider, Kaho, Tasha,
-    // Shell of the Last Kappa, Skyway Robber, Scarlet Witch) and any cap other than
-    // one still receive a per-object permission over the whole accumulated exile
-    // link with no shared budget. Their permission has no lifetime either, which is
-    // a separate defect from the cap; refusing them here would trade one silent rules
-    // error for a large coverage loss on a class this change does not touch.
+    // KNOWN RESIDUAL (narrowed): the no-duration singulars (Jeleva, Kylox's
+    // Voltstrider, Kaho, Shell of the Last Kappa, Skyway Robber, Scarlet Witch)
+    // and the free plural/budgeted now take during-resolution drivers below.
+    // What still lingers: the X-form budget (Rod of Absorption, kept by
+    // explicit naming — activation-chosen, unrepresentable in the static
+    // window), Tasha (routed elsewhere, outside this change), and the
+    // Play-mode siblings (Kiora, Mosswort, Windbrisk — unchanged). Paid
+    // plural/budgeted is refused with `paid_resolution_window`, never
+    // downgraded to an uncapped permission.
     if has_from_among_cards_exiled_with_self(rest) {
         // First try the composed type-list form ("an instant or sorcery
         // spell ...") since `parse_type_phrase_folding` doesn't handle connectors
@@ -43949,12 +43979,12 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // ("without paying its mana cost" — Idol of Endurance, Court of Locthwain)
         // stays per-object, unchanged from the base: the engine cannot elect
         // between it and a pile card's own cast-from-exile permission,
-        // and a shared group would strip the rest of the pile. Every other shape
+        // and a shared group would strip the rest of the pile. Cast shapes with
+        // NO stated duration resolve during resolution below; every other shape
         // keeps the per-object permission; see the residual above.
-        let driver = if mode == CardPlayMode::Cast
-            && !without_paying
-            && (ctx.stated_clause_duration.is_some() || clause_states_a_duration(rest))
-        {
+        let stated_duration =
+            ctx.stated_clause_duration.is_some() || clause_states_a_duration(rest);
+        let driver = if mode == CardPlayMode::Cast && !without_paying && stated_duration {
             from_among_batch_bounds(rest)
                 .and_then(|bounds| {
                     CastFromZoneDriver::for_batch_bounds(
@@ -43965,6 +43995,104 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                     )
                 })
                 .unwrap_or(CastFromZoneDriver::PER_OBJECT_LINGERING)
+        } else if mode == CardPlayMode::Cast && !stated_duration {
+            // CR 608.2g: a Cast with NO stated duration casts during resolution —
+            // exactly one card for the singular head ("a … spell" — Scarlet
+            // Witch, Jeleva, Kaho, Skyway Robber, Shell of the Last Kappa,
+            // Kylox's Voltstrider), or a source-linked window for the plural or
+            // budgeted ("any number of spells" — Forger's Foundry). Paid or free
+            // is not a mechanism split: cost branches in the resume, so Kylox
+            // rides the same single-card mechanism with
+            // `without_paying_mana_cost: false`.
+            let bounds = match from_among_batch_bounds(rest) {
+                // (a) a cap this representation cannot express at all is
+                // refused, never downgraded to an uncapped permission.
+                None => return Some(Effect::unimplemented(UNREPRESENTABLE_CAST_CAP_GAP, rest)),
+                Some(bounds) => bounds,
+            };
+            let suffix = from_among_suffix(rest);
+            let suffix_budget_anchor = suffix.is_some_and(|suffix| {
+                nom_primitives::scan_at_word_boundaries(suffix, |input| {
+                    tag::<_, _, OracleError<'_>>("with total mana value").parse(input)
+                })
+                .is_some()
+            });
+            if bounds.max_total_mv.is_some() {
+                // (b) a head-numeric total budget ("… with total mana value N
+                // or less from among …") rides the window's running-total
+                // channel — never lingering, which has no total-budget
+                // channel. A paid head budget has no window cost channel, so
+                // it is refused rather than mis-stamped.
+                if !without_paying {
+                    return Some(Effect::unimplemented(PAID_RESOLUTION_WINDOW_GAP, rest));
+                }
+                match CastFromZoneDriver::for_batch_bounds(
+                    CastMechanism::ResolutionWindow,
+                    ResolutionCastWindow {
+                        pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                        ..bounds
+                    },
+                ) {
+                    Some(driver) => driver,
+                    None => return Some(Effect::unimplemented(UNREPRESENTABLE_CAST_CAP_GAP, rest)),
+                }
+            } else if suffix_budget_anchor {
+                // (c) a suffix total budget ("… from among cards exiled with ~
+                // with total mana value N or less") is likewise window-carried
+                // when representable; an X-form (Rod of Absorption —
+                // activation-chosen, unrepresentable in the static window)
+                // keeps the lingering permission by explicit naming below.
+                match suffix.and_then(parse_from_among_total_mv_budget) {
+                    Some(budget) if !without_paying => {
+                        return Some(Effect::unimplemented(PAID_RESOLUTION_WINDOW_GAP, rest))
+                    }
+                    Some(budget) => {
+                        match CastFromZoneDriver::for_batch_bounds(
+                            CastMechanism::ResolutionWindow,
+                            ResolutionCastWindow {
+                                pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                                max_total_mv: Some(budget),
+                                ..bounds
+                            },
+                        ) {
+                            Some(driver) => driver,
+                            None => {
+                                return Some(Effect::unimplemented(
+                                    UNREPRESENTABLE_CAST_CAP_GAP,
+                                    rest,
+                                ))
+                            }
+                        }
+                    }
+                    None => CastFromZoneDriver::PER_OBJECT_LINGERING,
+                }
+            } else if bounds.is_exactly_one_cast() {
+                // (d) no budget anywhere and a singular head: cast exactly one
+                // card as the granting ability resolves.
+                match CastFromZoneDriver::for_batch_bounds(
+                    CastMechanism::SingleCardDuringResolution,
+                    bounds,
+                ) {
+                    Some(driver) => driver,
+                    None => return Some(Effect::unimplemented(UNREPRESENTABLE_CAST_CAP_GAP, rest)),
+                }
+            } else if !without_paying {
+                // (d) plural or unbounded, paid: no window cost channel exists,
+                // so refuse rather than mis-stamp.
+                return Some(Effect::unimplemented(PAID_RESOLUTION_WINDOW_GAP, rest));
+            } else {
+                // (d) plural or unbounded, free: open a source-linked window.
+                match CastFromZoneDriver::for_batch_bounds(
+                    CastMechanism::ResolutionWindow,
+                    ResolutionCastWindow {
+                        pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                        ..bounds
+                    },
+                ) {
+                    Some(driver) => driver,
+                    None => return Some(Effect::unimplemented(UNREPRESENTABLE_CAST_CAP_GAP, rest)),
+                }
+            }
         } else {
             CastFromZoneDriver::PER_OBJECT_LINGERING
         };

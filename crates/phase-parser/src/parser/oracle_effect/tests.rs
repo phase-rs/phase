@@ -67333,12 +67333,20 @@ fn cast_from_among_cards_exiled_with_self_binds_to_exiled_by_source_and_type() {
     let Effect::CastFromZone {
         target,
         without_paying_mana_cost,
+        driver,
         ..
     } = e
     else {
         panic!("expected CastFromZone, got {:?}", e);
     };
     assert!(without_paying_mana_cost);
+    // CR 608.2g: a singular no-duration head casts exactly one card as the
+    // granting ability resolves — never a lingering permission over the pile.
+    assert_eq!(
+        driver,
+        CastFromZoneDriver::DuringResolution,
+        "Jeleva's exact clause pins the during-resolution single-card driver"
+    );
     let TargetFilter::And { filters } = target else {
         panic!(
             "expected AND of typed filter + ExiledBySource, got {:?}",
@@ -67378,6 +67386,274 @@ fn cast_from_among_cards_exiled_with_self_binds_to_exiled_by_source_and_type() {
         )),
         "expected InZone(Exile) property, got {:?}",
         typed.properties
+    );
+}
+
+/// CR 608.2g + CR 107.3: Kaho's X threshold ("a spell with mana value X")
+/// survives inside the `And` as a dynamic `Cmc` leg — the freeze that turns X
+/// into a number happens at activation resolution, not here — and the
+/// no-duration singular head casts during resolution.
+#[test]
+fn kaho_mv_x_leg_survives_in_the_and_with_during_resolution_driver() {
+    let e = parse_effect(
+        "cast a spell with mana value X from among cards exiled with ~ without paying its mana cost",
+    );
+    let Effect::CastFromZone { target, driver, .. } = e else {
+        panic!("expected CastFromZone, got {:?}", e);
+    };
+    assert_eq!(
+        driver,
+        CastFromZoneDriver::DuringResolution,
+        "Kaho's no-duration singular head casts during resolution"
+    );
+    let TargetFilter::And { filters } = target else {
+        panic!(
+            "expected AND of typed filter + ExiledBySource, got {:?}",
+            target
+        );
+    };
+    assert!(
+        filters
+            .iter()
+            .any(|f| matches!(f, TargetFilter::ExiledBySource)),
+        "expected ExiledBySource leg in AND, got {:?}",
+        filters
+    );
+    let typed = filters
+        .iter()
+        .find_map(|f| match f {
+            TargetFilter::Typed(tf) => Some(tf),
+            _ => None,
+        })
+        .expect("expected typed-filter leg in AND");
+    assert!(
+        typed.properties.iter().any(|p| matches!(
+            p,
+            FilterProp::Cmc { value, .. }
+                if !matches!(value, QuantityExpr::Fixed { .. })
+        )),
+        "expected a dynamic (X) Cmc leg, got {:?}",
+        typed.properties
+    );
+}
+
+/// CR 608.2g: Skyway Robber's three-list ("an artifact, instant, or sorcery
+/// spell") keeps every member in the `Typed` leg and casts during resolution.
+#[test]
+fn skyway_three_list_casts_during_resolution() {
+    let e = parse_effect(
+        "cast an artifact, instant, or sorcery spell from among cards exiled with ~ without paying its mana cost",
+    );
+    let Effect::CastFromZone { target, driver, .. } = e else {
+        panic!("expected CastFromZone, got {:?}", e);
+    };
+    assert_eq!(
+        driver,
+        CastFromZoneDriver::DuringResolution,
+        "Skyway's no-duration singular head casts during resolution"
+    );
+    let TargetFilter::And { filters } = target else {
+        panic!(
+            "expected AND of typed filter + ExiledBySource, got {:?}",
+            target
+        );
+    };
+    let typed = filters
+        .iter()
+        .find_map(|f| match f {
+            TargetFilter::Typed(tf) => Some(tf),
+            _ => None,
+        })
+        .expect("expected typed-filter leg in AND");
+    assert!(
+        typed.type_filters.iter().any(|tf| matches!(
+            tf,
+            TypeFilter::AnyOf(types)
+                if types.contains(&TypeFilter::Artifact)
+                    && types.contains(&TypeFilter::Instant)
+                    && types.contains(&TypeFilter::Sorcery)
+        )),
+        "expected AnyOf[Artifact, Instant, Sorcery] in type_filters, got {:?}",
+        typed.type_filters
+    );
+}
+
+/// CR 608.2g: Shell of the Last Kappa's bare "a spell" carries no type legs,
+/// so the target is the bare exile anaphor — and the no-duration singular
+/// head still casts during resolution.
+#[test]
+fn shell_bare_spell_tail_casts_during_resolution() {
+    let e =
+        parse_effect("cast a spell from among cards exiled with ~ without paying its mana cost");
+    let Effect::CastFromZone { target, driver, .. } = e else {
+        panic!("expected CastFromZone, got {:?}", e);
+    };
+    assert_eq!(
+        target,
+        TargetFilter::ExiledBySource,
+        "a bare 'spell' reads no type legs, got {:?}",
+        target
+    );
+    assert_eq!(
+        driver,
+        CastFromZoneDriver::DuringResolution,
+        "Shell's no-duration singular head casts during resolution"
+    );
+}
+
+/// CR 608.2g + CR 118.9: Kylox's Voltstrider is the paid axis — a PAID
+/// no-duration singular head rides the SAME single-card during-resolution
+/// mechanism with `without_paying_mana_cost: false`. Paid or free is a resume
+/// branch, never a mechanism split: this must read `DuringResolution`, never
+/// Serpent's `SharedSingleCast` (which requires a stated duration).
+#[test]
+fn kylox_paid_singular_casts_during_resolution() {
+    let e = parse_effect("cast an instant or sorcery spell from among cards exiled with ~");
+    let Effect::CastFromZone {
+        target,
+        without_paying_mana_cost,
+        mana_spend_permission,
+        driver,
+        ..
+    } = e
+    else {
+        panic!("expected CastFromZone, got {:?}", e);
+    };
+    assert!(!without_paying_mana_cost, "Kylox pays the printed cost");
+    assert_eq!(
+        driver,
+        CastFromZoneDriver::DuringResolution,
+        "a paid no-duration singular casts during resolution, not lingering"
+    );
+    assert!(
+        mana_spend_permission.is_none(),
+        "no mana-spend rider on the bare paid head, got {:?}",
+        mana_spend_permission
+    );
+    assert!(
+        matches!(target, TargetFilter::And { .. }),
+        "expected AND of typed filter + ExiledBySource, got {:?}",
+        target
+    );
+}
+
+/// CR 608.2c + CR 611.2a: Serpent's Soul-Jar stability — a PAID head WITH a
+/// stated duration keeps the shared single-cast budget, byte-identical to the
+/// base. Only the no-duration shapes below moved.
+#[test]
+fn serpents_paid_stated_duration_keeps_shared_single_cast() {
+    let e = parse_effect("until end of turn, cast a creature spell from among cards exiled with ~");
+    let Effect::CastFromZone { driver, .. } = e else {
+        panic!("expected CastFromZone, got {:?}", e);
+    };
+    assert_eq!(
+        driver,
+        CastFromZoneDriver::LingeringPermission {
+            budget: LingeringCastBudget::SharedSingleCast,
+        },
+        "paid + stated duration keeps the shared budget"
+    );
+}
+
+/// CR 608.2c + CR 611.2a: Idol of Endurance / Court of Locthwain stability —
+/// a FREE head WITH a stated duration keeps the per-object permission,
+/// unchanged from the base. Only the no-duration shapes moved.
+#[test]
+fn free_stated_duration_casts_keep_per_object_lingering() {
+    for (label, clause) in [
+        (
+            "Idol",
+            "until end of turn, cast a creature spell from among cards exiled with ~ without paying its mana cost",
+        ),
+        (
+            "Court",
+            "until end of turn, cast a spell from among cards exiled with ~ without paying its mana cost",
+        ),
+    ] {
+        let e = parse_effect(clause);
+        let Effect::CastFromZone { driver, .. } = e else {
+            panic!("{label}: expected CastFromZone, got {:?}", e);
+        };
+        assert_eq!(
+            driver,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
+            "{label}: free + stated duration stays per-object"
+        );
+    }
+}
+
+/// CR 608.2g + CR 118.9: a paid plural ("any number of spells", no
+/// "without paying") has no window cost channel, so it is REFUSED — never
+/// mis-stamped as a window that would silently fall through to lingering.
+/// No printed card prints this shape; the refusal keeps coverage honest.
+#[test]
+fn paid_plural_from_among_is_refused_not_misstamped() {
+    let e = parse_effect("cast any number of spells from among cards exiled with ~");
+    assert!(
+        matches!(
+            e,
+            Effect::Unimplemented { ref name, .. } if name == "paid_resolution_window"
+        ),
+        "paid plural must refuse with paid_resolution_window, got {:?}",
+        e
+    );
+}
+
+/// CR 608.2g: Forger's Foundry — a FREE plural ("any number of spells") with
+/// no duration opens a source-linked window, not a lingering permission.
+#[test]
+fn forgers_free_plural_opens_a_source_linked_window() {
+    let e = parse_effect(
+        "cast any number of spells from among cards exiled with ~ without paying their mana costs",
+    );
+    let Effect::CastFromZone {
+        target,
+        without_paying_mana_cost,
+        driver,
+        ..
+    } = e
+    else {
+        panic!("expected CastFromZone, got {:?}", e);
+    };
+    assert!(without_paying_mana_cost);
+    assert!(
+        matches!(
+            driver,
+            CastFromZoneDriver::ResolutionWindow {
+                bounds: ResolutionCastWindow {
+                    pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                    max_casts: None,
+                    max_total_mv: None,
+                },
+            }
+        ),
+        "Forger's free plural opens an unbounded source-linked window, got {:?}",
+        driver
+    );
+    assert!(
+        target.references_exiled_by_source(),
+        "the window stays source-linked, got {:?}",
+        target
+    );
+}
+
+/// CR 608.2g + CR 202.3: Rod of Absorption — an X-form suffix budget
+/// ("… with total mana value X or less") is activation-chosen and
+/// unrepresentable in the static window, so it keeps the lingering
+/// permission by explicit naming. This pin fails if the suffix scan is
+/// removed: Rod would stamp a window and silently drop the X budget.
+#[test]
+fn rod_x_form_budget_keeps_lingering() {
+    let e = parse_effect(
+        "cast any number of spells from among cards exiled with ~ with total mana value X or less without paying their mana costs",
+    );
+    let Effect::CastFromZone { driver, .. } = e else {
+        panic!("expected CastFromZone, got {:?}", e);
+    };
+    assert_eq!(
+        driver,
+        CastFromZoneDriver::PER_OBJECT_LINGERING,
+        "Rod's X-form budget keeps lingering by explicit naming"
     );
 }
 
@@ -81683,8 +81959,9 @@ fn cast_from_zone_in_chain(ability: &AbilityDefinition) -> Option<&AbilityDefini
 /// A FREE grant ("without paying its mana cost") keeps the per-object permission,
 /// unchanged from the base: the engine cannot elect between it and a pile card's
 /// own cast-from-exile permission, so its printed cap stays
-/// unenforced. A plural clause, or one stating no duration (Jeleva, Nephalia's
-/// Scourge), also keeps the per-object permission.
+/// unenforced. A free plural clause opens a source-linked window instead, a
+/// paid plural is refused, and a singular head stating no duration (Jeleva,
+/// Nephalia's Scourge; Kaho, Minamo Historian) casts during resolution.
 #[test]
 fn a_normal_cost_spell_from_linked_exile_under_a_duration_shares_one_budget() {
     let window = |def: &AbilityDefinition| {
@@ -81774,7 +82051,8 @@ fn a_normal_cost_spell_from_linked_exile_under_a_duration_shares_one_budget() {
         .expect("Soul-Jar's activated ability casts from linked exile");
     assert_eq!(window(def), (shared, false));
 
-    // No stated duration (Jeleva's attack trigger): the per-object permission stays.
+    // No stated duration (Jeleva's attack trigger): the singular head casts
+    // during resolution.
     let jeleva = parse_oracle_text(
         "Flying\n\
          When Jeleva enters, each player exiles the top X cards of their library, where X is the \
@@ -81793,10 +82071,10 @@ fn a_normal_cost_spell_from_linked_exile_under_a_duration_shares_one_budget() {
         .find(|execute| cast_from_zone_in_chain(execute).is_some())
         .map(window)
         .expect("Jeleva's attack trigger casts from linked exile");
-    assert_eq!(driver, CastFromZoneDriver::PER_OBJECT_LINGERING);
+    assert_eq!(driver, CastFromZoneDriver::DuringResolution);
 
     // No stated duration (Kaho's activated ability, kaho_minamo_historian_linked_exile.rs):
-    // the per-object permission stays, so its behaviour is the base one.
+    // the singular head casts during resolution.
     let kaho = parse_oracle_text(
         "When Kaho enters, search your library for up to three instant cards, exile them, then \
          shuffle.\n\
@@ -81813,7 +82091,7 @@ fn a_normal_cost_spell_from_linked_exile_under_a_duration_shares_one_budget() {
         .find(|ability| cast_from_zone_in_chain(ability).is_some())
         .map(window)
         .expect("Kaho's activated ability casts from linked exile");
-    assert_eq!(driver, CastFromZoneDriver::PER_OBJECT_LINGERING);
+    assert_eq!(driver, CastFromZoneDriver::DuringResolution);
 }
 
 /// The exile-until "the rest" cleanup (`And { ExiledBySource, DistinctFrom

@@ -13,14 +13,20 @@
 //! linked triggered ability.
 //! CR 400.7: the Kaho that returns is a new object; cards its own enters
 //! trigger exiles are not linked to the old activation.
+//!
+//! CR 608.2g: the cast tail offers exactly one card from the activating
+//! Kaho's live pile as the activation resolves — the activation's X is
+//! frozen into the offer's Cmc leg, so X=0 offers only the MV-0 pile
+//! instant (the four rewritten rows below) and X=2 offers only the MV-2
+//! one (V14).
 
 use engine::types::game_state::CastPaymentMode;
 use std::collections::VecDeque;
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
-use engine::types::ability::{CastingPermission, Effect};
+use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{ExileLink, ExileLinkKind, GameState, WaitingFor};
+use engine::types::game_state::{ExileLink, ExileLinkKind, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
@@ -41,6 +47,11 @@ struct KahoBoard {
     land: ObjectId,
     /// The instant already exiled with the original Kaho (its enters trigger).
     pile: ObjectId,
+    /// Mana-value-2 instant exiled with the original Kaho: the X=2 pick.
+    t1: ObjectId,
+    /// Mana-value-3 instant exiled with the original Kaho: excluded by the X
+    /// threshold at both X=0 and X=2, so every offer pins two exclusions.
+    div3: ObjectId,
     /// Mana-value-0 instants in the library, findable by a re-entry search.
     library_instants: Vec<ObjectId>,
     flickers: Vec<ObjectId>,
@@ -48,10 +59,17 @@ struct KahoBoard {
     griptide: ObjectId,
 }
 
-/// Kaho on the battlefield with one mana-value-0 instant already exiled with
-/// it (`TrackedBySource`, the link its enters trigger makes), `flickers`
-/// zero-cost Ghostly Flickers and a zero-cost Griptide in hand.
 fn kaho_board(flickers: usize) -> KahoBoard {
+    kaho_board_x(flickers, 1)
+}
+
+/// Kaho on the battlefield with mana-value-0/2/3 instants already exiled with
+/// it (`TrackedBySource`, the links its enters trigger makes), `flickers`
+/// zero-cost Ghostly Flickers, a zero-cost Griptide in hand, and `lands`
+/// mana-producing Islands (X>0 activations pay {X} by tapping them through
+/// the ManaPayment auto-tap loop; the first doubles as Ghostly Flicker's
+/// land target).
+fn kaho_board_x(flickers: usize, lands: usize) -> KahoBoard {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let kaho = scenario
@@ -62,10 +80,26 @@ fn kaho_board(flickers: usize) -> KahoBoard {
             generic: 2,
         })
         .id();
-    let land = scenario.add_land_from_oracle(P0, "Blank Land", "").id();
+    let mut land_ids = Vec::new();
+    for i in 0..lands.max(1) {
+        land_ids.push(
+            scenario
+                .add_land_from_oracle(P0, &format!("Island {i}"), "{T}: Add {U}.")
+                .id(),
+        );
+    }
+    let land = land_ids[0];
     let pile = scenario
         .add_spell_to_exile(P0, "Exiled Instant", true)
         .with_mana_cost(ManaCost::zero())
+        .id();
+    let t1 = scenario
+        .add_spell_to_exile(P0, "T1", true)
+        .with_mana_cost(ManaCost::generic(2))
+        .id();
+    let div3 = scenario
+        .add_spell_to_exile(P0, "Divination", true)
+        .with_mana_cost(ManaCost::generic(3))
         .id();
     let library_instants = (0..3)
         .map(|i| {
@@ -94,21 +128,74 @@ fn kaho_board(flickers: usize) -> KahoBoard {
         .with_mana_cost(ManaCost::zero())
         .id();
     let mut runner = scenario.build();
-    runner.state_mut().exile_links.push(ExileLink {
-        exiled_id: pile,
-        source_id: kaho,
-        kind: ExileLinkKind::TrackedBySource,
-        supplier: None,
-    });
+    for exiled_id in [pile, t1, div3] {
+        runner.state_mut().exile_links.push(ExileLink {
+            exiled_id,
+            source_id: kaho,
+            kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
+        });
+    }
     KahoBoard {
         runner,
         kaho,
         land,
         pile,
+        t1,
+        div3,
         library_instants,
         flickers,
         griptide,
     }
+}
+
+/// Drive Kaho's activation from the stack to its cast offer and accept it.
+/// Returns with the `EffectZoneChoice` current. Panics on any other prompt
+/// — no silent prompt is ever skipped.
+fn accept_kaho_offer(runner: &mut GameRunner, kaho: ObjectId) {
+    for _ in 0..96 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    panic!("the activation never reached its cast offer");
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice {
+                player, source_id, ..
+            } => {
+                assert_eq!(player, P0, "the offer goes to Kaho's controller");
+                assert_eq!(source_id, kaho, "the offer comes from Kaho");
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept the cast");
+                return;
+            }
+            other => panic!("unexpected prompt while driving Kaho: {other:?}"),
+        }
+    }
+    panic!("the activation never reached its cast offer");
+}
+
+/// Assert the picked instant sits on the stack above the still-resolving
+/// activation (textless pile instants take no targets, so the stack is
+/// observable immediately after the pick).
+fn assert_pick_on_stack(runner: &GameRunner, kaho: ObjectId, pick: ObjectId) {
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 2, "activation below, picked spell on top");
+    assert!(
+        matches!(&stack[0].kind, StackEntryKind::ActivatedAbility { .. })
+            && stack[0].source_id == kaho,
+        "the still-resolving activation stays below"
+    );
+    assert_eq!(stack[1].id, pick, "the picked spell goes on top");
+    assert!(
+        matches!(&stack[1].kind, StackEntryKind::Spell { .. }),
+        "the pick is a spell on the stack"
+    );
 }
 
 /// Pass priority until `done` holds, answering each `SearchChoice` with the
@@ -147,8 +234,10 @@ fn priority_with_stack(len: usize) -> impl Fn(&GameState) -> bool {
     }
 }
 
-/// Activate Kaho's `{X}, {T}` ability with X = 0 and leave it on the stack.
-fn activate_kaho(runner: &mut GameRunner, kaho: ObjectId) {
+/// Activate Kaho's `{X}, {T}` ability with the given X and leave it on the
+/// stack. Nonzero X is paid by tapping Islands through the ManaPayment
+/// auto-tap loop.
+fn activate_kaho(runner: &mut GameRunner, kaho: ObjectId, x: u32) {
     let ability_index = runner.state().objects[&kaho]
         .abilities
         .iter()
@@ -162,12 +251,12 @@ fn activate_kaho(runner: &mut GameRunner, kaho: ObjectId) {
         })
         .expect("activate Kaho");
     runner
-        .act(GameAction::ChooseX { value: 0 })
-        .expect("announce X = 0");
+        .act(GameAction::ChooseX { value: x })
+        .expect("announce X");
     while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
         runner
             .act(GameAction::PassPriority)
-            .expect("finish paying {0}");
+            .expect("finish paying {X}");
     }
     assert!(
         priority_with_stack(1)(runner.state()),
@@ -196,18 +285,6 @@ fn flicker_kaho(board: &mut KahoBoard, flicker: ObjectId, pick: Vec<ObjectId>) {
     );
 }
 
-fn has_free_cast(state: &GameState, card: ObjectId) -> bool {
-    state.objects[&card]
-        .casting_permissions
-        .iter()
-        .any(|permission| {
-            matches!(
-                permission,
-                CastingPermission::ExileWithAltCost { cost, .. } if cost.is_without_paying_mana()
-            )
-        })
-}
-
 fn has_live_link(state: &GameState, kaho: ObjectId) -> bool {
     state.exile_links.iter().any(|link| link.source_id == kaho)
 }
@@ -219,7 +296,7 @@ fn flickered_kaho_activation_still_casts_from_its_own_exile() {
     let mut board = kaho_board(1);
     let kaho = board.kaho;
     let incarnation_before = board.runner.state().objects[&kaho].incarnation;
-    activate_kaho(&mut board.runner, kaho);
+    activate_kaho(&mut board.runner, kaho, 0);
     let flicker = board.flickers[0];
     flicker_kaho(&mut board, flicker, vec![]);
 
@@ -237,15 +314,52 @@ fn flickered_kaho_activation_still_casts_from_its_own_exile() {
         "re-entry pruned the live link, so only the departure record can answer"
     );
 
-    pass_until(
-        &mut board.runner,
-        &mut VecDeque::new(),
-        priority_with_stack(0),
+    // X=0 reach-guard: the offer is exactly the MV-0 pile instant — the
+    // old activation reads the pile of the Kaho that activated it.
+    accept_kaho_offer(&mut board.runner, kaho);
+    let WaitingFor::EffectZoneChoice { cards, .. } = board.runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            board.runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        cards,
+        vec![board.pile],
+        "X=0 offer == exactly {MV-0 instant}"
     );
+    board
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![board.pile],
+        })
+        .expect("pick the pile instant");
+    assert_pick_on_stack(&board.runner, kaho, board.pile);
+
+    board.runner.advance_until_stack_empty();
     assert!(
-        has_free_cast(board.runner.state(), board.pile),
-        "the old activation reads the pile of the Kaho that activated it"
+        board.runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
     );
+    assert_eq!(
+        board.runner.state().objects[&board.pile].zone,
+        Zone::Graveyard,
+        "the picked instant resolved"
+    );
+    for id in [board.t1, board.div3] {
+        assert_eq!(
+            board.runner.state().objects[&id].zone,
+            Zone::Exile,
+            "the unpicked pile stays exiled"
+        );
+        assert!(
+            board.runner.state().objects[&id]
+                .casting_permissions
+                .is_empty(),
+            "the offer writes no lingering grants"
+        );
+    }
 }
 
 /// CR 113.7a + CR 607.2a + CR 400.7: Kaho blinked once while its activation
@@ -257,7 +371,7 @@ fn kaho_activation_ignores_the_returned_kahos_new_exile() {
     let mut board = kaho_board(1);
     let kaho = board.kaho;
     let new_exile = board.library_instants[0];
-    activate_kaho(&mut board.runner, kaho);
+    activate_kaho(&mut board.runner, kaho, 0);
     let flicker = board.flickers[0];
     flicker_kaho(&mut board, flicker, vec![new_exile]);
 
@@ -277,20 +391,52 @@ fn kaho_activation_ignores_the_returned_kahos_new_exile() {
         "the new instant is a live link of the returned Kaho"
     );
 
-    pass_until(
-        &mut board.runner,
-        &mut VecDeque::new(),
-        priority_with_stack(0),
+    // X=0 reach-guard: the offer is exactly the activating Kaho's MV-0
+    // pile instant — the returned Kaho's exile is not exiled with it.
+    accept_kaho_offer(&mut board.runner, kaho);
+    let WaitingFor::EffectZoneChoice { cards, .. } = board.runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            board.runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        cards,
+        vec![board.pile],
+        "X=0 offer == exactly {MV-0 instant}"
     );
-    let state = board.runner.state();
+    board
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![board.pile],
+        })
+        .expect("pick the pile instant");
+    assert_pick_on_stack(&board.runner, kaho, board.pile);
+
+    board.runner.advance_until_stack_empty();
     assert!(
-        has_free_cast(state, board.pile),
-        "the activation casts from the activating Kaho's pile"
+        board.runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
     );
-    assert!(
-        !has_free_cast(state, new_exile),
-        "the returned Kaho's exile is not exiled with the activating Kaho"
+    assert_eq!(
+        board.runner.state().objects[&board.pile].zone,
+        Zone::Graveyard,
+        "the picked instant resolved"
     );
+    for id in [board.t1, board.div3, new_exile] {
+        assert_eq!(
+            board.runner.state().objects[&id].zone,
+            Zone::Exile,
+            "the unoffered cards stay exiled"
+        );
+        assert!(
+            board.runner.state().objects[&id]
+                .casting_permissions
+                .is_empty(),
+            "the offer writes no lingering grants"
+        );
+    }
 }
 
 /// CR 113.7a + CR 607.2a + CR 400.7: Kaho blinked twice while its activation
@@ -301,7 +447,7 @@ fn second_blink_does_not_hide_the_first_kahos_exile() {
     let mut board = kaho_board(2);
     let kaho = board.kaho;
     let new_exile = board.library_instants[0];
-    activate_kaho(&mut board.runner, kaho);
+    activate_kaho(&mut board.runner, kaho, 0);
 
     let first = board.flickers[0];
     flicker_kaho(&mut board, first, vec![new_exile]);
@@ -325,20 +471,52 @@ fn second_blink_does_not_hide_the_first_kahos_exile() {
         "no live link remains, so only the departure records can answer"
     );
 
-    pass_until(
-        &mut board.runner,
-        &mut VecDeque::new(),
-        priority_with_stack(0),
+    // X=0 reach-guard: the offer is exactly the first Kaho's MV-0 pile
+    // instant — an instant a later Kaho exiled is not exiled with it.
+    accept_kaho_offer(&mut board.runner, kaho);
+    let WaitingFor::EffectZoneChoice { cards, .. } = board.runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            board.runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        cards,
+        vec![board.pile],
+        "X=0 offer == exactly {MV-0 instant}"
     );
-    let state = board.runner.state();
+    board
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![board.pile],
+        })
+        .expect("pick the pile instant");
+    assert_pick_on_stack(&board.runner, kaho, board.pile);
+
+    board.runner.advance_until_stack_empty();
     assert!(
-        has_free_cast(state, board.pile),
-        "the activation casts from the activating Kaho's pile"
+        board.runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
     );
-    assert!(
-        !has_free_cast(state, new_exile),
-        "an instant a later Kaho exiled is not exiled with the activating Kaho"
+    assert_eq!(
+        board.runner.state().objects[&board.pile].zone,
+        Zone::Graveyard,
+        "the picked instant resolved"
     );
+    for id in [board.t1, board.div3, new_exile] {
+        assert_eq!(
+            board.runner.state().objects[&id].zone,
+            Zone::Exile,
+            "the unoffered cards stay exiled"
+        );
+        assert!(
+            board.runner.state().objects[&id]
+                .casting_permissions
+                .is_empty(),
+            "the offer writes no lingering grants"
+        );
+    }
 }
 
 /// CR 113.7a + CR 607.2a: Kaho put on top of its owner's library while its
@@ -348,7 +526,7 @@ fn second_blink_does_not_hide_the_first_kahos_exile() {
 fn kaho_put_into_its_library_in_response_still_casts_from_its_exile() {
     let mut board = kaho_board(0);
     let kaho = board.kaho;
-    activate_kaho(&mut board.runner, kaho);
+    activate_kaho(&mut board.runner, kaho, 0);
     board
         .runner
         .cast(board.griptide)
@@ -376,13 +554,174 @@ fn kaho_put_into_its_library_in_response_still_casts_from_its_exile() {
         "leaving the battlefield pruned the live link"
     );
 
-    pass_until(
-        &mut board.runner,
-        &mut VecDeque::new(),
-        priority_with_stack(0),
+    // X=0 reach-guard: the offer is exactly the MV-0 pile instant — the
+    // activation reads the pile of the Kaho that activated it.
+    accept_kaho_offer(&mut board.runner, kaho);
+    let WaitingFor::EffectZoneChoice { cards, .. } = board.runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            board.runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        cards,
+        vec![board.pile],
+        "X=0 offer == exactly {MV-0 instant}"
     );
+    board
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![board.pile],
+        })
+        .expect("pick the pile instant");
+    assert_pick_on_stack(&board.runner, kaho, board.pile);
+
+    board.runner.advance_until_stack_empty();
     assert!(
-        has_free_cast(board.runner.state(), board.pile),
-        "the activation reads the pile of the Kaho that activated it"
+        board.runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
     );
+    assert_eq!(
+        board.runner.state().objects[&board.pile].zone,
+        Zone::Graveyard,
+        "the picked instant resolved"
+    );
+    for id in [board.t1, board.div3] {
+        assert_eq!(
+            board.runner.state().objects[&id].zone,
+            Zone::Exile,
+            "the unpicked pile stays exiled"
+        );
+        assert!(
+            board.runner.state().objects[&id]
+                .casting_permissions
+                .is_empty(),
+            "the offer writes no lingering grants"
+        );
+    }
+}
+
+/// V14: X=2 binds the offer to MV 2. The activation pays {2} by tapping the
+/// two Islands, then offers exactly {T1} — the X=0 rows' pick (the MV-0 pile
+/// instant) and Divination (MV 3) are both excluded, proving the freeze binds
+/// the activation's X rather than a default.
+#[test]
+fn kaho_x_two_offers_only_mv_two() {
+    let mut board = kaho_board_x(0, 2);
+    let kaho = board.kaho;
+    activate_kaho(&mut board.runner, kaho, 2);
+
+    // Setup guard: {2} left the two Islands tapped.
+    let tapped_lands = board
+        .runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| obj.zone == Zone::Battlefield && obj.tapped)
+        .count();
+    assert_eq!(tapped_lands, 2, "the {2} tapped both Islands");
+
+    // The X=2 offer: exactly the MV-2 pile instant.
+    accept_kaho_offer(&mut board.runner, kaho);
+    let WaitingFor::EffectZoneChoice { cards, .. } = board.runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            board.runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards, vec![board.t1], "X=2 offer == exactly {MV-2 T1}");
+    board
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![board.t1],
+        })
+        .expect("pick T1");
+    assert_pick_on_stack(&board.runner, kaho, board.t1);
+
+    board.runner.advance_until_stack_empty();
+    assert!(
+        board.runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(
+        board.runner.state().objects[&board.t1].zone,
+        Zone::Graveyard,
+        "the picked T1 resolved"
+    );
+    for id in [board.pile, board.div3] {
+        assert_eq!(
+            board.runner.state().objects[&id].zone,
+            Zone::Exile,
+            "the unoffered pile stays exiled"
+        );
+        assert!(
+            board.runner.state().objects[&id]
+                .casting_permissions
+                .is_empty(),
+            "the offer writes no lingering grants"
+        );
+    }
+}
+
+/// V14 (blink row): the activation pays {2}, Kaho is blinked in response,
+/// and the offer still reads only the activating Kaho's own pile — exactly
+/// {T1} via the departure record, with the returned Kaho's new exile (an
+/// MV-0 library instant) unoffered.
+#[test]
+fn kaho_x_two_blink_still_offers_own_pile() {
+    let mut board = kaho_board_x(1, 2);
+    let kaho = board.kaho;
+    let new_exile = board.library_instants[0];
+    activate_kaho(&mut board.runner, kaho, 2);
+    let flicker = board.flickers[0];
+    flicker_kaho(&mut board, flicker, vec![new_exile]);
+    assert_eq!(
+        board.runner.state().objects[&new_exile].zone,
+        Zone::Exile,
+        "the returned Kaho's enters trigger exiled the new instant"
+    );
+
+    // The X=2 offer: exactly the activating Kaho's MV-2 pile instant.
+    accept_kaho_offer(&mut board.runner, kaho);
+    let WaitingFor::EffectZoneChoice { cards, .. } = board.runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            board.runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards, vec![board.t1], "X=2 offer == exactly {MV-2 T1}");
+    board
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![board.t1],
+        })
+        .expect("pick T1");
+    assert_pick_on_stack(&board.runner, kaho, board.t1);
+
+    board.runner.advance_until_stack_empty();
+    assert!(
+        board.runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(
+        board.runner.state().objects[&board.t1].zone,
+        Zone::Graveyard,
+        "the picked T1 resolved"
+    );
+    for id in [board.pile, board.div3, new_exile] {
+        assert_eq!(
+            board.runner.state().objects[&id].zone,
+            Zone::Exile,
+            "the unoffered cards stay exiled"
+        );
+        assert!(
+            board.runner.state().objects[&id]
+                .casting_permissions
+                .is_empty(),
+            "the offer writes no lingering grants"
+        );
+    }
 }

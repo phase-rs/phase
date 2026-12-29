@@ -5161,6 +5161,26 @@ fn face_down_exile_visible_to_viewer(
     foretell_ok || look_link_lets_view(state, object_id, can_view_private_for_player)
 }
 
+/// CR 406.3b + CR 701.20e: whether `player` may choose the exiled `object_id`
+/// for a during-resolution cast. A face-up card is visible to every player;
+/// a face-down one only to a player its look link admits (live rule or
+/// latched) — the offer-side twin of the `filter_state_for_viewer`
+/// redaction, so the pool the gate offers is exactly the pool the reader can
+/// see. A card outside exile is never offered from an exile pool.
+pub(crate) fn face_down_exile_visible_to_player(
+    state: &GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+) -> bool {
+    let Some(obj) = state.objects.get(&object_id) else {
+        return false;
+    };
+    if obj.zone != Zone::Exile || !obj.face_down {
+        return obj.zone == Zone::Exile;
+    }
+    look_link_lets_view(state, object_id, &|viewer| viewer == player)
+}
+
 /// CR 406.3 + CR 702.75a: a look link lets the viewer look at face-down exiled
 /// `object_id` if its live rule admits them now or they are latched.
 fn look_link_lets_view(

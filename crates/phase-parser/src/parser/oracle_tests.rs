@@ -17350,6 +17350,17 @@ fn scarlet_witch_look_then_exile_keeps_the_look() {
         "tail casts without paying, got {:?}",
         cast.effect
     );
+    assert!(
+        matches!(
+            cast.effect.as_ref(),
+            Effect::CastFromZone {
+                driver: crate::types::ability::CastFromZoneDriver::DuringResolution,
+                ..
+            }
+        ),
+        "tail casts during resolution, got {:?}",
+        cast.effect
+    );
 
     // Verbatim Bomat Courier (Scryfall): direct face-down exile with no look —
     // reminder "(You can't look at it.)" — chains no conceal.
