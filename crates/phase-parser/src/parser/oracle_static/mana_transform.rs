@@ -16,7 +16,7 @@ pub(super) fn parse_mana_static_subject(input: &str) -> OracleResult<'_, TargetF
 }
 
 /// CR 106.4 + CR 119.3: Parse the Yurlok-class rule modification that turns
-/// mana lost at a step or phase boundary into an equal life loss.
+/// lost unspent mana into an equal life loss.
 fn parse_unspent_mana_loss_causes_life_loss(input: &str) -> OracleResult<'_, TargetFilter> {
     let (input, affected) = alt((
         value(TargetFilter::Player, tag("a player")),

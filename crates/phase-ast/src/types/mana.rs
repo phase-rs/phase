@@ -162,8 +162,8 @@ impl CouldProduceMeasure {
 /// CR 614.1a + CR 703.4q: What happens to an affected unspent-mana unit at the
 /// CR 703.4q "any unspent mana left in a player's mana pool empties" event.
 ///
-/// Two leaf-level actions today, both replacement effects on the same step-end
-/// drop event:
+/// Two leaf-level actions today, both replacement effects on an unspent-mana
+/// loss; `Retain` applies only as a step or phase ends, `Transform` to any loss:
 /// - `Retain`: the mana doesn't empty (CR 614.6 — the loss event is replaced
 ///   with nothing). Upwelling, Electro, Omnath Locus of Mana, The Last Agni Kai.
 /// - `Transform(type)`: the mana becomes `type` instead of emptying (CR 614.1a
@@ -171,11 +171,11 @@ impl CouldProduceMeasure {
 ///   Omnath Locus of All, Ozai.
 ///
 /// **Sibling-cluster trip-trigger:** A third action variant only belongs here
-/// if it is also a CR 703.4q step-end-empty replacement. A "Whenever you lose
+/// if it is also an unspent-mana-loss replacement. A "Whenever you lose
 /// mana, …" pattern is a *triggered* ability on the loss event (CR 603), a
 /// different rule domain that warrants its own ability surface rather than
-/// extending this enum. Likewise, any effect that fires at a non-step-end
-/// time (e.g., on cost payment, on damage) does not belong here.
+/// extending this enum. Likewise, an effect that does not replace an
+/// unspent-mana loss (e.g., on cost payment, on damage) does not belong here.
 ///
 /// Runtime path: handlers are scanned per-player by
 /// `game::turns::scan_step_end_mana_handlers` (combining

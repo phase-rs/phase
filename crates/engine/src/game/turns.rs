@@ -1583,21 +1583,22 @@ pub(super) fn propose_unspent_mana_loss(
     // active. Once it ends, the retention-expiry authority makes them
     // ordinary `None`-expiry units for this event.
     //
-    // CR 608.2c: those texts protect mana only as steps and phases end, so an
-    // instruction's loss takes every unit.
-    //
     // CR 614.17 + CR 614.17c: "you don't lose this mana …" is a "can't"
     // effect, not a replacement effect. It prevents the CR 106.4 /
     // CR 703.4q lose-mana event for the protected units, and per
     // CR 614.17c, once that event can't happen no other replacement
     // effect — including a step-end mana handler (Upwelling, Horizon
-    // Stone, Kruphix) — can modify or replace it. So such units must NOT
-    // enter the empty-pool replacement pipeline at all; emitting a `Drop`
+    // Stone, Kruphix) — can modify or replace it. So at a step or phase
+    // end such units must NOT enter the empty-pool replacement pipeline at all; emitting a `Drop`
     // decision here would empty the very mana the card promises to keep.
     // At a step end only `None`-expiry units flow into the pipeline as
     // Drop-disposition decisions. The `enumerate` runs over the full pool so `pool_index`
     // stays aligned with the retained expiry units that remain in pool
     // order (`ManaPool::units`).
+    //
+    // CR 608.2c: those texts protect mana only as steps and phases end, so an
+    // instruction's loss takes every unit.
+    //
     // CR 500.5: unspent mana empties as a step/phase ends. There are TWO exemptions: the
     // developer `DebugAction::SetInfiniteMana` toggle (a documented debug departure), and the
     // Horde advanced-rule infinite mana (`horde::has_horde_infinite_mana`, a standing game

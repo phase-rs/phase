@@ -1848,7 +1848,7 @@ pub(crate) fn parked_token_substitute(
 /// come from `state.pending_step_end_mana_handlers` (sentinel-source path)
 /// rather than from each rid's source object's `replacement_definitions`,
 /// because step-end mana handlers are not attached to a single object — they
-/// are scanned per-player per-phase-transition.
+/// are scanned per player for each unspent-mana loss.
 pub fn replacement_choice_waiting_for(player: PlayerId, state: &GameState) -> WaitingFor {
     // CR 614.12a: This prompt is raised while applying a replacement, but it
     // is not an ordering choice. Callers throughout the zone pipeline use this

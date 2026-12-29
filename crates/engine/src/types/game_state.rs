@@ -42961,12 +42961,13 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_damage_replacements: Vec<crate::types::ability::ReplacementDefinition>,
 
-    /// CR 703.4q + CR 616.1: Game-state-level pending step-end mana handlers,
-    /// scanned at the start of `drain_pending_phase_transition_progress` for
-    /// each player in APNAP order. Indexed by `ReplacementId::index` with the
-    /// sentinel source `ObjectId(0)` (mirrors `pending_damage_replacements`).
-    /// Populated and drained per-player; never serialized in a paused state
-    /// outside the engine's own phase-transition drain.
+    /// CR 106.4 + CR 616.1: the unspent-mana handlers that apply to the
+    /// `EmptyManaPool` event being processed, scanned for one player by
+    /// `turns::propose_unspent_mana_loss`, at a step or phase end or for a
+    /// resolving instruction. Indexed by `ReplacementId::index` with the sentinel
+    /// source `ObjectId(0)` (mirrors `pending_damage_replacements`). Serialized
+    /// while a CR 616.1 choice for that event is pending; cleared when the event is
+    /// applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_step_end_mana_handlers: Vec<StepEndManaScanEntry>,
 
@@ -48794,9 +48795,8 @@ pub struct PendingDestroyProvenance {
 }
 
 /// CR 703.4q + CR 616.1 + CR 614.1a: One step-end mana handler entry pending
-/// resolution for the current phase transition. Built from the printed-static
-/// and transient-continuous-effect scans at the start of each per-player drain,
-/// and addressed by the replacement pipeline via `ReplacementId { source:
+/// for the current unspent-mana loss. Built from the printed-static and
+/// transient-continuous-effect scans when that loss is proposed, and addressed by the replacement pipeline via `ReplacementId { source:
 /// ObjectId(0), index }`.
 ///
 /// `description` (paired with `source`) is surfaced as a

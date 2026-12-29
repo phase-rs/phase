@@ -141,7 +141,7 @@ pub struct CostPermissionContext {
     pub life_colors: LifePaymentColors,
 }
 
-/// CR 614.1a + CR 703.4q: Per-unit decision for the CR 703.4q step-end empty
+/// CR 614.1a + CR 703.4q: Per-unit decision for an unspent-mana loss
 /// event. Each entry in `ProposedEvent::EmptyManaPool::units` describes one
 /// `ManaUnit` in the affected player's pool and how the replacement pipeline
 /// has chosen to resolve it.
@@ -156,8 +156,8 @@ pub struct UnitDecision {
     pub disposition: UnitDisposition,
 }
 
-/// CR 614.1a + CR 614.6 + CR 703.4q: How a single unit in a step-end empty
-/// event will be resolved after the replacement pipeline finishes.
+/// CR 614.1a + CR 614.6 + CR 703.4q: How a single unit in an unspent-mana
+/// loss event will be resolved after the replacement pipeline finishes.
 ///
 /// - `Drop`: default — the unit empties per CR 703.4q. A handler matching this
 ///   unit may flip the disposition to `Keep` (CR 614.6) or `Recolor(_)`
@@ -1258,8 +1258,8 @@ impl ManaPool {
 /// - `Recolor(t)`: mutate `unit.color = t`; emit `GameEvent::ManaRecolored`
 ///   (a `Transform(_)` handler matched per CR 614.1a).
 ///
-/// Pool-position stability across the pipeline is guaranteed by the
-/// surrounding drain: no priority is granted between event construction and
+/// Pool-position stability across the pipeline is guaranteed for
+/// both causes: no priority is granted between event construction and
 /// disposition apply, and per CR 603.2 triggered abilities wait to be put on
 /// the stack — they do not fire mid-resolution.
 pub fn apply_empty_mana_pool_decisions(
