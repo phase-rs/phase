@@ -275,7 +275,7 @@ fn meld_back_name(front: &AtomicCard) -> Option<&str> {
         .strip_prefix(" // ")
 }
 
-/// CR 712.4 + CR 701.42a: give every meld card its combined back face.
+/// CR 713.1 + CR 701.42a: give every meld card its combined back face.
 ///
 /// A meld card has a Magic card face on one side and half of an oversized card
 /// face on the other, but MTGJSON publishes a meld pair as three independent
@@ -287,7 +287,7 @@ fn meld_back_name(front: &AtomicCard) -> Option<&str> {
 /// grouping that meld-pair validation reads — so regroup each front with a copy
 /// of the back face it names.
 ///
-/// The standalone back group is kept. CR 712.4b: the combined back supplies
+/// The standalone back group is kept. CR 713.1b: the combined back supplies
 /// the melded permanent's characteristics, and it carries the combined card's
 /// own printed identity (its own oracle id), which the melded permanent
 /// presents. The front's copy only records which physical card it is half of;
@@ -326,7 +326,7 @@ pub enum LayoutKind {
     Meld,
     Adventure,
     Modal,
-    /// CR 722.1 + CR 722.2a: a preparation card's frame, whose inset frame is a "prepare
+    /// CR 723.1 + CR 723.2a: a preparation card's frame, whose inset frame is a "prepare
     /// spell". Adventure-family two-face layout.
     Prepare,
     /// Digital-only Specialize (Alchemy Horizons: Baldur's Gate).
@@ -343,7 +343,7 @@ pub fn map_layout(layout_str: &str) -> LayoutKind {
         "meld" => LayoutKind::Meld,
         "adventure" => LayoutKind::Adventure,
         "modal_dfc" => LayoutKind::Modal,
-        // CR 722.1 + CR 722.2a: a preparation card, as two faces whose face `b` is the
+        // CR 723.1 + CR 723.2a: a preparation card, as two faces whose face `b` is the
         // "prepare spell" of the inset frame.
         "prepare" => LayoutKind::Prepare,
         "specialize" => LayoutKind::Specialize,
@@ -647,7 +647,7 @@ mod tests {
         ));
     }
 
-    /// CR 712.4: every meld front carries its combined back face, exactly as a
+    /// CR 713.1: every meld front carries its combined back face, exactly as a
     /// transforming double-faced card carries its back.
     #[test]
     fn regroup_meld_cards_pairs_each_front_with_its_combined_back() {
@@ -674,7 +674,7 @@ mod tests {
         }
     }
 
-    /// CR 712.4b: the combined back keeps its own group — it carries the
+    /// CR 713.1b: the combined back keeps its own group — it carries the
     /// melded permanent's printed identity (its own oracle id), which the
     /// fronts' copies do not replace.
     #[test]

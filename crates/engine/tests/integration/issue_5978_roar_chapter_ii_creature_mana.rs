@@ -55,7 +55,7 @@ fn trigger_chapter_two_via_saga_lore_counter(runner: &mut GameRunner, saga_id: O
     assert_eq!(
         lore_count(runner, saga_id),
         2,
-        "CR 714.3c must add the Saga's second lore counter before chapter II fires"
+        "CR 715.3c must add the Saga's second lore counter before chapter II fires"
     );
     assert!(
         !runner.state().stack.is_empty(),

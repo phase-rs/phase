@@ -1,4 +1,4 @@
-//! CR 732.2a: the object-growth cover, asked through the producer's own certification on three
+//! CR 733.2a: the object-growth cover, asked through the producer's own certification on three
 //! frames each blink board reaches through `apply()`, certifies both boards'
 //! trigger-driven periods on every condition, beside a committed board whose offer it certifies.
 

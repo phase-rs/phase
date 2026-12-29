@@ -394,7 +394,8 @@ fn score_action_shape(ctx: &PolicyContext<'_>) -> f64 {
 
             // Removal pre-combat bonus: opens combat lanes by removing blockers.
             // Uses effect_profile so activated removal abilities also benefit.
-            // Only applies when untapped creatures exist — tapped creatures can't block.
+            // Only applies when an opponent has a creature whose tapped status doesn't
+            // bar blocking.
             if matches!(ctx.state.phase, Phase::PreCombatMain) {
                 if let Some(profile) = ctx.effect_profile() {
                     if profile.has_direct_removal_text

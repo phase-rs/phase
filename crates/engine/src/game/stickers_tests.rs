@@ -1027,7 +1027,7 @@ fn remove_stickers_from_copy_undoes_only_what_the_stickers_added() {
     assert_eq!(flying(untouched), 2);
 }
 
-/// CR 208.4b + CR 718.3b: the baseline a P/T sticker writes over leaves a perpetual
+/// CR 208.4b + CR 719.3b: the baseline a P/T sticker writes over leaves a perpetual
 /// bonus out of the base, for a printed and for a prototyped creature.
 #[test]
 fn the_object_baseline_leaves_a_perpetual_bonus_out_of_the_base() {

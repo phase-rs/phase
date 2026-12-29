@@ -6048,9 +6048,9 @@ fn parse_type_phrase_folding_unbound<'a>(
 
     // CR 406.6: Compose the typed filter with the exile-link constraint when
     // the singular "exiled with ~" suffix was present. Runtime evaluation of
-    // `TargetFilter::And` requires every inner filter to match (game/filter.rs
-    // line 347), and `extract_in_zone` surfaces `Zone::Exile` from the
-    // `ExiledBySource` arm so the resolver scans the correct zone.
+    // `TargetFilter::And` requires every inner filter to match, and
+    // `TargetFilter::extract_in_zone` / `extract_zones` report `Zone::Exile` for
+    // the `ExiledBySource` arm, so resolvers and target enumeration scan exile.
     let filter = if exiled_by_source {
         TargetFilter::And {
             filters: vec![filter, TargetFilter::ExiledBySource],
@@ -7129,6 +7129,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -7214,6 +7215,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -12326,7 +12328,7 @@ pub(crate) fn parse_that_clause_suffix<'a>(
         }
     }
 
-    // CR 715.2a: "that has an Adventure" / "that have an Adventure" — an
+    // CR 716.2a: "that has an Adventure" / "that have an Adventure" — an
     // adventurer card has the alternative characteristics of an Adventure spell
     // even while it is using its normal face. Reuse the shared relative-clause
     // property path so spell filters and ordinary target filters agree on the
@@ -13698,7 +13700,7 @@ fn typed(
 /// The remainder includes any trailing text after the zone word (e.g., " face down").
 fn parse_zone_position_ref<'a>(text: &'a str, lower: &str) -> Option<(TargetFilter, &'a str)> {
     // Must start with "the top " or "the bottom "
-    let (after_position, _is_top) =
+    let (after_position, is_top) =
         if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("the top ").parse(lower) {
             (rest, true)
         } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("the bottom ").parse(lower) {
@@ -13707,12 +13709,13 @@ fn parse_zone_position_ref<'a>(text: &'a str, lower: &str) -> Option<(TargetFilt
             return None;
         };
 
-    // Optional number: "three ", "two ", "x ", etc. — skip it, we only care about the zone.
-    let after_number = if let Ok((rest, _)) = nom_primitives::parse_number_or_x(after_position) {
-        rest.trim_start()
-    } else {
-        after_position
-    };
+    // Optional number: "three ", "two ", "x ", etc.
+    let (after_number, counted) =
+        if let Ok((rest, _)) = nom_primitives::parse_number_or_x(after_position) {
+            (rest.trim_start(), true)
+        } else {
+            (after_position, false)
+        };
 
     // Optional type word before "card"/"cards": "creature card", "instant card", etc.
     // CR 109.2a: "creature card" and similar descriptions restrict which
@@ -13815,11 +13818,19 @@ fn parse_zone_position_ref<'a>(text: &'a str, lower: &str) -> Option<(TargetFilt
         for word in [zone_word, zone_plural] {
             if let Ok((zone_rest, _)) = tag::<_, _, OracleError<'_>>(word).parse(after_possessive) {
                 let consumed = lower.len() - zone_rest.len();
+                // CR 404.2: a graveyard is face up and ordered, so an uncounted
+                // "the top [type] card" of one is a specific card.
+                let mut properties = vec![FilterProp::InZone { zone: *zone }];
+                if is_top && !counted && *zone == Zone::Graveyard {
+                    properties.push(FilterProp::TopmostInGraveyard {
+                        among: type_filters_vec.clone(),
+                    });
+                }
                 return Some((
                     TargetFilter::Typed(TypedFilter {
                         controller,
                         type_filters: type_filters_vec.clone(),
-                        properties: vec![FilterProp::InZone { zone: *zone }],
+                        properties,
                     }),
                     &text[consumed..],
                 ));
@@ -19942,9 +19953,14 @@ mod tests {
             TargetFilter::Typed(
                 TypedFilter::creature()
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::InZone {
-                        zone: Zone::Graveyard
-                    }])
+                    .properties(vec![
+                        FilterProp::InZone {
+                            zone: Zone::Graveyard
+                        },
+                        FilterProp::TopmostInGraveyard {
+                            among: vec![TypeFilter::Creature]
+                        },
+                    ])
             )
         );
         assert_eq!(rest.trim(), "");
@@ -20009,12 +20025,72 @@ mod tests {
                 TypedFilter::default()
                     .subtype("Spirit".to_string())
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::InZone {
-                        zone: Zone::Graveyard
-                    }])
+                    .properties(vec![
+                        FilterProp::InZone {
+                            zone: Zone::Graveyard
+                        },
+                        FilterProp::TopmostInGraveyard {
+                            among: vec![TypeFilter::Subtype("Spirit".to_string())]
+                        },
+                    ])
             )
         );
         assert_eq!(rest.trim(), "");
+    }
+
+    /// Whether the parsed phrase ranks its card by graveyard position.
+    fn ranks_by_graveyard_position(filter: &TargetFilter) -> bool {
+        matches!(
+            filter,
+            TargetFilter::Typed(tf) if tf
+                .properties
+                .iter()
+                .any(|p| matches!(p, FilterProp::TopmostInGraveyard { .. }))
+        )
+    }
+
+    #[test]
+    fn counted_or_library_top_phrase_has_no_graveyard_position() {
+        for text in [
+            "the top two cards of your graveyard",
+            "the top card of your library",
+        ] {
+            let (f, rest) = parse_target(text);
+            assert!(matches!(f, TargetFilter::Typed(_)), "{text}: {f:?}");
+            assert_eq!(rest.trim(), "", "{text}");
+            assert!(!ranks_by_graveyard_position(&f), "{text}: {f:?}");
+        }
+    }
+
+    /// Necratog and Alms reach the same phrase parser through their costs. The
+    /// assertion ignores the cost variant, which is not a support claim.
+    #[test]
+    fn exile_top_of_graveyard_cost_filter_carries_the_position() {
+        use crate::parser::oracle_cost::parse_oracle_cost;
+        use crate::types::ability::{AbilityCost, Effect};
+
+        for text in [
+            "Exile the top creature card of your graveyard",
+            "{1}, Exile the top card of your graveyard",
+        ] {
+            let cost = parse_oracle_cost(text);
+            let parts: Vec<&AbilityCost> = match &cost {
+                AbilityCost::Composite { costs } => costs.iter().collect(),
+                single => vec![single],
+            };
+            let ranked = parts.iter().any(|part| match part {
+                AbilityCost::EffectCost { effect } => matches!(
+                    effect.as_ref(),
+                    Effect::ChangeZone { target, .. } if ranks_by_graveyard_position(target)
+                ),
+                AbilityCost::Exile {
+                    filter: Some(filter),
+                    ..
+                } => ranks_by_graveyard_position(filter),
+                _ => false,
+            });
+            assert!(ranked, "{text}: {cost:?}");
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::types::ability::{
     ActivationRestriction, AggregateFunction, AttackSubject, BounceSelection, CardSelectionMode,
     CardTypeSetSource, CastingPermission, ChooseOneOfKind, CoAttackerScope, CoinFlipRun,
     CombatHistoryScope, Comparator, ContinuousModification, ControllerRef, CopyChooseScope,
-    CopyRetargetPermission, CountScope, CounterTransferMode, DamageAmountScope,
+    CopyRetargetPermission, CopyTargetReferent, CountScope, CounterTransferMode, DamageAmountScope,
     DamageAmountThreshold, DamageChannel, DamageModification, DamageSource,
     DelayedTriggerCondition, DelayedTriggerLifetime, DiscardSelfScope, Duration, Effect,
     EffectScope, FilterProp, ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice,
@@ -3058,6 +3058,81 @@ fn attacked_or_blocked_this_combat_is_the_trigger_condition() {
             "{card}"
         );
         assert!(trigger.execute.is_some(), "{card}");
+    }
+}
+
+fn damage_source_had_to_attack() -> TriggerCondition {
+    TriggerCondition::EventDamageSourceMatchesFilter {
+        filter: TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::HadToAttackThisCombat]),
+        ),
+    }
+}
+
+/// CR 506.7 + CR 603.4: Firkraag, Cunning Instigator's intervening-if, with its whole
+/// body kept.
+#[test]
+fn had_to_attack_this_combat_is_the_trigger_condition() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature deals combat damage to one of your opponents, if that creature had to attack this combat, you put a +1/+1 counter on Firkraag and you draw a card.",
+        "Firkraag, Cunning Instigator",
+    );
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert_eq!(trigger.condition, Some(damage_source_had_to_attack()));
+    let body = trigger.execute.as_deref().expect("execute ability");
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "got {:?}",
+        body.effect
+    );
+    let draw = body.sub_ability.as_deref().expect("the draw");
+    assert!(
+        matches!(
+            draw.effect.as_ref(),
+            Effect::Draw {
+                target: TargetFilter::Controller,
+                ..
+            }
+        ),
+        "got {:?}",
+        draw.effect
+    );
+}
+
+/// SYNTHETIC (Firkraag, Cunning Instigator is the only printed card with this clause):
+/// the clause is read only when the head proves that one creature dealt damage to a
+/// player. Otherwise it stays a strict failure.
+#[test]
+fn had_to_attack_needs_a_head_that_names_the_damage_source() {
+    let equipped = parse_trigger_line(
+        "Whenever equipped creature deals combat damage to a player, if it had to attack this combat, draw a card.",
+        "Synthetic Blade",
+    );
+    assert_eq!(equipped.condition, Some(damage_source_had_to_attack()));
+
+    for line in [
+        "Whenever a creature attacks, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a creature, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a player or planeswalker, if that creature had to attack this combat, draw a card.",
+        "Whenever one or more creatures you control deal combat damage to a player, if that creature had to attack this combat, draw a card.",
+        "Whenever a source you control deals damage to a player, if that creature had to attack this combat, draw a card.",
+        "Whenever a creature deals combat damage to a player, if that creature had to attack this turn, draw a card.",
+        "Whenever a creature deals combat damage to a player, if that creature had to attack this combat and you control a Dragon, draw a card.",
+    ] {
+        let trigger = parse_trigger_line(line, "Synthetic Instigator");
+        assert_eq!(trigger.condition, None, "{line}");
+        let body = trigger.execute.as_deref().expect("execute ability");
+        assert!(
+            matches!(body.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_condition"),
+            "{line}: {:?}",
+            body.effect
+        );
     }
 }
 
@@ -8170,7 +8245,7 @@ fn attacks_the_player_without_most_life_qualifier_does_not_bind_player_scope() {
 /// the monarch, destroy target tapped nonland permanent that player controls."
 /// The " the monarch" defender scope must parse to
 /// `attack_target_filter = Monarch` so the trigger fires only when the equipped
-/// creature attacks whoever currently holds the monarch designation (CR 725.1).
+/// creature attacks whoever currently holds the monarch designation (CR 726.1).
 /// Before the fix there was no " the monarch" arm, so the trigger degraded to a
 /// bare `Attacks` with no attack-target scope and fired on every attack.
 /// Runtime firing / non-firing is covered by the discriminating integration test
@@ -9946,7 +10021,7 @@ fn trigger_a_player_gains_life_unscoped() {
     assert_ne!(def.valid_target, Some(TargetFilter::Controller));
 }
 
-// CR 725.1: "become the monarch" trigger tests.
+// CR 726.1: "become the monarch" trigger tests.
 #[test]
 fn trigger_you_become_the_monarch_scopes_to_controller() {
     // Custodi Lich: "Whenever you become the monarch, target player
@@ -10037,7 +10112,7 @@ fn trigger_you_venture_into_the_undercity_maps_to_room_entered() {
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
 }
 
-// CR 726.2: take-the-initiative trigger tests.
+// CR 727.2: take-the-initiative trigger tests.
 #[test]
 fn trigger_you_take_the_initiative_scopes_to_controller() {
     let def = parse_trigger_line("Whenever you take the initiative, draw a card.", "Test");
@@ -16222,7 +16297,7 @@ fn subtype_intervening_if_dispatches_by_trigger_kind() {
         "",
         None,
         Some((Zone::Battlefield, Zone::Graveyard)),
-        false,
+        None,
         None,
     );
     let zone_change = extraction.condition;
@@ -20958,6 +21033,10 @@ fn attack_head_scope_requires_a_batch_creature_subject() {
         attack_head_scope("whenever one or more creatures attack you").is_some(),
         "the batch 'attacks you' form must satisfy the prover"
     );
+    // Firkraag, Cunning Instigator's head: the prover does not read "an opponent".
+    assert!(
+        attack_head_scope("whenever one or more dragons you control attack an opponent").is_none()
+    );
     for hostile in [
         // Single attacker — no batch quantifier.
         "whenever squall attacks you",
@@ -22915,7 +22994,7 @@ fn unless_they_discard_plural_keeps_chained_or_branch() {
     );
 }
 
-/// CR 608.2c + CR 614.15 + CR 725.1: Court of Ambition's upkeep trigger is a
+/// CR 608.2c + CR 614.15 + CR 726.1: Court of Ambition's upkeep trigger is a
 /// per-opponent punisher whose monarch rider replaces BOTH the life loss and its
 /// unless-cost. Both branches must carry their own `unless_pay` scoped to the
 /// iterating opponent, and the rider must be a `ConditionInstead` swap (an
@@ -27231,9 +27310,9 @@ fn trigger_transforms_into_self() {
     assert_eq!(def.valid_source, Some(TargetFilter::SelfRef));
 }
 
-// ── Issue #4359: `As … transforms into …` (CR 701.27e) ────────
+// ── Issue #4359: `As … transforms into …` (CR 701.27f) ────────
 
-/// CR 701.27e + CR 114.2 + CR 114.4: Sephiroth, One-Winged Angel's Super Nova
+/// CR 701.27f + CR 114.2 + CR 114.4: Sephiroth, One-Winged Angel's Super Nova
 /// line, verbatim (including the "Super Nova — " ability-word prefix the
 /// classifier must strip before `has_trigger_prefix` sees the remainder).
 /// The base defect is a MISPARSED STATIC (`StaticDefinition{Continuous,
@@ -27276,7 +27355,7 @@ fn trigger_as_transforms_into_self_grants_emblem() {
     }
 }
 
-/// CR 701.27e: Shinryu, Transcendent Rival — the `As … transforms into …`
+/// CR 701.27f: Shinryu, Transcendent Rival — the `As … transforms into …`
 /// body lowers through the ordinary trigger-body path (`Effect::Choose`),
 /// not `Effect::Unimplemented`.
 #[test]
@@ -27303,7 +27382,7 @@ fn trigger_as_transforms_into_self_choose_opponent() {
     );
 }
 
-/// CR 701.27e: Curse of Leeches — the `As … transforms into …` body degrades
+/// CR 701.27f: Curse of Leeches — the `As … transforms into …` body degrades
 /// honestly (review N2): `parse_target` cannot classify "a player" today, so
 /// the target stays `TargetFilter::Any` with a visible `TargetFallback`
 /// diagnostic rather than a silently wrong filter or a swallowed clause.
@@ -27339,7 +27418,7 @@ fn trigger_as_transforms_into_self_attach() {
     );
 }
 
-/// CR 701.27e + CR 707.9a/b/d: Olag, Ludevic's Hubris — the test that binds
+/// CR 701.27f + CR 707.9a/b/d: Olag, Ludevic's Hubris — the test that binds
 /// Unit 1 (the `As … transforms into …` trigger head) and Unit 2 (the
 /// copy-exception body shapes) together. Base: the whole line is
 /// `Effect::Unimplemented`.
@@ -27450,7 +27529,7 @@ fn as_enters_line_stays_a_replacement() {
     assert_eq!(shinryu.triggers[0].mode, TriggerMode::Transformed);
 }
 
-/// CR 603.1 + CR 701.27e: direct unit coverage on the dispatch primitive
+/// CR 603.1 + CR 701.27f: direct unit coverage on the dispatch primitive
 /// itself (`has_trigger_prefix`), so a regression in the classifier's
 /// `When`/`Whenever`/`At`/`As … transforms into …` alternation is caught at
 /// the combinator level, not only via a downstream mode assertion. Negatives
@@ -27534,7 +27613,7 @@ fn when_transforms_into_forms_are_unchanged() {
     );
 }
 
-/// CR 701.27e: an `As … transforms into …` body the effect parser cannot
+/// CR 701.27f: an `As … transforms into …` body the effect parser cannot
 /// read still yields a `Transformed` trigger (the head classification is
 /// correct) whose body is honestly `Effect::Unimplemented` — coverage stays
 /// red rather than a false-green static. Paired positive: Shinryu's line
@@ -28765,6 +28844,162 @@ fn trigger_zada_targets_only_self() {
         }
     } else {
         panic!("expected Or filter, got {valid_card:?}");
+    }
+}
+
+// CR 115.9c + CR 603.5 + CR 707.10e: One distinct creature, then a resolution choice.
+#[test]
+fn ivy_specified_copy_shape() {
+    let parsed = parse_oracle_text(
+        "Flying\nWhenever a player casts a spell that targets only a single creature other than Ivy, you may copy that spell. The copy targets Ivy. (A copy of an Aura spell becomes a token.)",
+        "Ivy, Gleeful Spellthief",
+        &["Flying".into()],
+        &["Creature".into()],
+        &["Faerie".into(), "Rogue".into()],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger")
+    };
+    assert_eq!(trigger.mode, TriggerMode::SpellCast);
+    assert!(trigger.optional && trigger.valid_target.is_none());
+    let mut other = TypedFilter::creature();
+    other.properties.push(FilterProp::Another);
+    let card = TypedFilter::default().properties(vec![
+        FilterProp::TargetsOnly {
+            filter: Box::new(TargetFilter::Typed(other)),
+        },
+        FilterProp::HasSingleTarget,
+    ]);
+    assert_eq!(trigger.valid_card, Some(TargetFilter::Typed(card)));
+    let execute = trigger.execute.as_deref().unwrap();
+    assert_eq!(execute.kind, AbilityKind::Spell);
+    assert!(execute.optional && execute.repeat_for.is_none() && execute.sub_ability.is_none());
+    assert_eq!(
+        *execute.effect,
+        Effect::CopySpell {
+            target: TargetFilter::TriggeringSource,
+            copier: None,
+            retarget: CopyRetargetPermission::Specified {
+                referent: CopyTargetReferent::SourcePermanent
+            },
+            additional_modifications: vec![],
+            starting_loyalty_from_casualty_sacrifice: false,
+        }
+    );
+}
+
+// CR 115.9c + CR 707.10e: One distinct creature, then the new token.
+#[test]
+fn frontline_heroism_shape() {
+    let parsed = parse_oracle_text(
+        "When this enchantment enters, create a 1/1 red Soldier creature token with haste.\n\
+         Whenever you cast a spell that targets only a single creature you control, \
+         create a 1/1 red Soldier creature token with haste, then copy that spell. \
+         The copy targets that token.",
+        "Frontline Heroism",
+        &[],
+        &["Enchantment".into()],
+        &[],
+    );
+    let [etb, cast] = parsed.triggers.as_slice() else {
+        panic!("expected two triggers")
+    };
+    assert_eq!(etb.mode, TriggerMode::ChangesZone);
+    assert_eq!(etb.valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(etb.destination, Some(Zone::Battlefield));
+    assert_eq!(cast.mode, TriggerMode::SpellCast);
+    assert_eq!(cast.valid_target, Some(TargetFilter::Controller));
+    let mut creature = TypedFilter::creature();
+    creature.controller = Some(ControllerRef::You);
+    let card = TypedFilter {
+        properties: vec![
+            FilterProp::TargetsOnly {
+                filter: Box::new(TargetFilter::Typed(creature)),
+            },
+            FilterProp::HasSingleTarget,
+        ],
+        ..Default::default()
+    };
+    assert_eq!(cast.valid_card, Some(TargetFilter::Typed(card)));
+    assert!(!etb.optional && !cast.optional);
+    let first = etb.execute.as_deref().unwrap();
+    let create = cast.execute.as_deref().unwrap();
+    assert!(first.sub_ability.is_none());
+    assert_eq!(first.effect, create.effect);
+    assert!(matches!(create.effect.as_ref(), Effect::Token {
+        name, power: PtValue::Fixed(1), toughness: PtValue::Fixed(1),
+        types, colors, keywords, count: QuantityExpr::Fixed { value: 1 },
+        owner: TargetFilter::Controller, tapped: false, enters_attacking: false, ..
+    } if name == "Soldier" && types.as_slice() == ["Creature", "Soldier"]
+        && colors.as_slice() == [ManaColor::Red] && keywords.as_slice() == [Keyword::Haste]));
+    let copy = create.sub_ability.as_deref().unwrap();
+    for node in [first, create, copy] {
+        assert_eq!(node.kind, AbilityKind::Spell);
+        assert!(!node.optional && node.repeat_for.is_none());
+    }
+    assert_eq!(copy.sub_link, SubAbilityLink::ContinuationStep);
+    assert!(copy.sub_ability.is_none());
+    assert_eq!(
+        *copy.effect,
+        Effect::CopySpell {
+            target: TargetFilter::TriggeringSource,
+            copier: None,
+            retarget: CopyRetargetPermission::Specified {
+                referent: CopyTargetReferent::LastCreated
+            },
+            additional_modifications: vec![],
+            starting_loyalty_from_casualty_sacrifice: false,
+        }
+    );
+}
+
+// CR 608.2c + CR 707.10e: A copy alone supplies no token antecedent.
+// No printed card uses these wordings: Frontline Heroism is the only card with
+// "The copy targets that token", and its copy directly follows its token.
+// They guard the recognizer's refusal arm.
+#[test]
+fn frontline_requires_adjacent_token_producer() {
+    for prefix in [
+        "",
+        "draw a card, then ",
+        "create a 1/1 red Soldier creature token with haste, then draw a card, then ",
+    ] {
+        let text = format!(
+            "Whenever you cast a spell that targets only a single creature you control, \
+             {prefix}copy that spell. The copy targets that token."
+        );
+        let trigger = parse_trigger_line(&text, "Frontline Heroism");
+        let mut node = trigger.execute.as_deref().unwrap();
+        while !matches!(*node.effect, Effect::CopySpell { .. }) {
+            node = node.sub_ability.as_deref().expect("must reach the copy");
+        }
+        assert!(matches!(
+            *node.effect,
+            Effect::CopySpell {
+                target: TargetFilter::TriggeringSource,
+                retarget: CopyRetargetPermission::KeepOriginalTargets,
+                ..
+            }
+        ));
+        assert!(has_unimplemented(node), "{text}");
+    }
+}
+
+#[test]
+fn ivy_neighbours_keep_their_unsupported_destinations() {
+    for (name, text, types, subtypes, keywords, gaps) in [
+        ("Beamsplitter Mage", "Whenever you cast an instant or sorcery spell that targets only this creature, if you control one or more other creatures that spell could target, choose one of those creatures. Copy that spell. The copy targets the chosen creature.", &["Creature"][..], &["Vedalken", "Wizard"][..], &[][..], 1),
+        ("Exterminator Magmarch", "Whenever you cast an instant or sorcery spell that targets only a single nonland permanent an opponent controls, if another opponent controls one or more nonland permanents that spell could target, choose one of those permanents. Copy that spell. The copy targets the chosen permanent.\n{1}{B}: Regenerate this creature.", &["Artifact", "Creature"][..], &["Phyrexian", "Construct"][..], &["Regenerate"][..], 1),
+        ("Feather, Radiant Arbiter", "Flying, lifelink\nWhenever you cast a noncreature spell that targets only Feather, you may choose any number of other creatures that spell could target and pay {2} for each of those creatures. If you do, for each of those creatures, copy that spell. The copy targets that creature. (Copies of permanent spells become tokens.)", &["Creature"][..], &["Angel"][..], &["Flying", "Lifelink"][..], 2),
+        ("Zevlor, Elturel Exile", "Haste\n{2}, {T}: When you next cast an instant or sorcery spell that targets only a single opponent or a single permanent an opponent controls this turn, for each other opponent, choose that player or a permanent they control, copy that spell, and the copy targets the chosen player or permanent.", &["Creature"][..], &["Tiefling", "Warrior"][..], &["Haste"][..], 1),
+        ("Blue Ribbon", "When this Equipment enters, ask a person outside the game which creature you control is most deserving of a blue ribbon. Attach this Equipment to that creature.\nEquipped creature has best in show. (Whenever another creature becomes the target of a spell or ability you control, you may copy that spell or ability. If you do, the copy targets this creature.)\nEquip {3}", &["Artifact"][..], &["Equipment"][..], &["Equip"][..], 2),
+    ] {
+        let parsed = parse_oracle_text(
+            text, name, &owned_strings(keywords), &owned_strings(types), &owned_strings(subtypes),
+        );
+        let wire = serde_json::to_string(&parsed).unwrap();
+        assert_eq!(wire.matches("\"Unimplemented\"").count(), gaps, "{name}");
+        assert!(!wire.contains("SourcePermanent"), "{name}");
     }
 }
 
@@ -33895,7 +34130,7 @@ fn bridge_monarch() {
     );
 }
 
-/// CR 725.1 + CR 109.5: the subject scope must SURVIVE the static→trigger
+/// CR 726.1 + CR 109.5: the subject scope must SURVIVE the static→trigger
 /// bridge. Dropping it here is the silent-degradation failure mode — the
 /// condition would keep parsing but rebind to the ability's controller.
 ///
@@ -33941,7 +34176,7 @@ fn bridge_monarch_carries_a_non_controller_subject_scope() {
     );
 }
 
-/// CR 725.1: `AbilityCondition` has no player axis, so a scoped monarch gate
+/// CR 726.1: `AbilityCondition` has no player axis, so a scoped monarch gate
 /// must FAIL CLOSED rather than lower to the controller-scoped variant.
 ///
 /// Revert-failing against a `{ .. }`-collapsing arm, which would return
@@ -38543,6 +38778,83 @@ fn attack_head_distinguishes_opponent_set_from_each_opponent() {
             TypedFilter::default().controller(ControllerRef::Opponent)
         ))
     );
+}
+
+/// CR 508.3a + CR 603.2c + CR 102.3: "attack(s) an opponent" names the attacked
+/// player with the same per-opponent scope as "one of your opponents".
+#[test]
+fn attack_an_opponent_head_names_each_attacked_opponent() {
+    let each_opponent = Some(TargetFilter::Typed(
+        TypedFilter::default().controller(ControllerRef::Opponent),
+    ));
+
+    let firkraag = parse_trigger_line(
+        "Whenever one or more Dragons you control attack an opponent, goad target creature that player controls.",
+        "Firkraag, Cunning Instigator",
+    );
+    assert_eq!(firkraag.mode, TriggerMode::Attacks);
+    assert!(firkraag.batched);
+    assert_eq!(firkraag.valid_target, each_opponent);
+    assert_eq!(
+        firkraag.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    let execute = firkraag.execute.as_deref().expect("execute ability");
+    match execute.effect.as_ref() {
+        Effect::Goad {
+            target: TargetFilter::Typed(target),
+        } => assert_eq!(
+            target.controller,
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            })
+        ),
+        other => panic!("expected Goad with a typed target, got {other:?}"),
+    }
+
+    let kaalia = parse_trigger_line(
+        "Whenever Kaalia attacks an opponent, you may put an Angel, Demon, or Dragon creature card from your hand onto the battlefield tapped and attacking that opponent.",
+        "Kaalia of the Vast",
+    );
+    assert_eq!(kaalia.mode, TriggerMode::Attacks);
+    assert!(!kaalia.batched);
+    assert_eq!(kaalia.valid_target, each_opponent);
+    assert_eq!(
+        kaalia.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    let execute = kaalia.execute.as_deref().expect("execute ability");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::ChangeZone {
+                enters_attacking: true,
+                ..
+            }
+        ),
+        "got {:?}",
+        execute.effect
+    );
+}
+
+/// The possessive names something the opponent controls, not the player. No
+/// printed attack head has it; the nearest is Frontier Warmonger ("... attack one
+/// of your opponents or a planeswalker they control, ...").
+#[test]
+fn attacked_opponents_phrase_rejects_the_possessive() {
+    assert_eq!(
+        parse_attacked_opponents("an opponent").ok(),
+        Some(("", AttackedOpponents::Each))
+    );
+    for possessive in [
+        "an opponent's planeswalker",
+        "an opponent\u{2019}s planeswalker",
+    ] {
+        assert!(
+            parse_attacked_opponents(possessive).is_err(),
+            "{possessive}"
+        );
+    }
 }
 
 /// CR 508.3e: a set head with an unmodelled tail, or with a single-creature
@@ -48419,7 +48731,7 @@ fn cast_or_activate_split_keeps_its_strict_activation_half_unmarked() {
     assert_eq!(leader_offsets(&triggers), vec![None, None]);
 }
 
-// CR 603.4 + CR 722.3a: Woodwork Prodigy (FRA) front face, verbatim Oracle —
+// CR 603.4 + CR 723.3a: Woodwork Prodigy (FRA) front face, verbatim Oracle —
 // "At the beginning of your upkeep, if this creature isn't prepared, it
 // becomes prepared. (While it's prepared, you may cast a copy of its spell.
 // Doing so unprepares it.)" The source-designation gate hoists to a
@@ -53482,7 +53794,7 @@ fn attacks_a_player_alone_printed_cards_cr_506_6() {
 // SHAPE: no printed card currently combines post-target " alone" with these
 // player-destination forms; nearest printed cards are Yuriko, Blade of the
 // Mighty / Jiang Yanggu, Alone (CR 506.6 "attacks a player alone"), The Spear
-// of Bashenga (CR 725.1 "attacks the monarch"), and Curse of Predation
+// of Bashenga (CR 726.1 "attacks the monarch"), and Curse of Predation
 // (CR 303.4e "attacks enchanted player"). Needed because `try_parse_event`
 // composes post-target " alone" directly with `parse_attack_target`'s
 // player-destination outputs rather than special-casing "a player".
@@ -54202,7 +54514,7 @@ fn intervening_kicker_etb_payment_grammar() {
             "Test",
             Some(&TargetFilter::SelfRef),
             None,
-            true,
+            Some(HeadEvent::EntersBattlefield),
             None,
         );
         let body = expected_remainder.strip_prefix(", ").unwrap();
@@ -56291,6 +56603,250 @@ fn trailing_shares_quality_condition_is_not_hoisted() {
     assert_eq!(defs.len(), 1);
     assert!(defs[0].condition.is_none());
     assert!(format!("{:?}", defs[0].execute).contains("LastRevealed"));
+}
+
+/// The object references of a card's first trigger's effect chain, in AST order
+/// (`target`, `affected`, `damage_source`), for a card that parses in full.
+fn first_trigger_referents(name: &str, core_type: &str, text: &str) -> Vec<String> {
+    fn walk(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, inner) in map {
+                    if ["target", "affected", "damage_source"].contains(&key.as_str()) {
+                        // A tagged filter, or a bare enum such as `damage_source`.
+                        let kind = inner.get("type").unwrap_or(inner);
+                        if let Some(kind) = kind.as_str() {
+                            out.push(format!("{key}={kind}"));
+                        }
+                    }
+                    walk(inner, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    let trigger = parsed.triggers.first().expect("a trigger");
+    let body = trigger.execute.as_deref().expect("a trigger body");
+    let value = serde_json::to_value(body).unwrap();
+    assert!(
+        !value.to_string().contains("\"Unimplemented\""),
+        "{name}: {value}"
+    );
+    let mut out = Vec::new();
+    walk(&value, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn pronoun_names_the_source_the_condition_names_after_the_event_object() {
+    const HEROIC: &str = "Heroic \u{2014} Whenever you cast a spell that targets this creature, put a +1/+1 counter on it.";
+    for (name, core_type, text, expected) in [
+        ("Fabled Hero", "Creature", HEROIC, vec!["target=SelfRef"]),
+        ("Lagonna-Band Trailblazer", "Creature", HEROIC, vec!["target=SelfRef"]),
+        ("Sage of Hours", "Creature", HEROIC, vec!["target=SelfRef"]),
+        ("Bloodcrazed Hoplite", "Creature", HEROIC, vec!["target=SelfRef"]),
+        (
+            "Vamping Vampire",
+            "Creature",
+            "Whenever you cast a spell while this card is exiled, put a stall counter on it.",
+            vec!["target=SelfRef"],
+        ),
+        (
+            "Romulan Bird-of-Prey",
+            "Artifact",
+            "Whenever you cast a noncreature spell, if this Spacecraft isn't a creature, put two charge counters on it.",
+            vec!["target=SelfRef"],
+        ),
+        (
+            "Legolas, Counter of Kills",
+            "Creature",
+            "Whenever you scry, if Legolas is tapped, you may untap it. Do this only once each turn.",
+            vec!["target=SelfRef"],
+        ),
+        (
+            "Opal Titan",
+            "Enchantment",
+            "When an opponent casts a creature spell, if this permanent is an enchantment, it becomes a 4/4 Giant creature with protection from each of that spell's colors.",
+            vec!["affected=SelfRef"],
+        ),
+        (
+            "Lurking Skirge",
+            "Enchantment",
+            "When a creature is put into an opponent's graveyard from the battlefield, if this permanent is an enchantment, it becomes a 3/2 Phyrexian Imp creature with flying.",
+            vec!["affected=SelfRef"],
+        ),
+    ] {
+        assert_eq!(
+            first_trigger_referents(name, core_type, text),
+            expected,
+            "{name}"
+        );
+    }
+
+    let stag = parse_oracle_text(
+        "Whenever an opponent plays a land, if this permanent is an enchantment, it becomes a 3/2 Elk Beast creature.\nWhenever you play a land, if this permanent is a creature, it becomes an enchantment.",
+        "Hidden Stag",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    assert_eq!(stag.triggers.len(), 2);
+    for trigger in &stag.triggers {
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = trigger.execute.as_deref().unwrap().effect.as_ref()
+        else {
+            panic!("expected an animation, got {trigger:?}");
+        };
+        assert_eq!(static_abilities[0].affected, Some(TargetFilter::SelfRef));
+    }
+}
+
+#[test]
+fn pronoun_still_names_the_event_object_where_the_card_means_it() {
+    for (name, core_type, text, expected) in [
+        (
+            "Lucky Clover",
+            "Artifact",
+            "Whenever you cast an Adventure instant or sorcery spell, copy it. You may choose new targets for the copy.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Fury Storm",
+            "Instant",
+            "When you cast this spell, copy it for each time you've cast your commander from the command zone this game. You may choose new targets for the copies.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Kalamax, the Stormsire",
+            "Creature",
+            "Whenever you cast your first instant spell each turn, if Kalamax is tapped, copy that spell. You may choose new targets for the copy.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Taigam, Ojutai Master",
+            "Creature",
+            "Whenever you cast an instant or sorcery spell from your hand, if Taigam attacked this turn, that spell gains rebound.",
+            vec!["affected=ParentTarget", "target=TriggeringSource"],
+        ),
+        (
+            "Fire Lord Azula",
+            "Creature",
+            "Whenever you cast a spell while Fire Lord Azula is attacking, copy that spell. You may choose new targets for the copy.",
+            vec!["target=TriggeringSource"],
+        ),
+        (
+            "Speedball, New Warrior",
+            "Creature",
+            "Whenever a player casts a spell that targets Speedball, he gets +2/+2 until end of turn. You may choose new targets for that spell.",
+            vec!["target=SelfRef", "target=TriggeringSource"],
+        ),
+        (
+            "Barbflare Gremlin",
+            "Creature",
+            "Whenever a player taps a land for mana, if this creature is tapped, that player adds one mana of any type that land produced. Then that land deals 1 damage to that player.",
+            vec!["damage_source=TriggeringSource", "target=TriggeringPlayer"],
+        ),
+        (
+            "Dread Slaver",
+            "Creature",
+            "Whenever a creature dealt damage by this creature this turn dies, return it to the battlefield under your control. That creature is a black Zombie in addition to its other colors and types.",
+            vec![
+                "affected=ParentTarget",
+                "target=TriggeringSource",
+                "target=TriggeringSource",
+            ],
+        ),
+    ] {
+        assert_eq!(
+            first_trigger_referents(name, core_type, text),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+// CR 205.1a + CR 603.8 (#9648): the animation replaces the Enchantment type, so
+// these bodies name the source and cannot repeat on it.
+#[test]
+fn state_and_quantity_sized_animations_name_the_source() {
+    for (name, text) in [
+        ("Hidden Predators", "When an opponent controls a creature with power 4 or greater, if this permanent is an enchantment, it becomes a 4/4 Beast creature."),
+        ("Lurking Jackals", "When an opponent has 10 or less life, if this permanent is an enchantment, it becomes a 3/2 Jackal creature."),
+        ("Opal Avenger", "When you have 10 or less life, if this permanent is an enchantment, it becomes a 3/5 Soldier creature."),
+        ("Veiled Crocodile", "When a player has no cards in hand, if this permanent is an enchantment, it becomes a 4/4 Crocodile creature."),
+    ] {
+        assert_eq!(
+            first_trigger_referents(name, "Enchantment", text),
+            vec!["affected=SelfRef"],
+            "{name}"
+        );
+    }
+
+    // The size still comes from the cast spell.
+    let sentry = "When an opponent casts a spell, if this permanent is an enchantment, it becomes an Illusion creature with power and toughness each equal to that spell's mana value.";
+    assert_eq!(
+        first_trigger_referents("Veiled Sentry", "Enchantment", sentry),
+        vec!["affected=SelfRef"],
+    );
+    let parsed = parse_oracle_text(sentry, "Veiled Sentry", &[], &["Enchantment".into()], &[]);
+    let body = format!("{:?}", parsed.triggers[0].execute);
+    assert!(body.contains("SetPowerDynamic"), "{body}");
+    assert!(body.contains("EventSource"), "{body}");
+}
+
+#[test]
+fn condition_names_source_reads_source_leaves_only() {
+    let source_leaves = [
+        TriggerCondition::SourceMatchesFilter {
+            filter: TargetFilter::Any,
+        },
+        TriggerCondition::SourceIsTapped,
+        TriggerCondition::SourceInZone { zone: Zone::Exile },
+        TriggerCondition::SourceIsAttacking { player: None },
+        TriggerCondition::SourceIsTransformed,
+        TriggerCondition::SourceIsFaceUp,
+        TriggerCondition::SourceIsFaceDown,
+        TriggerCondition::SourceIsHarnessed,
+        TriggerCondition::SourceEnteredThisTurn,
+        TriggerCondition::SourceAttackedThisCombat,
+        TriggerCondition::SourceBlockedThisCombat,
+    ];
+    for leaf in source_leaves {
+        let nested = TriggerCondition::And {
+            conditions: vec![
+                TriggerCondition::LostLife,
+                TriggerCondition::Or {
+                    conditions: vec![TriggerCondition::Not {
+                        condition: Box::new(TriggerCondition::EventTime {
+                            condition: Box::new(leaf.clone()),
+                        }),
+                    }],
+                },
+            ],
+        };
+        assert!(condition_names_source(&leaf), "{leaf:?}");
+        assert!(condition_names_source(&nested), "{nested:?}");
+    }
+    // These mention the source but describe the event's object.
+    for leaf in [
+        TriggerCondition::DealtDamageBySourceThisTurn,
+        TriggerCondition::DealtDamageThisTurnBySource {
+            source: TargetFilter::SelfRef,
+        },
+        TriggerCondition::PlacedByAbilitySource,
+        TriggerCondition::LostLife,
+    ] {
+        assert!(!condition_names_source(&leaf), "{leaf:?}");
+    }
 }
 
 /// The root and the move of a trigger whose controller picks one of its event's

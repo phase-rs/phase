@@ -417,7 +417,7 @@ fn respite_defers_the_merged_returns_tap_until_after_the_counter_choice() {
     let result = cast.resolve();
     assert_cast_settled(&result);
     result.assert_zone(&[respite], Zone::Graveyard);
-    // CR 730.3c: both components return as new objects.
+    // CR 731.3c: both components return as new objects.
     result.assert_zone(&[gemrazer, xantcha], Zone::Battlefield);
     for (id, incarnation) in [gemrazer, xantcha].into_iter().zip(before) {
         assert_ne!(result.state().objects[&id].incarnation, incarnation);
@@ -523,7 +523,7 @@ fn respite_counters_each_component_after_a_merged_returns_color_choice() {
     runner.act(GameAction::ChooseOption { choice }).unwrap();
 
     let state = runner.state();
-    // CR 730.3c: Respite finds both components and applies its counter instruction to each.
+    // CR 731.3c: Respite finds both components and applies its counter instruction to each.
     for id in [gemrazer, voice] {
         let permanent = &state.objects[&id];
         assert_eq!(permanent.zone, Zone::Battlefield);
@@ -616,7 +616,7 @@ fn respite_counters_each_component_after_a_merged_returns_counter_choice() {
         "the staged return must pass both arrivals to the rider after the entry answer"
     );
 
-    // CR 730.3c + CR 616.1: each returned component gets its own replacement choice.
+    // CR 731.3c + CR 616.1: each returned component gets its own replacement choice.
     for _ in 0..2 {
         let index = wait_for_counter_replacements(&mut cast, scales, evolution);
         cast.act(GameAction::ChooseReplacement { index }).unwrap();

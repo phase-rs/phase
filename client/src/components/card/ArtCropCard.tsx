@@ -17,6 +17,8 @@ import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace } from "../../vie
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
+import { HeldPicture } from "./HeldPicture.tsx";
+import { useHeldPicture } from "../../hooks/useHeldPicture.ts";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { frameNeedsLightText, getCardDisplayColors, getFrameGradient } from "./cardFrame.ts";
@@ -86,6 +88,8 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
     faceName: renderCardBack ? undefined : imageLookup.faceName,
     ownerPrinting: renderCardBack ? undefined : imageLookup.ownerPrinting,
   });
+
+  const { picture: heldPicture, onLoad: onOwnPicture, drop: dropHeldPicture } = useHeldPicture(objectId);
 
   const { frameGradient, lightText, ptDisplay } = useMemo(() => {
     if (!obj) return { frameGradient: "", lightText: false, ptDisplay: null };
@@ -212,6 +216,9 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
                   <CardArtFallback name={cardName} variant="artCrop" className="h-full w-full" />
                 )}
               </div>
+              {heldPicture && !renderCardBack && (src || isLoading) && (
+                <HeldPicture picture={heldPicture} className="absolute inset-0 h-full w-full object-cover" />
+              )}
               {artSrc && (
                 <CardFoilImage
                   ownerFace={ownerFace}
@@ -220,8 +227,14 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
                   src={artSrc}
                   alt={cardName}
                   draggable={false}
-                  onLoad={tileFace.onLoad}
-                  onError={() => advanceFailedSource?.(artSrc)}
+                  onLoad={(event) => {
+                    tileFace.onLoad?.(event);
+                    onOwnPicture?.(event);
+                  }}
+                  onError={() => {
+                    dropHeldPicture();
+                    advanceFailedSource?.(artSrc);
+                  }}
                   className="absolute inset-0 w-full h-full object-cover"
                   data-permanent-art={tileFace.painted && !tileFace.hidePicture ? "" : undefined}
                   style={tileFace.hidePicture ? { opacity: 0 } : undefined}
@@ -239,7 +252,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, kee
               <div className="absolute top-0.5 right-0.5 z-[60] flex flex-col items-end gap-0.5">
                 {counters.map((row) => {
                   const type = row.counter;
-                  // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this
+                  // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this
                   // counter unboundedly — render ∞ instead of the (still-finite) real count.
                   const unbounded = isUnbounded(row);
                   return (

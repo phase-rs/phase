@@ -63,7 +63,7 @@ use super::printed_cards::{exchange_shown_face, snapshot_object_base_face};
 /// [`stash_flip_face`] re-stamps `LayoutKind::Flip` on **both** halves: whether
 /// the permanent is currently flipped or not, the half sitting in `back_face`
 /// always carries the tag, so no double-faced path (CR 701.27a transform,
-/// CR 712.16 turn-face-down, MDFC/Adventure face choice) can ever mistake a
+/// CR 712.13 turn-face-down, MDFC/Adventure face choice) can ever mistake a
 /// flip card for a DFC — not even after a flip → leave-the-battlefield →
 /// return round trip.
 pub(crate) fn is_flip_permanent(obj: &GameObject) -> bool {
@@ -100,7 +100,7 @@ fn stash_flip_face(obj: &GameObject) -> BackFaceData {
 /// the permanent's alternative characteristics apply (CR 710.1b).
 ///
 /// Silent no-op (returns `Ok(())`) when the instruction cannot apply, mirroring
-/// CR 701.27c's "nothing happens" for the analogous transform instruction:
+/// CR 701.27d's "nothing happens" for the analogous transform instruction:
 /// - the object is not on the battlefield (CR 710.1b + CR 710.2: the
 ///   alternative characteristics exist only for a battlefield permanent),
 /// - the permanent is already flipped (CR 710.4: flipping is one-way, so a
@@ -687,7 +687,7 @@ mod tests {
         assert_eq!(state.objects[&id].timestamp, timestamp_before);
     }
 
-    /// CR 701.27a + CR 701.27c: a flip card is not represented by a
+    /// CR 701.27a + CR 701.27d: a flip card is not represented by a
     /// double-faced card, so an instruction to TRANSFORM it does nothing —
     /// in particular it must not run the double-faced applicator and blank the
     /// mana cost and color that CR 710.1c preserves.
@@ -847,7 +847,7 @@ mod tests {
     }
 
     /// CR 710.2 + CR 708.9: a flipped permanent turned FACE DOWN (Ixidron,
-    /// Cyber Conversion — CR 712.16 does not cover flip cards) and then killed
+    /// Cyber Conversion — CR 712.13 does not cover flip cards) and then killed
     /// lands in the graveyard as the NORMAL half, not as the nameless
     /// face-down shell and not as the alternative half.
     ///
@@ -879,7 +879,7 @@ mod tests {
         crate::game::effects::turn_face_down::resolve(&mut state, &turn_down, &mut events).unwrap();
         assert!(
             state.objects[&id].face_down,
-            "reach guard: CR 712.16 must NOT block a flip card, so it really is face down"
+            "reach guard: CR 712.13 must NOT block a flip card, so it really is face down"
         );
         assert!(
             state.objects[&id].flipped,

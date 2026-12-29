@@ -95,7 +95,7 @@ function sacrificeCostState() {
   });
 }
 
-/** CR 733.1: the cancelled Spark Harvest spell (object 5) returns to its origin
+/** CR 734.1: the cancelled Spark Harvest spell (object 5) returns to its origin
  *  hand; Memnite was only offered as the sacrifice cost and stays on the battlefield. */
 const CANCELLED: GameEvent = {
   type: "SpellCastCancelled",

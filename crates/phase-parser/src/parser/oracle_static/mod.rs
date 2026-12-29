@@ -10,7 +10,7 @@ mod prelude {
     pub(super) use nom::branch::alt;
     pub(super) use nom::bytes::complete::{tag, tag_no_case, take_until, take_while1};
     pub(super) use nom::character::complete::{alpha1, space0, space1};
-    pub(super) use nom::combinator::{all_consuming, eof, map, opt, recognize, rest, value};
+    pub(super) use nom::combinator::{all_consuming, eof, map, opt, peek, recognize, rest, value};
     pub(super) use nom::multi::{many0, separated_list1};
     pub(super) use nom::sequence::{preceded, terminated};
     pub(super) use nom::Parser;
@@ -174,8 +174,8 @@ pub(crate) use cost_mod::{
     parse_collect_evidence_alt_cost, parse_spells_alternative_cost, ActivatedAbilityCostHead,
 };
 pub(crate) use evasion::{
-    classify_block_exception, is_extra_blockers_static_candidate, is_forced_block_static_candidate,
-    parse_forced_block_blocker_slot,
+    classify_block_exception, is_can_block_while_tapped_static, is_extra_blockers_static_candidate,
+    is_forced_block_static_candidate, parse_forced_block_blocker_slot,
 };
 pub(crate) use grammar::cant_block_object_mode;
 pub(crate) use grammar::is_all_creature_types_phrase;
@@ -183,6 +183,7 @@ pub(crate) use grammar::map_keyword;
 pub(crate) use grammar::parse_pt_mod;
 pub(crate) use grammar::promote_nested_ability_quotes;
 pub(crate) use grammar::source_cant_be_blocked_by_population;
+pub(crate) use grammar::split_type_retention_clause;
 pub(crate) use grammar::typed_filter_for_subtype;
 pub use keyword_grant::{classify_quoted_inner, parse_quoted_ability_modifications};
 pub(crate) use keyword_grant::{
