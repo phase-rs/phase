@@ -32518,12 +32518,21 @@ mod unpublished_event_source_tests {
         // CR 115.1 + CR 108.3 + #1142: Crown of Doom's "Target player other
         // than this artifact's owner" lowers to a `GiveControl` with the
         // declared owner-exclusion recipient — the slot gate claims it, so
-        // no unbound-recipient gap remains, and the card is supported.
-        let crown = parsed_face(
+        // no unbound-recipient gap remains. The face is stamped through the
+        // committed census exactly as the export pipeline stamps it, so the
+        // support verdict below also proves the retired `target_wrong`
+        // census entry stays retired: re-adding it would re-mark the face
+        // and fail the assertion.
+        let mut crown = parsed_face(
             "Crown of Doom",
             "Artifact",
             &["Artifact"],
             "Whenever a creature attacks you or a planeswalker you control, it gets +2/+0 until end of turn.\n{2}: Target player other than this artifact's owner gains control of it. Activate only during your turn.",
+        );
+        ConfirmedMisparses::committed().stamp_all([("crown of doom", &mut crown)]);
+        assert!(
+            crown.metadata.confirmed_misparse.is_none(),
+            "the census no longer marks Crown"
         );
         let mut crown_supported_recipient = false;
         for def in crown
@@ -32552,11 +32561,11 @@ mod unpublished_event_source_tests {
             "Crown carries no unbound-recipient gap: {:?}",
             card_face_gaps(&crown)
         );
-        let trigger_registry = build_trigger_registry();
-        let static_registry = build_static_registry();
+        let coverage = card_face_coverage(&crown);
         assert!(
-            is_card_supported(&crown, &trigger_registry, &static_registry),
-            "Crown is supported"
+            coverage.is_supported(),
+            "stamped Crown face is fully supported: {:?}",
+            coverage.explained_gap_details("crown of doom", &crown)
         );
     }
 }
