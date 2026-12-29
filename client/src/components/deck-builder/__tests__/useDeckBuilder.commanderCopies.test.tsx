@@ -33,7 +33,9 @@ const defaultOffers = async (request: CommanderCandidatesRequest) =>
   [...new Set(request.main_deck)].filter((name) => eligible.has(name) && !request.commander.includes(name));
 const candidateQuery = vi.fn((request: CommanderCandidatesRequest, _composition: string) => defaultOffers(request));
 const perName = vi.fn(async (name: string) => eligible.has(name));
-const companionQuery = vi.fn(async () => [] as string[]);
+const companionQuery = vi.fn(
+  async (_request?: { main_deck?: string[]; companion?: string[] }) => [] as string[],
+);
 const signatureQuery = vi.fn(async (): Promise<import("../../../services/engineRuntime").SignatureSpellSelectionPolicy> => ({ type: "None" }));
 
 function deferred<T>() {
@@ -48,7 +50,7 @@ vi.mock("../../../services/engineRuntime", () => ({
   commanderCandidates: (request: CommanderCandidatesRequest, composition: string) => candidateQuery(request, composition),
   commanderPartnerCandidates: (...args: unknown[]) =>
     (partnerCandidates as unknown as (...a: unknown[]) => Promise<string[]>)(...args),
-  companionCandidates: () => companionQuery(),
+  companionCandidates: (request: { main_deck?: string[]; companion?: string[] }) => companionQuery(request),
   inferCommander: (...args: Parameters<typeof inference>) => inference(...args),
   maxDeckCopies: vi.fn(async (name: string) => ["Forest", "Gandalf the Grey"].includes(name)
     ? { type: "Unlimited" }
@@ -342,6 +344,33 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
     expect(clean.result.current.dirty).toBe(false);
     await act(async () => clean.result.current.handleRemoveCompanion());
     expect(clean.result.current.dirty).toBe(false);
+  });
+
+  it("rejects promoting a sideboard copy when the engine rejects the resulting starting deck, while preserving main promotion", async () => {
+    const { result } = setup();
+    const lurrus = { count: 1, name: "Lurrus of the Dream-Den" };
+    companionQuery.mockImplementation(async (request?: { main_deck?: string[]; companion?: string[] }) => {
+      // Simulate CR 903.11a: reject when promoting leaves another copy in main.
+      if (request?.companion?.includes(lurrus.name) && request?.main_deck?.includes(lurrus.name)) {
+        return [];
+      }
+      return [lurrus.name];
+    });
+    act(() => result.current.handleImport({
+      main: [{ count: 1, name: LEGEND }, lurrus],
+      sideboard: [lurrus],
+    }));
+    await waitFor(() => expect(result.current.isCompanionEligible(lurrus.name)).toBe(true));
+
+    await act(async () => result.current.handleSetAsCompanion(lurrus, "sideboard"));
+    expect(result.current.deck.companion).toBeUndefined();
+    expect(result.current.deck.main).toEqual([{ count: 1, name: LEGEND }, lurrus]);
+    expect(result.current.deck.sideboard).toEqual([lurrus]);
+
+    await act(async () => result.current.handleSetAsCompanion(lurrus, "main"));
+    expect(result.current.deck.companion).toBe(lurrus.name);
+    expect(result.current.deck.main).toEqual([{ count: 1, name: LEGEND }]);
+    expect(result.current.deck.sideboard).toEqual([lurrus]);
   });
 
   it("decrements the main-deck copy count rather than removing every copy", async () => {

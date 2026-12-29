@@ -1093,9 +1093,9 @@ export function useDeckBuilder({
   }, [markDirty, setDeck]);
 
   const setCompanionFromSection = useCallback(
-    (card: string | DeckEntry, fromSection?: "main" | "sideboard") => {
+    async (card: string | DeckEntry, fromSection?: "main" | "sideboard") => {
       const cardName = typeof card === "string" ? card : card.name;
-      if (!companionCandidateNames?.includes(cardName)) return;
+      if (!offersDedicatedCompanion || !companionCandidateNames?.includes(cardName)) return;
       const current = liveEditor.current;
       // Do not consume another copy when this card is already in the companion slot.
       if (current.deck.companion === cardName) return;
@@ -1106,9 +1106,42 @@ export function useDeckBuilder({
         (section) => removeOneCopy(current.deck[section], card) !== current.deck[section],
       );
       if (!resolvedSection) return;
+      // Name-only `companionCandidateNames` evaluates removing a main-deck copy
+      // first, so promoting a sideboard/maybeboard copy must re-check the
+      // resulting starting deck against the engine (e.g. rejects leaving a
+      // duplicate copy in main per CR 903.11a).
+      if (resolvedSection === "sideboard") {
+        const captured = captureEditor();
+        const sectionWithoutSelected = removeOneCopy(current.deck.sideboard, card);
+        const prior = current.deck.companion;
+        const main = prior && prior !== cardName
+          ? addOneCopy(current.deck.main, prior)
+          : current.deck.main;
+        const proposedRequest = {
+          ...expandParsedDeck({
+            ...current.deck,
+            main,
+            sideboard: sectionWithoutSelected,
+            commander: current.commanderTargets.map(({ entry }) => toCommanderEntry(entry)),
+            companion: cardName,
+          }),
+          selected_format: format,
+        };
+        let eligible = false;
+        try {
+          const candidates = await companionCandidates(proposedRequest);
+          eligible = candidates.includes(cardName);
+        } catch {
+          eligible = false;
+        }
+        const changed = editorChangedSince(captured);
+        if (!eligible || changed.reloaded || changed.edited) return;
+      }
       setDeck((prev) => {
         const sectionWithoutSelected = removeOneCopy(prev[resolvedSection], card);
-        if (sectionWithoutSelected === prev[resolvedSection]) return prev;
+        if (sectionWithoutSelected === prev[resolvedSection] || prev.companion === cardName) {
+          return prev;
+        }
         const prior = prev.companion;
         const mainBase = resolvedSection === "main" ? sectionWithoutSelected : prev.main;
         const sideboard = resolvedSection === "sideboard" ? sectionWithoutSelected : prev.sideboard;
@@ -1119,7 +1152,15 @@ export function useDeckBuilder({
       });
       markDirty();
     },
-    [companionCandidateNames, markDirty, setDeck],
+    [
+      captureEditor,
+      companionCandidateNames,
+      editorChangedSince,
+      format,
+      markDirty,
+      offersDedicatedCompanion,
+      setDeck,
+    ],
   );
 
   const handleSetCompanion = useCallback(

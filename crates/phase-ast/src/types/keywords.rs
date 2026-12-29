@@ -2759,6 +2759,9 @@ impl Keyword {
     /// megamorph (CR 702.37b) and commander ninjutsu (CR 702.49d) are variants of
     /// them with a kind of their own, which a test for one kind would leave out.
     pub fn bare_parameterized_kind(name: &str) -> Option<KeywordKind> {
+        if name.eq_ignore_ascii_case("companion") {
+            return Some(KeywordKind::Companion);
+        }
         let Ok(keyword) = Keyword::from_str(&format!("{name}:"));
         let has_separate_variant = matches!(keyword, Keyword::Morph(_) | Keyword::Ninjutsu(_));
         (keyword.kind_identifies_ability() && !has_separate_variant).then(|| keyword.kind())
