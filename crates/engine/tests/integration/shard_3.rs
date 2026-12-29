@@ -171,6 +171,7 @@ mod end_combat_phase;
 mod endure_spirit_token;
 mod energy_counters_paid_or_lost;
 mod energy_keyed_per_seat;
+mod energy_paid_for_each;
 mod engine_b_event_subjects;
 #[cfg(feature = "proptest")]
 mod engine_invariants;
@@ -478,6 +479,7 @@ mod identity_crisis_multi_zone_exile;
 mod idol_of_false_gods_counter_animation;
 mod if_you_do_declined_gate_later_instruction_p7;
 mod illuminated_folio_reveal_cost;
+mod illusionists_gambit;
 mod immediate_chosen_player_attack_condition;
 mod immortal_obligation;
 mod imprison_this_insolent_wretch;

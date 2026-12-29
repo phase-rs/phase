@@ -3038,6 +3038,7 @@ mod tests {
         assert!(!filterprop_reads_only_candidate_fp(
             &FilterProp::CastFromZone {
                 zone: crate::types::zones::Zone::Graveyard,
+                owner: None,
             }
         ));
         assert!(filterprop_reads_only_candidate_fp(&FilterProp::Tapped));
