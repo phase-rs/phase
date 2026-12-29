@@ -1325,9 +1325,7 @@ export const PermanentCard = memo(function PermanentCard({
     ? "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--art-crop-w) * 0.13), calc(14px * var(--deco-scale, var(--screen-scale))))"
     : "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--card-w) * 0.12), calc(15px * var(--deco-scale, var(--screen-scale))))";
 
-  // Keep an arriving pile interactive. Fade neither the face nor its count in:
-  // hide their common slot, or override Motion's tap opacity on a bare face.
-  const hasCountSlot = countBadge !== undefined && countBadge !== "fan";
+  // Fade the face by class (Motion owns the inline tap opacity); the count slot stays visible.
   const face = (
     <motion.div
       ref={cardRef}
@@ -1352,7 +1350,7 @@ export const PermanentCard = memo(function PermanentCard({
       layoutId={reduceMotion ? undefined : `permanent-${objectId}${obj.merge_kind === "Meld" ? "-meld" : ""}`}
       // The class keeps the veil: a shared-layout projection resets an inline
       // visibility, and a landing veils the card just after it mounts.
-      className={`permanent-card-face relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${useArtCrop ? " permanent-card-art-crop" : ""}${countBadge ? " permanent-card-counted" : ""}${hidden ? " invisible" : unpaintedPile && !hasCountSlot ? " opacity-0!" : ""}`}
+      className={`permanent-card-face relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${useArtCrop ? " permanent-card-art-crop" : ""}${countBadge ? " permanent-card-counted" : ""}${hidden ? " invisible" : unpaintedPile ? " opacity-0!" : ""}`}
       style={{
         // A small tilt's corners reach into the row beside it, and that row's layer (z-10) would take their clicks.
         zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : isRotatedFull && tapAngle <= 45 ? TILTED_CARD_Z_INDEX : undefined,
@@ -1767,11 +1765,12 @@ export const PermanentCard = memo(function PermanentCard({
       {controlGlow && <span key={controlGlow.key} aria-hidden data-live-mark="" className="control-glow" ref={controlGlow.start} style={controlGlow.style} />}
     </motion.div>
   );
-  if (!hasCountSlot) return face;
-  const slotStyle = permanentCountSlotStyle(battlefieldCardDisplay, isRotatedFull ? tapAngle : 0, tiltInset, countBadge.value);
-  if (unpaintedPile) slotStyle.opacity = 0;
+  if (!countBadge || countBadge === "fan") return face;
   return (
-    <div className="permanent-count-slot relative flex self-end" style={slotStyle}>
+    <div
+      className="permanent-count-slot relative flex self-end"
+      style={permanentCountSlotStyle(battlefieldCardDisplay, isRotatedFull ? tapAngle : 0, tiltInset, countBadge.value)}
+    >
       {face}
       <PermanentCountBadge {...countBadge} />
     </div>

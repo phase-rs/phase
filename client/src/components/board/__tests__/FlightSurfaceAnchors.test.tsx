@@ -213,8 +213,9 @@ describe("flight surface anchors", () => {
       for (const id of GROUP_IDS) useAnimationStore.getState().veilFlight(id, "Battlefield");
     });
 
-    expect(tile).not.toBeVisible();
-    expect(count).not.toBeVisible();
+    // Only the face fades; the count slot stays painted, focusable and clickable.
+    expect(tile).toHaveClass("opacity-0!");
+    expect(count).toBeVisible();
     // fireEvent alone would dispatch even through visibility:hidden.
     expect(getComputedStyle(tile).visibility).not.toBe("hidden");
     expect(getComputedStyle(tile).pointerEvents).not.toBe("none");
@@ -231,6 +232,42 @@ describe("flight surface anchors", () => {
     expect(count).toBeVisible();
     fireEvent.click(tile);
     expect(useUiStore.getState().selectedObjectId).toBeNull();
+  });
+
+  it("keeps a folded row's row-total badge visible while the front group is in flight", () => {
+    const forests = GROUP_IDS.map((id) =>
+      gameObjectFactory.land().onBattlefield().named("Forest").withId(id).build(),
+    );
+    const gameState = gameStateFactory.withPlayers(0, 1).withObjects(...forests).priority(0).build();
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    const onExpand = vi.fn();
+    const { container } = render(
+      <GroupedPermanentDisplay
+        group={collapsedGroup()}
+        rowType="lands"
+        renderMode="collapsed"
+        rowTotal={{
+          kind: "row-total",
+          value: 12,
+          memberIds: GROUP_IDS,
+          action: { run: onExpand, label: "Open lands drawer" },
+        }}
+        onExpand={onExpand}
+      />,
+    );
+    const tile = only(container, ANCHORS.groupRepresentative);
+    const total = only(container, '[data-permanent-count="row-total"]');
+    expect(total).toHaveTextContent("×12");
+    act(() => {
+      for (const id of GROUP_IDS) useAnimationStore.getState().veilFlight(id, "Battlefield");
+    });
+
+    expect(tile).toHaveClass("opacity-0!");
+    expect(total).toBeVisible();
+    fireEvent.click(tile);
+    expect(useUiStore.getState().selectedObjectId).toBe(R);
+    fireEvent.click(total);
+    expect(onExpand).toHaveBeenCalledTimes(1);
   });
 
   it("addresses the castable graveyard fan card by its own zone anchor", () => {
