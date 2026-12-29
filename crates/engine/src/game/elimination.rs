@@ -201,20 +201,22 @@ fn abandon_pending_casts(
             .as_ref()
             .map(|replacement| replacement.delivery_boundary_event());
         if matches!(
-            (pending.blight_in_flight, boundary),
+            (pending.counter_cost_in_flight(), boundary),
             (
-                Some(recipient),
+                Some((recipient, expected_type)),
                 Some(ProposedEvent::AddCounter {
                     placement: CounterPlacement::Object {
                         actor,
                         object_id,
-                        counter_type: _,
+                        counter_type,
                         cause: CounterCause::Other,
                         ability_tag: _,
                     },
                     ..
                 }),
-            ) if *actor == departing_player && *object_id == recipient.object_id
+            ) if *actor == departing_player
+                && *object_id == recipient.object_id
+                && *counter_type == expected_type
         ) {
             state.pending_replacement = None;
             state.replacement_may_cost_paused = false;
@@ -1980,6 +1982,7 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        let mut abandoned_miracle_offer = false;
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
@@ -2009,6 +2012,19 @@ pub(crate) fn eliminate_players(
                     WaitingFor::AssignCombatDamage { .. }
                     | WaitingFor::AssignBlockerDamage { .. } => {
                         super::combat_damage::resolve_combat_damage(state, events)
+                    }
+                    // CR 117.5 + CR 702.94a: the offer stood in another player's
+                    // priority window, which its holder never had.
+                    WaitingFor::MiracleReveal {
+                        displaced_player, ..
+                    } => {
+                        abandoned_miracle_offer = true;
+                        Some(WaitingFor::Priority {
+                            player: super::engine_priority::priority_recipient_after_departure(
+                                state,
+                                Some(displaced_player),
+                            ),
+                        })
                     }
                     _ => None,
                 };
@@ -2295,6 +2311,18 @@ pub(crate) fn eliminate_players(
             // back here (a live pause keeps it for its answer).
             if departure_triggers == DepartureTriggers::CollectedByDeparture {
                 super::triggers::finish_departed_settlement_seat(state);
+            }
+            // CR 603.3b + CR 702.94a: the next offer opens once the departure's
+            // abilities are on the stack, as it does after any other action. A
+            // caller that collects those abilities opens it itself.
+            if abandoned_miracle_offer
+                && departure_triggers == DepartureTriggers::CollectedByDeparture
+            {
+                let next = super::engine_priority::flush_pending_miracle_offer(
+                    state,
+                    state.waiting_for.clone(),
+                );
+                state.set_waiting_for(next);
             }
         }
     }

@@ -554,11 +554,11 @@ The decision rule:
 | Test type | What it asserts | What it proves |
 |-----------|----------------|----------------|
 | **SHAPE test** | The synthesized `ReplacementDefinition` / `TriggerDefinition` has the expected fields (correct event, valid_card, execute body) | The AST emitter produces the right structure. Valuable but limited. |
-| **RUNTIME test** | After driving the engine through the relevant action (`move_to_zone`, `cast_spell`, `process_triggers` triggered by a real action, SBA resolution), the observable game state matches expectations | The engine pipeline consumes the synthesis correctly. The only kind of test that proves integration. |
+| **RUNTIME test** | After driving the engine through the relevant action (a cast, play, activation or combat action; see `/card-test`), the observable game state matches expectations | The engine pipeline consumes the synthesis correctly. The only kind of test that proves integration. |
 
 **Rules for runtime tests**:
 
-1. Identify the pipeline entry point you're testing (e.g., `move_to_zone(obj_id, Battlefield)` for ETB replacements; `state.declare_attackers(...)` for attack triggers).
+1. Identify the pipeline entry point you're testing (e.g., cast or play the permanent for ETB replacements; declare attackers for attack triggers). Never start from `zones::move_to_zone`: it skips replacement effects.
 2. Install the synthesized definition on the relevant `CardFace` / `GameObject` BEFORE driving the engine.
 3. Drive the engine through the entry point — let it produce the observable state.
 4. Assert against state the engine produced. Do NOT manually mutate `obj.counters`, `obj.tapped`, `obj.controller`, etc. to satisfy preconditions the engine should have produced.

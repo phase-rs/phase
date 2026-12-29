@@ -2335,6 +2335,7 @@ fn miracle_decline_returns_to_priority() {
     // what `flush_pending_miracle_offer` would do.
     runner.state_mut().waiting_for = WaitingFor::MiracleReveal {
         player: P0,
+        displaced_player: P0,
         object_id: miracle_obj,
         cost: ManaCost::Cost {
             shards: vec![ManaCostShard::White],
@@ -2407,6 +2408,7 @@ fn miracle_accept_casts_for_miracle_cost() {
     // Phase 1: Surface the reveal prompt directly.
     runner.state_mut().waiting_for = WaitingFor::MiracleReveal {
         player: P0,
+        displaced_player: P0,
         object_id: miracle_obj,
         cost: ManaCost::Cost {
             shards: vec![ManaCostShard::White],
@@ -2535,6 +2537,7 @@ fn miracle_sorcery_casts_during_draw_step() {
     // Reveal prompt during draw step.
     runner.state_mut().waiting_for = WaitingFor::MiracleReveal {
         player: P0,
+        displaced_player: P0,
         object_id: miracle_obj,
         cost: ManaCost::Cost {
             shards: vec![ManaCostShard::White],
@@ -2638,6 +2641,7 @@ fn miracle_cost_is_reduced_by_medallion_static() {
     // Surface the reveal prompt directly (as the other miracle tests do).
     runner.state_mut().waiting_for = WaitingFor::MiracleReveal {
         player: P0,
+        displaced_player: P0,
         object_id: miracle_obj,
         cost: miracle_cost,
     };
@@ -2729,6 +2733,7 @@ fn miracle_cost_fully_reduced_casts_for_zero() {
 
     runner.state_mut().waiting_for = WaitingFor::MiracleReveal {
         player: P0,
+        displaced_player: P0,
         object_id: miracle_obj,
         cost: miracle_cost,
     };

@@ -1,0 +1,141 @@
+# 12d
+12d	crates/engine/src/game/effects/discard.rs	park_discard_batch	fn	1
+12d	crates/engine/src/game/effects/mod.rs	repark_discard_batch	fn	1
+# 15b
+15b	crates/engine/src/game/combat.rs	hold_pre_payment_board	fn	1
+15b	crates/engine/src/game/combat_damage.rs	hold_parked_combat_damage_answer_events	fn	1
+15b	crates/engine/src/game/effects/deal_damage.rs	park_player_damage_results	fn	1
+15b	crates/engine/src/game/effects/deal_damage.rs	pause_for_resolution_division	fn	1
+# 15e
+15e	crates/engine/src/game/effects/simultaneous_unless.rs	park	fn	1
+# 15f
+15f	crates/engine/src/game/effects/roll_die.rs	hold_as_enters_rolls	fn	1
+15f	crates/engine/src/game/engine_replacement.rs	hold_as_enters_roll_occurrence	fn	1
+15f	crates/engine/src/game/engine_replacement.rs	park_as_enters_roll	fn	1
+15f	crates/engine/src/game/engine_replacement.rs	park_delivered_copy_counter_pause	fn	1
+15f	crates/engine/src/game/engine_replacement.rs	park_delivered_copy_entry_events	fn	1
+15f	crates/engine/src/game/engine_replacement.rs	park_entry_before_its_continuation	fn	1
+15f	crates/engine/src/game/engine_replacement.rs	park_pending_entry	fn	1
+15f	crates/engine/src/game/meld.rs	park_meld_entry_event	fn	1
+15f	crates/engine/src/game/zone_pipeline.rs	hold_entry_at_counter_pause	fn	1
+# 15g
+15g	crates/engine/src/game/turns.rs	park_in_flight_life_loss	fn	1
+15g	crates/engine/src/game/turns.rs	park_owed_life_losses	fn	1
+15g	crates/engine/src/game/turns.rs	park_phase_begin_choice	fn	1
+15g	crates/engine/src/game/turns.rs	park_step_entry_triggers	fn	1
+# 15h
+15h	crates/engine/src/game/casting_costs.rs	park_cost_payment_triggers_if_paused	fn	1
+15h	crates/engine/src/game/casting_costs.rs	pause_sacrifice_for_cost	fn	1
+15h	crates/engine/src/game/costs.rs	pause_cost_payment_for_replacement_choice	fn	1
+15h	crates/engine/src/game/engine_payment_choices.rs	park_owed_instructions	fn	1
+15h	crates/engine/src/game/engine_payment_choices.rs	pause_ward_sacrifice_payment	fn	1
+15h	crates/engine/src/game/mana_abilities.rs	defer_cost_events_into_active_mana_root	fn	1
+15h	crates/engine/src/game/mana_abilities.rs	park_prepared_mana_ability_for_triggered_mana	fn	1
+15h	crates/engine/src/game/mana_abilities.rs	pause_mana_ability_cost_payment	fn	1
+15h	crates/engine/src/game/mana_abilities.rs	pause_mana_ability_cost_payment_for_echo_choice	fn	1
+15h	crates/engine/src/game/mana_abilities.rs	pause_pre_delivery_mana_cost_replacement_choice	fn	1
+# 15i
+15i	crates/engine/src/game/effects/paradigm.rs	stash_pending_remaining_offers	fn	1
+# 15j
+15j	crates/engine/src/game/engine_priority.rs	hold_pass_triggers	fn	1
+15j	crates/engine/src/game/engine_replacement.rs	defer_damage_chain_observers_at_pause	fn	1
+15j	crates/engine/src/game/engine_resolution_choices.rs	park_cast_during_resolution_cast_observers	fn	1
+15j	crates/engine/src/game/triggers.rs	defer_observer_triggers_for_paused_choice	fn	1
+15j	crates/engine/src/game/triggers.rs	defer_pending	fn	1
+15j	crates/engine/src/game/triggers.rs	defer_pending_trigger	fn	1
+15j	crates/engine/src/game/triggers.rs	defer_pending_trigger_prompting_targets	fn	1
+15j	crates/engine/src/game/triggers.rs	defer_rejected_mana_frame_contexts	fn	1
+15j	crates/engine/src/game/triggers.rs	hold_deferred	fn	1
+15j	crates/engine/src/game/triggers.rs	hold_paused_rest	fn	1
+15j	crates/engine/src/game/triggers.rs	park_entry_observer_triggers_if_paused	fn	1
+15j	crates/engine/src/game/triggers.rs	park_observer_triggers_if_paused	fn	1
+15j	crates/engine/src/game/triggers.rs	park_observer_triggers_if_paused_matching	fn	1
+15j	crates/engine/src/game/turns.rs	defer_cleanup_observers	fn	1
+15j	crates/engine/src/game/turns.rs	hold_phase_transition_observers	fn	1
+15j	crates/engine/src/game/turns.rs	hold_resumed_phase_transition_observers	fn	1
+15j	crates/engine/src/game/turns.rs	hold_step_beginning_triggers	fn	1
+15j	crates/engine/src/game/turns.rs	hold_turn_based_action_triggers	fn	1
+# 15k
+15k	crates/engine/src/game/casting_costs.rs	park_required_cost	fn	1
+# 15l
+15l	crates/engine/src/game/effects/deal_damage.rs	park_damage_context	fn	1
+15l	crates/engine/src/game/replacement.rs	park_as_enters_copy_choice	fn	1
+15l	crates/engine/src/game/replacement.rs	park_as_enters_named_choice	fn	1
+15l	crates/engine/src/game/replacement.rs	park_as_enters_pay_choice	fn	1
+15l	crates/engine/src/game/replacement.rs	park_damage_order	fn	1
+15l	crates/engine/src/game/replacement.rs	park_entry_controller_choice	fn	1
+15l	crates/engine/src/game/replacement.rs	park_replacement_order	fn	1
+15l	crates/engine/src/game/replacement.rs	park_token_substitute	fn	1
+15l	crates/engine/src/game/replacement.rs	park_waiting_for	fn	1
+# kept:inspects
+# kept:route
+kept:route	crates/engine/src/game/cipher.rs	park_encode_offer	fn	1
+kept:route	crates/engine/src/game/effects/attach.rs	defer_remaining_selected_attachments	fn	1
+kept:route	crates/engine/src/game/effects/attach.rs	park_resolution_attachment_choice	fn	1
+kept:route	crates/engine/src/game/effects/cast_from_zone.rs	stash_accepted_cast_if_you_do	fn	1
+kept:route	crates/engine/src/game/effects/cast_from_zone.rs	stash_declined_cast_fallback	fn	1
+kept:route	crates/engine/src/game/effects/counters.rs	park_counter_completion_outside_active_direct_choice	fn	1
+kept:route	crates/engine/src/game/effects/counters.rs	park_pending_counter_completion_at_child_boundary	fn	1
+kept:route	crates/engine/src/game/effects/counters.rs	stash_pending_counter_additions	fn	1
+kept:route	crates/engine/src/game/effects/counters.rs	stash_pending_counter_completion	fn	1
+kept:route	crates/engine/src/game/effects/counters.rs	stash_pending_counter_completion_with_actions	fn	1
+kept:route	crates/engine/src/game/effects/counters.rs	stash_pending_counter_post_actions	fn	1
+kept:route	crates/engine/src/game/effects/deal_damage.rs	defer_choice_behind_earlier_players	fn	1
+kept:route	crates/engine/src/game/effects/deal_damage.rs	hold_riders_for_awaited_portion	fn	1
+kept:route	crates/engine/src/game/effects/deal_damage.rs	park_damage_batch	fn	1
+kept:route	crates/engine/src/game/effects/deal_damage.rs	park_portions_behind_paused_rider	fn	1
+kept:route	crates/engine/src/game/effects/deal_damage.rs	park_recipients_behind_paused_rider	fn	1
+kept:route	crates/engine/src/game/effects/deal_damage.rs	stash_remaining_damage_chain	fn	1
+kept:route	crates/engine/src/game/effects/deal_damage.rs	stash_remaining_distribution	fn	1
+kept:route	crates/engine/src/game/effects/each_player_copy_chosen.rs	park_each_player_copy_chosen_after_current_step	fn	1
+kept:route	crates/engine/src/game/effects/mod.rs	park_continuation_around_interrupted_draw	fn	1
+kept:route	crates/engine/src/game/effects/mod.rs	park_following_instruction_after_repetition	fn	1
+kept:route	crates/engine/src/game/effects/mod.rs	park_forwarded_zone_result_on_active_continuation	fn	1
+kept:route	crates/engine/src/game/effects/mod.rs	park_player_scope_queue_end	fn	1
+kept:route	crates/engine/src/game/effects/mod.rs	park_repeat_for_after_current_iteration	fn	1
+kept:route	crates/engine/src/game/effects/mod.rs	park_repeat_until_after_inner_pause	fn	1
+kept:route	crates/engine/src/game/effects/mod.rs	park_resolution_object_choice	fn	1
+kept:route	crates/engine/src/game/effects/token.rs	repark_event_copy_frame	fn	1
+kept:route	crates/engine/src/game/effects/token_copy.rs	park_copy_token_after_current_batch	fn	1
+kept:route	crates/engine/src/game/effects/vote.rs	park_vote_ballot_after_current_ballot	fn	1
+kept:route	crates/engine/src/game/engine_replacement.rs	park_copied_choice_owner	fn	1
+kept:route	crates/engine/src/game/engine_replacement.rs	park_copy_entry_post_actions	fn	1
+kept:route	crates/engine/src/game/engine_resolution_choices.rs	park_damage_rider_prompt	fn	1
+kept:route	crates/engine/src/game/replacement.rs	stash_damage_substitute	fn	1
+kept:route	crates/engine/src/game/replacement.rs	stash_post_replacement_continuation	fn	1
+kept:route	crates/engine/src/game/replacement.rs	stash_ready_damage_rider	fn	1
+kept:route	crates/engine/src/game/zone_pipeline.rs	defer_completion_on_pause	fn	1
+kept:route	crates/engine/src/game/zone_pipeline.rs	defer_completion_on_paused_move	fn	1
+kept:route	crates/engine/src/game/zone_pipeline.rs	defer_resumed_member_events_to_batch_owner	fn	1
+kept:route	crates/engine/src/game/zone_pipeline.rs	hold_answer_repark	fn	1
+kept:route	crates/engine/src/game/zone_pipeline.rs	hold_parked_decision	fn	1
+kept:route	crates/engine/src/game/zone_pipeline.rs	park_seat_frame_for_stamp	fn	1
+kept:route	crates/engine/src/game/zone_pipeline.rs	park_staged_run_events	fn	1
+kept:route	crates/engine/src/game/zone_pipeline.rs	stash_batch_tail	fn	1
+kept:route	crates/engine/src/types/game_state.rs	park_ability_continuation	fn	1
+kept:route	crates/engine/src/types/game_state.rs	park_batch_delivery_for_paused_member	fn	1
+kept:route	crates/engine/src/types/game_state.rs	park_cipher_encode_beneath_live_prompt	fn	1
+kept:route	crates/engine/src/types/game_state.rs	park_entry_attack_seat_after_child	fn	1
+kept:route	crates/engine/src/types/game_state.rs	park_opponent_may_poll_beneath_live_prompt	fn	1
+kept:route	crates/engine/src/types/game_state.rs	park_staged_batch_owner_below_children	fn	1
+kept:route	crates/engine/src/types/game_state.rs	pause_dispatch	fn	1
+kept:route	crates/engine/src/types/game_state.rs	pause_post_replacement_dispatch	fn	1
+kept:route	crates/engine/src/types/game_state.rs	repark_batch_owner_below_children	fn	1
+kept:route	crates/engine/src/types/resolution.rs	park_batch_owner	fn	1
+kept:route	crates/engine/src/types/resolution.rs	park_batch_owner_below_children	fn	1
+kept:route	crates/engine/src/types/resolution.rs	park_batch_owner_for_paused_member	fn	1
+kept:route	crates/engine/src/types/resolution.rs	park_beneath_live_prompt	fn	1
+kept:route	crates/engine/src/types/resolution.rs	park_checked_batch_owner	fn	1
+kept:route	crates/engine/src/types/resolution.rs	park_target	fn	1
+kept:route	crates/engine/src/types/resolution.rs	pause_post_replacement_dispatch	fn	1
+kept:route	crates/engine/src/types/resolution.rs	repark_retained_batch_owner	fn	1
+# kept:builds
+kept:builds	crates/engine/src/game/ability_utils.rs	park_announcing_receipt	fn	1
+kept:builds	crates/engine/src/game/effects/choose_from_zone.rs	park	fn	1
+kept:builds	crates/engine/src/game/effects/copy_choice.rs	park_copy_answers	fn	1
+kept:builds	crates/engine/src/game/effects/deal_damage.rs	park_waiting	fn	1
+kept:builds	crates/engine/src/game/effects/dig.rs	pause_bottom_order	fn	1
+kept:builds	crates/engine/src/game/replacement.rs	hold_damage_rider	fn	1
+kept:builds	crates/engine/src/game/replacement.rs	hold_unpreventable_counter_removal	fn	1
+kept:builds	crates/engine/src/game/triggers.rs	hold_paused_instruction_discards	fn	1
+kept:builds	crates/engine/src/game/zone_pipeline.rs	defer_replacement_destruction	fn	1

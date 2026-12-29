@@ -784,7 +784,7 @@ mod tests {
             viewer_interaction,
             player_token: None,
             full_key: None,
-            events: Vec::new(),
+            events: Default::default(),
             rewind_targets: Vec::new(),
         };
         let notice = retried(envelope(started, Some(CommandId(2))).over_bound("r".to_string()));

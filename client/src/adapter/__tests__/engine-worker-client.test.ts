@@ -194,7 +194,7 @@ describe("EngineWorkerClient viewer transition projection", () => {
   it("posts the viewer id and event slice to the transition endpoint", async () => {
     const client = new EngineWorkerClient();
     const events: GameEvent[] = [{ type: "GameStarted" }];
-    const pending = client.getViewerTransitionSnapshot(1, events);
+    const pending = client.getViewerTransitionSnapshot(1, events, []);
     const worker = currentWorker();
     const posted = worker.posted[0];
 
@@ -202,6 +202,7 @@ describe("EngineWorkerClient viewer transition projection", () => {
       type: "getViewerTransitionSnapshot",
       viewerId: 1,
       events,
+      logEntries: [],
     });
 
     const answer = {
@@ -218,7 +219,7 @@ describe("EngineWorkerClient viewer transition projection", () => {
 
   it("surfaces recoverable Rust validation errors from the transition endpoint", async () => {
     const client = new EngineWorkerClient();
-    const pending = client.getViewerTransitionSnapshot(256, []);
+    const pending = client.getViewerTransitionSnapshot(256, [], []);
     const worker = currentWorker();
     const requestId = worker.posted[0].id as number;
 
@@ -230,7 +231,7 @@ describe("EngineWorkerClient viewer transition projection", () => {
 
   it("does not treat malformed event input as a successful snapshot", async () => {
     const client = new EngineWorkerClient();
-    const pending = client.getViewerTransitionSnapshot(0, []);
+    const pending = client.getViewerTransitionSnapshot(0, [], []);
     const worker = currentWorker();
     const requestId = worker.posted[0].id as number;
 

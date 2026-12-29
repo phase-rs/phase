@@ -23,3 +23,6 @@ engine = { path = "../engine", package = "phase-engine", features = ["test-suppo
 proptest = "1"
 serde_json = "1"
 tempfile = "3"
+
+[lints.clippy]
+disallowed_methods = "allow"

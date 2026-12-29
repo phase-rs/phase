@@ -59897,6 +59897,7 @@ pub mod tests {
             },
             WaitingFor::MiracleReveal {
                 player: PlayerId(1),
+                displaced_player: PlayerId(1),
                 object_id: ObjectId(1),
                 cost: crate::types::mana::ManaCost::zero(),
             },
@@ -60164,6 +60165,7 @@ pub mod tests {
         // (iv) another wait loses the carrier but is never rewritten.
         let other = WaitingFor::MiracleReveal {
             player: PlayerId(1),
+            displaced_player: PlayerId(1),
             object_id: ObjectId(1),
             cost: crate::types::mana::ManaCost::zero(),
         };

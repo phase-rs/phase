@@ -1,0 +1,62 @@
+created_tokens_this_turn	authority_status	proposed_p2_seam
+created_tokens_this_turn	census_site_count	6
+created_tokens_this_turn	classification	proposed_authority
+created_tokens_this_turn	command_family	Token/object creation
+created_tokens_this_turn	command_scopes	Token/object creation	exact token/object occurrence creation using pre-reserved IDs and resolved characteristics.
+created_tokens_this_turn	composition_policy	insert the exact reserved occurrence once; never allocate or synthesize during replay.
+created_tokens_this_turn	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:285:compare:destructure
+created_tokens_this_turn	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:9675:project_out_resources:mut_method:clear
+created_tokens_this_turn	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41062:_loop_incarnation_carriers_are_classified:destructure
+created_tokens_this_turn	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42664:_gamestate_partition_is_total:destructure
+created_tokens_this_turn	excluded_non_gamestate_site_ids	-
+created_tokens_this_turn	final_authority	crate::game::effects::token::apply_resolved_token_creation (P2, new)
+created_tokens_this_turn	owning_module	crates/engine/src/game/effects/token.rs
+created_tokens_this_turn	pause	no
+created_tokens_this_turn	phase	16e
+created_tokens_this_turn	reachable_site_count	2
+created_tokens_this_turn	reroute_site_ids	crates/engine/src/game/restrictions.rs:509:record_token_created:mut_method:push_back
+created_tokens_this_turn	reroute_site_ids	crates/engine/src/game/turns.rs:2069:begin_next_turn:mut_method:clear
+next_object_id	authority_status	proposed_p2_seam
+next_object_id	census_site_count	16
+next_object_id	classification	proposed_authority
+next_object_id	command_family	Token/object creation
+next_object_id	command_scopes	Token/object creation	reserve exact object/stack occurrence IDs before the owning creation or stack command.
+next_object_id	composition_policy	monotonic allocation receipt; replay consumes recorded IDs and never allocates replacement IDs.
+next_object_id	excluded_clone_site_ids	crates/engine/src/game/effects/prepare.rs:297:can_cast_prepared_copy_now_in_simulated_state:assign
+next_object_id	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:15985:normalize_for_loop:assign
+next_object_id	excluded_non_gamestate_site_ids	-
+next_object_id	final_authority	crate::types::game_state::GameState::reserve_resolved_object_id (P2, new)
+next_object_id	owning_module	crates/engine/src/types/game_state.rs
+next_object_id	pause	no
+next_object_id	phase	16h
+next_object_id	reachable_site_count	15
+next_object_id	reroute_site_ids	crates/engine/src/game/casting.rs:17376:handle_activate_ability:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/casting.rs:17512:handle_activate_ability:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/casting_costs.rs:4522:push_ability_entry:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/effects/cast_copy_of_card.rs:170:cast_one_copy:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/effects/copy_spell.rs:63:resolve:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/effects/epic.rs:125:resolve:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/effects/paradigm.rs:185:cast_paradigm_copy:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/effects/prepare.rs:252:synthesize_prepared_copy_object:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/effects/token.rs:1063:reserve_liminal_token_object:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/engine.rs:9767:push_keyword_action:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/planeswalker.rs:440:complete_loyalty_activation:assign
+next_object_id	reroute_site_ids	crates/engine/src/game/triggers.rs:5928:push_pending_trigger_to_stack_with_event_batch:assign
+players_who_created_token_this_turn	authority_status	proposed_p2_seam
+players_who_created_token_this_turn	census_site_count	6
+players_who_created_token_this_turn	classification	proposed_authority
+players_who_created_token_this_turn	command_family	Token/object creation
+players_who_created_token_this_turn	command_scopes	Token/object creation	exact token/object occurrence creation using pre-reserved IDs and resolved characteristics.
+players_who_created_token_this_turn	composition_policy	insert the exact reserved occurrence once; never allocate or synthesize during replay.
+players_who_created_token_this_turn	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:283:compare:destructure
+players_who_created_token_this_turn	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:9676:project_out_resources:mut_method:clear
+players_who_created_token_this_turn	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41060:_loop_incarnation_carriers_are_classified:destructure
+players_who_created_token_this_turn	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42662:_gamestate_partition_is_total:destructure
+players_who_created_token_this_turn	excluded_non_gamestate_site_ids	-
+players_who_created_token_this_turn	final_authority	crate::game::effects::token::apply_resolved_token_creation (P2, new)
+players_who_created_token_this_turn	owning_module	crates/engine/src/game/effects/token.rs
+players_who_created_token_this_turn	pause	no
+players_who_created_token_this_turn	phase	16e
+players_who_created_token_this_turn	reachable_site_count	2
+players_who_created_token_this_turn	reroute_site_ids	crates/engine/src/game/restrictions.rs:506:record_token_created:mut_method:insert
+players_who_created_token_this_turn	reroute_site_ids	crates/engine/src/game/turns.rs:2065:begin_next_turn:mut_method:clear

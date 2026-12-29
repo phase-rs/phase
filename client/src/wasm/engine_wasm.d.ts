@@ -412,6 +412,12 @@ export function get_ai_action_proposal_from_scores_with_diagnostics(scores_json:
 export function get_ai_action_proposal_with_diagnostics(difficulty: string, player_id: number): any;
 
 /**
+ * The seat among `seats` (the caller's AI seats) that must submit next, or `null`. Read from
+ * the authoritative state: the caller must not store or show it.
+ */
+export function get_ai_actor(seats: Uint8Array): any;
+
+/**
  * Mint a proposal for the loop-recording key one of `seats` (the caller's AI seats) is due to
  * report, or `null` when none is.
  */
@@ -509,7 +515,7 @@ export function get_viewer_snapshot_js(player_id: number): any;
  * Unlike the legacy state-only endpoint, this path validates the viewer id
  * before narrowing it to the engine's representable PlayerId domain.
  */
-export function get_viewer_transition_snapshot_js(player_id: number, events: any): any;
+export function get_viewer_transition_snapshot_js(player_id: number, events: any, log_entries: any): any;
 
 /**
  * Whether the current game has an in-progress replay recording. `false`
@@ -1047,6 +1053,7 @@ export interface InitOutput {
     readonly get_ai_action_proposal_from_scores: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
     readonly get_ai_action_proposal_from_scores_with_diagnostics: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
     readonly get_ai_action_proposal_with_diagnostics: (a: number, b: number, c: number) => [number, number, number];
+    readonly get_ai_actor: (a: number, b: number) => [number, number, number];
     readonly get_ai_loop_key_proposal: (a: number, b: number) => [number, number, number];
     readonly get_ai_scored_candidates: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly get_ai_tactical_action_proposal: (a: number, b: number, c: number) => [number, number, number];
@@ -1060,7 +1067,7 @@ export interface InitOutput {
     readonly get_legal_actions_js: () => any;
     readonly get_stack_pressure: () => any;
     readonly get_viewer_snapshot_js: (a: number) => any;
-    readonly get_viewer_transition_snapshot_js: (a: number, b: any) => any;
+    readonly get_viewer_transition_snapshot_js: (a: number, b: any, c: any) => any;
     readonly has_replay_recording: () => number;
     readonly hordeSeatingForFormat: (a: any, b: any) => [number, number, number];
     readonly import_game_state: (a: number, b: number) => [number, number];

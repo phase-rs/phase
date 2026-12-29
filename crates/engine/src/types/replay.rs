@@ -130,7 +130,24 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// the casting of copies for a player who has left the game (CR 800.4b, CR 800.4d);
 /// `ReplayPlayer` rejects an older recording at such a concession, or at the step that offered
 /// them a copy later (Wildfire Devils).
-pub const REPLAY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
+/// Version 22 asks for the counter a spell's cost puts on a creature (Lethal Sting) and for
+/// any-number tap payments (Burn at the Stake). It also refuses casts with a required cost
+/// the engine cannot pay (CR 601.2h). It returns priority, after a miracle reveal is accepted or
+/// refused, to the player the prompt displaced (CR 117.5), and after the miracle cast offer is
+/// refused, to the active player (CR 117.3b); earlier formats gave it to the player who answered.
+/// When the player with an open reveal leaves the game, the next offer opens or the displaced player gets
+/// priority; earlier formats gave it to the next seat. `ReplayPlayer` rejects such a recording at
+/// a miracle answer of those three kinds, or such a departure, when the two differ, at a step that
+/// opens one of the new payments, at a step that reverses a cast carrying a
+/// counter cost, and at a step that casts a card carrying a cost without a payment (CR 601.2h).
+/// The last reads every cost the card has, and those of the statics in play, so it also refuses
+/// some casts that never used that cost and would replay unchanged (see
+/// `SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION`).
+pub const REPLAY_FORMAT_VERSION: u32 = SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION;
+
+/// First format version that pays or refuses every spell cost, and returns priority after a
+/// miracle answer to the player it is owed to.
+pub const SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION: u32 = 22;
 
 /// First format version in which "if target player has exactly N life" targets that player.
 pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 21;

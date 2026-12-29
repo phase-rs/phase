@@ -15613,6 +15613,11 @@ pub struct PendingCast {
     /// `DeferredLifeGainCost`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_life_gain_cost: Option<DeferredLifeGainCost>,
+    /// CR 601.2g + CR 601.2h: a chosen-permanent counter cost. A spell defers it
+    /// until after mana abilities. An activation uses this slot if a replacement
+    /// pauses placement (see `DeferredCounterCost`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_counter_cost: Option<DeferredCounterCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_ability_index: Option<usize>,
     /// CR 606.3: Loyalty activation history is recorded only after the loyalty
@@ -15810,9 +15815,7 @@ pub struct PendingCast {
     /// rollback-able announcement choice.
     #[serde(default)]
     pub activation_cost_committed: bool,
-    /// The exact recipient of a counter-placement payment staged for
-    /// replacement: a Blight cost, or a cost that puts counters on a chosen
-    /// permanent (`PayCostKind::PutCounters`).
+    /// The exact recipient of a Blight payment staged for replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blight_in_flight: Option<ObjectIncarnationRef>,
     /// CR 118.9 + CR 601.2b: When this cast is offered a once-per-turn
@@ -16902,6 +16905,21 @@ impl DeferredHandDiscardCost {
     }
 }
 
+/// CR 601.2g + CR 601.2h: a chosen-permanent counter cost. A spell defers
+/// it until the payment commit after mana abilities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum DeferredCounterCost {
+    /// Accepted, not yet paid. `cost` is the `AbilityCost::EffectCost` whose
+    /// `counters_on_chosen_permanent_cost` view the commit pays.
+    Unpaid { cost: Box<AbilityCost> },
+    /// CR 616.1: the placement is waiting on a replacement choice.
+    Placing {
+        recipient: ObjectIncarnationRef,
+        counter_type: CounterType,
+    },
+}
+
 /// CR 601.2g + CR 601.2h + CR 118.3: a spell cost that has other players gain life
 /// ("have an opponent gain 3 life", "have each other player gain 6 life"). Mana
 /// abilities are activated before costs are paid (CR 601.2g), and a "can't gain
@@ -16971,6 +16989,20 @@ pub struct StagedLifeGainSubstitute {
 }
 
 impl PendingCast {
+    /// The counter placement a cost of this cast is waiting on, as its recipient
+    /// and counter kind: a Blight cost's, or a spell's counter cost's.
+    pub(crate) fn counter_cost_in_flight(&self) -> Option<(ObjectIncarnationRef, CounterType)> {
+        if let Some(DeferredCounterCost::Placing {
+            recipient,
+            counter_type,
+        }) = &self.deferred_counter_cost
+        {
+            return Some((*recipient, counter_type.clone()));
+        }
+        self.blight_in_flight
+            .map(|recipient| (recipient, CounterType::Minus1Minus1))
+    }
+
     pub fn new(
         object_id: ObjectId,
         card_id: CardId,
@@ -16994,6 +17026,7 @@ impl PendingCast {
             deferred_hand_discard_cost: None,
             prepaid_finalization: None,
             deferred_life_gain_cost: None,
+            deferred_counter_cost: None,
             activation_ability_index: None,
             pending_loyalty_activation_player: None,
             target_constraints: Vec::new(),
@@ -27349,6 +27382,29 @@ impl GameState {
         }
     }
 
+    /// CR 117.5 load migration: a miracle prompt saved before it recorded
+    /// `displaced_player` returns priority to the active player.
+    fn migrate_restored_miracle_displaced_player(&mut self) {
+        let WaitingFor::MiracleReveal {
+            displaced_player, ..
+        } = self.waiting_for
+        else {
+            return;
+        };
+        if displaced_player != unrecorded_displaced_player() {
+            return;
+        }
+        let active_player = self.active_player;
+        self.edit_waiting_for(|prompt| {
+            if let WaitingFor::MiracleReveal {
+                displaced_player, ..
+            } = prompt
+            {
+                *displaced_player = active_player;
+            }
+        });
+    }
+
     /// CR 509.4 + CR 614.6 load migration: copy a pre-rewrite token event's
     /// blocking intent, controller, and source from its wrapper `spec` onto
     /// its `copy` payload.
@@ -27821,7 +27877,10 @@ impl GameState {
     ///   over a payment already begun.
     fn validate_parked_unless_payment(&self) -> Result<(), String> {
         let in_flight_placement_matches =
-            |payer, recipient: ObjectIncarnationRef, expected_count: Option<u32>| {
+            |payer,
+             recipient: ObjectIncarnationRef,
+             expected_type: &CounterType,
+             expected_count: Option<u32>| {
                 self.objects
                 .get(&recipient.object_id)
                 .is_some_and(|object| ObjectIncarnationRef::from_object(object) == recipient)
@@ -27838,21 +27897,21 @@ impl GameState {
                             count,
                             ref applied,
                         } if actor == payer
+                            && counter_type == expected_type
                             && object_id == recipient.object_id
-                            // A cast or activation can pay with other counters
-                            // (`PayCostKind::PutCounters`); an unless Blight can't.
-                            && (expected_count.is_none()
-                                || *counter_type == CounterType::Minus1Minus1)
                             && (!applied.is_empty() || expected_count.is_none_or(|expected| expected == count))
                     )
                 })
             };
         let cast_in_flight = self.pending_cast.as_deref().and_then(|cast| {
-            cast.blight_in_flight
-                .map(|recipient| (cast.ability.controller, recipient))
+            cast.counter_cost_in_flight()
+                .map(|placement| (cast.ability.controller, placement))
         });
         if cast_in_flight
-            .is_some_and(|(payer, recipient)| !in_flight_placement_matches(payer, recipient, None))
+            .as_ref()
+            .is_some_and(|(payer, (recipient, counter_type))| {
+                !in_flight_placement_matches(*payer, *recipient, counter_type, None)
+            })
         {
             return Err("parked cast counter cost does not own its counter placement".to_string());
         }
@@ -27921,7 +27980,12 @@ impl GameState {
                     pending_effect,
                     trigger_event.as_ref(),
                 )
-                || !in_flight_placement_matches(blight.payer, blight.recipient, Some(count))
+                || !in_flight_placement_matches(
+                    blight.payer,
+                    blight.recipient,
+                    &CounterType::Minus1Minus1,
+                    Some(count),
+                )
             {
                 return Err("invalid parked unless Blight counter placement".to_string());
             }
@@ -30702,6 +30766,7 @@ impl PersistedGameState {
         // the repair — a legacy save restored through either one would
         // otherwise present an optional or search-found prompt as an ordering.
         state.migrate_restored_replacement_choice_kind();
+        state.migrate_restored_miracle_displaced_player();
         state.migrate_restored_copy_token_blocking_intent();
         crate::game::effects::change_zone::migrate_restored_look_and_split_exile(&mut state);
         if repair_legacy_history {
@@ -30716,6 +30781,7 @@ impl PersistedGameState {
         {
             checkpoint.state.settle_older_card_identity();
             checkpoint.state.migrate_restored_replacement_choice_kind();
+            checkpoint.state.migrate_restored_miracle_displaced_player();
             checkpoint
                 .state
                 .migrate_restored_copy_token_blocking_intent();
@@ -31276,6 +31342,13 @@ impl UntapStepProgress {
     fn absent_on_wire() -> Self {
         Self::BeforeTurnBasedActions
     }
+}
+
+/// Serde default for [`WaitingFor::MiracleReveal::displaced_player`] on a prompt
+/// saved without it: a seat no player holds, which the restore boundary replaces
+/// (`GameState::migrate_restored_miracle_displaced_player`).
+fn unrecorded_displaced_player() -> PlayerId {
+    PlayerId(u8::MAX)
 }
 
 /// CR 601.2 + CR 115.10a: Why the caster is choosing an opponent mid-cast in
@@ -33302,6 +33375,12 @@ pub enum WaitingFor {
         player: PlayerId,
         object_id: ObjectId,
         cost: super::mana::ManaCost,
+        /// CR 117.5: the player who would have received priority when this prompt
+        /// took that window's place. Either answer returns priority to them, and
+        /// everyone who may not know of the offer is shown their Priority
+        /// (CR 702.94a).
+        #[serde(default = "unrecorded_displaced_player")]
+        displaced_player: PlayerId,
     },
     /// CR 608.2d + CR 101.4: An opponent may choose to perform an optional effect.
     /// Prompts opponents in APNAP order. First accept wins; remaining are not prompted.
@@ -41801,7 +41880,7 @@ declare_game_state! {
     pub modal_modes_chosen_this_game: HashSet<(ObjectIncarnationRef, usize)>,
 
     /// Cards currently revealed to all players (e.g. during a RevealHand effect).
-    /// `filter_state_for_player` skips hiding these cards.
+    /// `filter_state_for_viewer` skips hiding these cards.
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub revealed_cards: HashSet<ObjectId>,
@@ -41814,7 +41893,8 @@ declare_game_state! {
     pub public_revealed_cards: Box<HashSet<ObjectId>>,
     /// CR 701.20a: per-stack-entry public reveal leases
     /// (`ResolvedInformationLifetime::UntilStackObjectLeaves`), keyed by the
-    /// triggered ability's stack entry. Each row is one exact occurrence the
+    /// triggered ability's stack entry, or
+    /// the spell whose cost revealed them. Each row is one exact occurrence the
     /// entry keeps revealed; overlapping leases on one occurrence are separate
     /// rows. Maintained only by `apply_information_edit` (acquire/release, both
     /// journaled) and by the CR 400.7 zone-exit drop, which live play and
@@ -85236,6 +85316,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 deferred_hand_discard_cost: None,
                 prepaid_finalization: None,
                 deferred_life_gain_cost: None,
+                deferred_counter_cost: None,
                 activation_ability_index: None,
                 pending_loyalty_activation_player: None,
                 target_constraints: vec![],
@@ -86108,6 +86189,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             deferred_hand_discard_cost: None,
             prepaid_finalization: None,
             deferred_life_gain_cost: None,
+            deferred_counter_cost: None,
             activation_ability_index: None,
             pending_loyalty_activation_player: None,
             target_constraints: vec![],
@@ -96421,6 +96503,38 @@ mod prevented_display_tests {
         assert_eq!((total.amount, total.hits.get().len()), (i32::MAX, 2));
         total.merge(share(3, 1));
         assert_eq!((total.amount, total.hits.get().len()), (i32::MAX, 0));
+    }
+}
+
+#[cfg(test)]
+mod deferred_counter_cost_save_tests {
+    use super::*;
+    use crate::types::ability::Effect;
+
+    /// A cast saved without the field loads, and a parked placement round-trips.
+    #[test]
+    fn a_counter_cost_is_optional_in_saves_and_round_trips() {
+        let ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+        let mut pending = PendingCast::new(ObjectId(1), CardId(1), ability, ManaCost::zero());
+        let json = serde_json::to_value(&pending).unwrap();
+        assert!(json.get("deferred_counter_cost").is_none());
+        assert_eq!(
+            serde_json::from_value::<PendingCast>(json).unwrap(),
+            pending
+        );
+
+        pending.deferred_counter_cost = Some(DeferredCounterCost::Placing {
+            recipient: ObjectIncarnationRef {
+                object_id: ObjectId(2),
+                incarnation: 3,
+            },
+            counter_type: CounterType::Minus1Minus1,
+        });
+        let json = serde_json::to_value(&pending).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PendingCast>(json).unwrap(),
+            pending
+        );
     }
 }
 

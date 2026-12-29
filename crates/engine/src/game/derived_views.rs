@@ -28,6 +28,7 @@ use crate::analysis::resource::ResourceAxis;
 use crate::database::card_db::CardDbHandle;
 use crate::game::ability_utils::{declared_target_entries_in_chain, map_targets_in_chain};
 use crate::game::casting::activated_ability_definitions;
+use crate::game::client_view::ClientView;
 use crate::game::combat::{
     active_attack_target, AttackTarget, BattlefieldGoadSources, TrampleKind,
 };
@@ -52,6 +53,7 @@ use crate::game::stack::{
 use crate::game::token_presets::known_token_preset_by_id;
 use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
+use crate::game::visibility::concealed_prompt_for_viewer;
 use crate::types::ability::{
     keyed_target_pin_is_current, AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance,
     AbilityTag, ActivationRestriction, CharacteristicSetRef, ContinuousModification,
@@ -3171,7 +3173,7 @@ fn private_library_pile_display(
 #[derive(Debug)]
 pub struct ClientGameStateRef<'a> {
     /// Owned when [`Self::wrap`] computed the projection, borrowed when a
-    /// [`Self::wrap_filtered`] caller supplied it.
+    /// [`Self::from_view`] caller supplied it.
     state: Cow<'a, GameState>,
     derived: DerivedViews,
 }
@@ -3287,8 +3289,9 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
 
 impl<'a> ClientGameStateRef<'a> {
     /// Wrap an unfiltered borrowed `GameState` with its derived projections.
-    /// Viewer-filtered paths must use [`Self::wrap_filtered`] so redaction cannot
+    /// Viewer-filtered paths must use [`Self::from_view`] so redaction cannot
     /// erase an authoritative decision projection.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn wrap(state: &'a GameState, viewer: Option<PlayerId>) -> Self {
         // CR 601.2h + CR 608.2c: direct client snapshots must pass through the
         // same identity/knowledge redaction as the filtered-viewer path. An
@@ -3301,29 +3304,26 @@ impl<'a> ClientGameStateRef<'a> {
         Self::from_projection(state, Cow::Owned(projection), viewer)
     }
 
-    /// [`Self::wrap`] for a seated viewer with an explicit hand-disclosure
-    /// choice (the local "Show AI Hand" toggle). The engine decides whether the
-    /// viewer may receive it; an unauthorized request yields the rules projection.
-    pub fn wrap_with_hand_disclosure(
-        state: &'a GameState,
-        viewer: PlayerId,
-        disclosure: crate::game::visibility::HandDisclosure,
-    ) -> Self {
-        let projection = crate::game::visibility::filter_state_for_viewer_with_hand_disclosure(
-            state, viewer, disclosure,
-        );
-        Self::from_projection(state, Cow::Owned(projection), Some(viewer))
-    }
-
     /// Wrap a viewer-filtered state while deriving rules-authoritative fields
     /// from the pre-filter state. Filtering may redact control/session records;
     /// it must not change who can submit the current decision.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn wrap_filtered(
         authoritative_state: &GameState,
         filtered_state: &'a GameState,
         viewer: Option<PlayerId>,
     ) -> Self {
         Self::from_projection(authoritative_state, Cow::Borrowed(filtered_state), viewer)
+    }
+
+    /// The envelope for a [`ClientView`]. `authoritative_state` is the state the view was
+    /// built from; the rules-authoritative fields come from it.
+    pub fn from_view(authoritative_state: &GameState, view: &'a ClientView) -> Self {
+        Self::from_projection(
+            authoritative_state,
+            Cow::Borrowed(view.state()),
+            view.viewer().seated(),
+        )
     }
 
     fn from_projection(
@@ -3348,7 +3348,7 @@ impl<'a> ClientGameStateRef<'a> {
 /// `ClientGameStateRef` exactly — fields named identically, no
 /// `#[serde(flatten)]` — so serialize/deserialize round-trip is lossless.
 ///
-/// A [`ClientGameStateRef::wrap_filtered`] payload is a VIEWER PROJECTION: its
+/// A [`ClientGameStateRef::from_view`] payload is a VIEWER PROJECTION: its
 /// `state` half carries `viewer_projection: Some(..)`. That decodes fine here —
 /// displaying a projection is exactly what this type is for.
 ///
@@ -4567,7 +4567,14 @@ fn derive_views_with_authority(
         starting_life,
         shared_life,
         turn: turn_view(state),
-        unique_authorized_submitter: unique_authorized_submitter(authority),
+        // A viewer shown a window in place of a concealed prompt gets that window's submitter.
+        unique_authorized_submitter: unique_authorized_submitter(
+            if concealed_prompt_for_viewer(authority, viewer).is_some() {
+                state
+            } else {
+                authority
+            },
+        ),
         priority_decision_bindings,
         declare_attackers_decision_bindings: declare_attackers_decision_bindings(authority),
         pass_destination,
@@ -5671,14 +5678,18 @@ fn priority_window_view(
     state: &GameState,
     viewer: Option<PlayerId>,
 ) -> (Vec<DecisionBinding>, Option<PassDestination>) {
-    let WaitingFor::Priority { player: holder } = state.waiting_for else {
+    let shown = concealed_prompt_for_viewer(state, viewer);
+    let WaitingFor::Priority { player: holder } = *shown.as_ref().unwrap_or(&state.waiting_for)
+    else {
         return (Vec::new(), None);
     };
-    let mut bindings = crate::game::turn_control::pending_decision_bindings(state);
+    let mut bindings = crate::game::turn_control::priority_window_bindings(state, holder);
     // CR 117.4 + CR 724.5: the destination goes only to an actor with an
     // unpassed seat to answer for. A controller of several seats passes one
     // seat per snapshot; `pass_submission` targets the first passable slot.
+    // Nobody can pass a window that stands in for a concealed prompt.
     let destination = viewer
+        .filter(|_| shown.is_none())
         .filter(|actor| {
             bindings.iter().any(|binding| {
                 binding.authorized_actor == *actor

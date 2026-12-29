@@ -1,4 +1,4 @@
-import { AI_BASE_DELAY_MS, AI_DELAY_VARIANCE_MS, PLAYER_ID } from "../../constants/game";
+import { AI_BASE_DELAY_MS, AI_DELAY_VARIANCE_MS } from "../../constants/game";
 import { getLocalGameBinding, isAuthorityRemote, useGameStore } from "../../stores/gameStore";
 import {
   boundProfileForSeat,
@@ -12,7 +12,7 @@ import { reportLlmFailure } from "../../services/llm/diagnostics";
 import { recordLlmUsage } from "../../services/llm/usage";
 import { resolvedEndpointOf } from "../../services/llm/endpoint";
 import { endpointOf } from "../../services/llm/types";
-import type { AiActionProposal, GameAction, GameState, WaitingFor } from "../../adapter/types";
+import type { AiActionProposal, EngineAdapter, GameAction, GameState, WaitingFor } from "../../adapter/types";
 import { AdapterError, AdapterErrorCode } from "../../adapter/types";
 import { pressureMultiplier } from "../../utils/stackPressure";
 import { effectiveStackPressure } from "../../utils/stackThroughput";
@@ -119,7 +119,12 @@ function waitingForFingerprint(waitingFor: WaitingFor | null | undefined): strin
 }
 
 type EnginePromptFence = { identity: string; revision: number };
-type AttemptPrompt = { fence: EnginePromptFence | null; waitingFor: WaitingFor };
+type AttemptPrompt = {
+  fence: EnginePromptFence | null;
+  waitingFor: WaitingFor;
+  /** A changed submitter ends a decision even under an unchanged fence. */
+  submitter: number;
+};
 
 function enginePromptFence(state: GameState | null): EnginePromptFence | null {
   const identity = state?.derived?.waiting_for_identity;
@@ -128,6 +133,7 @@ function enginePromptFence(state: GameState | null): EnginePromptFence | null {
 }
 
 function sameAttemptPrompt(a: AttemptPrompt, b: AttemptPrompt): boolean {
+  if (a.submitter !== b.submitter) return false;
   if (a.fence && b.fence) {
     return a.fence.identity === b.fence.identity && a.fence.revision === b.fence.revision;
   }
@@ -373,6 +379,7 @@ export function createAIController(config: AIControllerConfig): AIController {
   let totalFailures = 0;
   let lastDispatchError: string | null = null;
   const MAX_CONSECUTIVE_FAILURES = 3;
+  let actorLookupFailures = 0;
 
   const difficultyByPlayerId = new Map(config.seats.map((s) => [s.playerId, s.difficulty]));
   // Only the INDEX is retained, never the profile: the lookup happens at
@@ -428,111 +435,17 @@ export function createAIController(config: AIControllerConfig): AIController {
     }
   }
 
-  /**
-   * Stable identity key for a WaitingFor — type + player so Priority{0} ≠ Priority{1}.
-   *
-   * For simultaneous-mulligan states (`MulliganDecision`,
-   * `OpeningHandBottomCards`)
-   * `data.player` is undefined, so falling back to -1 would collapse every
-   * pending seat to the same key. We instead key by the AI seat that the
-   * controller is currently driving, so failure counters reset between seats
-   * and a failing P0 submission does not consume P1's budget.
-   */
-  function waitingForKey(wf: WaitingFor, drivingPlayerId: number | null): string {
-    const data = (wf as { data?: { player?: number } }).data;
-    const player = drivingPlayerId ?? data?.player ?? -1;
-    return `${wf.type}:${player}`;
-  }
-
-  /**
-   * CR 103.5: For simultaneous mulligan states, return the first AI-controlled
-   * player in `pending` so the AI controller can act for them. Returns null
-   * if no AI player is pending (the local human still owes a decision).
-   */
-  function aiPendingForMulligan(wf: {
-    type: string;
-    data?: { pending?: { player: number }[] };
-  }): number | null {
-    if (
-      wf.type !== "MulliganDecision" &&
-      wf.type !== "OpeningHandBottomCards"
-    ) {
-      return null;
-    }
-    const pending = wf.data?.pending ?? [];
-    for (const entry of pending) {
-      if (entry.player !== PLAYER_ID && aiPlayerIds.has(entry.player)) {
-        return entry.player;
-      }
-    }
-    return null;
-  }
-
-  function authorizedAiPlayer(
-    waitingFor: WaitingFor,
-    state: GameState,
-  ): number | null {
-    const mulliganPid = aiPendingForMulligan(
-      waitingFor as { type: string; data?: { pending?: { player: number }[] } },
-    );
-    if (mulliganPid !== null) return mulliganPid;
-    if (
-      waitingFor.type === "MulliganDecision" ||
-      waitingFor.type === "OpeningHandBottomCards"
-    ) {
-      return null;
-    }
-    if (waitingFor.type === "ResolveAllConsent") {
-      const { representative } = waitingFor.data;
-      return aiPlayerIds.has(representative) ? representative : null;
-    }
-    // CR 805.5a + CR 724.5: on a shared-team priority window the parked
-    // representative is not the only seat that may act. Drive the first
-    // non-local AUTHORIZED ACTOR among the engine-authored pending decision
-    // bindings so an AI teammate stays eligible while the window sits on
-    // its representative, an AI controller of humans is scheduled, and a
-    // human controller of AI stays manual. Falls back to the holder when
-    // the list is absent: it names only the holder, or derived views are
-    // missing (legacy wire paths).
-    if (waitingFor.type === "Priority") {
-      const bindings = state.derived?.priority_decision_bindings;
-      if (bindings?.length) {
-        return (
-          bindings.find((b) => b.authorized_actor !== PLAYER_ID)?.authorized_actor ?? null
-        );
-      }
-    }
-    // CR 805.10b: the combined attack declaration is team-owned like
-    // priority — drive the first non-local authorized actor among the
-    // engine-authored attack bindings so an AI teammate stays eligible
-    // while the window sits on its representative.
-    if (waitingFor.type === "DeclareAttackers") {
-      const bindings = state.derived?.declare_attackers_decision_bindings;
-      if (bindings?.length) {
-        return (
-          bindings.find((b) => b.authorized_actor !== PLAYER_ID)?.authorized_actor ?? null
-        );
-      }
-    }
-    if (
-      !("data" in waitingFor) ||
-      !waitingFor.data ||
-      (!("player" in waitingFor.data) &&
-        waitingFor.type !== "LoopShortcut" &&
-        waitingFor.type !== "PrecastCopyShortcutOffer")
-    ) {
-      return null;
-    }
-    return state.priority_player === PLAYER_ID ? null : state.priority_player;
-  }
-
   function beginAttempt(state: GameState, playerId: number): AIAttempt {
     const store = useGameStore.getState();
     const attempt: AIAttempt = {
       generation: ++attemptGeneration,
       gameSessionGeneration: store.gameSessionGeneration,
       claim: currentEngineClaim(),
-      prompt: { fence: enginePromptFence(state), waitingFor: state.waiting_for },
+      prompt: {
+        fence: enginePromptFence(state),
+        waitingFor: state.waiting_for,
+        submitter: state.priority_player,
+      },
       playerId,
     };
     pending = true;
@@ -553,9 +466,11 @@ export function createAIController(config: AIControllerConfig): AIController {
     const state = store.gameState;
     const waitingFor = state?.waiting_for ?? null;
     if (!state || !waitingFor) return false;
-    if (!sameAttemptPrompt(attempt.prompt, { fence: enginePromptFence(state), waitingFor })) return false;
-    if (authorizedAiPlayer(waitingFor, state) !== attempt.playerId) return false;
-    return true;
+    return sameAttemptPrompt(attempt.prompt, {
+      fence: enginePromptFence(state),
+      waitingFor,
+      submitter: state.priority_player,
+    });
   }
 
   function finishAttempt(attempt: AIAttempt): boolean {
@@ -652,20 +567,98 @@ export function createAIController(config: AIControllerConfig): AIController {
 
     if (checkLoopKey(state)) return;
 
-    // CR 103.5: Simultaneous mulligan — pending may contain multiple players;
-    // route to the first AI seat that still owes a decision/bottom selection.
-    // For all other states, the engine-authored `priority_player` is the
-    // authorized submitter, including controlled turns (CR 724.5).
-    const mulliganPid = aiPendingForMulligan(
-      waitingFor as { type: string; data?: { pending?: { player: number }[] } },
-    );
-    const waitingPlayerId = authorizedAiPlayer(waitingFor, state);
-    if (waitingPlayerId === null) return;
+    askForActor();
+  }
 
-    // Reset failure counters when the WaitingFor state changes (type or player).
+  /**
+   * Asks the engine which AI seat must act. The screen is the human's filtered view, which can
+   * show their own Priority while an AI holds a concealed prompt, so it can't say. The answer
+   * stays in this controller: it is never stored, logged or shown.
+   */
+  function askForActor(): void {
+    const sent = useGameStore.getState();
+    const { adapter } = sent;
+    if (!adapter?.getAiActor) return;
+    pending = true;
+    const generation = ++attemptGeneration;
+    const isCurrent = () => active && generation === attemptGeneration;
+    const localOwner = adapter.mutateLocal ? getLocalGameBinding() : undefined;
+    const sentClaim = currentEngineClaim();
+    void (async () => {
+      try {
+        const actor = await adapter.getAiActor!([...aiPlayerIds]);
+        if (!isCurrent()) return;
+        actorLookupFailures = 0;
+        if (actor === null) await reconcileStaleAiPriority(adapter, isCurrent);
+        if (!isCurrent()) return;
+        pending = false;
+        const store = useGameStore.getState();
+        if (actor === null || sentClaim !== currentEngineClaim()
+          || isEngineRecovering(store) || store.pendingUndoId !== null) return;
+        actFor(actor);
+      } catch (e) {
+        if (!isCurrent()) return;
+        if (isEnginePanic(e) || isStateLost(e)) {
+          // A lost engine is left to recovery, whose restored board schedules the next lookup.
+          await recoverLostEngine(e, "ai-actor", sent, sentClaim, localOwner, isCurrent);
+          if (isCurrent()) pending = false;
+          return;
+        }
+        debugLog(`AI seat lookup failed: ${e instanceof Error ? e.message : String(e)}`, "warn");
+        if (++actorLookupFailures >= MAX_TOTAL_FAILURES) {
+          pending = false;
+          notifyEngineLost("ai-controller-stuck:actor-lookup");
+          stop();
+          return;
+        }
+        timeoutId = setTimeout(() => {
+          timeoutId = null;
+          pending = false;
+          checkAndSchedule();
+        }, AI_BASE_DELAY_MS);
+      }
+    })();
+  }
+
+  /**
+   * The engine names no AI seat while the screen shows one holding priority: the screen is
+   * behind the engine, so commit the engine's snapshot.
+   */
+  async function reconcileStaleAiPriority(
+    adapter: EngineAdapter,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    const shown = useGameStore.getState().gameState?.waiting_for;
+    if (shown?.type !== "Priority" || !aiPlayerIds.has(shown.data.player)) return;
+    await reconcileDisplay(adapter, isCurrent);
+  }
+
+  /** Commits the engine's snapshot if it differs from the screen; returns whether it did not. */
+  async function reconcileDisplay(
+    adapter: EngineAdapter,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    if (useGameStore.getState().adapter !== adapter) return false;
+    const snapshot = await adapter.getSnapshot();
+    if (!isCurrent()) return false;
+    const current = useGameStore.getState();
+    if (current.adapter !== adapter || !current.gameState) return false;
+    if (stateFingerprint(snapshot.state) === stateFingerprint(current.gameState)) return true;
+    // Do not queue a snapshot that could outlive this game session.
+    // With no events, an idle dispatch commits synchronously.
+    if (isDispatchIdle()) await processRemoteUpdate(snapshot, []);
+    return false;
+  }
+
+  function actFor(playerId: number): void {
+    const waitingFor = useGameStore.getState().gameState?.waiting_for;
+    if (!waitingFor) return;
+
+    // Reset failure counters when the WaitingFor state changes (type or seat),
+    // so a failing seat does not consume another seat's budget.
     // `consecutiveFailures` gates normal→fallback escalation; `totalFailures`
     // is the absolute hard stop that kills the controller.
-    const key = waitingForKey(waitingFor, mulliganPid);
+    const key = `${waitingFor.type}:${playerId}`;
     if (key !== lastWaitingForKey) {
       lastWaitingForKey = key;
       consecutiveFailures = 0;
@@ -699,7 +692,7 @@ export function createAIController(config: AIControllerConfig): AIController {
       return;
     }
 
-    scheduleAction(waitingPlayerId, useTacticalFallback);
+    scheduleAction(playerId, useTacticalFallback);
   }
 
   function scheduleAction(playerId: number, useTacticalFallback: boolean) {
@@ -781,7 +774,7 @@ export function createAIController(config: AIControllerConfig): AIController {
         .catch((error) => {
           if (abort.signal.aborted || !isAttemptCurrent(attempt)) return null;
           reportLlmFailure(
-            `LLM opponent (player ${playerId}) failed; using the engine AI`,
+            "LLM opponent failed; using the engine AI",
             error,
           );
           return null;
@@ -828,7 +821,7 @@ export function createAIController(config: AIControllerConfig): AIController {
         if (!isAttemptCurrent(attempt)) {
           const currentWaitingFor = useGameStore.getState().gameState?.waiting_for ?? null;
           debugLog(
-            `AI ignored stale ${proposal?.action.type ?? "proposal"} for player ${playerId + 1}: waitingFor changed from ${waitingForDebugLabel(scheduledWaitingFor)} to ${waitingForDebugLabel(currentWaitingFor)}`,
+            `AI ignored a stale proposal: waitingFor changed from ${waitingForDebugLabel(scheduledWaitingFor)} to ${waitingForDebugLabel(currentWaitingFor)}`,
             "info",
           );
           return;
@@ -837,41 +830,18 @@ export function createAIController(config: AIControllerConfig): AIController {
         const currentWaitingFor = currentGameState?.waiting_for ?? null;
         if (proposal == null) {
           debugLog(
-            `AI returned no engine-bounded proposal for player ${playerId} (waitingFor: ${currentWaitingFor?.type ?? "none"})`,
+            `AI returned no engine-bounded proposal (waitingFor: ${currentWaitingFor?.type ?? "none"})`,
             "warn",
           );
           failed = true;
           return;
         }
-        // CR 805.5a + CR 724.5: on a shared-team window a proposal owned by
-        // an unpassed teammate is live — not a sign the engine advanced — so
-        // the holder-mismatch reconcile admits the parked holder OR an exact
-        // engine-authored (owner, actor) pair, never a stale pairing.
-        const scheduledBindings = currentGameState?.derived?.priority_decision_bindings;
-        if (
-          scheduledWaitingFor.type === "Priority"
-          && proposal.semanticOwner !== scheduledWaitingFor.data.player
-          && !scheduledBindings?.some(
-            (b) =>
-              b.semantic_owner === proposal.semanticOwner &&
-              b.authorized_actor === proposal.actor,
-          )
-        ) {
-          // The live engine may have advanced beyond the displayed prompt.
-          // Reconcile its atomic snapshot before scheduling another decision.
-          if (!proposalAdapter || useGameStore.getState().adapter !== proposalAdapter) return;
-          const snapshot = await proposalAdapter.getSnapshot();
-          if (!isAttemptCurrent(attempt)) return;
-          const currentStore = useGameStore.getState();
-          if (currentStore.adapter !== proposalAdapter || !currentStore.gameState) return;
-          if (stateFingerprint(snapshot.state) !== stateFingerprint(currentStore.gameState)) {
-            // Do not queue a snapshot that could outlive this game session.
-            // With no events, an idle dispatch commits synchronously.
-            if (!isDispatchIdle()) return;
-            await processRemoteUpdate(snapshot, []);
-            return;
-          }
-          failed = true;
+        // The engine named this seat before it built the proposal. A proposal for
+        // another actor means it has advanced since: reconcile the screen before
+        // scheduling another decision.
+        if (proposal.actor !== playerId) {
+          if (!proposalAdapter) return;
+          if (await reconcileDisplay(proposalAdapter, () => isAttemptCurrent(attempt))) failed = true;
           return;
         }
         const guess = describeAiCardPredicateGuess(proposal.action, currentWaitingFor, currentGameState);
@@ -896,7 +866,7 @@ export function createAIController(config: AIControllerConfig): AIController {
         // the counters untouched and let the final scheduler re-query the
         // engine's newly issued finite domain.
         if (submission.status === "stale") {
-          debugLog(`AI proposal was stale for player ${playerId + 1}; re-querying`, "info");
+          debugLog("AI proposal was stale; re-querying", "info");
           return;
         }
       } catch (e) {
@@ -945,23 +915,20 @@ export function createAIController(config: AIControllerConfig): AIController {
     const initialStore = useGameStore.getState();
     let observedWaitingFor = initialStore.waitingFor;
     let observedFence = enginePromptFence(initialStore.gameState);
+    let observedSubmitter = initialStore.gameState?.priority_player;
     let observedSessionGeneration = initialStore.gameSessionGeneration;
     let observedPendingUndoId = initialStore.pendingUndoId;
     let observedRecovering = isEngineRecovering(initialStore);
-    let observedActor = initialStore.gameState
-      ? authorizedAiPlayer(initialStore.gameState.waiting_for, initialStore.gameState)
-      : null;
     unsubscribe = useGameStore.subscribe(
       (s) => s,
       () => {
         if (!active) return;
         const store = useGameStore.getState();
         const fence = enginePromptFence(store.gameState);
-        const actor = store.gameState
-          ? authorizedAiPlayer(store.gameState.waiting_for, store.gameState)
-          : null;
+        const submitter = store.gameState?.priority_player;
         const promptChanged = observedFence && fence
-          ? observedFence.identity !== fence.identity || observedFence.revision !== fence.revision || actor !== observedActor
+          ? observedFence.identity !== fence.identity || observedFence.revision !== fence.revision
+            || submitter !== observedSubmitter
           : store.waitingFor !== observedWaitingFor;
         const sessionChanged = store.gameSessionGeneration !== observedSessionGeneration;
         // An undo beginning ends the decision under way before the restore's
@@ -971,6 +938,7 @@ export function createAIController(config: AIControllerConfig): AIController {
         const undoChanged = store.pendingUndoId !== observedPendingUndoId;
         observedWaitingFor = store.waitingFor;
         observedFence = fence;
+        observedSubmitter = submitter;
         observedSessionGeneration = store.gameSessionGeneration;
         observedPendingUndoId = store.pendingUndoId;
         // A recovery that ended without a new prompt or session (it failed, or
@@ -979,7 +947,6 @@ export function createAIController(config: AIControllerConfig): AIController {
         const recovering = isEngineRecovering(store);
         const recoveryEnded = observedRecovering && !recovering;
         observedRecovering = recovering;
-        observedActor = actor;
 
         if (promptChanged || sessionChanged || undoChanged) {
           invalidateAttempt();

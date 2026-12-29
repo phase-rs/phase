@@ -1,11 +1,11 @@
 ---
 name: add-trigger
-description: Use when adding or modifying triggered abilities — ETB, dies, attacks, damage dealt, spell cast, phase-based, or any "When/Whenever/At the beginning of" ability. Covers TriggerDefinition, TriggerMode, the matcher registry, APNAP ordering, targeting, intervening-if, constraints, and parser wiring.
+description: Use when adding or modifying triggered abilities — ETB, dies, attacks, damage dealt, spell cast, phase-based, or any "When/Whenever/At the beginning of" ability. Covers TriggerDefinition, TriggerMode, matchers, APNAP ordering, targeting, intervening-if, constraints, and parser wiring.
 ---
 
 # Adding a Triggered Ability
 
-Triggered abilities fire in response to game events and go on the stack (MTG Rule 603). They differ from replacement effects (which modify events) and static abilities (which exist continuously). This skill covers the full trigger pipeline: event fired → matcher detects → APNAP ordering → targeting → stack → resolution.
+Triggered abilities fire in response to game events and go on the stack (CR 603). They differ from replacement effects (which modify events) and static abilities (which exist continuously). This skill covers the full trigger pipeline: event fired → matcher detects → APNAP ordering → targeting → stack → resolution.
 
 **Before you start:** Trace how `ChangesZone` (ETB/dies) triggers work end-to-end. They're the most complete reference: `parse_trigger_line()` in `oracle_trigger.rs` → `TriggerDefinition` → `process_triggers()` → `match_changes_zone()` → stack placement → `resolve_top()`.
 
@@ -21,8 +21,8 @@ Triggered abilities fire in response to game events and go on the stack (MTG Rul
 | **603.3** | Triggered abilities are placed on the stack (APNAP order) | Sort by `(is_nap, timestamp)` before stack placement |
 | **603.3b** | Active player's triggers go on stack first (resolve last) | NAP triggers pushed after AP triggers |
 | **603.4** | Intervening-if checked at fire-time AND resolution-time | `TriggerCondition` checked in both `process_triggers()` and `resolve_top()` |
-| **603.5** | Triggered abilities target when placed on stack | `extract_target_filter_from_effect()` → targeting phase before stack |
-| **603.6c** | "Once each turn" constraint | `TriggerConstraint::OncePerTurn` tracked in `triggers_fired_this_turn` |
+| **603.3d** | Triggered abilities target when placed on stack | `extract_target_filter_from_effect()` → targeting phase before stack |
+| **603.2h** | "Do this only once each turn" | `TriggerConstraint::OncePerTurn` tracked in `triggers_fired_this_turn` |
 
 ---
 
@@ -30,29 +30,11 @@ Triggered abilities fire in response to game events and go on the stack (MTG Rul
 
 ### `TriggerDefinition` — `crates/phase-ast/src/types/ability.rs`
 
-```rust
-pub struct TriggerDefinition {
-    pub mode: TriggerMode,                    // Event type: ChangesZone, DamageDone, SpellCast, etc.
-    pub execute: Option<Box<AbilityDefinition>>, // Effect to run when triggered
-    pub valid_card: Option<TargetFilter>,      // Filter on the event subject ("another creature")
-    pub origin: Option<Zone>,                  // For zone changes: from where
-    pub destination: Option<Zone>,             // For zone changes: to where
-    pub trigger_zones: Vec<Zone>,             // Active zones (default: Battlefield)
-    pub phase: Option<Phase>,                 // For phase triggers (Upkeep, End, etc.)
-    pub optional: bool,                       // "You may" triggers
-    pub combat_damage: bool,                  // Combat damage only filter
-    pub secondary: bool,                      // Multi-target secondary indicator
-    pub valid_target: Option<TargetFilter>,   // Controller filter for events (You, Opponent)
-    pub valid_source: Option<TargetFilter>,   // Source filter for damage/spell triggers
-    pub description: Option<String>,          // Human-readable text
-    pub constraint: Option<TriggerConstraint>, // OncePerTurn, OncePerGame, OnlyDuringYourTurn
-    pub condition: Option<TriggerCondition>,   // Intervening-if condition
-}
-```
+Read the struct for its fields. `valid_card` filters the object the event is about, `valid_source` the source of a damage or spell event, and `valid_target` the player.
 
 ### `TriggerMode` — `crates/phase-ast/src/types/triggers.rs`
 
-The event discriminant. ~160 variants organized by category:
+The event discriminant, by category:
 
 | Category | Example Modes | Typical Event |
 |----------|--------------|---------------|
@@ -60,17 +42,17 @@ The event discriminant. ~160 variants organized by category:
 | Damage | `DamageDone`, `DamageDoneOnce`, `ExcessDamage` | `GameEvent::DamageDealt` |
 | Spells | `SpellCast`, `SpellCopy`, `Countered` | `GameEvent::SpellCast` |
 | Combat | `Attacks`, `Blocks`, `AttackerBlocked`, `AttackerUnblocked` | `GameEvent::AttackersDeclared` |
-| Permanents | `Taps`, `Untaps`, `Sacrificed`, `Destroyed` | `GameEvent::Tapped` |
+| Permanents | `Taps`, `Untaps`, `Sacrificed`, `Destroyed` | `GameEvent::PermanentTapped` |
 | Cards | `Drawn`, `Discarded`, `Milled`, `Exiled`, `Revealed` | `GameEvent::CardDrawn` |
 | Life | `LifeGained`, `LifeLost` | `GameEvent::LifeChanged` |
-| Phases | `Phase` (with `phase: Some(Phase::Upkeep)`) | `GameEvent::PhaseStarted` |
+| Phases | `Phase` (with `phase: Some(Phase::Upkeep)`) | `GameEvent::PhaseChanged` |
 | Tokens | `TokenCreated`, `TokenCreatedOnce` | `GameEvent::TokenCreated` |
 | Other | `Explored`, `Fight`, `Transformed`, `DayTimeChanges` | Various |
 | Fallback | `Unknown(String)` | Never matches (parsed but unimplemented) |
 
 ### `TriggerConstraint` — `crates/phase-ast/src/types/ability.rs`
 
-Rate-limiting:
+Rate-limiting, for example:
 - `OncePerTurn` — tracked in `state.triggers_fired_this_turn`
 - `OncePerGame` — tracked in `state.triggers_fired_this_game`
 - `OnlyDuringYourTurn` — checked at fire-time via `state.active_player`
@@ -78,7 +60,7 @@ Rate-limiting:
 ### `TriggerCondition` — `crates/phase-ast/src/types/ability.rs`
 
 Intervening-if (checked at fire AND resolution):
-- `LifeGainedThisTurn { minimum: u32 }` — "if you've gained N or more life this turn"
+- `GainedLife { minimum }` — "if you've gained N or more life this turn"
 
 ---
 
@@ -92,8 +74,8 @@ process_triggers(state, events) — crates/engine/src/game/triggers.rs
 For each battlefield permanent (+ graveyard if trigger_zones includes Graveyard):
     For each TriggerDefinition on the object:
         ↓
-        1. Get matcher from registry by TriggerMode
-        2. Call matcher(event, trigger_def, source_id, state)
+        1. Get the matcher from trigger_route() by TriggerMode
+        2. Call matcher(event, trigger_def, source_context, state)
         3. If matched:
            a. Check constraint (OncePerTurn, etc.)
            b. Check condition (intervening-if at fire-time)
@@ -116,8 +98,8 @@ For each pending trigger:
          → engine pushes to stack with selected targets
     ↓
 Stack resolves later:
-    TriggeredAbility with condition → re-check intervening-if (Rule 603.4)
-    If condition false → ability is countered (not executed)
+    TriggeredAbility with condition → re-check intervening-if (CR 603.4)
+    If condition false → ability is removed from the stack and does nothing
 ```
 
 ---
@@ -147,7 +129,7 @@ source that still exists.
 | Question | Helper | Where |
 |---|---|---|
 | Does the trigger's **subject** match this filter? | `subject_filter_matches_with_lki()` | `game/trigger_matchers.rs` — single authority for `match_sacrificed`, `exploiter_matches_subject_filter`, `match_connives` |
-| Who is "you" for a source-relative `ControllerRef::You`? | `source_controller_or_lki()` | `game/filter.rs` — feeds `FilterContext`; the CR 603.4 intervening-if re-check runs *after* the SBA purge |
+| Who is "you" for a source-relative `ControllerRef::You`? | `source_controller_or_lki()` | `game/filter.rs` — private; build a `FilterContext` to use it. The CR 603.4 intervening-if re-check runs *after* the SBA purge |
 
 **Two traps that decide whether your test proves anything:**
 
@@ -193,31 +175,32 @@ The trigger pipeline responds to `GameEvent` variants. If no existing event cove
 
 ### Phase 3 — Matcher
 
-- [ ] **`crates/engine/src/game/triggers.rs` — matcher function**
+- [ ] **`crates/engine/src/game/trigger_matchers.rs` — matcher function**
   Write a matcher with signature:
   ```rust
   fn match_your_event(
       event: &GameEvent, trigger: &TriggerDefinition,
-      source_id: ObjectId, state: &GameState,
+      source_context: &TriggerSourceContext, state: &GameState,
   ) -> bool
   ```
   Pattern:
   1. Match on the `GameEvent` variant
   2. Check `valid_card` filter via `valid_card_matches()`
-  3. Check trigger-specific fields (`origin`, `destination`, `combat_damage`, `valid_target`, etc.)
+  3. Check trigger-specific fields (`origin`, `destination`, `damage_kind`, `valid_target`, etc.)
   4. Return true if all checks pass
 
-- [ ] **`crates/engine/src/game/trigger_matchers.rs` — `build_trigger_registry()`**
-  Add an entry: `registry.insert(TriggerMode::YourEvent, match_your_event);`
+  Read the source through `source_context`, not by looking up its `ObjectId`: a card that left and came back is a new object (CR 400.7).
 
-  **If you skip this, the trigger will parse correctly but never fire at runtime — a silent failure.**
+- [ ] **`crates/engine/src/game/trigger_matchers.rs` — `trigger_route()`**
+  The compiler asks for an arm. Wrap your matcher in `silent`, or in `fires` if it can match the source's own departure from the battlefield. This is what the runtime uses.
+
+- [ ] **`crates/engine/src/game/trigger_matchers.rs` — `build_trigger_registry()`**
+  Add the same matcher. Only the coverage report reads this table; without the entry, coverage calls the trigger unsupported.
 
 ### Phase 4 — Target Extraction (if trigger effect targets)
 
-- [ ] **`crates/phase-ast/src/types/ability.rs` — `extract_target_filter_from_effect()`**
-  If the trigger's `execute` effect has a target that requires player selection (not `SelfRef`/`Controller`/`None`), add a match arm returning `Some(&target_filter)`.
-
-  **If you skip this, the trigger will go on the stack without requesting targets. The effect will fail at resolution with no valid targets.**
+- [ ] **`crates/phase-ast/src/types/ability.rs` — `Effect::target_filter()`**
+  Nothing to do for an existing effect. For a new one, see `/add-engine-effect` Phase 3.
 
 ### Phase 5 — Parser
 
@@ -239,20 +222,20 @@ The trigger pipeline responds to `GameEvent` variants. If no existing event cove
   ```rust
   #[test]
   fn trigger_your_new_pattern() {
-      let t = parse_trigger_line("When ~ enters, draw a card.");
+      let t = parse_trigger_line("When ~ enters, draw a card.", "Test Card");
       assert_eq!(t.mode, TriggerMode::ChangesZone);
       assert_eq!(t.destination, Some(Zone::Battlefield));
-      assert!(matches!(*t.execute.unwrap().effect, Effect::Draw { count: 1 }));
+      assert!(matches!(*t.execute.unwrap().effect, Effect::Draw { .. }));
   }
   ```
 
 ### Phase 6 — Condition/Constraint Tracking (if new)
 
-- [ ] **`crates/engine/src/game/triggers.rs` — `check_trigger_condition()`**
+- [ ] **`crates/engine/src/game/triggers.rs` — `check_trigger_condition_at()`**
   If you added a new `TriggerCondition`, add evaluation logic here. This is called both at fire-time and resolution-time.
 
 - [ ] **`crates/engine/src/types/game_state.rs` — tracking state** (if new constraint)
-  `OncePerTurn` uses `triggers_fired_this_turn: HashSet`. `OncePerGame` uses `triggers_fired_this_game: HashSet`. If you need new tracking, add it to `GameState`.
+  `OncePerTurn` uses `triggers_fired_this_turn: HashSet`. `OncePerGame` uses `triggers_fired_this_game: HashSet`. New tracking needs four things: the field, one function that writes it (as `game/ledger.rs` does here), its reset in `game/turns.rs`, and a decision in `game/visibility.rs` on who may see it.
 
 - [ ] **LKI: can the source or subject be GONE when this condition is checked?**
   If yes (dies triggers, sacrifice triggers, self-exploiting tokens, any intervening-if re-checked at resolution per CR 603.4), route the lookup through `subject_filter_matches_with_lki()` / `source_controller_or_lki()` — see [The Purged Source](#the-purged-source--last-known-information-cr-6082h). A bare live lookup fails closed and the ability silently never fires.
@@ -271,7 +254,7 @@ The trigger pipeline responds to `GameEvent` variants. If no existing event cove
 - [ ] Integration test: full game flow → event fires → trigger on stack → resolves, with an assertion that FAILS if the change is reverted (see `/card-test`); parser + matcher tests alone are shape tests and do not prove runtime behavior
 - [ ] APNAP test: multiple player triggers → correct stack order
 - [ ] Constraint test: "once per turn" fires once, not twice
-- [ ] Verify per CLAUDE.md § "Canonical verification pattern" — `cargo fmt --all`, then if `tilt get uiresource clippy >/dev/null 2>&1`: `./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data`; else: `cargo clippy --all-targets -- -D warnings` + `cargo test -p phase-engine` + `./scripts/gen-card-data.sh`.
+- [ ] Verify per `/project-reference` § "Verification cadence (risk-scaled)" — `cargo fmt --all`, then if `tilt get uiresource clippy >/dev/null 2>&1`: `./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data`; else: `cargo clippy --all-targets -- -D warnings` + `cargo test -p phase-engine` + `./scripts/gen-card-data.sh`.
 
 ---
 
@@ -281,7 +264,7 @@ The trigger pipeline responds to `GameEvent` variants. If no existing event cove
 |---------|-------------|---------------|------------|
 | `match_changes_zone` | `ChangesZone` | origin, destination, valid_card | Simple — canonical reference |
 | `match_spell_cast` | `SpellCast` | caster (valid_target), spell type (valid_card) | Medium — two filters |
-| `match_damage_done` | `DamageDone` | source, target, combat_damage flag | Medium — three filters |
+| `match_damage_done` | `DamageDone` | source, target, `damage_kind` | Medium — three filters |
 | `match_attacks` | `Attacks` | attacker (valid_card or SelfRef) | Simple |
 | `match_phase` | `Phase` | phase match + controller (valid_target) | Simple |
 | `match_life_gained` | `LifeGained` | who gained (valid_target) | Simple |
@@ -304,8 +287,7 @@ Used by all matchers — always call this instead of reimplementing filter logic
 
 | Mistake | Consequence | Fix |
 |---------|-------------|-----|
-| **Missing registry entry in `build_trigger_registry()`** | Trigger parses but never fires — completely silent failure | Always add the registry entry |
-| Missing `extract_target_filter_from_effect()` arm | Triggered ability goes on stack without targets, fails at resolution | Add the match arm for targeting effects |
+| Different matchers in `trigger_route()` and `build_trigger_registry()` | The runtime uses the first; coverage reports the second | Use the same matcher in both |
 | Emitting event AFTER `process_triggers()` call | Trigger misses the event entirely | Emit events before the trigger scan |
 | Not checking intervening-if at both fire and resolve time | Trigger fires when it shouldn't, or resolves when condition is false | Use `TriggerCondition` — checked automatically at both points |
 | APNAP ordering wrong | Triggers resolve in wrong player order | `process_triggers()` handles this — don't manually reorder |
@@ -331,6 +313,7 @@ After completing work using this skill:
 rg -q "fn process_triggers" crates/engine/src/game/triggers.rs && \
 rg -q "fn collect_matching_triggers" crates/engine/src/game/triggers.rs && \
 rg -q "fn extract_target_filter_from_effect" crates/phase-ast/src/types/ability.rs && \
+rg -q "fn trigger_route" crates/engine/src/game/trigger_matchers.rs && \
 rg -q "fn build_trigger_registry" crates/engine/src/game/trigger_matchers.rs && \
 rg -q "fn subject_filter_matches_with_lki" crates/engine/src/game/trigger_matchers.rs && \
 rg -q "fn source_controller_or_lki" crates/engine/src/game/filter.rs && \

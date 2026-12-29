@@ -1960,7 +1960,7 @@ fn fresh_reconnect_never_replays_ai_history_older_than_its_bootstrap() {
                         if let engine::types::game_state::WaitingFor::MulliganDecision {
                             pending,
                             ..
-                        } = state.waiting_for
+                        } = &state.waiting_for
                         {
                             assert!(pending.iter().all(|entry| entry.player != PlayerId(3)));
                         }

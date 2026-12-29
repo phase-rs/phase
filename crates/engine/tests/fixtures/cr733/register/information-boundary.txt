@@ -1,0 +1,271 @@
+completed_hidden_search_audiences	authority_status	proposed_p2_seam
+completed_hidden_search_audiences	census_site_count	8
+completed_hidden_search_audiences	classification	proposed_authority
+completed_hidden_search_audiences	command_family	Information boundary
+completed_hidden_search_audiences	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+completed_hidden_search_audiences	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+completed_hidden_search_audiences	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:335:compare:destructure
+completed_hidden_search_audiences	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1800:filter_state_for_scope:mut_method:clear
+completed_hidden_search_audiences	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:38631:normalize_for_loop_with_rank:mut_method:clear
+completed_hidden_search_audiences	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41199:_loop_incarnation_carriers_are_classified:destructure
+completed_hidden_search_audiences	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42891:_gamestate_partition_is_total:destructure
+completed_hidden_search_audiences	excluded_non_gamestate_site_ids	-
+completed_hidden_search_audiences	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+completed_hidden_search_audiences	owning_module	crates/engine/src/game/information.rs (P2, new)
+completed_hidden_search_audiences	pause	no
+completed_hidden_search_audiences	phase	16e
+completed_hidden_search_audiences	reachable_site_count	5
+completed_hidden_search_audiences	reroute_site_ids	crates/engine/src/types/game_state.rs:35405:clear_completed_hidden_search_audiences:mut_method:clear
+completed_hidden_search_audiences	reroute_site_ids	crates/engine/src/types/game_state.rs:35485:record_completed_hidden_search_audience:mut_method:iter_mut
+completed_hidden_search_audiences	reroute_site_ids	crates/engine/src/types/game_state.rs:35493:record_completed_hidden_search_audience:mut_method:push
+foreign_library_look_snapshot	authority_status	proposed_p2_seam
+foreign_library_look_snapshot	census_site_count	7
+foreign_library_look_snapshot	classification	proposed_authority
+foreign_library_look_snapshot	command_family	Information boundary
+foreign_library_look_snapshot	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+foreign_library_look_snapshot	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+foreign_library_look_snapshot	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:507:compare:destructure
+foreign_library_look_snapshot	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:2215:filter_state_for_scope:assign
+foreign_library_look_snapshot	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:46964:_loop_incarnation_carriers_are_classified:destructure
+foreign_library_look_snapshot	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:48589:_gamestate_partition_is_total:destructure
+foreign_library_look_snapshot	excluded_non_gamestate_site_ids	-
+foreign_library_look_snapshot	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+foreign_library_look_snapshot	owning_module	crates/engine/src/game/information.rs (P2, new)
+foreign_library_look_snapshot	pause	no
+foreign_library_look_snapshot	phase	16e
+foreign_library_look_snapshot	reachable_site_count	5
+foreign_library_look_snapshot	reroute_site_ids	crates/engine/src/game/visibility.rs:1664:snapshot_foreign_library_tops:assign
+foreign_library_look_snapshot	reroute_site_ids	crates/engine/src/game/visibility.rs:1683:retire_foreign_library_look:assign
+foreign_library_look_snapshot	reroute_site_ids	crates/engine/src/game/visibility.rs:1750:finish_foreign_library_look_boundary:assign
+last_revealed_ids	authority_status	proposed_p2_seam
+last_revealed_ids	census_site_count	23
+last_revealed_ids	classification	proposed_authority
+last_revealed_ids	command_family	Information boundary
+last_revealed_ids	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+last_revealed_ids	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+last_revealed_ids	excluded_clone_site_ids	crates/engine/src/game/engine.rs:1980:normalize_recast_frame:mut_method:clear
+last_revealed_ids	excluded_non_gamestate_site_ids	-
+last_revealed_ids	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+last_revealed_ids	owning_module	crates/engine/src/game/information.rs (P2, new)
+last_revealed_ids	pause	no
+last_revealed_ids	phase	16e
+last_revealed_ids	reachable_site_count	22
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/contraptions.rs:542:reveal_contraption:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/clash.rs:90:perform_clash:mut_method:clear
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/clash.rs:92:perform_clash:mut_method:push
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/clash.rs:95:perform_clash:mut_method:push
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/dig.rs:149:resolve:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/dig.rs:173:resolve:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/mod.rs:7070:resolve_ability_chain:mut_method:clear
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/reveal.rs:54:resolve:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/reveal_top.rs:103:resolve:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/reveal_top.rs:68:resolve:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/reveal_until.rs:154:resolve:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/reveal_until.rs:446:resolve_choose_any_number:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/scoped_library_search.rs:768:deliver_collected_cards:mut_method:clear
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/scoped_library_search.rs:781:deliver_collected_cards:mut_method:extend
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/separate_piles.rs:217:resolve_revealed_from_library_top:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/effects/turn_face_up.rs:55:resolve:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3664:handle_resolution_choice:assign
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3678:handle_resolution_choice:mut_method:clear
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:40:apply_search_found_replacements:mut_method:clear
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:90:reveal_search_found_survivors:mut_method:clear
+last_revealed_ids	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:95:reveal_search_found_survivors:assign
+private_library_piles	authority_status	proposed_p2_seam
+private_library_piles	census_site_count	6
+private_library_piles	classification	proposed_authority
+private_library_piles	command_family	Information boundary
+private_library_piles	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+private_library_piles	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+private_library_piles	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:3307:filter_state_for_scope:assign
+private_library_piles	excluded_non_gamestate_site_ids	-
+private_library_piles	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+private_library_piles	owning_module	crates/engine/src/game/information.rs (P2, new)
+private_library_piles	pause	15d
+private_library_piles	phase	15d
+private_library_piles	reachable_site_count	4
+private_library_piles	reroute_site_ids	crates/engine/src/game/effects/separate_piles/private_library.rs:483:finish:mut_method:take
+private_library_piles	reroute_site_ids	crates/engine/src/game/effects/separate_piles/private_library.rs:81:begin:assign
+private_library_piles	reroute_site_ids	crates/engine/src/game/elimination.rs:4549:end_game:assign
+private_look_ids	authority_status	proposed_p2_seam
+private_look_ids	census_site_count	11
+private_look_ids	classification	proposed_authority
+private_look_ids	command_family	Information boundary
+private_look_ids	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+private_look_ids	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+private_look_ids	excluded_clone_site_ids	-
+private_look_ids	excluded_non_gamestate_site_ids	-
+private_look_ids	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+private_look_ids	owning_module	crates/engine/src/game/information.rs (P2, new)
+private_look_ids	pause	no
+private_look_ids	phase	16e
+private_look_ids	reachable_site_count	10
+private_look_ids	reroute_site_ids	crates/engine/src/game/effects/dig.rs:157:resolve:assign
+private_look_ids	reroute_site_ids	crates/engine/src/game/effects/dig.rs:319:resolve_from_prior_look:mut_method:clear
+private_look_ids	reroute_site_ids	crates/engine/src/game/effects/dig.rs:366:resolve_from_prior_look:mut_method:clear
+private_look_ids	reroute_site_ids	crates/engine/src/game/effects/mod.rs:7087:resolve_ability_chain:mut_method:clear
+private_look_ids	reroute_site_ids	crates/engine/src/game/effects/reveal_hand.rs:140:resolve:assign
+private_look_ids	reroute_site_ids	crates/engine/src/game/effects/reveal_hand.rs:166:resolve:mut_method:clear
+private_look_ids	reroute_site_ids	crates/engine/src/game/engine.rs:3678:apply_action:mut_method:clear
+private_look_ids	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3259:handle_resolution_choice:mut_method:clear
+private_look_ids	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3302:handle_resolution_choice:mut_method:clear
+private_look_ids	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:7182:run_batch_completion:mut_method:clear
+private_look_player	authority_status	proposed_p2_seam
+private_look_player	census_site_count	11
+private_look_player	classification	proposed_authority
+private_look_player	command_family	Information boundary
+private_look_player	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+private_look_player	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+private_look_player	excluded_clone_site_ids	-
+private_look_player	excluded_non_gamestate_site_ids	-
+private_look_player	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+private_look_player	owning_module	crates/engine/src/game/information.rs (P2, new)
+private_look_player	pause	no
+private_look_player	phase	16e
+private_look_player	reachable_site_count	10
+private_look_player	reroute_site_ids	crates/engine/src/game/effects/dig.rs:158:resolve:assign
+private_look_player	reroute_site_ids	crates/engine/src/game/effects/dig.rs:320:resolve_from_prior_look:assign
+private_look_player	reroute_site_ids	crates/engine/src/game/effects/dig.rs:367:resolve_from_prior_look:assign
+private_look_player	reroute_site_ids	crates/engine/src/game/effects/mod.rs:7088:resolve_ability_chain:assign
+private_look_player	reroute_site_ids	crates/engine/src/game/effects/reveal_hand.rs:141:resolve:assign
+private_look_player	reroute_site_ids	crates/engine/src/game/effects/reveal_hand.rs:167:resolve:assign
+private_look_player	reroute_site_ids	crates/engine/src/game/engine.rs:3679:apply_action:assign
+private_look_player	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3260:handle_resolution_choice:assign
+private_look_player	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3303:handle_resolution_choice:assign
+private_look_player	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:7183:run_batch_completion:assign
+product_knowledge_state	authority_status	proposed_p2_seam
+product_knowledge_state	census_site_count	7
+product_knowledge_state	classification	proposed_authority
+product_knowledge_state	command_family	Information boundary
+product_knowledge_state	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+product_knowledge_state	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+product_knowledge_state	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:309:compare:destructure
+product_knowledge_state	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:38670:normalize_for_loop_with_rank:borrow
+product_knowledge_state	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:38671:normalize_for_loop_with_rank:assign
+product_knowledge_state	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41077:_loop_incarnation_carriers_are_classified:destructure
+product_knowledge_state	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42688:_gamestate_partition_is_total:destructure
+product_knowledge_state	excluded_non_gamestate_site_ids	-
+product_knowledge_state	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+product_knowledge_state	owning_module	crates/engine/src/game/information.rs (P2, new)
+product_knowledge_state	pause	no
+product_knowledge_state	phase	16e
+product_knowledge_state	reachable_site_count	4
+product_knowledge_state	reroute_site_ids	crates/engine/src/types/game_state.rs:11624:advance_library_knowledge_epoch:assign
+product_knowledge_state	reroute_site_ids	crates/engine/src/types/game_state.rs:11639:advance_library_knowledge_epoch:assign
+public_revealed_cards	authority_status	proposed_p2_seam
+public_revealed_cards	census_site_count	3
+public_revealed_cards	classification	proposed_authority
+public_revealed_cards	command_family	Information boundary
+public_revealed_cards	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+public_revealed_cards	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+public_revealed_cards	excluded_clone_site_ids	-
+public_revealed_cards	excluded_non_gamestate_site_ids	-
+public_revealed_cards	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+public_revealed_cards	owning_module	crates/engine/src/game/information.rs (P2, new)
+public_revealed_cards	pause	no
+public_revealed_cards	phase	16e
+public_revealed_cards	reachable_site_count	2
+public_revealed_cards	reroute_site_ids	crates/engine/src/game/engine.rs:2786:remember_public_reveals:mut_method:extend
+revealed_cards	authority_status	proposed_p2_seam
+revealed_cards	census_site_count	21
+revealed_cards	classification	proposed_authority
+revealed_cards	command_family	Information boundary
+revealed_cards	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+revealed_cards	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+revealed_cards	excluded_clone_site_ids	-
+revealed_cards	excluded_non_gamestate_site_ids	-
+revealed_cards	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+revealed_cards	owning_module	crates/engine/src/game/information.rs (P2, new)
+revealed_cards	pause	no
+revealed_cards	phase	16e
+revealed_cards	reachable_site_count	20
+revealed_cards	reroute_site_ids	crates/engine/src/game/derived.rs:379:sync_continuous_reveals:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/derived.rs:400:sync_continuous_reveals:mut_method:extend
+revealed_cards	reroute_site_ids	crates/engine/src/game/effects/dig.rs:171:resolve:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/effects/manifest_dread.rs:59:resolve:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/effects/reveal_hand.rs:125:resolve:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/effects/reveal_top.rs:53:resolve:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/effects/reveal_top.rs:99:resolve:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/effects/reveal_until.rs:125:resolve:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/effects/reveal_until.rs:372:resolve:mut_method:remove
+revealed_cards	reroute_site_ids	crates/engine/src/game/effects/reveal_until.rs:425:resolve_choose_any_number:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/effects/scoped_library_search.rs:783:deliver_collected_cards:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/effects/separate_piles.rs:215:resolve_revealed_from_library_top:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/engine.rs:3665:apply_action:mut_method:clear
+revealed_cards	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3257:handle_resolution_choice:mut_method:remove
+revealed_cards	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3300:handle_resolution_choice:mut_method:remove
+revealed_cards	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3666:handle_resolution_choice:mut_method:insert
+revealed_cards	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:7044:run_batch_completion:mut_method:remove
+revealed_cards	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:7112:run_batch_completion:mut_method:remove
+revealed_cards	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:97:reveal_search_found_survivors:mut_method:insert
+revealed_publications	authority_status	proposed_p2_seam
+revealed_publications	census_site_count	4
+revealed_publications	classification	proposed_authority
+revealed_publications	command_family	Information boundary
+revealed_publications	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+revealed_publications	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+revealed_publications	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:365:compare:destructure
+revealed_publications	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41115:_loop_incarnation_carriers_are_classified:destructure
+revealed_publications	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42729:_gamestate_partition_is_total:destructure
+revealed_publications	excluded_non_gamestate_site_ids	-
+revealed_publications	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+revealed_publications	owning_module	crates/engine/src/game/information.rs (P2, new)
+revealed_publications	pause	no
+revealed_publications	phase	16e
+revealed_publications	reachable_site_count	1
+revealed_publications	reroute_site_ids	crates/engine/src/game/effects/mod.rs:18444:record_revealed_result:assign
+scoped_reveal_sets	authority_status	proposed_p2_seam
+scoped_reveal_sets	census_site_count	11
+scoped_reveal_sets	classification	proposed_authority
+scoped_reveal_sets	command_family	Information boundary
+scoped_reveal_sets	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+scoped_reveal_sets	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+scoped_reveal_sets	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:762:compare:destructure
+scoped_reveal_sets	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:47042:_loop_incarnation_carriers_are_classified:destructure
+scoped_reveal_sets	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:48776:_gamestate_partition_is_total:destructure
+scoped_reveal_sets	excluded_non_gamestate_site_ids	-
+scoped_reveal_sets	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+scoped_reveal_sets	owning_module	crates/engine/src/game/information.rs (P2, new)
+scoped_reveal_sets	pause	no
+scoped_reveal_sets	phase	16e
+scoped_reveal_sets	reachable_site_count	9
+scoped_reveal_sets	reroute_site_ids	crates/engine/src/game/effects/mod.rs:19116:publish_chain_tracked_set:mut_method:clear
+scoped_reveal_sets	reroute_site_ids	crates/engine/src/game/effects/mod.rs:19191:publish_scoped_reveal:borrow
+scoped_reveal_sets	reroute_site_ids	crates/engine/src/game/effects/mod.rs:19193:publish_scoped_reveal:assign
+scoped_reveal_sets	reroute_site_ids	crates/engine/src/game/effects/mod.rs:19197:publish_scoped_reveal:mut_method:insert
+scoped_reveal_sets	reroute_site_ids	crates/engine/src/game/effects/mod.rs:19341:publish_completed_player_scope_reveal:assign
+scoped_reveal_sets	reroute_site_ids	crates/engine/src/game/effects/mod.rs:19493:publish_fresh_tracked_set_with_causes:mut_method:clear
+scoped_reveal_sets	reroute_site_ids	crates/engine/src/game/effects/mod.rs:20001:publish_fresh_tracked_set:mut_method:clear
+scoped_reveal_sets	reroute_site_ids	crates/engine/src/game/effects/mod.rs:27493:reset_top_level_resolution_state:mut_method:clear
+stack_bound_reveals	authority_status	proposed_p2_seam
+stack_bound_reveals	census_site_count	5
+stack_bound_reveals	classification	proposed_authority
+stack_bound_reveals	command_family	Information boundary
+stack_bound_reveals	command_scopes	Information boundary	CR 701.20a per-stack-entry reveal lease acquire/release journaled as UntilStackObjectLeaves information edits; the CR 400.7 zone-exit drop is mirrored in the replay zone-change applier.
+stack_bound_reveals	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+stack_bound_reveals	excluded_clone_site_ids	-
+stack_bound_reveals	excluded_non_gamestate_site_ids	-
+stack_bound_reveals	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+stack_bound_reveals	owning_module	crates/engine/src/game/information.rs (P2, new)
+stack_bound_reveals	pause	no
+stack_bound_reveals	phase	16e
+stack_bound_reveals	reachable_site_count	4
+stack_bound_reveals	reroute_site_ids	crates/engine/src/types/game_state.rs:26445:drop_stack_bound_reveals_for_occurrence:mut_method:retain
+unindexed_library_pile_reveals	authority_status	proposed_p2_seam
+unindexed_library_pile_reveals	census_site_count	7
+unindexed_library_pile_reveals	classification	proposed_authority
+unindexed_library_pile_reveals	command_family	Information boundary
+unindexed_library_pile_reveals	command_scopes	Information boundary	exact disclosed identity/audience/lease transition already observed in the original execution.
+unindexed_library_pile_reveals	composition_policy	semantic disclosure edit keyed by occurrence and audience; no fresh hidden-zone lookup.
+unindexed_library_pile_reveals	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:877:compare:destructure
+unindexed_library_pile_reveals	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:3409:filter_state_for_scope:mut_method:clear
+unindexed_library_pile_reveals	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:54235:_loop_incarnation_carriers_are_classified:destructure
+unindexed_library_pile_reveals	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:56050:_gamestate_partition_is_total:destructure
+unindexed_library_pile_reveals	excluded_non_gamestate_site_ids	-
+unindexed_library_pile_reveals	final_authority	crate::game::information::apply_recorded_visibility_edit (P2, new)
+unindexed_library_pile_reveals	owning_module	crates/engine/src/game/information.rs (P2, new)
+unindexed_library_pile_reveals	pause	no
+unindexed_library_pile_reveals	phase	16e
+unindexed_library_pile_reveals	reachable_site_count	4
+unindexed_library_pile_reveals	reroute_site_ids	crates/engine/src/game/effects/separate_piles/private_library.rs:975:finish:mut_method:entry
+unindexed_library_pile_reveals	reroute_site_ids	crates/engine/src/types/game_state.rs:48301:clear_revealed_information_on_zone_exit:mut_method:retain

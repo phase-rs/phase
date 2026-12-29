@@ -2882,6 +2882,8 @@ function PayCostDispatch({ data, promptKey }: { data: PayCost["data"]; promptKey
       // Tap-creature and put-counter costs are resolved by battlefield clicks +
       // TargetingOverlay, not a modal (mirrors the pre-collapse behavior).
       return null;
+      // Chosen by clicking the battlefield, like tap costs.
+      return null;
     case "Behold":
       return <BeholdModal key={promptKey} data={data} action={data.kind.action} />;
     case "ExileFromZone":

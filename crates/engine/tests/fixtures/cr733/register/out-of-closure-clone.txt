@@ -1,0 +1,23 @@
+card_back_seats	census_site_count	4
+card_back_seats	classification	out_of_closure_clone
+card_back_seats	clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:478:compare:destructure
+card_back_seats	clone_site_ids	crates/engine/src/game/visibility.rs:4162:filter_state_for_scope:assign
+card_back_seats	pause	no
+card_back_seats	phase	16h
+card_back_seats	provenance_ref	crates/engine/src/game/visibility.rs::filter_state_for_scope
+card_back_seats	reachable_site_count	2
+card_back_seats	reason	Display-only card-back attribution for a viewer projection. The reachable census sites are the assignment in filter_state_for_scope, which writes the local filtered clone and returns it by value, so it never mutates canonical state (the same function is a recorded clone-provenance owner for viewer_projection), and the repetition comparator's destructure of its own clones. The two non-reachable sites in game_state.rs are compile-time totality guards that destructure the field. It is not a P0 closure mutation authority and P2 must not reroute it.
+viewer_projection	census_site_count	2
+viewer_projection	classification	out_of_closure_clone
+viewer_projection	clone_site_ids	crates/engine/src/game/visibility.rs:788:filter_state_for_viewer:assign
+viewer_projection	pause	no
+viewer_projection	phase	16h
+viewer_projection	provenance_ref	crates/engine/src/game/visibility.rs::filter_state_for_viewer
+viewer_projection	reachable_site_count	1
+viewer_projection	reason	This field exists only to mark a state as a display projection, and neither of its two census write-family sites mutates canonical state. The reachable site is the stamp at visibility.rs:788 inside filter_state_for_viewer, which assigns to the local `filtered = state.clone()` and returns it by value; that function takes `state: &GameState`, so a write-back is not expressible, and it is a recorded clone-provenance owner in the write-site companion fixture where 47 of its other writes are already classified out_of_closure_clone. The non-reachable site at game_state.rs:25003 is not a mutation at all: `_gamestate_partition_is_total` is an uncalled `#[cfg(test)]` compile-time totality guard that destructures a `&GameState` and binds this field with a `_` wildcard; the census files no-`..` destructures under the write family from source text alone. Neither site is a P0 closure mutation authority and P2 must not reroute either; reject_viewer_projection_as_authority additionally refuses a stamped state at both GameStateDecode ingresses.
+viewer_serialization	classification	out_of_closure_clone
+viewer_serialization	clone_site_ids	crates/engine/src/game/visibility.rs:1892:filter_state_for_scope:assign
+viewer_serialization	pause	no
+viewer_serialization	phase	16h
+viewer_serialization	provenance_ref	crates/engine/src/game/visibility.rs::filter_state_for_scope
+viewer_serialization	reason	Only the filtered clone receives the serialization policy, including for unseated viewers. The comparison destructure ignores it. Neither site writes authoritative game state.

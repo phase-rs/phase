@@ -1,17 +1,15 @@
 use std::collections::HashMap;
 
 use engine::game::interaction::ObjectActionPayload;
+use engine::game::{ClientEvents, ClientLog, ClientState};
 use engine::types::ability::AbilityBlockEntry;
 use engine::types::action_rejection::ActionRejection;
 use engine::types::actions::GameAction;
-use engine::types::events::GameEvent;
 use engine::types::format::{FormatConfig, GameFormat};
-use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionPreview, InteractionPreviewRequest, InteractionSubmission, PreviewRequestId,
 };
-use engine::types::log::GameLogEntry;
 use engine::types::mana::ManaCost;
 use engine::types::match_config::{MatchConfig, MatchType};
 use engine::types::player::PlayerId;
@@ -1149,7 +1147,7 @@ pub enum ServerMessage {
         state_revision: u64,
         /// Boxed: inline, `GameState` makes every `ServerMessage` value about 20 KB,
         /// which overflows thread stacks in unoptimized builds. Wire format unchanged.
-        state: Box<GameState>,
+        state: ClientState,
         your_player: PlayerId,
         opponent_name: Option<String>,
         #[serde(default)]
@@ -1203,7 +1201,7 @@ pub enum ServerMessage {
         /// contest is public (no `visibility.rs` redaction), so it goes to every
         /// seat. `serde(default)` keeps this back-compat for older clients.
         #[serde(default)]
-        events: Vec<GameEvent>,
+        events: ClientEvents,
         /// Turn boundaries this session currently offers as rollback targets.
         /// Populated here as well as on `StateUpdate` so a reconnect mid-game
         /// sees the list immediately rather than waiting for the next action.
@@ -1220,8 +1218,8 @@ pub enum ServerMessage {
         /// snapshots and advanced only by authoritative state transitions.
         state_revision: u64,
         /// Boxed for the same stack-size reason as `GameStarted::state`.
-        state: Box<GameState>,
-        events: Vec<GameEvent>,
+        state: ClientState,
+        events: ClientEvents,
         #[serde(default)]
         legal_actions: Vec<GameAction>,
         #[serde(default)]
@@ -1234,8 +1232,8 @@ pub enum ServerMessage {
         mana_payment_shortcut_actions: Vec<GameAction>,
         #[serde(default)]
         eliminated_players: Vec<PlayerId>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        log_entries: Vec<GameLogEntry>,
+        #[serde(default, skip_serializing_if = "ClientLog::is_empty")]
+        log_entries: ClientLog,
         #[serde(default, skip_serializing_if = "HashMap::is_empty")]
         spell_costs: HashMap<ObjectId, ManaCost>,
         /// Per-card grouping of `legal_actions` keyed by `GameAction::source_object()`.
@@ -1687,6 +1685,88 @@ impl ServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::types::events::GameEvent;
+    use engine::types::game_state::GameState;
+    use engine::types::log::GameLogEntry;
+
+    /// The sealed parts serialize exactly as the raw values they wrap.
+    #[test]
+    fn state_messages_keep_their_wire_shape() {
+        let raw = GameState::new_two_player(42);
+        let viewer_interaction =
+            engine::game::interaction::derive_viewer_interaction(&raw, &raw, PlayerId(0));
+        let filtered = engine::game::filter_state_for_viewer(&raw, PlayerId(0));
+        let events = vec![GameEvent::GameStarted];
+        let log = vec![GameLogEntry {
+            seq: 0,
+            game_number: 1,
+            turn: 1,
+            phase: engine::types::phase::Phase::PreCombatMain,
+            category: engine::types::log::LogCategory::Game,
+            segments: vec![engine::types::log::LogSegment::Text("started".to_string())],
+            presentation: Default::default(),
+            token_image_ref: None,
+        }];
+        let state_json = serde_json::to_string(&filtered).unwrap();
+        let events_json = serde_json::to_string(&events).unwrap();
+        let log_json = serde_json::to_string(&log).unwrap();
+        let state = ClientState::for_tests(filtered);
+        let events = ClientEvents::for_tests(events);
+
+        let update = |log_entries: ClientLog| ServerMessage::StateUpdate {
+            full_key: None,
+            state_revision: 0,
+            state: state.clone(),
+            events: events.clone(),
+            legal_actions: Vec::new(),
+            auto_pass_recommended: false,
+            end_continuous_effect_offers: Vec::new(),
+            mana_payment_shortcut_actions: Vec::new(),
+            eliminated_players: Vec::new(),
+            log_entries,
+            spell_costs: HashMap::new(),
+            legal_actions_by_object: HashMap::new(),
+            activation_block_reasons: HashMap::new(),
+            derived: Default::default(),
+            viewer_interaction: viewer_interaction.clone(),
+            rewind_targets: Vec::new(),
+            saying: false,
+        };
+        let with_log = serde_json::to_string(&update(ClientLog::for_tests(log))).unwrap();
+        let without_log = serde_json::to_string(&update(ClientLog::default())).unwrap();
+        let started = serde_json::to_string(&ServerMessage::GameStarted {
+            state_revision: 0,
+            state: state.clone(),
+            your_player: PlayerId(0),
+            opponent_name: None,
+            player_names: Vec::new(),
+            legal_actions: Vec::new(),
+            auto_pass_recommended: false,
+            end_continuous_effect_offers: Vec::new(),
+            mana_payment_shortcut_actions: Vec::new(),
+            spell_costs: HashMap::new(),
+            legal_actions_by_object: HashMap::new(),
+            activation_block_reasons: HashMap::new(),
+            derived: Default::default(),
+            viewer_interaction: viewer_interaction.clone(),
+            player_token: None,
+            full_key: None,
+            events: events.clone(),
+            rewind_targets: Vec::new(),
+        })
+        .unwrap();
+
+        assert!(with_log.contains(&format!(
+            "\"state\":{state_json},\"events\":{events_json},\"legal_actions\""
+        )));
+        assert!(with_log.contains(&format!("\"log_entries\":{log_json}")));
+        assert!(!without_log.contains("\"log_entries\""));
+        assert!(started.contains(&format!("\"state\":{state_json},\"your_player\"")));
+        assert!(started.contains(&format!("\"events\":{events_json}")));
+        for text in [&with_log, &without_log, &started] {
+            serde_json::from_str::<ServerMessage>(text).expect("message decodes");
+        }
+    }
     use crate::session::AiDriverFailure;
     use engine::types::ability::{TriggerBaseSetInstanceRef, TriggerDefinitionOccurrenceRef};
     use engine::types::format::GameFormat;
@@ -2446,7 +2526,10 @@ mod tests {
             engine::game::interaction::derive_viewer_interaction(&state, &state, PlayerId(0));
         let msg = ServerMessage::GameStarted {
             state_revision: 0,
-            state: Box::new(state.clone()),
+            state: ClientState::for_tests(engine::game::filter_state_for_viewer(
+                &state,
+                PlayerId(0),
+            )),
             your_player: PlayerId(0),
             opponent_name: Some("Opponent".to_string()),
             player_names: vec!["Me".to_string(), "Opponent".to_string()],
@@ -2467,7 +2550,7 @@ mod tests {
             viewer_interaction: viewer_interaction.clone(),
             player_token: None,
             full_key: None,
-            events: vec![],
+            events: Default::default(),
             rewind_targets: vec![],
         };
         let json = serde_json::to_string(&msg).unwrap();
@@ -2504,7 +2587,10 @@ mod tests {
         let state = GameState::new_two_player(42);
         let msg = ServerMessage::GameStarted {
             state_revision: 0,
-            state: Box::new(state.clone()),
+            state: ClientState::for_tests(engine::game::filter_state_for_viewer(
+                &state,
+                PlayerId(1),
+            )),
             your_player: PlayerId(1),
             opponent_name: None,
             player_names: vec![],
@@ -2523,7 +2609,7 @@ mod tests {
             ),
             player_token: None,
             full_key: None,
-            events: vec![],
+            events: Default::default(),
             rewind_targets: vec![],
         };
         let json = serde_json::to_string(&msg).unwrap();
@@ -5317,14 +5403,17 @@ mod tests {
         let build = |rewind_targets: Vec<RewindOption>| ServerMessage::StateUpdate {
             full_key: None,
             state_revision: 4,
-            state: Box::new(state.clone()),
-            events: vec![],
+            state: ClientState::for_tests(engine::game::filter_state_for_viewer(
+                &state,
+                PlayerId(0),
+            )),
+            events: Default::default(),
             legal_actions: vec![],
             auto_pass_recommended: false,
             end_continuous_effect_offers: vec![],
             mana_payment_shortcut_actions: vec![],
             eliminated_players: vec![],
-            log_entries: vec![],
+            log_entries: Default::default(),
             spell_costs: HashMap::new(),
             legal_actions_by_object: HashMap::new(),
             activation_block_reasons: HashMap::new(),

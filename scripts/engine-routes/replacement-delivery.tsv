@@ -1,0 +1,143 @@
+# 4b
+4b	crates/engine/src/game/effects/tap_untap.rs	process_one_untap	ReplacementResult::Execute	1
+4b	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Untap	1
+4b	crates/engine/src/game/restrictions.rs	untap_permanent_for_cost	ReplacementResult::Execute	1
+# 4c
+4c	crates/engine/src/game/turns.rs	untap_through_replacement	ReplacementResult::Execute	1
+# 12a
+12a	crates/engine/src/game/effects/tap_untap.rs	process_one_tap	ReplacementResult::Execute	1
+12a	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Tap	1
+# 12b
+12b	crates/engine/src/game/effects/life.rs	apply_life_change_core	ReplacementResult::Execute	1
+12b	crates/engine/src/game/effects/life.rs	resolve_gain	ReplacementResult::Execute	1
+12b	crates/engine/src/game/effects/life.rs	stage_life_gain	ReplacementResult::Execute	2
+12b	crates/engine/src/game/effects/life.rs	stage_life_gains	ReplacementResult::Execute	2
+12b	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::LifeGain	3
+12b	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::LifeLoss	2
+# 12c
+12c	crates/engine/src/game/effects/destroy.rs	destroy_approved_outer	ReplacementResult::Execute	1
+12c	crates/engine/src/game/effects/destroy.rs	destroy_single_object_known_no_pause	ReplacementResult::Execute	1
+12c	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Destroy	3
+12c	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Sacrifice	1
+12c	crates/engine/src/game/sacrifice.rs	apply_sacrifice_after_replacement	ReplacementResult::Execute	2
+12c	crates/engine/src/game/sacrifice.rs	consult_graveyard_move	ReplacementResult::Execute	2
+12c	crates/engine/src/game/sacrifice.rs	consult_sacrifice_result	ReplacementResult::Execute	3
+12c	crates/engine/src/game/sacrifice.rs	sacrifice_payment_member	ReplacementResult::Execute	1
+12c	crates/engine/src/game/sba.rs	perform_creature_deaths	ReplacementResult::Execute	6
+12c	crates/engine/src/game/zone_pipeline.rs	consult_staged_destroy_inner	ReplacementResult::Execute	1
+12c	crates/engine/src/game/zone_pipeline.rs	consult_staged_destroy_outer	ReplacementResult::Execute	1
+# 12d
+12d	crates/engine/src/game/effects/discard.rs	deliver_discard_to_graveyard	ReplacementResult::Execute	1
+12d	crates/engine/src/game/effects/discard.rs	resolve	ReplacementResult::Execute	1
+12d	crates/engine/src/game/effects/discard.rs	route_discard	ReplacementResult::Execute	1
+12d	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Discard	3
+# 12e
+12e	crates/engine/src/game/casting_costs.rs	surface_next_interactive_activation_cost_leg	ReplacementResult::Execute	1
+12e	crates/engine/src/game/effects/mill.rs	resolve	ReplacementResult::Execute	1
+12e	crates/engine/src/game/effects/rad_counters.rs	resolve	ReplacementResult::Execute	2
+12e	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Mill	1
+12e	crates/engine/src/game/horde.rs	mill_from_loss	ReplacementResult::Execute	2
+12e	crates/engine/src/game/mana_abilities.rs	mill_for_mana_cost	ReplacementResult::Execute	1
+# 12f
+12f	crates/engine/src/game/effects/counters.rs	apply_move_counter_after_replacement	ReplacementResult::Execute	1
+12f	crates/engine/src/game/effects/counters.rs	move_counter_with_replacement_entry	ReplacementResult::Execute	1
+12f	crates/engine/src/game/effects/counters.rs	place_counter_addition_with_receipt	ReplacementResult::Execute	1
+12f	crates/engine/src/game/effects/counters.rs	remove_counter_with_replacement_inner	ReplacementResult::Execute	1
+12f	crates/engine/src/game/effects/energy.rs	add_energy_core	ReplacementResult::Execute	2
+12f	crates/engine/src/game/effects/player_counter.rs	add_player_counter_core	ReplacementResult::Execute	1
+12f	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::AddCounter	2
+12f	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::MoveCounter	2
+12f	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::RemoveCounter	2
+# 12g
+12g	crates/engine/src/game/effects/deal_damage.rs	apply_damage_to_target	ReplacementResult::Execute	1
+12g	crates/engine/src/game/effects/deal_damage.rs	run_damage_batch_phases	ReplacementResult::Execute	1
+12g	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Damage	2
+12g	crates/engine/src/game/replacement.rs	settle_combat_damage_replacement	ReplacementResult::Execute	1
+# 12h
+12h	crates/engine/src/game/effects/amass.rs	create_army_token	ReplacementResult::Execute	1
+12h	crates/engine/src/game/effects/empower_jace.rs	resolve	ReplacementResult::Execute	1
+12h	crates/engine/src/game/effects/mod.rs	try_resolve_simultaneous_token_fan_out	ReplacementResult::Execute	1
+12h	crates/engine/src/game/effects/token.rs	commit_liminal_copy_token_entry_with_continuation	ReplacementResult::Execute	1
+12h	crates/engine/src/game/effects/token.rs	resolve_with_token_hosts	ReplacementResult::Execute	1
+12h	crates/engine/src/game/effects/token_copy.rs	apply_copy_token_batch_on_board	ReplacementResult::Execute	1
+12h	crates/engine/src/game/effects/token_copy.rs	drain_copy_token_resolution	ReplacementResult::Execute	1
+12h	crates/engine/src/game/engine_debug.rs	apply_debug_action	ReplacementResult::Execute	1
+12h	crates/engine/src/game/engine_debug.rs	route_debug_token_to_battlefield	ReplacementResult::Execute	1
+12h	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::CreateToken	2
+12h	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::TokenEntry	1
+12h	crates/engine/src/game/engine_replacement.rs	settle_liminal_token_entry_replacements	ReplacementResult::Execute	1
+12h	crates/engine/src/game/engine_replacement.rs	settle_staged_token_copy	ReplacementResult::Execute	1
+12h	crates/engine/src/game/horde.rs	reveal_library_token	ReplacementResult::Execute	1
+# 12i
+12i	crates/engine/src/game/costs.rs	pay_ability_cost_inner	ReplacementResult::Execute	1
+12i	crates/engine/src/game/effects/draw.rs	draw_through_replacement_with_applied	ReplacementResult::Execute	1
+12i	crates/engine/src/game/effects/draw.rs	resolve	ReplacementResult::Execute	1
+12i	crates/engine/src/game/effects/draw.rs	resume_draw_sequence_outcome	ReplacementResult::Execute	1
+12i	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Draw	2
+# 12j
+12j	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::EmptyManaPool	1
+12j	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::ProduceMana	1
+12j	crates/engine/src/game/mana_payment.rs	produce_mana_with_attributes_from_source_quality	ReplacementResult::Execute	1
+# 12k
+12k	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::BeginPhase	2
+12k	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::BeginTurn	1
+12k	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Planeswalk	1
+12k	crates/engine/src/game/planechase.rs	planeswalk_through_replacements	ReplacementResult::Execute	2
+12k	crates/engine/src/game/planechase.rs	resolve_planeswalk_via_replacements	ReplacementResult::Execute	1
+12k	crates/engine/src/game/turns.rs	advance_phase_hop	ReplacementResult::Execute	1
+12k	crates/engine/src/game/turns.rs	begin_next_turn	ReplacementResult::Execute	1
+12k	crates/engine/src/game/turns.rs	drain_pending_phase_transition_segment	ReplacementResult::Execute	1
+12k	crates/engine/src/game/turns.rs	resume_phase_begin_choice	ReplacementResult::Execute	1
+# 12l
+12l	crates/engine/src/game/effects/flip_coin.rs	flip_through_replacement	ReplacementResult::Execute	2
+12l	crates/engine/src/game/effects/roll_die.rs	propose_roll	ReplacementResult::Execute	1
+12l	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::CoinFlip	1
+12l	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::RollDice	2
+12l	crates/engine/src/game/pre_entry_view.rs	replace	ReplacementResult::Execute	1
+# 12m
+12m	crates/engine/src/game/effects/connive.rs	add_connive_counters	ReplacementResult::Execute	1
+12m	crates/engine/src/game/effects/connive.rs	propose_connive	ReplacementResult::Execute	2
+12m	crates/engine/src/game/effects/connive.rs	resolve_connive_effect	ReplacementResult::Execute	1
+12m	crates/engine/src/game/effects/explore.rs	resolve	ReplacementResult::Execute	1
+12m	crates/engine/src/game/effects/proliferate.rs	proliferate_through_replacement	ReplacementResult::Execute	2
+12m	crates/engine/src/game/effects/scry.rs	resolve	ReplacementResult::Execute	1
+12m	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Connive	1
+12m	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Explore	1
+12m	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Proliferate	1
+12m	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Scry	1
+# 12n
+12n	crates/engine/src/game/effects/attach.rs	resolve_attachment_members	ReplacementResult::Execute	1
+12n	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::Attach	1
+12n	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::OutsideGameCardEntry	2
+12n	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::SearchFound	2
+12n	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::TurnFaceUp	1
+12n	crates/engine/src/game/engine_replacement.rs	settle_outside_game_entry	ReplacementResult::Execute	1
+12n	crates/engine/src/game/engine_resolution_choices.rs	process_search_found_batch	ReplacementResult::Execute	1
+# 12o
+12o	crates/engine/src/game/engine.rs	commit_land_play	ReplacementResult::Execute	1
+12o	crates/engine/src/game/engine_debug.rs	enter_battlefield_with_etb	ReplacementResult::Execute	1
+12o	crates/engine/src/game/engine_payment_choices.rs	pay_top_library_exile_cost	ReplacementResult::Execute	2
+12o	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ProposedEvent::ZoneChange	4
+12o	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	ReplacementResult::Execute	1
+12o	crates/engine/src/game/stack.rs	finish_stack_resolution	ReplacementResult::Execute	1
+12o	crates/engine/src/game/zone_pipeline.rs	compute_merged_card_component_route	ReplacementResult::Execute	1
+12o	crates/engine/src/game/zone_pipeline.rs	consult_staged_member	ReplacementResult::Execute	1
+12o	crates/engine/src/game/zone_pipeline.rs	execute_zone_move_with_applied_terminal	ReplacementResult::Execute	1
+12o	crates/engine/src/game/zone_pipeline.rs	move_batch_member_with_terminal	ReplacementResult::Execute	2
+12o	crates/engine/src/game/zone_pipeline.rs	reconsult_held_decision	ReplacementResult::Execute	2
+# kept:inspects
+kept:inspects	crates/engine/src/analysis/resource.rs	certify_instructed_library_departure	ReplacementResult::Execute	3
+kept:inspects	crates/engine/src/game/effects/counters.rs	preview_counter_addition	ReplacementResult::Execute	3
+kept:inspects	crates/engine/src/game/effects/deal_damage.rs	forecast_damage_delivery	ReplacementResult::Execute	2
+kept:inspects	crates/engine/src/game/effects/player_counter.rs	preview_player_counter_addition	ReplacementResult::Execute	3
+kept:inspects	crates/engine/src/game/triggers.rs	own_triggers_on_entry	ReplacementResult::Execute	2
+kept:inspects	crates/engine/src/game/turns.rs	projected_replaced_step	ReplacementResult::Execute	1
+kept:inspects	crates/phase-ai/src/combat_ai.rs	combat_damage_recipient	ReplacementResult::Execute	2
+kept:inspects	crates/phase-ai/src/combat_ai.rs	damage_after_effects	ReplacementResult::Execute	2
+kept:inspects	crates/phase-ai/src/combat_ai.rs	zone_after_death	ReplacementResult::Execute	2
+# kept:route
+kept:route	crates/engine/src/game/replacement.rs	apply_umbra_armor_replacement	ReplacementResult::Execute	1
+kept:route	crates/engine/src/game/replacement.rs	entry_branch	ReplacementResult::Execute	1
+kept:route	crates/engine/src/game/replacement.rs	redirect_damage_event	ReplacementResult::Execute	1
+kept:route	crates/engine/src/game/replacement.rs	replay_pending_replacement	ReplacementResult::Execute	1
+# kept:builds

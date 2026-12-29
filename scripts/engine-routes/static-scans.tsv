@@ -1,0 +1,192 @@
+# 3a
+3a	crates/engine/src/game/combat.rs	<module>	battlefield_active_statics	1
+3a	crates/engine/src/game/combat.rs	collect_must_be_blocked_statics	battlefield_functioning_statics	1
+3a	crates/engine/src/game/combat.rs	goad_static_sources	battlefield_active_statics	1
+3a	crates/engine/src/game/combat.rs	max_attackers_each_combat	battlefield_active_statics	1
+3a	crates/engine/src/game/combat.rs	max_blockers_each_combat	battlefield_active_statics	1
+3a	crates/engine/src/game/combat.rs	per_defender_caps	battlefield_active_statics	1
+3a	crates/engine/src/game/combat.rs	per_permanent_defender_caps	battlefield_active_statics	1
+3a	crates/engine/src/game/combat.rs	permanent_cant_be_attacked	battlefield_active_statics	1
+3a	crates/engine/src/game/effects/counters.rs	counter_removal_blocked	battlefield_active_statics	1
+3a	crates/engine/src/game/effects/draw.rs	allowed_draw_count	battlefield_active_statics	1
+3a	crates/engine/src/game/effects/draw.rs	draws_from_bottom	battlefield_active_statics	1
+3a	crates/engine/src/game/effects/search_library.rs	is_library_search_prohibited	battlefield_active_statics	1
+3a	crates/engine/src/game/effects/search_library.rs	library_search_top_limit	battlefield_active_statics	1
+3a	crates/engine/src/game/keywords.rs	apply_ability_cost_reduction	battlefield_active_statics	1
+3a	crates/engine/src/game/layers.rs	apply_cant_have_keyword_denials	battlefield_functioning_statics	1
+3a	crates/engine/src/game/morph.rs	is_blocked_by_cant_be_turned_face_up	battlefield_active_statics	1
+3a	crates/engine/src/game/restrictions.rs	activation_limit_from_statics	battlefield_active_statics	1
+3a	crates/engine/src/game/static_abilities.rs	<module>	battlefield_active_statics	1
+3a	crates/engine/src/game/static_abilities.rs	forced_action_muzzled	battlefield_active_statics	1
+3a	crates/engine/src/game/static_abilities.rs	player_cant_pay_life_as_cost	battlefield_active_statics	1
+3a	crates/engine/src/game/static_abilities.rs	player_cant_pay_sacrifice_cost	battlefield_active_statics	1
+3a	crates/engine/src/game/static_abilities.rs	player_cant_sacrifice	battlefield_active_statics	1
+3a	crates/engine/src/game/static_abilities.rs	player_life_payment_colors	battlefield_active_statics	1
+3a	crates/engine/src/game/static_abilities.rs	triggered_cause_sacrifice_or_exile_muzzled	battlefield_active_statics	1
+3a	crates/engine/src/game/triggers.rs	active_suppress_trigger_statics	battlefield_active_statics	1
+3a	crates/engine/src/game/triggers.rs	zone_change_latch_authority	battlefield_active_statics	1
+3a	crates/engine/src/game/turn_control.rs	own_library_search_control_candidate	battlefield_active_statics	1
+3a	crates/engine/src/game/turns.rs	clear_cleanup_damage	battlefield_active_statics	1
+3a	crates/engine/src/game/turns.rs	max_untap_restrictions	battlefield_active_statics	1
+3a	crates/engine/src/game/turns.rs	scan_step_end_mana_handlers	battlefield_active_statics	1
+3a	crates/engine/src/game/visibility.rs	viewer_may_look_at_face_down	battlefield_active_statics	1
+3a	crates/engine/src/game/zones.rs	is_blocked_from_entering_battlefield	battlefield_active_statics	1
+# 3b
+3b	crates/engine/src/game/casting.rs	activation_cost_with_alternative_keyword_costs	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	adventure_face_own_graveyard_permission	static_definitions	1
+3b	crates/engine/src/game/casting.rs	apply_special_action_cost_reduction	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	cant_activate_during_sources	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	cant_be_activated_sources	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	collect	static_definitions	1
+3b	crates/engine/src/game/casting.rs	collect_cost_floors	battlefield_functioning_statics	1
+3b	crates/engine/src/game/casting.rs	collect_self_spell_cost_modifiers	static_definitions	1
+3b	crates/engine/src/game/casting.rs	collect_static_activated_ability_cost_modifiers	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	exile_permission_sources	per-object scan	1
+3b	crates/engine/src/game/casting.rs	graveyard_abilities_removed	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	graveyard_permission_sources	per-object scan	1
+3b	crates/engine/src/game/casting.rs	is_blocked_by_cant_activate_during	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	is_blocked_by_cant_be_activated	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	is_blocked_by_cant_cast_during_for	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	is_blocked_by_per_turn_cast_limit_for	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	is_blocked_from_casting_from_zone	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	non_mana_keyword_activation_block_reason	battlefield_active_statics	1
+3b	crates/engine/src/game/casting.rs	permission_riders	static_definitions	1
+3b	crates/engine/src/game/casting.rs	spell_cost_modifiers_are_stable_before_targets	static_definitions	1
+3b	crates/engine/src/game/casting.rs	target_dependent_cost_reduction_present	static_definitions	1
+3b	crates/engine/src/game/casting.rs	top_of_library_grants	per-object scan	1
+3b	crates/engine/src/game/casting.rs	top_of_library_plot_source	per-object scan	1
+3b	crates/engine/src/game/casting_costs.rs	apply_chosen_this_way_cost_reduction	static_definitions	1
+3b	crates/engine/src/game/casting_costs.rs	exile_any_number_cost_reduction_capacity	static_definitions	1
+3b	crates/engine/src/game/casting_costs.rs	find_defiler_static	battlefield_active_statics	1
+3b	crates/engine/src/game/casting_costs.rs	spell_alternative_costs_matching	static_definitions	1
+# 3c
+3c	crates/engine/src/game/combat.rs	compute_combat_tax	static_definitions	1
+# 3d
+3d	crates/engine/src/game/layers.rs	active_continuous_effects_from_base_static_source	base_static_definitions	1
+3d	crates/engine/src/game/layers.rs	active_continuous_effects_from_static_definitions	static_definitions	1
+3d	crates/engine/src/game/layers.rs	any_active_static_condition_perturbed_by_entry	static_definitions	1
+3d	crates/engine/src/game/layers.rs	any_active_static_reads_monarch	static_definitions	1
+3d	crates/engine/src/game/layers.rs	any_active_static_reads_player_state	static_definitions	1
+3d	crates/engine/src/game/layers.rs	any_active_static_reads_top_of_library	static_definitions	1
+3d	crates/engine/src/game/layers.rs	any_active_static_reads_zone_membership	static_definitions	1
+3d	crates/engine/src/game/layers.rs	derive_layer_characteristics	static_definitions	1
+3d	crates/engine/src/game/layers.rs	has_creature_subtype_cda	static_definitions	1
+3d	crates/engine/src/game/layers.rs	live_characteristic_reads	static_definitions	1
+3d	crates/engine/src/game/layers.rs	refresh_static_gate_truth	static_definitions	1
+3d	crates/engine/src/game/layers.rs	started_effects_of_lost_abilities	static_definitions	1
+3d	crates/engine/src/game/layers.rs	static_source_effects_in_pass	static_definitions	1
+# 3e
+3e	crates/engine/src/analysis/resource.rs	comparators_with_triggers	static_definitions	1
+3e	crates/engine/src/analysis/resource.rs	cost_surface_references_growing_class	static_definitions	1
+3e	crates/engine/src/analysis/resource.rs	fire_time_conditions_read_projected_resource_scoped	static_definitions	1
+3e	crates/engine/src/analysis/resource.rs	fire_time_surfaces	static_definitions	1
+3e	crates/engine/src/analysis/resource.rs	live_history_reads_by_kind	static_definitions	1
+3e	crates/engine/src/analysis/resource.rs	projected_cost_multipliers	static_definitions	1
+3e	crates/engine/src/game/effects/choose_one_of.rs	villainous_extra_instances_for	per-object scan	1
+3e	crates/engine/src/game/effects/vote.rs	votes_per_session_for	per-object scan	1
+3e	crates/engine/src/game/filter.rs	apply_entrant_own_statics	static_definitions	1
+3e	crates/engine/src/game/filter.rs	matches_filter_prop	static_definitions	1
+3e	crates/engine/src/game/mana_payment.rs	static_source_reads_unspent_mana	static_definitions	1
+3e	crates/engine/src/game/replay.rs	equip_grant_shape_in_play	static_definitions	1
+3e	crates/engine/src/game/speed.rs	can_increase_speed_beyond_4	per-object scan	1
+3e	crates/engine/src/game/triggers.rs	active_trigger_doublers	per-object scan	1
+3e	crates/engine/src/game/turns.rs	hand_size_definitions	per-object scan	1
+3e	crates/engine/src/game/turns.rs	should_skip_step_static	per-object scan	1
+3e	crates/engine/src/game/turns.rs	untap_choice_candidates	per-object scan	1
+3e	crates/phase-ai/src/policies/chalice_avoidance.rs	spell_can_be_countered	static_definitions	1
+3e	crates/phase-ai/src/policies/cost_reduction.rs	hand_holds_cheaper_reducer	static_definitions	1
+3e	crates/phase-ai/src/policies/cost_reduction.rs	verdict	static_definitions	1
+# 3g
+3g	crates/engine/src/game/combat.rs	collect_functioning_block_restriction_statics	battlefield_functioning_statics	1
+# kept:inspects
+kept:inspects	crates/engine/src/analysis/ability_graph.rs	of_object	base_static_definitions	1
+kept:inspects	crates/engine/src/analysis/repetition_delta.rs	functions_where_moved	static_definitions	1
+kept:inspects	crates/engine/src/analysis/resource.rs	object_is_inert_except_triggers	static_definitions	1
+kept:inspects	crates/engine/src/game/ability_scan.rs	scan_back_face_data	static_definitions	1
+kept:inspects	crates/engine/src/game/ability_scan.rs	scan_copiable_values	static_definitions	1
+kept:inspects	crates/engine/src/game/casting.rs	cast_can_have_cost_modifiers	static_definitions	1
+kept:inspects	crates/engine/src/game/casting.rs	cost_observable_activation_journal	base_static_definitions	1
+kept:inspects	crates/engine/src/game/casting.rs	cost_observable_activation_journal	static_definitions	2
+kept:inspects	crates/engine/src/game/casting.rs	mode_is_order_relevant_reduction	static_definitions	1
+kept:inspects	crates/engine/src/game/casting.rs	needs_capped_resolution_cast_trial	static_definitions	1
+kept:inspects	crates/engine/src/game/casting.rs	resolution_trial_mana_lower_bound_is_unpayable	static_definitions	1
+kept:inspects	crates/engine/src/game/casting_costs.rs	changes_own_type_in_graveyard	base_static_definitions	1
+kept:inspects	crates/engine/src/game/coverage.rs	unimplemented_mechanics	static_definitions	1
+kept:inspects	crates/engine/src/game/derived.rs	derive_display_state	static_definitions	1
+kept:inspects	crates/engine/src/game/effects/create_emblem.rs	resolve	static_definitions	1
+kept:inspects	crates/engine/src/game/effects/deal_damage.rs	game_has_static_history_reader	base_static_definitions	1
+kept:inspects	crates/engine/src/game/effects/deal_damage.rs	game_has_static_history_reader	static_definitions	1
+kept:inspects	crates/engine/src/game/effects/deal_damage.rs	game_has_trigger_history_reader	base_static_definitions	1
+kept:inspects	crates/engine/src/game/effects/deal_damage.rs	game_has_trigger_history_reader	static_definitions	2
+kept:inspects	crates/engine/src/game/effects/mod.rs	static_reads_created_referent	static_definitions	1
+kept:inspects	crates/engine/src/game/exile_links.rs	source_contains_linked_exile_consumer	base_static_definitions	1
+kept:inspects	crates/engine/src/game/exile_links.rs	source_contains_linked_exile_consumer	static_definitions	1
+kept:inspects	crates/engine/src/game/filter.rs	entry_projection_exists_for	static_definitions	1
+kept:inspects	crates/engine/src/game/filter.rs	entry_projection_reads_choices	static_definitions	1
+kept:inspects	crates/engine/src/game/filter.rs	object_has_no_abilities	static_definitions	1
+kept:inspects	crates/engine/src/game/layers.rs	cast_may_change_layer_characteristics	base_static_definitions	1
+kept:inspects	crates/engine/src/game/layers.rs	cast_may_change_layer_characteristics	static_definitions	1
+kept:inspects	crates/engine/src/game/layers.rs	copy_grants_copy_layer_static	static_definitions	1
+kept:inspects	crates/engine/src/game/layers.rs	entered_object_blocks_incremental	static_definitions	1
+kept:inspects	crates/engine/src/game/layers.rs	is_off_zone_static_effect_source	static_definitions	1
+kept:inspects	crates/engine/src/game/layers.rs	moved_source_zone_of_function_crosses_transition	static_definitions	1
+kept:inspects	crates/engine/src/game/mana_sources.rs	can_sacrifice_static_ability	static_definitions	1
+kept:inspects	crates/engine/src/game/player_damage_history.rs	back	static_definitions	1
+kept:inspects	crates/engine/src/game/player_damage_history.rs	board	base_static_definitions	1
+kept:inspects	crates/engine/src/game/player_damage_history.rs	board	static_definitions	1
+kept:inspects	crates/engine/src/game/printed_cards.rs	collect_seed_conjure_names	base_static_definitions	1
+kept:inspects	crates/engine/src/game/printed_cards.rs	restorable_room_half	base_static_definitions	1
+kept:inspects	crates/engine/src/game/replacement.rs	object_replacement_candidate_applies_on_entry_board	static_definitions	1
+kept:inspects	crates/engine/src/game/replay.rs	spell_may_ask	static_definitions	1
+kept:inspects	crates/engine/src/game/restore_history_scan.rs	cleave_form_reads_last_turn_damage	static_definitions	1
+kept:inspects	crates/engine/src/game/restore_history_scan.rs	game_object_reads_last_turn_damage	base_static_definitions	1
+kept:inspects	crates/engine/src/game/restore_history_scan.rs	game_object_reads_last_turn_damage	static_definitions	1
+kept:inspects	crates/engine/src/game/static_source_index.rs	object_sources_continuous_effect	static_definitions	1
+kept:inspects	crates/engine/src/game/turns.rs	effects	static_definitions	1
+kept:inspects	crates/engine/src/game/zone_pipeline.rs	on	base_static_definitions	1
+kept:inspects	crates/engine/src/game/zone_pipeline.rs	on	static_definitions	1
+kept:inspects	crates/engine/src/game/zones.rs	cast_counterprohibition	base_static_definitions	1
+kept:inspects	crates/engine/src/game/zones.rs	cast_counterprohibition	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/aggro_pressure.rs	score_cast_spell	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/anthem_priority.rs	verdict	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/anti_self_harm.rs	harmful_aura_has_opposing_host	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/effect_classify.rs	aura_polarity	static_definitions	2
+kept:inspects	crates/phase-ai/src/policies/mulligan/aggro_keepables.rs	evaluate	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/mulligan/ramp_keepables.rs	evaluate	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/mulligan/tribal_density.rs	evaluate	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/payment_selection.rs	next_station_threshold_remaining	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/payoff.rs	matches_equipment_payoff	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/tribal_lord_priority.rs	verdict	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/x_cast_gate.rs	cost_may_be_reduced	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/x_reference.rs	continuous_modification_references_x	static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/x_reference.rs	spell_object_references_x	base_static_definitions	1
+kept:inspects	crates/phase-ai/src/policies/x_reference.rs	spell_object_references_x	static_definitions	1
+kept:inspects	crates/phase-ai/src/tactical_gate.rs	back_face_has_cast_unstable_consumer	static_definitions	1
+kept:inspects	crates/phase-ai/src/tactical_gate.rs	object_has_cast_unstable_consumer	static_definitions	1
+# kept:route
+kept:route	crates/engine/src/game/combat.rs	blocker_constraints_for_player	per-object scan	1
+kept:route	crates/engine/src/game/combat.rs	validate_blockers_core_memo	per-object scan	1
+# kept:builds
+kept:builds	crates/engine/src/game/augment.rs	merged_ability_sets	base_static_definitions	1
+kept:builds	crates/engine/src/game/casting.rs	apply_mana_spell_grants	static_definitions	1
+kept:builds	crates/engine/src/game/casting.rs	apply_pending_next_spell_stack_grants	static_definitions	1
+kept:builds	crates/engine/src/game/effects/become_copy.rs	apply	base_static_definitions	1
+kept:builds	crates/engine/src/game/effects/token.rs	apply_token_ability_payload	static_definitions	2
+kept:builds	crates/engine/src/game/effects/token.rs	ensure_changeling_cda	base_static_definitions	1
+kept:builds	crates/engine/src/game/effects/token.rs	ensure_changeling_cda	static_definitions	1
+kept:builds	crates/engine/src/game/effects/token.rs	materialize_token_ability_payload	static_definitions	3
+kept:builds	crates/engine/src/game/effects/token.rs	token_member_host_passes_projected_legality	static_definitions	1
+kept:builds	crates/engine/src/game/flip.rs	apply_flipped_face_to_object	static_definitions	1
+kept:builds	crates/engine/src/game/flip.rs	flipped_normal_copiable_values	static_definitions	1
+kept:builds	crates/engine/src/game/game_object.rs	install_granted_static_definition	static_definitions	1
+kept:builds	crates/engine/src/game/game_object.rs	sync_missing_base_characteristics	static_definitions	1
+kept:builds	crates/engine/src/game/layers.rs	apply_continuous_effect_filtered	base_static_definitions	1
+kept:builds	crates/engine/src/game/layers.rs	apply_continuous_effect_filtered	static_definitions	1
+kept:builds	crates/engine/src/game/layers.rs	capture	static_definitions	1
+kept:builds	crates/engine/src/game/layers.rs	compute_copiable_values_where	base_static_definitions	1
+kept:builds	crates/engine/src/game/layers.rs	derive_suspected_abilities	static_definitions	1
+kept:builds	crates/engine/src/game/layers.rs	restore_cast_counterprohibition	static_definitions	1
+kept:builds	crates/engine/src/game/printed_cards.rs	apply_back_face_to_object	static_definitions	1
+kept:builds	crates/engine/src/game/printed_cards.rs	reapply_printed_faces_from_card_db	static_definitions	1
+kept:builds	crates/engine/src/game/room.rs	door_assigned_text	base_static_definitions	1
+kept:builds	crates/engine/src/game/room.rs	door_assigned_text	static_definitions	1

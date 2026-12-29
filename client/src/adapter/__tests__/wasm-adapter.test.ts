@@ -1168,7 +1168,7 @@ describe("WasmAdapter", () => {
         getGameStateJs.mockReturnValueOnce(envelope(0));
         getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
       }
-      const seats = [await adapter.getState(), (await adapter.getViewerTransitionSnapshot(1, [])).state];
+      const seats = [await adapter.getState(), (await adapter.getViewerTransitionSnapshot(1, [], [])).state];
       for (const [id, state] of seats.entries()) {
         expect(state.derived?.choice_presentation).toEqual(viewers[id].choice_presentation);
       }
@@ -1208,7 +1208,7 @@ describe("WasmAdapter", () => {
           getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
         }
         const current = await adapter.getState();
-        const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
+        const snapshot = await adapter.getViewerTransitionSnapshot(1, [], []);
         const next = snapshot.state;
         if (capture?.interaction) {
           if (chooser === 0) {
@@ -1253,7 +1253,7 @@ describe("WasmAdapter", () => {
       }
       await adapter.initialize();
       expect((await adapter.getState()).derived?.activation_preview_text).toEqual(text);
-      const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
+      const snapshot = await adapter.getViewerTransitionSnapshot(1, [], []);
       expect(snapshot.state.derived?.activation_preview_text).toEqual(text);
     });
 
@@ -1296,7 +1296,7 @@ describe("WasmAdapter", () => {
         worker: (envelope) =>
           mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce({ state: envelope }),
         mainThread: (envelope) => getViewerTransitionSnapshotJs.mockReturnValueOnce({ state: envelope }),
-        read: async () => (await adapter.getViewerTransitionSnapshot(1, [])).state,
+        read: async () => (await adapter.getViewerTransitionSnapshot(1, [], [])).state,
       },
     ];
     it.each(resultDerivedSequences().flatMap(({ label, frames }) =>
@@ -2241,11 +2241,12 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     const adapter = new WasmAdapter();
     await adapter.initialize();
 
-    const result = await adapter.getViewerTransitionSnapshot(1, viewerTransitionEvents);
+    const result = await adapter.getViewerTransitionSnapshot(1, viewerTransitionEvents, []);
 
     expect(mockWorkerClient.getViewerTransitionSnapshot).toHaveBeenCalledExactlyOnceWith(
       1,
       viewerTransitionEvents,
+      [],
     );
     expect(result.events).toEqual(viewerTransitionEvents);
     expect(result.state).toMatchObject(rawState);
@@ -2265,7 +2266,7 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     const adapter = new WasmAdapter();
     await adapter.initialize();
 
-    const result = await adapter.getViewerTransitionSnapshot(1, viewerTransitionEvents);
+    const result = await adapter.getViewerTransitionSnapshot(1, viewerTransitionEvents, []);
 
     // Characterization: the merge passes whole-object derived payloads, so a
     // populated map survives; the projection itself is proven engine-side.
@@ -2285,14 +2286,14 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     const adapter = new WasmAdapter();
     await adapter.initialize();
 
-    const worker = await adapter.getViewerTransitionSnapshot(0, viewerTransitionEvents);
+    const worker = await adapter.getViewerTransitionSnapshot(0, viewerTransitionEvents, []);
     expect(worker.state.derived?.own_touch).toEqual(ownTouch);
 
     getViewerTransitionSnapshotJs.mockReturnValue(snapshot);
     mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
     const fallback = new WasmAdapter();
     await fallback.initialize();
-    const mainThread = await fallback.getViewerTransitionSnapshot(0, viewerTransitionEvents);
+    const mainThread = await fallback.getViewerTransitionSnapshot(0, viewerTransitionEvents, []);
     expect(mainThread.state.derived?.own_touch).toEqual(ownTouch);
   });
 
@@ -2308,11 +2309,12 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     const adapter = new WasmAdapter();
     await adapter.initialize();
 
-    const result = await adapter.getViewerTransitionSnapshot(1, viewerTransitionEvents);
+    const result = await adapter.getViewerTransitionSnapshot(1, viewerTransitionEvents, []);
 
     expect(getViewerTransitionSnapshotJs).toHaveBeenCalledExactlyOnceWith(
       1,
       viewerTransitionEvents,
+      [],
     );
     expect(mockWorkerClient.getViewerTransitionSnapshot).not.toHaveBeenCalled();
     expect(result.events).toEqual(viewerTransitionEvents);

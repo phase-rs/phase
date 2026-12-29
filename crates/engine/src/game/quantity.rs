@@ -12390,8 +12390,8 @@ mod tests {
     use crate::types::events::{GameEvent, PlayerActionKind};
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
-        AttackDeclarationRecord, DamageRecord, ExileLink, ExileLinkKind, ManaSpentSourceSnapshot,
-        WaitingFor, ZoneChangeRecord,
+        AttackDeclarationRecord, DamageRecord, ExileLink, ExileLinkKind, LKISnapshot,
+        ManaSpentSourceSnapshot, WaitingFor, ZoneChangeRecord,
     };
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::keywords::Keyword;
@@ -28989,9 +28989,6 @@ mod tests {
     /// 0 rather than the captured miss, cost referent, or trigger source.
     #[test]
     fn resolve_demonstrative_and_anaphoric_read_zero_when_reveal_until_whiffed() {
-        use crate::types::ability::{CostPaidObjectSnapshot, ResolvedAbility};
-        use crate::types::game_state::LKISnapshot;
-
         let state = GameState::new_two_player(42);
         let mut ability = ResolvedAbility::new(
             Effect::Draw {
@@ -29072,9 +29069,6 @@ mod tests {
     /// record captured before a copy-entry replacement changed them.
     #[test]
     fn resolve_effect_context_reads_live_battlefield_characteristics() {
-        use crate::types::ability::{CostPaidObjectSnapshot, ResolvedAbility};
-        use crate::types::game_state::LKISnapshot;
-
         let mut state = GameState::new_two_player(42);
         let permanent = create_object(
             &mut state,

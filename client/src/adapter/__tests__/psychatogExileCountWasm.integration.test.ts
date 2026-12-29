@@ -40,7 +40,7 @@ import type { P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { FORMAT_DEFAULTS } from "../../stores/multiplayerStore";
 import { P2PGuestAdapter, P2PHostAdapter } from "../p2p-adapter";
-import type { GameAction, GameEvent, GameState, ObjectId } from "../types";
+import type { GameAction, GameEvent, GameLogEntry, GameState, ObjectId } from "../types";
 import { WasmAdapter } from "../wasm-adapter";
 
 const psychatog = {
@@ -235,7 +235,7 @@ it("routes a production Psychatog exile-2 activation through the real WASM trans
     return () => {};
   }, 2, FORMAT_DEFAULTS.Freeform);
   const projection = vi.spyOn(host as unknown as {
-    projectTransitionForViewer(viewer: number, events: GameEvent[], generation: number): Promise<{ fresh: boolean }>;
+    projectTransitionForViewer(viewer: number, events: GameEvent[], logEntries: GameLogEntry[], generation: number): Promise<{ fresh: boolean }>;
   }, "projectTransitionForViewer");
   let guest: P2PGuestAdapter | undefined;
   try {
@@ -411,7 +411,7 @@ it("routes a production Psychatog exile-2 activation through the real WASM trans
 
     // The same production events traverse the endpoint on direct call.
     const wasm = initHost.mock.contexts[0] as WasmAdapter;
-    const direct = await wasm.getViewerTransitionSnapshot(1, activationEvents);
+    const direct = await wasm.getViewerTransitionSnapshot(1, activationEvents, []);
     expect(direct.state.players).toHaveLength(2);
 
     // The guest observed the exile: the R2 failure mode skipped this update.
@@ -430,7 +430,7 @@ it("routes a production Psychatog exile-2 activation through the real WASM trans
         target as unknown as { data: { activation_cost: { Cost: { count: number } } } }
       ).data.activation_cost.Cost;
       cost.count = hostile;
-      await expect(wasm.getViewerTransitionSnapshot(1, tampered)).rejects.toThrow(
+      await expect(wasm.getViewerTransitionSnapshot(1, tampered, [])).rejects.toThrow(
         "INVALID_TRANSITION_EVENTS",
       );
     }
@@ -450,7 +450,7 @@ it("routes a production Psychatog exile-2 activation through the real WASM trans
     );
     const namesPermanent = (event: GameEvent) => "data" in event && "battlefield_incarnation" in event.data;
     for (const viewer of [1, 255]) {
-      const { events } = await wasm.getViewerTransitionSnapshot(viewer, counterEvents);
+      const { events } = await wasm.getViewerTransitionSnapshot(viewer, counterEvents, []);
       expect(events).toHaveLength(counterEvents.length);
       for (const [index, sent] of counterEvents.entries()) {
         const received = events[index];

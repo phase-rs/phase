@@ -1466,7 +1466,10 @@ fn sba_choice_requires_combined_trigger_batch(waiting_for: &WaitingFor) -> bool 
 /// governs a departed active player. With no named recipient, the active
 /// player receives the priority — or, once the active player has left, the next
 /// player in turn order still in it (`living_priority_seat`).
-fn priority_recipient_after_departure(state: &GameState, recipient: Option<PlayerId>) -> PlayerId {
+pub(super) fn priority_recipient_after_departure(
+    state: &GameState,
+    recipient: Option<PlayerId>,
+) -> PlayerId {
     match recipient {
         Some(player) if players::is_alive(state, player) => player,
         Some(player) => players::next_player_in_turn_order(state, player),
@@ -1661,7 +1664,9 @@ pub(super) fn flush_pending_priority_intercepts(
 /// CR 702.94a + CR 603.11: Intercept a `WaitingFor::Priority` and replace it
 /// with the head of `pending_miracle_offers` as `WaitingFor::MiracleReveal`,
 /// dropping the queued offer so a subsequent Priority flush picks up the next
-/// one (or returns the original Priority if the queue is empty).
+/// one (or returns the original Priority if the queue is empty). The prompt
+/// keeps that Priority's player (CR 117.5); an answer re-enters here with their
+/// Priority, so consecutive offers keep the first displaced player.
 ///
 /// Pass-through for any non-Priority `WaitingFor`: miracle prompts only
 /// interrupt the normal priority window, not nested choices (mana payment,
@@ -1671,10 +1676,16 @@ pub(super) fn flush_pending_priority_intercepts(
 /// player's hand (moved/exiled/destroyed between queue time and flush) are
 /// discarded without prompting — the reveal is offered "as you draw it" per
 /// CR 702.94a, and the card can no longer be revealed from hand.
-fn flush_pending_miracle_offer(state: &mut GameState, outgoing: WaitingFor) -> WaitingFor {
-    if !matches!(outgoing, WaitingFor::Priority { .. }) {
+pub(super) fn flush_pending_miracle_offer(
+    state: &mut GameState,
+    outgoing: WaitingFor,
+) -> WaitingFor {
+    let WaitingFor::Priority {
+        player: displaced_player,
+    } = outgoing
+    else {
         return outgoing;
-    }
+    };
     // `pop_next_live_miracle_offer` already drains stale entries internally,
     // so a single pop is sufficient here. Consume the offer regardless of the
     // player's eventual accept/decline so the queue progresses even if the
@@ -1684,6 +1695,7 @@ fn flush_pending_miracle_offer(state: &mut GameState, outgoing: WaitingFor) -> W
             player: offer.player,
             object_id: offer.object_id,
             cost: offer.cost,
+            displaced_player,
         },
         None => outgoing,
     }

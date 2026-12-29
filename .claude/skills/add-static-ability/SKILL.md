@@ -21,9 +21,9 @@ Static abilities produce continuous effects that modify game objects through the
 |------|----------------|-------------------|
 | **613.1** | Continuous effects are applied in layer order | `Layer` enum with fixed evaluation order in `evaluate_layers()` |
 | **613.1a-g** | Layer 1-7 definitions | Copy → Control → Text → Type → Color → Ability → P/T (sub-layers) |
-| **613.7** | Within a layer, use timestamps (or dependency for some layers) | Layers 1-4, 6, 7a-b use dependency ordering; 7c-e use timestamp ordering |
-| **604.1-3** | Characteristic-defining abilities (CDAs) | CDAs function in ALL zones, evaluated in Layer 7a (CharDef) |
-| **613.6** | Dependencies between continuous effects | `order_with_dependencies()` handles this for applicable layers |
+| **613.7** | Within a layer, effects apply in timestamp order | `order_by_timestamp()` |
+| **604.3 + 613.3** | Characteristic-defining abilities (CDAs) | They function in ALL zones and apply first within layers 2–6; one that sets P/T applies in 7a (CharDef) |
+| **613.8** | Dependencies can change timestamp order | `order_with_dependencies()`, for the layers in `Layer::has_dependency_ordering()` |
 
 ---
 
@@ -31,20 +31,7 @@ Static abilities produce continuous effects that modify game objects through the
 
 ### `StaticDefinition` — `crates/phase-ast/src/types/ability.rs`
 
-```rust
-pub struct StaticDefinition {
-    pub mode: StaticMode,                        // Continuous, CantAttack, ReduceCost, etc.
-    pub affected: Option<TargetFilter>,          // What this applies to (SelfRef, creatures you control, etc.)
-    pub modifications: Vec<ContinuousModification>, // What changes to apply
-    pub condition: Option<StaticCondition>,       // When this is active
-    pub affected_zone: Option<Zone>,             // Future: zone constraint
-    pub effect_zone: Option<Zone>,               // Future: where effect originates
-    pub characteristic_defining: bool,           // True = CDA, functions in all zones
-    pub description: Option<String>,             // Fallback text
-}
-```
-
-Only `StaticMode::Continuous` is evaluated through the layer system. Other modes (`CantAttack`, `CantBlock`, `ReduceCost`, etc.) are checked directly in their respective game modules.
+Only `StaticMode::Continuous` goes through the layer system. Other modes (`CantAttack`, `CantBlock`, `ModifyCost`, etc.) are read directly by the game module they affect; see Phase 4.
 
 ### `ContinuousModification` — `crates/phase-ast/src/types/ability.rs`
 
@@ -61,7 +48,7 @@ Each variant carries its own data and knows its layer implicitly via `modificati
 | `AddColor { color }` | Color (5) | 613.1e |
 | `AddKeyword { keyword }` | Ability (6) | 613.1f |
 | `RemoveKeyword { keyword }` | Ability (6) | 613.1f |
-| `AddAbility { ability: String }` | Ability (6) | 613.1f |
+| `GrantAbility { definition }` | Ability (6) | 613.1f |
 | `RemoveAllAbilities` | Ability (6) | 613.1f |
 | `SetPower { value }` | SetPT (7b) | 613.4b |
 | `SetToughness { value }` | SetPT (7b) | 613.4b |
@@ -74,11 +61,10 @@ Evaluation order (fixed):
 
 ```
 Copy (1) → Control (2) → Text (3) → Type (4) → Color (5) → Ability (6)
-    → CharDef (7a) → SetPT (7b) → ModifyPT (7c) → SwitchPT (7d) → CounterPT (7e)
+    → CharDef (7a) → SetPT (7b) → ModifyPT (7c) → CounterPT (7c) → SwitchPT (7d)
 ```
 
-- Layers 1-4, 6, 7a-b: **dependency-aware** ordering (topological sort)
-- Layers 7c-e: **timestamp** ordering
+`Layer::has_dependency_ordering()` lists the dependency-aware layers.
 
 ### `StaticCondition` — `crates/phase-ast/src/types/ability.rs`
 
@@ -99,9 +85,9 @@ Which system evaluates this static:
 - **`CantAttack`** / **`CantBlock`** / **`MustAttack`** / **`MustBlock`** → Combat validation
 - **`CantBeTargeted`** → Targeting validation
 - **`CantBeCast`** / **`CantBeActivated`** → Action validation
-- **`ReduceCost`** / **`RaiseCost`** → Mana payment
+- **`ModifyCost`** → Mana payment
 - **`CantGainLife`** / **`CantLoseLife`** → Life change validation
-- **`Panharmonicon`** → Trigger doubling
+- **`DoubleTriggers`** → Trigger doubling
 - **`IgnoreHexproof`** → Targeting override
 
 ---
@@ -109,9 +95,10 @@ Which system evaluates this static:
 ## Layer Evaluation Flow
 
 ```
-state.layers_dirty = true  (set after zone changes, control changes, etc.)
+mark_layers_full(state), or mark_layers_entered(state, id) when an object enters
+    (never write state.layers_dirty yourself)
     ↓
-evaluate_layers() in crates/engine/src/game/layers.rs:
+flush_layers() → evaluate_layers() in crates/engine/src/game/layers.rs:
     ↓
 Step 1: Reset every object in a zone THIS PASS OWNS to base characteristics
     Battlefield: full characteristic set
@@ -136,15 +123,10 @@ Step 3: For each Layer in order:
     For each effect:
         Find affected objects via filter matching
         apply_continuous_effect(state, obj, modification)
+        (counters are layer 7c, applied before the 7d switch)
     ↓
-Step 3b: Post-fixup for Changeling
-    If any object gained Changeling keyword via AddKeyword in layer 6,
-    expand all creature types (handles granted-Changeling case)
-    ↓
-Step 4: Apply counter-based P/T (layer 7e)
-    +1/+1, -1/-1 counters modify power/toughness
-    ↓
-Step 5: Clear layers_dirty flag
+Step 4: Changeling fixup
+    An object that only gained the Changeling keyword gets all creature types here
 ```
 
 ## Zone Boundary — Which Zones the Layer Pass Owns
@@ -222,8 +204,8 @@ match modification {
 - [ ] **`crates/engine/src/game/layers.rs` — `apply_continuous_effect()`**
   Add a match arm for your new `ContinuousModification` variant. This is where the actual object mutation happens.
 
-- [ ] **`crates/engine/src/game/layers.rs` — `gather_active_continuous_effects()`** (if new condition)
-  If you added a new `StaticCondition`, add evaluation logic in the condition-checking block.
+- [ ] **`crates/engine/src/game/layers.rs` — `evaluate_condition_inner()`** (if new condition)
+  If you added a new `StaticCondition`, add an arm to `evaluate_condition_inner()`.
 
 - [ ] **`crates/engine/src/game/layers.rs` — `layer_pass_materializes_keywords()`** (if the static reaches a new zone)
   If your `affected` filter targets a zone the pass does not already own, extend this predicate **and** the Step-1 reset in `evaluate_layers()` in the same change — see [Zone Boundary](#zone-boundary--which-zones-the-layer-pass-owns). A grant into an unowned zone is a silent no-op that still reports as supported.
@@ -234,7 +216,7 @@ match modification {
 ### Phase 3 — Parser
 
 - [ ] **`crates/phase-parser/src/parser/oracle_classifier.rs` — `is_static_pattern()`**
-  Add a pattern check so the Oracle parser routes your text to `parse_static_line()` instead of treating it as an effect. This is a simple check — use `lower.contains("your pattern")` for classification routing, or nom `tag("prefix").parse(lower).is_ok()` for prefix-based dispatch.
+  Add a pattern check so the Oracle parser routes your text to `parse_static_line()` instead of treating it as an effect. Use nom combinators, as everywhere in the parser.
 
 - [ ] **`crates/phase-parser/src/parser/oracle_static/mod.rs` — `parse_static_line()`**
   Add a parsing branch that:
@@ -248,13 +230,11 @@ match modification {
 
 ### Phase 4 — Non-Continuous Statics (if applicable)
 
-If your static uses a mode other than `Continuous`, it's evaluated outside the layer system:
+If your static uses a mode other than `Continuous`, it's evaluated outside the layer system. Read it where the rule applies (`combat.rs`, `targeting.rs`, `casting.rs`, `triggers.rs`, …):
 
-- [ ] **`crates/engine/src/game/combat.rs`** — for `CantAttack`, `CantBlock`, `MustAttack`, `MustBlock`
-- [ ] **`crates/engine/src/game/targeting.rs`** — for `CantBeTargeted`
-- [ ] **`crates/engine/src/game/casting.rs`** — for `CantBeCast`, `ReduceCost`, `RaiseCost`
-- [ ] **`crates/engine/src/game/mana_abilities.rs`** — for `CantBeActivated`
-- [ ] **`crates/engine/src/game/triggers.rs`** — for `Panharmonicon`
+- [ ] For a yes/no question, call `static_abilities::check_static_ability()`.
+- [ ] To read the definitions, iterate `functioning_abilities::game_active_statics()`. Use `game_functioning_statics()` only if you must evaluate the condition yourself. Do not loop over `state.battlefield`, and do not copy the `battlefield_*statics*` scans: they miss emblems and other sources in the command zone (CR 114.4).
+- [ ] Add the mode to `build_static_registry()`, or to `coverage.rs::is_data_carrying_static()` if it carries data. Only the coverage report reads these; they enforce nothing.
 
 ### Phase 5 — Tests
 
@@ -262,13 +242,13 @@ If your static uses a mode other than `Continuous`, it's evaluated outside the l
 - [ ] Layer test: create objects with static definitions, run `evaluate_layers()`, assert final characteristics — at least one assertion must FAIL if the change is reverted; a parser test alone is a shape test (see `/card-test`, including the vacuous-negative rule for any "static NOT active" assertion)
 - [ ] Condition test: verify static is active/inactive based on condition (if conditional)
 - [ ] Snapshot test: update `crates/engine/tests/integration/oracle_parser.rs` if card parsing changed
-- [ ] Verify per CLAUDE.md § "Canonical verification pattern" — `cargo fmt --all`, then if `tilt get uiresource clippy >/dev/null 2>&1`: `./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data`; else: `cargo clippy --all-targets -- -D warnings` + `cargo test -p phase-engine` + `./scripts/gen-card-data.sh`.
+- [ ] Verify per `/project-reference` § "Verification cadence (risk-scaled)" — `cargo fmt --all`, then if `tilt get uiresource clippy >/dev/null 2>&1`: `./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data`; else: `cargo clippy --all-targets -- -D warnings` + `cargo test -p phase-engine` + `./scripts/gen-card-data.sh`.
 
 ---
 
 ## Reference: Existing Static Patterns Worth Studying
 
-| Pattern | Example | Parser location in `oracle_static.rs` |
+| Pattern | Example | Parser location in `oracle_static/` |
 |---------|---------|--------------------------------------|
 | Self-buff | "~ gets +1/+1" | `parse_static_line()` — self-referential block |
 | Enchant buff | "Enchanted creature gets +2/+2 and has flying" | Enchanted creature block |
@@ -278,7 +258,7 @@ If your static uses a mode other than `Continuous`, it's evaluated outside the l
 | Turn-scoped (prefix) | "During your turn, ~ has first strike" | During-your-turn prefix block |
 | Turn-scoped (suffix) | "~ has first strike during your turn" | `strip_suffix_turn_condition()` in self-ref and subject-continuous paths |
 | CDA | Changeling → all creature types | `synthesize_changeling_cda()` in `synthesis.rs` |
-| Type changing | "This land is the chosen type" | **Not yet implemented** — see `add-replacement-effect` skill |
+| Type changing | "This land is the chosen type" | `parse_static_line()` |
 | Cost reduction | "Spells you cast cost {1} less" | Cost reduction block |
 | Restriction | "~ can't be blocked" | Can't-be-blocked block |
 
@@ -302,7 +282,7 @@ It handles:
 
 | Mistake | Consequence | Fix |
 |---------|-------------|-----|
-| Missing `is_static_pattern()` entry | Oracle text falls through to effect parser, produces `Unimplemented` | Add the pattern check in `oracle.rs` |
+| Missing `is_static_pattern()` entry | Oracle text falls through to effect parser, produces `Unimplemented` | Add the pattern check in `oracle_classifier.rs` |
 | Wrong layer for modification | Effect applies in wrong order relative to other effects | Consult MTG Rules §613 for correct layer |
 | Missing `apply_continuous_effect()` arm | New modification variant compiles but no-ops at runtime | Add the match arm in `layers.rs` |
 | `affected: None` instead of `Some(SelfRef)` | Effect applies to everything, not just the source | Set `affected` correctly |
@@ -310,7 +290,6 @@ It handles:
 | Granting a keyword to an object in a zone the layer pass doesn't materialize | Static parses, effect gathers, resolution runs — and the keyword never appears. A LYING GREEN: the card renders as fully supported | Check `layer_pass_materializes_keywords` (`layers.rs`). Read via `keywords::object_has_effective_keyword_kind`, or extend the materialize set **and** the Step-1 reset together |
 | Using `StaticMode::Continuous` for restrictions | Restriction evaluated through layers but needs direct checks | Use `CantAttack`/`CantBlock`/etc. modes |
 | Not resetting to base values in step 1 | Modifications stack additively across evaluations | `evaluate_layers()` handles reset — just ensure base values are set correctly |
-| Layer 7c modification with dependency ordering | P/T modifications should use timestamp, not dependency | The `Layer` impl handles this — just map to correct sub-layer |
 
 ---
 

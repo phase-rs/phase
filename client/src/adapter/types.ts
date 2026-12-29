@@ -1184,6 +1184,7 @@ export type PayCostKind =
   // payment carries (mirrors `crate::types::game_state::PayCostKind::TapCreatures`'s
   // doc comment). See `TapCreaturesSelectionMode` above.
   | { type: "TapCreatures"; mode: TapCreaturesSelectionMode; direction?: TapStateChangeDto }
+  // CR 601.2h: put `count` counters on the chosen creature.
   | { type: "Behold"; action: "ChooseOrReveal" | "ExileChosen" };
 
 // CR 701.59a: resumption context after a `CollectEvidenceChoice`. The frontend
@@ -3637,7 +3638,7 @@ export type WaitingFor =
   | { type: "CastingVariantChoice"; data: { player: PlayerId; object_id: ObjectId; card_id: CardId; payment_mode?: CastPaymentMode; options: CastingVariantChoiceOption[] } }
   | { type: "ChoosePermanentTypeSlot"; data: { player: PlayerId; object_id: ObjectId; card_id: CardId; source: ObjectId; payment_mode?: CastPaymentMode; available_slots: CoreType[]; permission?: AnnouncedGraveyardPermission | null } }
   | { type: "MultiTargetSelection"; data: { player: PlayerId; legal_targets: ObjectId[]; min_targets: number; max_targets: number; pending_ability: unknown } }
-  | { type: "MiracleReveal"; data: { player: PlayerId; object_id: ObjectId; cost: ManaCost } }
+  | { type: "MiracleReveal"; data: { player: PlayerId; object_id: ObjectId; cost: ManaCost; displaced_player: PlayerId } }
   // CR 118.3 + CR 601.2b + CR 605.3b: unified cost-payment selection. Replaces
   // DiscardForCost, SacrificeForCost, ReturnToHandForCost, ExileForCost,
   // RemoveCounterForCost, TapCreaturesForSpellCost, BeholdForCost, and the four
@@ -6983,6 +6984,7 @@ export interface ViewerSnapshot {
  */
 export interface ViewerTransitionSnapshot extends ViewerSnapshot {
   events: GameEvent[];
+  logEntries: GameLogEntry[];
 }
 
 /**
@@ -7295,6 +7297,11 @@ export interface EngineAdapter {
    * Used only to recover an AI seat whose normal proposal repeatedly failed.
    */
   getAiTacticalActionProposal?(difficulty: string, playerId: number): Promise<AiActionProposal | null> | AiActionProposal | null;
+  /**
+   * The seat among `seats` (AI seats) that must submit next, read from the
+   * engine's authoritative state. Private: never stored or shown.
+   */
+  getAiActor?(seats: readonly number[]): Promise<PlayerId | null>;
   /** Returns a proposal for the loop-recording key one of `seats` (AI seats) is due to report. */
   getAiLoopKeyProposal?(seats: readonly number[]): Promise<AiActionProposal | null>;
   /** Applies a proposal only if its authority token and exact action remain current. */

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "PayCostKind gains PutCounter and PendingCast gains deferred_counter_cost, the counter cost of Lethal Sting and Scarscale Ritual; a miracle reveal prompt also names the player whose priority it displaced"
+}

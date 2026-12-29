@@ -10355,19 +10355,20 @@ pub fn derive_viewer_interaction(
         );
     }
     if !can_submit {
+        // A concealed prompt's kind and submitter are private too (CR 708.5 + CR 702.94a).
+        // Concealment is read from the authoritative wait: a caller may pass it as the
+        // filtered one.
+        let concealed =
+            crate::game::visibility::concealed_prompt_for_viewer(authoritative_state, Some(viewer));
+        let shown_submitters = if concealed.is_some() {
+            interaction_authorized_submitters(filtered_state)
+        } else {
+            authorized_submitters
+        };
         return finalize_viewer_interaction(
             ViewerInteraction {
-                // CR 708.5: a turn-up announcement is private, so its kind is too.
-                // Derived from the authoritative wait: a caller may pass it as the filtered one.
-                waiting_for_kind: match &authoritative_state.waiting_for {
-                    wait @ WaitingFor::PayAmountChoice { player, .. }
-                        if wait.is_turn_face_up_announcement() =>
-                    {
-                        waiting_for_kind(&WaitingFor::Priority { player: *player })
-                    }
-                    _ => kind,
-                },
-                authorized_submitters: authorized_submitters
+                waiting_for_kind: concealed.map_or(kind, |window| waiting_for_kind(&window)),
+                authorized_submitters: shown_submitters
                     .into_iter()
                     .map(|player| player.0)
                     .collect(),

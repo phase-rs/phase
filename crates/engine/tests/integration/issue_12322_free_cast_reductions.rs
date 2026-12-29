@@ -3,11 +3,13 @@
 
 use super::support::{assert_complete, shared_card_db};
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::casting_costs::ReductionProvenance;
+use engine::types::counter::CounterType;
 use engine::types::game_state::{
     CastOfferKind, CastPaymentMode, ConvokeMode, PayCostKind, StackEntryKind, WaitingFor,
 };
@@ -666,11 +668,24 @@ fn etali_refuses_a_conspire_spell_if_only_its_own_cost_can_be_paid() {
             let bears = [(); 4].map(|()| s.add_real_card(P0, BEARS, Zone::Battlefield, db));
             let source = funding.map(|(card, zone)| s.add_real_card(P0, card, zone, db));
             let mut cast = exile_with_etali(s, name, &[]);
-            let (Some(island), Some(("Island", _))) = (source, funding) else {
+            // CR 601.2g-h: Scarscale Ritual's counter is paid after the mana, so its
+            // cast opens the mana payment, where the Guide can be exiled by hand.
+            let by_hand = name == "Scarscale Ritual" && matches!(funding, Some((GUIDE, _)));
+            let Some(mana) = source.filter(|_| by_hand || matches!(funding, Some(("Island", _))))
+            else {
                 cast.assert_finished();
+                for id in bears {
+                    assert!(cast.r.state().objects[&id]
+                        .counters(Reader::Outside)
+                        .is_empty());
+                }
                 continue;
             };
             cast.accept();
+            if by_hand {
+                cast.activate(None, mana);
+                cast.act(GameAction::PassPriority);
+            }
             let cards = match name {
                 "Shared Discovery" => bears.to_vec(),
                 "Scarscale Ritual" => vec![bears[0]],
@@ -684,8 +699,20 @@ fn etali_refuses_a_conspire_spell_if_only_its_own_cost_can_be_paid() {
             );
             cast.act(GameAction::SelectCards { cards });
             let state = cast.r.state();
+            if name == "Scarscale Ritual" {
+                assert_eq!(
+                    state.objects[&bears[0]]
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Minus1Minus1),
+                    Some(&1)
+                );
+            }
             assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
-            assert!(state.objects[&island].tapped);
+            if by_hand {
+                assert_eq!(state.objects[&mana].zone, Zone::Exile);
+            } else {
+                assert!(state.objects[&mana].tapped);
+            }
             assert_eq!(state.stack.len(), 1);
             assert_eq!(state.stack[0].id, cast.spell);
             cast.r.resolve_top();

@@ -1463,7 +1463,7 @@ mod codec_tests {
                         state.state_revision, 101,
                         "explicit revision differs from embedded"
                     );
-                    assert_eq!(events, &applied.events);
+                    assert_eq!(events.to_vec(), applied.events);
                     if viewer == PlayerId(1) {
                         assert!(
                             !legal_actions.is_empty(),
@@ -1601,7 +1601,7 @@ mod codec_tests {
         } = &mut switched
         {
             full_key.as_mut().unwrap().generation += 1;
-            state.viewer_projection = Some(PlayerId(1));
+            state.for_tests_mut().viewer_projection = Some(PlayerId(1));
         }
         let switched = encoder
             .prepare(envelope(switched, None), Encoding::Plain)
@@ -1709,8 +1709,10 @@ mod codec_tests {
                 match axis {
                     Axis::GameCode => full_key.as_mut().unwrap().game_code = "CODEC2".into(),
                     Axis::Generation => full_key.as_mut().unwrap().generation += 1,
-                    Axis::Seat => state.viewer_projection = Some(PlayerId(1)),
-                    Axis::Spectator => state.viewer_projection = Some(crate::SPECTATOR_PLAYER_ID),
+                    Axis::Seat => state.for_tests_mut().viewer_projection = Some(PlayerId(1)),
+                    Axis::Spectator => {
+                        state.for_tests_mut().viewer_projection = Some(crate::SPECTATOR_PLAYER_ID)
+                    }
                     Axis::Revision => *state_revision = 99,
                 }
             }
@@ -1793,7 +1795,9 @@ mod codec_tests {
                         full_key, state, ..
                     } => match missing {
                         MissingProvenance::FullSessionKey => *full_key = None,
-                        MissingProvenance::ViewerProjection => state.viewer_projection = None,
+                        MissingProvenance::ViewerProjection => {
+                            state.for_tests_mut().viewer_projection = None
+                        }
                     },
                     _ => unreachable!(),
                 }
@@ -1886,7 +1890,7 @@ mod codec_tests {
             panic!("projected update required")
         };
         assert_eq!(events.len(), 512);
-        *log_entries = vec![GameLogEntry {
+        *log_entries = engine::game::ClientLog::for_tests(vec![GameLogEntry {
             seq: 1,
             game_number: 1,
             turn: 1,
@@ -1895,7 +1899,7 @@ mod codec_tests {
             segments: vec![LogSegment::Text("bounded presentation fixture".repeat(512))],
             presentation: Default::default(),
             token_image_ref: None,
-        }];
+        }]);
         update
     }
 
@@ -2429,7 +2433,7 @@ mod codec_tests {
         let (sender, _mailbox) = crate::socket_mailbox::channel();
         let mut invalid = projected_update(&raw, PlayerId(0), 101, Vec::new());
         if let ServerMessage::StateUpdate { state, .. } = &mut invalid {
-            state.viewer_projection = None;
+            state.for_tests_mut().viewer_projection = None;
         }
         let mut invalid = envelope(invalid, None);
         invalid.state_encoding =
@@ -4016,7 +4020,9 @@ mod socket_tests {
                             full_key, state, ..
                         } => match missing {
                             MissingProvenance::FullSessionKey => *full_key = None,
-                            MissingProvenance::ViewerProjection => state.viewer_projection = None,
+                            MissingProvenance::ViewerProjection => {
+                                state.for_tests_mut().viewer_projection = None
+                            }
                         },
                         _ => unreachable!("projected sibling"),
                     }

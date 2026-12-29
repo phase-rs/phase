@@ -7,90 +7,33 @@ description: Use when modifying the casting flow, stack resolution, condition sy
 
 > **Hard rules — casting, stack, and priority are the most rules-dense areas of MTG (see CLAUDE.md § Design Principles):**
 > 1. **CR-correctness is non-negotiable.** Casting (CR 601), activated abilities (CR 602), triggered abilities (CR 603), static abilities (CR 604), mana abilities (CR 605), stack resolution (CR 608), and priority (CR 117) are precisely specified. Every implementation must be verified against the relevant CR section and annotated. If you cannot cite the CR that governs a behavior, you have not validated it.
-> 2. **Build for the class, not the card.** Payment helpers (`pay_mana_cost`, `pay_ability_cost`), targeting, and condition checks are shared building blocks used by every spell and ability. Changes here must work for the entire class — never special-case a single card's casting behavior.
+> 2. **Build for the class, not the card.** Cost payment (`game/costs.rs`), targeting, and condition checks are shared building blocks used by every spell and ability. Changes here must work for the entire class — never special-case a single card's casting behavior.
 > 3. **Test the exact rules behavior.** Every new WaitingFor state, casting step, or condition check needs tests that verify the CR-specified behavior, including edge cases (e.g., fizzle on illegal targets, intervening-if re-check at resolution). Test the building block, not one card's interaction.
 
 Reference for the spell casting pipeline, stack resolution, sub_ability chaining, and all condition systems. Use this to understand how spells go from hand → stack → resolution, and where to extend for new casting features.
 
-**Before you start:** Trace `Ward` for a casting-time interaction, or `TriggerCondition::LifeGainedThisTurn` for a condition that's checked at both trigger and resolution time.
+**Before you start:** Trace `Ward` for a casting-time interaction, or `TriggerCondition::GainedLife` for a condition that's checked at both trigger and resolution time.
 
 ---
 
 ## Casting Flow — `crates/engine/src/game/casting.rs`
 
-Entry point: `handle_cast_spell(state, player, card_id, events)`
+Entry point: `handle_cast_spell(state, player, object_id, card_id, events)`. The steps follow CR 601.2:
 
-```
-CastSpell action
-  │
-  ▼
-1. Find card in hand (or command zone for Commander)
-  │
-  ▼
-2. Get ability: obj.abilities[0].clone()
-   (vanilla permanents get placeholder Unimplemented)
-   NOTE: Modal spells (obj.modal.is_some()) skip to step 2b
-  │
-  ▼
-2b. Modal detection → WaitingFor::ModeChoice
-   Player selects modes → handle_select_modes() builds chained ResolvedAbility
-   → proceeds to targeting (walks sub_ability chain for first target filter)
-  │
-  ▼
-3. Casting prohibition checks (prepare_spell_cast)
-   ├─ Zone castability (hand, command, exile w/ permission, graveyard w/ escape/permission)
-   ├─ CantCastFrom statics (Grafdigger's Cage) — is_blocked_from_casting_from_zone()
-   ├─ CantCastDuring statics (Teferi) — is_blocked_by_cant_cast_during()
-   ├─ PerTurnCastLimit statics (Rule of Law) — is_blocked_by_per_turn_cast_limit()
-   │  └─ Uses ProhibitionScope (Controller/Opponents/AllPlayers) + optional spell_filter
-   └─ Temporary zone restrictions — is_blocked_by_cast_only_from_zones()
-  │
-  ▼
-4. Validate timing
-   ├─ Instant / Flash → anytime
-   └─ Sorcery-speed → main phase + empty stack + active player
-  │
-  ▼
-5. Commander color identity check (Commander only)
-  │
-  ▼
-6. Calculate mana cost (base + commander tax if from command zone)
-  │
-  ▼
-7. Build ResolvedAbility from AbilityDefinition
-   └─ Recursively converts sub_ability chain via build_resolved_from_def()
-  │
-  ▼
-8. Handle targeting
-   ├─ Auras: extract Enchant keyword filter
-   └─ Others: extract_target_filter_from_effect()
-       ├─ 0 legal targets → error
-       ├─ 1 legal target → auto-assign, proceed
-       └─ >1 → WaitingFor::TargetSelection
-  │
-  ▼
-9. pay_and_push_with_lock()
-   ├─ X in cost → WaitingFor::ManaPayment
-   ├─ pay_mana_cost() — shared mana payment building block (see below)
-   ├─ Move card to Zone::Stack
-   ├─ Record commander cast if applicable
-   └─ stack::push_to_stack() creates StackEntry
-  │
-  ▼
-10. Return WaitingFor::Priority
-```
+1. `prepare_spell_cast()` — is the cast allowed? Zone, prohibitions (`is_blocked_from_casting_from_zone()`, `is_blocked_by_cant_cast_during_for()`, `is_blocked_by_per_turn_cast_limit_for()`, `is_blocked_by_cast_only_from_zones()`), timing, base cost.
+2. `continue_with_prepared()` → `announce_spell_on_stack()` — pushes the `StackEntry` before any choice is made. The ability is filled in later.
+3. Modes, then targets: `handle_select_modes()` and `handle_select_targets()` in `casting_targets.rs`.
+4. `check_additional_cost_or_pay()` → `pay_and_push_with_lock()` → `enter_payment_step()` in `casting_costs.rs`. A chosen X is asked here with `WaitingFor::ChooseXValue`, or before targets when the targets depend on X.
+5. `finalize_cast_with_phyrexian_choices_inner()` — updates the entry and moves the card to `Zone::Stack`.
 
-Key functions: `handle_cast_spell()`, `pay_and_push_with_lock()`, `pay_mana_cost()`, `pay_ability_cost()`, `handle_activate_ability()`, `handle_select_targets()`, `handle_cancel_cast()`, `build_resolved_from_def()`
+`handle_cancel_cast()` removes the entry if the cast is withdrawn. Code that runs between steps 2 and 5 sees the entry on the stack while the card is still in its old zone.
 
 ---
 
-## The X Channels — X Is Locked at ANNOUNCE, Never at Resolution
+## The X Channels — When X Is Fixed
 
-**Rebinding X at resolution time is rules-wrong, not merely late.** CR 107.3c says the value
-of X may change while the spell or ability is on the stack; CR 601.2b (and CR 602.2b, which
-makes an activated ability's announcement identical to a spell's) fixes it at announcement.
-An effect that re-measures X when it resolves reads a *different, legal* board and produces
-a *different, wrong* number — and it does so silently.
+- **Chosen X** (the player picks it, CR 107.3a), and an X fixed by the text "as you cast this spell" or "as you activate this ability": set at announcement (CR 601.2b, CR 602.2b). Read `chosen_x`; never measure it again.
+- **X defined by the text** ("where X is the number of creatures you control"): its value can change while the object is on the stack (CR 107.3c). Carry the definition as a `QuantityExpr` and let it be evaluated on resolution.
 
 There are **three carriers**. They are not interchangeable, and choosing wrong reads the
 wrong X *by rule*, not merely a missing one:
@@ -99,68 +42,41 @@ wrong X *by rule*, not merely a missing one:
 |---|---|---|---|
 | `GameObject::cost_x_paid` (`game/game_object.rs`) | on the OBJECT | **CR 107.3m** — the cast-X channel; read by `QuantityRef::CostXPaid` | X paid for the object's **mana cost** as it was cast |
 | `GameState::announced_source_x: Option<(ObjectId, u32)>` (`types/game_state.rs`) | on the STATE, keyed by object | **CR 107.3a** (activated ability) + **CR 107.3d** (special action: morph/suspend) | The X announced for an **in-flight cost**, so a trigger of that same object fired *by* the announcement reads the same X (CR 107.3i) |
-| `ResolvedAbility::chosen_x: Option<u32>` (`types/game_state.rs`) | on the ABILITY | **CR 107.3i** — all instances of X on an object have the same value | The object's single, published X channel. Every `QuantityRef::Variable("X")` reads it |
+| `ResolvedAbility::chosen_x: Option<u32>` (`types/ability.rs`) | on the ABILITY | **CR 107.3i** — all instances of X on an object have the same value | The object's single, published X channel. Every `QuantityRef::Variable("X")` reads it |
 
 **Do NOT reuse `cost_x_paid` for an activated ability's announced X.** CR 107.3k makes an
 activated ability's X *independent* of any other X chosen for that object — writing the
 announced X into the cast-X channel would answer with the wrong number by rule.
 
-**`publish_announced_x()` (`game/ability_utils.rs`) is the SINGLE publish authority.** It
-resolves the announce-time expression once and calls `set_chosen_x_recursive`, so the
-announced target count (CR 601.2c), the divided-damage pool (CR 601.2d), and every
-resolution-time amount all observe the *same* number. Two contracts you cannot break:
+**`publish_announced_x()` (`game/ability_utils.rs`)** handles the "as you cast" and "as you
+activate" case. It evaluates the expression once and calls `set_chosen_x_recursive`, so the
+target count (CR 601.2c), a divided-damage pool (CR 601.2d) and every later amount use the
+same number. A chosen X is written with `set_chosen_x_recursive` too. Two contracts:
 
 - **Call it BEFORE target selection.** CR 601.2b precedes CR 601.2c;
   `resolve_multi_target_bounds` fails closed rather than counting an unresolved X as 0.
 - **It is idempotent** (gated on `chosen_x.is_some()`), so a resumed/re-announced cast
   cannot re-measure the count against a board that has since changed.
 
-If your effect carries a `QuantityExpr` that can hold X, it reads `chosen_x` — you do not
-add a new channel. If you find yourself computing X inside an effect handler, you are in the
-wrong layer.
+An effect that needs a fixed X reads `QuantityRef::Variable("X")`. Do not add a new channel.
 
 ---
 
-## Activated Ability Cost Payment — Building Blocks
+## Paying Costs
 
-Three composable helpers handle all ability cost payment:
+`game/costs.rs` pays an ability's cost. Check with `can_pay()`, then pay through the entry point for the moment: `pay_ability_cost_for_activation()`, `pay_ability_cost_for_resolution()`, `pay_ability_cost_for_replacement_may_cost()` or `pay_ability_cost_for_turn_face_up()`. A new `AbilityCost` variant needs an arm in both the check and the payment there. `can_pay()` also relies on `is_payable_in()` in `cost_payability.rs`, and payment on resolution refuses a cost that `supported_at_resolution()` in `types/ability.rs` does not accept. Do not match on `AbilityCost` to pay it anywhere else.
 
-### `pay_mana_cost(state, player, source_id, cost, events)`
-Shared mana payment pipeline: `SpellMeta` → `auto_tap_lands()` → `can_pay_for_spell()` → `pay_cost_with_demand()`. Used by both `pay_and_push_with_lock()` (spell casting) and `pay_ability_cost()` (activated abilities).
+A spell's additional costs go through `casting_costs.rs::pay_additional_cost_with_source()`. If a spell can have the new cost, add an arm there that calls the same payment function as `costs.rs`.
 
-### `pay_ability_cost(state, player, source_id, cost, events)`
-Dispatches over `AbilityCost` enum:
-- `Tap` → validates untapped, taps, emits `PermanentTapped`
-- `Mana { cost }` → delegates to `pay_mana_cost()`
-- `Composite { costs }` → recursively pays each sub-cost (handles `{T}, {2}: ...` patterns)
-- Other variants (Sacrifice, PayLife, etc.) → pass-through (interactive resolution not yet implemented)
+### Spell costs: one table
+`spell_cost_support(&AbilityCost)` in `game/cost_payability.rs` says whether the engine has a payment for a cost on a
+spell. The offer (`is_payable_for_spell`, `declaration_offerable_reserving`), payment (`pay_additional_cost_with_source`)
+and coverage all ask it. To support a new cost, write its payment arm and change its row in the same PR. A cost that is an
+instruction (`EffectCost`) is recognized only by `AbilityCost::spell_effect_cost`; add a named shape there. A cost that
+asks its question at the payment commit follows `pay_deferred_counter_cost_at_commit`. Never add a `_`
+arm to either match, and never test for one cost variant at a call site.
 
-### `requires_untapped(cost) -> bool`
-Checks if a cost contains a `Tap` component (direct or within `Composite`). Used for pre-validation before presenting modal choices — fails fast before the player sees a mode selection dialog.
-
-### Activated Ability Flow — `handle_activate_ability()`
-
-```
-ActivateAbility action
-  │
-  ▼
-1. Validate: on battlefield, controller matches, ability_index valid
-  │
-  ▼
-2. Modal? → pre-validate via requires_untapped() → WaitingFor::AbilityModeChoice
-  │
-  ▼
-3. pay_ability_cost() — handles Tap, Mana, Composite
-  │
-  ▼
-4. Build ResolvedAbility
-  │
-  ▼
-5. Handle targeting (same as spell casting)
-  │
-  ▼
-6. Push StackEntry(ActivatedAbility) → WaitingFor::Priority
-```
+An activated ability (`handle_activate_ability()`) announces in the same order as a spell (CR 602.2b): modes, then targets, then costs.
 
 ### Casting Authority / Provenance Checklist
 
@@ -171,59 +87,18 @@ For any new or modified casting permission, alternate cost, additional cost, spe
 - Face-down, turn-face-up, and spend-restriction changes must prove the actual `GameAction` path reaches payment / restriction logic. Direct `ManaPool`, `SpellMeta`, or helper tests are not enough by themselves.
 - For "your", "you don't control", "opponent", source-controller, owner, or controller-relative text, include a negative fixture with source/controller/owner divergence when that divergence is production-reachable.
 - For "this way" costs or riders, name the field that stores the consumed permission/rider and the function that consumes it during finalization.
-
-### Mana Abilities During Priority — `engine/src/ai_support/candidates.rs`
-
-Legal action generation (including priority actions) now lives in the engine crate at `engine::ai_support`. The entry point is `legal_actions(state)` → `candidate_actions()`. It generates both:
-- `ActivateAbility` — for non-mana activated abilities
-- `TapLandForMana` — for untapped lands with mana options (MTG CR 605)
-
-This enables the frontend choice modal when a permanent has both mana and non-mana abilities (e.g., Soulstone Sanctuary: `{T}: Add {C}` vs `{4}: animate`).
+- A cost paid with objects or other players' actions is chosen or paid at the payment commit, after mana abilities (CR 601.2g-h). Copy the deferred life-gain cost.
 
 ---
 
 ## Stack Model
 
-### PendingCast — `crates/engine/src/types/game_state.rs`
-
-```rust
-pub struct PendingCast {
-    pub object_id: ObjectId,
-    pub card_id: CardId,
-    pub ability: ResolvedAbility,
-    pub cost: ManaCost,
-}
-```
-
-Holds state between targeting and payment steps during casting.
-
-### StackEntry — `crates/engine/src/types/game_state.rs`
-
-```rust
-pub struct StackEntry {
-    pub id: ObjectId,
-    pub source_id: ObjectId,
-    pub controller: PlayerId,
-    pub kind: StackEntryKind,
-}
-
-pub enum StackEntryKind {
-    Spell { card_id: CardId, ability: ResolvedAbility },
-    ActivatedAbility { source_id: ObjectId, ability: ResolvedAbility },
-    TriggeredAbility {
-        source_id: ObjectId,
-        ability: ResolvedAbility,
-        condition: Option<TriggerCondition>,  // intervening-if
-    },
-}
-```
-
-**Note:** Only `TriggeredAbility` carries a `condition` today. Spells and activated abilities have no condition field.
+`PendingCast`, `StackEntry` and `StackEntryKind` are in `crates/engine/src/types/game_state.rs`. `PendingCast` holds the choices made so far during a cast. Only a `TriggeredAbility` entry carries a condition (its intervening-if).
 
 ### Stack Resolution — `crates/engine/src/game/stack.rs::resolve_top()`
 
 1. Pop top entry from stack
-2. **Intervening-if:** If `TriggeredAbility` with `condition`, call `check_trigger_condition()` — if fails, fizzle
+2. **Intervening-if:** If `TriggeredAbility` with `condition`, call `recheck_trigger_condition_with_source()` — if it fails, the ability is removed and does nothing (CR 603.4)
 3. Extract `ResolvedAbility` from entry kind
 4. **Fizzle check:** If targets exist, validate them; all illegal → fizzle (move to graveyard)
 5. Execute: `effects::resolve_ability_chain(state, ability, events, 0)`
@@ -236,14 +111,14 @@ pub enum StackEntryKind {
 `resolve_ability_chain(state, ability, events, depth)`:
 
 1. **Safety:** `depth > 20` → `ChainTooDeep` error
-2. **Resolve current:** `resolve_effect(state, ability, events)` unless `Unimplemented`
+2. **Resolve current:** `resolve_effect_node()` calls the effect's handler
 3. **Process sub_ability (if present):**
-   - If state entered interactive `WaitingFor` (Scry/Dig/Surveil/Reveal/Search) → save sub_ability as `state.pending_continuation`, return
+   - If state entered interactive `WaitingFor` (Scry/Dig/Surveil/Reveal/Search) → park the rest in a frame on `state.resolution_stack`, return
    - Otherwise → propagate parent targets to sub if sub has none → recurse
 
 **Target propagation:** Parent targets flow to sub_abilities automatically. "Exile target creature. Its controller gains life" → sub_ability receives creature target from parent `ChangeZone`.
 
-**Continuation pattern:** For interactive effects, `state.pending_continuation` holds the remaining chain. When player responds, `engine.rs::apply()` picks up the continuation.
+**Continuation pattern:** see [add-interactive-effect](../add-interactive-effect/SKILL.md).
 
 ---
 
@@ -253,20 +128,11 @@ Three existing condition types, each for a different ability category:
 
 | System | Enum | Used by | Check location |
 |--------|------|---------|---------------|
-| **TriggerCondition** (`types/ability.rs`) | `LifeGainedThisTurn { minimum }` | `StackEntryKind::TriggeredAbility { condition }` | Trigger discovery AND resolution (intervening-if) |
+| **TriggerCondition** (`types/ability.rs`) | `GainedLife { minimum }` | `StackEntryKind::TriggeredAbility { condition }` | Trigger discovery AND resolution (intervening-if) |
 | **ReplacementCondition** | `UnlessControlsSubtype { subtypes }` | Replacement effects | Replacement applicability check |
 | **StaticCondition** | `DevotionGE`, `IsPresent`, `DuringYourTurn`, etc. | Static abilities | Layers system evaluation |
 
-### ReplacementMode (optional replacements)
-
-```rust
-pub enum ReplacementMode {
-    Mandatory,
-    Optional { decline: Option<Box<AbilityDefinition>> },
-}
-```
-
-Used for "you may" on replacement effects.
+Replacement modes (mandatory, optional, "you may pay"): see [add-replacement-effect](../add-replacement-effect/SKILL.md).
 
 ---
 
@@ -277,9 +143,10 @@ Casting-relevant states:
 | WaitingFor | Triggered by | Responded with |
 |------------|-------------|---------------|
 | `Priority { player }` | Normal priority | `CastSpell`, `ActivateAbility`, `TapLandForMana`, `PassPriority` |
-| `TargetSelection { player, pending_cast, legal_targets }` | Multiple legal targets during cast | `SelectTargets { targets }` |
+| `TargetSelection { player, pending_cast, target_slots, .. }` | Multiple legal targets during cast | `SelectTargets { targets }` |
 | `ModeChoice { player, modal, pending_cast }` | Modal spell ("Choose one —") detected via `obj.modal` | `SelectModes { indices }` |
-| `ManaPayment { player }` | X in mana cost | Mana declaration |
+| `ChooseXValue { player, min, max, pending_cast, .. }` | The player must choose X | `ChooseX { value }` |
+| `ManaPayment { player, .. }` | Manual mana payment | Mana actions |
 
 The public reducer entry point remains `engine.rs::apply()`, but casting/stack state-machine ownership is now split across helper families:
 
@@ -292,13 +159,9 @@ The public reducer entry point remains `engine.rs::apply()`, but casting/stack s
 - `engine_resolution_choices.rs` — resolution-time interactive choice handlers that resume continuations or yield replacement choices
 - `engine_priority.rs` — priority-pass and post-resolution resume helpers
 
-### Adding a new WaitingFor state requires:
+### Adding a new WaitingFor state
 
-1. `types/game_state.rs` — `WaitingFor` variant + `GameAction` variant
-2. `engine.rs::apply()` — Match arm for `(WaitingFor::New, GameAction::NewResponse)` pair, delegating into the appropriate helper family if the flow is extracted
-3. `engine/src/ai_support/candidates.rs` — Generate legal responses for AI
-4. `client/adapter/types.ts` — TypeScript discriminated union variant
-5. Frontend component (if interactive choice needed)
+Follow [add-interactive-effect](../add-interactive-effect/SKILL.md). For a prompt answered during casting, the response arm in `engine.rs::apply()` calls the helper family above.
 
 ---
 
@@ -314,32 +177,13 @@ CardFace.modal (parsed from "Choose one —" Oracle text)
   → casting::handle_cast_spell() detects obj.modal.is_some()
   → WaitingFor::ModeChoice { modal, pending_cast: Box<PendingCast> }
   → GameAction::SelectModes { indices }
-  → casting::handle_select_modes() builds chained ResolvedAbility
+  → casting_targets::handle_select_modes() builds chained ResolvedAbility
   → build_chained_resolved(card.abilities, indices) — indexes card's abilities array
   → ResolvedAbility with nested sub_abilities pushed to stack
   → resolve_ability_chain() walks the chain at resolution
 ```
 
-**Key coupling points:**
-1. `ModalChoice` only lives on `CardFace` / `GameObject` — no per-ability modal metadata
-2. `WaitingFor::ModeChoice` requires `Box<PendingCast>` — casting-specific state
-3. `build_chained_resolved()` directly indexes `card.abilities[]` — modes = card abilities
-4. `handle_select_modes()` routes back into the casting pipeline (`check_additional_cost_or_pay`)
-5. Parser only generates `ModalChoice` for spell lines (oracle.rs:107), not triggered/activated abilities
-
-**ModalChoice struct** (`types/ability.rs:1214`):
-```rust
-pub struct ModalChoice {
-    pub min_choices: usize,
-    pub max_choices: usize,
-    pub mode_count: usize,
-    pub mode_descriptions: Vec<String>,
-}
-```
-
-**Mode selection algorithm** (`casting.rs:474`): `build_chained_resolved()` takes an `abilities: &[AbilityDefinition]` slice and `indices: &[usize]`. Builds from last to first, nesting each as `sub_ability` of the previous. The chaining logic itself is reusable — the coupling is in how the abilities slice is sourced (from `card.abilities`).
-
-**AI mode handling** (`ai_support/candidates.rs`): Generates all valid combinations of k modes where `k ∈ [min_choices, max_choices]` using `index_combinations()`.
+`WaitingFor::ModeChoice` needs a `PendingCast`, so it is only for spells. `build_chained_resolved()` (`game/ability_utils.rs`) builds the chain for spells and abilities alike, and `generate_modal_index_sequences()` lists the legal mode combinations.
 
 **Frontend** (`ModeChoiceModal.tsx`): Renders `mode_descriptions` as clickable buttons, tracks selected indices, enforces min/max constraints. Single-choice modals auto-submit on click.
 
@@ -377,17 +221,9 @@ Modal abilities can now carry cross-target rules such as `DifferentTargetPlayers
 
 ---
 
-## "You May" in Parser
+## "You May"
 
-Currently in `oracle_effect/mod.rs`, "you may" is stripped naively (pre-nom legacy):
-
-```rust
-if let Some((_, rest)) = nom_on_lower(text, lower, tag("you may ")) {
-    return parse_effect(rest);
-}
-```
-
-`ImperativeFamilyAst::YouMay` still reparses the inner text directly. Optionality is therefore still lost for generic "you may ..." imperative clauses unless another system models it explicitly (for example, replacement `Optional` mode or trigger `optional` handling). Do not assume bare `"you may"` effect text is semantically optional end-to-end.
+`AbilityDefinition.optional` marks an optional instruction, and `optional_player` or `optional_for` names who decides. `resolve_ability_chain()` asks; a handler never asks again.
 
 ---
 
@@ -400,10 +236,10 @@ if let Some((_, rest)) = nom_on_lower(text, lower, tag("you may ")) {
 | New `WaitingFor` without AI candidate generation in `ai_support/` | AI hangs on the choice |
 | New field on `StackEntry` without `#[serde(default)]` | Deserialization breaks for in-progress games |
 | Condition check only at resolution, not at trigger time | Violates MTG intervening-if rules (triggers only) |
-| New interactive state without `pending_continuation` support | Sub_ability chain breaks when player choice interrupts resolution |
+| New prompt missing from `waits_for_resolution_choice()` | Sub_ability chain breaks when player choice interrupts resolution |
 | Modifying `abilities[0]` selection in casting.rs | Changes which ability goes on stack for ALL spells |
 | Modal spell/ability targeting ignores modal target constraints | Illegal same-player or same-object selections slip through | Derive constraints with `target_constraints_from_modal()` and validate them during selection |
-| Re-measuring X when the ability resolves | Rules-wrong (CR 107.3c): X is fixed at announcement, and the resolving board is a *different, legal* board — silently wrong number | Publish once via `publish_announced_x()`; effects read `chosen_x` |
+| Measuring a chosen X again when the ability resolves | Wrong number: CR 107.3a fixes it at announcement | Read `chosen_x` through `QuantityRef::Variable("X")` |
 | Writing an activated ability's announced X into `GameObject::cost_x_paid` | Reads the wrong X **by rule** — CR 107.3k makes an activated ability's X independent of the object's cast-X | Use `announced_source_x` (CR 107.3a/d); `cost_x_paid` is the CR 107.3m cast channel |
 | Publishing X after target selection | `resolve_multi_target_bounds` fails closed ("target count requires a resolved quantity") | CR 601.2b precedes CR 601.2c — publish before targeting |
 
@@ -414,8 +250,9 @@ if let Some((_, rest)) = nom_on_lower(text, lower, tag("you may ")) {
 ```bash
 rg -q "fn handle_cast_spell" crates/engine/src/game/casting.rs && \
 rg -q "fn pay_and_push_with_lock" crates/engine/src/game/casting_costs.rs && \
-rg -q "fn pay_mana_cost" crates/engine/src/game/casting.rs && \
-rg -q "fn pay_ability_cost" crates/engine/src/game/costs.rs && \
+rg -q "fn announce_spell_on_stack" crates/engine/src/game/casting.rs && \
+rg -q "fn pay_ability_cost_for_activation" crates/engine/src/game/costs.rs && \
+rg -q "fn can_pay\b" crates/engine/src/game/costs.rs && \
 rg -q "fn requires_untapped" crates/engine/src/game/casting.rs && \
 rg -q "fn handle_ability_mode_choice" crates/engine/src/game/engine_modes.rs && \
 rg -q "fn publish_announced_x" crates/engine/src/game/ability_utils.rs && \

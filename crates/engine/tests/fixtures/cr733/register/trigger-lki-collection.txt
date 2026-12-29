@@ -1,0 +1,745 @@
+announcement_event_scope	authority_status	proposed_p2_seam
+announcement_event_scope	census_site_count	10
+announcement_event_scope	classification	proposed_authority
+announcement_event_scope	command_family	Trigger/LKI collection
+announcement_event_scope	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+announcement_event_scope	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+announcement_event_scope	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:435:compare:destructure
+announcement_event_scope	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41167:_loop_incarnation_carriers_are_classified:destructure
+announcement_event_scope	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42809:_gamestate_partition_is_total:destructure
+announcement_event_scope	excluded_non_gamestate_site_ids	-
+announcement_event_scope	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+announcement_event_scope	owning_module	crates/engine/src/game/triggers.rs
+announcement_event_scope	pause	no
+announcement_event_scope	phase	16d
+announcement_event_scope	reachable_site_count	7
+announcement_event_scope	reroute_site_ids	crates/engine/src/game/announcement_triggers.rs:261:stage_announcement_trigger_events:assign
+announcement_event_scope	reroute_site_ids	crates/engine/src/game/announcement_triggers.rs:304:begin_announcement:assign
+announcement_event_scope	reroute_site_ids	crates/engine/src/game/announcement_triggers.rs:311:disown_events_through:assign
+announcement_event_scope	reroute_site_ids	crates/engine/src/game/announcement_triggers.rs:341:begin_action:assign
+announcement_event_scope	reroute_site_ids	crates/engine/src/game/announcement_triggers.rs:417:commit_spell_announcement:borrow
+announcement_event_scope	reroute_site_ids	crates/engine/src/game/announcement_triggers.rs:444:commit_activation_announcement:borrow
+announcement_event_scope	reroute_site_ids	crates/engine/src/game/engine_priority.rs:235:run_post_action_pipeline_from_with_policy:assign
+consumed_before_priority_trigger_events	authority_status	proposed_p2_seam
+consumed_before_priority_trigger_events	census_site_count	17
+consumed_before_priority_trigger_events	classification	proposed_authority
+consumed_before_priority_trigger_events	command_family	Trigger/LKI collection
+consumed_before_priority_trigger_events	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+consumed_before_priority_trigger_events	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+consumed_before_priority_trigger_events	excluded_clone_site_ids	-
+consumed_before_priority_trigger_events	excluded_non_gamestate_site_ids	-
+consumed_before_priority_trigger_events	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+consumed_before_priority_trigger_events	owning_module	crates/engine/src/game/triggers.rs
+consumed_before_priority_trigger_events	pause	no
+consumed_before_priority_trigger_events	phase	16d
+consumed_before_priority_trigger_events	reachable_site_count	16
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/casting_costs.rs:2387:settle_sacrifice_for_cost_events:mut_method:extend
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine.rs:246:apply_action_boundary_with_stack_limit:mut_method:clear
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine.rs:251:apply_action_boundary_with_stack_limit:mut_method:clear
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine.rs:255:apply_action_boundary_with_stack_limit:mut_method:clear
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine_priority.rs:198:run_post_action_pipeline_from:mut_method:clear
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine_priority.rs:220:run_post_action_pipeline_from:borrow
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine_priority.rs:247:run_post_action_pipeline_from:mut_method:clear
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine_priority.rs:279:run_post_action_pipeline_from:mut_method:clear
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine_priority.rs:287:run_post_action_pipeline_from:mut_method:clear
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine_priority.rs:293:run_post_action_pipeline_from:borrow
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine_priority.rs:298:run_post_action_pipeline_from:mut_method:clear
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/engine_priority.rs:43:run_post_action_pipeline_from:borrow
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/mana_abilities.rs:2442:settle_mana_ability_cost_events:mut_method:extend
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/triggers.rs:2308:mark_logical_zone_events_consumed_before_priority:mut_method:extend
+consumed_before_priority_trigger_events	reroute_site_ids	crates/engine/src/game/triggers.rs:7404:process_collected_triggers_with_delayed_events_scoped:mut_method:extend
+current_trigger_damage_total	authority_status	proposed_p2_seam
+current_trigger_damage_total	census_site_count	23
+current_trigger_damage_total	classification	proposed_authority
+current_trigger_damage_total	command_family	Trigger/LKI collection
+current_trigger_damage_total	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+current_trigger_damage_total	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+current_trigger_damage_total	excluded_clone_site_ids	-
+current_trigger_damage_total	excluded_non_gamestate_site_ids	-
+current_trigger_damage_total	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+current_trigger_damage_total	owning_module	crates/engine/src/game/triggers.rs
+current_trigger_damage_total	pause	no
+current_trigger_damage_total	phase	16d
+current_trigger_damage_total	reachable_site_count	21
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/engine.rs:19438:apply_choose_objects_selection:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/engine.rs:19445:apply_choose_objects_selection:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/engine_payment_choices.rs:202:handle_optional_effect_choice_inner:borrow
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/engine_payment_choices.rs:225:handle_optional_effect_choice_inner:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:7868:handle_resolution_choice:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:7875:handle_resolution_choice:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/payment_transaction.rs:85:restore_trigger_context:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:1936:bind_triggered_resolution_scope:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:2936:resolve_top:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:3051:resolve_top:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:3166:resolve_top:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:3213:resolve_top:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:3256:resolve_top:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:3358:finish_stack_resolution:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:3720:finish_stack_resolution:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:3854:finish_stack_resolution:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:3899:finish_stack_resolution:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:3946:finish_stack_resolution:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/stack.rs:4348:finish_stack_resolution:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/triggers.rs:345:push_trigger_event_context:assign
+current_trigger_damage_total	reroute_site_ids	crates/engine/src/game/triggers.rs:356:restore_trigger_event_context:assign
+current_trigger_event	authority_status	proposed_p2_seam
+current_trigger_event	census_site_count	28
+current_trigger_event	classification	proposed_authority
+current_trigger_event	command_family	Trigger/LKI collection
+current_trigger_event	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+current_trigger_event	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+current_trigger_event	excluded_clone_site_ids	-
+current_trigger_event	excluded_non_gamestate_site_ids	-
+current_trigger_event	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+current_trigger_event	owning_module	crates/engine/src/game/triggers.rs
+current_trigger_event	pause	no
+current_trigger_event	phase	16d
+current_trigger_event	reachable_site_count	27
+current_trigger_event	reroute_site_ids	crates/engine/src/game/engine.rs:7676:apply_action:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/engine.rs:7682:apply_action:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/engine_payment_choices.rs:1356:resolve_ability_chain_for_unless_payment:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/engine_payment_choices.rs:1358:resolve_ability_chain_for_unless_payment:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/engine_payment_choices.rs:75:handle_optional_effect_choice:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/engine_payment_choices.rs:84:handle_optional_effect_choice:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3856:handle_resolution_choice:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3862:handle_resolution_choice:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:6175:handle_resolution_choice:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:6183:handle_resolution_choice:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/mana_abilities.rs:228:resolve_triggered_mana_ability_inline:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/mana_abilities.rs:236:resolve_triggered_mana_ability_inline:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:1077:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:1208:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:1280:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:1378:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:1702:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:2525:resolve_batched:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:2539:resolve_batched:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:333:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:336:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:435:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:528:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:623:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/stack.rs:649:resolve_top:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/triggers.rs:148:push_trigger_event_context:assign
+current_trigger_event	reroute_site_ids	crates/engine/src/game/triggers.rs:164:restore_trigger_event_context:assign
+current_trigger_events	authority_status	proposed_p2_seam
+current_trigger_events	census_site_count	16
+current_trigger_events	classification	proposed_authority
+current_trigger_events	command_family	Trigger/LKI collection
+current_trigger_events	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+current_trigger_events	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+current_trigger_events	excluded_clone_site_ids	-
+current_trigger_events	excluded_non_gamestate_site_ids	-
+current_trigger_events	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+current_trigger_events	owning_module	crates/engine/src/game/triggers.rs
+current_trigger_events	pause	no
+current_trigger_events	phase	16d
+current_trigger_events	reachable_site_count	15
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:1078:resolve_top:mut_method:clear
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:1209:resolve_top:mut_method:clear
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:1281:resolve_top:mut_method:clear
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:1379:resolve_top:mut_method:clear
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:1703:resolve_top:mut_method:clear
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:2526:resolve_batched:assign
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:2540:resolve_batched:mut_method:clear
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:334:resolve_top:assign
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:337:resolve_top:assign
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:436:resolve_top:mut_method:clear
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:529:resolve_top:mut_method:clear
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:624:resolve_top:mut_method:clear
+current_trigger_events	reroute_site_ids	crates/engine/src/game/stack.rs:650:resolve_top:mut_method:clear
+current_trigger_events	reroute_site_ids	crates/engine/src/game/triggers.rs:151:push_trigger_event_context:assign
+current_trigger_events	reroute_site_ids	crates/engine/src/game/triggers.rs:165:restore_trigger_event_context:assign
+current_trigger_match_count	authority_status	proposed_p2_seam
+current_trigger_match_count	census_site_count	21
+current_trigger_match_count	classification	proposed_authority
+current_trigger_match_count	command_family	Trigger/LKI collection
+current_trigger_match_count	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+current_trigger_match_count	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+current_trigger_match_count	excluded_clone_site_ids	-
+current_trigger_match_count	excluded_non_gamestate_site_ids	-
+current_trigger_match_count	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+current_trigger_match_count	owning_module	crates/engine/src/game/triggers.rs
+current_trigger_match_count	pause	no
+current_trigger_match_count	phase	16d
+current_trigger_match_count	reachable_site_count	20
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/engine.rs:7677:apply_action:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/engine.rs:7683:apply_action:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/engine_payment_choices.rs:81:handle_optional_effect_choice:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/engine_payment_choices.rs:85:handle_optional_effect_choice:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3857:handle_resolution_choice:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3863:handle_resolution_choice:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:1079:resolve_top:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:1210:resolve_top:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:1282:resolve_top:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:1380:resolve_top:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:1704:resolve_top:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:2527:resolve_batched:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:2541:resolve_batched:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:350:resolve_top:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:437:resolve_top:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:530:resolve_top:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:625:resolve_top:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/stack.rs:651:resolve_top:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/triggers.rs:156:push_trigger_event_context:assign
+current_trigger_match_count	reroute_site_ids	crates/engine/src/game/triggers.rs:166:restore_trigger_event_context:assign
+deferred_entry_events	authority_status	proposed_p2_seam
+deferred_entry_events	census_site_count	9
+deferred_entry_events	classification	proposed_authority
+deferred_entry_events	command_family	Trigger/LKI collection
+deferred_entry_events	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+deferred_entry_events	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+deferred_entry_events	excluded_clone_site_ids	-
+deferred_entry_events	excluded_non_gamestate_site_ids	-
+deferred_entry_events	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+deferred_entry_events	owning_module	crates/engine/src/game/triggers.rs
+deferred_entry_events	pause	15f
+deferred_entry_events	phase	15f
+deferred_entry_events	reachable_site_count	8
+deferred_entry_events	reroute_site_ids	crates/engine/src/game/elimination.rs:1013:abandon_source_bound_resolution_prompt:mut_method:clear
+deferred_entry_events	reroute_site_ids	crates/engine/src/game/elimination.rs:1043:abandon_change_zone_family_for_controller:mut_method:clear
+deferred_entry_events	reroute_site_ids	crates/engine/src/game/engine_replacement.rs:1778:replay_deferred_entry_events:borrow
+deferred_entry_events	reroute_site_ids	crates/engine/src/game/engine_replacement.rs:2144:capture_deferred_entry_events_if_mid_entry_choice:mut_method:clear
+deferred_entry_events	reroute_site_ids	crates/engine/src/game/engine_replacement.rs:2151:capture_deferred_entry_events_if_mid_entry_choice:mut_method:push
+deferred_entry_events	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3913:handle_resolution_choice:borrow
+deferred_entry_events	reroute_site_ids	crates/engine/src/game/meld.rs:537:park_meld_entry_event:mut_method:push
+deferred_entry_events	reroute_site_ids	crates/engine/src/game/meld.rs:591:refresh_meld_entry_records:mut_method:iter_mut
+deferred_triggers	authority_status	proposed_p2_seam
+deferred_triggers	census_site_count	16
+deferred_triggers	classification	proposed_authority
+deferred_triggers	command_family	Trigger/LKI collection
+deferred_triggers	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+deferred_triggers	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+deferred_triggers	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1362:filter_state_for_viewer:borrow
+deferred_triggers	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:16017:normalize_for_loop:mut_method:iter_mut
+deferred_triggers	excluded_non_gamestate_site_ids	-
+deferred_triggers	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+deferred_triggers	owning_module	crates/engine/src/game/triggers.rs
+deferred_triggers	pause	15j
+deferred_triggers	phase	15j
+deferred_triggers	reachable_site_count	14
+deferred_triggers	reroute_site_ids	crates/engine/src/game/effects/end_phase.rs:14:clear_preexisting_unstacked_triggers:mut_method:clear
+deferred_triggers	reroute_site_ids	crates/engine/src/game/elimination.rs:139:eliminate_players_simultaneously:mut_method:clear
+deferred_triggers	reroute_site_ids	crates/engine/src/game/elimination.rs:328:prune_pending_trigger_order:mut_method:extend
+deferred_triggers	reroute_site_ids	crates/engine/src/game/elimination.rs:345:prune_deferred_triggers_for_eliminated_players:mut_method:retain
+deferred_triggers	reroute_site_ids	crates/engine/src/game/engine_priority.rs:232:run_post_action_pipeline_from:mut_method:split_off
+deferred_triggers	reroute_site_ids	crates/engine/src/game/triggers.rs:2186:append_and_collect_logical_zone_trigger_segment:mut_method:extend
+deferred_triggers	reroute_site_ids	crates/engine/src/game/triggers.rs:2238:complete_logical_zone_trigger_collection:mut_method:extend
+deferred_triggers	reroute_site_ids	crates/engine/src/game/triggers.rs:4595:dispatch_collected_triggers:mut_method:extend
+deferred_triggers	reroute_site_ids	crates/engine/src/game/triggers.rs:5711:collect_triggers_into_deferred:mut_method:extend
+deferred_triggers	reroute_site_ids	crates/engine/src/game/triggers.rs:5784:defer_pending_trigger:mut_method:push
+deferred_triggers	reroute_site_ids	crates/engine/src/game/triggers.rs:6179:dispatch_synthetic_trigger:mut_method:extend
+deferred_triggers	reroute_site_ids	crates/engine/src/game/triggers.rs:6629:drain_deferred_trigger_queue_unchecked:borrow
+deferred_triggers	reroute_site_ids	crates/engine/src/game/triggers.rs:6675:dispatch_deferred_triggers_in_order:mut_method:extend
+delayed_triggers	authority_status	proposed_p2_seam
+delayed_triggers	census_site_count	15
+delayed_triggers	classification	proposed_authority
+delayed_triggers	command_family	Trigger/LKI collection
+delayed_triggers	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+delayed_triggers	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+delayed_triggers	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:16027:normalize_for_loop:mut_method:iter_mut
+delayed_triggers	excluded_non_gamestate_site_ids	-
+delayed_triggers	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+delayed_triggers	owning_module	crates/engine/src/game/triggers.rs
+delayed_triggers	pause	no
+delayed_triggers	phase	16d
+delayed_triggers	reachable_site_count	14
+delayed_triggers	reroute_site_ids	crates/engine/src/game/blitz.rs:76:install_blitz_riders:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/dash.rs:66:install_dash_riders:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/effects/counters.rs:477:apply_pending_counter_post_action:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/effects/delayed_trigger.rs:202:resolve:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/effects/encore.rs:123:resolve:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/effects/exile_resolving_spell.rs:204:arm_return_to:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/effects/myriad.rs:73:resolve:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/effects/rebound.rs:57:arm_rebound:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/effects/token.rs:1030:apply_create_token_after_replacement_with_created_ids:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/effects/token.rs:1406:finalize_committed_liminal_token_entry_from_action:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/stack.rs:3496:create_warp_delayed_trigger:mut_method:push
+delayed_triggers	reroute_site_ids	crates/engine/src/game/triggers.rs:7257:collect_matching_delayed_triggers:mut_method:remove
+delayed_triggers	reroute_site_ids	crates/engine/src/game/turns.rs:1954:execute_cleanup:mut_method:retain
+departed_activated_abilities	authority_status	proposed_p2_seam
+departed_activated_abilities	census_site_count	7
+departed_activated_abilities	classification	proposed_authority
+departed_activated_abilities	command_family	Trigger/LKI collection
+departed_activated_abilities	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+departed_activated_abilities	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+departed_activated_abilities	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1298:clear:mut_method:iter_mut
+departed_activated_abilities	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1857:filter_state_for_scope:mut_method:iter_mut
+departed_activated_abilities	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:4328:redact_hidden_identity_side_tables:mut_method:retain
+departed_activated_abilities	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:31899:retain_trigger_referenced_departed_stack_records:mut_method:retain
+departed_activated_abilities	excluded_non_gamestate_site_ids	-
+departed_activated_abilities	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+departed_activated_abilities	owning_module	crates/engine/src/game/triggers.rs
+departed_activated_abilities	pause	no
+departed_activated_abilities	phase	16d
+departed_activated_abilities	reachable_site_count	6
+departed_activated_abilities	reroute_site_ids	crates/engine/src/game/stack.rs:763:record_departed_stack_entry:mut_method:insert
+departed_activated_abilities	reroute_site_ids	crates/engine/src/types/game_state.rs:31925:clear_departed_stack_records:mut_method:clear
+departed_stack_spells	authority_status	proposed_p2_seam
+departed_stack_spells	census_site_count	5
+departed_stack_spells	classification	proposed_authority
+departed_stack_spells	command_family	Trigger/LKI collection
+departed_stack_spells	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+departed_stack_spells	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+departed_stack_spells	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:27866:normalize_for_loop:assign
+departed_stack_spells	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:27866:normalize_for_loop:borrow
+departed_stack_spells	excluded_non_gamestate_site_ids	-
+departed_stack_spells	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+departed_stack_spells	owning_module	crates/engine/src/game/triggers.rs
+departed_stack_spells	pause	no
+departed_stack_spells	phase	16d
+departed_stack_spells	reachable_site_count	4
+departed_stack_spells	reroute_site_ids	crates/engine/src/game/turns.rs:1223:finish_enter_phase:mut_method:clear
+departed_triggered_abilities	authority_status	proposed_p2_seam
+departed_triggered_abilities	census_site_count	7
+departed_triggered_abilities	classification	proposed_authority
+departed_triggered_abilities	command_family	Trigger/LKI collection
+departed_triggered_abilities	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+departed_triggered_abilities	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+departed_triggered_abilities	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1960:filter_state_for_scope:mut_method:iter_mut
+departed_triggered_abilities	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:2187:filter_state_for_scope:mut_method:iter_mut
+departed_triggered_abilities	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:5343:redact_hidden_identity_side_tables:mut_method:retain
+departed_triggered_abilities	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:5918:redact_hidden_library_identity_carriers:mut_method:iter_mut
+departed_triggered_abilities	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:43874:retain_trigger_referenced_departed_stack_records:mut_method:retain
+departed_triggered_abilities	excluded_non_gamestate_site_ids	-
+departed_triggered_abilities	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+departed_triggered_abilities	owning_module	crates/engine/src/game/triggers.rs
+departed_triggered_abilities	pause	no
+departed_triggered_abilities	phase	16d
+departed_triggered_abilities	reachable_site_count	7
+departed_triggered_abilities	reroute_site_ids	crates/engine/src/game/stack.rs:847:record_departed_stack_entry:mut_method:insert
+departed_triggered_abilities	reroute_site_ids	crates/engine/src/types/game_state.rs:43901:clear_departed_stack_records:mut_method:clear
+die_result_this_resolution	authority_status	proposed_p2_seam
+die_result_this_resolution	census_site_count	23
+die_result_this_resolution	classification	proposed_authority
+die_result_this_resolution	command_family	Trigger/LKI collection
+die_result_this_resolution	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+die_result_this_resolution	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+die_result_this_resolution	excluded_clone_site_ids	-
+die_result_this_resolution	excluded_non_gamestate_site_ids	-
+die_result_this_resolution	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+die_result_this_resolution	owning_module	crates/engine/src/game/triggers.rs
+die_result_this_resolution	pause	no
+die_result_this_resolution	phase	16d
+die_result_this_resolution	reachable_site_count	22
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/effects/roll_die.rs:122:resolve:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/effects/roll_die.rs:124:resolve:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/effects/roll_die.rs:25:roll_die:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/effects/roll_die.rs:98:resolve:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/engine.rs:245:apply_action_boundary_with_stack_limit:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3858:handle_resolution_choice:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:3864:handle_resolution_choice:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/engine_stack.rs:121:restamp_pending_die_result:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:1080:resolve_top:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:1211:resolve_top:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:1286:resolve_top:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:1381:resolve_top:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:1707:resolve_top:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:2531:resolve_batched:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:2544:resolve_batched:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:356:resolve_top:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:438:resolve_top:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:531:resolve_top:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:628:resolve_top:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/stack.rs:652:resolve_top:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/triggers.rs:167:restore_trigger_event_context:assign
+die_result_this_resolution	reroute_site_ids	crates/engine/src/game/triggers.rs:180:push_resolving_trigger_context:assign
+in_flight_spell_trigger_carrier	authority_status	proposed_p2_seam
+in_flight_spell_trigger_carrier	census_site_count	7
+in_flight_spell_trigger_carrier	classification	proposed_authority
+in_flight_spell_trigger_carrier	command_family	Trigger/LKI collection
+in_flight_spell_trigger_carrier	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+in_flight_spell_trigger_carrier	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+in_flight_spell_trigger_carrier	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:434:compare:destructure
+in_flight_spell_trigger_carrier	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41166:_loop_incarnation_carriers_are_classified:destructure
+in_flight_spell_trigger_carrier	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42808:_gamestate_partition_is_total:destructure
+in_flight_spell_trigger_carrier	excluded_non_gamestate_site_ids	-
+in_flight_spell_trigger_carrier	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+in_flight_spell_trigger_carrier	owning_module	crates/engine/src/game/triggers.rs
+in_flight_spell_trigger_carrier	pause	no
+in_flight_spell_trigger_carrier	phase	16d
+in_flight_spell_trigger_carrier	reachable_site_count	4
+in_flight_spell_trigger_carrier	reroute_site_ids	crates/engine/src/game/announcement_triggers.rs:278:stage_announcement_trigger_events:assign
+in_flight_spell_trigger_carrier	reroute_site_ids	crates/engine/src/game/announcement_triggers.rs:354:begin_action:assign
+in_flight_spell_trigger_carrier	reroute_site_ids	crates/engine/src/game/announcement_triggers.rs:373:end_action:mut_method:take
+in_flight_spell_trigger_carrier	reroute_site_ids	crates/engine/src/game/casting.rs:24428:exact_mana_ability_successors:assign
+instruction_boundary_marks	authority_note	Ledger length at each instruction boundary (and between the performances of a repeated keyword action) reached while no battlefield entry was in progress: rows between two marks were recorded by one instruction or occurrence, so their entries are treated as one simultaneous entry event, and every row below the last mark was recorded by a completed instruction. Written by that boundary, reset with the turn's ledger and in the loop projection, and withheld by the persisted restore above a held entry; read by the entry gate and the observer scan.
+instruction_boundary_marks	authority_status	proposed_p2_seam
+instruction_boundary_marks	census_site_count	5
+instruction_boundary_marks	classification	proposed_authority
+instruction_boundary_marks	command_family	Trigger/LKI collection
+instruction_boundary_marks	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+instruction_boundary_marks	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+instruction_boundary_marks	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:9450:project_out_resources:mut_method:clear
+instruction_boundary_marks	excluded_non_gamestate_site_ids	-
+instruction_boundary_marks	final_authority	crate::game::effects::settle_entries_at_boundary
+instruction_boundary_marks	owning_module	crates/engine/src/game/effects/mod.rs
+instruction_boundary_marks	pause	no
+instruction_boundary_marks	phase	16d
+instruction_boundary_marks	reachable_site_count	4
+instruction_boundary_marks	reroute_site_ids	crates/engine/src/game/effects/mod.rs:5386:settle_entries_at_boundary:mut_method:push
+instruction_boundary_marks	reroute_site_ids	crates/engine/src/game/turns.rs:2031:start_next_turn:mut_method:clear
+instruction_boundary_marks	reroute_site_ids	crates/engine/src/types/game_state.rs:13857:withhold_unestablished_entry_completion:mut_method:retain
+linked_exile_lki	authority_status	proposed_p2_seam
+linked_exile_lki	census_site_count	3
+linked_exile_lki	classification	proposed_authority
+linked_exile_lki	command_family	Trigger/LKI collection
+linked_exile_lki	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+linked_exile_lki	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+linked_exile_lki	excluded_clone_site_ids	-
+linked_exile_lki	excluded_non_gamestate_site_ids	-
+linked_exile_lki	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+linked_exile_lki	owning_module	crates/engine/src/game/triggers.rs
+linked_exile_lki	pause	no
+linked_exile_lki	phase	16d
+linked_exile_lki	reachable_site_count	2
+linked_exile_lki	reroute_site_ids	crates/engine/src/game/turns.rs:641:finish_enter_phase:mut_method:clear
+lki_by_incarnation	authority_status	proposed_p2_seam
+lki_by_incarnation	census_site_count	5
+lki_by_incarnation	classification	proposed_authority
+lki_by_incarnation	command_family	Trigger/LKI collection
+lki_by_incarnation	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+lki_by_incarnation	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+lki_by_incarnation	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:16138:normalize_for_loop:assign
+lki_by_incarnation	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:16138:normalize_for_loop:borrow
+lki_by_incarnation	excluded_non_gamestate_site_ids	-
+lki_by_incarnation	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+lki_by_incarnation	owning_module	crates/engine/src/game/triggers.rs
+lki_by_incarnation	pause	no
+lki_by_incarnation	phase	16d
+lki_by_incarnation	reachable_site_count	4
+lki_by_incarnation	reroute_site_ids	crates/engine/src/game/turns.rs:638:finish_enter_phase:mut_method:clear
+lki_cache	authority_status	proposed_p2_seam
+lki_cache	census_site_count	3
+lki_cache	classification	proposed_authority
+lki_cache	command_family	Trigger/LKI collection
+lki_cache	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+lki_cache	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+lki_cache	excluded_clone_site_ids	-
+lki_cache	excluded_non_gamestate_site_ids	-
+lki_cache	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+lki_cache	owning_module	crates/engine/src/game/triggers.rs
+lki_cache	pause	no
+lki_cache	phase	16d
+lki_cache	reachable_site_count	2
+lki_cache	reroute_site_ids	crates/engine/src/game/turns.rs:636:finish_enter_phase:mut_method:clear
+lki_copiable_values	authority_status	proposed_p2_seam
+lki_copiable_values	census_site_count	3
+lki_copiable_values	classification	proposed_authority
+lki_copiable_values	command_family	Trigger/LKI collection
+lki_copiable_values	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+lki_copiable_values	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+lki_copiable_values	excluded_clone_site_ids	-
+lki_copiable_values	excluded_non_gamestate_site_ids	-
+lki_copiable_values	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+lki_copiable_values	owning_module	crates/engine/src/game/triggers.rs
+lki_copiable_values	pause	no
+lki_copiable_values	phase	16d
+lki_copiable_values	reachable_site_count	2
+lki_copiable_values	reroute_site_ids	crates/engine/src/game/turns.rs:637:finish_enter_phase:mut_method:clear
+lki_copiable_values_by_incarnation	authority_status	proposed_p2_seam
+lki_copiable_values_by_incarnation	census_site_count	5
+lki_copiable_values_by_incarnation	classification	proposed_authority
+lki_copiable_values_by_incarnation	command_family	Trigger/LKI collection
+lki_copiable_values_by_incarnation	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+lki_copiable_values_by_incarnation	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+lki_copiable_values_by_incarnation	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:29684:normalize_for_loop:assign
+lki_copiable_values_by_incarnation	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:29685:normalize_for_loop:borrow
+lki_copiable_values_by_incarnation	excluded_non_gamestate_site_ids	-
+lki_copiable_values_by_incarnation	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+lki_copiable_values_by_incarnation	owning_module	crates/engine/src/game/triggers.rs
+lki_copiable_values_by_incarnation	pause	no
+lki_copiable_values_by_incarnation	phase	16d
+lki_copiable_values_by_incarnation	reachable_site_count	4
+lki_copiable_values_by_incarnation	reroute_site_ids	crates/engine/src/game/turns.rs:1286:finish_enter_phase:mut_method:clear
+next_delayed_trigger_instance	authority_status	proposed_p2_seam
+next_delayed_trigger_instance	census_site_count	8
+next_delayed_trigger_instance	classification	proposed_authority
+next_delayed_trigger_instance	command_family	Trigger/LKI collection
+next_delayed_trigger_instance	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+next_delayed_trigger_instance	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+next_delayed_trigger_instance	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:72:compare:destructure
+next_delayed_trigger_instance	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1676:filter_state_for_scope:assign
+next_delayed_trigger_instance	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:15865:normalize_delayed_trigger_allocators:assign
+next_delayed_trigger_instance	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:38594:normalize_for_loop_with_rank:assign
+next_delayed_trigger_instance	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:40886:_loop_incarnation_carriers_are_classified:destructure
+next_delayed_trigger_instance	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42440:_gamestate_partition_is_total:destructure
+next_delayed_trigger_instance	excluded_non_gamestate_site_ids	-
+next_delayed_trigger_instance	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+next_delayed_trigger_instance	owning_module	crates/engine/src/game/triggers.rs
+next_delayed_trigger_instance	pause	no
+next_delayed_trigger_instance	phase	16h
+next_delayed_trigger_instance	reachable_site_count	5
+next_delayed_trigger_instance	reroute_site_ids	crates/engine/src/game/triggers.rs:1104:install_delayed_trigger:assign
+next_delayed_trigger_instance	reroute_site_ids	crates/engine/src/game/triggers.rs:1223:apply_resolved_delayed_trigger:assign
+pending_trigger	authority_status	proposed_p2_seam
+pending_trigger	census_site_count	23
+pending_trigger	classification	proposed_authority
+pending_trigger	command_family	Trigger/LKI collection
+pending_trigger	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+pending_trigger	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+pending_trigger	excluded_clone_site_ids	-
+pending_trigger	excluded_non_gamestate_site_ids	-
+pending_trigger	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+pending_trigger	owning_module	crates/engine/src/game/triggers.rs
+pending_trigger	pause	15j
+pending_trigger	phase	15j
+pending_trigger	reachable_site_count	22
+pending_trigger	reroute_site_ids	crates/engine/src/game/effects/end_phase.rs:10:clear_preexisting_unstacked_triggers:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/effects/mod.rs:2135:try_begin_reflexive_target_selection_inner:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/effects/mod.rs:2228:try_begin_reflexive_target_selection_inner:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/elimination.rs:140:eliminate_players_simultaneously:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/elimination.rs:739:do_eliminate:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine.rs:7956:apply_action:mut_method:take
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine.rs:8295:drop_mid_construction_pending_trigger:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine.rs:8396:begin_pending_trigger_target_selection:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine.rs:8421:begin_pending_trigger_target_selection:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine.rs:8441:begin_pending_trigger_target_selection:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine.rs:8562:begin_pending_trigger_target_selection:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine_modes.rs:356:resolve_random_modal_trigger:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine_modes.rs:397:handle_triggered_mode_choice:mut_method:take
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine_modes.rs:504:handle_triggered_mode_choice:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine_stack.rs:178:handle_trigger_target_selection_select_targets:mut_method:take
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine_stack.rs:335:handle_trigger_target_selection_choose_target:mut_method:take
+pending_trigger	reroute_site_ids	crates/engine/src/game/engine_stack.rs:68:finalize_trigger_target_selection:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/stack.rs:259:resolve_top:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/triggers.rs:6019:abandon_ceased_pending_trigger:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/triggers.rs:6314:dispatch_pending_trigger_context:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/triggers.rs:6468:dispatch_pending_trigger_context:assign
+pending_trigger	reroute_site_ids	crates/engine/src/game/triggers.rs:6504:dispatch_pending_trigger_context:assign
+pending_trigger_abandons	authority_status	proposed_p2_seam
+pending_trigger_abandons	census_site_count	2
+pending_trigger_abandons	classification	proposed_authority
+pending_trigger_abandons	command_family	Trigger/LKI collection
+pending_trigger_abandons	command_scopes	Trigger/LKI collection	append the exact abandoned-trigger recovery occurrence without re-running trigger matching.
+pending_trigger_abandons	composition_policy	append an exact occurrence; preserve independent trigger recovery facts.
+pending_trigger_abandons	excluded_clone_site_ids	-
+pending_trigger_abandons	excluded_non_gamestate_site_ids	-
+pending_trigger_abandons	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+pending_trigger_abandons	owning_module	crates/engine/src/game/triggers.rs
+pending_trigger_abandons	pause	no
+pending_trigger_abandons	phase	16d
+pending_trigger_abandons	reachable_site_count	1
+pending_trigger_abandons	reroute_site_ids	crates/engine/src/game/triggers.rs:6010:abandon_ceased_pending_trigger:mut_method:push
+pending_trigger_construction_priority_recipient	authority_status	proposed_p2_seam
+pending_trigger_construction_priority_recipient	census_site_count	12
+pending_trigger_construction_priority_recipient	classification	proposed_authority
+pending_trigger_construction_priority_recipient	command_family	Trigger/LKI collection
+pending_trigger_construction_priority_recipient	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+pending_trigger_construction_priority_recipient	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+pending_trigger_construction_priority_recipient	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:426:compare:destructure
+pending_trigger_construction_priority_recipient	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1651:filter_state_for_scope:assign
+pending_trigger_construction_priority_recipient	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41159:_loop_incarnation_carriers_are_classified:destructure
+pending_trigger_construction_priority_recipient	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42801:_gamestate_partition_is_total:destructure
+pending_trigger_construction_priority_recipient	excluded_non_gamestate_site_ids	-
+pending_trigger_construction_priority_recipient	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+pending_trigger_construction_priority_recipient	owning_module	crates/engine/src/game/triggers.rs
+pending_trigger_construction_priority_recipient	pause	15j
+pending_trigger_construction_priority_recipient	phase	15j
+pending_trigger_construction_priority_recipient	reachable_site_count	6
+pending_trigger_construction_priority_recipient	reroute_site_ids	crates/engine/src/game/elimination.rs:1014:eliminate_players:assign
+pending_trigger_construction_priority_recipient	reroute_site_ids	crates/engine/src/game/elimination.rs:1704:remove_stack_objects_controlled_by_leaving_players:assign
+pending_trigger_construction_priority_recipient	reroute_site_ids	crates/engine/src/game/elimination.rs:2740:retire_finished_game_triggers:assign
+pending_trigger_construction_priority_recipient	reroute_site_ids	crates/engine/src/game/triggers.rs:14234:preserve_trigger_construction_priority_recipient:assign
+pending_trigger_construction_priority_recipient	reroute_site_ids	crates/engine/src/game/triggers.rs:14356:finish_trigger_construction_action:assign
+pending_trigger_entry	authority_status	proposed_p2_seam
+pending_trigger_entry	census_site_count	18
+pending_trigger_entry	classification	proposed_authority
+pending_trigger_entry	command_family	Trigger/LKI collection
+pending_trigger_entry	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+pending_trigger_entry	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+pending_trigger_entry	excluded_clone_site_ids	-
+pending_trigger_entry	excluded_non_gamestate_site_ids	-
+pending_trigger_entry	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+pending_trigger_entry	owning_module	crates/engine/src/game/triggers.rs
+pending_trigger_entry	pause	15j
+pending_trigger_entry	phase	15j
+pending_trigger_entry	reachable_site_count	17
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/effects/end_phase.rs:11:clear_preexisting_unstacked_triggers:assign
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/effects/mod.rs:2136:try_begin_reflexive_target_selection_inner:assign
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/effects/mod.rs:2229:try_begin_reflexive_target_selection_inner:assign
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/elimination.rs:141:eliminate_players_simultaneously:assign
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/elimination.rs:738:do_eliminate:assign
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/engine.rs:8288:drop_mid_construction_pending_trigger:mut_method:take
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/engine.rs:8389:begin_pending_trigger_target_selection:mut_method:take
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/engine.rs:8414:begin_pending_trigger_target_selection:mut_method:take
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/engine.rs:8434:begin_pending_trigger_target_selection:mut_method:take
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/engine.rs:8555:begin_pending_trigger_target_selection:mut_method:take
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/engine_modes.rs:349:resolve_random_modal_trigger:mut_method:take
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/stack.rs:258:resolve_top:assign
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/triggers.rs:6020:abandon_ceased_pending_trigger:assign
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/triggers.rs:6069:finalize_pending_trigger_entry:assign
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/triggers.rs:6315:dispatch_pending_trigger_context:assign
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/triggers.rs:6469:dispatch_pending_trigger_context:assign
+pending_trigger_entry	reroute_site_ids	crates/engine/src/game/triggers.rs:6505:dispatch_pending_trigger_context:assign
+pending_trigger_event_batch	authority_status	proposed_p2_seam
+pending_trigger_event_batch	census_site_count	11
+pending_trigger_event_batch	classification	proposed_authority
+pending_trigger_event_batch	command_family	Trigger/LKI collection
+pending_trigger_event_batch	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+pending_trigger_event_batch	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+pending_trigger_event_batch	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1341:filter_state_for_viewer:mut_method:clear
+pending_trigger_event_batch	excluded_non_gamestate_site_ids	-
+pending_trigger_event_batch	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+pending_trigger_event_batch	owning_module	crates/engine/src/game/triggers.rs
+pending_trigger_event_batch	pause	15j
+pending_trigger_event_batch	phase	15j
+pending_trigger_event_batch	reachable_site_count	9
+pending_trigger_event_batch	reroute_site_ids	crates/engine/src/game/effects/end_phase.rs:13:clear_preexisting_unstacked_triggers:mut_method:clear
+pending_trigger_event_batch	reroute_site_ids	crates/engine/src/game/elimination.rs:740:do_eliminate:mut_method:clear
+pending_trigger_event_batch	reroute_site_ids	crates/engine/src/game/stack.rs:260:resolve_top:mut_method:clear
+pending_trigger_event_batch	reroute_site_ids	crates/engine/src/game/triggers.rs:5811:take_pending_trigger_event_batch:borrow
+pending_trigger_event_batch	reroute_site_ids	crates/engine/src/game/triggers.rs:5813:take_pending_trigger_event_batch:mut_method:clear
+pending_trigger_event_batch	reroute_site_ids	crates/engine/src/game/triggers.rs:6021:abandon_ceased_pending_trigger:mut_method:clear
+pending_trigger_event_batch	reroute_site_ids	crates/engine/src/game/triggers.rs:6313:dispatch_pending_trigger_context:assign
+pending_trigger_event_batch	reroute_site_ids	crates/engine/src/game/triggers.rs:6467:dispatch_pending_trigger_context:assign
+pending_trigger_event_batch	reroute_site_ids	crates/engine/src/game/triggers.rs:6503:dispatch_pending_trigger_context:assign
+pending_trigger_firing	authority_status	proposed_p2_seam
+pending_trigger_firing	census_site_count	16
+pending_trigger_firing	classification	proposed_authority
+pending_trigger_firing	command_family	Trigger/LKI collection
+pending_trigger_firing	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+pending_trigger_firing	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+pending_trigger_firing	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:160:compare:destructure
+pending_trigger_firing	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1678:filter_state_for_scope:assign
+pending_trigger_firing	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:40825:_loop_incarnation_carriers_are_classified:destructure
+pending_trigger_firing	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42534:_gamestate_partition_is_total:destructure
+pending_trigger_firing	excluded_non_gamestate_site_ids	-
+pending_trigger_firing	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+pending_trigger_firing	owning_module	crates/engine/src/game/triggers.rs
+pending_trigger_firing	pause	15j
+pending_trigger_firing	phase	15j
+pending_trigger_firing	reachable_site_count	13
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/effects/end_phase.rs:12:clear_preexisting_unstacked_triggers:mut_method:take
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/effects/mod.rs:4757:try_materialize_reflexive_trigger_inner:assign
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/effects/mod.rs:4843:try_materialize_reflexive_trigger_inner:assign
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/effects/mod.rs:4907:try_materialize_reflexive_trigger_inner:assign
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/elimination.rs:1692:remove_stack_objects_controlled_by_leaving_players:mut_method:take
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/elimination.rs:2733:retire_finished_game_triggers:mut_method:take
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/stack.rs:2471:resolve_top:mut_method:take
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/triggers.rs:12252:release_pending_trigger_construction:assign
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/triggers.rs:12374:finalize_pending_trigger_entry:mut_method:take
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/triggers.rs:13021:dispatch_pending_trigger_context_core:assign
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/triggers.rs:13201:dispatch_pending_trigger_context_core:assign
+pending_trigger_firing	reroute_site_ids	crates/engine/src/game/triggers.rs:13245:dispatch_pending_trigger_context_core:assign
+pending_trigger_order	authority_status	proposed_p2_seam
+pending_trigger_order	census_site_count	6
+pending_trigger_order	classification	proposed_authority
+pending_trigger_order	command_family	Trigger/LKI collection
+pending_trigger_order	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+pending_trigger_order	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+pending_trigger_order	excluded_clone_site_ids	-
+pending_trigger_order	excluded_non_gamestate_site_ids	-
+pending_trigger_order	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+pending_trigger_order	owning_module	crates/engine/src/game/triggers.rs
+pending_trigger_order	pause	15j
+pending_trigger_order	phase	15j
+pending_trigger_order	reachable_site_count	5
+pending_trigger_order	reroute_site_ids	crates/engine/src/game/effects/end_phase.rs:12:clear_preexisting_unstacked_triggers:assign
+pending_trigger_order	reroute_site_ids	crates/engine/src/game/elimination.rs:138:eliminate_players_simultaneously:assign
+pending_trigger_order	reroute_site_ids	crates/engine/src/game/elimination.rs:326:prune_pending_trigger_order:mut_method:take
+pending_trigger_order	reroute_site_ids	crates/engine/src/game/triggers.rs:5449:begin_trigger_ordering:assign
+pending_trigger_order	reroute_site_ids	crates/engine/src/game/triggers.rs:5635:handle_order_triggers:mut_method:take
+resolving_trigger_firing	authority_status	proposed_p2_seam
+resolving_trigger_firing	census_site_count	8
+resolving_trigger_firing	classification	proposed_authority
+resolving_trigger_firing	command_family	Trigger/LKI collection
+resolving_trigger_firing	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+resolving_trigger_firing	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+resolving_trigger_firing	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:402:compare:destructure
+resolving_trigger_firing	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1680:filter_state_for_scope:assign
+resolving_trigger_firing	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41148:_loop_incarnation_carriers_are_classified:destructure
+resolving_trigger_firing	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42775:_gamestate_partition_is_total:destructure
+resolving_trigger_firing	excluded_non_gamestate_site_ids	-
+resolving_trigger_firing	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+resolving_trigger_firing	owning_module	crates/engine/src/game/triggers.rs
+resolving_trigger_firing	pause	no
+resolving_trigger_firing	phase	16d
+resolving_trigger_firing	reachable_site_count	5
+resolving_trigger_firing	reroute_site_ids	crates/engine/src/game/effects/mod.rs:920:restore_continuation_trigger_firing:assign
+resolving_trigger_firing	reroute_site_ids	crates/engine/src/game/stack.rs:78:begin_resolving_stack_entry:assign
+resolving_trigger_firing	reroute_site_ids	crates/engine/src/game/stack.rs:92:finish_resolving_stack_entry:mut_method:take
+resolving_trigger_firing	reroute_site_ids	crates/engine/src/types/resolution.rs:6569:normalize_legacy_completed_resolution_carrier:assign
+stack_paid_facts	authority_status	proposed_p2_seam
+stack_paid_facts	census_site_count	17
+stack_paid_facts	classification	proposed_authority
+stack_paid_facts	command_family	Trigger/LKI collection
+stack_paid_facts	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+stack_paid_facts	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+stack_paid_facts	excluded_clone_site_ids	-
+stack_paid_facts	excluded_non_gamestate_site_ids	-
+stack_paid_facts	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+stack_paid_facts	owning_module	crates/engine/src/game/triggers.rs
+stack_paid_facts	pause	no
+stack_paid_facts	phase	16d
+stack_paid_facts	reachable_site_count	16
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/casting.rs:17674:handle_cancel_cast:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/casting_costs.rs:8539:finalize_cast_with_phyrexian_choices_inner:mut_method:insert
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/effects/counter.rs:142:resolve:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/effects/counter.rs:374:resolve_all:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/effects/end_phase.rs:29:exile_nonresolving_stack_objects:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/engine.rs:8291:drop_mid_construction_pending_trigger:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/engine.rs:8392:begin_pending_trigger_target_selection:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/engine.rs:8417:begin_pending_trigger_target_selection:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/engine.rs:8437:begin_pending_trigger_target_selection:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/engine.rs:8558:begin_pending_trigger_target_selection:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/engine_modes.rs:352:resolve_random_modal_trigger:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/stack.rs:2506:resolve_batched:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/stack.rs:2840:resolve_inert_noop_batch:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/stack.rs:284:resolve_top:mut_method:remove
+stack_paid_facts	reroute_site_ids	crates/engine/src/game/triggers.rs:6016:abandon_ceased_pending_trigger:mut_method:remove
+stack_trigger_event_batches	authority_status	proposed_p2_seam
+stack_trigger_event_batches	census_site_count	13
+stack_trigger_event_batches	classification	proposed_authority
+stack_trigger_event_batches	command_family	Trigger/LKI collection
+stack_trigger_event_batches	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+stack_trigger_event_batches	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+stack_trigger_event_batches	excluded_clone_site_ids	-
+stack_trigger_event_batches	excluded_non_gamestate_site_ids	-
+stack_trigger_event_batches	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+stack_trigger_event_batches	owning_module	crates/engine/src/game/triggers.rs
+stack_trigger_event_batches	pause	no
+stack_trigger_event_batches	phase	16d
+stack_trigger_event_batches	reachable_site_count	12
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/effects/end_phase.rs:30:exile_nonresolving_stack_objects:mut_method:remove
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/engine.rs:8292:drop_mid_construction_pending_trigger:mut_method:remove
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/engine.rs:8393:begin_pending_trigger_target_selection:mut_method:remove
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/engine.rs:8418:begin_pending_trigger_target_selection:mut_method:remove
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/engine.rs:8438:begin_pending_trigger_target_selection:mut_method:remove
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/engine.rs:8559:begin_pending_trigger_target_selection:mut_method:remove
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/engine_modes.rs:353:resolve_random_modal_trigger:mut_method:remove
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/stack.rs:2507:resolve_batched:mut_method:remove
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/stack.rs:2841:resolve_inert_noop_batch:mut_method:remove
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/stack.rs:299:resolve_top:mut_method:remove
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/triggers.rs:5930:push_pending_trigger_to_stack_with_event_batch:mut_method:insert
+stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/triggers.rs:6017:abandon_ceased_pending_trigger:mut_method:remove
+trigger_placements	authority_status	proposed_p2_seam
+trigger_placements	classification	proposed_authority
+trigger_placements	command_family	Trigger/LKI collection
+trigger_placements	command_scopes	Trigger/LKI collection	exact stack-entry insertion of the current batch when push_pending_trigger_to_stack_with_firing_and_duration_events puts a trigger on the stack, removing entries no longer on the stack.
+trigger_placements	command_scopes	Turn/combat/game outcome	batch advance when a player receives priority: a priority pass (handle_priority_pass_with_limit) or an action taken at priority (apply_action_boundary_core).
+trigger_placements	composition_policy	Monotone batch counter; a stamp records the counter when its entry is placed and is never recomputed, and pruning removes only entries that left the stack.
+trigger_placements	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+trigger_placements	note	CR 603.3b: live-only bookkeeping of which triggers went onto the stack together.
+trigger_placements	owning_module	crates/engine/src/game/triggers.rs
+trigger_placements	pause	no
+trigger_placements	phase	16d
+trigger_placements	reason	The placement authority that inserts stack_trigger_event_batches stamps each trigger it puts on the stack with the current batch, and the batch advances when a player receives priority; loop recognition reads the stamps across resolutions.
+unsettled_entry_batch_events	authority_note	Battlefield-entry occurrences of an entering instruction that had not completed when its action stopped while another entry was still being made. The entry gate holds them unmatched and releases them to the first observer scan that runs once no entry is in progress, their instruction has completed, or the action has settled.
+unsettled_entry_batch_events	authority_status	proposed_p2_seam
+unsettled_entry_batch_events	census_site_count	6
+unsettled_entry_batch_events	classification	proposed_authority
+unsettled_entry_batch_events	command_family	Trigger/LKI collection
+unsettled_entry_batch_events	command_scopes	Trigger/LKI collection	exact trigger/LKI occurrence collection or settlement keyed by its recorded occurrence identity.
+unsettled_entry_batch_events	composition_policy	insert/remove exact occurrence or LKI identity; never replace a trigger queue or rerun matching.
+unsettled_entry_batch_events	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1880:filter_state_for_scope:mut_method:iter_mut
+unsettled_entry_batch_events	excluded_non_gamestate_site_ids	-
+unsettled_entry_batch_events	final_authority	crate::game::triggers::settle_entry_batch_scan
+unsettled_entry_batch_events	owning_module	crates/engine/src/game/triggers.rs
+unsettled_entry_batch_events	pause	15f
+unsettled_entry_batch_events	phase	15f
+unsettled_entry_batch_events	reachable_site_count	5
+unsettled_entry_batch_events	reroute_site_ids	crates/engine/src/game/triggers.rs:10018:settle_entry_batch_scan:borrow
+unsettled_entry_batch_events	reroute_site_ids	crates/engine/src/game/triggers.rs:10023:settle_entry_batch_scan:assign
+unsettled_entry_batch_events	reroute_site_ids	crates/engine/src/game/triggers.rs:10043:settle_entry_batch_scan:mut_method:push
+unsettled_entry_batch_events	reroute_site_ids	crates/engine/src/game/triggers.rs:9805:collect_completed_entry_instruction:borrow

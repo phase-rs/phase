@@ -9,6 +9,7 @@ use engine::ai_support::{candidate_actions, legal_actions};
 use engine::game::casting::can_cast_object_now;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{TapCreaturesSelectionMode, TapStateChange, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -16,9 +17,11 @@ use engine::types::game_state::{
     CastPaymentMode, PayCostKind, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use super::support::shared_card_db;
 
 const LETHAL_STING: &str = "As an additional cost to cast this spell, put a -1/-1 counter on a creature you control.\nDestroy target creature.";
 const SCARSCALE_RITUAL: &str = "As an additional cost to cast this spell, put a -1/-1 counter on a creature you control.\nDraw two cards.";
@@ -208,7 +211,7 @@ fn reload(runner: &GameRunner) -> GameRunner {
 }
 
 /// CR 601.2h + CR 122.1: Lethal Sting's caster puts the counter on a creature they
-/// control, including one another player owns, before the spell is on the stack.
+/// control, including one another player owns, before the cast completes.
 #[test]
 fn lethal_sting_puts_a_counter_on_a_creature_its_caster_controls() {
     let mut scenario = main_phase();
@@ -360,69 +363,44 @@ fn lethal_sting_can_be_cancelled_at_the_counter_prompt() {
     assert_settled(&runner);
 }
 
-/// CR 734.1: a cast abandoned while its mana is being paid takes back the counter
-/// and the taps already paid for it.
+/// CR 601.2g + CR 601.2h: the selected creature waits to tap until after the
+/// mana-ability window. Abandoning the cast releases the selection.
 #[test]
-fn abandoning_the_mana_payment_reverses_the_counter_and_the_taps() {
+fn abandoning_mana_payment_releases_burn_at_the_stake_tap_selection() {
+    let db = shared_card_db().unwrap();
     let mut scenario = main_phase();
-    scenario.with_mana_pool(P0, pool(&[ManaType::Black, ManaType::Red], 2));
-    let sting = sorcery(&mut scenario, "Lethal Sting", "{2}{B}", LETHAL_STING);
-    let burn = sorcery(
-        &mut scenario,
-        "Burn at the Stake",
-        "{2}{R}{R}{R}",
-        BURN_AT_THE_STAKE,
-    );
-    let creature = scenario.add_vanilla(P0, 3, 3);
-    let victim = scenario.add_vanilla(P1, 4, 4);
-    for _ in 0..3 {
-        scenario.add_basic_land(P0, ManaColor::Red);
-    }
+    let spell = burn_at_the_stake(&mut scenario);
+    let creature = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let mut runner = scenario.build();
 
-    for (spell, target) in [
-        (sting, TargetRef::Object(victim)),
-        (burn, TargetRef::Player(P1)),
-    ] {
-        runner
-            .act(GameAction::CastSpell {
-                object_id: spell,
-                card_id: runner.state().objects[&spell].card_id,
-                targets: vec![],
-                payment_mode: CastPaymentMode::Manual,
-            })
-            .unwrap();
-        runner
-            .act(GameAction::ChooseTarget {
-                target: Some(target),
-            })
-            .unwrap();
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::PayCost { .. }
-        ));
-        runner.act(select(&[creature])).unwrap();
-        assert!(
-            matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
-            "got {:?}",
-            runner.state().waiting_for
-        );
-        assert_eq!(
-            (
-                minus_counters(&runner, creature),
-                runner.state().objects[&creature].tapped
-            ),
-            (u32::from(spell == sting), spell == burn)
-        );
-        runner.act(GameAction::CancelCast).unwrap();
-        assert_eq!(minus_counters(&runner, creature), 0);
-        assert!(!runner.state().objects[&creature].tapped);
-        assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
-        assert_settled(&runner);
-    }
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: runner.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .unwrap();
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .unwrap();
+    assert_tap_prompt(&runner, &[creature]);
+    runner.act(select(&[creature])).unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    assert!(!runner.state().objects[&creature].tapped);
+
+    runner.act(GameAction::CancelCast).unwrap();
+    assert!(!runner.state().objects[&creature].tapped);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
+    assert_settled(&runner);
 }
 
-/// The same cost on a spell with no target.
+/// The same cost on a spell with no target and a hybrid mana cost.
 #[test]
 fn scarscale_ritual_puts_a_counter_and_draws_two() {
     let mut scenario = main_phase();
@@ -438,6 +416,14 @@ fn scarscale_ritual_puts_a_counter_and_draws_two() {
     let mut runner = scenario.build();
 
     announce(&mut runner, spell, None);
+    // CR 601.2g + CR 601.2h: the {U/B} half opens the mana window, and the counter is
+    // paid after it.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    assert_eq!(minus_counters(&runner, creature), 0);
+    runner.act(GameAction::PassPriority).unwrap();
     assert_counter_prompt(&runner, &[creature]);
     runner.act(select(&[creature])).unwrap();
     // CR 704.5f: the 1/1 that got the counter dies before anyone can respond.

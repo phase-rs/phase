@@ -256,8 +256,7 @@ If your overlay is a card choice type, integrate into the existing `CardChoiceMo
 
 ### Phase 5 — Game Log (if applicable)
 
-- [ ] **`client/src/viewmodel/logFormatting.ts`** — Event formatting
-  Add a case for your `GameEvent` type to produce a human-readable log string. **Translate the template, interpolate engine data raw** — `t("log.yourEvent", { objectId, amount })` where the sentence is chrome and the IDs/amounts are engine data. The log type label is frontend-authored (translate it); the card/object it refers to is not.
+- [ ] **Log text** — The engine writes it, in `crates/engine/src/game/log.rs` (see `/add-engine-effect` Phase 6). Do not build log sentences in the client.
 
 - [ ] **`client/src/components/log/LogEntry.tsx`** — Custom rendering (if needed)
   Most events use the default text format. Only add custom rendering for events that need icons, card references, or special formatting.
@@ -266,7 +265,7 @@ If your overlay is a card choice type, integrate into the existing `CardChoiceMo
 
 - [ ] **Player gating** — Every interactive overlay MUST check `waitingFor.data.player === playerId`. Without this, both players see the choice UI.
 
-- [ ] **State filtering** — If the component displays hidden information (opponent's hand, library cards), ensure the server-side filter in `crates/server-core/src/filter.rs` correctly hides/reveals cards. The frontend should display whatever the filtered state contains — don't add client-side visibility logic.
+- [ ] **State filtering** — If the component displays hidden information (opponent's hand, library cards), check that the engine's viewer filter in `crates/engine/src/game/visibility.rs` hides it from everyone else. The server and the browser both reach it through `engine::game::client_view`. Display whatever the filtered state contains; don't add client-side visibility logic.
 
 ### Phase 7 — Component Tests
 

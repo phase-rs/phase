@@ -1,3 +1,4 @@
+use crate::game::cost_payability::{spell_cost_support, SpellCostSupport};
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
     graveyard_destination_rider, is_graveyard_exile_rider_subability, AbilityCondition,
@@ -1533,23 +1534,24 @@ pub fn resolve(
         // reads the spell's mana value is judged per electable face, so a split
         // card is offered when a half it may cast from here is payable.
         if paid_alternative_cost.is_some_and(|cost| {
-            !crate::game::casting::resolution_spell_face_mana_values(state, target_ids[0])
-                .into_iter()
-                .any(|mana_value| {
-                    crate::game::costs::can_pay(
-                        state,
-                        ability.controller,
-                        target_ids[0],
-                        &crate::game::casting_costs::concretize_spell_mana_value_cost(
-                            cost, mana_value,
-                        ),
-                        &crate::game::costs::PaymentScope::Activation {
-                            excluded_sources: &HashSet::new(),
-                            ability_index: None,
-                            grant_payment: None,
-                        },
-                    )
-                })
+            spell_cost_support(cost) != SpellCostSupport::Supported
+                || !crate::game::casting::resolution_spell_face_mana_values(state, target_ids[0])
+                    .into_iter()
+                    .any(|mana_value| {
+                        crate::game::costs::can_pay(
+                            state,
+                            ability.controller,
+                            target_ids[0],
+                            &crate::game::casting_costs::concretize_spell_mana_value_cost(
+                                cost, mana_value,
+                            ),
+                            &crate::game::costs::PaymentScope::Activation {
+                                excluded_sources: &HashSet::new(),
+                                ability_index: None,
+                                grant_payment: None,
+                            },
+                        )
+                    })
         }) {
             return Ok(());
         }
@@ -8280,5 +8282,57 @@ mod tests {
             LayoutKind::Transform,
         );
         assert_eq!(route(&state, transform_land), ResolutionPlayRoute::PlayLand);
+    }
+
+    /// CR 118.3 + CR 608.2g: an alternative cost without a payment leaves no
+    /// cast to offer.
+    #[test]
+    fn an_unsupported_alternative_cost_opens_no_paid_offer() {
+        let opens_offer = |cost: AbilityCost| {
+            let mut state = make_test_state();
+            let source = create_object(
+                &mut state,
+                CardId(9_200),
+                PlayerId(0),
+                "Paid Offer Source".to_string(),
+                Zone::Battlefield,
+            );
+            create_object(
+                &mut state,
+                CardId(9_201),
+                PlayerId(0),
+                "Library Card".to_string(),
+                Zone::Library,
+            );
+            let shock_face = printed_spell_face(
+                "Shock",
+                true,
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 0,
+                },
+                "Shock deals 2 damage to any target.",
+            );
+            let shock = add_printed_face_in_zone(
+                &mut state,
+                PlayerId(0),
+                CardId(9_202),
+                &shock_face,
+                Zone::Graveyard,
+            );
+            let mut grant = paid_during_resolution_grant(source, shock);
+            match &mut grant.effect {
+                Effect::CastFromZone {
+                    alt_ability_cost, ..
+                } => *alt_ability_cost = Some(cost),
+                other => panic!("expected CastFromZone, got {other:?}"),
+            }
+            resolve(&mut state, &grant, &mut vec![]).unwrap();
+            matches!(state.waiting_for, WaitingFor::CastOffer { .. })
+        };
+        assert!(!opens_offer(AbilityCost::Mill { count: 1 }));
+        assert!(opens_offer(AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value: 1 },
+        }));
     }
 }

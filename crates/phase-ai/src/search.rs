@@ -5942,9 +5942,9 @@ pub(crate) fn deterministic_choice_with_deadline(
         // authority `visibility.rs` uses for the same question, so the AI and
         // the client projection cannot drift apart.
         let arrange = |segment: &[engine::types::identifiers::ObjectId]| {
-            let may_see = segment.iter().all(|&id| {
-                engine::game::visibility::viewer_may_see_hidden_pile_card(state, ai_player, id)
-            });
+            let may_see = segment
+                .iter()
+                .all(|&id| engine::game::viewer_may_see_hidden_pile_card(state, ai_player, id));
             if may_see {
                 by_value_desc(segment)
             } else {
@@ -26585,7 +26585,7 @@ mod tests {
         // blind branch, not a fixture that accidentally reveals the pile.
         for &id in &pile {
             assert!(
-                !engine::game::visibility::viewer_may_see_hidden_pile_card(runner.state(), P1, id),
+                !engine::game::viewer_may_see_hidden_pile_card(runner.state(), P1, id),
                 "CR 701.20e: the private look was shown to P0 only"
             );
         }
@@ -26616,7 +26616,7 @@ mod tests {
 
         for &id in &pile {
             assert!(
-                engine::game::visibility::viewer_may_see_hidden_pile_card(runner.state(), P1, id),
+                engine::game::viewer_may_see_hidden_pile_card(runner.state(), P1, id),
                 "CR 701.20a: a revealed pile is shown to all players, P1 included"
             );
         }

@@ -21983,6 +21983,19 @@ pub enum PlayerRecipientCost<'a> {
     },
 }
 
+/// CR 118.8 + CR 118.9: spell instruction costs other than the chosen-permanent
+/// counter cost recognized by `AbilityCost::counters_on_chosen_permanent_cost`.
+/// Single recognizer
+/// ([`AbilityCost::spell_effect_cost`]); consumers match exhaustively.
+#[derive(Debug)]
+pub enum SpellEffectCost<'a> {
+    /// "reveal your hand" (Land Grant).
+    RevealHand,
+    PlayerRecipient(PlayerRecipientCost<'a>),
+    /// Refused when the spell is offered, and reported by coverage.
+    Unrecognized,
+}
+
 /// CR 118.3 + CR 115.10a: how many of the players matching a recipient
 /// effect-cost's filter the instruction reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23373,7 +23386,9 @@ impl AbilityCost {
         if zones.next().is_some() {
             return None;
         }
-        let count = u32::try_from(*value).ok().filter(|count| *count > 0)?;
+        let Ok(count @ 1..) = u32::try_from(*value) else {
+            return None;
+        };
         Some(ChosenCardsToLibraryCost {
             count,
             zone,
@@ -23450,6 +23465,25 @@ impl AbilityCost {
             amount,
             recipient,
             selection,
+        })
+    }
+
+    /// CR 118.8 + CR 118.9: which payment the engine has for a cost that is an
+    /// instruction. `None` means this is not an `EffectCost`.
+    pub fn spell_effect_cost(&self) -> Option<SpellEffectCost<'_>> {
+        let AbilityCost::EffectCost { effect } = self else {
+            return None;
+        };
+        if let Some(recipient) = self.player_recipient_cost() {
+            return Some(SpellEffectCost::PlayerRecipient(recipient));
+        }
+        Some(match effect.as_ref() {
+            Effect::RevealHand {
+                target: TargetFilter::SelfRef,
+                count: None,
+                ..
+            } => SpellEffectCost::RevealHand,
+            _ => SpellEffectCost::Unrecognized,
         })
     }
 

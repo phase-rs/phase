@@ -68,7 +68,7 @@ fn legal_actions_by_object_total(map: &HashMap<ObjectId, Vec<GameAction>>) -> us
     map.values().map(Vec::len).sum()
 }
 
-/// Validate snapshot sizes before `filter_state_for_player` and per-connection clones.
+/// Validate snapshot sizes before `client_view` and per-connection clones.
 pub fn guard_state_snapshot_broadcast(parts: StateSnapshotParts<'_>) -> Result<(), String> {
     bound_count(
         "state.objects",

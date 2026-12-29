@@ -71,7 +71,8 @@ pub fn resolve_log_entries(
                 && !is_redundant_log_event(events, index)
                 && batch.redundant_losses.binary_search(&index).is_err()
                 && !is_player_leave_move(events, index, &batch)
-                && !is_concealed_move(events, index, &batch, after))
+                && !is_concealed_move(events, index, &batch, after)
+                && !is_concealed_intensify(event, after))
             .then(|| {
                 let preserve_public_departure_name = matches!(
                     event,
@@ -375,6 +376,13 @@ fn arrived_face_down(
             .get(&object_id)
             .is_some_and(|obj| obj.face_down),
     }
+}
+
+/// CR 400.2 + CR 402.3: whether this narrates a card that not every player may know. The
+/// log is shared, so the line is left out, as a move into a hidden zone is.
+fn is_concealed_intensify(event: &GameEvent, after: &GameState) -> bool {
+    matches!(event, GameEvent::ObjectIntensified { object_id, .. }
+        if crate::game::visibility::unseated_identity(after, *object_id).is_some())
 }
 
 /// CR 400.2 + CR 406.3: a move is narrated only if the card was face up in a public zone on one

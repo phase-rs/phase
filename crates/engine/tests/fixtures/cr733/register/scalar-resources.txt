@@ -1,0 +1,71 @@
+players	authority_note	P2 promotes per-player semantic edits but preserves the existing GameState::add_mana_to_pool as the final real-pool Mana insert seam.
+players	authority_status	proposed_p2_seam
+players	census_site_count	69
+players	classification	proposed_authority
+players	command_family	Scalar resources
+players	command_scopes	Draw/mill/discard/exile/sacrifice/return	player-held zone membership changes only through exact zone commands.
+players	command_scopes	Mana insert	exact ManaUnit entry remains GameState::add_mana_to_pool, including pip stamping.
+players	command_scopes	Mana spend/remove	remove recorded pip IDs from one payer pool.
+players	command_scopes	Scalar resources	signed player resource delta after replacements/prevention.
+players	command_scopes	Turn/combat/game outcome	per-turn player counters reset at the named turn transition.
+players	composition_policy	mutate one named player field or exact zone occurrence; never replace the players vector.
+players	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:2889:project_out_resources:borrow
+players	excluded_clone_site_ids	crates/engine/src/game/engine.rs:1970:normalize_recast_frame:mut_method:iter_mut
+players	excluded_non_gamestate_site_ids	-
+players	final_authority	crate::types::game_state::GameState::apply_resolved_player_edit (P2, new)
+players	owning_module	crates/engine/src/types/game_state.rs
+players	pause	no
+players	phase	16e
+players	reachable_site_count	68
+players	reroute_site_ids	crates/engine/src/game/attractions.rs:46:open_attractions:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/bending.rs:33:record_bending:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/casting.rs:14238:pay_mana_cost_from_pool_with_choices:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/casting.rs:14373:cleanup_unused_convoke_payments:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/casting.rs:14713:pay_non_cast_mana_cost:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/casting.rs:14868:auto_tap_and_pay_cost_excluding:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/casting.rs:17654:handle_cancel_cast:borrow
+players	reroute_site_ids	crates/engine/src/game/casting_costs.rs:10846:apply_committed_assist:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/casting_costs.rs:6371:pay_additional_cost_with_source:borrow
+players	reroute_site_ids	crates/engine/src/game/companion.rs:390:handle_declare_companion:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/contraptions.rs:304:assemble_one_onto_sprocket:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/contraptions.rs:481:advance_crank_sprocket:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/costs.rs:1301:pay_ability_cost_inner:borrow
+players	reroute_site_ids	crates/engine/src/game/deck_loading.rs:521:create_attraction_deck_card:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/deck_loading.rs:606:create_contraption_deck_card:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/derived.rs:277:derive_display_state:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/effects/choose.rs:260:bind_named_choice:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/effects/draw.rs:433:apply_draw_after_replacement:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/effects/draw.rs:501:apply_draw_after_replacement:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/effects/energy.rs:58:apply_energy_addition:borrow
+players	reroute_site_ids	crates/engine/src/game/effects/life.rs:214:apply_life_gain_after_replacement:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/effects/life.rs:291:apply_life_loss_after_replacement:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/effects/life.rs:490:resolve_lose:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/effects/life.rs:76:resolve_gain:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/effects/player_counter.rs:244:clear_all_player_counters:borrow
+players	reroute_site_ids	crates/engine/src/game/effects/player_counter.rs:70:apply_player_counter_addition:borrow
+players	reroute_site_ids	crates/engine/src/game/effects/rad_counters.rs:136:resolve:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/effects/swap_chosen_labels.rs:34:resolve:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/elimination.rs:582:do_eliminate:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/engine.rs:3820:apply_action:borrow
+players	reroute_site_ids	crates/engine/src/game/engine.rs:9094:handle_play_land:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/engine.rs:9130:handle_play_land:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/engine.rs:9161:handle_play_land:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/engine.rs:9324:handle_untap_land_for_mana:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/engine_debug.rs:370:apply_debug_action:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/engine_debug.rs:603:apply_player_counter_delta:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/engine_debug.rs:629:apply_energy_delta:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:1262:handle_resolution_choice:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:2396:handle_resolution_choice:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:2921:handle_resolution_choice:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/mana_abilities.rs:3289:pay_mana_sub_cost:borrow
+players	reroute_site_ids	crates/engine/src/game/phasing.rs:306:phase_out_player:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/phasing.rs:326:phase_in_player:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/speed.rs:207:mark_speed_trigger_used:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/speed.rs:35:set_speed:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/stickers.rs:376:apply_selected_sticker:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/stickers.rs:84:set_player_sticker_sheets:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/turns.rs:1052:start_next_turn:borrow
+players	reroute_site_ids	crates/engine/src/game/turns.rs:390:drain_pending_phase_transition_progress:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/game/turns.rs:593:finish_enter_phase:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/types/game_state.rs:15075:add_mana_to_pool:mut_method:iter_mut
+players	reroute_site_ids	crates/engine/src/types/mana.rs:1729:apply_empty_mana_pool_decisions:mut_method:iter_mut

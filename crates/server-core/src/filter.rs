@@ -4,21 +4,6 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::GameState;
 use engine::types::player::PlayerId;
 
-/// Returns a filtered copy of the game state for the given player.
-/// Hides ALL opponents' hand contents and ALL players' library contents.
-pub fn filter_state_for_player(state: &GameState, viewer: PlayerId) -> GameState {
-    filter_state_for_viewer(state, viewer)
-}
-
-/// Returns viewer-safe game events for wire broadcast (library draws, etc.).
-pub fn filter_events_for_player(
-    events: &[GameEvent],
-    state: &GameState,
-    viewer: PlayerId,
-) -> Vec<GameEvent> {
-    filter_events_for_viewer(events, state, viewer)
-}
-
 #[cfg(test)]
 mod tests {
     use engine::game::game_object::ObjectIncarnationRefExt;
@@ -116,12 +101,12 @@ mod tests {
             (board.controlled_by(turn_controller), Some(turn_controller)),
         ] {
             for viewer in [0, 1, 2, 3, 255].map(PlayerId) {
-                let events = filter_events_for_player(&board.events, &state, viewer);
+                let events = filter_events_for_viewer(&board.events, &state, viewer);
                 board.assert_view(
                     viewer,
                     viewer == PlayerId(0) || Some(viewer) == controller,
                     &serde_json::to_value(events).unwrap(),
-                    &serde_json::to_value(filter_state_for_player(&state, viewer)).unwrap(),
+                    &serde_json::to_value(filter_state_for_viewer(&state, viewer)).unwrap(),
                 );
             }
         }
@@ -137,7 +122,7 @@ mod tests {
             remaining: 1,
         });
 
-        let filtered = filter_state_for_player(&state, PlayerId(1));
+        let filtered = filter_state_for_viewer(&state, PlayerId(1));
 
         assert!(filtered.resolution_stack.is_empty());
         assert!(
@@ -149,7 +134,7 @@ mod tests {
     #[test]
     fn own_hand_is_fully_visible() {
         let state = setup_state();
-        let filtered = filter_state_for_player(&state, PlayerId(0));
+        let filtered = filter_state_for_viewer(&state, PlayerId(0));
 
         let hand = &filtered.players[0].hand;
         assert_eq!(hand.len(), 1);
@@ -161,7 +146,7 @@ mod tests {
     #[test]
     fn opponent_hand_cards_are_hidden() {
         let state = setup_state();
-        let filtered = filter_state_for_player(&state, PlayerId(0));
+        let filtered = filter_state_for_viewer(&state, PlayerId(0));
 
         let opp_hand = &filtered.players[1].hand;
         assert_eq!(opp_hand.len(), 1, "hand size preserved");
@@ -174,7 +159,7 @@ mod tests {
     #[test]
     fn non_seat_spectator_sees_no_player_hands() {
         let state = setup_state();
-        let filtered = filter_state_for_player(&state, PlayerId(u8::MAX));
+        let filtered = filter_state_for_viewer(&state, PlayerId(u8::MAX));
 
         for player in &filtered.players {
             let hand = &player.hand;
@@ -189,7 +174,7 @@ mod tests {
     #[test]
     fn library_contents_hidden_for_both() {
         let state = setup_state();
-        let filtered = filter_state_for_player(&state, PlayerId(0));
+        let filtered = filter_state_for_viewer(&state, PlayerId(0));
 
         // Own library hidden
         let own_lib = &filtered.players[0].library;
@@ -208,7 +193,7 @@ mod tests {
     fn filter_preserves_hand_size() {
         let state = setup_state();
         let original_opp_hand_size = state.players[1].hand.len();
-        let filtered = filter_state_for_player(&state, PlayerId(0));
+        let filtered = filter_state_for_viewer(&state, PlayerId(0));
         assert_eq!(filtered.players[1].hand.len(), original_opp_hand_size);
     }
 
@@ -221,7 +206,7 @@ mod tests {
         // Mark the card as revealed
         state.revealed_cards.insert(revealed_id);
 
-        let filtered = filter_state_for_player(&state, PlayerId(0));
+        let filtered = filter_state_for_viewer(&state, PlayerId(0));
 
         let obj = filtered.objects.get(&revealed_id).unwrap();
         assert_ne!(
@@ -297,7 +282,7 @@ mod tests {
             },
         ];
 
-        let filtered = filter_state_for_player(&state, PlayerId(0));
+        let filtered = filter_state_for_viewer(&state, PlayerId(0));
         let own = filtered
             .deck_pools
             .iter()
@@ -328,7 +313,7 @@ mod tests {
             min_main_deck_size: 0,
             max_sideboard_size: Some(15),
         };
-        let filtered = filter_state_for_player(&state, PlayerId(0));
+        let filtered = filter_state_for_viewer(&state, PlayerId(0));
         let own = filtered
             .deck_pools
             .iter()
@@ -377,7 +362,7 @@ mod tests {
         state.revealed_cards.insert(card_b);
 
         // Player 0 (manifesting player) should see the cards
-        let filtered_p0 = filter_state_for_player(&state, p0);
+        let filtered_p0 = filter_state_for_viewer(&state, p0);
         match &filtered_p0.waiting_for {
             WaitingFor::ManifestDreadChoice { cards, .. } => {
                 assert_eq!(cards.len(), 2);
@@ -391,7 +376,7 @@ mod tests {
         assert_eq!(obj_a.name, "Creature A");
 
         // Player 1 (opponent) should see redacted card IDs
-        let filtered_p1 = filter_state_for_player(&state, PlayerId(1));
+        let filtered_p1 = filter_state_for_viewer(&state, PlayerId(1));
         match &filtered_p1.waiting_for {
             WaitingFor::ManifestDreadChoice { cards, .. } => {
                 assert_eq!(cards.len(), 2);
@@ -460,7 +445,7 @@ mod tests {
             entry_withheld: None,
         };
 
-        let filtered = filter_state_for_player(&state, PlayerId(1));
+        let filtered = filter_state_for_viewer(&state, PlayerId(1));
 
         match filtered.waiting_for {
             WaitingFor::EffectZoneChoice {
@@ -533,7 +518,7 @@ mod tests {
         // single eligible card exists, so the opponent's envelope is empty
         // rather than the pre-scope placeholder projection.
         for (viewer, expected) in [(PlayerId(1), vec![card]), (PlayerId(0), Vec::new())] {
-            match filter_state_for_player(&state, viewer).waiting_for {
+            match filter_state_for_viewer(&state, viewer).waiting_for {
                 WaitingFor::EffectZoneChoice {
                     cards,
                     performed_by,
@@ -655,7 +640,7 @@ mod tests {
             arranger_election: None,
         }));
 
-        let filtered = filter_state_for_player(&state, PlayerId(1));
+        let filtered = filter_state_for_viewer(&state, PlayerId(1));
         match filtered.waiting_for {
             WaitingFor::EffectZoneChoice {
                 cards,
@@ -679,7 +664,7 @@ mod tests {
 
     /// CR 603.3b: `WaitingFor::OrderTriggers` carries only public information
     /// (triggers on their way to the shared stack). The variant must survive
-    /// `filter_state_for_player` unchanged for both the prompted player and
+    /// `filter_state_for_viewer` unchanged for both the prompted player and
     /// the opponent — no hiding, no redaction. The parallel
     /// `pending_trigger_order` state, by contrast, IS per-controller redacted:
     /// its placement spine (groups, controllers, ordered flags, group sizes)
@@ -712,7 +697,7 @@ mod tests {
         };
 
         for viewer in [PlayerId(0), PlayerId(1)] {
-            let filtered = filter_state_for_player(&state, viewer);
+            let filtered = filter_state_for_viewer(&state, viewer);
             match filtered.waiting_for {
                 WaitingFor::OrderTriggers { player, triggers } => {
                     assert_eq!(player, PlayerId(0));
@@ -822,7 +807,7 @@ mod tests {
         });
 
         // Controller sees the full payload.
-        let owner_view = filter_state_for_player(&state, controller);
+        let owner_view = filter_state_for_viewer(&state, controller);
         let owner_order = owner_view
             .pending_trigger_order
             .as_ref()
@@ -844,7 +829,7 @@ mod tests {
         assert_eq!(owner_ctx.trigger_events.len(), 1);
 
         // Opponent sees the spine but no private payload.
-        let opp_view = filter_state_for_player(&state, PlayerId(1));
+        let opp_view = filter_state_for_viewer(&state, PlayerId(1));
         let opp_order = opp_view
             .pending_trigger_order
             .as_ref()
@@ -908,7 +893,7 @@ mod tests {
         });
 
         // PlayerId(0) view: own group full, opponent group redacted.
-        let p0_view = filter_state_for_player(&state, PlayerId(0));
+        let p0_view = filter_state_for_viewer(&state, PlayerId(0));
         let p0_order = p0_view
             .pending_trigger_order
             .as_ref()
@@ -942,7 +927,7 @@ mod tests {
         assert!(p0_opp_ctx.trigger_events.is_empty());
 
         // PlayerId(1) view: own group full, opponent group redacted.
-        let p1_view = filter_state_for_player(&state, PlayerId(1));
+        let p1_view = filter_state_for_viewer(&state, PlayerId(1));
         let p1_order = p1_view
             .pending_trigger_order
             .as_ref()
@@ -995,7 +980,7 @@ mod tests {
         state.pending_trigger_event_batch = vec![GameEvent::GameStarted];
 
         // Controller view: payload intact, batch intact.
-        let owner_view = filter_state_for_player(&state, controller);
+        let owner_view = filter_state_for_viewer(&state, controller);
         let owner_pending = owner_view
             .pending_trigger
             .as_ref()
@@ -1011,7 +996,7 @@ mod tests {
         assert_eq!(owner_view.pending_trigger_event_batch.len(), 1);
 
         // Opponent view: spine preserved, payload + sidecar cleared.
-        let opp_view = filter_state_for_player(&state, PlayerId(1));
+        let opp_view = filter_state_for_viewer(&state, PlayerId(1));
         let opp_pending = opp_view
             .pending_trigger
             .as_ref()
@@ -1049,7 +1034,7 @@ mod tests {
                 ctx0, ctx1,
             ]);
 
-        let p0_view = filter_state_for_player(&state, PlayerId(0));
+        let p0_view = filter_state_for_viewer(&state, PlayerId(0));
         assert_eq!(p0_view.deferred_triggers.len(), 2);
         let p0_own = &p0_view.deferred_triggers[0];
         assert!(p0_own.pending.trigger_event.is_some());
@@ -1071,7 +1056,7 @@ mod tests {
         assert!(p0_opp.pending.mode_abilities.is_empty());
         assert!(p0_opp.trigger_events.is_empty());
 
-        let p1_view = filter_state_for_player(&state, PlayerId(1));
+        let p1_view = filter_state_for_viewer(&state, PlayerId(1));
         let p1_opp = &p1_view.deferred_triggers[0];
         assert_eq!(p1_opp.pending.controller, PlayerId(0));
         assert!(p1_opp.pending.trigger_event.is_none());
@@ -1120,10 +1105,10 @@ mod tests {
             },
         ];
 
-        let filtered = filter_state_for_player(&state, PlayerId(0));
+        let filtered = filter_state_for_viewer(&state, PlayerId(0));
         assert!(filtered.active_library_searches.get(&PlayerId(0)).is_some());
         assert!(filtered.active_library_searches.get(&PlayerId(1)).is_none());
-        let filtered_events = filter_events_for_player(&events, &state, PlayerId(0));
+        let filtered_events = filter_events_for_viewer(&events, &state, PlayerId(0));
         assert_eq!(filtered_events.len(), 1);
         assert!(matches!(
             filtered_events[0],
@@ -1178,7 +1163,7 @@ mod tests {
                 );
             }
 
-            let filtered = filter_state_for_player(&state, PlayerId(0));
+            let filtered = filter_state_for_viewer(&state, PlayerId(0));
 
             prop_assert_eq!(filtered.players[1].hand.len(), opp_hand_count);
             for obj_id in &filtered.players[1].hand {

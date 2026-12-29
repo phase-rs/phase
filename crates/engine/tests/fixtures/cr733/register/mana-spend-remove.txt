@@ -1,0 +1,60 @@
+active_payment_pins	authority_status	proposed_p2_seam
+active_payment_pins	census_site_count	5
+active_payment_pins	classification	proposed_authority
+active_payment_pins	command_family	Mana spend/remove
+active_payment_pins	command_scopes	Mana spend/remove	exact pending payment pin for a recorded payer, pip, and cost component.
+active_payment_pins	composition_policy	consume or release exact payment pins; never choose substitute mana units.
+active_payment_pins	excluded_clone_site_ids	-
+active_payment_pins	excluded_non_gamestate_site_ids	-
+active_payment_pins	final_authority	crate::game::mana_payment::apply_resolved_mana_payment_edit (P2, new)
+active_payment_pins	owning_module	crates/engine/src/game/mana_payment.rs
+active_payment_pins	pause	no
+active_payment_pins	phase	16e
+active_payment_pins	reachable_site_count	4
+active_payment_pins	reroute_site_ids	crates/engine/src/game/casting_costs.rs:10970:finalize_mana_payment_with_resume:assign
+active_payment_pins	reroute_site_ids	crates/engine/src/game/casting_costs.rs:11220:finalize_mana_payment_with_resume:mut_method:clear
+active_payment_pins	reroute_site_ids	crates/engine/src/game/casting_costs.rs:11295:finalize_mana_payment_with_phyrexian_choices:assign
+active_payment_pins	reroute_site_ids	crates/engine/src/game/casting_costs.rs:11552:finalize_mana_payment_with_phyrexian_choices:mut_method:clear
+active_spend_only_on_x_count	authority_status	proposed_p2_seam
+active_spend_only_on_x_count	census_site_count	5
+active_spend_only_on_x_count	classification	proposed_authority
+active_spend_only_on_x_count	command_family	Mana spend/remove
+active_spend_only_on_x_count	command_scopes	Mana spend/remove	exact pending spend-only-on-X count for a recorded spell object and generic pip count.
+active_spend_only_on_x_count	composition_policy	consume or release exact spend-only-on-X counts; never replace the active pair.
+active_spend_only_on_x_count	excluded_clone_site_ids	-
+active_spend_only_on_x_count	excluded_non_gamestate_site_ids	-
+active_spend_only_on_x_count	final_authority	crate::game::mana_payment::apply_resolved_mana_payment_edit (P2, new)
+active_spend_only_on_x_count	owning_module	crates/engine/src/game/mana_payment.rs
+active_spend_only_on_x_count	pause	no
+active_spend_only_on_x_count	phase	16e
+active_spend_only_on_x_count	reachable_site_count	4
+active_spend_only_on_x_count	reroute_site_ids	crates/engine/src/game/casting_costs.rs:13511:finalize_mana_payment_with_resume:assign
+active_spend_only_on_x_count	reroute_site_ids	crates/engine/src/game/casting_costs.rs:13858:finalize_mana_payment_with_resume:assign
+active_spend_only_on_x_count	reroute_site_ids	crates/engine/src/game/casting_costs.rs:13942:finalize_mana_payment_with_phyrexian_choices:assign
+active_spend_only_on_x_count	reroute_site_ids	crates/engine/src/game/casting_costs.rs:14300:finalize_mana_payment_with_phyrexian_choices:assign
+lands_tapped_for_mana	authority_status	proposed_p2_seam
+lands_tapped_for_mana	census_site_count	16
+lands_tapped_for_mana	classification	proposed_authority
+lands_tapped_for_mana	command_family	Mana spend/remove
+lands_tapped_for_mana	command_scopes	Mana spend/remove	exact recorded payer/pip/payment pin or inline mana-trigger binding.
+lands_tapped_for_mana	composition_policy	consume exact pip/payment facts; never reselect a pool unit.
+lands_tapped_for_mana	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1267:filter_state_for_viewer:mut_method:retain
+lands_tapped_for_mana	excluded_non_gamestate_site_ids	-
+lands_tapped_for_mana	final_authority	crate::game::mana_payment::apply_resolved_mana_payment_edit (P2, new)
+lands_tapped_for_mana	owning_module	crates/engine/src/game/mana_payment.rs
+lands_tapped_for_mana	pause	no
+lands_tapped_for_mana	phase	16e
+lands_tapped_for_mana	reachable_site_count	14
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/companion.rs:548:commit_companion_to_hand:mut_method:remove
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/engine.rs:4010:apply_action:mut_method:remove
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/engine.rs:4142:apply_action:mut_method:entry
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/engine.rs:4191:apply_action:mut_method:remove
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/engine.rs:4201:apply_action:mut_method:remove
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/engine.rs:6091:apply_action:mut_method:entry
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/engine.rs:9248:handle_tap_land_for_mana:mut_method:entry
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/engine.rs:9280:handle_tap_land_for_mana:mut_method:entry
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/engine.rs:9365:handle_untap_land_for_mana:mut_method:get_mut
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/engine.rs:9368:handle_untap_land_for_mana:mut_method:remove
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/engine_payment_choices.rs:1406:handle_unless_payment_tap_land_for_mana:mut_method:entry
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/planeswalker.rs:292:handle_activate_loyalty:mut_method:remove
+lands_tapped_for_mana	reroute_site_ids	crates/engine/src/game/planeswalker.rs:468:complete_loyalty_activation:mut_method:remove

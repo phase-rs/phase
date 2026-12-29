@@ -86,7 +86,7 @@ When a teammate finishes implementing, direct them through these steps **in orde
 4. When the teammate finishes fixes, **you spawn another review subagent** (model: opus)
 5. Repeat until the reviewer finds no gaps (max 3 rounds)
 
-**Step 2 — Run verification (prefer Tilt; fall back to direct cargo when Tilt is down — see CLAUDE.md § 'Canonical verification pattern'):**
+**Step 2 — Run verification (prefer Tilt; fall back to direct cargo when Tilt is down — see the `project-reference` skill § 'Verification cadence (risk-scaled)'):**
 > "Run these commands and fix any failures:
 > 1. `cargo fmt --all` (always direct)
 > 2. Verify clippy + tests:

@@ -85,9 +85,7 @@ pub(crate) fn choose_private_library_pile(
     }
     let frame = state.private_library_piles.as_ref()?;
     let recipient = frame.context.controller;
-    let known = engine::game::visibility::privately_looked_at_ids(state, chooser, &|looker| {
-        looker == chooser
-    });
+    let known = engine::game::privately_looked_at_ids(state, chooser, &|looker| looker == chooser);
     const UNKNOWN_CARD_VALUE: f64 = 1.5;
     let face_down: f64 = current
         .pile_a

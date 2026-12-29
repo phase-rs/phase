@@ -1494,8 +1494,9 @@ struct RawActionApplication {
     cast_undo_action: Option<super::engine_casting::CastUndoAction>,
     independent_cast_action: Option<(PlayerId, PlayerId, GameAction)>,
     is_actor_scoped_preference: bool,
-    /// A private standing-preference write whose only public effect is the pass it causes
-    /// (`SetAutoPass`): its boundary publishes a new priority window only when the decision moved.
+    /// An action whose only public effect is the decision it may move: a private
+    /// standing-preference write (`SetAutoPass`), or declining an offer nobody else knows of
+    /// (`MiracleReveal`). Its boundary publishes a new priority window only when the decision moved.
     publishes_window_on_progress_only: bool,
     carries_answer_receipts: bool,
     suppress_auto_pass_once: bool,
@@ -1698,7 +1699,16 @@ fn apply_action_boundary_core(
         && !action.is_submitter_scoped())
     .then(|| super::engine_casting::CastUndoAction::of(&action));
     let is_actor_scoped_preference = action.is_actor_scoped_preference();
-    let publishes_window_on_progress_only = matches!(&action, GameAction::SetAutoPass { .. });
+    // CR 702.94a: the refused offer already opened its window (`advance_priority_window`), and
+    // another number would tell the other players that something was refused.
+    let publishes_window_on_progress_only = matches!(
+        (&state.waiting_for, &action),
+        (_, GameAction::SetAutoPass { .. })
+            | (
+                WaitingFor::MiracleReveal { .. },
+                GameAction::DecideOptionalEffect { accept: false }
+            )
+    );
     let carries_answer_receipts = carries_answer_receipts(&action);
     let touch_submission = match &action {
         GameAction::UnAction {
@@ -3471,11 +3481,18 @@ pub(super) fn finalize_action_rules_state(state: &mut GameState, events: &mut Ve
 
 /// Whether a boundary moved the public priority decision: the coordinates every pass, resolution
 /// or step change rewrites. Private preference state (`auto_pass`, sessions, stops, passing modes)
-/// is deliberately not compared.
+/// is deliberately not compared, and a concealed prompt counts as the Priority shown for it.
 // CR 117.3d: a pass hands priority on; CR 117.4: all-pass resolves the top object or ends the step.
 fn priority_decision_moved(before: &GameState, after: &GameState) -> bool {
-    before.waiting_for != after.waiting_for
-        || before.priority_player != after.priority_player
+    let public_decision =
+        |state: &GameState| match super::visibility::concealed_prompt_for_viewer(state, None) {
+            Some(WaitingFor::Priority { player }) => (
+                WaitingFor::Priority { player },
+                turn_control::authorized_submitter_for_player(state, player),
+            ),
+            _ => (state.waiting_for.clone(), state.priority_player),
+        };
+    public_decision(before) != public_decision(after)
         || before.priority_passes != after.priority_passes
         || before.priority_pass_count != after.priority_pass_count
         || before.phase != after.phase
@@ -4314,6 +4331,12 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
                     super::elimination::DepartureTriggers::ScannedByCaller,
                     &mut result.events,
                 );
+                // CR 702.94a: a player who lost can have left an offer that others wait behind.
+                let next = super::engine_priority::flush_pending_miracle_offer(
+                    state,
+                    state.waiting_for.clone(),
+                );
+                state.set_waiting_for(next);
             }
         }
         // State-based actions can change the offers after the last player left.
@@ -10076,7 +10099,8 @@ fn handle_respond_to_shortcut(
 
 /// CR 701.20a: the cards that `events` showed to every player and that are still the ones
 /// shown, one list per reveal event. `journal_start` is where the action began in the rules
-/// journal, which tells apart the reveals made to one player only.
+/// journal, which tells apart the reveals that must not outlive their own end: those made to
+/// one player only, and those held only while a stack object remains.
 pub(super) fn publicly_revealed(
     state: &GameState,
     events: &[GameEvent],
@@ -10085,17 +10109,21 @@ pub(super) fn publicly_revealed(
     // The journal is truncated at turn boundaries, so an action that
     // auto-advances across a turn leaves `journal_start` past the current end,
     // where `entries_since` yields no this-action controller reveals.
-    let controller_reveals = state
+    let bounded_reveals = state
         .resolved_rules_journal
         .entries_since(journal_start)
         .iter()
         .filter_map(|entry| entry.command.as_ref())
         .filter_map(|command| match command {
             ResolvedRulesCommand::Information(information)
-                if matches!(
-                    information.audience,
-                    ResolvedInformationAudience::Controller(_)
-                ) && matches!(information.edit, ResolvedInformationEdit::Reveal) =>
+                if matches!(information.edit, ResolvedInformationEdit::Reveal)
+                    && (matches!(
+                        information.audience,
+                        ResolvedInformationAudience::Controller(_)
+                    ) || matches!(
+                        information.lifetime,
+                        ResolvedInformationLifetime::UntilStackObjectLeaves { .. }
+                    )) =>
             {
                 Some(&information.occurrences)
             }
@@ -10119,7 +10147,7 @@ pub(super) fn publicly_revealed(
         .map(|occurrences| {
             occurrences
                 .iter()
-                .filter(|occurrence| !controller_reveals.contains(occurrence))
+                .filter(|occurrence| !bounded_reveals.contains(occurrence))
                 .filter_map(|&occurrence| state.disclosure_survivor(occurrence))
                 .collect()
         })
@@ -20362,6 +20390,7 @@ fn apply_non_priority_pass_action(
                 player,
                 object_id,
                 cost,
+                displaced_player,
             },
             GameAction::CastSpellAsMiracle {
                 object_id: action_obj,
@@ -20378,7 +20407,11 @@ fn apply_non_priority_pass_action(
             let source = *object_id;
             let miracle_cost = cost.clone();
 
-            // CR 702.94a: Emit the reveal event.
+            let recipient = super::engine_priority::priority_recipient_after_departure(
+                state,
+                Some(*displaced_player),
+            );
+
             // CR 702.94a: Emit the reveal event.
             let card_name = state
                 .objects
@@ -20421,12 +20454,13 @@ fn apply_non_priority_pass_action(
             };
             super::triggers::push_pending_trigger_to_stack(state, trigger, &mut events);
 
-            // Return to priority so the trigger can be responded to.
-            state.set_waiting_for(WaitingFor::Priority { player: p });
+            // CR 117.5: the trigger is on the stack, "then the player who would
+            // have received priority does so".
+            state.set_waiting_for(WaitingFor::Priority { player: recipient });
             super::engine_priority::run_post_action_pipeline(
                 state,
                 &mut events,
-                &WaitingFor::Priority { player: p },
+                &WaitingFor::Priority { player: recipient },
                 true,
                 false,
             )?
@@ -20438,10 +20472,16 @@ fn apply_non_priority_pass_action(
         // engine_priority) engages and the flush has a chance to pop the next
         // offer.
         (
-            WaitingFor::MiracleReveal { player, .. },
+            WaitingFor::MiracleReveal {
+                displaced_player, ..
+            },
             GameAction::DecideOptionalEffect { accept: false },
         ) => {
-            let p = *player;
+            // CR 117.5: the player who would have received priority does so.
+            let p = super::engine_priority::priority_recipient_after_departure(
+                state,
+                Some(*displaced_player),
+            );
             state.set_waiting_for(WaitingFor::Priority { player: p });
             super::engine_priority::run_post_action_pipeline(
                 state,
@@ -20490,12 +20530,13 @@ fn apply_non_priority_pass_action(
         // CR 702.94a: Miracle cast offer — decline. Resume resolution.
         (
             WaitingFor::CastOffer {
-                player,
                 kind: CastOfferKind::Miracle { .. },
+                ..
             },
             GameAction::DecideOptionalEffect { accept: false },
         ) => {
-            let p = *player;
+            // CR 117.3b + CR 800.4j: the miracle ability has finished resolving.
+            let p = living_priority_seat(state);
             state.set_waiting_for(WaitingFor::Priority { player: p });
             super::engine_priority::run_post_action_pipeline(
                 state,

@@ -20,9 +20,9 @@ use engine::game::public_state::{
     bump_state_revision, finalize_public_state, mark_public_state_all_dirty,
 };
 use engine::game::{
-    create_debug_cards_with_rejection, debug_card_entry_source, load_and_hydrate_decks,
-    rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
-    DebugCardCreateRequest,
+    client_view, create_debug_cards_with_rejection, debug_card_entry_source,
+    load_and_hydrate_decks, rehydrate_game_from_card_db_with_finalization,
+    CardDbRehydrationFinalization, ClientState, DebugCardCreateRequest, Viewer,
 };
 use engine::types::action_rejection::ActionRejection;
 use engine::types::actions::{DebugAction, GameAction};
@@ -50,7 +50,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard};
 use tracing::{info, warn};
 
-use crate::filter::filter_state_for_player;
 use crate::game_log::GameFileCache;
 use crate::persist::{PersistedLobbyMeta, PersistedSession};
 use crate::protocol::{AwaitedSeat, PlayerSlotInfo, ServerErrorCode, ServerMessage};
@@ -2775,7 +2774,7 @@ impl GameSession {
         deck_choice: Option<DeckChoice>,
         display_name: String,
         reservation_token: Option<String>,
-    ) -> Result<(String, GameState), String> {
+    ) -> Result<(String, ClientState), String> {
         self.reject_if_host_away()?;
         self.cleanup_expired_reservations();
         let reservation = match reservation_token.as_deref() {
@@ -2813,8 +2812,9 @@ impl GameSession {
 
         info!(game = %self.game_code, player = ?player_id, seat, "player joined session");
 
-        let filtered = filter_state_for_player(&self.state, player_id);
-        Ok((player_token, filtered))
+        let (projected, _, _) =
+            client_view(&self.state, &[], &[], Viewer::seat(player_id)).into_parts();
+        Ok((player_token, projected))
     }
 
     /// Set the full list of card names on this session for "name a card" validation.
@@ -3362,7 +3362,7 @@ impl SessionManager {
     }
 
     /// The grace-period half of a reconnect. `GameSession::mark_connected` and
-    /// `filter_state_for_player` are the session half.
+    /// `filter_state_for_viewer` are the session half.
     pub fn attempt_reconnect(
         &mut self,
         game_code: &str,
@@ -3539,7 +3539,7 @@ mod tests {
         game_code: &str,
         deck: PlayerDeckPayload,
         deck_choice: Option<DeckChoice>,
-    ) -> Result<(String, GameState), String> {
+    ) -> Result<(String, ClientState), String> {
         join_game_with_name(mgr, game_code, deck, deck_choice, String::new())
     }
 
@@ -3549,7 +3549,7 @@ mod tests {
         deck: PlayerDeckPayload,
         deck_choice: Option<DeckChoice>,
         display_name: String,
-    ) -> Result<(String, GameState), String> {
+    ) -> Result<(String, ClientState), String> {
         let (player_token, filtered) = {
             let mut session = mgr
                 .try_session(game_code)
@@ -3597,7 +3597,10 @@ mod tests {
             crate::reconnect::ReconnectResult::Ok { .. }
             | crate::reconnect::ReconnectResult::NotFound => {
                 session.mark_connected(player);
-                Ok(filter_state_for_player(&session.state, player))
+                Ok(engine::game::filter_state_for_viewer(
+                    &session.state,
+                    player,
+                ))
             }
             crate::reconnect::ReconnectResult::Expired => {
                 Err("Reconnect grace period expired".to_string())
@@ -3819,8 +3822,16 @@ mod tests {
             let id = *session.state.players[0].hand.front().expect("opening hand");
             let key = id.0.to_string();
             let card_id = session.state.objects[&id].card_id;
-            let owner = to_value(filter_state_for_player(&session.state, PlayerId(0))).unwrap();
-            let guest = to_value(filter_state_for_player(&session.state, PlayerId(1))).unwrap();
+            let owner = to_value(engine::game::filter_state_for_viewer(
+                &session.state,
+                PlayerId(0),
+            ))
+            .unwrap();
+            let guest = to_value(engine::game::filter_state_for_viewer(
+                &session.state,
+                PlayerId(1),
+            ))
+            .unwrap();
             let private = &guest["objects"][&key];
             assert!(private.is_object());
             assert_eq!(owner["objects"][&key]["name"], "Forest");
@@ -3869,7 +3880,8 @@ mod tests {
                 .expect("host plays the stamped land");
             assert_eq!(broadcast.objects[&id].zone, Zone::Battlefield);
             for seat in [PlayerId(0), PlayerId(1)] {
-                let wire = to_value(filter_state_for_player(&broadcast, seat)).unwrap();
+                let wire =
+                    to_value(engine::game::filter_state_for_viewer(&broadcast, seat)).unwrap();
                 let public = &wire["objects"][&key];
                 assert_eq!(public["name"], "Forest");
                 assert_eq!(public["card_id"], card_id.0);
@@ -3971,7 +3983,7 @@ mod tests {
         join_game(&mut mgr, &code, make_deck(), None).expect("second seat joins");
 
         let state = mgr.try_session(&code).unwrap().state.clone();
-        let filtered = filter_state_for_player(&state, PlayerId(0));
+        let filtered = engine::game::filter_state_for_viewer(&state, PlayerId(0));
 
         let unbound_reason = InteractionAvailability::Unsupported {
             reason: InteractionReasonCode::AuthorityUnbound,
@@ -5104,13 +5116,13 @@ mod tests {
             WaitingFor::Priority { player: P0 }
         );
 
-        let host_view = filter_state_for_player(&session.state, P0);
+        let host_view = engine::game::filter_state_for_viewer(&session.state, P0);
         assert_eq!(
             host_view.priority_passing_modes,
             HashMap::from([(P0, FullControl)])
         );
         assert!(host_view.priority_passing_returns.is_empty());
-        let guest_view = filter_state_for_player(&session.state, P1);
+        let guest_view = engine::game::filter_state_for_viewer(&session.state, P1);
         assert_eq!(
             guest_view.priority_passing_modes,
             HashMap::from([(P1, AutoPass)])
@@ -5265,7 +5277,11 @@ mod tests {
             session.handle_action(token, pick).unwrap();
         }
         let view = |state: &GameState, seat| {
-            derive_viewer_interaction(state, &filter_state_for_player(state, seat), seat)
+            derive_viewer_interaction(
+                state,
+                &engine::game::filter_state_for_viewer(state, seat),
+                seat,
+            )
         };
         let before = view(&session.state, P1);
         assert!(before.auto_pass_recommended);
@@ -6189,7 +6205,7 @@ mod tests {
             .expect_err("the pre-takeback capability must stay stale after restart");
         assert_eq!(stale_error, "That interaction has already changed.");
 
-        let filtered = filter_state_for_player(&restored.state, first_player);
+        let filtered = engine::game::filter_state_for_viewer(&restored.state, first_player);
         let fresh_submission = match derive_viewer_interaction(
             &restored.state,
             &filtered,
@@ -11011,7 +11027,7 @@ mod tests {
         let state = &mgr.try_session(code).expect("session").state;
         for (player, token, other) in [(PlayerId(0), token0, token1), (PlayerId(1), token1, token0)]
         {
-            let filtered = filter_state_for_player(state, player);
+            let filtered = engine::game::filter_state_for_viewer(state, player);
             let view = derive_viewer_interaction(state, &filtered, player);
             if let InteractionAvailability::ProgressAvailable { witness } = view.availability {
                 return (player, token, other, witness);
@@ -11062,7 +11078,7 @@ mod tests {
 
     /// The engine-issued Pass turn submission `viewer` may send right now.
     fn pass_turn_offer(state: &GameState, viewer: PlayerId) -> Option<InteractionSubmission> {
-        let filtered = filter_state_for_player(state, viewer);
+        let filtered = engine::game::filter_state_for_viewer(state, viewer);
         engine::game::derived_views::derive_filtered_views(state, &filtered, Some(viewer))
             .pass_turn_submission
     }
@@ -11249,7 +11265,7 @@ mod tests {
         bind_interaction_authority(&mut session.state, authority).unwrap();
         let chooser_view = derive_viewer_interaction(
             &session.state,
-            &filter_state_for_player(&session.state, chooser),
+            &engine::game::filter_state_for_viewer(&session.state, chooser),
             chooser,
         );
         assert!(chooser_view.can_submit);
@@ -12986,14 +13002,14 @@ mod tests {
         assert_eq!(slot.slot_kind, InteractionSlotKind::Single);
         let chooser_view = derive_viewer_interaction(
             &session.state,
-            &filter_state_for_player(&session.state, PlayerId(1)),
+            &engine::game::filter_state_for_viewer(&session.state, PlayerId(1)),
             PlayerId(1),
         );
         assert!(chooser_view.can_submit);
         assert!(!chooser_view.opportunities.is_empty());
         let other_view = derive_viewer_interaction(
             &session.state,
-            &filter_state_for_player(&session.state, PlayerId(0)),
+            &engine::game::filter_state_for_viewer(&session.state, PlayerId(0)),
             PlayerId(0),
         );
         assert!(!other_view.can_submit);
@@ -13009,7 +13025,7 @@ mod tests {
             .expect("the chooser elects to play first");
         assert_eq!(session.state.active_interaction_slots.len(), 2);
         for player in [PlayerId(0), PlayerId(1)] {
-            let filtered = filter_state_for_player(&session.state, player);
+            let filtered = engine::game::filter_state_for_viewer(&session.state, player);
             let projection = derive_viewer_interaction(&session.state, &filtered, player);
             assert!(projection.can_submit);
             assert_eq!(projection.opportunities.len(), 1);
@@ -13321,7 +13337,7 @@ mod tests {
             pending.start_game(&db).unwrap();
             let restored = round_trip_through_disk(&pending, &db);
             for session in [&*pending, &restored] {
-                let viewer = filter_state_for_player(&session.state, PlayerId(0));
+                let viewer = engine::game::filter_state_for_viewer(&session.state, PlayerId(0));
                 assert_eq!(*viewer.players[0].sleeve.get(), human_sleeve);
                 assert_eq!(*viewer.players[1].sleeve.get(), bot_sleeve);
             }
@@ -13394,7 +13410,7 @@ mod tests {
             {
                 let mut session = manager.try_session(&code).unwrap();
                 session.start_game(&db).unwrap();
-                let setup = filter_state_for_player(&session.state, PlayerId(1));
+                let setup = engine::game::filter_state_for_viewer(&session.state, PlayerId(1));
                 let setup = serde_json::to_value(setup).unwrap();
                 assert_eq!(
                     setup["players"][1]["sleeve"]["pattern"].as_str(),
@@ -13413,8 +13429,14 @@ mod tests {
                         },
                     )
                     .unwrap();
-                assert_projection(&filter_state_for_player(&session.state, PlayerId(0)));
-                assert_projection(&filter_state_for_player(&session.state, PlayerId(1)));
+                assert_projection(&engine::game::filter_state_for_viewer(
+                    &session.state,
+                    PlayerId(0),
+                ));
+                assert_projection(&engine::game::filter_state_for_viewer(
+                    &session.state,
+                    PlayerId(1),
+                ));
             }
             handle_disconnect(&mut manager, &code, PlayerId(1));
             assert_projection(&handle_reconnect(&mut manager, &code, &guest_token).unwrap());
@@ -13473,7 +13495,7 @@ mod tests {
             for session in [&pending, &restored] {
                 assert_eq!(*session.state.players[0].sleeve.get(), expected);
                 assert_eq!(*session.state.players[1].sleeve.get(), expected);
-                let viewer = filter_state_for_player(&session.state, PlayerId(0));
+                let viewer = engine::game::filter_state_for_viewer(&session.state, PlayerId(0));
                 assert_eq!(*viewer.players[1].sleeve.get(), expected);
             }
         }

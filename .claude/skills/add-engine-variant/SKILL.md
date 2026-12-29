@@ -94,7 +94,7 @@ NOT at:
 
 **Examples of category errors to refuse:**
 
-- `Life { target: {Self, Opponent, Creature}, type: {Total, Remaining} }` — conflates CR 119 (player life) with CR 120 (damage marked) and CR 209 (toughness). Three rule sections, three different runtime resolvers. Refuse.
+- `Life { target: {Self, Opponent, Creature}, type: {Total, Remaining} }` — conflates CR 119 (player life) with CR 120 (damage marked) and CR 208 (toughness). Three rule sections, three different runtime resolvers. Refuse.
 - `ZoneCount { subject: {Player, Creature, Spell}, zone: ZoneRef }` — subjects belong to different scopes (game-wide for Player, battlefield for Creature, stack for Spell). The unification belongs at `TargetFilter`, not here. Refuse.
 
 **Stage 3 verdicts:**
@@ -112,7 +112,7 @@ If you've made it through all three stages with EXTEND_OK / WITHIN_SECTION verdi
 
 3. **Classify the variant in the fail-closed ability-scan walker.** If the enum is traversed by `crates/engine/src/game/ability_scan.rs` (the C0 classifier: `Effect`, `QuantityRef`, `QuantityExpr`, `TargetFilter`, `TriggerCondition`, `StaticCondition`, `ReplacementCondition`, `AbilityCondition`, `Duration`, `PlayerFilter`, `ObjectScope`, `ControllerRef`, and their sub-enums), a NEW *variant* fails to compile there (exhaustive, no `_` fallback) — add an explicit per-axis classification arm. A NEW *field on an EXISTING variant* is only caught if that variant's arm destructures without `..`: NONE arms and projected-resource (axis-3) arms already do (compiler-enforced), but CONSERVATIVE arms keep `..`. So if you add a read-bearing field to a variant the walker classifies as CONSERVATIVE, promote its arm to an explicit destructure and classify the field on every axis. The growing-cascade detector's soundness rests on axis 3, so a silently-dropped projected-resource read is a false combo-win.
 
-   The same discipline applies to the walker's **resolution-time choice classifier** (`effect_resolution_choice_freedom` / `ability_resolution_choice_freedom` in `crates/engine/src/game/ability_scan.rs`, consumed by `analysis::resource::loop_states_cover_modulo_growth` item 6): a NEW `Effect` variant fails to compile there until classified. The default classification is `MayPrompt` (fail-closed — an unproven claim only costs a false-negative cover rejection). Classifying a variant as choice-free (`FreeUnlessLifeReplacements`, or any future `Free`-class verdict) is a SOUNDNESS claim — "resolving can never enter a non-priority `WaitingFor`, for ANY state" — and requires (a) a resolver trace cited in the arm's comment (file:line of the handler in `game/effects/` proving no `WaitingFor` raise on any path, including replacement-pipeline calls such as `replace_event`'s `NeedsChoice`), (b) destructuring the arm without `..` so a future field forces re-audit, and (c) updating the pinned guard test (`resolution_choice_verdicts_are_exactly_pinned`). A new field on a `MayPrompt`-classified variant needs no action (`{ .. }` arms are already fail-closed).
+   Whether resolving the ability can prompt is answered separately, by `ability_resolution_choice_freedom` in `crates/engine/src/game/resolution_prompt.rs`. A new `Effect` variant does not compile until it is listed there. Put it in the `MayPrompt` group unless you can show, from the handler, that it never prompts for any state.
 
    The same discipline applies a THIRD time to the **read/write conflict profiler** (`crates/engine/src/game/ability_rw.rs` — `ability_rw_profile` / `trigger_condition_rw_profile`, consumed by `game::triggers` legacy-path ordering, CR 603.3b): a NEW variant on any traversed enum fails to compile there until classified (exhaustive, no `_` fallback), and a NEW read/write-bearing field on an existing variant is caught only where the arm destructures without `..` — precise arms bind ALL payload fields (the module's binding mandate), but maximal-conservative arms keep `{ .. }`. If you add a read- or write-bearing field to a variant the profiler classifies precisely, classify it in BOTH `ability_scan.rs` (per-axis) AND `ability_rw.rs` (kind+scope read/write profile). An elided read in the profiler is fail-OPEN for the same-event ordering gate (a missed conflict auto-orders an order-dependent group — CR 603.3b unsoundness), so this is a soundness obligation, not bookkeeping.
 
@@ -126,7 +126,9 @@ If you've made it through all three stages with EXTEND_OK / WITHIN_SECTION verdi
 
 6. **Concurrency contract.** Engine extensions ship in a separate PR before the converter PR depending on them, OR in one paired commit if the work is done by a single agent. No half-extensions.
 
-7. **Serialized-surface audit.** Before implementation is complete, determine whether the enum appears in game state, `GameAction`, `WaitingFor`, card-data export, AI/community scenario fixtures, saved test fixtures, client adapter types, or any wire-visible protocol. If yes, add the required serde defaults, migration / compatibility path, regenerated fixture, or protocol version bump. Include a test or CI evidence that existing repo-owned serialized data still loads. If protocol-visible, bump the wire contract or prove no serialized shape changed.
+7. **Spell-cost table.** A new `AbilityCost` variant needs a row in `spell_cost_support` (`game/cost_payability.rs`).
+
+8. **Serialized-surface audit.** Before implementation is complete, determine whether the enum appears in game state, `GameAction`, `WaitingFor`, card-data export, AI/community scenario fixtures, saved test fixtures, client adapter types, or any wire-visible protocol. If yes, add the required serde defaults, migration / compatibility path, regenerated fixture, or protocol version bump. Include a test or CI evidence that existing repo-owned serialized data still loads. If protocol-visible, bump the wire contract or prove no serialized shape changed.
 
 ## Anti-patterns this skill prevents
 
@@ -150,7 +152,6 @@ Refusing is the correct outcome when any stage fails. Coverage waits, architectu
 ## Related artifacts
 
 - Workspace `CLAUDE.md` — "Parameterize, don't proliferate" principle (the policy this skill enforces)
-- Memory note `feedback_parameterize_dont_proliferate.md` — user directive recording this as a hard rule
 
 ## Inputs / outputs
 

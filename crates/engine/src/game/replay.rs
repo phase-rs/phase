@@ -21,14 +21,15 @@ use crate::game::engine_payment_choices::draw_payment_is_parked;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::departed_choice_sits_in_surviving_work;
 use crate::types::ability::{
-    AbilityCondition, AbilityDefinition, AbilityProvenance, AbilityTag, CharacteristicSetRef,
-    ChoiceType, Comparator, ContinuousModification, Effect, EffectKind, PlayerScope, QuantityExpr,
-    QuantityRef, ResolvedAbility, TargetRef,
+    AbilityCondition, AbilityCost, AbilityDefinition, AbilityProvenance, AbilityTag,
+    AdditionalCost, CharacteristicSetRef, ChoiceType, Comparator, ContinuousModification, Effect,
+    EffectKind, PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TapCreaturesSelectionMode,
+    TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
-    ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
+    ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState, PayCostKind,
     PendingCounterPostAction, PriorityPassingMode, StoredFaceCleanupRules, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
@@ -43,15 +44,19 @@ use crate::types::replay::{
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
     OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
-    STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
-    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
+    SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    STORED_FACE_CLEANUP_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
 use crate::types::zones::Zone;
 
-use super::casting::activated_ability_definitions;
+use super::casting::{activated_ability_definitions, effective_spell_keywords};
+use super::coverage::{
+    keyword_spell_cost, permission_spell_cost, spell_cost_gap, static_spell_cost,
+};
 use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
@@ -61,10 +66,13 @@ use super::effects::flip_coin::pays_wins_together;
 use super::effects::token::is_intrinsic_equip_grant;
 use super::engine::{
     apply, apply_interaction, apply_verified_ai_priority_pass, divides_among_cast_targets,
-    pre_owned_pass_reads_differently, priority_window_holder, resolution_waits_on_a_losing_chooser,
-    resolve_all_ready_access, resolve_all_ready_prefix, start_game, start_game_winner_plays_first,
-    start_game_with_starting_player, EngineError, ResolveAllReadyAccess,
+    living_priority_seat, pre_owned_pass_reads_differently, priority_window_holder,
+    resolution_waits_on_a_losing_chooser, resolve_all_ready_access, resolve_all_ready_prefix,
+    start_game, start_game_winner_plays_first, start_game_with_starting_player, EngineError,
+    ResolveAllReadyAccess,
 };
+use super::engine_priority::priority_recipient_after_departure;
+use super::functioning_abilities::game_active_statics;
 use super::game_object::GameObject;
 use super::match_flow::game_on_board;
 use super::trigger_index::keys_from_trigger_def;
@@ -434,6 +442,16 @@ impl ReplayPlayer {
         {
             admit_recorded_pass(self.log.format_version, &state, recorded)?;
             reject_pre_equip_numbering_activation(self.log.format_version, &state, recorded)?;
+            reject_pre_displaced_priority_miracle_answer(
+                self.log.format_version,
+                &state,
+                recorded,
+            )?;
+            let spells_before = SpellCostStepContext::capture(
+                self.log.format_version,
+                &state,
+                Some(&recorded.action),
+            );
             let game_before = game_on_board(&state);
             let first_strike_done_before = state
                 .combat
@@ -448,6 +466,7 @@ impl ReplayPlayer {
             let answers_counted_number = answers_a_counted_number(&state, &recorded.action);
             let choice_in_surviving_work_before =
                 concedes_inside_surviving_work(&state, &recorded.action);
+            let miracle_window_before = open_miracle_window(&state);
             let targetless_rerun = TargetlessRerun::capture(self.log.format_version, &state);
             let divides_during_resolution = state
                 .resolving_stack_entry
@@ -455,11 +474,16 @@ impl ReplayPlayer {
                 .filter(|_| divides_among_cast_targets(&state))
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
-            let applied =
-                apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
-                    index: recorded.seq,
-                    message: e.to_string(),
-                })?;
+            let applied = apply_recorded(&mut state, recorded);
+            let applied = applied.map_err(|e| {
+                spells_before
+                    .as_ref()
+                    .and_then(|before| before.refuse_failed_step(&state, recorded.seq))
+                    .unwrap_or_else(|| ReplayError::Desync {
+                        index: recorded.seq,
+                        message: e.to_string(),
+                    })
+            })?;
             // Earlier recordings dropped these decks at restart, which also
             // changed the starting object IDs and RNG position for that game.
             if recorded_without_supplementary_restart
@@ -548,6 +572,13 @@ impl ReplayPlayer {
                 &state,
                 recorded.seq,
             )?;
+            reject_pre_spell_cost_recording(spells_before, &state, &applied.events, recorded.seq)?;
+            reject_pre_displaced_priority_departure(
+                self.log.format_version,
+                miracle_window_before,
+                &state,
+                recorded.seq,
+            )?;
             reject_pre_resolution_loss_timing_choice(
                 self.log.format_version,
                 &state,
@@ -578,11 +609,20 @@ impl ReplayPlayer {
                 }
                 let boundary_before = ExploreStepContext::capture(self.log.format_version, &state);
                 let flips_before = FlipStepContext::capture(&state);
+                let spells_before =
+                    SpellCostStepContext::capture(self.log.format_version, &state, None);
                 let targetless_rerun = TargetlessRerun::capture(self.log.format_version, &state);
                 let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
-                    .map_err(|error| ReplayError::Desync {
-                        index: recorded.seq,
-                        message: format!("Resolve All boundary is not reproducible: {error}"),
+                    .map_err(|error| {
+                        spells_before
+                            .as_ref()
+                            .and_then(|before| before.refuse_failed_step(&state, recorded.seq))
+                            .unwrap_or_else(|| ReplayError::Desync {
+                                index: recorded.seq,
+                                message: format!(
+                                    "Resolve All boundary is not reproducible: {error}"
+                                ),
+                            })
                     })?;
                 reject_pre_exile_card_copy_recording(
                     self.log.format_version,
@@ -617,6 +657,12 @@ impl ReplayPlayer {
                     self.log.format_version,
                     loses_inside_a_substitute(&state, &fast_forward.events),
                     &state,
+                    recorded.seq,
+                )?;
+                reject_pre_spell_cost_recording(
+                    spells_before,
+                    &state,
+                    &fast_forward.events,
                     recorded.seq,
                 )?;
                 reject_pre_resolution_loss_timing_choice(
@@ -1976,6 +2022,285 @@ fn reject_pre_face_only_coin_recording(
                  a face-only coin flip was treated as a win or loss"
             ),
         });
+    }
+    Ok(())
+}
+
+/// CR 117.5 + CR 117.3b + CR 702.94a: before
+/// `SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION` priority went to the player who answered a
+/// miracle prompt. An accepted or refused reveal now gives it to the player the prompt displaced,
+/// and a refused cast offer to the active player. Those answers are refused where that is another
+/// player. An accepted cast offer is unchanged.
+fn reject_pre_displaced_priority_miracle_answer(
+    format_version: Option<u32>,
+    state: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    if format_version
+        .is_none_or(|version| version >= SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION)
+    {
+        return Ok(());
+    }
+    let moved = match (&state.waiting_for, &recorded.action) {
+        (
+            WaitingFor::MiracleReveal {
+                player,
+                displaced_player,
+                ..
+            },
+            GameAction::CastSpellAsMiracle { .. }
+            | GameAction::DecideOptionalEffect { accept: false },
+        ) => priority_recipient_after_departure(state, Some(*displaced_player)) != *player,
+        (
+            WaitingFor::CastOffer {
+                player,
+                kind: CastOfferKind::Miracle { .. },
+            },
+            GameAction::DecideOptionalEffect { accept: false },
+        ) => living_priority_seat(state) != *player,
+        _ => false,
+    };
+    if moved {
+        return Err(displaced_priority_refusal(recorded.seq));
+    }
+    Ok(())
+}
+
+fn displaced_priority_refusal(index: u32) -> ReplayError {
+    ReplayError::Desync {
+        index,
+        message: format!(
+            "recording predates replay format version \
+             {SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION}: priority after this miracle \
+             prompt went to another player than it does now (CR 117.5, CR 117.3b)"
+        ),
+    }
+}
+
+/// The player with an open miracle reveal, and the player it displaced.
+fn open_miracle_window(state: &GameState) -> Option<(PlayerId, PlayerId)> {
+    match state.waiting_for {
+        WaitingFor::MiracleReveal {
+            player,
+            displaced_player,
+            ..
+        } => Some((player, displaced_player)),
+        _ => None,
+    }
+}
+
+/// CR 117.5 + CR 702.94a: when a player with an open miracle reveal left the game, formats before
+/// `SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION` gave priority to the next seat, before any
+/// other offer. `window` is from before the step, and `state` is the game after it.
+fn reject_pre_displaced_priority_departure(
+    format_version: Option<u32>,
+    window: Option<(PlayerId, PlayerId)>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    let Some((player, displaced_player)) = window else {
+        return Ok(());
+    };
+    if players::is_alive(state, player) {
+        return Ok(());
+    }
+    let moved = match state.waiting_for {
+        WaitingFor::GameOver { .. } => false,
+        WaitingFor::MiracleReveal { .. } => true,
+        _ => {
+            priority_recipient_after_departure(state, Some(displaced_player))
+                != players::next_player(state, player)
+        }
+    };
+    if moved
+        && format_version
+            .is_some_and(|version| version < SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION)
+    {
+        return Err(displaced_priority_refusal(index));
+    }
+    Ok(())
+}
+
+/// CR 601.2h: whether `cost`, or a branch of it, has no payment in this engine.
+fn has_no_payment(cost: &AbilityCost) -> bool {
+    spell_cost_gap(cost).is_some()
+}
+
+/// Whether `cost` puts counters on a creature, which older formats skipped.
+fn puts_a_counter(cost: &AbilityCost) -> bool {
+    let mut found = false;
+    cost.for_each_cost_node(&mut |node| {
+        found |= node.counters_on_chosen_permanent_cost().is_some();
+    });
+    found
+}
+
+/// Whether casting `spell` can ask for a cost that `matches`: one of the card's own costs, of
+/// its casting permissions or keywords, or of a static on it or in play.
+fn spell_may_ask(state: &GameState, spell: ObjectId, matches: fn(&AbilityCost) -> bool) -> bool {
+    let Some(object) = state.objects.get(&spell) else {
+        return false;
+    };
+    let additional = match &object.additional_cost {
+        None => &[],
+        Some(AdditionalCost::Optional { cost, .. } | AdditionalCost::Required(cost)) => {
+            std::slice::from_ref(cost)
+        }
+        Some(AdditionalCost::Kicker { costs, .. } | AdditionalCost::Choice(costs)) => {
+            costs.as_slice()
+        }
+    };
+    additional
+        .iter()
+        .chain(
+            object
+                .casting_options
+                .iter()
+                .filter_map(|option| option.cost.as_ref()),
+        )
+        .chain(
+            object
+                .casting_permissions
+                .iter()
+                .filter_map(permission_spell_cost),
+        )
+        .chain(
+            object
+                .static_definitions
+                .iter_all()
+                .chain(game_active_statics(state).map(|(_, definition)| definition))
+                .filter_map(|definition| static_spell_cost(&definition.mode)),
+        )
+        .any(matches)
+        || effective_spell_keywords(state, object.controller, spell)
+            .iter()
+            .filter_map(keyword_spell_cost)
+            .any(|(_, cost)| matches(cost))
+}
+
+/// The spell whose cast is in progress, if any.
+fn spell_being_cast(state: &GameState) -> Option<ObjectId> {
+    state
+        .pending_cast
+        .as_deref()
+        .or_else(|| state.waiting_for.pending_cast_ref())
+        .filter(|pending| pending.activation_ability_index.is_none())
+        .map(|pending| pending.object_id)
+}
+
+/// The pre-step facts the spell-cost checks read, captured only for a recording older than
+/// `SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION`.
+struct SpellCostStepContext {
+    /// The spells the step casts or goes on casting.
+    spells: Vec<ObjectId>,
+    cancels: bool,
+}
+
+impl SpellCostStepContext {
+    /// `action` is `None` for a Resolve All boundary.
+    fn capture(
+        format_version: Option<u32>,
+        state: &GameState,
+        action: Option<&GameAction>,
+    ) -> Option<Self> {
+        format_version
+            .filter(|version| *version < SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION)?;
+        let announced = action
+            .filter(|action| {
+                matches!(
+                    action,
+                    GameAction::CastSpell { .. }
+                        | GameAction::CastSpellAsSneak { .. }
+                        | GameAction::CastSpellAsWebSlinging { .. }
+                        | GameAction::CastSpellForFree { .. }
+                        | GameAction::CastSpellAsMiracle { .. }
+                        | GameAction::CastSpellAsMadness { .. }
+                )
+            })
+            .and_then(GameAction::source_object);
+        Some(Self {
+            spells: announced
+                .into_iter()
+                .chain(spell_being_cast(state))
+                .collect(),
+            cancels: matches!(action, Some(GameAction::CancelCast)),
+        })
+    }
+
+    /// CR 601.2h: the refusal to report instead of the engine's error, for a step it could not
+    /// apply: a cast with a changed cost, or the answer to a cast offer that is no longer made
+    /// for a card whose required cost has no payment.
+    fn refuse_failed_step(&self, state: &GameState, index: u32) -> Option<ReplayError> {
+        let changed_cast = self.spells.iter().any(|&spell| {
+            spell_may_ask(state, spell, has_no_payment)
+                || spell_may_ask(state, spell, puts_a_counter)
+        });
+        let offer_withheld = state.objects.values().any(|object| {
+            matches!(&object.additional_cost, Some(AdditionalCost::Required(cost)) if has_no_payment(cost))
+        });
+        (changed_cast || offer_withheld).then(|| spell_cost_refusal(index))
+    }
+}
+
+fn spell_cost_refusal(index: u32) -> ReplayError {
+    ReplayError::Desync {
+        index,
+        message: format!(
+            "recording predates replay format version \
+             {SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION}: it skipped a spell cost that the \
+             engine now asks for, or cannot pay (CR 601.2h)"
+        ),
+    }
+}
+
+/// CR 601.2h + CR 118.3: a recording made before
+/// `SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION` finished a cast without its counter cost,
+/// or without a cost that has no payment. The step is refused if it opens a counter or
+/// any-number tap payment,
+/// reverses a cast with a counter cost (no creature can take the counter), or casts a card
+/// with a cost that has no payment. An optional such cost is no longer offered and a required
+/// one can't be cast, so the rest of the recording would not fit.
+fn reject_pre_spell_cost_recording(
+    before: Option<SpellCostStepContext>,
+    state: &GameState,
+    events: &[GameEvent],
+    index: u32,
+) -> Result<(), ReplayError> {
+    let Some(before) = before else {
+        return Ok(());
+    };
+    let opens_new_payment = matches!(
+        state.waiting_for,
+        WaitingFor::PayCost {
+            kind: PayCostKind::PutCounters { .. }
+                | PayCostKind::TapCreatures {
+                    mode: TapCreaturesSelectionMode::AnyNumber,
+                    ..
+                },
+            ..
+        }
+    );
+    let unpayable = before
+        .spells
+        .iter()
+        .copied()
+        .chain(spell_being_cast(state))
+        .chain(events.iter().filter_map(|event| match event {
+            GameEvent::SpellCast { object_id, .. }
+            | GameEvent::SpellCastCancelled { object_id, .. } => Some(*object_id),
+            _ => None,
+        }))
+        .any(|spell| spell_may_ask(state, spell, has_no_payment));
+    let counter_cast_reversed = !before.cancels
+        && events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::SpellCastCancelled { object_id, .. }
+                    if spell_may_ask(state, *object_id, puts_a_counter)
+            )
+        });
+    if opens_new_payment || unpayable || counter_cast_reversed {
+        return Err(spell_cost_refusal(index));
     }
     Ok(())
 }
@@ -7453,6 +7778,331 @@ mod tests {
         ];
         for recording in &recordings {
             recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+        }
+    }
+
+    const LETHAL_STING: &str = "As an additional cost to cast this spell, put a -1/-1 counter on a creature you control.\nDestroy target creature.";
+    const BURN_AT_THE_STAKE: &str = "As an additional cost to cast this spell, tap any number of untapped creatures you control.\nBurn at the Stake deals damage to any target equal to three times the number of creatures tapped this way.";
+    const PROCESSOR_ASSAULT: &str = "Devoid (This card has no color.)\nAs an additional cost to cast this spell, put a card an opponent owns from exile into that player's graveyard.\nProcessor Assault deals 5 damage to target creature.";
+    const SHOCK: &str = "Shock deals 2 damage to any target.";
+    /// The first format with these rules, and the last one without them.
+    const CURRENT: u32 = SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION;
+    const OLDER: u32 = CURRENT - 1;
+    const THUNDEROUS_WRATH: &str = "Thunderous Wrath deals 5 damage to any target.\nMiracle {R} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)";
+    const VISION_SKEINS: &str = "Each player draws two cards.";
+    const REACH_THROUGH_MISTS: &str = "Draw a card.";
+
+    /// P0 holds `name` with mana to spare, beside `own` Grizzly Bears, against one of P1's.
+    /// Returns the state, the spell and P1's creature.
+    fn holding_spell(name: &str, text: &str, own: usize) -> (GameState, ObjectId, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..own {
+            scenario.add_creature(PlayerId(0), "Grizzly Bears", 2, 2);
+        }
+        let victim = scenario
+            .add_creature(PlayerId(1), "Grizzly Bears", 2, 2)
+            .id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), name, false, text)
+            .id();
+        let state = scenario.build().state().clone();
+        (state, spell, victim)
+    }
+
+    fn cast_of(state: &GameState, spell: ObjectId) -> GameAction {
+        GameAction::CastSpell {
+            object_id: spell,
+            card_id: state.objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: Default::default(),
+        }
+    }
+
+    fn target(id: ObjectId) -> GameAction {
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(id)),
+        }
+    }
+
+    #[track_caller]
+    fn assert_refused(result: Result<GameState, ReplayError>, step: u32) {
+        assert!(
+            matches!(&result, Err(ReplayError::Desync { index, message })
+            if *index == step && message.contains(&format!(
+                "replay format version {CURRENT}"
+            ))),
+            "{result:?}"
+        );
+    }
+
+    /// CR 601.2g + CR 601.2h: an older recording is refused at the step that asks which
+    /// creature gets Lethal Sting's counter.
+    #[test]
+    fn an_older_counter_cost_is_refused_where_it_is_asked() {
+        let (start, sting, victim) = holding_spell("Lethal Sting", LETHAL_STING, 2);
+        let own = *start
+            .battlefield
+            .iter()
+            .find(|id| start.objects[id].controller == PlayerId(0))
+            .expect("P0's creature");
+        let p0 = PlayerId(0);
+        let (live, log) = record_steps(
+            &start,
+            &[
+                (p0, cast_of(&start, sting)),
+                (p0, target(victim)),
+                (p0, GameAction::SelectCards { cards: vec![own] }),
+            ],
+        );
+        assert_refused(replay_at(&start, &log, OLDER), 1);
+        assert_eq!(replay_at(&start, &log, CURRENT).expect("replays"), live);
+    }
+
+    /// CR 118.3 + CR 601.2h: with no creature for the counter the older engine cast Lethal
+    /// Sting at P1's only creature anyway and recorded the pass that followed.
+    #[test]
+    fn an_older_counter_cost_nothing_can_pay_is_refused() {
+        let (start, sting, _) = holding_spell("Lethal Sting", LETHAL_STING, 0);
+        let p0 = PlayerId(0);
+        let mut log = ReplayLog::new(two_player_header(start.rng_seed));
+        log.push_action(p0, cast_of(&start, sting));
+        log.push_action(p0, GameAction::PassPriority);
+        assert_refused(replay_at(&start, &log, OLDER), 0);
+    }
+
+    /// CR 601.2g + CR 601.2h: an older recording is refused at the step that asks which
+    /// creatures are tapped for Burn at the Stake.
+    #[test]
+    fn an_older_any_number_tap_cost_is_refused_where_it_is_asked() {
+        let (start, burn, victim) = holding_spell("Burn at the Stake", BURN_AT_THE_STAKE, 1);
+        let p0 = PlayerId(0);
+        let (live, log) = record_steps(
+            &start,
+            &[
+                (p0, cast_of(&start, burn)),
+                (p0, target(victim)),
+                (p0, GameAction::SelectCards { cards: vec![] }),
+            ],
+        );
+        assert_refused(replay_at(&start, &log, OLDER), 1);
+        assert_eq!(replay_at(&start, &log, CURRENT).expect("replays"), live);
+    }
+
+    /// CR 601.2h: Processor Assault's cost has no payment, so it can no longer be cast.
+    #[test]
+    fn an_older_cast_of_a_cost_without_payment_is_refused() {
+        let (start, assault, victim) = holding_spell("Processor Assault", PROCESSOR_ASSAULT, 1);
+        let p0 = PlayerId(0);
+        let mut log = ReplayLog::new(two_player_header(start.rng_seed));
+        log.push_action(p0, cast_of(&start, assault));
+        log.push_action(p0, target(victim));
+        assert_refused(replay_at(&start, &log, OLDER), 0);
+    }
+
+    #[test]
+    fn an_older_cast_without_a_changed_cost_replays() {
+        let (start, shock, victim) = holding_spell("Shock", SHOCK, 1);
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let (live, log) = record_steps(
+            &start,
+            &[
+                (p0, cast_of(&start, shock)),
+                (p0, target(victim)),
+                (p0, GameAction::PassPriority),
+                (p1, GameAction::PassPriority),
+            ],
+        );
+        assert_eq!(live.objects[&victim].zone, Zone::Graveyard, "reach");
+        assert_eq!(replay_at(&start, &log, OLDER).expect("replays"), live);
+    }
+
+    /// P0 casts `cantrip`, and the miracle reveal prompt of `drawer`'s Thunderous Wrath is
+    /// open.
+    fn at_miracle_reveal(seats: u8, cantrip: &str, text: &str, drawer: PlayerId) -> GameState {
+        let mut scenario = GameScenario::new_n_player(seats, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for seat in (0..seats).map(PlayerId) {
+            scenario.with_library_top(seat, &["Island", "Forest", "Swamp"]);
+        }
+        scenario.add_basic_land(drawer, crate::types::mana::ManaColor::Red);
+        scenario
+            .add_spell_to_library_top(drawer, "Thunderous Wrath", true)
+            .from_oracle_text_with_keywords(&["Miracle"], THUNDEROUS_WRATH);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), cantrip, true, text)
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(spell).free_cast().commit();
+        while let Some((_, pass)) = next_priority_pass(runner.state()) {
+            runner.act(pass).expect("a legal pass");
+        }
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::MiracleReveal { player, .. } if player == drawer
+            ),
+            "reach: {:?}",
+            runner.state().waiting_for
+        );
+        runner.state().clone()
+    }
+
+    fn miracle_cast(state: &GameState) -> GameAction {
+        let object_id = match &state.waiting_for {
+            WaitingFor::MiracleReveal { object_id, .. }
+            | WaitingFor::CastOffer {
+                kind: CastOfferKind::Miracle { object_id, .. },
+                ..
+            } => *object_id,
+            other => panic!("no miracle prompt: {other:?}"),
+        };
+        GameAction::CastSpellAsMiracle {
+            object_id,
+            card_id: state.objects[&object_id].card_id,
+            payment_mode: Default::default(),
+        }
+    }
+
+    const REFUSE: GameAction = GameAction::DecideOptionalEffect { accept: false };
+
+    /// The state at P1's miracle cast offer on P0's turn.
+    fn at_miracle_cast_offer() -> GameState {
+        let mut state = at_miracle_reveal(2, "Vision Skeins", VISION_SKEINS, PlayerId(1));
+        let reveal = miracle_cast(&state);
+        apply(&mut state, PlayerId(1), reveal).expect("reveal");
+        while let Some((actor, pass)) = next_priority_pass(&state) {
+            apply(&mut state, actor, pass).expect("a legal pass");
+        }
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::CastOffer {
+                    kind: CastOfferKind::Miracle { .. },
+                    ..
+                }
+            ),
+            "reach: {:?}",
+            state.waiting_for
+        );
+        state
+    }
+
+    /// CR 117.5 + CR 117.3b + CR 702.94a: P1 answers a miracle prompt on P0's turn. An older
+    /// recording gave P1 priority, so it is refused at each of the three answers.
+    #[test]
+    fn an_older_miracle_answer_that_moves_priority_is_refused() {
+        let reveal = at_miracle_reveal(2, "Vision Skeins", VISION_SKEINS, PlayerId(1));
+        let offer = at_miracle_cast_offer();
+        for (start, answer) in [
+            (&reveal, miracle_cast(&reveal)),
+            (&reveal, REFUSE),
+            (&offer, REFUSE),
+        ] {
+            let (live, log) = record_steps(start, &[(PlayerId(1), answer)]);
+            assert_refused(replay_at(start, &log, OLDER), 0);
+            assert_eq!(replay_at(start, &log, CURRENT).expect("replays"), live);
+        }
+    }
+
+    /// CR 117.5: on P0's turn, a player with an open reveal concedes. An older recording gave
+    /// priority to the next player, which is P2 after P1 and P0 after P2.
+    #[test]
+    fn an_older_concession_at_a_miracle_reveal_is_refused_when_priority_moves() {
+        for (drawer, moves) in [(PlayerId(1), true), (PlayerId(2), false)] {
+            let start = at_miracle_reveal(3, "Vision Skeins", VISION_SKEINS, drawer);
+            let concede = GameAction::Concede { player_id: drawer };
+            let (live, log) = record_steps(&start, &[(drawer, concede)]);
+            assert_eq!(
+                live.waiting_for,
+                WaitingFor::Priority {
+                    player: PlayerId(0)
+                }
+            );
+            assert_eq!(replay_at(&start, &log, CURRENT).expect("replays"), live);
+            if moves {
+                assert_refused(replay_at(&start, &log, OLDER), 0);
+            } else {
+                assert_eq!(replay_at(&start, &log, OLDER).expect("replays"), live);
+            }
+        }
+    }
+
+    /// CR 800.4j: Aeon Engine reversed the turn order, and P0 concedes at the offer for their own
+    /// draw. Priority passes to P2; an older recording gave it to P1, the next seat.
+    #[test]
+    fn an_older_concession_in_reversed_turn_order_is_refused() {
+        let drawer = PlayerId(0);
+        let mut start = at_miracle_reveal(3, "Reach Through Mists", REACH_THROUGH_MISTS, drawer);
+        start.turn_direction = crate::types::phase::TurnDirection::Reversed;
+        let concede = GameAction::Concede { player_id: drawer };
+        let (live, log) = record_steps(&start, &[(drawer, concede)]);
+        assert_eq!(
+            live.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(2)
+            }
+        );
+        assert_eq!(replay_at(&start, &log, CURRENT).expect("replays"), live);
+        assert_refused(replay_at(&start, &log, OLDER), 0);
+    }
+
+    /// CR 800.4j: the active player has left, so priority goes where an older recording sent it.
+    #[test]
+    fn an_older_miracle_prompt_after_the_active_player_left_replays() {
+        let (active, drawer) = (PlayerId(0), PlayerId(1));
+        let concede = |player_id| (player_id, GameAction::Concede { player_id });
+        let start = at_miracle_reveal(4, "Vision Skeins", VISION_SKEINS, drawer);
+        let (live, log) = record_steps(&start, &[concede(active), concede(drawer)]);
+        assert_eq!(
+            live.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(2)
+            }
+        );
+        assert_eq!(replay_at(&start, &log, OLDER).expect("replays"), live);
+
+        let mut offer = at_miracle_reveal(3, "Vision Skeins", VISION_SKEINS, drawer);
+        let reveal = miracle_cast(&offer);
+        apply(&mut offer, drawer, reveal).expect("reveal");
+        apply(
+            &mut offer,
+            active,
+            GameAction::Concede { player_id: active },
+        )
+        .expect("concede");
+        while let Some((actor, pass)) = next_priority_pass(&offer) {
+            apply(&mut offer, actor, pass).expect("a legal pass");
+        }
+        assert!(
+            matches!(
+                offer.waiting_for,
+                WaitingFor::CastOffer {
+                    kind: CastOfferKind::Miracle { .. },
+                    ..
+                }
+            ),
+            "reach: {:?}",
+            offer.waiting_for
+        );
+        let (live, log) = record_steps(&offer, &[(drawer, REFUSE)]);
+        assert_eq!(live.waiting_for, WaitingFor::Priority { player: drawer });
+        assert_eq!(replay_at(&offer, &log, OLDER).expect("replays"), live);
+    }
+
+    /// The answerer is the player who would have had priority anyway, or the offer is taken.
+    #[test]
+    fn an_older_miracle_answer_that_keeps_priority_replays() {
+        let own_draw =
+            at_miracle_reveal(2, "Reach Through Mists", REACH_THROUGH_MISTS, PlayerId(0));
+        let offer = at_miracle_cast_offer();
+        for (start, actor, answer) in [
+            (&own_draw, PlayerId(0), miracle_cast(&own_draw)),
+            (&own_draw, PlayerId(0), REFUSE),
+            (&offer, PlayerId(1), miracle_cast(&offer)),
+        ] {
+            let (live, log) = record_steps(start, &[(actor, answer)]);
+            assert_eq!(replay_at(start, &log, OLDER).expect("replays"), live);
         }
     }
 }

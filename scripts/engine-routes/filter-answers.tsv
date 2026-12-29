@@ -1,0 +1,37 @@
+# 6a
+6a	crates/engine/src/game/filter.rs	filter_inner_for_object	FilterProp	1
+6a	crates/engine/src/game/filter.rs	matches_filter_prop	FilterProp	1
+6a	crates/engine/src/game/filter.rs	zone_change_filter_inner	FilterProp	1
+6a	crates/engine/src/game/filter.rs	zone_change_record_matches_property	FilterProp	1
+# 6b
+6b	crates/engine/src/game/casting.rs	selected_cost_targets_match_on_view_with_projection	FilterProp	1
+6b	crates/engine/src/game/effects/stack_reach.rs	evaluate_ownership_filter_inner	FilterProp	1
+6b	crates/engine/src/game/filter.rs	context_free_prop_matches_face	FilterProp	1
+6b	crates/engine/src/game/filter.rs	matches_stack_entry_filter	FilterProp	1
+6b	crates/engine/src/game/filter.rs	object_prop_state	FilterProp	1
+6b	crates/engine/src/game/filter.rs	spell_object_matches_property	FilterProp	1
+6b	crates/engine/src/game/filter.rs	spell_record_matches_property	FilterProp	1
+6b	crates/engine/src/game/restrictions.rs	battlefield_entry_matches_filter	FilterProp	1
+6b	crates/engine/src/game/targeting.rs	stack_ability_matches_filter	FilterProp	1
+# kept:inspects
+kept:inspects	crates/engine/src/game/casting.rs	analyze_cost_filter_on_view_with_projection	FilterProp	1
+kept:inspects	crates/engine/src/game/casting.rs	matches_via_origin_scoped_branch	FilterProp	1
+kept:inspects	crates/engine/src/game/combat.rs	validate_legacy_attack_requirements	FilterProp	1
+kept:inspects	crates/engine/src/game/effects/change_zone.rs	resolve_with_arrivals	FilterProp	1
+kept:inspects	crates/engine/src/game/effects/delayed_trigger.rs	resolve	FilterProp	1
+kept:inspects	crates/engine/src/game/effects/mod.rs	collect_filter_participants	FilterProp	1
+kept:inspects	crates/engine/src/game/effects/mod.rs	declined_search_player_dependency	FilterProp	1
+kept:inspects	crates/engine/src/game/effects/mod.rs	declined_search_property_dependency	FilterProp	1
+kept:inspects	crates/engine/src/game/effects/mod.rs	declined_search_quantity_dependency	FilterProp	1
+kept:inspects	crates/engine/src/game/effects/mod.rs	declined_search_scalar_filter_inputs	FilterProp	1
+kept:inspects	crates/engine/src/game/effects/mod.rs	declined_search_scalar_quantity_dependency	FilterProp	1
+kept:inspects	crates/engine/src/game/effects/sacrifice.rs	direct_optional_sacrifice_is_admitted	FilterProp	1
+kept:inspects	crates/engine/src/game/filter.rs	entered_object_perturbs_filter_prop	FilterProp	1
+kept:inspects	crates/engine/src/game/filter.rs	matches_target_filter_on_counter_added_record	FilterProp	1
+kept:inspects	crates/engine/src/game/layers.rs	add_property	FilterProp	1
+kept:inspects	crates/engine/src/game/targeting.rs	find_legal_targets_with_context	FilterProp	1
+# kept:route
+# kept:builds
+kept:builds	crates/engine/src/game/effects/add_restriction.rs	fill_runtime_fields	FilterProp	1
+kept:builds	crates/engine/src/game/effects/cast_from_zone.rs	freeze_resolution_filter_prop	FilterProp	1
+kept:builds	crates/engine/src/game/effects/prevent_damage.rs	resolve_source_filter	FilterProp	1

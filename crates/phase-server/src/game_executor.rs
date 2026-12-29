@@ -1705,7 +1705,7 @@ mod tests {
                 panic!("the real human action was not published: {update:?}");
             };
             assert_eq!(state_revision, revision_b + 1);
-            let WaitingFor::MulliganDecision { pending, .. } = state.waiting_for else {
+            let WaitingFor::MulliganDecision { pending, .. } = &state.waiting_for else {
                 panic!("the other human must still owe its opening decision");
             };
             assert!(pending.iter().all(|entry| entry.player != PlayerId(0)));

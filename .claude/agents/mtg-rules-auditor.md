@@ -70,7 +70,7 @@ Module-to-CR mapping reference (use as a starting point, not exhaustive):
 - `keywords.rs` → CR 702 (Keyword Abilities)
 - `mana_payment.rs`, `mana_abilities.rs` → CR 605-606 (Mana Abilities)
 - `mulligan.rs` → CR 103 (Starting the Game)
-- `zones.rs` → CR 400-408 (Zones)
+- `zone_pipeline.rs`, `zones.rs` → CR 400-408 (Zones)
 - `static_abilities.rs` → CR 604 (Static Abilities)
 - `effects/deal_damage.rs` → CR 120 (Damage)
 - `effects/draw.rs` → CR 121 (Drawing)

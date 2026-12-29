@@ -22,7 +22,9 @@ use crate::types::match_config::MatchPhase;
 use crate::types::player::{Player, PlayerId};
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
+use super::engine_priority::priority_recipient_after_departure;
 use super::players;
+use super::public_state::sync_priority_player_from_waiting_for;
 use super::topology::{self, SeatAdmission};
 use super::turn_control;
 
@@ -72,6 +74,225 @@ pub(crate) fn redact_waiting_for_iteration_members(waiting_for: &mut WaitingFor)
             redact_parent_target_iteration_members(pending_effect);
         }
         _ => {}
+    }
+}
+
+/// Who may know what a prompt says. Every prompt has a class: a new `WaitingFor`
+/// variant does not compile until it is given one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptAudience {
+    /// No field, list length or presence of the prompt depends on something an
+    /// opponent may not know. An object id alone is not an identity (CR 400.2).
+    Everyone,
+    /// The prompt itself is private: a viewer without private access to the
+    /// acting player receives `Priority` for that player.
+    ActorOnly,
+    /// Part of the payload is private. `filter_state_for_scope` redacts it in a
+    /// block that names this variant.
+    ByHand,
+}
+
+pub fn prompt_audience(waiting_for: &WaitingFor) -> PromptAudience {
+    match waiting_for {
+        // CR 702.47a: splice cards are revealed only as the spell is cast.
+        WaitingFor::SpliceOffer { .. }
+        // CR 402.3 + CR 712.8b: a resolution can offer this for an unrevealed hand card and then be cancelled.
+        | WaitingFor::ModalFaceChoice { .. }
+        // CR 702.37c + CR 708.4: the card may be about to be cast face down.
+        | WaitingFor::AlternativeCastChoice { .. }
+        // CR 702.37c + CR 708.4: the card may be about to be cast face down.
+        | WaitingFor::CastingVariantChoice { .. }
+        // CR 702.94a: a card with miracle is unknown until it is revealed.
+        | WaitingFor::MiracleReveal { .. } => PromptAudience::ActorOnly,
+        WaitingFor::ChooseXValue { .. }
+        | WaitingFor::TargetSelection { .. }
+        | WaitingFor::ReplacementChoice { .. }
+        | WaitingFor::ReplacementDecisionOrder { .. }
+        | WaitingFor::ExploreChoice { .. }
+        | WaitingFor::ReturnAsAuraTarget { .. }
+        | WaitingFor::ChooseTokenHost { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
+        | WaitingFor::ScryChoice { .. }
+        | WaitingFor::RevealUntilBottomOrder { .. }
+        | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+        | WaitingFor::DigChoice { .. }
+        | WaitingFor::DigRestSplitChoice { .. }
+        | WaitingFor::SurveilChoice { .. }
+        | WaitingFor::RevealChoice { .. }
+        | WaitingFor::SearchChoice { .. }
+        | WaitingFor::SearchPartitionChoice { .. }
+        | WaitingFor::OutsideGameChoice { .. }
+        | WaitingFor::ChooseFromZoneChoice { .. }
+        | WaitingFor::BeholdChoice { .. }
+        | WaitingFor::ChooseOneOfBranch { .. }
+        | WaitingFor::DiscardChoice { .. }
+        | WaitingFor::EffectZoneChoice { .. }
+        | WaitingFor::DrawnThisTurnTopdeckChoice { .. }
+        | WaitingFor::LearnChoice { .. }
+        | WaitingFor::ManifestDreadChoice { .. }
+        | WaitingFor::TriggerTargetSelection { .. }
+        | WaitingFor::BetweenGamesSideboard { .. }
+        | WaitingFor::NamedChoice { .. }
+        | WaitingFor::OpponentGuess { .. }
+        | WaitingFor::SpellbookDraft { .. }
+        | WaitingFor::ModeChoice { .. }
+        | WaitingFor::OptionalCostChoice { .. }
+        | WaitingFor::ChooseGiftRecipient { .. }
+        | WaitingFor::DefilerPayment { .. }
+        | WaitingFor::OrderCostReductions { .. }
+        | WaitingFor::CastOffer { .. }
+        | WaitingFor::MultiTargetSelection { .. }
+        | WaitingFor::OptionalEffectChoice { .. }
+        | WaitingFor::ResolutionOptionalPaymentChoice { .. }
+        | WaitingFor::OpponentMayChoice { .. }
+        | WaitingFor::LoopShortcut { .. }
+        | WaitingFor::RespondToShortcut { .. }
+        | WaitingFor::UnlessPayment { .. }
+        | WaitingFor::UnlessPaymentChooseCost { .. }
+        | WaitingFor::WardDiscardChoice { .. }
+        | WaitingFor::UnlessBlightChoice { .. }
+        | WaitingFor::WardSacrificeChoice { .. }
+        | WaitingFor::UnlessBounceChoice { .. }
+        | WaitingFor::PayCost { .. }
+        | WaitingFor::ActivationCostOneOfChoice { .. }
+        | WaitingFor::CostTypeChoice { .. }
+        | WaitingFor::BlightChoice { .. }
+        | WaitingFor::PayManaAbilityMana { .. }
+        | WaitingFor::ManaAbilityManaPayment { .. }
+        | WaitingFor::ChooseManaColor { .. }
+        | WaitingFor::CollectEvidenceChoice { .. }
+        | WaitingFor::HarmonizeTapChoice { .. }
+        | WaitingFor::RepeatDecision { .. }
+        | WaitingFor::ClashChooseOpponent { .. }
+        | WaitingFor::ChooseFromZoneOpponentChooser { .. }
+        | WaitingFor::ChooseAnnouncingOpponent { .. }
+        | WaitingFor::VoteChoice { .. }
+        | WaitingFor::SeparatePilesPartition { .. }
+        | WaitingFor::SeparatePilesChoice { .. }
+        | WaitingFor::SecretAgendaChoice { .. }
+        | WaitingFor::CompanionReveal { .. }
+        | WaitingFor::ChooseObjectsSelection { .. }
+        | WaitingFor::EachPlayerCopyChosenSelection { .. }
+        | WaitingFor::DistributeAmong { .. }
+        | WaitingFor::MoveCountersDistribution { .. }
+        | WaitingFor::RemoveCountersChoice { .. }
+        | WaitingFor::PayAmountChoice { .. } => PromptAudience::ByHand,
+        WaitingFor::Priority { .. }
+        | WaitingFor::ResolveAllConsent { .. }
+        | WaitingFor::ResolveAllReady { .. }
+        | WaitingFor::MeldPairChoice { .. }
+        | WaitingFor::MeldAttackTargetChoice { .. }
+        | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
+        | WaitingFor::MulliganDecision { .. }
+        | WaitingFor::OpeningHandBottomCards { .. }
+        | WaitingFor::ManaPayment { .. }
+        | WaitingFor::ManaSourceSelection { .. }
+        | WaitingFor::AssistChoosePlayer { .. }
+        | WaitingFor::AssistPayment { .. }
+        | WaitingFor::DeclareAttackers { .. }
+        | WaitingFor::DeclareBlockers { .. }
+        | WaitingFor::UntapChoice { .. }
+        | WaitingFor::ChooseUntapSubset { .. }
+        | WaitingFor::ExertChoice { .. }
+        | WaitingFor::EnlistChoice { .. }
+        | WaitingFor::GameOver { .. }
+        | WaitingFor::EntryControllerChoice { .. }
+        | WaitingFor::OrderTriggers { .. }
+        | WaitingFor::CopyTargetChoice { .. }
+        | WaitingFor::EquipTarget { .. }
+        | WaitingFor::CrewVehicle { .. }
+        | WaitingFor::StationTarget { .. }
+        | WaitingFor::SaddleMount { .. }
+        | WaitingFor::RippleRevealChoice { .. }
+        | WaitingFor::RippleBottomOrder { .. }
+        | WaitingFor::RedistributeLifeTotals { .. }
+        | WaitingFor::CoinFlipKeepChoice { .. }
+        | WaitingFor::DieKeepChoice { .. }
+        | WaitingFor::EmpowerJaceChoice { .. }
+        | WaitingFor::MemberOrderChoice { .. }
+        | WaitingFor::ConniveDiscard { .. }
+        | WaitingFor::HeroEventChoice { .. }
+        | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+        | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
+        | WaitingFor::DamageSourceChoice { .. }
+        | WaitingFor::DiscardToHandSize { .. }
+        | WaitingFor::MutateMergeChoice { .. }
+        | WaitingFor::CipherEncodeChoice { .. }
+        | WaitingFor::ChoosePermanentTypeSlot { .. }
+        | WaitingFor::AbilityModeChoice { .. }
+        | WaitingFor::PairChoice { .. }
+        | WaitingFor::TributeChoice { .. }
+        | WaitingFor::PrecastCopyShortcutOffer { .. }
+        | WaitingFor::RespondToPrecastCopyShortcut { .. }
+        | WaitingFor::ChooseRingBearer { .. }
+        | WaitingFor::ChooseRoomDoor { .. }
+        | WaitingFor::ChooseDungeon { .. }
+        | WaitingFor::ChooseDungeonRoom { .. }
+        | WaitingFor::SpecializeColor { .. }
+        | WaitingFor::RevealUntilKeptChoice { .. }
+        | WaitingFor::TopOrBottomChoice { .. }
+        | WaitingFor::PopulateChoice { .. }
+        | WaitingFor::ClashCardPlacement { .. }
+        | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::SeparatePilesChooseOpponent { .. }
+        | WaitingFor::ChooseLegend { .. }
+        | WaitingFor::CommanderZoneChoice { .. }
+        | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::ProliferateChoice { .. }
+        | WaitingFor::TimeTravelChoice { .. }
+        | WaitingFor::CategoryChoice { .. }
+        | WaitingFor::KeepWithinTotalPowerChoice { .. }
+        | WaitingFor::KeepExactPermanentsChoice { .. }
+        | WaitingFor::CopyRetarget { .. }
+        | WaitingFor::AssignCombatDamage { .. }
+        | WaitingFor::AssignBlockerDamage { .. }
+        | WaitingFor::RetargetChoice { .. }
+        | WaitingFor::CombatTaxPayment { .. }
+        | WaitingFor::PhyrexianPayment { .. } => PromptAudience::Everyone,
+    }
+}
+
+/// What `viewer` receives in place of a prompt whose existence is private, or
+/// `None` when the viewer may know of the prompt. `viewer` is `None` for the
+/// unseated audience.
+pub(crate) fn concealed_prompt_for_viewer(
+    state: &GameState,
+    viewer: Option<PlayerId>,
+) -> Option<WaitingFor> {
+    match &state.waiting_for {
+        // CR 708.5: even the X range and cost can identify a face-down card.
+        // Until commitment, everyone but the submitter still sees ordinary priority.
+        WaitingFor::PayAmountChoice { player, .. }
+            if state.waiting_for.is_turn_face_up_announcement()
+                && viewer
+                    != Some(turn_control::authorized_submitter_for_player(
+                        state, *player,
+                    )) =>
+        {
+            Some(WaitingFor::Priority { player: *player })
+        }
+        wait => match prompt_audience(wait) {
+            PromptAudience::ActorOnly => {
+                let player = wait.acting_player()?;
+                // CR 724.4: whoever may see that player's hand sees the prompt.
+                let may_know = viewer.is_some_and(|viewer| {
+                    viewer_has_private_access_to_player(state, viewer, player)
+                });
+                // CR 117.5 + CR 702.94a: a miracle offer stands where another
+                // player's Priority may have been, and that is what it looks like.
+                let shown = match wait {
+                    WaitingFor::MiracleReveal {
+                        displaced_player, ..
+                    } => priority_recipient_after_departure(state, Some(*displaced_player)),
+                    _ => player,
+                };
+                (!may_know).then_some(WaitingFor::Priority { player: shown })
+            }
+            PromptAudience::Everyone | PromptAudience::ByHand => None,
+        },
     }
 }
 
@@ -2644,18 +2865,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.liminal_entries.clear();
     filtered.pending_liminal_entry_resume = None;
 
-    // CR 708.5: even the X range and cost can identify a face-down card.
-    // Until commitment, everyone but the submitter still sees ordinary priority.
-    if let WaitingFor::PayAmountChoice { player, .. } = &state.waiting_for {
-        if state.waiting_for.is_turn_face_up_announcement()
-            && viewer
-                != Some(turn_control::authorized_submitter_for_player(
-                    state, *player,
-                ))
-        {
-            filtered.waiting_for = WaitingFor::Priority { player: *player };
-            filtered.allows_cancel_cast = false;
-        }
+    if let Some(window) = concealed_prompt_for_viewer(state, viewer) {
+        filtered.waiting_for = window;
+        filtered.allows_cancel_cast = false;
+        // CR 724.5: the submitter named with the shown window, not the concealed prompt's.
+        sync_priority_player_from_waiting_for(&mut filtered);
     }
 
     let replacement_choice_authorized = matches!(
@@ -4012,6 +4226,23 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
+    // CR 701.31b + CR 311.2: planar deck cards are face down. The deck's order is put in
+    // canonical form below, and the ids listed here would undo that.
+    if let WaitingFor::ArrangePlanarDeckTopChoice {
+        player,
+        ref cards,
+        keep_on_top,
+    } = state.waiting_for
+    {
+        if !can_view_private_for_player(player) {
+            filtered.waiting_for = WaitingFor::ArrangePlanarDeckTopChoice {
+                player,
+                cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                keep_on_top,
+            };
+        }
+    }
+
     // CR 701.20a + CR 400.2: a `RevealChoice` lists the matching cards of the
     // chooser's HIDDEN hand, so its membership and count are private to the
     // chooser. For any viewer without private access to that hand the payload
@@ -4031,6 +4262,31 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             cards.clear();
             *pending_mana_ability = None;
         }
+    }
+
+    // CR 402.3 + CR 400.2: "discard a nonland card" lists the matching cards of a hidden
+    // hand, so the list's length says how many match. Never conditioned on whether the
+    // discard has a filter: that difference would itself be visible.
+    if let WaitingFor::DiscardChoice { player, cards, .. } = &mut filtered.waiting_for {
+        if !can_view_private_for_player(*player) {
+            cards.clear();
+        }
+    }
+
+    // CR 402.3 + CR 400.2: only payable branches are offered, so a listed discard
+    // describes the hidden hand. Never conditioned on which branches are listed.
+    match &mut filtered.waiting_for {
+        WaitingFor::ResolutionOptionalPaymentChoice { player, costs, .. }
+            if !can_view_private_for_player(*player) =>
+        {
+            costs.clear();
+        }
+        WaitingFor::ActivationCostOneOfChoice { player, costs, .. }
+            if !can_view_private_for_player(*player) =>
+        {
+            costs.clear();
+        }
+        _ => {}
     }
 
     // CR 402.3 + CR 400.2: other players may count the cards in a hand but not look
@@ -4921,6 +5177,13 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .cards_drawn_this_turn
         .retain(|pid, _| can_view_private_for_player(*pid));
+    // CR 702.94a + CR 402.3: the queued offer and the first-draw record each name a card in hand.
+    filtered
+        .pending_miracle_offers
+        .retain(|offer| can_view_private_for_player(offer.player));
+    filtered
+        .first_card_drawn_this_turn
+        .retain(|pid, _| can_view_private_for_player(*pid));
     filtered
         .outside_game_cards_brought_in
         .retain(|record| viewer.is_some_and(|viewer| record.player == viewer));
@@ -5558,6 +5821,177 @@ fn hidden_search_audiences(state: &GameState, events: &[GameEvent]) -> Vec<Hidde
     snapshots
 }
 
+/// Who may learn of an event. Every event has a class: a new `GameEvent` variant does
+/// not compile until it is given one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EventAudience {
+    /// Neither the event nor any field tells a player something they may not know.
+    Everyone,
+    /// `event_visible_to_viewer` or `filter_events_for_viewer` decides, in an arm that
+    /// names the variant. One with no arm is withheld.
+    ByHand,
+}
+
+fn event_audience(event: &GameEvent) -> EventAudience {
+    match event {
+        GameEvent::LibraryPileDisclosed(..)
+        | GameEvent::HiddenSearchViewed { .. }
+        | GameEvent::SpellCast { .. }
+        | GameEvent::SpellCopied { .. }
+        | GameEvent::ZoneChanged { .. }
+        | GameEvent::Explored { .. }
+        | GameEvent::CardDrawn { .. }
+        | GameEvent::LandPlayed { .. }
+        | GameEvent::AbilityTriggered { .. }
+        | GameEvent::Milled { .. }
+        | GameEvent::SagaChapterAbilityResolved { .. }
+        | GameEvent::ObjectIntensified { .. }
+        | GameEvent::ObjectConjured { .. }
+        | GameEvent::EffectResolved { .. }
+        | GameEvent::CardsRevealed { .. }
+        | GameEvent::CreatureExploited { .. } => EventAudience::ByHand,
+        GameEvent::GameStarted
+        | GameEvent::TurnStarted { .. }
+        | GameEvent::ExtraTurnCreated { .. }
+        | GameEvent::PhaseChanged { .. }
+        | GameEvent::PhaseChangedFor { .. }
+        | GameEvent::PriorityPassed { .. }
+        | GameEvent::Mutated { .. }
+        | GameEvent::Augmented { .. }
+        | GameEvent::Melded { .. }
+        | GameEvent::XValueChosen { .. }
+        | GameEvent::AbilityActivated { .. }
+        | GameEvent::LifeChanged { .. }
+        | GameEvent::ManaAdded { .. }
+        | GameEvent::TappedForMana { .. }
+        | GameEvent::ManaAbilityProduced { .. }
+        | GameEvent::ManaPoolEmptied { .. }
+        | GameEvent::ManaBurn { .. }
+        | GameEvent::ManaRecolored { .. }
+        | GameEvent::PermanentTapped { .. }
+        | GameEvent::CreatureExerted { .. }
+        | GameEvent::CreatureEnlisted { .. }
+        | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Foretold { .. }
+        | GameEvent::BecameForetold { .. }
+        | GameEvent::PlayerLost { .. }
+        | GameEvent::MulliganStarted
+        | GameEvent::CardsDrawn { .. }
+        | GameEvent::PermanentUntapped { .. }
+        | GameEvent::PermanentPhasedOut { .. }
+        | GameEvent::PermanentPhasedIn { .. }
+        | GameEvent::PlayerPhasedOut { .. }
+        | GameEvent::PlayerPhasedIn { .. }
+        | GameEvent::StackPushed { .. }
+        | GameEvent::StackResolved { .. }
+        | GameEvent::Discarded { .. }
+        | GameEvent::DamageCleared { .. }
+        | GameEvent::GameOver { .. }
+        | GameEvent::ResolutionHalted { .. }
+        | GameEvent::ShortcutRepetition { .. }
+        | GameEvent::DamageDealt { .. }
+        | GameEvent::DamagePrevented { .. }
+        | GameEvent::SpellCountered { .. }
+        | GameEvent::EmblemCreated { .. }
+        | GameEvent::SpellCastCancelled { .. }
+        | GameEvent::CounterAdded { .. }
+        | GameEvent::Evolved { .. }
+        | GameEvent::UnTellPerformed { .. }
+        | GameEvent::PhraseSaid { .. }
+        | GameEvent::GotchaSaid { .. }
+        | GameEvent::ObjectTouched { .. }
+        | GameEvent::CounterRemoved { .. }
+        | GameEvent::TokenCreated { .. }
+        | GameEvent::CardCopyCreated { .. }
+        | GameEvent::CreatureDestroyed { .. }
+        | GameEvent::PermanentSacrificed { .. }
+        | GameEvent::ControllerChanged { .. }
+        | GameEvent::Attached { .. }
+        | GameEvent::Unattached { .. }
+        | GameEvent::ContinuousEffectEnded { .. }
+        | GameEvent::AttackersDeclared { .. }
+        | GameEvent::BlockersDeclared { .. }
+        | GameEvent::AttackerBecameBlocked { .. }
+        | GameEvent::AttackerBecameBlockedByFilteredBlocker { .. }
+        | GameEvent::CombatTaxPaid { .. }
+        | GameEvent::CombatTaxDeclined { .. }
+        | GameEvent::BecomesTarget { .. }
+        | GameEvent::VehicleCrewed { .. }
+        | GameEvent::Stationed { .. }
+        | GameEvent::Saddled { .. }
+        | GameEvent::ReplacementApplied { .. }
+        | GameEvent::Transformed { .. }
+        | GameEvent::Flipped { .. }
+        | GameEvent::Specialized { .. }
+        | GameEvent::DayNightChanged { .. }
+        | GameEvent::TurnedFaceUp { .. }
+        | GameEvent::TurnedFaceDown { .. }
+        | GameEvent::ChosenNumbersRevealed { .. }
+        | GameEvent::CombatDamageDealtToPlayer { .. }
+        | GameEvent::PlayerEliminated { .. }
+        | GameEvent::CrimeCommitted { .. }
+        | GameEvent::Cycled { .. }
+        | GameEvent::PlayerPerformedAction { .. }
+        | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
+        | GameEvent::CardNamed { .. }
+        | GameEvent::Regenerated { .. }
+        | GameEvent::CreatureSuspected { .. }
+        | GameEvent::CreatureNoLongerSuspected { .. }
+        | GameEvent::Detained { .. }
+        | GameEvent::BecamePrepared { .. }
+        | GameEvent::BecameUnprepared { .. }
+        | GameEvent::CaseSolved { .. }
+        | GameEvent::ClassLevelGained { .. }
+        | GameEvent::MonarchChanged { .. }
+        | GameEvent::CityBlessingGained { .. }
+        | GameEvent::EnduringStoryGained { .. }
+        | GameEvent::DieRolled { .. }
+        | GameEvent::DieRollIgnored { .. }
+        | GameEvent::StartingPlayerContest { .. }
+        | GameEvent::CoinFlipped { .. }
+        | GameEvent::RingTemptsYou { .. }
+        | GameEvent::RoomEntered { .. }
+        | GameEvent::RoomDoorUnlocked { .. }
+        | GameEvent::BecomesPlotted { .. }
+        | GameEvent::DungeonCompleted { .. }
+        | GameEvent::Planeswalked { .. }
+        | GameEvent::ChaosEnsued { .. }
+        | GameEvent::PlanarDieRolled { .. }
+        | GameEvent::SchemeSetInMotion { .. }
+        | GameEvent::SchemeAbandoned { .. }
+        | GameEvent::InitiativeTaken { .. }
+        | GameEvent::AttractionOpened { .. }
+        | GameEvent::ContraptionAssembled { .. }
+        | GameEvent::StickerPlaced { .. }
+        | GameEvent::AttractionsRolledToVisit { .. }
+        | GameEvent::AttractionVisited { .. }
+        | GameEvent::ContraptionCranked { .. }
+        | GameEvent::Firebend { .. }
+        | GameEvent::Airbend { .. }
+        | GameEvent::Earthbend { .. }
+        | GameEvent::Waterbend { .. }
+        | GameEvent::CompanionRevealed { .. }
+        | GameEvent::CompanionMovedToHand { .. }
+        | GameEvent::NinjutsuActivated { .. }
+        | GameEvent::KeywordAbilityActivated { .. }
+        | GameEvent::EnergyChanged { .. }
+        | GameEvent::SpeedChanged { .. }
+        | GameEvent::PlayerCounterChanged { .. }
+        | GameEvent::ManaExpended { .. }
+        | GameEvent::PhysicalContestStarted { .. }
+        | GameEvent::PhysicalContestResolved { .. }
+        | GameEvent::Clash { .. }
+        | GameEvent::VoteCast { .. }
+        | GameEvent::VoteResolved { .. }
+        | GameEvent::PowerToughnessChanged { .. }
+        | GameEvent::CascadeMissed { .. }
+        | GameEvent::DebugActionUsed { .. }
+        | GameEvent::DebugPermissionGranted { .. }
+        | GameEvent::DebugPermissionRevoked { .. } => EventAudience::Everyone,
+    }
+}
+
 pub fn filter_events_for_viewer(
     events: &[GameEvent],
     state: &GameState,
@@ -5643,7 +6077,20 @@ pub fn filter_events_for_viewer(
             GameEvent::CardDrawn { .. } => {
                 project_card_drawn_for_viewer(event, events, index, state, viewer)
             }
-            other => Some(other.clone()),
+            event if matches!(event_audience(event), EventAudience::Everyone) => {
+                Some(event.clone())
+            }
+            GameEvent::HiddenSearchViewed { .. }
+            | GameEvent::SpellCast { .. }
+            | GameEvent::SpellCopied { .. }
+            | GameEvent::ZoneChanged { .. }
+            | GameEvent::LandPlayed { .. }
+            | GameEvent::Milled { .. }
+            | GameEvent::SagaChapterAbilityResolved { .. }
+            | GameEvent::ObjectConjured { .. }
+            | GameEvent::ObjectIntensified { .. }
+            | GameEvent::CreatureExploited { .. } => Some(event.clone()),
+            _ => None,
         })
         .map(|mut event| {
             match &mut event {
@@ -5667,6 +6114,10 @@ fn event_visible_to_viewer(
     viewer: PlayerId,
     hidden_search_viewers: &HiddenSearchAudiences,
 ) -> bool {
+    if matches!(event_audience(event), EventAudience::Everyone) {
+        return true;
+    }
+
     let can_view_private_for_player =
         |player: PlayerId| viewer_has_private_access_to_player(state, viewer, player);
     let search_audience = |record: &ZoneChangeRecord| {
@@ -5848,15 +6299,30 @@ fn event_visible_to_viewer(
         } if origin.is_none() => {
             *to == Zone::Hand && can_view_private_for_player(record.arrival.owner)
         }
+        // Intensity is digital-only and has no CR entry. CR 400.2 + CR 402.3 + CR 401.2: an
+        // effect that intensifies every owned copy also names the copies in hidden zones.
+        GameEvent::ObjectIntensified { object_id, .. } => {
+            unseated_identity(state, *object_id).is_none()
+                || state.objects.get(object_id).is_some_and(|object| {
+                    object.zone == Zone::Hand && can_view_private_for_player(object.owner)
+                })
+        }
         GameEvent::ObjectConjured { audience, .. } => {
             conjured_card_visible_to(*audience, can_view_private_for_player)
         }
-        GameEvent::EmblemCreated { .. } => true,
-        // CR 400.2 + CR 405.1: the stack is public, the spell was announced to
-        // everyone (CR 601.2a); the event carries only ids and a zone, no card
-        // identity.
-        GameEvent::SpellCastCancelled { .. } => true,
-        _ => true,
+        GameEvent::LibraryPileDisclosed(..)
+        | GameEvent::SpellCast { .. }
+        | GameEvent::SpellCopied { .. }
+        | GameEvent::ZoneChanged { .. }
+        | GameEvent::Explored { .. }
+        | GameEvent::LandPlayed { .. }
+        | GameEvent::AbilityTriggered { .. }
+        | GameEvent::SagaChapterAbilityResolved { .. }
+        | GameEvent::EffectResolved { .. }
+        | GameEvent::CardsRevealed { .. }
+        | GameEvent::CreatureExploited { .. } => true,
+        // Classed `ByHand` but named by no arm: withhold it.
+        _ => false,
     }
 }
 
@@ -8162,6 +8628,7 @@ fn redact_hidden_library_identity_carriers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::client_view::{client_view, Viewer};
     use crate::game::effects::dig::constrained_dig_fixture::{
         budget_dig, budget_le_4, library_card, main_phase_state, resolve_dig,
     };
@@ -8185,6 +8652,7 @@ mod tests {
     use crate::types::counter::CounterType;
     use crate::types::events::PlayerActionKind;
     use crate::types::format::FormatConfig;
+    use crate::types::game_state::AlternativeCastKeyword;
     use crate::types::game_state::{
         ActiveLibrarySearch, AutoMayChoice, BattlefieldEntryRecord, CastPaymentMode,
         CastingVariant, CostResume, CounterAddedRecord, DamageRecord, DelayedTrigger,
@@ -11913,6 +12381,7 @@ mod tests {
             deferred_hand_discard_cost: None,
             prepaid_finalization: None,
             deferred_life_gain_cost: None,
+            deferred_counter_cost: None,
             activation_ability_index: None,
             pending_loyalty_activation_player: None,
             target_constraints: vec![],
@@ -15819,6 +16288,12 @@ mod tests {
         assert_eq!(owner.objects[&own_card].name, "Grizzly Bears");
         assert_eq!(revealed.objects[&hidden_card].name, "Runeclaw Bear");
 
+        let local = client_view(
+            &state,
+            &[],
+            &[],
+            Viewer::Seat(P0, HandDisclosure::DebugRevealAll),
+        );
         let views = [
             // Server messages, P2P guests, native bridge, saved final views.
             ("own seat", to_value(&owner)),
@@ -15837,11 +16312,7 @@ mod tests {
             // replay viewer (`replay_seek_js`) and the unseated form.
             (
                 "local seat",
-                to_value(ClientGameStateRef::wrap_with_hand_disclosure(
-                    &state,
-                    P0,
-                    HandDisclosure::DebugRevealAll,
-                )),
+                to_value(ClientGameStateRef::from_view(&state, &local)),
             ),
             (
                 "guest snapshot",
@@ -22090,5 +22561,84 @@ mod tests {
             reveal_candidates(&filter_state_for_viewer(&state, PlayerId(0)).waiting_for),
             vec![a, b]
         );
+    }
+
+    #[test]
+    fn actor_only_prompts_are_concealed() {
+        let player = PlayerId(0);
+        let object_id = ObjectId(1);
+        let card_id = CardId(1);
+        let pending_cast = PendingCast::new(
+            object_id,
+            card_id,
+            ResolvedAbility::new(Effect::Planeswalk, vec![], object_id, player),
+            ManaCost::NoCost,
+        );
+        let prompts = [
+            WaitingFor::SpliceOffer {
+                player,
+                pending_cast: Box::new(pending_cast),
+                eligible: vec![object_id],
+            },
+            WaitingFor::ModalFaceChoice {
+                player,
+                object_id,
+                card_id,
+                payment_mode: CastPaymentMode::Auto,
+                resolution_additional_cost: None,
+            },
+            WaitingFor::AlternativeCastChoice {
+                player,
+                object_id,
+                card_id,
+                payment_mode: CastPaymentMode::Auto,
+                keyword: AlternativeCastKeyword::Warp,
+                normal_cost: ManaCost::NoCost,
+                alternative_cost: None,
+                alternative_additional_cost: None,
+                alternative_additional_cost_description: None,
+            },
+            WaitingFor::CastingVariantChoice {
+                player,
+                object_id,
+                card_id,
+                payment_mode: CastPaymentMode::Auto,
+                options: vec![],
+            },
+            WaitingFor::MiracleReveal {
+                player,
+                object_id,
+                cost: ManaCost::NoCost,
+                displaced_player: player,
+            },
+        ];
+        let mut state = GameState::new_two_player(42);
+        for prompt in prompts {
+            assert_eq!(prompt_audience(&prompt), PromptAudience::ActorOnly);
+            assert_eq!(prompt.acting_player(), Some(player), "{prompt:?}");
+            state.waiting_for = prompt;
+            assert_eq!(
+                concealed_prompt_for_viewer(&state, None),
+                Some(WaitingFor::Priority { player })
+            );
+        }
+    }
+
+    #[test]
+    fn a_public_event_reaches_everyone() {
+        let state = GameState::new_two_player(42);
+        let events = [GameEvent::LifeChanged {
+            player_id: PlayerId(0),
+            position: Default::default(),
+            amount: -1,
+            new_total: Default::default(),
+            damage_source: Default::default(),
+        }];
+        for viewer in [PlayerId(1), PlayerId(u8::MAX)] {
+            assert_eq!(
+                filter_events_for_viewer(&events, &state, viewer),
+                events.to_vec()
+            );
+        }
     }
 }

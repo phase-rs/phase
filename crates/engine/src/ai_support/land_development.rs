@@ -5,13 +5,14 @@ use crate::game::{
     engine::{
         apply_interaction_for_simulation, land_face_played, modal_land_face_election_available,
     },
-    functioning_abilities::active_static_definitions_indexed,
+    functioning_abilities::game_active_statics,
     game_object::GameObject,
     replacement,
     static_abilities::land_allowance_reached,
     turn_control,
 };
 use crate::types::{
+    ability::StaticDefinition,
     actions::GameAction,
     card_type::CoreType,
     game_state::{GameState, NamedChoiceSourceBinding, WaitingFor},
@@ -23,11 +24,8 @@ use crate::types::{
 use crate::util::deadline::Deadline;
 
 // CR 604.1: a land play can change which static abilities apply.
-fn applying_statics(state: &GameState) -> impl Iterator<Item = (ObjectId, usize)> + '_ {
-    state.battlefield.iter().flat_map(move |&id| {
-        active_static_definitions_indexed(state, &state.objects[&id], None)
-            .map(move |(index, _)| (id, index))
-    })
+fn applying_statics(state: &GameState) -> impl Iterator<Item = (ObjectId, &StaticDefinition)> {
+    game_active_statics(state).map(|(source, def)| (source.id, def))
 }
 
 fn supports_entry(face: &GameObject) -> bool {

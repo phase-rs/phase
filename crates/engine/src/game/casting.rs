@@ -1,4 +1,4 @@
-use crate::game::cost_payability::AbilityCostPayability;
+use crate::game::cost_payability::{spell_cost_support, AbilityCostPayability, SpellCostSupport};
 use crate::game::object_reads::Reader;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
@@ -18645,17 +18645,20 @@ fn resolution_alternative_cost_payable(
         Some(CastingPermission::ExileWithAltCost {
             alt_ability_cost: Some(cost),
             ..
-        }) => super::costs::can_pay(
-            state,
-            player,
-            object_id,
-            &super::casting_costs::concretize_spell_mana_value_cost(cost, spell_mana_value),
-            &super::costs::PaymentScope::Activation {
-                excluded_sources: &std::collections::HashSet::new(),
-                ability_index: None,
-                grant_payment: None,
-            },
-        ),
+        }) => {
+            spell_cost_support(cost) == SpellCostSupport::Supported
+                && super::costs::can_pay(
+                    state,
+                    player,
+                    object_id,
+                    &super::casting_costs::concretize_spell_mana_value_cost(cost, spell_mana_value),
+                    &super::costs::PaymentScope::Activation {
+                        excluded_sources: &std::collections::HashSet::new(),
+                        ability_index: None,
+                        grant_payment: None,
+                    },
+                )
+        }
         // A resolution cast always elects an `ExileWithAltCost`; one without a
         // non-mana alternative pays mana, which `ResolutionManaCheck` covers.
         Some(
@@ -19374,20 +19377,20 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 permission_index,
                 object.spell_mana_value(),
             )
-            // CR 601.2f + CR 601.2h: screen fixed life and unsupported costs
-            // here. The declaration pipeline prices mana additions, including
-            // waterbend, together with the chosen targets' modifiers.
+            // CR 601.2f + CR 601.2h: this only screens fixed life and
+            // unsupported costs; the declaration pipeline prices the cost,
+            // including waterbend, with the chosen targets' modifiers.
             && (!free_cast
                 || casting_costs::required_resolution_cost_passes(
                     object.additional_cost.as_ref(),
                     |cost| {
-                        match cost {
-                            AbilityCost::Unimplemented { .. } => false,
-                            AbilityCost::PayLife {
-                                amount: QuantityExpr::Fixed { .. },
-                            } => cost.is_payable_for_spell(projected, player, object_id),
-                            _ => true,
-                        }
+                        spell_cost_support(cost) == SpellCostSupport::Supported
+                            && match cost {
+                                AbilityCost::PayLife {
+                                    amount: QuantityExpr::Fixed { .. },
+                                } => cost.is_payable_for_spell(projected, player, object_id),
+                                _ => true,
+                            }
                     },
                 ))
             && {
@@ -28557,6 +28560,9 @@ fn can_cast_prepared_now(
         .as_deref()
         .and_then(|latch| latch.alt_cost.as_ref())
     {
+        if spell_cost_support(alt_cost) != SpellCostSupport::Supported {
+            return false;
+        }
         if let Some(amount) = find_pay_life_cost(alt_cost, state, player, prepared.object_id) {
             if !super::life_costs::can_pay_life_cast_or_activation_cost(state, player, amount) {
                 return false;
@@ -28627,12 +28633,12 @@ fn can_cast_prepared_now(
                 return false;
             }
         }
-        // CR 601.2f + CR 601.2h: a REQUIRED additional cost the parser could not
-        // read is part of the total cost and has no payment procedure, so it
-        // can't be paid and the spell can't be cast. Gate enumeration here so
-        // the action never reaches `legal_actions_full`; the payment step in
-        // `casting_costs.rs` is the backstop for a directly submitted `CastSpell`.
-        if matches!(cost, AbilityCost::Unimplemented { .. }) {
+        // CR 601.2f + CR 601.2h: a REQUIRED additional cost the engine has no
+        // payment for is part of the total cost and can't be paid, so the spell
+        // can't be cast. Gate enumeration here so the action never reaches
+        // `legal_actions_full`; the payment step in `casting_costs.rs` is the
+        // backstop for a directly submitted `CastSpell`.
+        if spell_cost_support(cost) != SpellCostSupport::Supported {
             return false;
         }
         // CR 601.2b + CR 601.2h: every non-mana leg of a REQUIRED additional

@@ -25,7 +25,7 @@ use crate::types::ability::{
     is_variable_remove_counter_cost_count, AbilityCost, CardSelectionMode,
     ChosenCardsToLibraryCost, Comparator, CostObjectCount, CounterCostSelection, DiscardSelfScope,
     FilterProp, NinjutsuVariant, PlayerFilter, PlayerRecipientCost, QuantityExpr, QuantityRef,
-    SacrificeCost, SacrificeRequirement, SharedQuality, TapCreaturesAggregateStat,
+    SacrificeCost, SacrificeRequirement, SharedQuality, SpellEffectCost, TapCreaturesAggregateStat,
     TapCreaturesRequirement, TapStateChange, TargetFilter, TypedFilter, EXILE_COST_ANY_NUMBER,
     EXILE_COST_X,
 };
@@ -35,6 +35,7 @@ use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 use crate::types::GameState;
 
+use self::SpellCostSupport::{Supported, Unsupported};
 use super::filter::{matches_target_filter, matches_target_filter_in_owner_zone, FilterContext};
 use super::mana_abilities::ManaActivationPurpose;
 
@@ -1277,10 +1278,20 @@ pub(crate) fn spell_costs_joint_evidence(
                 None => std::borrow::Cow::Borrowed(leaf),
             })
             .collect();
-        if !flat
-            .iter()
-            .all(|leaf| leaf.is_payable_for_spell(state, player, source))
-        {
+        // No `spell_cost_support` here: an announced count is already in the
+        // leaf, and the table judges a cost as printed. The offer and the
+        // payment head judge each printed cost.
+        if !flat.iter().all(|leaf| {
+            leaf.is_payable_in(
+                state,
+                player,
+                source,
+                None,
+                ObjectLegPayment::Unguided,
+                CostSourceRole::SpellBeingCast,
+                ManaActivationPurpose::Planning,
+            )
+        }) {
             return false;
         }
         let mut legs = Vec::new();
@@ -1396,12 +1407,16 @@ fn expand_spell_cost_disjunctions<'a>(
         return check(acc);
     };
     match object_cost_node(first) {
-        ObjectCostNode::OneOf(branches) => branches.iter().any(|branch| {
-            let mut next = Vec::with_capacity(1 + rest.len());
-            next.push(branch);
-            next.extend_from_slice(rest);
-            expand_spell_cost_disjunctions(&next, acc, check)
-        }),
+        // Branches are as printed, so the table can be asked about each.
+        ObjectCostNode::OneOf(branches) => branches
+            .iter()
+            .filter(|branch| spell_cost_support(branch) == SpellCostSupport::Supported)
+            .any(|branch| {
+                let mut next = Vec::with_capacity(1 + rest.len());
+                next.push(branch);
+                next.extend_from_slice(rest);
+                expand_spell_cost_disjunctions(&next, acc, check)
+            }),
         ObjectCostNode::AllOf(children) => {
             let mut next = Vec::with_capacity(children.len() + rest.len());
             next.extend(children.iter());
@@ -1596,6 +1611,144 @@ pub(crate) fn restrict_activation_prompt_to_joint_payment(
         object_legs_have_joint_assignment(&rest)
     });
     waiting_for
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpellCostSupport {
+    Supported,
+    /// A short fixed reason. Coverage prints it, so it names no card.
+    Unsupported(&'static str),
+}
+
+/// CR 601.2h: whether the engine has a payment for `cost` on a spell. Asked by
+/// the offer, by payment and by coverage. It says nothing about whether the
+/// player can afford it.
+///
+/// **The table is asked about a cost as printed, before X is replaced by its
+/// chosen value.** `Exile { count: 0 }` as printed is a misparse, but the same
+/// shape is legal when the engine made it, from an announced X of 0 or as the
+/// low end of an any-number bound.
+pub(crate) fn spell_cost_support(cost: &AbilityCost) -> SpellCostSupport {
+    match cost {
+        AbilityCost::Mana { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. } => Supported,
+        AbilityCost::ManaDynamic { printed: None, .. } => Supported,
+        AbilityCost::ManaDynamic {
+            printed: Some(_), ..
+        } => Unsupported("dynamic mana with printed symbols"),
+        AbilityCost::Discard {
+            self_scope: DiscardSelfScope::SourceCard,
+            ..
+        } => Unsupported("discard the spell itself"),
+        AbilityCost::Discard {
+            selection: CardSelectionMode::Random,
+            filter: Some(_),
+            ..
+        } => Unsupported("filtered random discard"),
+        AbilityCost::Discard { .. } => Supported,
+        AbilityCost::ReturnToHand {
+            from_zone: None | Some(Zone::Battlefield),
+            ..
+        } => Supported,
+        AbilityCost::ReturnToHand { .. } => Unsupported("return from another zone"),
+        AbilityCost::Sacrifice(cost) => match cost.requirement {
+            SacrificeRequirement::Aggregate { .. } => Unsupported("sacrifice by total"),
+            SacrificeRequirement::ObjectCount {
+                bounds: CostObjectCount::AtLeast { .. },
+            } if matches!(cost.target, TargetFilter::SelfRef) => {
+                Unsupported("repeated self sacrifice")
+            }
+            SacrificeRequirement::ObjectCount { .. }
+            | SacrificeRequirement::Variable
+            | SacrificeRequirement::All => Supported,
+        },
+        AbilityCost::TapCreatures { requirement, .. } => match requirement {
+            TapCreaturesRequirement::Count { .. }
+            | TapCreaturesRequirement::AnyNumber
+            | TapCreaturesRequirement::Aggregate { .. } => Supported,
+            TapCreaturesRequirement::AnnouncedX | TapCreaturesRequirement::ResolutionX => {
+                Unsupported("unbound tap count")
+            }
+        },
+        AbilityCost::Exile {
+            count,
+            zone,
+            filter,
+        } => {
+            let hand_or_graveyard = matches!(zone, Some(Zone::Hand | Zone::Graveyard));
+            if *count == 0 {
+                Unsupported("exile zero cards")
+            } else if matches!(filter, Some(TargetFilter::SelfRef)) {
+                Unsupported("exile the spell itself")
+            } else if *count == EXILE_COST_X {
+                if matches!(zone, Some(Zone::Graveyard)) {
+                    Supported
+                } else {
+                    Unsupported("exile X outside the graveyard")
+                }
+            } else if *count == EXILE_COST_ANY_NUMBER {
+                if hand_or_graveyard {
+                    Supported
+                } else {
+                    Unsupported("exile any number from that zone")
+                }
+            } else if exile_cost_effective_zone(*zone, filter.as_ref()) == Zone::Battlefield
+                || hand_or_graveyard
+            {
+                Supported
+            } else {
+                Unsupported("exile from that zone")
+            }
+        }
+        AbilityCost::RemoveCounter {
+            target: Some(_), ..
+        } => Supported,
+        AbilityCost::RemoveCounter { target: None, .. } => {
+            Unsupported("counters from among permanents")
+        }
+        AbilityCost::Composite { costs } => costs
+            .iter()
+            .map(spell_cost_support)
+            .find(|support| *support != Supported)
+            .unwrap_or(Supported),
+        AbilityCost::OneOf { costs } => {
+            if costs.iter().any(|c| spell_cost_support(c) == Supported) {
+                Supported
+            } else {
+                costs
+                    .first()
+                    .map_or(Unsupported("empty choice"), spell_cost_support)
+            }
+        }
+        AbilityCost::EffectCost { .. } if cost.counters_on_chosen_permanent_cost().is_some() => {
+            Supported
+        }
+        AbilityCost::EffectCost { .. } => match cost.spell_effect_cost() {
+            Some(SpellEffectCost::RevealHand | SpellEffectCost::PlayerRecipient(_)) => Supported,
+            Some(SpellEffectCost::Unrecognized) | None => Unsupported("instruction cost"),
+        },
+        AbilityCost::Tap => Unsupported("tap symbol"),
+        AbilityCost::Untap => Unsupported("untap symbol"),
+        AbilityCost::Loyalty { .. } => Unsupported("loyalty"),
+        AbilityCost::SayPhrase { .. } => Unsupported("say a phrase"),
+        AbilityCost::ExileMaterials { .. } => Unsupported("craft materials"),
+        AbilityCost::ExileWithAggregate { .. } => Unsupported("exile by total"),
+        AbilityCost::PaySpeed { .. } => Unsupported("pay speed"),
+        AbilityCost::Unattach | AbilityCost::UnattachFrom { .. } => Unsupported("unattach"),
+        AbilityCost::Mill { .. } => Unsupported("mill"),
+        AbilityCost::Exert => Unsupported("exert"),
+        AbilityCost::NinjutsuFamily { .. } => Unsupported("ninjutsu"),
+        AbilityCost::PerCounter { .. } => Unsupported("cost per counter"),
+        AbilityCost::GetPlayerCounters { .. } => Unsupported("get player counters"),
+        AbilityCost::Unimplemented { .. } => Unsupported("unreadable cost"),
+    }
 }
 
 /// The payability gates on [`AbilityCost`]. They read the live game state, so
@@ -1869,6 +2022,9 @@ impl AbilityCostPayability for AbilityCost {
     }
 
     fn is_payable_for_spell(&self, state: &GameState, player: PlayerId, source: ObjectId) -> bool {
+        if spell_cost_support(self) != SpellCostSupport::Supported {
+            return false;
+        }
         self.is_payable_in(
             state,
             player,
@@ -2489,7 +2645,10 @@ impl AbilityCostLegPayability for AbilityCost {
             // `WaitingFor::UnlessPaymentChooseCost`; the activation-time
             // gate only needs at least one branch to be reachable.
             AbilityCost::OneOf { costs } => costs.iter().any(|c| {
-                c.is_payable_in(state, player, source, ability_index, payment, role, purpose)
+                // CR 601.2h: on a spell, a branch without a payment can't be chosen.
+                (role != CostSourceRole::SpellBeingCast
+                    || spell_cost_support(c) == SpellCostSupport::Supported)
+                    && c.is_payable_in(state, player, source, ability_index, payment, role, purpose)
             }),
             // CR 601.2b + CR 701.67a: Waterbend composes a mana cost with a
             // tap-creature-or-artifact-to-help option (the whole point of the
@@ -2534,17 +2693,12 @@ impl AbilityCostLegPayability for AbilityCost {
                 !super::keywords::returnable_creatures_for_variant(state, player, variant)
                     .is_empty()
             }
-            // CR 118.3: Effect-as-cost is conservatively payable (runtime resolution
-            // determines the actual outcome), except a life-gain cost that has
-            // other players gain life (CR 118.9 + CR 119.7): payable only when its
-            // recipients can gain life now (the spell offer also admits a lock a
-            // CR 601.2g mana ability may remove; see
-            // `casting_costs::spell_alternative_cost_is_payable`). A life-gain
-            // effect-cost the recipient view does not recognize has no payer, so
-            // it is never offered (CR 601.2h: unpayable costs can't be paid). A
-            // cost that puts chosen cards into the library needs that many
-            // eligible cards, and one that puts counters on a chosen permanent
-            // needs a permanent that can get them.
+            // CR 118.3: a chosen-permanent counter cost needs a permanent that
+            // can receive its counters, and a library cost needs enough eligible
+            // cards. A life-gain cost needs an eligible recipient (the spell
+            // offer can account for a lock a mana ability removes). Spells pass
+            // `spell_cost_support` first. Activations and replacements treat
+            // an unrecognized instruction as payable, except life gain with no payer.
             AbilityCost::EffectCost { effect } => {
                 if let Some(leg) = self.counters_on_chosen_permanent_cost() {
                     return super::effects::counters::counter_cost_recipients(
@@ -2570,18 +2724,19 @@ impl AbilityCostLegPayability for AbilityCost {
                     .len()
                         >= leg.count as usize;
                 }
-                match self.player_recipient_cost() {
-                    Some(PlayerRecipientCost::GainLife {
+                match self.spell_effect_cost() {
+                    Some(SpellEffectCost::PlayerRecipient(PlayerRecipientCost::GainLife {
                         recipient,
                         selection,
                         ..
-                    }) => !matches!(
+                    })) => !matches!(
                         super::life_costs::life_gain_cost_recipients(
                             state, player, source, recipient, selection,
                         ),
                         super::life_costs::LifeGainCostRecipients::Unpayable
                     ),
-                    None => !matches!(
+                    Some(SpellEffectCost::RevealHand) => true,
+                    Some(SpellEffectCost::Unrecognized) | None => !matches!(
                         effect.as_ref(),
                         crate::types::ability::Effect::GainLife { .. }
                     ),
@@ -3591,8 +3746,8 @@ mod tests {
     #[test]
     fn tap_untap_always_payable() {
         let state = new_state();
-        assert!(AbilityCost::Tap.is_payable_for_spell(&state, P0, ObjectId(0)));
-        assert!(AbilityCost::Untap.is_payable_for_spell(&state, P0, ObjectId(0)));
+        assert!(AbilityCost::Tap.is_payable_for_activation(&state, P0, ObjectId(0), None));
+        assert!(AbilityCost::Untap.is_payable_for_activation(&state, P0, ObjectId(0), None));
     }
 
     #[test]
@@ -3638,7 +3793,7 @@ mod tests {
             filter: Some(TargetFilter::SelfRef),
         };
         assert!(
-            self_exile.is_payable_for_spell(&scenario.state, P0, src),
+            self_exile.is_payable_for_activation(&scenario.state, P0, src, None),
             "self-exile cost with no zone must be payable from the battlefield"
         );
         // Within the Ominous Cemetery composite ({5}, {T}, Exile this land) the
@@ -3646,7 +3801,7 @@ mod tests {
         assert!(AbilityCost::Composite {
             costs: vec![AbilityCost::Tap, self_exile],
         }
-        .is_payable_for_spell(&scenario.state, P0, src));
+        .is_payable_for_activation(&scenario.state, P0, src, None));
         // An EXPLICIT zone still gates: a battlefield source cannot pay a
         // "from your graveyard" self-exile cost (Scavenge class).
         assert!(!AbilityCost::Exile {
@@ -3654,7 +3809,7 @@ mod tests {
             zone: Some(Zone::Graveyard),
             filter: Some(TargetFilter::SelfRef),
         }
-        .is_payable_for_spell(&scenario.state, P0, src));
+        .is_payable_for_activation(&scenario.state, P0, src, None));
     }
 
     /// CR 601.2b: Standalone TapCreatures (no {T}) includes the source itself
@@ -3713,14 +3868,14 @@ mod tests {
         mark_elf(&mut scenario.state, elf_b);
         // Source committed to {T} — 2 OTHER Elves available → payable.
         assert!(
-            cost.is_payable_for_spell(&scenario.state, P0, src),
+            cost.is_payable_for_activation(&scenario.state, P0, src, None),
             "2 other Elves satisfy TapCreatures(2)"
         );
         // Remove elf_b — only 1 other Elf → unpayable.
         scenario.state.battlefield.retain(|id| *id != elf_b);
         scenario.state.objects.remove(&elf_b);
         assert!(
-            !cost.is_payable_for_spell(&scenario.state, P0, src),
+            !cost.is_payable_for_activation(&scenario.state, P0, src, None),
             "only 1 other Elf < 2"
         );
     }
@@ -4519,8 +4674,22 @@ mod tests {
     #[test]
     fn loyalty_positive_is_always_payable() {
         let state = new_state();
-        assert!(AbilityCost::Loyalty { amount: 1 }.is_payable_for_spell(&state, P0, ObjectId(0)));
-        assert!(AbilityCost::Loyalty { amount: 0 }.is_payable_for_spell(&state, P0, ObjectId(0)));
+        assert!(
+            AbilityCost::Loyalty { amount: 1 }.is_payable_for_activation(
+                &state,
+                P0,
+                ObjectId(0),
+                None
+            )
+        );
+        assert!(
+            AbilityCost::Loyalty { amount: 0 }.is_payable_for_activation(
+                &state,
+                P0,
+                ObjectId(0),
+                None
+            )
+        );
     }
 
     #[test]
@@ -4533,12 +4702,22 @@ mod tests {
             .get_mut(&src)
             .unwrap()
             .set_loyalty(Some(3));
-        assert!(AbilityCost::Loyalty { amount: -3 }.is_payable_for_spell(&scenario.state, P0, src));
-        assert!(!AbilityCost::Loyalty { amount: -4 }.is_payable_for_spell(
-            &scenario.state,
-            P0,
-            src
-        ));
+        assert!(
+            AbilityCost::Loyalty { amount: -3 }.is_payable_for_activation(
+                &scenario.state,
+                P0,
+                src,
+                None
+            )
+        );
+        assert!(
+            !AbilityCost::Loyalty { amount: -4 }.is_payable_for_activation(
+                &scenario.state,
+                P0,
+                src,
+                None
+            )
+        );
     }
 
     #[test]
@@ -4553,7 +4732,7 @@ mod tests {
                 },
             ],
         };
-        assert!(payable.is_payable_for_spell(&state, P0, ObjectId(0)));
+        assert!(payable.is_payable_for_activation(&state, P0, ObjectId(0), None));
         let unpayable = AbilityCost::Composite {
             costs: vec![
                 AbilityCost::Tap,
@@ -4562,7 +4741,7 @@ mod tests {
                 },
             ],
         };
-        assert!(!unpayable.is_payable_for_spell(&state, P0, ObjectId(0)));
+        assert!(!unpayable.is_payable_for_activation(&state, P0, ObjectId(0), None));
     }
 
     #[test]
@@ -4679,21 +4858,36 @@ mod tests {
 
         for count in 0..=4 {
             assert!(
-                AbilityCost::Mill { count }.is_payable_for_spell(state, P0, ObjectId(0)),
+                AbilityCost::Mill { count }.is_payable_for_activation(state, P0, ObjectId(0), None),
                 "mill {count} must be payable from a 4-card library"
             );
         }
         for count in 5..=8 {
             assert!(
-                !AbilityCost::Mill { count }.is_payable_for_spell(state, P0, ObjectId(0)),
+                !AbilityCost::Mill { count }.is_payable_for_activation(
+                    state,
+                    P0,
+                    ObjectId(0),
+                    None
+                ),
                 "mill {count} exceeds a 4-card library and must be unpayable"
             );
         }
 
         // Empty library: only the degenerate zero-card mill remains payable.
         let empty = new_state();
-        assert!(AbilityCost::Mill { count: 0 }.is_payable_for_spell(&empty, P0, ObjectId(0)));
-        assert!(!AbilityCost::Mill { count: 1 }.is_payable_for_spell(&empty, P0, ObjectId(0)));
+        assert!(AbilityCost::Mill { count: 0 }.is_payable_for_activation(
+            &empty,
+            P0,
+            ObjectId(0),
+            None
+        ));
+        assert!(!AbilityCost::Mill { count: 1 }.is_payable_for_activation(
+            &empty,
+            P0,
+            ObjectId(0),
+            None
+        ));
     }
 
     /// CR 701.43b: exert is payable regardless of the source's tapped state,
@@ -4701,7 +4895,7 @@ mod tests {
     #[test]
     fn exert_always_payable() {
         let state = new_state();
-        assert!(AbilityCost::Exert.is_payable_for_spell(&state, P0, ObjectId(0)));
+        assert!(AbilityCost::Exert.is_payable_for_activation(&state, P0, ObjectId(0), None));
     }
 
     /// CR 601.2a + CR 701.59b: collect evidence, alone or inside a composite
@@ -4790,7 +4984,7 @@ mod tests {
             selection: CounterCostSelection::SingleObject,
         };
         assert!(
-            cost.is_payable_for_spell(&scenario.state, P0, src),
+            cost.is_payable_for_activation(&scenario.state, P0, src, None),
             "untyped 'remove a counter' must be payable when the object has -1/-1 counters",
         );
 
@@ -4803,7 +4997,7 @@ mod tests {
             .counters_mut(Reader::Outside)
             .clear();
         assert!(
-            !cost.is_payable_for_spell(&scenario.state, P0, src),
+            !cost.is_payable_for_activation(&scenario.state, P0, src, None),
             "untyped 'remove a counter' must be unpayable when no counters of any kind are present",
         );
     }
@@ -4830,7 +5024,7 @@ mod tests {
         };
 
         assert!(
-            !cost.is_payable_for_spell(&scenario.state, P0, src),
+            !cost.is_payable_for_activation(&scenario.state, P0, src, None),
             "single-object untyped counter costs must align with payment, which removes one concrete counter type"
         );
     }
@@ -4854,7 +5048,7 @@ mod tests {
         };
         // Payable even with zero counters.
         assert!(
-            cost.is_payable_for_spell(&scenario.state, P0, src),
+            cost.is_payable_for_activation(&scenario.state, P0, src, None),
             "'remove any number of' must be payable even with zero counters",
         );
         // Still payable with some counters.
@@ -4866,7 +5060,7 @@ mod tests {
             .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("storage".to_string()), 3);
         assert!(
-            cost.is_payable_for_spell(&scenario.state, P0, src),
+            cost.is_payable_for_activation(&scenario.state, P0, src, None),
             "'remove any number of' must be payable with counters present",
         );
     }
@@ -5082,6 +5276,191 @@ mod tests {
             !cost.is_payable_for_spell(&scenario.state, P0, source),
             "the tag-agnostic entry point stays conservative"
         );
+    }
+
+    /// CR 601.2h: one case per row of the spell-cost table.
+    #[test]
+    fn spell_cost_support_answers_every_shape() {
+        use crate::types::ability::{
+            BlightCount, CardSelectionMode, DiscardSelfScope, TapCreaturesRequirement,
+        };
+
+        let discard = |selection, filter, self_scope| AbilityCost::Discard {
+            count: QuantityExpr::Fixed { value: 1 },
+            filter,
+            selection,
+            self_scope,
+        };
+        let plain_discard = discard(CardSelectionMode::Chosen, None, DiscardSelfScope::FromHand);
+        let mill = AbilityCost::Mill { count: 1 };
+        let return_from = |from_zone| AbilityCost::ReturnToHand {
+            count: 1,
+            filter: None,
+            from_zone,
+        };
+        let remove = |target| AbilityCost::RemoveCounter {
+            count: 1,
+            counter_type: crate::types::counter::CounterMatch::Any,
+            target,
+            selection: CounterCostSelection::SingleObject,
+        };
+        let tap = |requirement| AbilityCost::TapCreatures {
+            requirement,
+            filter: elf_filter(),
+            direction: TapStateChange::Tap,
+        };
+        let exile = |count, zone, filter| AbilityCost::Exile {
+            count,
+            zone,
+            filter,
+        };
+        let creature = || Some(TargetFilter::Typed(TypedFilter::creature()));
+        let instant = Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)));
+
+        let supported = [
+            AbilityCost::Mana {
+                cost: ManaCost::zero(),
+            },
+            AbilityCost::ManaDynamic {
+                quantity: QuantityExpr::Fixed { value: 1 },
+                printed: None,
+            },
+            AbilityCost::PayLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+            },
+            AbilityCost::CollectEvidence { amount: 1 },
+            AbilityCost::Blight {
+                count: BlightCount::Fixed(1),
+            },
+            plain_discard.clone(),
+            discard(CardSelectionMode::Random, None, DiscardSelfScope::FromHand),
+            return_from(None),
+            return_from(Some(Zone::Battlefield)),
+            AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+            tap(TapCreaturesRequirement::count(1)),
+            tap(TapCreaturesRequirement::Aggregate {
+                stat: TapCreaturesAggregateStat::TotalPower,
+                comparator: Comparator::GE,
+                value: 1,
+                collective: false,
+            }),
+            exile(EXILE_COST_X, Some(Zone::Graveyard), None),
+            exile(EXILE_COST_ANY_NUMBER, Some(Zone::Hand), None),
+            exile(1, None, creature()),
+            remove(Some(TargetFilter::SelfRef)),
+            AbilityCost::OneOf {
+                costs: vec![plain_discard.clone(), mill.clone()],
+            },
+            AbilityCost::Composite {
+                costs: vec![plain_discard.clone()],
+            },
+        ];
+        for cost in supported {
+            assert_eq!(
+                spell_cost_support(&cost),
+                SpellCostSupport::Supported,
+                "{cost:?}"
+            );
+        }
+
+        let unsupported = [
+            mill.clone(),
+            AbilityCost::Tap,
+            AbilityCost::ManaDynamic {
+                quantity: QuantityExpr::Fixed { value: 1 },
+                printed: Some(ManaCost::zero()),
+            },
+            discard(
+                CardSelectionMode::Chosen,
+                None,
+                DiscardSelfScope::SourceCard,
+            ),
+            discard(
+                CardSelectionMode::Random,
+                creature(),
+                DiscardSelfScope::FromHand,
+            ),
+            return_from(Some(Zone::Graveyard)),
+            tap(TapCreaturesRequirement::AnnouncedX),
+            tap(TapCreaturesRequirement::ResolutionX),
+            exile(0, Some(Zone::Graveyard), None),
+            exile(1, Some(Zone::Graveyard), Some(TargetFilter::SelfRef)),
+            exile(EXILE_COST_X, None, None),
+            exile(EXILE_COST_ANY_NUMBER, None, creature()),
+            exile(1, None, instant.clone()).clone(),
+            remove(None),
+            AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Mana {
+                        cost: ManaCost::zero(),
+                    },
+                    mill.clone(),
+                ],
+            },
+            AbilityCost::OneOf { costs: vec![] },
+        ];
+        for cost in unsupported {
+            // A zone-less instant filter means the hand, which no payer reads
+            // without a zone.
+            assert!(
+                matches!(spell_cost_support(&cost), SpellCostSupport::Unsupported(_)),
+                "{cost:?}"
+            );
+        }
+    }
+
+    /// CR 601.2h: a branch without a payment can't make a spell cost payable.
+    #[test]
+    fn an_unsupported_branch_inside_a_composite_is_not_payable_for_a_spell() {
+        let mut scenario = GameScenario::new();
+        scenario.with_library_top(P0, &["Top"]);
+        let cost = AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::PayLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                },
+                AbilityCost::OneOf {
+                    costs: vec![AbilityCost::Mill { count: 1 }, one_card_discard()],
+                },
+            ],
+        };
+        assert!(!cost.is_payable_for_spell(&scenario.state, P0, ObjectId(0)));
+        assert!(cost.is_payable_for_activation(&scenario.state, P0, ObjectId(0), None));
+        scenario.add_card_to_hand(P0, "Card");
+        assert!(cost.is_payable_for_spell(&scenario.state, P0, ObjectId(0)));
+        assert!(cost.is_payable_for_activation(&scenario.state, P0, ObjectId(0), None));
+    }
+
+    /// CR 118.3: the joint assignment never picks a branch without a payment.
+    #[test]
+    fn a_joint_assignment_skips_an_unsupported_branch() {
+        let mut scenario = GameScenario::new();
+        scenario.with_library_top(P0, &["Top"]);
+        scenario.with_graveyard(P0, &["Buried"]);
+        let spell = scenario.add_card_to_hand(P0, "Spell");
+        let either = AbilityCost::OneOf {
+            costs: vec![AbilityCost::Mill { count: 1 }, one_card_discard()],
+        };
+        let exile = AbilityCost::Exile {
+            count: 1,
+            zone: Some(Zone::Graveyard),
+            filter: None,
+        };
+        let payable = |state: &GameState| {
+            spell_costs_have_disjoint_object_assignment(state, P0, spell, &[&either, &exile], None)
+        };
+        assert!(!payable(&scenario.state));
+        scenario.add_card_to_hand(P0, "Card");
+        assert!(payable(&scenario.state));
+    }
+
+    fn one_card_discard() -> AbilityCost {
+        AbilityCost::Discard {
+            count: QuantityExpr::Fixed { value: 1 },
+            filter: None,
+            selection: crate::types::ability::CardSelectionMode::Chosen,
+            self_scope: crate::types::ability::DiscardSelfScope::FromHand,
+        }
     }
 }
 

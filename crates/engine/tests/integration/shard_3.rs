@@ -499,6 +499,7 @@ mod instead_override_parent_referent_10060;
 mod integration_adventure;
 mod integration_bending;
 mod integration_landfall;
+mod intensify_hides_hidden_copies;
 mod intensity_triggered_source_read;
 mod intervening_if_self_state;
 mod intervening_kicker_etb;

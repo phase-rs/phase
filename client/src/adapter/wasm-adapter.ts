@@ -846,12 +846,13 @@ export class WasmAdapter
   async getViewerTransitionSnapshot(
     viewerId: number,
     events: GameEvent[],
+    logEntries: GameLogEntry[],
   ): Promise<ViewerTransitionSnapshot> {
     this.assertInitialized("getViewerTransitionSnapshot");
     try {
       const wrapped = this.engine
-        ? await this.engine.getViewerTransitionSnapshot(viewerId, events)
-        : await this.fallback!.getViewerTransitionSnapshot(viewerId, events);
+        ? await this.engine.getViewerTransitionSnapshot(viewerId, events, logEntries)
+        : await this.fallback!.getViewerTransitionSnapshot(viewerId, events, logEntries);
       return { ...wrapped, state: unwrapClientGameState(wrapped.state) };
     } catch (err) {
       throw await classifyEngineErrorAsync(err, this.takePanic);
@@ -936,6 +937,16 @@ export class WasmAdapter
       }
       if (this.engine) return await this.engine.getAiActionProposal(difficulty, playerId);
       return await this.fallback!.getAiActionProposal(difficulty, playerId);
+    } catch (err) {
+      throw await classifyEngineErrorAsync(err, this.takePanic);
+    }
+  }
+
+  async getAiActor(seats: readonly number[]): Promise<PlayerId | null> {
+    this.assertInitialized("getAiActor");
+    try {
+      if (this.engine) return await this.engine.getAiActor(seats);
+      return await this.fallback!.getAiActor(seats);
     } catch (err) {
       throw await classifyEngineErrorAsync(err, this.takePanic);
     }
@@ -2065,10 +2076,12 @@ interface MainThreadFallback {
   getViewerTransitionSnapshot(
     viewerId: number,
     events: GameEvent[],
+    logEntries: GameLogEntry[],
   ): Promise<ViewerTransitionSnapshot>;
   getAiActionProposal(difficulty: string, playerId: number): Promise<AiActionProposal | null>;
   getAiTacticalActionProposal(difficulty: string, playerId: number): Promise<AiActionProposal | null>;
   getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null>;
+  getAiActor(seats: readonly number[]): Promise<PlayerId | null>;
   getAiActionProposalWithDiagnostics(
     difficulty: string,
     playerId: number,
@@ -2343,9 +2356,13 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
         return r as ViewerSnapshot;
       }),
 
-    getViewerTransitionSnapshot: (viewerId: number, events: GameEvent[]) =>
+    getViewerTransitionSnapshot: (
+      viewerId: number,
+      events: GameEvent[],
+      logEntries: GameLogEntry[],
+    ) =>
       enqueue(() => {
-        const r = wasm.get_viewer_transition_snapshot_js(viewerId, events);
+        const r = wasm.get_viewer_transition_snapshot_js(viewerId, events, logEntries);
         if (typeof r === "string") throw new Error(r);
         if (r === null) {
           throw new Error("NOT_INITIALIZED: get_viewer_transition_snapshot_js returned null");
@@ -2358,6 +2375,9 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     getAiTacticalActionProposal: (difficulty: string, playerId: number) =>
       enqueue(() => (wasm.get_ai_tactical_action_proposal(difficulty, playerId) ?? null) as AiActionProposal | null),
+
+    getAiActor: (seats: readonly number[]) =>
+      enqueue(() => (wasm.get_ai_actor(Uint8Array.from(seats)) ?? null) as PlayerId | null),
 
     getAiLoopKeyProposal: (seats: readonly number[]) =>
       enqueue(() => (wasm.get_ai_loop_key_proposal(Uint8Array.from(seats)) ?? null) as AiActionProposal | null),

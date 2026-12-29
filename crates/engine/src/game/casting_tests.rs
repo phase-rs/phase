@@ -38799,7 +38799,7 @@ mod remove_counter_cost {
             selection: CounterCostSelection::SingleObject,
         };
         assert!(
-            !cost.is_payable_for_spell(&state, PlayerId(0), source),
+            !cost.is_payable_for_activation(&state, PlayerId(0), source, None),
             "cost must be unpayable when the source has no +1/+1 counters"
         );
         assert!(
@@ -38826,7 +38826,7 @@ mod remove_counter_cost {
             selection: CounterCostSelection::SingleObject,
         };
         assert!(
-            !cost.is_payable_for_spell(&state, PlayerId(0), source),
+            !cost.is_payable_for_activation(&state, PlayerId(0), source, None),
             "cost must be unpayable when the source has fewer than N counters"
         );
     }
@@ -40329,7 +40329,7 @@ mod unattach_cost {
         let (equipment, creature) = attached_equipment(&mut state);
         let cost = AbilityCost::Unattach;
 
-        assert!(cost.is_payable_for_spell(&state, PlayerId(0), equipment));
+        assert!(cost.is_payable_for_activation(&state, PlayerId(0), equipment, None));
         pay_ability_cost_for_activation(
             &mut state,
             PlayerId(0),
@@ -40353,7 +40353,7 @@ mod unattach_cost {
         crate::game::effects::attach::unattach(&mut state, equipment);
 
         assert!(
-            !AbilityCost::Unattach.is_payable_for_spell(&state, PlayerId(0), equipment),
+            !AbilityCost::Unattach.is_payable_for_activation(&state, PlayerId(0), equipment, None),
             "unattach cost requires an attached source permanent"
         );
     }
@@ -40373,7 +40373,7 @@ mod unattach_cost {
         assert!(state.objects[&equipment].attached_to.is_some());
         assert!(state.objects[&creature].attachments.contains(&equipment));
         assert!(
-            !AbilityCost::Unattach.is_payable_for_spell(&state, PlayerId(0), equipment),
+            !AbilityCost::Unattach.is_payable_for_activation(&state, PlayerId(0), equipment, None),
             "unattach cost is Equipment-only"
         );
     }
@@ -68237,4 +68237,97 @@ fn resolution_cast_rejection_restores_adventure_front_face_and_clears_face_commi
             "rejected Adventure must clear cast_face_committed ({reject_action:?})"
         );
     }
+}
+
+/// CR 118.9 + CR 601.2h: an alternative cost a permission substitutes is asked
+/// of the spell-cost table before it is asked whether it can be paid.
+#[test]
+fn alternative_costs_on_permissions_ask_the_support_table() {
+    let mill = AbilityCost::Mill { count: 1 };
+
+    let mut state = setup_game_at_main_phase();
+    create_object(
+        &mut state,
+        CardId(9_300),
+        P0,
+        "Library Card".to_string(),
+        Zone::Library,
+    );
+    let exiled = create_object(
+        &mut state,
+        CardId(9_301),
+        P0,
+        "Exiled Spell".to_string(),
+        Zone::Exile,
+    );
+    for (cost, payable) in [
+        (mill.clone(), false),
+        (
+            AbilityCost::PayLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+            },
+            true,
+        ),
+    ] {
+        let permissions = &mut state.objects.get_mut(&exiled).unwrap().casting_permissions;
+        permissions.clear();
+        permissions.push(CastingPermission::ExileWithAltCost {
+            source_id: None,
+            cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
+            cost: ManaCost::zero(),
+            cast_transformed: false,
+            constraint: None,
+            granted_to: Some(P0),
+            resolution_cleanup: None,
+            duration: None,
+            graveyard_replacement: None,
+            mana_spend_permission: None,
+            enters_with_counter: None,
+            enters_with_modifications: Default::default(),
+            cast_cost_modifier: None,
+            single_use_group: None,
+            alt_ability_cost: Some(Box::new(cost)),
+        });
+        assert_eq!(
+            resolution_alternative_cost_payable(&state, P0, exiled, CastingPermissionIndex(0), 1),
+            payable
+        );
+    }
+
+    let castable_from_top = |alt_cost_override: Option<AbilityCost>| {
+        let citadel = parse_static_line(
+            "You may play lands and cast spells from the top of your library. If you cast a spell this way, pay life equal to its mana value rather than pay its mana cost.",
+        )
+        .expect("Bolas's Citadel's permission parses");
+        let mut permission = citadel;
+        match &mut permission.mode {
+            StaticMode::TopOfLibraryCastPermission { alt_cost, .. } => {
+                assert!(alt_cost.is_some());
+                if let Some(cost) = alt_cost_override {
+                    *alt_cost = Some(cost);
+                }
+            }
+            other => panic!("expected a top-of-library permission, got {other:?}"),
+        }
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario
+            .add_creature(P0, "Bolas's Citadel", 0, 0)
+            .as_artifact()
+            .with_static_definition(permission);
+        // A card to mill, beneath the spell added above it.
+        scenario.add_card_to_library_top(P0, "Second Card");
+        let bolt = scenario
+            .add_spell_to_library_top(P0, "Lightning Bolt", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            })
+            .from_oracle_text("Lightning Bolt deals 3 damage to any target.")
+            .id();
+        let runner = scenario.build();
+        can_cast_object_now(runner.state(), P0, bolt)
+    };
+    assert!(castable_from_top(None));
+    assert!(!castable_from_top(Some(mill)));
 }

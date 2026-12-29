@@ -27,6 +27,7 @@ import type {
   LlmClockReading,
   LlmDecisionRequestResult,
   MatchConfig,
+  PlayerId,
   ReplayHeader,
   RestoredStackAutomationPresentation,
   SubmitResult,
@@ -34,6 +35,7 @@ import type {
   TakebackVote,
   UndoOutcome,
   ViewerSnapshot,
+  GameLogEntry,
   ViewerTransitionSnapshot,
 } from "./types";
 import {
@@ -540,9 +542,10 @@ export class EngineWorkerClient {
   async getViewerTransitionSnapshot(
     viewerId: number,
     events: GameEvent[],
+    logEntries: GameLogEntry[],
   ): Promise<ViewerTransitionSnapshot> {
     return this.request<ViewerTransitionSnapshot>(
-      { type: "getViewerTransitionSnapshot", viewerId, events },
+      { type: "getViewerTransitionSnapshot", viewerId, events, logEntries },
       ENGINE_REQUEST_TIMEOUT_MS,
     );
   }
@@ -564,6 +567,14 @@ export class EngineWorkerClient {
     return this.request(
       { type: "getAiActionProposalWithDiagnostics", difficulty, playerId },
       ENGINE_AI_TIMEOUT_MS,
+    );
+  }
+
+  /** The seat among `seats` (AI seats) that must submit next. Private: never stored or shown. */
+  async getAiActor(seats: readonly number[]): Promise<PlayerId | null> {
+    return this.request<PlayerId | null>(
+      { type: "getAiActor", seats: [...seats] },
+      ENGINE_REQUEST_TIMEOUT_MS,
     );
   }
 

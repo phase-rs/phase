@@ -8,6 +8,9 @@
 //! re-interprets game state. Anything the engine does not supply is recorded in
 //! [`unsupported_protocol_capabilities`] rather than inferred here.
 
+// Tests may build raw views; production code goes through `engine::game::client_view`.
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 use engine::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap};
 
@@ -16,10 +19,10 @@ use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::derived::derive_display_state;
 use engine::game::derived_views::{derive_filtered_views, DerivedViews};
-use engine::game::filter_state_for_viewer;
 use engine::game::game_object::{AttachTarget, GameObject};
-use engine::game::interaction::{derive_viewer_interaction, resolve_interaction_response};
+use engine::game::interaction::resolve_interaction_response;
 use engine::game::turn_control;
+use engine::game::{client_view, Viewer};
 use engine::types::ability::TargetRef;
 use engine::types::card::CardFace;
 use engine::types::casting_costs::{CostReductionEntry, CostReductionOutcome};
@@ -652,13 +655,18 @@ pub fn prepare_snapshot_with_prompt_id(
     let source_card_object = source_object_id(&raw_state.waiting_for)
         .and_then(|id| raw_state.objects.get(&id))
         .cloned();
-    let mut state = filter_state_for_viewer(raw_state, viewer);
+    let view = client_view(raw_state, &[], &[], Viewer::seat(viewer));
     // Projected from the plain viewer filter, before `derive_display_state`, so
     // the adapter sees exactly what every other interaction consumer sees.
-    let interaction = derive_viewer_interaction(raw_state, &state, viewer);
+    let interaction = view.interaction(raw_state);
+    let mut state = view.into_parts().0.into_projected_state();
     derive_display_state(&mut state);
     // The stage of a repeated payment is read from its parked owner, which the
     // viewer projection drops.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "derives from the display copy, which is already this viewer's projection"
+    )]
     let derived = derive_filtered_views(raw_state, &state, Some(viewer));
 
     Ok(PreparedManabrewSnapshot {
@@ -2124,8 +2132,7 @@ fn interaction_selection_action(
 /// opportunity — see [`interaction_prompt`] — so anything else means the
 /// projection moved and the client's answer no longer denotes what it was shown.
 fn sole_open_opportunity(state: &GameState, actor: PlayerId) -> Result<InteractionOpportunity> {
-    let filtered = filter_state_for_viewer(state, actor);
-    let mut view = derive_viewer_interaction(state, &filtered, actor);
+    let mut view = client_view(state, &[], &[], Viewer::seat(actor)).interaction(state);
     if view.opportunities.len() != 1 {
         return Err(AdapterError::IllegalResponseForPrompt {
             response_kind: "a response without exactly one open interaction",
@@ -5019,6 +5026,8 @@ fn waiting_for_type(waiting_for: &WaitingFor) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::game::filter_state_for_viewer;
+    use engine::game::interaction::derive_viewer_interaction;
     use std::collections::HashSet;
 
     use engine::game::combat::TrampleKind;

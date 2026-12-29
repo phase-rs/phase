@@ -17,6 +17,7 @@ import {
   type ActionRejection,
   type GameAction,
   type GameEvent,
+  type GameLogEntry,
   type GameState,
   type InteractionSubmission,
   type SayPhraseExpiryTarget,
@@ -1393,6 +1394,7 @@ describe("P2P saying reply lane", () => {
       wasm: {
         submitAction: (action: GameAction, actor: number) => Promise<{ events: GameEvent[]; log_entries: string[] }>;
         getState: () => Promise<GameState>;
+        getAiActor: (seats: readonly number[]) => Promise<number | null>;
         getAiActionProposal: (difficulty: unknown, actor: number) => Promise<{ proposal: unknown } | null>;
         submitAiActionProposal: (p: unknown) => Promise<{ status: string; result: { events: GameEvent[]; log_entries: string[] } }>;
       };
@@ -1405,7 +1407,7 @@ describe("P2P saying reply lane", () => {
       submitAction: (action: GameAction, actor: number) => Promise<SubmitResult>;
       publishHostSnapshot: (result: SubmitResult) => Promise<boolean>;
       gameStarted: boolean;
-      pregameSeatState: { seats: Record<number, { type: string; data: { difficulty: string } }> };
+      pregameSeatState: { seats: { type: string; data: { difficulty: string } }[] };
     };
     host.disposed = false;
     host.ownsAuthority = () => true;
@@ -1413,11 +1415,11 @@ describe("P2P saying reply lane", () => {
     host.gameRunState = "running";
     host.gameStarted = true;
     host.pregameSeatState = {
-      seats: {
-        0: { type: "Human", data: { difficulty: "Medium" } },
-        1: { type: "Human", data: { difficulty: "Medium" } },
-        2: { type: "Ai", data: { difficulty: "Medium" } },
-      },
+      seats: [
+        { type: "HostHuman", data: { difficulty: "Medium" } },
+        { type: "JoinedHuman", data: { difficulty: "Medium" } },
+        { type: "Ai", data: { difficulty: "Medium" } },
+      ],
     };
     host.scheduleSayPhraseExpiry = vi.fn();
     host.persistAuthoritativeState = vi.fn();
@@ -1453,6 +1455,7 @@ describe("P2P saying reply lane", () => {
         }
         return remoteState("done");
       }),
+      getAiActor: vi.fn(async () => (aiRuns === 1 ? 2 : null)),
       getAiActionProposal: vi.fn(async () => ({ proposal: "target-opponent" })),
       submitAiActionProposal: vi.fn(async () => ({ status: "ok", result: { events: [], log_entries: [] } })),
     };
@@ -1591,9 +1594,10 @@ describe("P2P saying reply lane", () => {
       sayingRevisions: Set<number>;
       wasm: {
         submitInteraction: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
-        getViewerTransitionSnapshot: (viewer: number, events: GameEvent[]) => Promise<{
+        getViewerTransitionSnapshot: (viewer: number, events: GameEvent[], logEntries: GameLogEntry[]) => Promise<{
           state: GameState;
           events: GameEvent[];
+          logEntries: GameLogEntry[];
           actions: GameAction[];
           autoPassRecommended: boolean;
         }>;
@@ -1693,7 +1697,7 @@ describe("P2P saying reply lane", () => {
           is_saying: true,
         };
       }),
-      getViewerTransitionSnapshot: vi.fn(async (viewer, events) => {
+      getViewerTransitionSnapshot: vi.fn(async (viewer, events, logEntries) => {
         if (viewer === 1 && parkNextGuest1Projection) {
           parkNextGuest1Projection = false;
           await new Promise<void>((resolve) => {
@@ -1704,6 +1708,7 @@ describe("P2P saying reply lane", () => {
         return {
           state: remoteState(currentBoardLabel),
           events,
+          logEntries,
           ...EMPTY_LEGAL_ACTIONS,
         };
       }),
@@ -2055,9 +2060,10 @@ describe("P2P saying reply lane", () => {
           terminalResultReceipts: Set<number>;
           wasm: {
             submitAction: (action: GameAction, player: number) => Promise<SubmitResult>;
-            getViewerTransitionSnapshot: (viewer: number, events: GameEvent[]) => Promise<{
+            getViewerTransitionSnapshot: (viewer: number, events: GameEvent[], logEntries: GameLogEntry[]) => Promise<{
               state: GameState;
               events: GameEvent[];
+              logEntries: GameLogEntry[];
               actions: GameAction[];
               autoPassRecommended: boolean;
             }>;
@@ -2110,7 +2116,7 @@ describe("P2P saying reply lane", () => {
             currentBoardLabel = "after-browser-saying";
             return { events: [saidEvent], log_entries: [] };
           }),
-          getViewerTransitionSnapshot: vi.fn(async (viewer, events) => {
+          getViewerTransitionSnapshot: vi.fn(async (viewer, events, logEntries) => {
             if (viewer === 1 && parkNextGuest1Projection) {
               parkNextGuest1Projection = false;
               await new Promise<void>((resolve) => {
@@ -2121,6 +2127,7 @@ describe("P2P saying reply lane", () => {
             return {
               state: remoteState(currentBoardLabel),
               events,
+              logEntries,
               ...EMPTY_LEGAL_ACTIONS,
             };
           }),
@@ -2337,9 +2344,10 @@ describe("P2P saying reply lane", () => {
           terminalResultReceipts: Set<number>;
           wasm: {
             submitAction: (action: GameAction, player: number) => Promise<SubmitResult>;
-            getViewerTransitionSnapshot: (viewer: number, events: GameEvent[]) => Promise<{
+            getViewerTransitionSnapshot: (viewer: number, events: GameEvent[], logEntries: GameLogEntry[]) => Promise<{
               state: GameState;
               events: GameEvent[];
+              logEntries: GameLogEntry[];
               actions: GameAction[];
               autoPassRecommended: boolean;
             }>;
@@ -2393,7 +2401,7 @@ describe("P2P saying reply lane", () => {
             currentBoardLabel = "after-browser-saying";
             return { events: [saidEvent], log_entries: [] };
           }),
-          getViewerTransitionSnapshot: vi.fn(async (viewer, events) => {
+          getViewerTransitionSnapshot: vi.fn(async (viewer, events, logEntries) => {
             if (viewer === 1 && failFirstProjection) {
               failFirstProjection = false;
               throw new Error("one-shot viewer projection failure");
@@ -2401,6 +2409,7 @@ describe("P2P saying reply lane", () => {
             return {
               state: remoteState(currentBoardLabel),
               events,
+              logEntries,
               ...EMPTY_LEGAL_ACTIONS,
             };
           }),

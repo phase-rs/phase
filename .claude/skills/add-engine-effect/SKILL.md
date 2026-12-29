@@ -19,7 +19,7 @@ This is the authoritative checklist for adding a new effect (mechanic, keyword a
 
 ### Compose, don't monolith
 
-When a card says "Search your library for a creature card, reveal it, put it into your hand, then shuffle your library," that's **four** effects composed:
+When a card says "Search your library for a creature card, reveal it, put it into your hand, then shuffle your library," that's **three** effects composed:
 
 1. `SearchLibrary { filter, count, reveal }` — find the card
 2. `ChangeZone { destination: Hand }` — put it into hand (injected as sub_ability)
@@ -49,7 +49,7 @@ When you build a helper like this, you're not adding complexity — you're **red
 
 ### When to extend an effect vs. compose a new one
 
-- **Extend:** The new behavior is a variation of an existing effect (e.g., adding `DamageAmount::TargetToughness` alongside `DamageAmount::TargetPower`).
+- **Extend:** The new behavior is a variation of an existing effect (e.g., a new `QuantityRef` that `DealDamage { amount: QuantityExpr }` can already carry).
 - **Compose:** The new behavior is a sequence of existing effects (e.g., "exile then return" = `ChangeZone` to exile + `ChangeZone` to battlefield).
 - **New effect:** The behavior is genuinely novel and can't be expressed by existing variants (e.g., `Explore`, `Proliferate`).
 
@@ -63,49 +63,56 @@ When you build a helper like this, you're not adding complexity — you're **red
 
 - [ ] **`crates/phase-ast/src/types/ability.rs` — `Effect` enum**
   Add the new variant with typed fields. Follow these rules:
-  - Use enum fields for semantically distinct data (e.g., `DamageAmount::Fixed(i32)` vs `DamageAmount::TargetPower`). **Never use boolean flags** as substitutes for proper enum variants.
+  - Use enum fields for semantically distinct data (e.g., `QuantityExpr::Fixed { value }` vs `QuantityExpr::Ref { qty }`). **Never use boolean flags** as substitutes for proper enum variants.
   - Mark optional/new fields `#[serde(default)]` so existing `card-data.json` stays deserializable.
   - If the effect targets something, include a `target: TargetFilter` field.
   - If the effect has a duration, include a `duration: Option<Duration>` field.
 
 - [ ] **`crates/phase-ast/src/types/ability.rs` — `effect_variant_name()`**
-  Add a match arm returning the variant's string name (e.g., `"RevealHand"`). Used in `GameEvent::EffectResolved` and logging.
+  Add a match arm returning the variant's string name (e.g., `"RevealHand"`). Used in coverage reports and parser diagnostics.
 
 - [ ] **`crates/phase-ast/src/types/ability.rs` — `EffectKind` enum + `From<&Effect>`**
   Add an `EffectKind` variant and the corresponding `From<&Effect>` match arm. `EffectKind` is used for effect categorization and coverage tracking.
 
 - [ ] **Does the effect carry an amount that can be X?** Use a `QuantityExpr` field — never a bare `i32` you resolve yourself.
-  X is **locked at announcement** (CR 601.2b / CR 602.2b), not at resolution: CR 107.3c lets the value drift while the object is on the stack, so re-measuring X in a resolver reads a different, legal board and silently produces a wrong number. `publish_announced_x()` (`game/ability_utils.rs`) is the single publish authority; it writes `ResolvedAbility::chosen_x`, which every `QuantityRef::Variable("X")` already reads. The three carriers (`GameObject::cost_x_paid` = CR 107.3m cast-X, `GameState::announced_source_x` = CR 107.3a/d announce-X, `chosen_x` = the object's published channel, CR 107.3i) are **not** interchangeable — see `/casting-stack-conditions` § "The X Channels". If you are computing X inside an effect handler, you are in the wrong layer.
+  A chosen X (CR 107.3a), and an X fixed "as you cast" or "as you activate", is set at announcement: read it with `QuantityRef::Variable("X")`, which reads `ResolvedAbility::chosen_x`. An X that the text defines can change until resolution (CR 107.3c): carry its definition as a `QuantityExpr`. See `/casting-stack-conditions` § "The X Channels".
 
 ### Phase 2 — Effect Handler (Resolver)
 
 **Goal:** The engine can execute the effect at runtime.
 
 - [ ] **`crates/engine/src/game/effects/<name>.rs` — Create resolver module**
-  Write a `pub fn resolve(state, ability, events) -> Result<(), EffectError>` function.
-  - Extract typed fields from `*ability.effect` via pattern match (`effect` is `Box<Effect>`).
-  - Find targets from `ability.targets` (resolved `TargetRef` values).
-  - Mutate `state`, push `GameEvent`s to `events`.
+  Write `pub(super) fn resolve(state, ability, events) -> Result<EffectStep, EffectError>`. Build the `EffectStep` as the `Effect::RollDie` arm of `resolve_effect_node()` does, with `tail: TailOwnership::Caller`. Set `progress` to `Waiting` when you opened a prompt, `Queued` when work is left on the resolution stack, and `Complete` otherwise. If a later "if you do" can follow, add an arm to `mandatory_parent_effect_performed()` that looks for your event; its default says the action happened. Leave `result` as `None` unless a `CompletePlayerAction` reads it.
+  - Match the typed fields from `&ability.effect`.
+  - Find the objects with `resolved_effect_object_ids(state, ability, target)` and the player with `resolve_player_for_context_ref(state, ability, target)`. Do not read `ability.targets` directly: it can hold objects this effect does not affect.
+  - An instruction that is impossible or has nothing to do is `Ok`, not `Err` (CR 101.3, CR 609.3). The chain driver silently drops an `Err`.
+  - Move objects with `zone_pipeline::move_object` or `move_objects_simultaneously`, never with the movers in `game/zones.rs`. Both are paused, with the prompt already open, on `NeedsChoice(_)`; `move_object` also on `NeedsAuraAttachmentChoice`.
+  - Push your events, then `GameEvent::EffectResolved` when the instruction has finished; triggers read it.
+    - If a call pauses, park that event and return `Waiting`: take `state.resolution_stack.capture_child_boundary()` before you start, and pass it to `counters::park_pending_counter_completion_at_child_boundary`, as `gift_delivery::resolve` does. Also add your effect beside `Effect::GiftDelivery` in the tail-parking check in `resolve_chain_body()`, or the next instruction can run before the event. If you have not reached some counters, park them with the event, as `counters::resolve_add` does.
+    - If you open a prompt of your own (not a replacement choice), park nothing: its answer handler works on the frame on top. The handler pushes the event. If you reuse a prompt whose handler does not, push it before you return.
+  - For any other event a replacement effect can change, call the function that already proposes and applies it. If it paused, report `Waiting`. Do not call `replace_event` and deliver the result yourself.
+    - `life::apply_life_gain`, `life::apply_life_loss`: paused on `Err(_)`.
+    - `counters::add_counter_with_replacement`: paused on `false`.
+    - `draw::start_draw_sequence`: paused on `ReplacementResult::NeedsChoice(_)`.
+    - `tap_untap::process_one_tap`: paused on `Ok(TapUntapOutcome::NeedsChoice(player))`. Open the prompt yourself: `state.set_waiting_for(replacement_choice_waiting_for(player, state))`.
+    - To sacrifice: `perform_collected_player_scope_sacrifices_with_completion`, with your `effect_kind` in the completion. Paused on `PausedForReplacement`. It opens the prompt and pushes `EffectResolved` itself, so do neither. It does not check control: pass only permanents that the player controls (CR 701.21a).
   - **Never access card data or parse text** in resolvers — only process the typed `ResolvedAbility`.
 
-- [ ] **`crates/engine/src/game/effects/mod.rs` — `resolve_effect()` match arm**
-  Wire the new variant: `Effect::YourEffect { .. } => your_module::resolve(state, ability, events)`.
-  Also add `mod your_module;` at the top.
+- [ ] **`crates/engine/src/game/effects/mod.rs` — `resolve_effect_node()` match arm**
+  Add `mod your_module;` and the arm `Effect::YourEffect { .. } => your_module::resolve(state, ability, events),`. If the handler can run a replacement, clean up in the arm, as the reflexive `Attach` arm does: `LegacyEffectBoundary::capture(state)` before the call, `retire_empty_replacement_frames(state, &boundary)` after it. A replaced draw can leave an empty frame that counts as unfinished work. Do not run the effect from `resolve_legacy_effect()`: it reports no progress, so the engine has to guess. List the variant there as `unreachable!`, as `RollDie` is.
+  Code outside `game/effects/` runs effects through `resolve_ability_chain()`, never through a handler.
 
 ### Phase 3 — Targeting Integration
 
 **Goal:** The engine correctly requests and validates targets for this effect.
 
-Only needed if the effect has a `target: TargetFilter` field that isn't `None`/`SelfRef`/`Controller`.
-
-- [ ] **`crates/phase-ast/src/types/ability.rs` — `extract_target_filter_from_effect()`**
-  Add the variant to the match arm that extracts `&TargetFilter` from effects. **If you skip this, triggered abilities with this effect will go on the stack without requesting targets — they'll silently fail at resolution.**
+- [ ] **`crates/phase-ast/src/types/ability.rs` — `Effect::target_filter()`**
+  The compiler asks for an arm. Return the filter if the card says "target"; return `None` if the choice is made on resolution. `extract_target_filter_from_effect()` calls it. Return the `target` field even if it can hold `Controller`: that function drops context references. Add the same arm to `target_filter_mut()`.
 
 - [ ] **`crates/engine/src/game/targeting.rs` — verify `find_legal_targets()`**
   Check that the `TargetFilter` values your effect uses are actually resolvable. Common gaps:
-  - `TargetFilter::Typed(TypedFilter { type_filters: vec![], controller: Some(Opponent), .. })` → wants to target an opponent as a **player**, but typed targeting only searches battlefield objects. You may need to add player resolution for typed filters.
   - Custom `FilterProp` values → ensure they're handled in the filter matching logic.
-  - **Zone-aware targeting:** If the effect targets cards in non-battlefield zones (graveyard, exile, hand, library), the parser should produce `FilterProp::InZone { zone }` in the target filter properties. When `InZone` is present, `find_legal_targets` searches ONLY that zone exclusively. Per MTG rule 702.16a, hexproof/shroud only apply on the battlefield — non-battlefield targeting checks only protection.
+  - **Zone-aware targeting:** If the effect targets cards in non-battlefield zones (graveyard, exile, hand, library), the parser should produce `FilterProp::InZone { zone }` in the target filter properties. When `InZone` is present, `find_legal_targets` searches ONLY that zone exclusively. Hexproof, shroud and protection on a permanent do not apply there (CR 702.11b, 702.18a, 702.16b).
 
 ### Phase 4 — Parser
 
@@ -176,7 +183,7 @@ These helpers live in `oracle_effect/`, `oracle_util.rs`, and `oracle_nom/`. Kno
 **Targeting helper** — use when Oracle text says "target …":
 
 ```
-parse_target(text) -> Option<(TargetFilter, &str)>
+parse_target(text) -> (TargetFilter, &str)
 ```
 
 Returns the matched `TargetFilter` **and the remaining text** after consuming the "target …" phrase. The leftover is discarded or fed to further parsing. Example:
@@ -202,35 +209,13 @@ Getting this wrong produces silent failures: possessive forms that fall through 
 
 **Damage-to-players helper path** — for damage phrases, exact player-set text is not a `parse_target()` job:
 
-- Use `parse_damage_each_player_scope()` in `oracle_effect/mod.rs` for exact `each player`, `each opponent`, or `each foe` damage text.
+- Use `parse_damage_each_player_scope()` in `oracle_effect/lower.rs` for exact `each player`, `each opponent`, or `each foe` damage text.
 - Reuse `parse_damage_player_scope()` when a compound damage parser needs the same noun parse, such as `each opponent and each creature they control`.
 - Do not push these phrases into `parse_target()`. `DamageEachPlayer` vs. `DamageAll` is an effect-layer semantic distinction, and moving it into generic target parsing causes player damage to be misclassified as object damage.
 
-### Phase 5 — Interactive Effects (if applicable)
+### Phase 5 — Interactive Effects
 
-**Goal:** Effects that require player choices (scry, dig, reveal+choose, search) work end-to-end.
-
-Only needed if the effect pauses for player input.
-
-- [ ] **`crates/engine/src/types/game_state.rs` — `WaitingFor` enum**
-  Add a variant (e.g., `RevealChoice { player, cards, filter }`) that carries enough data for the frontend to render the choice UI.
-
-- [ ] **`crates/engine/src/game/engine_resolution_choices.rs` — `handles()` and `handle_resolution_choice()`**
-  Register a new prompt in `handles()`, then handle its response in `handle_resolution_choice()`. Validate and deliver the choice through that authority and finish through the shared continuation path, preserving source/target bindings, parent events, and empty or declined results. `engine.rs::apply()` dispatches handled prompts to this module.
-
-- [ ] **`crates/engine/src/types/actions.rs` — `GameAction` enum**
-  Add a variant for the player's response if no existing action fits.
-
-- [ ] **`client/src/adapter/types.ts` — `WaitingFor` type**
-  Add the TypeScript discriminated union variant. Note: `tsify` auto-generates types from Rust, but the `types.ts` file may have manual overrides — check both.
-
-- [ ] **`client/src/components/` — UI for the choice**
-  Build (or extend) a component that renders when `waitingFor.type === "YourChoice"`. Current patterns:
-  - `client/src/components/modal/CardChoiceModal.tsx` for `ScryChoice`, `DigChoice`, `SurveilChoice`, `RevealChoice`, `SearchChoice`, `DiscardToHandSize`
-  - `client/src/components/modal/NamedChoiceModal.tsx` for `NamedChoice`
-  - `client/src/components/modal/ModeChoiceModal.tsx` for `ModeChoice` and `AbilityModeChoice`
-
-  Route any new frontend-authored text (titles, prompts, buttons) through `t()` (`useTranslation("game")`, keys in `client/src/i18n/locales/en/game.json`). Card/Oracle/enum text stays raw. See `$add-frontend-component` Phase 2.5 and `client/src/i18n/README.md`.
+If the effect pauses for player input (scry, dig, reveal and choose, search), follow [add-interactive-effect](../add-interactive-effect/SKILL.md). It owns the whole list, from `WaitingFor` to the UI.
 
 ### Phase 5b — Multiplayer State Filtering (if applicable)
 
@@ -238,11 +223,10 @@ Only needed if the effect pauses for player input.
 
 Only needed if the effect reveals or hides information (hands, face-down cards, library contents).
 
-- [ ] **`crates/server-core/src/filter.rs` — `filter_state_for_player()`**
-  Ensure the filter respects the new revealed/hidden state. For example, `RevealHand` adds card IDs to `state.revealed_cards`, and `filter_state_for_player` checks this set before hiding opponent hand cards. If your effect exposes hidden information, it must be visible through the filter.
+- [ ] **`crates/engine/src/game/visibility.rs`**, reached only through `engine::game::client_view`
+  New state is visible to everyone unless you hide it here. Hide what only some players may see, and check the result as the entitled player and as an opponent. `state.revealed_cards` is only for cards revealed to all. The server and the browser call `client_view`; add no filter of your own there.
 
-- [ ] **`crates/server-core/src/session.rs`**
-  If the new `WaitingFor` variant should be sent to specific players (not broadcast), handle the routing here.
+- [ ] **A new `GameEvent` needs a class in `event_audience` (`crates/engine/src/game/visibility.rs`).** It does not compile without one. `Everyone`: no field tells a player something they may not know, including through an object id that names a hidden card. `ByHand`: add an arm to `event_visible_to_viewer`, or the event is withheld. The game log is separate: leave a line out in `resolve_log_entries` if it names a hidden card.
 
 ### Phase 6 — Frontend Events & Animations (if applicable)
 
@@ -254,8 +238,8 @@ Only needed if the effect reveals or hides information (hands, face-down cards, 
 - [ ] **`client/src/adapter/types.ts` — `GameEvent` type**
   Add the TypeScript variant.
 
-- [ ] **`client/src/components/log/` — Game log rendering**
-  Handle the new event in the log component so players see what happened. Translate the log **template** (`t("log.yourEvent", { ... })`) and interpolate engine data (object IDs, amounts, enum strings) raw.
+- [ ] **`crates/engine/src/game/log.rs` — log text**
+  Add arms for the event in `format_segments_inner()`, `categorize()`, `importance()` and `tone()`; the compiler asks for them. If the event reveals hidden information, also handle it in `visibility()`, which defaults to public. The client only renders the segments.
 
 ### Phase 7 — AI (if applicable)
 
@@ -269,12 +253,12 @@ Only needed if the effect reveals or hides information (hands, face-down cards, 
 
 ### Phase 8 — Verification
 
-Tilt-preferred / direct-cargo fallback (see CLAUDE.md § "Canonical verification pattern"):
+Tilt-preferred / direct-cargo fallback (see `/project-reference` § "Verification cadence (risk-scaled)"):
 
 - [ ] **Discriminating runtime test** — At least one test drives the real pipeline via the `/card-test` recipe (`GameScenario` + `GameRunner::cast(..).resolve()` + `CastOutcome` deltas, verbatim Oracle text) and would FAIL if the change were reverted. Parser AST-shape tests (Phase 4) and snapshots do NOT satisfy this — they are shape tests, not regression tests. Negative assertions need a paired positive reach-guard (see `/card-test` foot-gun 6).
 - [ ] **`cargo fmt --all`** — Always direct (Tilt doesn't auto-format).
 - [ ] **Clippy + tests** — If `tilt get uiresource clippy >/dev/null 2>&1` succeeds: `./scripts/tilt-wait.sh --timeout 240 clippy test-engine`. Otherwise: `cargo clippy --all-targets -- -D warnings` followed by `cargo test -p phase-engine`.
-- [ ] **Snapshot test** — If the effect changes a card's parsed abilities, update or add an `insta` snapshot in `crates/engine/tests/oracle_parser.rs`.
+- [ ] **Snapshot test** — If the effect changes a card's parsed abilities, update or add an `insta` snapshot in `crates/engine/tests/integration/oracle_parser.rs`.
 - [ ] **`cargo coverage`** — One-shot binary (always direct). Verifies the new effect reduces `Unimplemented` count for the target cards.
 
 ---
@@ -283,23 +267,20 @@ Tilt-preferred / direct-cargo fallback (see CLAUDE.md § "Canonical verification
 
 | Mistake | Consequence | Fix |
 |---------|-------------|-----|
-| Missing `extract_target_filter_from_effect` arm | Triggered abilities skip targeting — resolve with no targets, hit `MissingParam` error | Add the variant to the match in `extract_target_filter_from_effect()` in `types/ability.rs` |
-| Missing `extract_target_filter_from_effect` arm | Spells don't fizzle when targets become illegal | Add the variant to the match in `types/ability.rs`; `stack.rs` consumes the helper's result |
+| Wrong `Effect::target_filter()` arm | The spell or ability asks for no target, or asks for one the card does not | Return the `target` field; return `None` when the choice is made on resolution |
 | Creating a mega-effect instead of composing | One-off solution that handles one card pattern | Decompose into building blocks with `sub_ability` chains |
-| Boolean flags on `Effect` variants | Undefined combinations, unclear intent | Use enum variants (see `DamageAmount`, `LifeAmount`) |
+| Boolean flags on `Effect` variants | Undefined combinations, unclear intent | Use enum variants (see `QuantityExpr`) |
 | Added parser logic in the wrong AST helper | Pattern parses inconsistently or bypasses continuation absorption | Register it in the smallest matching `parse_*_ast()` helper |
 | Imperative fallback only, no subject preservation | "Its controller gains life equal to its power" loses context | Preserve the subject before fallback subject stripping |
 | Using `parse_target` for possessive forms ("your hand") | Silently produces no target or `Unimplemented` | Use `contains_possessive` → `target: Controller` instead |
 | Using `contains_possessive` for targeting forms ("target opponent's hand") | Skips targeting phase, effect fires with no target | Use `parse_target` → `TargetFilter::Typed { controller: Opponent }` |
 | Hardcoding `amount: 1` as fallback | Silently wrong behavior, not visible in coverage | Return `Unimplemented` so the gap shows up |
-| Adding `TargetFilter::Typed` without player resolution | "Target opponent" as a player never resolves | Check `find_legal_targets` handles your filter |
 | Forgetting `#[serde(default)]` on new fields | Old `card-data.json` files fail to deserialize | Always default new optional fields |
-| Effect reveals info but no `filter.rs` update | Opponent sees hidden cards in multiplayer, or revealed cards stay hidden | Update `filter_state_for_player` in `server-core/src/filter.rs` |
-| Building a multi-step mega-effect | One-off variant that only works for one card template | Decompose into `sub_ability` chain of single-purpose effects |
+| New hidden information, no `visibility.rs` change | Every opponent sees it | Hide it in `filter_state_for_scope` (`crates/engine/src/game/visibility.rs`) |
 | Missing AI legal action generation | AI hangs on `WaitingFor` with no valid response | Add the `WaitingFor` variant to `engine/src/ai_support/candidates.rs` |
 | Shape-only or vacuous-negative tests | Effect parses but is never proven to resolve; negatives pass via `Effect::Unimplemented` early-returns | Add a `/card-test` runtime test with a revert-failing assertion; pair every negative with a positive reach-guard |
 | New field on an existing variant dropped at one seam | Field parses but is a silent no-op in production (resume paths, batch handlers, adapter constructors) | Grep every construction/consumption site of the variant; thread the field or justify the default at each |
-| Resolving X inside the effect handler | Rules-wrong (CR 107.3c): X is fixed at announce, and the resolving board differs — a silently wrong amount, not a crash | Carry a `QuantityExpr`; read the published `chosen_x`. See `/casting-stack-conditions` § "The X Channels" |
+| Measuring a chosen X in the effect handler | Wrong number: CR 107.3a fixes it at announcement | Read `QuantityRef::Variable("X")`. See `/casting-stack-conditions` § "The X Channels" |
 
 ---
 
@@ -321,10 +302,10 @@ AbilityDefinition ──────► card-data.json (exported)
                     Card is cast/triggered → goes on stack
                               │
                               ▼
-                    Stack resolves → extract_target_filter (types/ability.rs; called from stack.rs)
+                    Stack resolves → targets re-checked (CR 608.2b)
                               │
                               ▼
-                    resolve_effect (effects/mod.rs) → your handler
+                    resolve_ability_chain → resolve_effect_node (effects/mod.rs) → your handler
                               │
                               ▼
                     GameEvent emitted → frontend renders
@@ -340,9 +321,9 @@ AbilityDefinition ──────► card-data.json (exported)
 | Pattern | Example Effect | Why it's useful |
 |---------|---------------|-----------------|
 | Simple targeted | `Destroy { target }` | Minimal example of target → resolve |
-| All-permanents | `DestroyAll { filter }` | No targeting, filter-based |
+| All-permanents | `DestroyAll { target }` | No targeting, filter-based |
 | Interactive choice | `Scry { count }` | WaitingFor + GameAction round-trip |
 | Multi-step chain | `SearchLibrary` → `ChangeZone` → `Shuffle` | Sub-ability composition |
 | Player targeting | `RevealHand { target }` | Targets a player, not an object |
-| Computed amount | `DealDamage { amount: DamageAmount::TargetPower }` | Dynamic value resolution |
-| Self-referencing | `AddCounter { target: SelfRef }` | `~` normalization in parser |
+| Computed amount | `DealDamage { amount: QuantityExpr }` | Dynamic value resolution |
+| Self-referencing | `PutCounter { target: SelfRef }` | `~` normalization in parser |

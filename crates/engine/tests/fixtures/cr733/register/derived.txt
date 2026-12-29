@@ -1,0 +1,283 @@
+all_card_names	census_site_count	3
+all_card_names	classification	derived
+all_card_names	composition_policy	recompute_after_semantic_commands
+all_card_names	derivability	Rehydrates the card-database metadata after state construction or restore.
+all_card_names	pause	no
+all_card_names	phase	16h
+all_card_names	reachable_site_count	0
+all_card_names	rebuild_entry	crate::game::printed_cards::rehydrate_game_from_card_db
+all_creature_types	census_site_count	4
+all_creature_types	classification	derived
+all_creature_types	composition_policy	recompute_after_semantic_commands
+all_creature_types	derivability	Rehydrates the card-database creature-type vocabulary after state construction or restore.
+all_creature_types	pause	no
+all_creature_types	phase	16h
+all_creature_types	reachable_site_count	1
+all_creature_types	rebuild_entry	crate::game::printed_cards::rehydrate_game_from_card_db
+allows_cancel_cast	census_site_count	2
+allows_cancel_cast	classification	derived
+allows_cancel_cast	composition_policy	recompute_after_semantic_commands
+allows_cancel_cast	derivability	derive_display_state recomputes this display projection from waiting_for and pending_cast.
+allows_cancel_cast	pause	no
+allows_cancel_cast	phase	16h
+allows_cancel_cast	reachable_site_count	1
+allows_cancel_cast	rebuild_entry	crate::game::derived::derive_display_state
+announced_control_changes	census_site_count	6
+announced_control_changes	classification	derived
+announced_control_changes	composition_policy	recompute_after_semantic_commands
+announced_control_changes	derivability	Action-scoped working memory of the layer pass's control-change publication (CR 613.1b + CR 603.2): a full layer evaluation's controller diff writes and consumes it, and it is empty at every action-return boundary, so no command carries it.
+announced_control_changes	pause	no
+announced_control_changes	phase	16h
+announced_control_changes	reachable_site_count	4
+announced_control_changes	rebuild_entry	crate::game::layers::evaluate_layers
+arranged_libraries_this_resolution	classification	derived
+arranged_libraries_this_resolution	derivability	The chosen Dig order supplies DisplayOnly evidence for prompt wording. Shuffling that library or ending the resolution clears the evidence. Only the library order itself affects rules state.
+arranged_libraries_this_resolution	pause	no
+arranged_libraries_this_resolution	phase	16h
+arranged_libraries_this_resolution	rebuild_entry	crate::game::engine_resolution_choices::handle_resolution_choice
+attribution	census_site_count	3
+attribution	classification	derived
+attribution	composition_policy	recompute_after_semantic_commands
+attribution	derivability	The layer pass rebuilds the display-only attribution side-table from active effects.
+attribution	pause	no
+attribution	phase	16h
+attribution	reachable_site_count	2
+attribution	rebuild_entry	crate::game::layers::evaluate_layers
+booster_shelf	census_site_count	2
+booster_shelf	classification	derived
+booster_shelf	composition_policy	recompute_after_semantic_commands
+booster_shelf	derivability	Rehydrates the skipped booster shelf from the card database and the game seed.
+booster_shelf	pause	no
+booster_shelf	phase	16h
+booster_shelf	reachable_site_count	0
+booster_shelf	rebuild_entry	crate::game::printed_cards::rehydrate_game_from_card_db
+cached_attack_target_support	classification	derived
+cached_attack_target_support	derivability	Pure derived cache of the unstaged attacker-target support for the live DeclareAttackers prompt. Never serialized, cleared by any non-DeclareAttackers/SetAutoPass action, departure, refresh, tax decline, empty attackers, or combat commit, and recomputed on demand.
+cached_attack_target_support	pause	no
+cached_attack_target_support	phase	16h
+cached_attack_target_support	rebuild_entry	crate::game::combat::build_declare_attackers_waiting_for_cached
+card_db	census_site_count	2
+card_db	classification	derived
+card_db	composition_policy	recompute_after_semantic_commands
+card_db	derivability	Rehydrates the skipped card-database handle. It is a shared pointer to the loaded CardDatabase, not game state: the Momir Basic random creature draw (CR 707.2 + CR 202.3) reads the whole card corpus through it at resolution time instead of staging a copy into GameState.
+card_db	pause	no
+card_db	phase	16h
+card_db	reachable_site_count	0
+card_db	rebuild_entry	crate::game::printed_cards::install_card_db
+card_face_registry	census_site_count	2
+card_face_registry	classification	derived
+card_face_registry	composition_policy	recompute_after_semantic_commands
+card_face_registry	derivability	Rehydrates the skipped card-face registry from the card database.
+card_face_registry	pause	no
+card_face_registry	phase	16h
+card_face_registry	reachable_site_count	0
+card_face_registry	rebuild_entry	crate::game::printed_cards::rehydrate_game_from_card_db
+card_identity_rules	census_site_count	0
+card_identity_rules	classification	derived
+card_identity_rules	composition_policy	recompute_after_semantic_commands
+card_identity_rules	derivability	Rebuilt from the recording's format version when a replay sets up its game; the default everywhere else. Skipped in serialization. It selects whether a returned permanent is a new object to a level or solve ability and whether a face-down component keeps its own face, and no command writes it.
+card_identity_rules	pause	no
+card_identity_rules	phase	16h
+card_identity_rules	reachable_site_count	0
+card_identity_rules	rebuild_entry	crate::game::replay::reconstruct_initial_state_for_version
+copied_card_data	census_site_count	0
+copied_card_data	classification	derived
+copied_card_data	composition_policy	recompute_after_semantic_commands
+copied_card_data	derivability	Rebuilt from the recording's format version when a replay sets up its game; the default everywhere else. Skipped in serialization. It selects whose spellbook and "To solve" condition a copied or granted ability uses, and no command writes it.
+copied_card_data	pause	no
+copied_card_data	phase	16h
+copied_card_data	reachable_site_count	0
+copied_card_data	rebuild_entry	crate::game::replay::reconstruct_initial_state_for_version
+current_step_targets_hydrated_from_event_context	census_site_count	5
+current_step_targets_hydrated_from_event_context	classification	derived
+current_step_targets_hydrated_from_event_context	composition_policy	recompute_after_semantic_commands
+current_step_targets_hydrated_from_event_context	derivability	Set by resolve_chain_body for one effect step from whether that step's targets came only from event-context hydration, and restored when the step returns; never serialized and never part of state equality.
+current_step_targets_hydrated_from_event_context	pause	no
+current_step_targets_hydrated_from_event_context	phase	16h
+current_step_targets_hydrated_from_event_context	reachable_site_count	3
+current_step_targets_hydrated_from_event_context	rebuild_entry	crate::game::effects::resolve_chain_body
+damage_tally	classification	derived
+damage_tally	derivability	DisplayOnly count of the damage each card dealt to opponents, for the end screen. No rule reads it. The DamageDealt ledger applier adds each hit, a loop the engine rules won marks it incomplete, and the viewer projection clears it on its clone.
+damage_tally	note	The count of the damage each card dealt.
+damage_tally	pause	no
+damage_tally	phase	16h
+damage_tally	rebuild_entry	crate::game::game_record::count_damage
+detached_staged_entry	classification	derived
+detached_staged_entry	derivability	A synchronous lexical view of a detached staged battlefield batch's population_devour_snapshot and pre_choice_player_life (CR 614.12 + CR 616.1): installed and restored within one scheduler consultation, recheck or delivery run and never serialized, so no command carries it.
+detached_staged_entry	note	The lexical pre-entry facts of a detached staged batch: copied from the owner's `population_devour_snapshot` and `pre_choice_player_life`, installed and restored within one synchronous scheduler consultation, recheck or delivery run, never serialized and never persisted.
+detached_staged_entry	pause	no
+detached_staged_entry	phase	16h
+detached_staged_entry	rebuild_entry	crate::game::zone_pipeline::with_detached_staged_entry
+exile_window_memo	classification	derived
+exile_window_memo	derivability	Each X range is kept with the board it was searched on and reused only on a board that serializes alike; a missing one is searched again. Never serialized, and the viewer projection clears it on its clone, so no command carries it.
+exile_window_memo	pause	no
+exile_window_memo	phase	16h
+exile_window_memo	rebuild_entry	crate::game::casting_costs::graveyard_exile_x_range_once
+game_record	classification	derived
+game_record	derivability	DisplayOnly record of who left the game and how each game of the match ended, for the end screen. No rule reads it. Elimination and the end of the game write it, the next game of a match keeps the finished games, and the viewer projection clears it on its clone.
+game_record	note	The record of departures and finished games.
+game_record	pause	no
+game_record	phase	16h
+game_record	rebuild_entry	crate::game::game_record::record_departure
+has_pending_cast	census_site_count	2
+has_pending_cast	classification	derived
+has_pending_cast	composition_policy	recompute_after_semantic_commands
+has_pending_cast	derivability	derive_display_state recomputes this display projection from waiting_for.
+has_pending_cast	pause	no
+has_pending_cast	phase	16h
+has_pending_cast	reachable_site_count	1
+has_pending_cast	rebuild_entry	crate::game::derived::derive_display_state
+layer_control_changes	census_site_count	7
+layer_control_changes	classification	derived
+layer_control_changes	composition_policy	recompute_after_semantic_commands
+layer_control_changes	derivability	Action-scoped working memory of the layer pass's control-change publication (CR 613.1b + CR 603.2): a full layer evaluation's controller diff writes and consumes it, and it is empty at every action-return boundary, so no command carries it.
+layer_control_changes	pause	no
+layer_control_changes	phase	16h
+layer_control_changes	reachable_site_count	5
+layer_control_changes	rebuild_entry	crate::game::layers::evaluate_layers
+layers_dirty	census_site_count	4
+layers_dirty	classification	derived
+layers_dirty	composition_policy	recompute_after_semantic_commands
+layers_dirty	derivability	A full layer evaluation reconstructs the cache state from semantic objects and effects.
+layers_dirty	pause	no
+layers_dirty	phase	16h
+layers_dirty	reachable_site_count	3
+layers_dirty	rebuild_entry	crate::game::layers::evaluate_layers
+layers_read_current_step	census_site_count	3
+layers_read_current_step	classification	derived
+layers_read_current_step	composition_policy	recompute_after_semantic_commands
+layers_read_current_step	derivability	The layer pass records whether it evaluated a condition that reads the step in progress; restore defaults it to true so the next step begin re-evaluates.
+layers_read_current_step	pause	no
+layers_read_current_step	phase	16h
+layers_read_current_step	reachable_site_count	2
+layers_read_current_step	rebuild_entry	crate::game::layers::evaluate_layers
+meld_pair_registry	census_site_count	2
+meld_pair_registry	classification	derived
+meld_pair_registry	composition_policy	recompute_after_semantic_commands
+meld_pair_registry	derivability	Rehydrates the skipped canonical meld-pair registry from the card database.
+meld_pair_registry	pause	no
+meld_pair_registry	phase	16h
+meld_pair_registry	reachable_site_count	0
+meld_pair_registry	rebuild_entry	crate::game::printed_cards::rehydrate_game_from_card_db
+outside_game_back_faces	classification	derived
+outside_game_back_faces	derivability	Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.6a + CR 400.11b) from the card database.
+outside_game_back_faces	pause	no
+outside_game_back_faces	phase	16h
+outside_game_back_faces	rebuild_entry	crate::game::printed_cards::rehydrate_game_from_card_db
+pre_entry_board_cache	census_site_count	5
+pre_entry_board_cache	classification	derived
+pre_entry_board_cache	composition_policy	recompute_after_semantic_commands
+pre_entry_board_cache	derivability	A synchronous scratch allocation for one copy-owner delivery segment (CR 614.12): installed and restored by with_copy_owner_board, dropped by Clone and never serialized, so no command carries it.
+pre_entry_board_cache	pause	no
+pre_entry_board_cache	phase	16h
+pre_entry_board_cache	reachable_site_count	2
+pre_entry_board_cache	rebuild_entry	crate::game::pre_entry_view::with_copy_owner_board
+public_state_dirty	census_site_count	4
+public_state_dirty	classification	derived
+public_state_dirty	composition_policy	recompute_after_semantic_commands
+public_state_dirty	derivability	Marks every public projection dirty after reconstruction without changing semantic game state.
+public_state_dirty	pause	no
+public_state_dirty	phase	16h
+public_state_dirty	reachable_site_count	3
+public_state_dirty	rebuild_entry	crate::game::public_state::mark_public_state_all_dirty
+remote_ability_layer_recipients	census_site_count	5
+remote_ability_layer_recipients	classification	derived
+remote_ability_layer_recipients	composition_policy	recompute_after_semantic_commands
+remote_ability_layer_recipients	derivability	The layer pass rebuilds the remote Layer-6 ability recipient set from active effects and persisted attribution.
+remote_ability_layer_recipients	pause	no
+remote_ability_layer_recipients	phase	16h
+remote_ability_layer_recipients	reachable_site_count	3
+remote_ability_layer_recipients	rebuild_entry	crate::game::layers::evaluate_layers
+remote_type_layer_recipients	census_site_count	5
+remote_type_layer_recipients	classification	derived
+remote_type_layer_recipients	composition_policy	recompute_after_semantic_commands
+remote_type_layer_recipients	derivability	The layer pass rebuilds the remote type-layer recipient set from active effects.
+remote_type_layer_recipients	pause	no
+remote_type_layer_recipients	phase	16h
+remote_type_layer_recipients	reachable_site_count	2
+remote_type_layer_recipients	rebuild_entry	crate::game::layers::evaluate_layers
+repeat_iteration_depth	census_site_count	5
+repeat_iteration_depth	classification	derived
+repeat_iteration_depth	composition_policy	recompute_after_semantic_commands
+repeat_iteration_depth	derivability	Raised by within_counted_repeat_iteration for one iteration of a counted repeat and restored when the iteration returns, so it is 0 between actions; never serialized and never part of state equality.
+repeat_iteration_depth	pause	no
+repeat_iteration_depth	phase	16h
+repeat_iteration_depth	reachable_site_count	3
+repeat_iteration_depth	rebuild_entry	crate::game::effects::within_counted_repeat_iteration
+replacement_index	census_site_count	1
+replacement_index	classification	derived
+replacement_index	composition_policy	recompute_after_semantic_commands
+replacement_index	derivability	Lazily rebuilds the skipped candidate index from active replacements before the pipeline.
+replacement_index	pause	no
+replacement_index	phase	16h
+replacement_index	reachable_site_count	0
+replacement_index	rebuild_entry	crate::game::replacement::prepare_replacement_index_for_pipeline
+scheme_history	census_site_count	4
+scheme_history	classification	derived
+scheme_history	derivability	DisplayOnly record of each scheme set in motion, for the scheme viewer. No rule reads it; state equality, repetition and the rules projection omit it. The other census hits are destructures that ignore it.
+scheme_history	pause	no
+scheme_history	phase	16h
+scheme_history	reachable_site_count	2
+scheme_history	rebuild_entry	crate::game::archenemy::record_set_in_motion
+settle_witness	census_site_count	8
+settle_witness	classification	derived
+settle_witness	composition_policy	recompute_after_semantic_commands
+settle_witness	derivability	A memo of the last pass's CR 117.5 settle: dropped on clone and restore, cleared at every non-pass action's entry, and rewritten by every priority pass; never serialized and never part of state equality.
+settle_witness	pause	no
+settle_witness	phase	16h
+settle_witness	reachable_site_count	4
+settle_witness	rebuild_entry	crate::game::engine::pass_priority_once_with_pipeline
+started_static_effects	classification	derived
+started_static_effects	derivability	Every full layer pass replaces the set from the static effects that started in that pass; incremental passes never write it, and it is never serialized, so no command carries it.
+started_static_effects	note	The layer pass's record of which static effects started (CR 613.6), a serde-skipped cache.
+started_static_effects	pause	no
+started_static_effects	phase	16h
+started_static_effects	rebuild_entry	crate::game::layers::evaluate_layers
+static_gate_truth	census_site_count	2
+static_gate_truth	classification	derived
+static_gate_truth	composition_policy	recompute_after_semantic_commands
+static_gate_truth	derivability	The full layer pass refreshes source-level static-gate truth from semantic state.
+static_gate_truth	pause	no
+static_gate_truth	phase	16h
+static_gate_truth	reachable_site_count	1
+static_gate_truth	rebuild_entry	crate::game::layers::evaluate_layers
+static_mode_presence	census_site_count	2
+static_mode_presence	classification	derived
+static_mode_presence	composition_policy	recompute_after_semantic_commands
+static_mode_presence	derivability	The layer pipeline refreshes this discriminant presence index from functioning statics.
+static_mode_presence	pause	no
+static_mode_presence	phase	16h
+static_mode_presence	reachable_site_count	1
+static_mode_presence	rebuild_entry	crate::game::layers::evaluate_layers
+static_source_index	census_site_count	2
+static_source_index	classification	derived
+static_source_index	composition_policy	recompute_after_semantic_commands
+static_source_index	derivability	Rebuilds the skipped static-source index from battlefield, command-zone, and object definitions.
+static_source_index	pause	no
+static_source_index	phase	16h
+static_source_index	reachable_site_count	1
+static_source_index	rebuild_entry	crate::types::game_state::StaticSourceIndex::rebuild_from_state
+stored_face_cleanup_rules	census_site_count	0
+stored_face_cleanup_rules	classification	derived
+stored_face_cleanup_rules	composition_policy	recompute_after_semantic_commands
+stored_face_cleanup_rules	derivability	Rebuilt from the recording's format version when a replay sets up its game; the default everywhere else. Skipped in serialization. It selects whether leaving the battlefield also removes an object's effects from its stored face, and no command writes it.
+stored_face_cleanup_rules	pause	no
+stored_face_cleanup_rules	phase	16h
+stored_face_cleanup_rules	reachable_site_count	0
+stored_face_cleanup_rules	rebuild_entry	crate::game::replay::reconstruct_initial_state_for_version
+trigger_construction_finisher_ran_this_action	census_site_count	5
+trigger_construction_finisher_ran_this_action	classification	derived
+trigger_construction_finisher_ran_this_action	composition_policy	recompute_after_semantic_commands
+trigger_construction_finisher_ran_this_action	derivability	A per-action debug witness reset at every action entry; never serialized and never part of state equality.
+trigger_construction_finisher_ran_this_action	pause	no
+trigger_construction_finisher_ran_this_action	phase	16h
+trigger_construction_finisher_ran_this_action	reachable_site_count	2
+trigger_construction_finisher_ran_this_action	rebuild_entry	crate::game::engine::apply_action
+trigger_index	census_site_count	7
+trigger_index	classification	derived
+trigger_index	composition_policy	recompute_after_semantic_commands
+trigger_index	derivability	Lazily rebuilds the skipped trigger index from battlefield trigger definitions.
+trigger_index	pause	no
+trigger_index	phase	16h
+trigger_index	reachable_site_count	6
+trigger_index	rebuild_entry	crate::game::trigger_index::ensure_ready

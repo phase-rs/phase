@@ -7,7 +7,7 @@ description: Use when adding or modifying keyword abilities — evergreen keywor
 
 Keywords are strongly-typed abilities stored on GameObjects and evaluated across combat, targeting, damage, state-based actions, and triggers. They flow through the layer system (granted/removed via `ContinuousModification`) and are parsed from both MTGJSON keyword arrays and Oracle text.
 
-**Before you start:** Trace how `Ward` works end-to-end — it's a parameterized keyword with targeting interaction: `Keyword::Ward(ManaCost)` in `keywords.rs` → `FromStr` parsing → `targeting.rs` check → layer grant via `AddKeyword`.
+**Before you start:** Trace how `Hexproof` works end-to-end: `Keyword::Hexproof` in `keywords.rs` → `FromStr` parsing → `can_target_from()` in `targeting.rs` → layer grant via `AddKeyword`. For a keyword with a cost that triggers, trace `Keyword::Ward(WardCost)` into `triggers.rs`.
 
 > **CR Verification Rule:** Every CR number in annotations MUST be verified by grepping `docs/MagicCompRules.txt` before writing. Do NOT rely on memory — 702.x keyword ability numbers are arbitrary sequential assignments that LLMs consistently hallucinate (e.g., Crew is 702.122, not 702.148). Run `grep -n "^702.122" docs/MagicCompRules.txt` for every number. If you cannot find it, do not write the annotation.
 
@@ -19,9 +19,8 @@ Keywords are strongly-typed abilities stored on GameObjects and evaluated across
 |------|----------------|-------------------|
 | **702.x** | Individual keyword definitions | Each keyword has specific rules for where it matters |
 | **613.1f** | Keywords granted/removed in Layer 6 | `ContinuousModification::AddKeyword` / `RemoveKeyword` |
-| **702.2** | Evergreen keywords (flying, haste, etc.) | Unit variants on `Keyword` enum |
 | **702.16** | Protection | `Keyword::Protection(ProtectionTarget)` with multi-check in `protection_prevents_from()` |
-| **702.21** | Ward | `Keyword::Ward(ManaCost)` checked in `targeting.rs` |
+| **702.21a** | Ward is a triggered ability | `Keyword::Ward(WardCost)`; `triggers.rs` builds the trigger |
 
 ---
 
@@ -34,8 +33,8 @@ Three categories of variants:
 | Category | Examples | Data |
 |----------|---------|------|
 | **Unit (simple)** | `Flying`, `Haste`, `Trample`, `Deathtouch`, `Lifelink`, `Vigilance`, `Reach`, `Defender`, `Menace`, `Indestructible`, `Hexproof`, `Shroud`, `Flash` | None |
-| **Parameterized (u32)** | `Dredge(u32)`, `Modular(u32)`, `Renown(u32)`, `Fabricate(u32)`, `Annihilator(u32)`, `Crew(u32)` | Numeric value |
-| **Parameterized (ManaCost)** | `Ward(ManaCost)`, `Kicker(ManaCost)`, `Cycling(ManaCost)`, `Flashback(ManaCost)`, `Equip(ManaCost)`, `Morph(ManaCost)` | Mana cost |
+| **Parameterized (u32)** | `Dredge(u32)`, `Modular(u32)`, `Renown(u32)`, `Fabricate(u32)`, `Annihilator(u32)` | Numeric value |
+| **Parameterized (cost)** | `Kicker(ManaCost)`, `Equip(ManaCost)`, `Ward(WardCost)`, `Cycling(CyclingCost)`, `Flashback(FlashbackCost)`, `Morph(MorphCost)` | `ManaCost`, or a cost enum when the cost can be more than mana |
 | **Special** | `Protection(ProtectionTarget)`, `Enchant(TargetFilter)`, `Landwalk(String)`, `EtbCounter { counter_type, count }` | Typed data |
 | **Fallback** | `Unknown(String)` | Unparsed name — never matches at runtime, tracked in coverage |
 
@@ -57,7 +56,7 @@ pub fn has_keyword(obj: &GameObject, keyword: &Keyword) -> bool {
 
 Uses **discriminant matching** — `Ward({W})` matches `Ward({2}{U})`. This is intentional: "does this creature have ward?" doesn't care about the cost. To check the specific parameter, pattern match directly.
 
-Convenience functions: `has_flying()`, `has_haste()`, `has_flash()`, `has_hexproof()`, `has_shroud()`, `has_indestructible()`.
+For an object that may be off the battlefield, use `object_has_effective_keyword_kind()`; `has_keyword()` misses keywords granted there.
 
 ---
 
@@ -74,7 +73,7 @@ Convenience functions: `has_flying()`, `has_haste()`, `has_flash()`, `has_hexpro
 
 - [ ] **`crates/phase-ast/src/types/keywords.rs` — `FromStr` impl**
   Add parsing in the `from_str()` match. Three locations depending on type:
-  - **Unit keywords**: Add to the lowercase match block (~line 310-380). Pattern: `"yourkeyword" => Ok(Keyword::YourKeyword),`
+  - **Unit keywords**: Add to the lowercase match block. Pattern: `"yourkeyword" => Ok(Keyword::YourKeyword),`
   - **Parameterized (u32)**: Add to the split-on-colon block. Pattern: `"yourkeyword" => Ok(Keyword::YourKeyword(value.parse()?))`
   - **Parameterized (ManaCost)**: Add to the `parse_keyword_mana_cost()` delegation block. Pattern: `"yourkeyword" => parse_keyword_mana_cost(value).map(Keyword::YourKeyword)`
 
@@ -96,12 +95,12 @@ Where you add logic depends on what the keyword *does*. Most keywords only need 
 
 - [ ] **`crates/engine/src/game/combat_damage.rs`** — If affects damage calculation
   Keywords checked here: Deathtouch, Trample, Lifelink, Wither, Infect, First Strike, Double Strike.
-  - Damage modification: Add to `assign_combat_damage()` or `apply_combat_damage()`
+  - Damage modification: Add to `apply_combat_damage()`
   - Damage timing: First Strike / Double Strike use two damage steps
 
 - [ ] **`crates/engine/src/game/targeting.rs`** — If affects targeting legality
-  Keywords checked here: Hexproof, Shroud, Ward, Protection.
-  - Untargetable: Add to `is_legal_target()` checks
+  Keywords checked here: Hexproof, Shroud, Protection.
+  - Untargetable: Add to `can_target_from()`
   - Conditional protection: Add to `protection_prevents_from()` in `keywords.rs`
 
 - [ ] **`crates/engine/src/game/sba.rs`** — If affects state-based actions
@@ -111,11 +110,10 @@ Where you add logic depends on what the keyword *does*. Most keywords only need 
 - [ ] **`crates/engine/src/game/casting.rs`** — If affects casting/costs
   Keywords checked here: Convoke, Delve, Improvise, Flash, Flashback, alternative costs.
   - Cost modification: Add to cost calculation
-  - Timing: Add to `can_cast_at_instant_speed()` or similar
+  - Timing: `restrictions.rs`, where Flash is read
 
-- [ ] **`crates/engine/src/game/triggers.rs`** — If keyword generates triggers
-  Keywords that synthesize triggers: Prowess, Undying, Persist, Exalted, Extort.
-  Pattern: In `process_triggers()`, check `obj.has_keyword(&Keyword::YourKeyword)` on the relevant `GameEvent`, then build a synthetic `ResolvedAbility`.
+- [ ] **`crates/engine/src/database/synthesis.rs`** — If keyword generates triggers
+  Add an arm to `KeywordTriggerInstaller::triggers_for()` that returns an ordinary `TriggerDefinition`, as Undying, Persist, Exalted and Extort do. Add the matching arm to `trigger_matches_keyword_kind()`, so losing the keyword removes the trigger, and install printed copies from `synthesize_all()` (Phase 5). Both matches have a `_` arm, so the compiler will not remind you. Do not build a trigger by hand in `triggers.rs`; Prowess and Ward still do, and are not the pattern to copy.
 
 - [ ] **`crates/engine/src/game/keywords.rs`** — Optional convenience function
   If the keyword is checked in multiple files, add `pub fn has_your_keyword(obj: &GameObject) -> bool`.
@@ -125,7 +123,7 @@ Where you add logic depends on what the keyword *does*. Most keywords only need 
 Keywords are granted/removed via `ContinuousModification::AddKeyword` / `RemoveKeyword` in Layer 6. This is already handled generically — no changes needed unless your keyword has special layer interactions.
 
 **Special cases:**
-- If the keyword is a CDA (like Changeling → all creature types), see the post-fixup block in `layers.rs` (~line 69-88) for the pattern.
+- If the keyword is a CDA (like Changeling → all creature types), see `synthesize_changeling_cda()` in `synthesis.rs` for the pattern.
 - If the keyword modifies other layers (e.g., Devoid → colorless in Layer 5), you need additional `ContinuousModification` variants.
 
 ### Phase 4 — Parser Integration
@@ -194,7 +192,7 @@ Some keywords require synthesis in `synthesis.rs` — converting the keyword int
 
 - [ ] **Runtime behavior tests** in the relevant game module (combat, targeting, etc.) — at least one must drive the real pipeline (`apply()` / scenario runner / the `/card-test` cast recipe) with a revert-failing assertion. Keyword PRs shipping only `FromStr`/AST-shape tests are the single most common review rejection. Negative assertions need a positive reach-guard (see `/card-test` foot-gun 6); build keyworded test cards via `from_oracle_text_with_keywords`, never inline reminder text.
 
-- [ ] **Verify** per CLAUDE.md § "Canonical verification pattern" — `cargo fmt --all`, then if `tilt get uiresource clippy >/dev/null 2>&1`: `./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data`; else: `cargo clippy --all-targets -- -D warnings` + `cargo test -p phase-engine` + `./scripts/gen-card-data.sh`.
+- [ ] **Verify** per `/project-reference` § "Verification cadence (risk-scaled)" — `cargo fmt --all`, then if `tilt get uiresource clippy >/dev/null 2>&1`: `./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data`; else: `cargo clippy --all-targets -- -D warnings` + `cargo test -p phase-engine` + `./scripts/gen-card-data.sh`.
 
 ---
 
@@ -202,13 +200,13 @@ Some keywords require synthesis in `synthesis.rs` — converting the keyword int
 
 | Runtime Location | Keywords | Check Pattern |
 |-----------------|----------|---------------|
-| `combat.rs` — blocker legality | Flying, Reach, Fear, Intimidate, Skulk, Shadow, Horsemanship, Menace | `has_keyword()` in `can_block()` |
-| `combat.rs` — attacker validation | Defender, Haste (summoning sickness) | `has_keyword()` in `can_attack()` |
+| `combat.rs` — blocker legality | Flying, Reach, Fear, Intimidate, Skulk, Shadow, Horsemanship, Menace | `has_keyword()` in `can_block_pair()` |
+| `combat.rs` — attacker validation | Defender, Haste (summoning sickness) | `has_keyword()` in attacker validation |
 | `combat.rs` — attack resolution | Vigilance (skip tap) | `has_keyword()` in `declare_attackers()` |
 | `combat_damage.rs` — damage calc | First Strike, Double Strike, Deathtouch, Trample, Lifelink, Wither, Infect | Pattern match in damage assignment |
-| `targeting.rs` — target legality | Hexproof, Shroud, Ward | `has_keyword()` in `is_legal_target()` |
-| `sba.rs` — state-based actions | Indestructible | `has_keyword()` in `check_sba()` |
-| `triggers.rs` — synthetic triggers | Prowess, Undying, Persist, Exalted, Extort | `has_keyword()` + build `ResolvedAbility` |
+| `targeting.rs` — target legality | Hexproof, Shroud | `has_keyword()` in `can_target_from()` |
+| `sba.rs` — state-based actions | Indestructible | `has_keyword()` in `check_state_based_actions()` |
+| `synthesis.rs` — keyword triggers | Undying, Persist, Exalted, Extort | `KeywordTriggerInstaller::triggers_for()` |
 | `casting.rs` — cast timing/cost | Flash, Convoke, Delve, Improvise | `has_keyword()` in casting validation |
 
 ---

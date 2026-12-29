@@ -145,7 +145,7 @@ fn pinned_known_ids(state: &GameState, ai_player: PlayerId) -> HashSet<ObjectId>
     // One-shot reveals, never cleared.
     ids.extend(state.public_revealed_cards.iter().copied());
     // CR 701.20e: a looked-at card is known only to the looking player.
-    ids.extend(engine::game::visibility::privately_looked_at_ids(
+    ids.extend(engine::game::privately_looked_at_ids(
         state,
         ai_player,
         &|looker| looker == ai_player,

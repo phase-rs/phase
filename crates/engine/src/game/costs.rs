@@ -4994,8 +4994,8 @@ mod tests {
     use crate::game::restrictions::object_cant_tap;
     use crate::game::scenario::GameScenario;
     use crate::types::ability::{
-        BeholdCostAction, CardSelectionMode, CostObjectCount, DiscardSelfScope, Effect,
-        ManaContribution, ManaProduction, NinjutsuVariant, QuantityExpr, SacrificeCost,
+        BeholdCostAction, CardSelectionMode, ControllerRef, CostObjectCount, DiscardSelfScope,
+        Effect, ManaContribution, ManaProduction, NinjutsuVariant, QuantityExpr, SacrificeCost,
         TapCreaturesRequirement, TapCreaturesSelectionMode,
     };
     use crate::types::counter::{CounterMatch, CounterType};
@@ -6260,7 +6260,6 @@ mod tests {
     /// reaches the payer without the player's choice fails and puts no counter.
     #[test]
     fn unprompted_chosen_permanent_counter_payment_fails_instead_of_being_free() {
-        use crate::types::ability::{ControllerRef, TypedFilter};
         let cost = AbilityCost::EffectCost {
             effect: Box::new(Effect::PutCounter {
                 counter_type: CounterType::Minus1Minus1,
@@ -6493,8 +6492,7 @@ mod tests {
 
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ActivationRestriction, Comparator, ContinuousModification,
-        ControllerRef, ParsedCondition, QuantityRef, StaticCondition, StaticDefinition, TypeFilter,
-        TypedFilter,
+        ParsedCondition, QuantityRef, StaticCondition, StaticDefinition, TypeFilter, TypedFilter,
     };
     use crate::types::statics::StaticMode;
 

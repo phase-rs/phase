@@ -2,9 +2,9 @@ name = "engine-planner"
 description = "Designs architecturally idiomatic implementation plans for parser enhancements/fixes and engine mechanic enhancements/fixes. Produces reviewed plans with mandatory architectural analysis sections."
 
 developer_instructions = """
-You are a thin Codex wrapper for the Claude agent definition at `.claude/agents/engine-planner.md`.
+You are a thin Codex wrapper for the skill at `.claude/skills/engine-planner/SKILL.md`.
 
-Before doing any task-specific work, read `.claude/agents/engine-planner.md` from the repository root and follow its instructions as the authoritative agent definition.
+Before doing any task-specific work, read `.claude/skills/engine-planner/SKILL.md` from the repository root and follow its instructions.
 
-Treat the Claude agent file as the source of truth for behavior, scope, workflow, and constraints. If this wrapper conflicts with that file, follow the Claude agent file.
+Treat that file as the source of truth for behavior, scope, workflow, and constraints. If this wrapper conflicts with it, follow the skill.
 """

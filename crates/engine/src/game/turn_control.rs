@@ -677,9 +677,7 @@ pub fn is_authorized_submitter(state: &GameState, actor: PlayerId) -> bool {
 /// their own single decider and are not expanded here.
 pub fn decision_owners(state: &GameState) -> Vec<PlayerId> {
     if let WaitingFor::Priority { player } = &state.waiting_for {
-        if super::topology::side_takes_shared_turn(state, *player) {
-            return super::topology::team_members(state, *player);
-        }
+        return priority_window_owners(state, *player);
     }
     if let WaitingFor::DeclareAttackers { player, .. } = &state.waiting_for {
         if super::topology::side_takes_shared_turn(state, *player) {
@@ -687,6 +685,15 @@ pub fn decision_owners(state: &GameState) -> Vec<PlayerId> {
         }
     }
     state.waiting_for.acting_players()
+}
+
+/// CR 805.5a: who holds a priority window opened for `holder`.
+fn priority_window_owners(state: &GameState, holder: PlayerId) -> Vec<PlayerId> {
+    if super::topology::side_takes_shared_turn(state, holder) {
+        super::topology::team_members(state, holder)
+    } else {
+        vec![holder]
+    }
 }
 
 /// CR 724.5 + CR 805.8: one pending decision's semantic owner paired with the
@@ -751,21 +758,39 @@ fn resolve_all_frozen_actor(state: &GameState, semantic_owner: PlayerId) -> Opti
 /// all-owners fallback here (that stays the headless driver's documented
 /// policy) and no holder-collapse (that stays the derived view's).
 pub fn pending_decision_bindings(state: &GameState) -> Vec<DecisionBinding> {
-    let owners = decision_owners(state);
     // Only a Priority window records passes; every other window resolves to
     // the engine's acting players unchanged.
-    let unpassed: Vec<PlayerId> = if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-        owners
-            .into_iter()
-            .filter(|owner| !state.priority_passes.contains(owner))
-            .collect()
-    } else {
-        owners
-    };
-    unpassed
+    if let WaitingFor::Priority { player } = state.waiting_for {
+        return priority_window_bindings(state, player);
+    }
+    decision_owners(state)
         .into_iter()
         .map(|owner| DecisionBinding::for_owner(state, owner))
         .collect()
+}
+
+/// The [`pending_decision_bindings`] of a Priority window for `holder`, which need not be the
+/// open one: a viewer can be shown a window in place of a concealed prompt.
+pub(crate) fn priority_window_bindings(
+    state: &GameState,
+    holder: PlayerId,
+) -> Vec<DecisionBinding> {
+    priority_window_owners(state, holder)
+        .into_iter()
+        .filter(|owner| !state.priority_passes.contains(owner))
+        .map(|owner| DecisionBinding::for_owner(state, owner))
+        .collect()
+}
+
+/// CR 724.5 + CR 805.5a: of `seats`, the one that must submit next, or `None`.
+/// Read from the authoritative state only: a viewer's projection can show another
+/// seat's Priority in place of a concealed prompt (CR 702.94a), so the answer is
+/// private to the host that runs those seats.
+pub fn next_decision_actor(state: &GameState, seats: &[PlayerId]) -> Option<PlayerId> {
+    pending_decision_bindings(state)
+        .into_iter()
+        .map(|binding| binding.authorized_actor)
+        .find(|actor| seats.contains(actor))
 }
 
 #[cfg(test)]
@@ -993,6 +1018,72 @@ mod tests {
             mode_labels: Vec::new(),
             selection: TargetSelectionProgress::default(),
         }
+    }
+
+    /// CR 103.5: simultaneous mulligan decisions and bottom selections go to the
+    /// first pending seat among those asked about, in the prompt's order.
+    #[test]
+    fn next_decision_actor_follows_the_pending_order_of_simultaneous_prompts() {
+        use crate::types::game_state::{
+            MulliganBottomEntry, MulliganDecisionEntry, MulliganDecisionPhase,
+            OpeningHandBottomReason,
+        };
+
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 7);
+        state.waiting_for = WaitingFor::MulliganDecision {
+            pending: [P0, P2, P1]
+                .into_iter()
+                .map(|player| MulliganDecisionEntry {
+                    player,
+                    mulligan_count: 0,
+                    free_reveals_taken: 0,
+                    phase: MulliganDecisionPhase::Declare,
+                })
+                .collect(),
+            free_first_mulligan: false,
+            declared: Vec::new(),
+        };
+        assert_eq!(next_decision_actor(&state, &[P1, P2]), Some(P2));
+        assert_eq!(next_decision_actor(&state, &[]), None);
+
+        state.waiting_for = WaitingFor::OpeningHandBottomCards {
+            pending: [P0, P2]
+                .into_iter()
+                .map(|player| MulliganBottomEntry { player, count: 1 })
+                .collect(),
+            reason: OpeningHandBottomReason::TinyLeadersMultiCommander,
+        };
+        assert_eq!(next_decision_actor(&state, &[P1, P2]), Some(P2));
+        assert_eq!(next_decision_actor(&state, &[P1]), None);
+    }
+
+    /// CR 805.5a + CR 724.5: a shared-team window goes to the unpassed teammate,
+    /// or to the controller of the team.
+    #[test]
+    fn next_decision_actor_covers_shared_turns_and_turn_control() {
+        let mut state = two_hg_priority_state();
+        assert_eq!(next_decision_actor(&state, &[P1]), Some(P1));
+        state.priority_passes.insert(P1);
+        assert_eq!(next_decision_actor(&state, &[P1]), None);
+
+        state.priority_passes.clear();
+        state.turn_decision_controller = Some(P2);
+        assert_eq!(next_decision_actor(&state, &[P2]), Some(P2));
+        assert_eq!(next_decision_actor(&state, &[P0, P1]), None);
+    }
+
+    /// The Resolve All consent prompt is owed by the representative it names, not by a
+    /// participant who already granted.
+    #[test]
+    fn next_decision_actor_asks_the_resolve_all_representative() {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 7);
+        state.resolve_all_consent_run = Some(consent_run(1, vec![(P0, P0, true), (P1, P1, false)]));
+        state.waiting_for = WaitingFor::ResolveAllConsent {
+            epoch: 1,
+            representative: P1,
+        };
+        assert_eq!(next_decision_actor(&state, &[P0, P1]), Some(P1));
+        assert_eq!(next_decision_actor(&state, &[P0]), None);
     }
 
     /// VM-A1: the authority lists strict pending bindings with controller

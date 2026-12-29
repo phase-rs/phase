@@ -16,410 +16,179 @@ fn gunzip(gz: &[u8]) -> String {
     json
 }
 
-fn authority_matrix() -> Value {
-    let mut matrix: Value = serde_json::from_str(&gunzip(include_bytes!(
-        "../fixtures/cr733/authority_matrix.json.gz"
-    )))
-    .expect("CR733 authority matrix fixture must be valid JSON");
-    // CR 734.1: the committed damage command owns both journals. The
-    // decode-only carrier is consumed before a restored game can be played.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "player_damage_history",
-            "classification": "proposed_authority",
-            "reason": "The DamageDealt ledger applier calls GameState::record_player_damage_history for the physical insertion.",
-            "authority_status": "proposed_p2_seam",
-            "owning_module": "crates/engine/src/game/ledger.rs",
-            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
-            "command_family": "Ledgers and once-per-* facts",
-            "command_scopes": [{
-                "family": "Ledgers and once-per-* facts",
-                "scope": "ResolvedLedgerEdit::DamageDealt records the recipient, kind, damage-time characteristics and source provenance."
-            }],
-            "composition_policy": "Idempotent insertion per distinct game-long entry, independent of amount. No turn reset.",
-            "census_site_count": 7,
-            "reachable_site_count": 4,
-            "reroute_site_ids": [
-                "crates/engine/src/types/game_state.rs:4549:record_player_damage_history:borrow"
-            ],
-            "excluded_clone_site_ids": [
-                "crates/engine/src/analysis/repetition_delta.rs:785:compare:destructure",
-                "crates/engine/src/analysis/resource.rs:9892:project_out_resources:assign",
-                "crates/engine/src/game/visibility.rs:6342:redact_hidden_identity_side_tables:borrow",
-                "crates/engine/src/types/game_state.rs:52420:collect_reference:borrow"
-            ],
-            "excluded_non_gamestate_site_ids": [
-                "crates/engine/src/types/game_state.rs:52654:_loop_incarnation_carriers_are_classified:destructure",
-                "crates/engine/src/types/game_state.rs:54399:_gamestate_partition_is_total:destructure"
-            ]
-        }));
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "missing_player_damage_history",
-            "classification": "out_of_reachable_closure",
-            "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
-        }));
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "legacy_unrecorded_attack_requirements",
-            "classification": "out_of_reachable_closure",
-            "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
-        }));
-    // The decode-only previous-turn damage-history carrier records field absence
-    // at persistence ingress and is consumed after rehydration; no rules-resolution
-    // writer.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "legacy_unrecorded_damage_last_turn",
-            "classification": "out_of_reachable_closure",
-            "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
-        }));
-    // The compressed P0 snapshot predates the dealt-life receipt. Classify the
-    // setup-only field in the expected matrix, not as a census exclusion.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "fixed_team_seed_remainder",
-            "classification": "out_of_reachable_closure",
-            "reason": "Bound by GameState::new and cleared only by historical replay reconstruction; no ability-cost, mana-ability or replacement-resolution writer."
-        }));
-    // The compressed P0 snapshot also predates the AutoPass interruption latch.
-    // A record written under the previous reading journals the actors it latched
-    // (`interrupted_actors`; new pushes journal none) and replay only extends the
-    // set; the other writers are a player's own action, a mode change and
-    // elimination, none of which is a rules-resolution effect.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "priority_passing_interrupted",
-            "classification": "proposed_authority",
-            "final_authority": "crate::game::stack::apply_resolved_stack_push",
-            "command_family": "Ledgers and once-per-* facts",
-            "command_scopes": [{
-                "family": "Ledgers and once-per-* facts",
-                "scope": "exact actor insertion by a recorded stack push; removal only by that actor's own action, a changed preference or elimination."
-            }],
-            "composition_policy": "replay extends the set with the journaled actors and never recomputes it from later preferences."
-        }));
-    // The compressed P0 snapshot also predates the runtime-only priority-window counter. Its
-    // writers are the action boundary (`advance_priority_window`), the concession departure, the
-    // takeback, the between-games carry and the payment-recovery shadow hydration: presentation
-    // identity, not a rules-resolution effect.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "priority_windows_opened",
-            "classification": "out_of_reachable_closure",
-            "reason": "Serde-skipped presentation counter written only by the action boundary (advance_priority_window), the concession departure, takeback, the between-games carry and the payment-recovery shadow hydration; no ability-cost, mana-ability or replacement-resolution writer."
-        }));
-    // The compressed P0 snapshot also predates the runtime-only touch receipt. The successful end
-    // of every action boundary overwrites it (finish_action_boundary_with_lifecycle): a receipt
-    // for a clean Un-card touch, otherwise none. The viewer projection and the loop normalizer
-    // clear it on their clones. A rejected action and a takeback restore it with the whole board;
-    // it is published only to the player who touched, and only while the state revision is still
-    // the one that touch produced. Saves skip it.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "touch_receipt",
-            "classification": "out_of_reachable_closure",
-            "reason": "Serde-skipped presentation receipt, overwritten at the successful end of every action boundary (finish_action_boundary_with_lifecycle) and cleared on clones by the viewer projection and the loop normalizer; a rejection or takeback restores it only with the whole board, and a load starts with none. No ability-cost, mana-ability or replacement-resolution writer, and no rule reads it."
-        }));
-    // The compressed P0 snapshot also predates the record of departures and finished games.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "game_record",
-            "classification": "derived",
-            "derivability": "DisplayOnly record of who left the game and how each game of the match ended, for the end screen. No rule reads it. Elimination and the end of the game write it, the next game of a match keeps the finished games, and the viewer projection clears it on its clone.",
-            "rebuild_entry": "crate::game::game_record::record_departure"
-        }));
-    // The compressed P0 snapshot also predates the count of the damage each card dealt.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "damage_tally",
-            "classification": "derived",
-            "derivability": "DisplayOnly count of the damage each card dealt to opponents, for the end screen. No rule reads it. The DamageDealt ledger applier adds each hit, a loop the engine rules won marks it incomplete, and the viewer projection clears it on its clone.",
-            "rebuild_entry": "crate::game::game_record::count_damage"
-        }));
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "settled_discards_this_way",
-            "classification": "proposed_authority",
-            "reason": "Later clauses read the settled discard receipt across continuations. Settlement, chain reset, and replacement dispatch and retirement all write authoritative resolution state.",
-            "authority_status": "proposed_p2_seam",
-            "owning_module": "crates/engine/src/game/ledger.rs",
-            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
-            "command_family": "Ledgers and once-per-* facts",
-            "command_scopes": [{
-                "family": "Ledgers and once-per-* facts",
-                "scope": "exact settled discard receipt for the current instruction, scoped to the owning resolution chain."
-            }],
-            "composition_policy": "Apply settlement and reset in resolution order, preserving the distinction between an empty receipt and an unset one. A paused post-replacement drain owns the receipt to restore when the child retires.",
-            "census_site_count": 11,
-            "reachable_site_count": 9,
-            "reroute_site_ids": [
-                "crates/engine/src/game/effects/mod.rs:25633:settle_discard_result:assign",
-                "crates/engine/src/game/effects/mod.rs:29459:reset_top_level_resolution_state:assign",
-                "crates/engine/src/game/effects/scoped_discard.rs:203:deliver_scoped_discards:assign",
-                "crates/engine/src/game/engine_replacement.rs:8555:resolve_post_replacement_chain:mut_method:take",
-                "crates/engine/src/game/engine_replacement.rs:8557:resolve_post_replacement_chain:assign",
-                "crates/engine/src/game/engine_replacement.rs:8724:dispatch_pending_post_replacement_effect:mut_method:take",
-                "crates/engine/src/game/engine_replacement.rs:8810:dispatch_pending_post_replacement_effect:assign",
-                "crates/engine/src/types/game_state.rs:43046:finish_active_paused_post_replacement_dispatch:assign"
-            ],
-            "excluded_clone_site_ids": [
-                "crates/engine/src/game/visibility.rs:1770:filter_state_for_scope:assign"
-            ],
-            "excluded_non_gamestate_site_ids": [
-                "crates/engine/src/types/game_state.rs:49942:_loop_incarnation_carriers_are_classified:destructure",
-                "crates/engine/src/types/game_state.rs:51621:_gamestate_partition_is_total:destructure"
-            ]
-        }));
-    // The compressed P0 snapshot also predates the die-result ledger. The roll
-    // writes it and the stack-entry boundaries clear it; later clauses of the
-    // same resolution read it ("for each even result", "if you rolled 6 exactly
-    // seven times").
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "die_results_this_resolution",
-            "classification": "proposed_authority",
-            "reason": "Later clauses of the same stack resolution read the surviving die results. The roll writes them, and the start and end of a stack-entry resolution clear them.",
-            "authority_status": "proposed_p2_seam",
-            "owning_module": "crates/engine/src/game/ledger.rs",
-            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
-            "command_family": "Ledgers and once-per-* facts",
-            "command_scopes": [{
-                "family": "Ledgers and once-per-* facts",
-                "scope": "surviving post-modifier die results of the latest roll, scoped to the resolving stack entry."
-            }],
-            "composition_policy": "Each roll replaces the results; a prevented or zero-dice roll and the stack-entry boundaries clear them. Nested depth-0 chains inside the resolution leave them intact.",
-            "census_site_count": 8,
-            "reachable_site_count": 6,
-            "reroute_site_ids": [
-                "crates/engine/src/game/effects/roll_die.rs:350:resolve_step:mut_method:clear",
-                "crates/engine/src/game/effects/roll_die.rs:501:execute_roll:mut_method:clear",
-                "crates/engine/src/game/effects/roll_die.rs:1087:resume_after_ignore:assign",
-                "crates/engine/src/game/stack.rs:118:finish_resolving_stack_entry:mut_method:clear",
-                "crates/engine/src/game/stack.rs:2908:resolve_top:mut_method:clear"
-            ],
-            "excluded_clone_site_ids": [
-                "crates/engine/src/analysis/repetition_delta.rs:883:compare:destructure"
-            ],
-            "excluded_non_gamestate_site_ids": [
-                "crates/engine/src/types/game_state.rs:54595:_loop_incarnation_carriers_are_classified:destructure",
-                "crates/engine/src/types/game_state.rs:56045:_gamestate_partition_is_total:destructure"
-            ]
-        }));
-    // The compressed P0 snapshot also predates the coin-result ledger. The run
-    // that flips the coins writes it and the stack-entry boundaries clear it;
-    // later clauses of the same resolution read it ("for each flip you lose",
-    // "if you won five flips this way").
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "coin_flips_this_resolution",
-            "classification": "proposed_authority",
-            "reason": "Later clauses of the same stack resolution read the kept coin results. The run writes them where it publishes CoinFlipped, and the start and end of a stack-entry resolution clear them.",
-            "authority_status": "proposed_p2_seam",
-            "owning_module": "crates/engine/src/game/ledger.rs",
-            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
-            "command_family": "Ledgers and once-per-* facts",
-            "command_scopes": [{
-                "family": "Ledgers and once-per-* facts",
-                "scope": "kept coin results of the latest coin-flip instruction, scoped to the resolving stack entry."
-            }],
-            "composition_policy": "Each coin-flip instruction clears the results and appends its kept coins; the stack-entry boundaries clear them. Nested depth-0 chains inside the resolution leave them intact.",
-            "census_site_count": 0,
-            "reachable_site_count": 0,
-            "reroute_site_ids": [],
-            "excluded_clone_site_ids": [],
-            "excluded_non_gamestate_site_ids": []
-        }));
-    // The compressed P0 snapshot also predates the reaction-aware Pass turn
-    // record. Its writers are the direct auto-pass install (a player's own
-    // action) and the scrubs that end the request with it (cancel, finish, turn
-    // start, elimination, a deliberate action, a probe clear); the step and stop
-    // edits clear a consumed-stop marker. A player's pass, a new step and a
-    // land play maintain the kept window and the passed triggers. None is a
-    // rules-resolution effect.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "pass_turn_shortcuts",
-            "classification": "out_of_reachable_closure",
-            "reason": "Written by a player's own SetAutoPass install or CancelAutoPass (which keeps the record for a held window, surviving deliberate actions) and otherwise cleared with the request it rides on (cancel, finish, turn start, elimination, a deliberate action, probe clear) or by a step or stop-list change, and the action boundary marks the held entry when the seat starts a mana ability, which the seat's pass clears; a pass records the opposing trigger it passed, which a deliberate action from a priority window, a pass over a spell or ability, a land play or a new step forgets, and a cancel at a held window keeps the record for that window; no writer inside ability-cost, mana-ability or replacement resolution."
-        }));
-    // The compressed P0 snapshot also predates the AutoPass return memory. It is
-    // a seat's own preference state: written by that seat's mode selection,
-    // consumed when the mode ends at a turn start or between games, replaced by
-    // a rewind's preference carry and cleared by a probe.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "priority_passing_returns",
-            "classification": "out_of_reachable_closure",
-            "reason": "Written only by a player's own SetPriorityPassingMode, the turn-start and between-games end of a standing AutoPass, a rewind's preference carry and the probe clear; no ability-cost, mana-ability or replacement-resolution writer."
-        }));
-    // CR 603.3b: live-only bookkeeping of which triggers went onto the stack together.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "trigger_placements",
-            "classification": "proposed_authority",
-            "reason": "The placement authority that inserts stack_trigger_event_batches stamps each trigger it puts on the stack with the current batch, and the batch advances when a player receives priority; loop recognition reads the stamps across resolutions.",
-            "authority_status": "proposed_p2_seam",
-            "owning_module": "crates/engine/src/game/triggers.rs",
-            "final_authority": "crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)",
-            "command_family": "Trigger/LKI collection",
-            "command_scopes": [
-                {
-                    "family": "Trigger/LKI collection",
-                    "scope": "exact stack-entry insertion of the current batch when push_pending_trigger_to_stack_with_firing_and_duration_events puts a trigger on the stack, removing entries no longer on the stack."
-                },
-                {
-                    "family": "Turn/combat/game outcome",
-                    "scope": "batch advance when a player receives priority: a priority pass (handle_priority_pass_with_limit) or an action taken at priority (apply_action_boundary_core)."
+/// The phases of the engine one-route plan that finish a field: it then has one recorded writer
+/// (`landed`), or it is gone.
+const PHASES: &[&str] = &[
+    "12d", "12f", "15a", "15b", "15d", "15e", "15f", "15g", "15h", "15i", "15j", "15k", "15l",
+    "16b", "16c", "16d", "16e", "16g", "16h",
+];
+
+/// The phases that move paused work into a `ResolutionFrame`.
+const PAUSE_PHASES: &[&str] = &[
+    "12d", "15a", "15b", "15d", "15e", "15f", "15g", "15h", "15i", "15j", "15k", "15l",
+];
+
+/// Facts a field has at most once.
+const SCALAR_FACTS: &[&str] = &[
+    "authority_note",
+    "authority_status",
+    "blocker_reason",
+    "census_site_count",
+    "classification",
+    "command_family",
+    "composition_policy",
+    "derivability",
+    "final_authority",
+    "owning_module",
+    "pause",
+    "phase",
+    "provenance_ref",
+    "reachable_site_count",
+    "reason",
+    "rebuild_entry",
+];
+
+/// Facts with one line per value; `-` is the empty list.
+const LIST_FACTS: &[&str] = &[
+    "clone_site_ids",
+    "command_scopes",
+    "excluded_clone_site_ids",
+    "excluded_non_gamestate_site_ids",
+    "note",
+    "reroute_site_ids",
+];
+
+/// The file that holds a row: its command family, or its classification when it has none.
+fn register_file(row: &Value) -> Option<String> {
+    let family = row["command_family"]
+        .as_str()
+        .or_else(|| row["classification"].as_str())?;
+    let words: Vec<_> = family
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    Some(format!("{}.txt", words.join("-")))
+}
+
+/// Reads the register: one sorted `field<TAB>fact<TAB>value` line per fact, one file per family.
+fn parse_register(files: &BTreeMap<String, String>) -> Result<Vec<Value>, String> {
+    let mut rows: BTreeMap<&str, (&str, Value)> = BTreeMap::new();
+    for (file, text) in files {
+        let file = file.as_str();
+        let lines: Vec<&str> = text.lines().collect();
+        if let Some(pair) = lines.windows(2).find(|pair| pair[0] >= pair[1]) {
+            return Err(format!(
+                "{file}: {:?} is out of order or repeated; run `LC_ALL=C sort -u -o {file} {file}`",
+                pair[1]
+            ));
+        }
+        for line in lines {
+            let mut columns = line.splitn(3, '\t');
+            let (Some(field), Some(fact), Some(value)) =
+                (columns.next(), columns.next(), columns.next())
+            else {
+                return Err(format!("{file}: {line:?} is not field, fact, value"));
+            };
+            let (home, row) = rows
+                .entry(field)
+                .or_insert_with(|| (file, serde_json::json!({ "field": field })));
+            if *home != file {
+                return Err(format!("{field}: listed in both {home} and {file}"));
+            }
+            let seen = !row[fact].is_null();
+            if LIST_FACTS.contains(&fact) {
+                if !seen {
+                    row[fact] = serde_json::json!([]);
                 }
-            ],
-            "composition_policy": "Monotone batch counter; a stamp records the counter when its entry is placed and is never recomputed, and pruning removes only entries that left the stack."
-        }));
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "arranged_libraries_this_resolution",
-            "classification": "derived",
-            "rebuild_entry": "crate::game::engine_resolution_choices::handle_resolution_choice",
-            "derivability": "The chosen Dig order supplies DisplayOnly evidence for prompt wording. Shuffling that library or ending the resolution clears the evidence. Only the library order itself affects rules state."
-        }));
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "viewer_serialization",
-            "classification": "out_of_closure_clone",
-            "clone_site_ids": ["crates/engine/src/game/visibility.rs:1892:filter_state_for_scope:assign"],
-            "provenance_ref": "crates/engine/src/game/visibility.rs::filter_state_for_scope",
-            "reason": "Only the filtered clone receives the serialization policy, including for unseated viewers. The comparison destructure ignores it. Neither site writes authoritative game state."
-        }));
-    // The compressed P0 snapshot also predates the previous-turn damage ledger
-    // (`damage_dealt_last_turn`), which rotates from `damage_dealt_this_turn`
-    // at `turns::begin_next_turn` after turn-skip exits and shares its P2
-    // ledger command family.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "damage_dealt_last_turn",
-            "classification": "proposed_authority",
-            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit (P2, new)",
-            "command_family": "Ledgers and once-per-* facts",
-            "command_scopes": [{
-                "family": "Ledgers and once-per-* facts",
-                "scope": "previous-turn damage ledger rotated from damage_dealt_this_turn at committed turn boundaries."
-            }],
-            "composition_policy": "semantic keyed edit; rotate from damage_dealt_this_turn only at a committed turn boundary after turn-skip exits."
-        }));
-    // The compressed P0 snapshot predates the lexical pre-entry facts of a
-    // detached staged batch (`detached_staged_entry`): copied from the owner's
-    // `population_devour_snapshot` and `pre_choice_player_life`, installed and
-    // restored within one synchronous scheduler consultation, recheck or
-    // delivery run, never serialized and never persisted.
-    // The staged team-attack shares are written only by a teammate's own
-    // declaration submit (stage_team_attack_declaration), the declare-attackers
-    // step entry, the empty-declaration advance, the attack-tax decline, and
-    // the departure scrub: turn-structure and player-action writers, none of
-    // them inside ability-cost, mana-ability or replacement resolution.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "detached_staged_entry",
-            "classification": "derived",
-            "rebuild_entry": "crate::game::zone_pipeline::with_detached_staged_entry",
-            "derivability": "A synchronous lexical view of a detached staged battlefield batch's population_devour_snapshot and pre_choice_player_life (CR 614.12 + CR 616.1): installed and restored within one scheduler consultation, recheck or delivery run and never serialized, so no command carries it."
-        }));
-    // The compressed P0 snapshot predates the layer pass's record of which static
-    // effects started (`started_static_effects`, CR 613.6), a serde-skipped cache.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "started_static_effects",
-            "classification": "derived",
-            "rebuild_entry": "crate::game::layers::evaluate_layers",
-            "derivability": "Every full layer pass replaces the set from the static effects that started in that pass; incremental passes never write it, and it is never serialized, so no command carries it."
-        }));
-    // The compressed P0 snapshot predates the memo of announced X ranges
-    // (`exile_window_memo`), a serde-skipped cache.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "exile_window_memo",
-            "classification": "derived",
-            "rebuild_entry": "crate::game::casting_costs::graveyard_exile_x_range_once",
-            "derivability": "Each X range is kept with the board it was searched on and reused only on a board that serializes alike; a missing one is searched again. Never serialized, and the viewer projection clears it on its clone, so no command carries it."
-        }));
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "staged_attack_declarations",
-            "classification": "out_of_reachable_closure",
-            "reason": "Written only by a teammate's own attack-declaration submit, the declare-attackers step entry, the empty-declaration advance, the attack-tax decline and the departure scrub; no ability-cost, mana-ability or replacement-resolution writer."
-        }));
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "cached_attack_target_support",
-            "classification": "derived",
-            "rebuild_entry": "crate::game::combat::build_declare_attackers_waiting_for_cached",
-            "derivability": "Pure derived cache of the unstaged attacker-target support for the live DeclareAttackers prompt. Never serialized, cleared by any non-DeclareAttackers/SetAutoPass action, departure, refresh, tax decline, empty attackers, or combat commit, and recomputed on demand."
-        }));
-    // The compressed P0 snapshot predates the canonical multi-face pairs for
-    // outside-the-game pools. `rehydrate_game_from_card_db` rebuilds this
-    // serde-skipped cache from the card database; payment shadows copy it from
-    // the live state, the repetition comparison includes it, and the manual
-    // `GameState` equality ignores it.
-    matrix["fields"]
-        .as_array_mut()
-        .expect("CR733 authority matrix must contain a fields array")
-        .push(serde_json::json!({
-            "field": "outside_game_back_faces",
-            "classification": "derived",
-            "rebuild_entry": "crate::game::printed_cards::rehydrate_game_from_card_db",
-            "derivability": "Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.6a + CR 400.11b) from the card database."
-        }));
-    // The resolution_stack row owns the rules operands of frame transitions.
-    // The nested pending_look, predecessor_look and completed_look are derived
-    // DisplayOnly values. record_frame_transition omits them from the journal
-    // (see private_look_is_live_only_in_the_frame_that_owns_it).
+                let list = row[fact].as_array_mut().expect("a list fact is an array");
+                match (fact, value.split_once('\t')) {
+                    (_, None) if value == "-" => {}
+                    ("command_scopes", Some((family, scope))) => {
+                        list.push(serde_json::json!({ "family": family, "scope": scope }));
+                    }
+                    ("command_scopes", None) => {
+                        return Err(format!("{field}: a command scope is a family and a scope"));
+                    }
+                    _ => list.push(value.into()),
+                }
+            } else if SCALAR_FACTS.contains(&fact) {
+                if seen {
+                    return Err(format!("{field}: two values for {fact}"));
+                }
+                row[fact] = value.into();
+            } else {
+                return Err(format!("{field}: unknown fact {fact:?}"));
+            }
+        }
+    }
+    for (field, (file, row)) in &rows {
+        if register_file(row).as_deref() != Some(*file) {
+            return Err(format!(
+                "{field}: belongs in {:?}, not {file}",
+                register_file(row)
+            ));
+        }
+        match (row["authority_status"].as_str(), row["phase"].as_str()) {
+            (Some("landed"), None) => {}
+            (Some("landed"), Some(phase)) => {
+                return Err(format!("{field}: landed, so delete its `phase` {phase}"));
+            }
+            (_, Some(phase)) if PHASES.contains(&phase) => {}
+            (_, phase) => {
+                return Err(format!(
+                    "{field}: not landed, so `phase` must name the phase that finishes it, not {phase:?}"
+                ));
+            }
+        }
+        match row["pause"].as_str() {
+            Some("no") => {}
+            Some(phase) if PAUSE_PHASES.contains(&phase) => {}
+            answer => {
+                return Err(format!(
+                    "{field}: `pause` must be `no`, or the phase that moves its paused work into a \
+                     ResolutionFrame, not {answer:?}"
+                ));
+            }
+        }
+    }
+    Ok(rows.into_values().map(|(_, row)| row).collect())
+}
+
+fn register_files() -> BTreeMap<String, String> {
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cr733/register");
+    fs::read_dir(&directory)
+        .expect("the CR733 register directory must exist")
+        .map(|entry| {
+            let path = entry.expect("read a CR733 register entry").path();
+            let name = path
+                .file_name()
+                .expect("a register file has a name")
+                .to_string_lossy()
+                .into_owned();
+            let text = fs::read_to_string(&path).expect("a register file is UTF-8 text");
+            (name, text)
+        })
+        .collect()
+}
+
+/// The register's rows under `fields`, with the census totals pinned for strict mode.
+fn authority_matrix() -> Value {
+    let mut matrix = Value::Null;
+    for line in include_str!("../fixtures/cr733/census-pins.txt").lines() {
+        let mut path: Vec<&str> = line.split('\t').collect();
+        let value = path.pop().expect("a census pin has a value");
+        let mut slot = &mut matrix;
+        for key in path {
+            slot = &mut slot[key];
+        }
+        *slot = value
+            .parse::<u64>()
+            .map_or_else(|_| value.into(), Value::from);
+    }
+    matrix["fields"] = parse_register(&register_files())
+        .unwrap_or_else(|error| panic!("CR733 register: {error}"))
+        .into();
     matrix
 }
 
@@ -937,4 +706,59 @@ fn cr733_authority_matrix_covers_the_fresh_write_census() {
         mapped_side_effect_counts, expected_side_effect_counts,
         "CR733 event/information map must mirror every fresh census site exactly"
     );
+}
+
+/// One valid row, and the same row with one line changed or added.
+#[test]
+fn cr733_register_rejects_a_malformed_row() {
+    let row = "monarch\tauthority_status\tproposed_p2_seam\n\
+               monarch\tclassification\tproposed_authority\n\
+               monarch\tcommand_family\tTurn/combat/game outcome\n\
+               monarch\tcommand_scopes\tTurn transition\tset once\n\
+               monarch\texcluded_clone_site_ids\t-\n\
+               monarch\tpause\tno\n\
+               monarch\tphase\t16c\n";
+    let parse =
+        |file: &str, text: String| parse_register(&BTreeMap::from([(file.to_owned(), text)]));
+    let home = "turn-combat-game-outcome.txt";
+
+    let rows = parse(home, row.to_owned()).expect("the unchanged row is valid");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["command_scopes"][0]["scope"], "set once");
+    assert_eq!(rows[0]["excluded_clone_site_ids"], serde_json::json!([]));
+
+    let landed = row.replace("proposed_p2_seam", "landed");
+    assert!(parse(home, landed.replace("monarch\tphase\t16c\n", "")).is_ok());
+    assert!(parse(home, row.replace("pause\tno", "pause\t15g")).is_ok());
+
+    for (text, expected) in [
+        (
+            row.replace("monarch\tphase\t16c\n", ""),
+            "`phase` must name",
+        ),
+        (row.replace("16c", "99z"), "`phase` must name"),
+        (landed, "delete its `phase`"),
+        (row.replace("monarch\tpause\tno\n", ""), "`pause` must be"),
+        (row.replace("pause\tno", "pause\t16c"), "`pause` must be"),
+        (row.replace("pause\tno", "pauses\tno"), "unknown fact"),
+        (
+            row.replace("\tphase\t16c", "\tpause\tyes"),
+            "two values for pause",
+        ),
+        (row.replace("\tset once", ""), "a family and a scope"),
+        (format!("{row}{row}"), "out of order or repeated"),
+        (format!("{row}zones\n"), "is not field, fact, value"),
+    ] {
+        let error = parse(home, text).expect_err(expected);
+        assert!(error.contains(expected), "{expected:?} not in {error:?}");
+    }
+
+    let error = parse("counters.txt", row.to_owned()).expect_err("the wrong file is rejected");
+    assert!(error.contains("belongs in"), "{error}");
+    let two_files = BTreeMap::from([
+        (home.to_owned(), row.to_owned()),
+        ("counters.txt".to_owned(), row.to_owned()),
+    ]);
+    let error = parse_register(&two_files).expect_err("a field has one file");
+    assert!(error.contains("listed in both"), "{error}");
 }

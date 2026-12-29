@@ -1,0 +1,102 @@
+# 5b
+5b	crates/engine/src/ai_support/evoke.rs	counter_would_succeed	resolve.is_ok	1
+5b	crates/engine/src/ai_support/evoke.rs	destroy_would_succeed	resolve.is_ok	1
+5b	crates/engine/src/ai_support/targeted_exchange.rs	preview_fight_exchange	resolve_ability_chain.ok	1
+5b	crates/engine/src/ai_support/targeted_exchange.rs	preview_fight_exchange	resolve_fight_fighters.ok	1
+5b	crates/engine/src/ai_support/targeted_exchange.rs	preview_target_sourced_self_damage	resolve_ability_chain.ok	1
+5b	crates/engine/src/analysis/resource.rs	performed_firing	resolve_ability_chain.is_ok	1
+5b	crates/engine/src/game/archenemy.rs	resolve_scheme_as_choices	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/boss.rs	apply_one_hero_event_step	let _ = process_one_tap	1
+5b	crates/engine/src/game/boss.rs	apply_one_hero_event_step	let _ = resolve	1
+5b	crates/engine/src/game/boss.rs	apply_one_hero_event_step	let _ = resolve_gain	1
+5b	crates/engine/src/game/boss.rs	apply_one_hero_event_step	let _ = resolve_lose	1
+5b	crates/engine/src/game/boss.rs	gain_boss_life	let _ = resolve_gain	1
+5b	crates/engine/src/game/effects/change_zone.rs	battlefield_pick_gate	resolve_enters_under_player.ok	1
+5b	crates/engine/src/game/effects/change_zone.rs	from_change_zone	match resolve_enters_under_player Err(_)	1
+5b	crates/engine/src/game/effects/choose_and_sacrifice_rest.rs	continue_player_scope_sacrifice	match derive_and_perform_player_scope_sacrifice Err(_)	1
+5b	crates/engine/src/game/effects/choose_from_zone.rs	complete_per_category_exile	let _ = prompt_next_category_member	1
+5b	crates/engine/src/game/effects/choose_from_zone.rs	drain_active_per_category_zone_choice	let _ = prompt_next_category_member	1
+5b	crates/engine/src/game/effects/choose_from_zone.rs	drain_active_per_player_zone_choice	let Err = advance_per_player_iteration	1
+5b	crates/engine/src/game/effects/choose_from_zone.rs	resolve_chooser	resolve_zone_owner.unwrap_or	1
+5b	crates/engine/src/game/effects/choose_from_zone.rs	resolve_library_top	resolve_zone_owner.unwrap_or_default	1
+5b	crates/engine/src/game/effects/choose_from_zone.rs	resolve_random_in_chain	let Ok = of	1
+5b	crates/engine/src/game/effects/choose_from_zone.rs	resolve_random_in_chain	resolve_candidate_cards.unwrap_or_default	1
+5b	crates/engine/src/game/effects/choose_from_zone.rs	zone_choice_candidates	resolve_candidate_cards.unwrap_or_default	1
+5b	crates/engine/src/game/effects/deal_damage.rs	apply_damage_after_replacement	match deliver_legacy_excess Err(_)	1
+5b	crates/engine/src/game/effects/deal_damage.rs	collect_joined_damage_portions	collect_all_damage.ok	1
+5b	crates/engine/src/game/effects/deal_damage.rs	collect_joined_damage_portions	collect_each_player_damage.ok	1
+5b	crates/engine/src/game/effects/deal_damage.rs	wither_infect_post_counter_core	match deliver_legacy_excess Err(_)	1
+5b	crates/engine/src/game/effects/discard.rs	optional_discard_is_infeasible	match player_hand_discard_pool Err(_)	1
+5b	crates/engine/src/game/effects/exile_resolving_spell.rs	grant_plotted	let _ = resolve	1
+5b	crates/engine/src/game/effects/exile_top_card_contest.rs	finish	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/effects/flip_coin.rs	drain_active_coin_flip	match drive_flip_run Err(_)	1
+5b	crates/engine/src/game/effects/gain_control.rs	optional_give_control_is_infeasible	match give_control_recipient Err(_)	1
+5b	crates/engine/src/game/effects/learn.rs	resolve	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/effects/mod.rs	drain_active_repeat_for	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/effects/mod.rs	drain_active_repeat_for	match within_counted_repeat_iteration Err(_)	1
+5b	crates/engine/src/game/effects/mod.rs	drain_active_repeat_until	match resolve_ability_chain_step Err(_)	2
+5b	crates/engine/src/game/effects/mod.rs	drain_pending_continuation	resolve_ability_chain_step.ok	1
+5b	crates/engine/src/game/effects/mod.rs	drain_pending_continuation	resolve_after_scope_with_created_seats.ok	1
+5b	crates/engine/src/game/effects/mod.rs	drain_pending_continuation	resolve_chain_step_with_look.ok	1
+5b	crates/engine/src/game/effects/mod.rs	drain_pending_continuation	resume_reflexive_attach_members.ok	1
+5b	crates/engine/src/game/effects/mod.rs	drain_pending_continuation	settle_attach_reflexive.ok	1
+5b	crates/engine/src/game/effects/mod.rs	drive_spell_copy_batch	let Ok = prepare_batch_copy	1
+5b	crates/engine/src/game/effects/mod.rs	new_awaiting_damage_result_from_snapshots	resolve_fight_fighters.ok	1
+5b	crates/engine/src/game/effects/mod.rs	optional_instruction_is_infeasible	resolve.is_err	1
+5b	crates/engine/src/game/effects/mod.rs	optional_instruction_is_infeasible	resolve.is_ok	1
+5b	crates/engine/src/game/effects/mod.rs	previous_effect_amount_from_events	resolve_fight_fighters.ok	1
+5b	crates/engine/src/game/effects/mod.rs	previous_effect_excess_amount_from_events	resolve_fight_fighters.ok	1
+5b	crates/engine/src/game/effects/mod.rs	resolve_announced_damage_preview	resolve_ability_chain_step.ok	1
+5b	crates/engine/src/game/effects/mod.rs	resolve_chain_body	match resolve_step Err(_)	1
+5b	crates/engine/src/game/effects/reveal_from_hand.rs	run_on_decline_now	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/effects/roll_die.rs	drain_active_die_roll	match resume_after_ignore Err(_)	1
+5b	crates/engine/src/game/effects/scoped_discard.rs	scoped_discard_step	match player_hand_discard_pool Err(_)	1
+5b	crates/engine/src/game/effects/simultaneous_unless.rs	resume_parked_delivery	let Err = drive_delivery	1
+5b	crates/engine/src/game/effects/stack_reach.rs	node_acted_on	resolve_fight_fighters.ok	1
+5b	crates/engine/src/game/effects/stack_reach.rs	node_acted_on	selected_owner_move_objects.ok	1
+5b	crates/engine/src/game/effects/stack_reach.rs	proposed_events	resolve_fight_fighters.ok	1
+5b	crates/engine/src/game/effects/vote.rs	drain_active_vote_ballot	let Ok = drive_per_vote_tally	1
+5b	crates/engine/src/game/elimination.rs	eliminate_players	let Err = resume_after_elimination	1
+5b	crates/engine/src/game/engine.rs	continuation_retains_revealed_cards	read_choice_result_at.is_ok_and	1
+5b	crates/engine/src/game/engine_replacement.rs	apply_copy_target_choice	let _ = apply_precomputed_copy_values	1
+5b	crates/engine/src/game/engine_replacement.rs	apply_copy_target_choice	let _ = resolve_ability_chain	2
+5b	crates/engine/src/game/engine_replacement.rs	apply_copy_target_choice	let _ = resolve_rider_with_parent_context	1
+5b	crates/engine/src/game/engine_replacement.rs	complete_token_entry_after_copy	let _ = apply_precomputed_copy_values	1
+5b	crates/engine/src/game/engine_replacement.rs	complete_token_entry_after_copy	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/engine_replacement.rs	complete_token_entry_after_copy	let _ = resolve_rider_with_parent_context	1
+5b	crates/engine/src/game/engine_replacement.rs	drain_pending_connive_reentry	let _ = propose_connive	1
+5b	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	apply_mill_after_replacement.unwrap_or	1
+5b	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	let _ = resolve_connive_effect	1
+5b	crates/engine/src/game/engine_replacement.rs	resolve_post_replacement_chain	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/engine_resolution_choices.rs	finalize_vote	match resolve_tally_step Err(_)	1
+5b	crates/engine/src/game/engine_resolution_choices.rs	handle_resolution_choice	let _ = create_token_copy	1
+5b	crates/engine/src/game/engine_resolution_choices.rs	handle_resolution_choice	let _ = resolve_ability_chain	2
+5b	crates/engine/src/game/engine_resolution_choices.rs	run_batch_completion	let _ = open_attractions	1
+5b	crates/engine/src/game/engine_stack.rs	handle_multi_target_selection	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/filter.rs	filter_inner_for_object	read_choice_result.ok	1
+5b	crates/engine/src/game/horde.rs	amass_revealed_army	let _ = resolve	1
+5b	crates/engine/src/game/horde.rs	cast_revealed_nontoken	match resolve Err(_)	1
+5b	crates/engine/src/game/horde.rs	mill_from_loss	apply_mill_after_replacement.unwrap_or	1
+5b	crates/engine/src/game/mana_abilities.rs	instruction_outcomes	let Err = resolve_ability_chain	1
+5b	crates/engine/src/game/mana_abilities.rs	resolve_inline_mana_preamble	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/mana_abilities.rs	resolve_mana_ability_sub_chain	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/mana_abilities.rs	resolve_triggered_mana_ability_inline	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/mulligan.rs	resume_begin_game_abilities	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/replacement.rs	any_redirect_child	redirect_child.ok	1
+5b	crates/engine/src/game/replacement.rs	chosen_copy_substitute	resolve_copy_token_specs.ok	1
+5b	crates/engine/src/game/replacement.rs	combat_group_starts	damage_offers.ok	1
+5b	crates/engine/src/game/replacement.rs	connive_applier	let _ = propose_connive	1
+5b	crates/engine/src/game/replacement.rs	connive_applier	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/replacement.rs	explore_applier	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/replacement.rs	feeds_shield	damage_offers.is_ok_and	1
+5b	crates/engine/src/game/replacement.rs	fixed_copy_substitute	match resolve_copy_token_specs Err(_)	1
+5b	crates/engine/src/game/replacement.rs	local_damage_order	damage_offers.ok	1
+5b	crates/engine/src/game/replacement.rs	turn_face_up_applier	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/replacement.rs	untap_applier	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/resolution_prompt.rs	probe_resolution	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/stack.rs	execute_effect	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/triggers.rs	resolve_accepted_triggered_mana_body	let _ = resolve_ability_chain	1
+5b	crates/engine/src/game/zone_pipeline.rs	install_battlefield_entry_characteristics	let _ = apply_precomputed_copy_values	1
+# kept:inspects
+# kept:route
+# kept:builds

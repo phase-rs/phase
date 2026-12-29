@@ -5,6 +5,9 @@
 // clippy's 512 KB `large_unopt_stack_frames` default. Test threads run with
 // RUST_MIN_STACK = 16 MiB (.cargo/config.toml) and server runtime threads with 32 MiB.
 #![allow(clippy::large_unopt_stack_frames)]
+// Tests may build raw views; production code goes through `engine::game::client_view`.
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 mod admin;
 mod data_bootstrap;
 mod draft_pools;
@@ -60,8 +63,9 @@ use engine::ai_support::{
 };
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::deck_validation::validate_player_deck_for_format;
-use engine::game::derived_views::{derive_filtered_views, AutoPassRefusal};
-use engine::game::interaction::{derive_viewer_interaction, object_action_payloads};
+use engine::game::derived_views::AutoPassRefusal;
+use engine::game::interaction::object_action_payloads;
+use engine::game::{client_view, ClientState, Viewer};
 use engine::types::action_rejection::{ActionRejection, ActionRejectionCode};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -161,7 +165,7 @@ type SharedPlayerCount = Arc<AtomicU32>;
 type SharedGameDb = Arc<persistence::GameDb>;
 type SharedDraftState = Arc<Mutex<DraftSessionManager>>;
 type SharedTournamentHosting = Arc<Mutex<server_core::TournamentHostingManager>>;
-const SPECTATOR_PLAYER_ID: PlayerId = PlayerId(u8::MAX);
+const SPECTATOR_PLAYER_ID: PlayerId = engine::game::UNSEATED_VIEWER;
 const PERSISTED_SESSION_REAPER_INTERVAL: Duration = Duration::from_secs(10);
 const PERSISTED_SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -1428,17 +1432,6 @@ async fn switch_draft_spectator_slot(
     Ok(())
 }
 
-/// Derive presentation state for any server transport after viewer filtering.
-/// Rules authority must always come from the pre-filter snapshot: search-control
-/// provenance is intentionally absent from some viewer-safe states.
-fn derive_transport_views(
-    authoritative_state: &GameState,
-    filtered_state: &GameState,
-    viewer: Option<PlayerId>,
-) -> engine::game::derived_views::DerivedViews {
-    derive_filtered_views(authoritative_state, filtered_state, viewer)
-}
-
 /// The `legal_actions` payload for one seat: empty unless the seat is acting,
 /// otherwise the all-seat enumeration plus the actions only that seat is offered.
 fn legal_actions_for_seat(
@@ -1473,9 +1466,8 @@ fn game_started_decision<'a>(
 /// contest's `StartingPlayerContest` event). Only the INITIAL post-start
 /// fan-out (`broadcast_game_started`) passes a non-empty batch; late
 /// joiners and reconnects pass an empty `Vec` so they never re-see the contest.
-/// The events go to every seat unchanged — the contest is public (no
-/// `visibility.rs` redaction), so this deliberately does NOT apply the
-/// `is_actor` gating used for `legal_actions`.
+/// Each seat's events come from its own view; the contest is public, so every
+/// seat receives it.
 fn build_game_started_message(
     session: &GameSession,
     decision: &DecisionSnapshot,
@@ -1496,7 +1488,7 @@ fn build_game_started_message(
     } else {
         Vec::new()
     };
-    let filtered = server_core::filter_state_for_player(&session.state, player);
+    let view = client_view(&session.state, &events, &[], Viewer::seat(player));
     let opponent_name = engine::game::players::opponents(&session.state, player)
         .first()
         .and_then(|opp| {
@@ -1507,8 +1499,9 @@ fn build_game_started_message(
                 Some(name.clone())
             }
         });
-    let derived = derive_transport_views(&session.state, &filtered, Some(player));
-    let viewer_interaction = derive_viewer_interaction(&session.state, &filtered, player);
+    let derived = view.derived(&session.state);
+    let viewer_interaction = view.interaction(&session.state);
+    let (state, events, _) = view.into_parts();
     // CR 118.3 + CR 117.1: derived per recipient from the same raw pre-filter
     // state binding its sibling `spell_costs` came from. No `if is_actor`
     // wrapper: the entry point self-gates on `turn_control::is_authorized_submitter`,
@@ -1522,7 +1515,7 @@ fn build_game_started_message(
 
     ServerMessage::GameStarted {
         state_revision: session.state_revision,
-        state: Box::new(filtered),
+        state,
         your_player: player,
         opponent_name,
         player_names: session.display_names.clone(),
@@ -1548,7 +1541,7 @@ fn build_game_started_message(
             .full_runtime
             .as_ref()
             .map(|runtime| runtime.key.clone()),
-        events: server_core::filter_events_for_player(&events, &session.state, player),
+        events,
         // Read from the session rather than taken as a parameter: every caller
         // already hands this function the authoritative session, and there is
         // no caller that should publish anything else. A parameter every site
@@ -1572,9 +1565,15 @@ fn build_state_update_message(
 ) -> ServerMessage {
     let raw_state = source.state;
     let is_actor = server_core::is_acting(raw_state, player);
-    let filtered = server_core::filter_state_for_player(raw_state, player);
-    let mut derived = derive_transport_views(raw_state, &filtered, Some(player));
-    let mut viewer_interaction = derive_viewer_interaction(raw_state, &filtered, player);
+    let view = client_view(
+        raw_state,
+        &source.events,
+        source.log_entries,
+        Viewer::seat(player),
+    );
+    let mut derived = view.derived(raw_state);
+    let mut viewer_interaction = view.interaction(raw_state);
+    let (state, events, log_entries) = view.into_parts();
     // An intermediate snapshot carries no decision, so it must not offer a pass
     // the viewer cannot submit or recommend one.
     if source.decision.is_none() {
@@ -1607,15 +1606,15 @@ fn build_state_update_message(
     ServerMessage::StateUpdate {
         full_key: Some(full_key.clone()),
         state_revision: source.revision,
-        state: Box::new(filtered),
-        events: server_core::filter_events_for_player(&source.events, raw_state, player),
+        state,
+        events,
         legal_actions: player_legals,
         auto_pass_recommended: source.decision.is_some()
             && engine_auto_pass_for_viewer(raw_state, player, legal_actions),
         end_continuous_effect_offers,
         mana_payment_shortcut_actions,
         eliminated_players: eliminated.to_vec(),
-        log_entries: source.log_entries.to_vec(),
+        log_entries,
         spell_costs: actor_decision.map_or_else(HashMap::new, |d| d.spell_costs.clone()),
         legal_actions_by_object: actor_decision
             .map_or_else(HashMap::new, |d| object_action_payloads(d.by_object)),
@@ -1633,14 +1632,14 @@ fn build_state_update_message(
 /// keeps all seat-private data redacted and guarantees no legal-action payload.
 fn build_spectator_game_started_message(session: &GameSession) -> Result<ServerMessage, String> {
     guard_game_state_for_broadcast(&session.state)?;
-    let filtered = server_core::filter_state_for_player(&session.state, SPECTATOR_PLAYER_ID);
-    let derived = derive_transport_views(&session.state, &filtered, None);
-    let viewer_interaction =
-        derive_viewer_interaction(&session.state, &filtered, SPECTATOR_PLAYER_ID);
+    let view = client_view(&session.state, &[], &[], Viewer::Spectator);
+    let derived = view.derived(&session.state);
+    let viewer_interaction = view.interaction(&session.state);
+    let (state, events, _) = view.into_parts();
 
     Ok(ServerMessage::GameStarted {
         state_revision: session.state_revision,
-        state: Box::new(filtered),
+        state,
         your_player: SPECTATOR_PLAYER_ID,
         opponent_name: None,
         player_names: session.display_names.clone(),
@@ -1661,7 +1660,7 @@ fn build_spectator_game_started_message(session: &GameSession) -> Result<ServerM
             .full_runtime
             .as_ref()
             .map(|runtime| runtime.key.clone()),
-        events: Vec::new(),
+        events,
         // Always empty for spectators, deliberately — NOT `rewind_options()`.
         // A spectator is a read-only viewer with no rollback affordance, and
         // the list would only advertise targets they cannot request.
@@ -1684,22 +1683,23 @@ fn build_spectator_state_update_message(
         legal_actions_by_object: &HashMap::new(),
         spell_costs: &HashMap::new(),
     })?;
-    let filtered = server_core::filter_state_for_player(raw_state, SPECTATOR_PLAYER_ID);
-    let derived = derive_transport_views(raw_state, &filtered, None);
-    let viewer_interaction = derive_viewer_interaction(raw_state, &filtered, SPECTATOR_PLAYER_ID);
+    let view = client_view(raw_state, events, log_entries, Viewer::Spectator);
+    let derived = view.derived(raw_state);
+    let viewer_interaction = view.interaction(raw_state);
+    let (state, events, log_entries) = view.into_parts();
     let eliminated_players = raw_state.eliminated_players.clone();
 
     Ok(ServerMessage::StateUpdate {
         full_key: Some(full_key.clone()),
         state_revision,
-        state: Box::new(filtered),
-        events: server_core::filter_events_for_player(events, raw_state, SPECTATOR_PLAYER_ID),
+        state,
+        events,
         legal_actions: Vec::new(),
         auto_pass_recommended: false,
         end_continuous_effect_offers: Vec::new(),
         mana_payment_shortcut_actions: Vec::new(),
         eliminated_players,
-        log_entries: log_entries.to_vec(),
+        log_entries,
         spell_costs: HashMap::new(),
         legal_actions_by_object: HashMap::new(),
         // CR 117.1: spectators have no action authority — empty by the same
@@ -8318,15 +8318,14 @@ fn recipient_terminal_final_view_json(
     #[derive(serde::Serialize)]
     struct FinalViewerState<'a> {
         #[serde(flatten)]
-        state: &'a GameState,
+        state: &'a ClientState,
         derived: engine::game::derived_views::DerivedViews,
     }
 
-    let filtered = server_core::filter_state_for_player(authoritative_state, recipient);
-    let derived = derive_transport_views(authoritative_state, &filtered, Some(recipient));
+    let view = client_view(authoritative_state, &[], &[], Viewer::seat(recipient));
     serde_json::to_string(&FinalViewerState {
-        state: &filtered,
-        derived,
+        state: view.state(),
+        derived: view.derived(authoritative_state),
     })
     .map_err(|error| error.to_string())
 }
@@ -23629,25 +23628,24 @@ async fn seat_guest_and_start(
                 match session.full_runtime.as_ref() {
                     Some(runtime) => {
                         let full_key = runtime.key.clone();
-                        let filtered = server_core::filter_state_for_player(&session.state, joiner);
-                        let derived =
-                            derive_transport_views(&session.state, &filtered, Some(joiner));
-                        let viewer_interaction =
-                            derive_viewer_interaction(&session.state, &filtered, joiner);
+                        let view = client_view(&session.state, &[], &[], Viewer::seat(joiner));
+                        let derived = view.derived(&session.state);
+                        let viewer_interaction = view.interaction(&session.state);
+                        let (state, events, log_entries) = view.into_parts();
                         Ok(JoinOutcome::Waiting {
                             slot_info: session.player_slot_info(),
                             current_count: session.current_player_count(),
                             bootstrap: Box::new(ServerMessage::StateUpdate {
                                 full_key: Some(full_key),
                                 state_revision: session.state_revision,
-                                state: Box::new(filtered),
-                                events: Vec::new(),
+                                state,
+                                events,
                                 legal_actions: Vec::new(),
                                 auto_pass_recommended: false,
                                 end_continuous_effect_offers: Vec::new(),
                                 mana_payment_shortcut_actions: Vec::new(),
                                 eliminated_players: Vec::new(),
-                                log_entries: Vec::new(),
+                                log_entries,
                                 spell_costs: HashMap::new(),
                                 saying: false,
                                 legal_actions_by_object: HashMap::new(),
@@ -29670,15 +29668,19 @@ mod state_transport_derived_tests {
                 },
             });
 
-        let mut filtered = server_core::filter_state_for_player(&raw, PlayerId(0));
+        let mut filtered = engine::game::filter_state_for_viewer(&raw, PlayerId(0));
         filtered
             .active_search_decision_controls
             .remove(&PlayerId(0));
 
         for transport in ["human action", "AI follow-up", "takeback"] {
             assert_eq!(
-                derive_transport_views(&raw, &filtered, Some(PlayerId(0)))
-                    .unique_authorized_submitter,
+                engine::game::derived_views::derive_filtered_views(
+                    &raw,
+                    &filtered,
+                    Some(PlayerId(0))
+                )
+                .unique_authorized_submitter,
                 Some(PlayerId(1)),
                 "{transport} transport must retain raw search authority",
             );
@@ -29758,9 +29760,9 @@ mod client_unread_journal_transport_tests {
 
     fn untrimmed_storm_count(raw: &GameState, viewer: Option<PlayerId>) -> Value {
         let filtered =
-            server_core::filter_state_for_player(raw, viewer.unwrap_or(SPECTATOR_PLAYER_ID));
-        serde_json::to_value(derive_filtered_views(raw, &filtered, viewer)).unwrap()["storm_count"]
-            .clone()
+            engine::game::filter_state_for_viewer(raw, viewer.unwrap_or(SPECTATOR_PLAYER_ID));
+        let derived = engine::game::derived_views::derive_filtered_views(raw, &filtered, viewer);
+        serde_json::to_value(derived).unwrap()["storm_count"].clone()
     }
 
     #[tokio::test]
@@ -29918,11 +29920,12 @@ mod ranked_tests {
 mod interaction_preview_route_tests {
     use super::*;
     use engine::game::deck_loading::PlayerDeckPayload;
+    use engine::game::filter_state_for_viewer;
+    use engine::game::interaction::derive_viewer_interaction;
     use engine::types::interaction::{
         InteractionAvailability, InteractionPreview, InteractionPreviewRequest,
         InteractionPreviewStatus, InteractionSubmission, PreviewRequestId,
     };
-    use server_core::filter_state_for_player;
     use server_core::{AiDriverFailure, AiDriverFault};
     use tokio::sync::mpsc::error::TryRecvError;
 
@@ -29961,7 +29964,7 @@ mod interaction_preview_route_tests {
         let state = &session.state;
         for (player, token, other) in [(PlayerId(0), token0, token1), (PlayerId(1), token1, token0)]
         {
-            let filtered = filter_state_for_player(state, player);
+            let filtered = filter_state_for_viewer(state, player);
             let view = derive_viewer_interaction(state, &filtered, player);
             if let InteractionAvailability::ProgressAvailable { witness } = view.availability {
                 return (token.to_string(), other.to_string(), witness);
@@ -47555,7 +47558,9 @@ mod game_submission_tests {
                     player_token,
                     full_key: Some(full_key),
                 } => created = Some((game_code, player_token, full_key)),
-                ServerMessage::GameStarted { state, .. } => started = Some(state.waiting_for),
+                ServerMessage::GameStarted { state, .. } => {
+                    started = Some(state.waiting_for.clone())
+                }
                 ServerMessage::Error { message, .. } => {
                     panic!("AI game creation failed: {message}")
                 }
@@ -57384,8 +57389,9 @@ mod issue_4548_deadlock_tests {
     fn terminal_final_view_matches_the_production_filtered_state_fixture() {
         let state = terminal_final_view_fixture_state();
         let recipient = PlayerId(0);
-        let filtered = server_core::filter_state_for_player(&state, recipient);
-        let expected_derived = derive_transport_views(&state, &filtered, Some(recipient));
+        let filtered = engine::game::filter_state_for_viewer(&state, recipient);
+        let expected_derived =
+            engine::game::derived_views::derive_filtered_views(&state, &filtered, Some(recipient));
 
         let json = recipient_terminal_final_view_json(&state, recipient).unwrap();
         assert_eq!(
@@ -62988,6 +62994,7 @@ mod eliminated_seat_grace_tests {
     async fn emblem_creation_takeback_and_replay() {
         use engine::game::object_reads::Reader;
         use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::{ClientEvents, ClientLog, ClientState};
         use engine::types::ability::{AbilityCost, Effect};
         use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
         use engine::types::log::LogSegment;
@@ -62995,7 +63002,7 @@ mod eliminated_seat_grace_tests {
         async fn update(
             socket: &mut Ws,
             after: u64,
-        ) -> (u64, Box<GameState>, Vec<GameEvent>, Vec<GameLogEntry>) {
+        ) -> (u64, ClientState, ClientEvents, ClientLog) {
             loop {
                 match recv_server_message(socket).await {
                     ServerMessage::StateUpdate {
@@ -63547,5 +63554,165 @@ mod eliminated_seat_grace_tests {
         .await;
         assert!(terminals.prepared.is_empty());
         t.server.abort();
+    }
+}
+
+/// What each recipient's frame may say on a board where P0 is offered a miracle
+/// (CR 702.94a + CR 402.3).
+#[cfg(test)]
+mod viewer_frame_tests {
+    use super::*;
+    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+    use engine::types::actions::GameAction;
+    use engine::types::game_state::{CastPaymentMode, WaitingFor};
+    use engine::types::identifiers::ObjectId;
+    use engine::types::log::{LogSegment, LogVisibility};
+    use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+    use engine::types::phase::Phase;
+
+    const WRATH: &str = "Thunderous Wrath deals 5 damage to any target.\nMiracle {R} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)";
+
+    fn mana(s: &mut GameScenario, c: &[ManaType]) {
+        s.with_mana_pool(
+            P0,
+            c.iter()
+                .map(|&t| ManaUnit::new(t, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+    }
+
+    fn main_phase() -> GameScenario {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        s
+    }
+
+    fn cast(r: &mut GameRunner, id: ObjectId) -> (Vec<GameEvent>, Vec<GameLogEntry>) {
+        let card_id = r.state().objects[&id].card_id;
+        let x = r
+            .act(GameAction::CastSpell {
+                object_id: id,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("cast");
+        (x.events, x.log_entries)
+    }
+
+    fn pass_until(
+        r: &mut GameRunner,
+        ev: &mut Vec<GameEvent>,
+        log: &mut Vec<GameLogEntry>,
+        stop: impl Fn(&GameState) -> bool,
+    ) {
+        for _ in 0..16 {
+            if stop(r.state()) {
+                return;
+            }
+            let x = r.act(GameAction::PassPriority).expect("pass");
+            ev.extend(x.events);
+            log.extend(x.log_entries);
+        }
+    }
+
+    fn miracle() -> (GameRunner, ObjectId, Vec<GameEvent>, Vec<GameLogEntry>) {
+        let mut s = main_phase();
+        s.with_library_top(P0, &["Island", "Forest", "Swamp"]);
+        let wrath = s
+            .add_spell_to_library_top(P0, "Thunderous Wrath", true)
+            .from_oracle_text_with_keywords(&["Miracle"], WRATH)
+            .id();
+        s.with_cards_in_hand(P0, &["Plains", "Mountain"]);
+        s.add_card_to_hand(P1, "Secret Card");
+        let study = s
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Careful Study",
+                false,
+                "Draw two cards, then discard two cards.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Blue],
+            })
+            .id();
+        mana(&mut s, &[ManaType::Blue]);
+        let mut r = s.build();
+        let (mut ev, mut log) = cast(&mut r, study);
+        pass_until(&mut r, &mut ev, &mut log, |s| {
+            matches!(s.waiting_for, WaitingFor::DiscardChoice { .. })
+        });
+        let cards: Vec<_> = r.state().players[0]
+            .hand
+            .iter()
+            .copied()
+            .filter(|c| *c != wrath)
+            .take(2)
+            .collect();
+        let x = r.act(GameAction::SelectCards { cards }).expect("discard");
+        ev.extend(x.events);
+        log.extend(x.log_entries);
+        pass_until(&mut r, &mut ev, &mut log, |s| {
+            !matches!(s.waiting_for, WaitingFor::Priority { .. })
+        });
+        (r, wrath, ev, log)
+    }
+
+    /// The `StateUpdate` frames for P0, P1 and a spectator.
+    fn frames(state: &GameState, log: &[GameLogEntry]) -> [ServerMessage; 3] {
+        let full_key = server_core::FullSessionKey {
+            game_code: "GAME01".to_string(),
+            generation: 1,
+        };
+        let source = game_executor::StateUpdateSource {
+            revision: 1,
+            state,
+            events: std::borrow::Cow::Borrowed(&[]),
+            log_entries: log,
+            saying: false,
+            decision: None,
+        };
+        let seat = |player| build_state_update_message(&source, &full_key, player, Vec::new(), &[]);
+        [
+            seat(P0),
+            seat(P1),
+            build_spectator_state_update_message(&full_key, state, &[], log, 1)
+                .expect("spectator frame"),
+        ]
+    }
+
+    #[test]
+    fn opponent_and_spectator_frames_never_name_the_miracle() {
+        let (runner, _, _, _) = miracle();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::MiracleReveal { .. }
+        ));
+        let [own, opponent, spectator] =
+            frames(runner.state(), &[]).map(|frame| serde_json::to_string(&frame).unwrap());
+        assert!(own.contains("MiracleReveal"));
+        for frame in [opponent, spectator] {
+            assert!(!frame.contains("MiracleReveal"));
+            assert!(!frame.contains("Thunderous Wrath"));
+        }
+    }
+
+    #[test]
+    fn server_log_passes_through_the_view() {
+        let (runner, wrath, _, log) = miracle();
+        let mut entry = log[0].clone();
+        entry.segments = vec![LogSegment::CardName {
+            name: "Thunderous Wrath".to_string(),
+            object_id: wrath,
+        }];
+        entry.presentation.visibility = LogVisibility::HiddenInformation;
+        let [own, opponent, spectator] = frames(runner.state(), &[entry])
+            .map(|frame| serde_json::to_value(&frame).unwrap()["data"]["log_entries"].to_string());
+        assert!(own.contains("Thunderous Wrath"));
+        for sent in [opponent, spectator] {
+            assert!(sent.contains("Hidden Card"), "{sent}");
+            assert!(!sent.contains("Thunderous Wrath"), "{sent}");
+        }
     }
 }

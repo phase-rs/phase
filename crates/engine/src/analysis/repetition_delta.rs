@@ -6467,6 +6467,7 @@ impl AdvanceOperands for PendingCast {
             deferred_hand_discard_cost: _,
             prepaid_finalization: _,
             deferred_life_gain_cost: _,
+            deferred_counter_cost: _,
             activation_ability_index: _,
             pending_loyalty_activation_player: _,
             target_constraints: _,

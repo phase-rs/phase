@@ -1,0 +1,15 @@
+counter_added_this_turn	authority_status	proposed_p2_seam
+counter_added_this_turn	census_site_count	4
+counter_added_this_turn	classification	proposed_authority
+counter_added_this_turn	command_family	Counters
+counter_added_this_turn	command_scopes	Counters	exact counter kind/count delivery to a recorded object or player occurrence.
+counter_added_this_turn	composition_policy	counter multiset delta with exact recipient identity; do not replace the whole object or player.
+counter_added_this_turn	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:2981:project_out_resources:mut_method:clear
+counter_added_this_turn	excluded_non_gamestate_site_ids	-
+counter_added_this_turn	final_authority	crate::game::effects::counters::apply_resolved_counter_edits (P2, new)
+counter_added_this_turn	owning_module	crates/engine/src/game/effects/counters.rs
+counter_added_this_turn	pause	no
+counter_added_this_turn	phase	12f
+counter_added_this_turn	reachable_site_count	3
+counter_added_this_turn	reroute_site_ids	crates/engine/src/game/effects/counters.rs:778:apply_counter_addition:mut_method:push
+counter_added_this_turn	reroute_site_ids	crates/engine/src/game/turns.rs:1006:start_next_turn:mut_method:clear

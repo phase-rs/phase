@@ -331,7 +331,6 @@ const EXPECTED: &[(&str, &str)] = &[
     ("engine/tests/fixtures/combo_infinite_pile_4p_offer.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/combo_infinite_pile_4p_untapped_precast.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/combo_infinite_pile_decklist_4p.json.gz", "RESTOREERR persisted game state has an invalid turn_number"),
-    ("engine/tests/fixtures/cr733/authority_matrix.json.gz", "RESTOREERR persisted game state has an invalid turn_number"),
     ("engine/tests/fixtures/cr733/blocked_write_sites.json.gz", "RESTOREERR persisted game state has an invalid turn_number"),
     ("engine/tests/fixtures/cr733/rng_allocator_map.json.gz", "RESTOREERR persisted game state has an invalid turn_number"),
     ("engine/tests/fixtures/cr733/side_effect_map.json.gz", "RESTOREERR persisted game state has an invalid turn_number"),

@@ -358,7 +358,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (40, 32),
+        (41, 32),
         "CR 733.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -373,7 +373,9 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
          open. That file holds no declare-time authority call. The exhaustive \
          `redact_paid_cast_cleanup_authority` match in `game/visibility.rs` is an additional \
          benign read on the same ground: it projects/redacts an already-open offer and owns no \
-         declaration or certification authority. The exhaustive `WaitingFor` arm in \
+         declaration or certification authority. `prompt_audience` in the same file is one more \
+         benign read: it names who may see each prompt and builds none. The exhaustive \
+         `WaitingFor` arm in \
          `derived_views.rs`'s private library pile projection is another benign read: it \
          returns no pile view and reads no offer field. `ai_support::proposer_count`'s `let ... else` \
          and `phase-ai` `search.rs`'s `proposer_loop_answer` guard are benign reads: each takes \
@@ -403,7 +405,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("engine/src/game/interaction.rs".to_string(), 6),
             ("engine/src/game/play_trace.rs".to_string(), 1),
             ("engine/src/game/scenario.rs".to_string(), 1),
-            ("engine/src/game/visibility.rs".to_string(), 3),
+            ("engine/src/game/visibility.rs".to_string(), 4),
             ("engine/src/types/game_state.rs".to_string(), 8),
             ("phase-ai/src/bin/ai_commander.rs".to_string(), 2),
             ("phase-ai/src/decision_kind.rs".to_string(), 1),

@@ -1,3 +1,6 @@
+// Tests may build raw views; production code goes through `engine::game::client_view`.
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -41,18 +44,19 @@ use engine::game::deck_validation::{
     draft_set_concessions_for, evaluate_deck_format_gate, validate_player_deck_for_format,
     validate_supplied_horde_seat_supplementary_decks,
 };
-use engine::game::visibility::HandDisclosure;
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::CardDbRehydrationFinalization;
 use engine::game::{
-    can_pair_commanders, commander_candidates, companion_candidates, deck_copy_limit_for,
-    estimate_bracket_for_request, evaluate_deck_compatibility, filter_events_for_viewer,
-    filter_state_for_viewer, infer_commander,
+    can_pair_commanders, client_view, commander_candidates, companion_candidates,
+    deck_copy_limit_for, estimate_bracket_for_request, evaluate_deck_compatibility,
+    infer_commander,
     is_card_commander_eligible_for_format as engine_is_card_commander_eligible_for_format,
     is_commander_eligible, load_and_hydrate_decks, max_deck_copies,
     rehydrate_game_from_card_db_with_finalization, resolve_deck_list,
     signature_spell_selection_policy, start_game, start_game_with_starting_player, BracketEstimate,
-    BracketEstimateRequest, CommanderDeckComposition, CommanderInferenceRow,
-    DeckCompatibilityRequest, DeckList, PlayerDeckList, ReplayPlayer,
+    BracketEstimateRequest, ClientEvents, ClientLog, ClientView, CommanderDeckComposition,
+    CommanderInferenceRow, DeckCompatibilityRequest, DeckList, HandDisclosure, PlayerDeckList,
+    ReplayPlayer, Viewer, UNSEATED_VIEWER,
 };
 use engine::types::actions::{DebugAction, DebugCardCreationKind};
 use engine::types::card_printing::{
@@ -73,6 +77,7 @@ use engine::types::interaction::{
     InteractionPreviewRequest, InteractionSessionId, InteractionSubmission,
 };
 use engine::types::js_safe_json;
+use engine::types::log::GameLogEntry;
 use engine::types::mana::ManaCost;
 use engine::types::match_config::{MatchConfig, MatchType};
 use engine::types::{
@@ -3200,6 +3205,11 @@ fn initialize_game_inner(
 /// action whose `actor` does not match `authorized_submitter(state)`, so
 /// passing a spoofed value here will fail cleanly rather than silently
 /// applying the action as another player.
+///
+/// **Projection boundary:** this `ActionResult` is not projected; its events and
+/// log can name cards `actor` may not see. Only the page hosting the engine
+/// receives it, and that page already holds the whole game. Never forward it to
+/// another player: send `get_viewer_transition_snapshot_js`.
 #[wasm_bindgen]
 pub fn submit_action(actor: u8, action: JsValue) -> JsValue {
     // Deserialize outside `with_state_mut` and use a recoverable error, not
@@ -3829,22 +3839,37 @@ fn handle_debug_create_card_inner(
 /// `engine::game::derived_views::ClientGameStateRef`.
 #[wasm_bindgen]
 pub fn get_game_state() -> JsValue {
-    match with_state(|state| to_js(&local_seat_client_state(state))) {
+    match with_state(|state| {
+        to_js(&ClientGameStateRef::from_view(
+            state,
+            &local_seat_view(state),
+        ))
+    }) {
         Ok(val) => val,
         Err(_) => JsValue::NULL,
     }
 }
 
-/// The envelope `get_game_state` exports. The local human is always
-/// PlayerId(0): the projection filters the state for that seat (applying the
-/// requested hand disclosure) and scopes web-slinging costs to its hand.
-fn local_seat_client_state(
-    state: &GameState,
-) -> engine::game::derived_views::ClientGameStateRef<'_> {
-    engine::game::derived_views::ClientGameStateRef::wrap_with_hand_disclosure(
+/// The viewer a wire id names: 255 is the server's spectator sentinel.
+fn wire_viewer(viewer: PlayerId) -> Viewer {
+    if viewer == UNSEATED_VIEWER {
+        Viewer::Spectator
+    } else {
+        Viewer::seat(viewer)
+    }
+}
+
+/// `viewer`'s projection of the state alone, for a call that carries no transition.
+fn state_view(state: &GameState, viewer: Viewer) -> ClientView {
+    client_view(state, &[], &[], viewer)
+}
+
+/// The local human is always PlayerId(0). Applies the requested hand disclosure, which the
+/// engine honours only for a seat with debug access.
+fn local_seat_view(state: &GameState) -> ClientView {
+    state_view(
         state,
-        PlayerId(0),
-        requested_hand_disclosure(),
+        Viewer::Seat(PlayerId(0), requested_hand_disclosure()),
     )
 }
 
@@ -3913,8 +3938,11 @@ mod hand_disclosure_preference_tests {
             engine::types::zones::Zone::Hand,
         );
         let exported_card = || {
-            let wire = serde_json::to_value(local_seat_client_state(&state))
-                .expect("client state serializes");
+            let wire = serde_json::to_value(ClientGameStateRef::from_view(
+                &state,
+                &local_seat_view(&state),
+            ))
+            .expect("client state serializes");
             let object = &wire["state"]["objects"][card.0.to_string()];
             (
                 object["name"].as_str().map(str::to_owned),
@@ -3953,14 +3981,8 @@ mod hand_disclosure_preference_tests {
 #[wasm_bindgen]
 pub fn get_filtered_game_state(viewer: u8) -> JsValue {
     match with_state(|state| {
-        let filtered = filter_state_for_viewer(state, PlayerId(viewer));
-        to_js(
-            &engine::game::derived_views::ClientGameStateRef::wrap_filtered(
-                state,
-                &filtered,
-                Some(PlayerId(viewer)),
-            ),
-        )
+        let view = state_view(state, wire_viewer(PlayerId(viewer)));
+        to_js(&ClientGameStateRef::from_view(state, &view))
     }) {
         Ok(val) => val,
         Err(_) => JsValue::NULL,
@@ -4059,11 +4081,11 @@ fn state_codec_for_viewer_inner(
         let Some(state) = cell.take() else {
             return Ok(None);
         };
-        let filtered = match viewer {
-            Some(viewer) => filter_state_for_viewer(&state, PlayerId(viewer)),
-            None => engine::game::visibility::filter_state_for_unseated_viewer(&state),
-        };
-        let result = state_codec::WireState::from_game_state(&filtered)
+        let view = state_view(
+            &state,
+            viewer.map_or(Viewer::Spectator, |id| wire_viewer(PlayerId(id))),
+        );
+        let result = state_codec::WireState::from_game_state(view.state())
             .map(|state| Some(StateCodecHandle { state }));
         cell.set(Some(state));
         result
@@ -4072,8 +4094,8 @@ fn state_codec_for_viewer_inner(
 
 /// Serialize the current game's engine-filtered viewer state, without changing it.
 ///
-/// A seat selects that player's projection; 255 selects the server's spectator
-/// sentinel. An omitted viewer selects the engine's unseated public projection.
+/// A seat selects that player's projection; 255 and an omitted viewer both select
+/// the unseated audience.
 /// Returns an error when no game is initialized. No derived-view envelope is added.
 #[wasm_bindgen]
 pub fn state_codec_for_viewer(viewer: Option<u8>) -> Result<StateCodecHandle, JsValue> {
@@ -4127,6 +4149,14 @@ pub fn state_codec_decode(
 #[cfg(test)]
 mod codec_bridge_tests {
     use super::*;
+    use engine::game::filter_state_for_viewer;
+
+    /// What an omitted viewer receives: the unseated projection, marked.
+    fn marked_unseated(state: &GameState) -> GameState {
+        let mut projected = engine::game::visibility::filter_state_for_unseated_viewer(state);
+        projected.viewer_projection = Some(UNSEATED_VIEWER);
+        projected
+    }
     use engine::types::identifiers::CardId;
     use engine::types::zones::Zone;
 
@@ -4189,7 +4219,7 @@ mod codec_bridge_tests {
         for viewer in audiences {
             let projected = match viewer {
                 Some(viewer) => filter_state_for_viewer(&state, PlayerId(viewer)),
-                None => engine::game::visibility::filter_state_for_unseated_viewer(&state),
+                None => marked_unseated(&state),
             };
             let expected = serde_json::to_vec(&projected).unwrap();
             let handle = live_handle(viewer);
@@ -4221,7 +4251,7 @@ mod codec_bridge_tests {
         assert_ne!(bytes[0], bytes[1]);
         assert_ne!(bytes[0], bytes[2]);
         assert_ne!(bytes[0], bytes[3]);
-        assert_ne!(bytes[2], bytes[3]);
+        assert_eq!(bytes[2], bytes[3]);
         assert_eq!(
             GAME_STATE.with(|cell| {
                 let current = cell.take().expect("export retains game");
@@ -4511,14 +4541,19 @@ mod codec_bridge_tests {
                     .is_ok()
             }
             fn view(&self, state: &GameState, seat: PlayerId) -> serde_json::Value {
-                let filtered = filter_state_for_viewer(state, seat);
-                let envelope =
-                    serde_json::to_value(viewer_snapshot(state, &filtered, seat)).unwrap();
+                let envelope = serde_json::to_value(viewer_snapshot(
+                    state,
+                    &state_view(state, Viewer::seat(seat)),
+                ))
+                .unwrap();
                 let prompt = &envelope["state"]["derived"]["choice_presentation"];
                 if seat == PlayerId(0) {
                     assert_eq!(
-                        serde_json::to_value(local_seat_client_state(state)).unwrap()["derived"]
-                            ["choice_presentation"],
+                        serde_json::to_value(ClientGameStateRef::from_view(
+                            state,
+                            &local_seat_view(state)
+                        ))
+                        .unwrap()["derived"]["choice_presentation"],
                         *prompt
                     );
                 }
@@ -4532,9 +4567,7 @@ mod codec_bridge_tests {
                         // snapshot above adds the derived presentation.
                         let projection = match viewer {
                             Some(id) => filter_state_for_viewer(state, PlayerId(id)),
-                            None => {
-                                engine::game::visibility::filter_state_for_unseated_viewer(state)
-                            }
+                            None => crate::codec_bridge_tests::marked_unseated(state),
                         };
                         assert_eq!(encoded, serde_json::to_string(&projection).unwrap());
                         let native = serde_json::to_value(
@@ -4753,9 +4786,11 @@ mod codec_bridge_tests {
                     }
                     assert!(expected["interaction_id"].is_string());
                 }
-                let filtered = filter_state_for_viewer(state, seat);
-                let envelope =
-                    serde_json::to_value(viewer_snapshot(state, &filtered, seat)).unwrap();
+                let envelope = serde_json::to_value(viewer_snapshot(
+                    state,
+                    &state_view(state, Viewer::seat(seat)),
+                ))
+                .unwrap();
                 if multikicker {
                     let prompt = &envelope["state"]["derived"]["choice_presentation"];
                     if seat == controller {
@@ -4773,7 +4808,11 @@ mod codec_bridge_tests {
                     expected
                 );
                 if seat == PlayerId(0) {
-                    let local = serde_json::to_value(local_seat_client_state(state)).unwrap();
+                    let local = serde_json::to_value(ClientGameStateRef::from_view(
+                        state,
+                        &local_seat_view(state),
+                    ))
+                    .unwrap();
                     assert_eq!(&local["derived"]["choice_presentation"], expected);
                 }
             }
@@ -4842,9 +4881,11 @@ mod codec_bridge_tests {
                     };
                 let fork = with_installed_state(GameState::clone).unwrap();
                 for player in &fork.players {
-                    let filtered = filter_state_for_viewer(&fork, player.id);
-                    let after =
-                        serde_json::to_value(viewer_snapshot(&fork, &filtered, player.id)).unwrap();
+                    let after = serde_json::to_value(viewer_snapshot(
+                        &fork,
+                        &state_view(&fork, Viewer::seat(player.id)),
+                    ))
+                    .unwrap();
                     assert!(after["state"]["derived"]
                         .get("choice_presentation")
                         .is_none());
@@ -4998,13 +5039,20 @@ mod codec_bridge_tests {
                 ];
             // The helpers behind `get_game_state` and `get_viewer_snapshot_js`.
             if viewer == Some(P0) {
-                envelopes
-                    .push(serde_json::to_value(local_seat_client_state(runner.state())).unwrap());
+                envelopes.push(
+                    serde_json::to_value(ClientGameStateRef::from_view(
+                        runner.state(),
+                        &local_seat_view(runner.state()),
+                    ))
+                    .unwrap(),
+                );
             }
             if let Some(seat @ (P0 | P1)) = viewer {
-                let filtered = filter_state_for_viewer(runner.state(), seat);
-                let snapshot =
-                    serde_json::to_value(viewer_snapshot(runner.state(), &filtered, seat)).unwrap();
+                let snapshot = serde_json::to_value(viewer_snapshot(
+                    runner.state(),
+                    &state_view(runner.state(), Viewer::seat(seat)),
+                ))
+                .unwrap();
                 assert!(!snapshot.to_string().contains("printed_clause"));
                 envelopes.push(snapshot["state"].clone());
             }
@@ -5047,7 +5095,7 @@ mod codec_bridge_tests {
             assert_eq!(handle.revision_inner(), Some(installed.state_revision));
             let filtered = match viewer {
                 Some(viewer) => filter_state_for_viewer(&installed, PlayerId(viewer)),
-                None => engine::game::visibility::filter_state_for_unseated_viewer(&installed),
+                None => marked_unseated(&installed),
             };
             assert_eq!(
                 handle.json_bytes_inner(),
@@ -5089,11 +5137,8 @@ pub fn get_legal_actions_js() -> JsValue {
                 engine::ai_support::activation_block_reasons(state),
             ),
             stuck_diagnostic: engine::ai_support::stuck_decision_diagnostic(state),
-            viewer_interaction: engine::game::interaction::derive_viewer_interaction(
-                state,
-                state,
-                state.active_player,
-            ),
+            viewer_interaction: state_view(state, wire_viewer(state.active_player))
+                .interaction(state),
         })
     }) {
         Ok(val) => val,
@@ -5109,10 +5154,8 @@ pub fn get_legal_actions_js() -> JsValue {
 pub fn get_legal_actions_for_viewer_js(player_id: u32) -> JsValue {
     match with_state_mut(|state| {
         engine::game::layers::flush_layers(state);
-        to_js(&legal_actions_result_for_viewer(
-            state,
-            PlayerId(player_id as u8),
-        ))
+        let view = state_view(state, wire_viewer(PlayerId(player_id as u8)));
+        to_js(&legal_actions_result_for_viewer(state, &view))
     }) {
         Ok(val) => val,
         Err(_) => JsValue::NULL,
@@ -5168,7 +5211,7 @@ pub fn legal_targets_for_castables_js(object_ids: JsValue) -> JsValue {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ViewerSnapshot<'a> {
-    state: engine::game::derived_views::ClientGameStateRef<'a>,
+    state: ClientGameStateRef<'a>,
     actions: Vec<GameAction>,
     auto_pass_recommended: bool,
     end_continuous_effect_offers: Vec<GameAction>,
@@ -5193,10 +5236,13 @@ struct ViewerSnapshot<'a> {
 struct ViewerTransitionSnapshot<'a> {
     #[serde(flatten)]
     snapshot: ViewerSnapshot<'a>,
-    events: Vec<GameEvent>,
+    events: &'a ClientEvents,
+    /// The transition's log entries, projected for the same viewer.
+    log_entries: &'a ClientLog,
 }
 
-fn legal_actions_result_for_viewer(state: &GameState, viewer: PlayerId) -> LegalActionsResult {
+fn legal_actions_result_for_viewer(state: &GameState, view: &ClientView) -> LegalActionsResult {
+    let viewer = view.viewer().player_id();
     let (actions, spell_costs, legal_actions_by_object) = legal_actions_for_viewer(state, viewer);
     let auto_pass_recommended = auto_pass_recommended_for_viewer(state, viewer, &actions);
     let end_continuous_effect_offers = end_continuous_effect_offers(&actions);
@@ -5217,26 +5263,14 @@ fn legal_actions_result_for_viewer(state: &GameState, viewer: PlayerId) -> Legal
             engine::ai_support::activation_block_reasons_for_viewer(state, viewer),
         ),
         stuck_diagnostic: engine::ai_support::stuck_decision_diagnostic(state),
-        viewer_interaction: engine::game::interaction::derive_viewer_interaction(
-            state, state, viewer,
-        ),
+        viewer_interaction: view.interaction(state),
     }
 }
 
-fn viewer_snapshot<'a>(
-    state: &GameState,
-    filtered: &'a GameState,
-    viewer: PlayerId,
-) -> ViewerSnapshot<'a> {
-    let legal = legal_actions_result_for_viewer(state, viewer);
-    let viewer_interaction =
-        engine::game::interaction::derive_viewer_interaction(state, filtered, viewer);
+fn viewer_snapshot<'a>(state: &GameState, view: &'a ClientView) -> ViewerSnapshot<'a> {
+    let legal = legal_actions_result_for_viewer(state, view);
     ViewerSnapshot {
-        state: engine::game::derived_views::ClientGameStateRef::wrap_filtered(
-            state,
-            filtered,
-            Some(viewer),
-        ),
+        state: ClientGameStateRef::from_view(state, view),
         actions: legal.actions,
         auto_pass_recommended: legal.auto_pass_recommended,
         end_continuous_effect_offers: legal.end_continuous_effect_offers,
@@ -5245,7 +5279,7 @@ fn viewer_snapshot<'a>(
         legal_actions_by_object: legal.legal_actions_by_object,
         activation_block_reasons: legal.activation_block_reasons,
         stuck_diagnostic: legal.stuck_diagnostic,
-        viewer_interaction,
+        viewer_interaction: legal.viewer_interaction,
     }
 }
 
@@ -5257,19 +5291,19 @@ fn viewer_player_id(player_id: u32) -> Result<PlayerId, String> {
 
 fn viewer_transition_snapshot<'a>(
     state: &GameState,
-    filtered: &'a GameState,
-    viewer: PlayerId,
-    events: &[GameEvent],
+    view: &'a ClientView,
 ) -> ViewerTransitionSnapshot<'a> {
     ViewerTransitionSnapshot {
-        snapshot: viewer_snapshot(state, filtered, viewer),
-        events: filter_events_for_viewer(events, state, viewer),
+        snapshot: viewer_snapshot(state, view),
+        events: view.events(),
+        log_entries: view.log(),
     }
 }
 
 #[cfg(test)]
 mod viewer_priority_tests {
     use super::*;
+    use engine::game::filter_state_for_viewer;
     use engine::types::format::FormatConfig;
     use engine::types::game_state::{PriorityPassingMode, WaitingFor};
     use engine::types::phase::Phase;
@@ -5318,16 +5352,14 @@ mod viewer_priority_tests {
         .expect("the touch applies");
 
         let state = runner.state();
-        let filtered_p0 = filter_state_for_viewer(state, P0);
-        let p0 = serde_json::to_value(viewer_snapshot(state, &filtered_p0, P0))
+        let p0 = serde_json::to_value(viewer_snapshot(state, &state_view(state, Viewer::seat(P0))))
             .expect("viewer snapshot serializes");
         let own = &p0["state"]["derived"]["own_touch"];
         assert_eq!(own["target"]["object_id"], bile.0);
         assert_eq!(own["target"]["incarnation"], incarnation);
         assert_eq!(own["from_revision"], pressed_revision);
 
-        let filtered_p1 = filter_state_for_viewer(state, P1);
-        let p1 = serde_json::to_value(viewer_snapshot(state, &filtered_p1, P1))
+        let p1 = serde_json::to_value(viewer_snapshot(state, &state_view(state, Viewer::seat(P1))))
             .expect("viewer snapshot serializes");
         assert!(p1["state"]["derived"].get("own_touch").is_none());
     }
@@ -5346,7 +5378,8 @@ mod viewer_priority_tests {
             .priority_passing_modes
             .insert(controller, PriorityPassingMode::SkipLowUseWindows);
 
-        let controller_result = legal_actions_result_for_viewer(&state, controller);
+        let controller_result =
+            legal_actions_result_for_viewer(&state, &state_view(&state, Viewer::seat(controller)));
         assert!(
             controller_result
                 .actions
@@ -5356,7 +5389,8 @@ mod viewer_priority_tests {
         );
         assert!(controller_result.auto_pass_recommended);
 
-        let controlled_result = legal_actions_result_for_viewer(&state, controlled);
+        let controlled_result =
+            legal_actions_result_for_viewer(&state, &state_view(&state, Viewer::seat(controlled)));
         assert!(controlled_result.actions.is_empty());
         assert!(
             auto_pass_recommended(&state, &controlled_result.actions),
@@ -5367,9 +5401,8 @@ mod viewer_priority_tests {
             "the controlled viewer is not authorized to act and must receive false"
         );
 
-        let controller_filtered = filter_state_for_viewer(&state, controller);
-        let controller_snapshot =
-            viewer_transition_snapshot(&state, &controller_filtered, controller, &[]);
+        let controller_view = state_view(&state, Viewer::seat(controller));
+        let controller_snapshot = viewer_transition_snapshot(&state, &controller_view);
         assert!(controller_snapshot
             .snapshot
             .actions
@@ -5377,11 +5410,84 @@ mod viewer_priority_tests {
             .any(|action| matches!(action, GameAction::PassPriority)));
         assert!(controller_snapshot.snapshot.viewer_interaction.can_submit);
 
-        let controlled_filtered = filter_state_for_viewer(&state, controlled);
-        let controlled_snapshot =
-            viewer_transition_snapshot(&state, &controlled_filtered, controlled, &[]);
+        let controlled_view = state_view(&state, Viewer::seat(controlled));
+        let controlled_snapshot = viewer_transition_snapshot(&state, &controlled_view);
         assert!(controlled_snapshot.snapshot.actions.is_empty());
         assert!(!controlled_snapshot.snapshot.viewer_interaction.can_submit);
+    }
+
+    #[test]
+    fn transition_snapshot_projects_its_log() {
+        use engine::types::log::{LogCategory, LogPresentation, LogSegment, LogVisibility};
+
+        let mut state = GameState::new_two_player(42);
+        let card = engine::game::zones::create_object(
+            &mut state,
+            engine::types::identifiers::CardId(7),
+            PlayerId(0),
+            "Thunderous Wrath".to_string(),
+            engine::types::zones::Zone::Hand,
+        );
+        let log = vec![GameLogEntry {
+            seq: 0,
+            game_number: 1,
+            turn: 1,
+            phase: Phase::PreCombatMain,
+            category: LogCategory::Game,
+            segments: vec![LogSegment::CardName {
+                name: "Thunderous Wrath".to_string(),
+                object_id: card,
+            }],
+            presentation: LogPresentation {
+                visibility: LogVisibility::HiddenInformation,
+                ..Default::default()
+            },
+            token_image_ref: None,
+        }];
+        let sent = |viewer| {
+            let view = client_view(&state, &[], &log, Viewer::seat(viewer));
+            let snapshot = serde_json::to_value(viewer_transition_snapshot(&state, &view))
+                .expect("transition snapshot serializes");
+            snapshot["logEntries"].to_string()
+        };
+
+        assert!(sent(PlayerId(0)).contains("Thunderous Wrath"));
+        let opponent = sent(PlayerId(1));
+        assert!(opponent.contains("Hidden Card"), "{opponent}");
+        assert!(!opponent.contains("Thunderous Wrath"), "{opponent}");
+    }
+
+    #[test]
+    fn viewer_legal_actions_match_the_viewer_snapshot() {
+        let controller = PlayerId(0);
+        let controlled = PlayerId(1);
+        let mut state = GameState::new_two_player(19);
+        state.active_player = controlled;
+        state.phase = Phase::End;
+        state.waiting_for = WaitingFor::Priority { player: controlled };
+        state.priority_player = controller;
+        state.turn_decision_controller = Some(controller);
+
+        assert!(
+            viewer_snapshot(&state, &state_view(&state, Viewer::seat(controller)))
+                .viewer_interaction
+                .can_submit
+        );
+        for viewer in [controller, controlled] {
+            let view = state_view(&state, Viewer::seat(viewer));
+            assert_eq!(
+                serde_json::to_value(
+                    legal_actions_result_for_viewer(&state, &view).viewer_interaction
+                )
+                .unwrap(),
+                serde_json::to_value(engine::game::interaction::derive_viewer_interaction(
+                    &state,
+                    &filter_state_for_viewer(&state, viewer),
+                    viewer,
+                ))
+                .unwrap()
+            );
+        }
     }
 
     #[test]
@@ -5438,18 +5544,17 @@ mod viewer_priority_tests {
         ];
 
         let opponent = PlayerId(0);
-        let opponent_filtered = filter_state_for_viewer(&state, opponent);
-        let opponent_snapshot =
-            viewer_transition_snapshot(&state, &opponent_filtered, opponent, &events);
-        assert_eq!(opponent_snapshot.events, Vec::<GameEvent>::new());
+        let opponent_view = client_view(&state, &events, &[], Viewer::seat(opponent));
+        let opponent_snapshot = viewer_transition_snapshot(&state, &opponent_view);
+        assert_eq!(opponent_snapshot.events.to_vec(), Vec::<GameEvent>::new());
         assert_eq!(
             opponent_snapshot.snapshot.state.state().objects[&card].name,
             "Hidden Card"
         );
 
-        let owner_filtered = filter_state_for_viewer(&state, owner);
-        let owner_snapshot = viewer_transition_snapshot(&state, &owner_filtered, owner, &events);
-        assert_eq!(owner_snapshot.events, events);
+        let owner_view = client_view(&state, &events, &[], Viewer::seat(owner));
+        let owner_snapshot = viewer_transition_snapshot(&state, &owner_view);
+        assert_eq!(owner_snapshot.events.to_vec(), events);
         assert_eq!(
             owner_snapshot.snapshot.state.state().objects[&card].name,
             "Hidden Exile"
@@ -5480,14 +5585,8 @@ mod viewer_priority_tests {
         ] {
             for viewer in [0, 1, 2, 3, 255] {
                 let viewer = viewer_player_id(viewer).unwrap();
-                let filtered = filter_state_for_viewer(&state, viewer);
-                let sent = serde_json::to_value(viewer_transition_snapshot(
-                    &state,
-                    &filtered,
-                    viewer,
-                    &board.events,
-                ))
-                .unwrap();
+                let view = client_view(&state, &board.events, &[], Viewer::seat(viewer));
+                let sent = serde_json::to_value(viewer_transition_snapshot(&state, &view)).unwrap();
                 board.assert_view(
                     viewer,
                     viewer == PlayerId(0) || Some(viewer) == controller,
@@ -5512,9 +5611,8 @@ mod viewer_priority_tests {
 pub fn get_viewer_snapshot_js(player_id: u32) -> JsValue {
     match with_state_mut(|state| {
         engine::game::layers::flush_layers(state);
-        let viewer = PlayerId(player_id as u8);
-        let filtered = filter_state_for_viewer(state, viewer);
-        to_js(&viewer_snapshot(state, &filtered, viewer))
+        let view = state_view(state, wire_viewer(PlayerId(player_id as u8)));
+        to_js(&viewer_snapshot(state, &view))
     }) {
         Ok(val) => val,
         Err(_) => JsValue::NULL,
@@ -5525,10 +5623,18 @@ pub fn get_viewer_snapshot_js(player_id: u32) -> JsValue {
 /// Unlike the legacy state-only endpoint, this path validates the viewer id
 /// before narrowing it to the engine's representable PlayerId domain.
 #[wasm_bindgen]
-pub fn get_viewer_transition_snapshot_js(player_id: u32, events: JsValue) -> JsValue {
+pub fn get_viewer_transition_snapshot_js(
+    player_id: u32,
+    events: JsValue,
+    log_entries: JsValue,
+) -> JsValue {
     let events: Vec<GameEvent> = match serde_wasm_bindgen::from_value(events) {
         Ok(events) => events,
         Err(error) => return JsValue::from_str(&format!("INVALID_TRANSITION_EVENTS: {error}")),
+    };
+    let log_entries: Vec<GameLogEntry> = match serde_wasm_bindgen::from_value(log_entries) {
+        Ok(log_entries) => log_entries,
+        Err(error) => return JsValue::from_str(&format!("INVALID_TRANSITION_LOG: {error}")),
     };
     let viewer = match viewer_player_id(player_id) {
         Ok(viewer) => viewer,
@@ -5537,10 +5643,8 @@ pub fn get_viewer_transition_snapshot_js(player_id: u32, events: JsValue) -> JsV
 
     match with_state_mut(|state| {
         engine::game::layers::flush_layers(state);
-        let filtered = filter_state_for_viewer(state, viewer);
-        to_js(&viewer_transition_snapshot(
-            state, &filtered, viewer, &events,
-        ))
+        let view = client_view(state, &events, &log_entries, wire_viewer(viewer));
+        to_js(&viewer_transition_snapshot(state, &view))
     }) {
         Ok(value) => value,
         Err(_) => JsValue::NULL,
@@ -8365,8 +8469,11 @@ mod restored_card_db_requirements_tests {
             for viewer in [PlayerId(0), PlayerId(1)] {
                 with_installed_state(|state| {
                     let filtered = engine::game::visibility::filter_state_for_viewer(state, viewer);
-                    let wire =
-                        serde_json::to_value(viewer_snapshot(state, &filtered, viewer)).unwrap();
+                    let wire = serde_json::to_value(viewer_snapshot(
+                        state,
+                        &state_view(state, Viewer::seat(viewer)),
+                    ))
+                    .unwrap();
                     let state = &wire["state"]["state"];
                     assert_eq!(state["players"][1]["sleeve"]["pattern"].as_str(), expected);
                     assert_eq!(
@@ -8413,7 +8520,11 @@ mod restored_card_db_requirements_tests {
         .expect("local setup admits the AI decks");
 
         let wire = with_installed_state(|state| {
-            serde_json::to_value(local_seat_client_state(state)).unwrap()
+            serde_json::to_value(ClientGameStateRef::from_view(
+                state,
+                &local_seat_view(state),
+            ))
+            .unwrap()
         })
         .unwrap();
         assert_eq!(
@@ -10228,7 +10339,11 @@ mod production_restore_owner_regression_tests {
             let (installed, wire) = with_installed_state(|state| {
                 (
                     serde_json::to_value(&state.objects[&id]).unwrap(),
-                    serde_json::to_value(local_seat_client_state(state)).unwrap(),
+                    serde_json::to_value(ClientGameStateRef::from_view(
+                        state,
+                        &local_seat_view(state),
+                    ))
+                    .unwrap(),
                 )
             })
             .unwrap();
@@ -10262,7 +10377,11 @@ mod production_restore_owner_regression_tests {
             }
             start_basic_art_restore_fixture(Some(serde_json::from_value(submitted).unwrap()));
             let wire = with_installed_state(|state| {
-                serde_json::to_value(local_seat_client_state(state)).unwrap()
+                serde_json::to_value(ClientGameStateRef::from_view(
+                    state,
+                    &local_seat_view(state),
+                ))
+                .unwrap()
             })
             .unwrap();
             assert_eq!(
@@ -10295,7 +10414,11 @@ mod production_restore_owner_regression_tests {
         let envelope: Value = serde_json::from_str(&saved).unwrap();
         restore_game_state_inner(&saved).expect("the assigned game restores");
         let wire = with_installed_state(|state| {
-            serde_json::to_value(local_seat_client_state(state)).unwrap()
+            serde_json::to_value(ClientGameStateRef::from_view(
+                state,
+                &local_seat_view(state),
+            ))
+            .unwrap()
         })
         .unwrap();
         for (id, name, stamp) in [
@@ -10526,7 +10649,11 @@ mod production_restore_owner_regression_tests {
         // precedent: installed state, local-seat (Horde-seat) projection,
         // then assertions on the wire value.
         let wire = with_installed_state(|state| {
-            serde_json::to_value(local_seat_client_state(state)).expect("client state serializes")
+            serde_json::to_value(ClientGameStateRef::from_view(
+                state,
+                &local_seat_view(state),
+            ))
+            .expect("client state serializes")
         })
         .expect("a game is installed");
         let shown = &wire["state"]["objects"][smackdown.0.to_string()];
@@ -12828,12 +12955,10 @@ pub fn replay_seek_js(target: u32) -> Result<JsValue, JsValue> {
         let mut player = cell.take();
         let result = match player.as_mut() {
             Some(player) => match player.seek(target) {
-                Ok(state) => Ok(to_js(
-                    &engine::game::derived_views::ClientGameStateRef::wrap(
-                        state,
-                        Some(PlayerId(0)),
-                    ),
-                )),
+                Ok(state) => {
+                    let view = state_view(state, Viewer::seat(PlayerId(0)));
+                    Ok(to_js(&ClientGameStateRef::from_view(state, &view)))
+                }
                 Err(e) => Err(JsValue::from_str(&format!("Engine error: {e}"))),
             },
             None => Ok(JsValue::NULL),
@@ -12884,6 +13009,22 @@ pub fn get_ai_action_proposal(difficulty: &str, player_id: u8) -> Result<JsValue
             action,
         ))
     })?
+}
+
+/// The seat among `seats` (the caller's AI seats) that must submit next, or `null`. Read from
+/// the authoritative state: the caller must not store or show it.
+#[wasm_bindgen]
+pub fn get_ai_actor(seats: Vec<u8>) -> Result<JsValue, JsValue> {
+    let actor = ai_actor(&seats).map_err(|error| JsValue::from_str(&error))?;
+    Ok(actor.map_or(JsValue::NULL, JsValue::from))
+}
+
+/// The natively callable body of [`get_ai_actor`].
+fn ai_actor(seats: &[u8]) -> Result<Option<u8>, String> {
+    let seats: Vec<PlayerId> = seats.iter().copied().map(PlayerId).collect();
+    with_installed_state(|state| {
+        engine::game::turn_control::next_decision_actor(state, &seats).map(|seat| seat.0)
+    })
 }
 
 /// Mint a proposal for the loop-recording key one of `seats` (the caller's AI seats) is due to
@@ -18806,6 +18947,7 @@ mod contest_drive_tests {
 #[cfg(test)]
 mod hosted_takeback_tests {
     use super::*;
+    use engine::game::filter_state_for_viewer;
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::types::ability::TargetRef;
     use engine::types::actions::{ResolveAllConsentDecision, ResolveAllScope};
@@ -19210,6 +19352,53 @@ mod hosted_takeback_tests {
             "reach: P3's hold is due"
         );
         assert_eq!(ai_loop_key_proposal(&[3]), Ok(None));
+    }
+
+    /// CR 702.94a: the offer is private, so the host asks the engine which AI seat owes the
+    /// answer; its own projection shows the human's Priority.
+    #[test]
+    fn the_ai_seat_that_owes_a_concealed_miracle_answer_is_named() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // Each player draws two cards, so neither may run out.
+        for player in [P0, P1] {
+            for _ in 0..3 {
+                scenario.add_card_to_library_top(player, "Library Card");
+            }
+        }
+        let wrath = scenario
+            .add_spell_to_library_top(P1, "Thunderous Wrath", true)
+            .from_oracle_text_with_keywords(
+                &["Miracle"],
+                "Thunderous Wrath deals 5 damage to any target.\nMiracle {R} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)",
+            )
+            .id();
+        let skeins = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Vision Skeins",
+                true,
+                "Each player draws two cards.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(skeins).free_cast().commit();
+        while matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && !runner.state().stack.is_empty()
+        {
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        host(runner.state().clone());
+        assert!(
+            matches!(
+                installed().waiting_for,
+                WaitingFor::MiracleReveal { player: P1, object_id, .. } if object_id == wrath
+            ),
+            "reach: {:?}",
+            installed().waiting_for
+        );
+        assert_eq!(ai_actor(&[1]), Ok(Some(1)));
+        assert_eq!(ai_actor(&[]), Ok(None));
     }
 
     /// CR 733.2a: a key is live input, so the host admits it during an open vote; a declined
@@ -19857,6 +20046,7 @@ mod hosted_takeback_tests {
 #[cfg(test)]
 mod teammate_browser_ai_tests {
     use super::*;
+    use engine::game::filter_state_for_viewer;
     use engine::game::scenario::{GameScenario, P0, P1};
     use engine::types::ability::TargetRef;
     use engine::types::format::FormatConfig;

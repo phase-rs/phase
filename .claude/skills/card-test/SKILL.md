@@ -176,7 +176,7 @@ fn my_card_does_the_thing() {
    reason when an upstream guard short-circuits before the code under test
    runs. Canonical instance: `check_swallowed_clauses` returns early when any
    parsed ability contains `Effect::Unimplemented`, so
-   `!has_swallowed_clause(...)` passes on a card that failed to parse at all —
+   an assertion that it reported nothing passes on a card that failed to parse at all —
    the single most common review finding on contributor PRs.
    *Fix:* every negative assertion must be paired with a positive reach-guard
    in the same test proving the input got past the short-circuit (parse
@@ -206,7 +206,7 @@ fn my_card_does_the_thing() {
   with the verbatim string, or `add_real_card` for integration fixtures).
   Paraphrased text can take a different parser branch than the real card, so
   the test goes green while the actual card stays broken until card-data is
-  regenerated (see `project_parser_fix_inert_until_data_regen`).
+  regenerated.
 - **The card under test is a real printed card.** A synthetic card is
   acceptable only where no printed card exhibits the shape; the test then says so and names the nearest
   printed card. See [real cards](../engine-implementer/SKILL.md#real-cards).

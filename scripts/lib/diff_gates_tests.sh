@@ -333,13 +333,14 @@ expect_rc 'parser: a failed preprocessor fails the gate with no verdict' 2
 expect_out 'parser: the failed preprocessor is reported' 'added-line match failed'
 
 # --- check-engine-authorities.sh: family (A) -------------------------------
-# Sections (B0)-(D) are full-tree censuses of the real engine. Here they are
-# stubs that pass, so section (A), the diff-based one, decides the exit.
+# Sections (B0)-(C) and (F0)-(F) are full-tree censuses of the real engine. Here
+# they are stubs that pass, so section (A), the diff-based one, decides the exit.
 authority_fixture() {
     local census
     new_fixture check-engine-authorities.sh
     for census in zone_authority_census_tests.py zone_authority_census.py \
-                  draw_replacement_census.py post_replacement_continuation_census.py; do
+                  draw_replacement_census.py engine_route_census_tests.py \
+                  engine_route_census.py; do
         put "scripts/$census" '# fixture stub: this suite drives section (A) only'
     done
 }

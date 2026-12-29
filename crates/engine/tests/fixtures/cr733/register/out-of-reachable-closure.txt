@@ -1,0 +1,114 @@
+ability_onset_record	census_site_count	1
+ability_onset_record	classification	out_of_reachable_closure
+ability_onset_record	pause	no
+ability_onset_record	phase	16h
+ability_onset_record	reachable_site_count	0
+ability_onset_record	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+debug_mode	census_site_count	2
+debug_mode	classification	out_of_reachable_closure
+debug_mode	pause	no
+debug_mode	phase	16h
+debug_mode	reachable_site_count	0
+debug_mode	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+fixed_team_seed_remainder	classification	out_of_reachable_closure
+fixed_team_seed_remainder	note	A setup-only field, classified here rather than excluded from the census.
+fixed_team_seed_remainder	pause	no
+fixed_team_seed_remainder	phase	16h
+fixed_team_seed_remainder	reason	Bound by GameState::new and cleared only by historical replay reconstruction; no ability-cost, mana-ability or replacement-resolution writer.
+format_config	census_site_count	1
+format_config	classification	out_of_reachable_closure
+format_config	pause	no
+format_config	phase	16h
+format_config	reachable_site_count	0
+format_config	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+horde_seats	census_site_count	1
+horde_seats	classification	out_of_reachable_closure
+horde_seats	pause	no
+horde_seats	phase	16h
+horde_seats	reachable_site_count	0
+horde_seats	reason	Only the totality-partition destructure names this field in the census. At runtime the seats are designated once at game setup (struct construction, invisible to the write census) and never mutated by the P0 ability-cost/mana-ability/replacement closure.
+legacy_unmarked_placement_queue	census_site_count	4
+legacy_unmarked_placement_queue	classification	out_of_reachable_closure
+legacy_unmarked_placement_queue	pause	no
+legacy_unmarked_placement_queue	phase	16h
+legacy_unmarked_placement_queue	reachable_site_count	1
+legacy_unmarked_placement_queue	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+legacy_unrecorded_attack_requirements	classification	out_of_reachable_closure
+legacy_unrecorded_attack_requirements	pause	no
+legacy_unrecorded_attack_requirements	phase	16h
+legacy_unrecorded_attack_requirements	reason	Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer.
+legacy_unrecorded_damage_last_turn	classification	out_of_reachable_closure
+legacy_unrecorded_damage_last_turn	note	The decode-only previous-turn damage-history carrier records field absence at persistence ingress and is consumed after rehydration; no rules-resolution writer.
+legacy_unrecorded_damage_last_turn	pause	no
+legacy_unrecorded_damage_last_turn	phase	16h
+legacy_unrecorded_damage_last_turn	reason	Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer.
+legacy_unrouted_pending_casts	census_site_count	4
+legacy_unrouted_pending_casts	classification	out_of_reachable_closure
+legacy_unrouted_pending_casts	pause	no
+legacy_unrouted_pending_casts	phase	16h
+legacy_unrouted_pending_casts	reachable_site_count	0
+legacy_unrouted_pending_casts	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+log_player_names	census_site_count	1
+log_player_names	classification	out_of_reachable_closure
+log_player_names	pause	no
+log_player_names	phase	16h
+log_player_names	reachable_site_count	0
+log_player_names	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+loop_key_edges	classification	out_of_reachable_closure
+loop_key_edges	pause	no
+loop_key_edges	phase	16h
+loop_key_edges	reason	Serde-skipped hold-identity counter written only by GameState::set_loop_recording_key (a seat's own key, a disconnect, every checked restore), the rewind preference carry and loop normalization; no ability-cost, mana-ability or replacement-resolution writer.
+match_forfeit_result	census_site_count	2
+match_forfeit_result	classification	out_of_reachable_closure
+match_forfeit_result	pause	no
+match_forfeit_result	phase	16h
+match_forfeit_result	reachable_site_count	0
+match_forfeit_result	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+max_lands_per_turn	census_site_count	1
+max_lands_per_turn	classification	out_of_reachable_closure
+max_lands_per_turn	pause	no
+max_lands_per_turn	phase	16h
+max_lands_per_turn	reachable_site_count	0
+max_lands_per_turn	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+missing_player_damage_history	classification	out_of_reachable_closure
+missing_player_damage_history	note	CR 734.1: this decode-only carrier is consumed before a restored game can be played.
+missing_player_damage_history	pause	no
+missing_player_damage_history	phase	16h
+missing_player_damage_history	reason	Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer.
+pass_turn_shortcuts	classification	out_of_reachable_closure
+pass_turn_shortcuts	note	Its writers are the direct auto-pass install (a player's own action) and the scrubs that end the request with it (cancel, finish, turn start, elimination, a deliberate action, a probe clear); the step and stop edits clear a consumed-stop marker. A player's pass, a new step and a land play maintain the kept window and the passed triggers. None is a rules-resolution effect.
+pass_turn_shortcuts	pause	no
+pass_turn_shortcuts	phase	16h
+pass_turn_shortcuts	reason	Written by a player's own SetAutoPass install or CancelAutoPass (which keeps the record for a held window, surviving deliberate actions) and otherwise cleared with the request it rides on (cancel, finish, turn start, elimination, a deliberate action, probe clear) or by a step or stop-list change, and the action boundary marks the held entry when the seat starts a mana ability, which the seat's pass clears; a pass records the opposing trigger it passed, which a deliberate action from a priority window, a pass over a spell or ability, a land play or a new step forgets, and a cancel at a held window keeps the record for that window; no writer inside ability-cost, mana-ability or replacement resolution.
+priority_passing_returns	classification	out_of_reachable_closure
+priority_passing_returns	note	A seat's own preference state: written by that seat's mode selection, consumed when the mode ends at a turn start or between games, replaced by a rewind's preference carry and cleared by a probe.
+priority_passing_returns	pause	no
+priority_passing_returns	phase	16h
+priority_passing_returns	reason	Written only by a player's own SetPriorityPassingMode, the turn-start and between-games end of a standing AutoPass, a rewind's preference carry and the probe clear; no ability-cost, mana-ability or replacement-resolution writer.
+priority_windows_opened	classification	out_of_reachable_closure
+priority_windows_opened	note	Runtime-only. Its writers are the action boundary (`advance_priority_window`), the concession departure, the takeback, the between-games carry and the payment-recovery shadow hydration: presentation identity, not a rules-resolution effect.
+priority_windows_opened	pause	no
+priority_windows_opened	phase	16h
+priority_windows_opened	reason	Serde-skipped presentation counter written only by the action boundary (advance_priority_window), the concession departure, takeback, the between-games carry and the payment-recovery shadow hydration; no ability-cost, mana-ability or replacement-resolution writer.
+rng_seed	census_site_count	2
+rng_seed	classification	out_of_reachable_closure
+rng_seed	pause	no
+rng_seed	phase	16h
+rng_seed	reachable_site_count	0
+rng_seed	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+seat_order	census_site_count	1
+seat_order	classification	out_of_reachable_closure
+seat_order	pause	no
+seat_order	phase	16h
+seat_order	reachable_site_count	0
+seat_order	reason	Only non-reachable census sites write this field; it is not a P0 closure mutation authority.
+staged_attack_declarations	classification	out_of_reachable_closure
+staged_attack_declarations	note	Written only by a teammate's own declaration submit (`stage_team_attack_declaration`), the declare-attackers step entry, the empty-declaration advance, the attack-tax decline, and the departure scrub: turn-structure and player-action writers, none of them inside ability-cost, mana-ability or replacement resolution.
+staged_attack_declarations	pause	15g
+staged_attack_declarations	phase	15g
+staged_attack_declarations	reason	Written only by a teammate's own attack-declaration submit, the declare-attackers step entry, the empty-declaration advance, the attack-tax decline and the departure scrub; no ability-cost, mana-ability or replacement-resolution writer.
+touch_receipt	classification	out_of_reachable_closure
+touch_receipt	note	Runtime-only. The successful end of every action boundary overwrites it (`finish_action_boundary_with_lifecycle`): a receipt for a clean Un-card touch, otherwise none. The viewer projection and the loop normalizer clear it on their clones. A rejected action and a takeback restore it with the whole board; it is published only to the player who touched, and only while the state revision is still the one that touch produced. Saves skip it.
+touch_receipt	pause	no
+touch_receipt	phase	16h
+touch_receipt	reason	Serde-skipped presentation receipt, overwritten at the successful end of every action boundary (finish_action_boundary_with_lifecycle) and cleared on clones by the viewer projection and the loop normalizer; a rejection or takeback restores it only with the whole board, and a load starts with none. No ability-cost, mana-ability or replacement-resolution writer, and no rule reads it.

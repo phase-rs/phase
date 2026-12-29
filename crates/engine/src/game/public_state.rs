@@ -660,9 +660,17 @@ pub fn bump_state_revision(state: &mut GameState) {
 /// activation or special action, CR 117.3d after a pass, and CR 800.4a when a departing player
 /// held priority. The takeback and between-games restart carry it. This is the single
 /// incrementing writer (the viewer projection zeroes the clone and `GameState::new` starts at
-/// 0). A boundary ending at any other wait advances nothing.
+/// 0).
+///
+/// CR 702.94a: a miracle offer is installed in place of the Priority that ends its boundary, and
+/// everyone who may not know of it is shown that Priority, so it opens the window. Declining it
+/// opens none (`publishes_window_on_progress_only`). A boundary ending at any other wait advances
+/// nothing.
 pub fn advance_priority_window(state: &mut GameState) {
-    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+    if matches!(
+        state.waiting_for,
+        WaitingFor::Priority { .. } | WaitingFor::MiracleReveal { .. }
+    ) {
         state.priority_windows_opened = state.priority_windows_opened.saturating_add(1);
     }
 }
