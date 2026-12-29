@@ -344,8 +344,8 @@ describe("locale parity", () => {
         const value = catalogs.get(locale)?.[key];
         expect(value, `${locale}:${key}`).toEqual(expect.any(String));
         expect((value as string).trim(), `${locale}:${key}`).not.toBe("");
-        if (SAME_AS_ENGLISH.has(`${locale}:${key}`)) continue;
-        expect(value, `${locale}:${key}`).not.toBe(source[key]);
+        const same = (value as string).trim().toLowerCase() === (source[key] as string).trim().toLowerCase();
+        expect(same, `${locale}:${key} equals English`).toBe(SAME_AS_ENGLISH.has(`${locale}:${key}`));
       }
     }
     for (const [locale, target] of catalogs) {
