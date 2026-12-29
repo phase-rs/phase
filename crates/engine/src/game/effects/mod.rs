@@ -18626,14 +18626,16 @@ fn resolve_effect_step_with_damage_run(
     )
 }
 
-/// CR 608.2c + CR 608.2f: resolve a joined return
-/// (`bounce::prepare_joined_return_run`) as the one instruction its head begins.
+/// CR 608.2c + CR 608.2f: resolve simultaneous moves under one instruction.
 #[inline(never)]
-fn resolve_joined_return_step(
+fn resolve_joined_step(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    requests: Vec<crate::game::zone_pipeline::ZoneMoveRequest>,
     events: &mut Vec<GameEvent>,
+    resolve: impl FnOnce(
+        &mut GameState,
+        &mut Vec<GameEvent>,
+    ) -> Result<Option<EffectResolutionResult>, EffectError>,
 ) -> Result<EffectStep, EffectError> {
     crate::game::zones::within_instruction(
         state,
@@ -18642,8 +18644,7 @@ fn resolve_joined_return_step(
         |state, events| {
             let (result, progress) =
                 LegacyEffectBoundary::run(state, ability, |state, boundary| {
-                    let result =
-                        bounce::resolve_joined_return_run(state, ability, requests, events);
+                    let result = resolve(state, events)?;
                     retire_empty_replacement_frames(state, boundary);
                     Ok(result)
                 })?;
@@ -36896,6 +36897,16 @@ fn resolve_chain_body(
                     .sub_ability
                     .as_deref()
                     .is_some_and(tail_reads_created_referent);
+            let iter_tracked_members =
+                reveal_until::members_in_turn_order(state, effective, iter_tracked_members);
+            // CR 608.2e + CR 608.2f: distinct libraries share one delivery and pause.
+            let simultaneous_reveals =
+                reveal_until::simultaneous_reveals(state, effective, &iter_tracked_members);
+            let iterations = if simultaneous_reveals.is_some() {
+                1
+            } else {
+                iterations
+            };
             let mut repetition_created: Vec<ObjectIncarnationRef> = Vec::new();
             while iteration < iterations {
                 // CR 104.1: a prior iteration ended the game; the counted loop
@@ -37080,7 +37091,23 @@ fn resolve_chain_body(
                                 with_iteration_return_result_occurrence(
                                     state,
                                     iter_effective,
-                                    |state| resolve_effect_step(state, iter_effective, events),
+                                    |state| match &simultaneous_reveals {
+                                        Some(reveals) => resolve_joined_step(
+                                            state,
+                                            iter_effective,
+                                            events,
+                                            |state, events| {
+                                                reveal_until::resolve_simultaneous(
+                                                    state,
+                                                    iter_effective,
+                                                    reveals,
+                                                    events,
+                                                )?;
+                                                Ok(None)
+                                            },
+                                        ),
+                                        None => resolve_effect_step(state, iter_effective, events),
+                                    },
                                 )
                             })
                         } else if let Some(run) =
@@ -37089,7 +37116,14 @@ fn resolve_chain_body(
                             // The joined instruction owns this first hand-off now.
                             state.last_parent_target_missing_reason = None;
                             joined_run_tail = Some(run.tail_anchor);
-                            resolve_joined_return_step(state, iter_effective, run.requests, events)
+                            resolve_joined_step(state, iter_effective, events, |state, events| {
+                                Ok(bounce::resolve_joined_return_run(
+                                    state,
+                                    iter_effective,
+                                    run.requests,
+                                    events,
+                                ))
+                            })
                         } else {
                             let portions =
                                 deal_damage::prepare_joined_damage_run(state, iter_effective).map(

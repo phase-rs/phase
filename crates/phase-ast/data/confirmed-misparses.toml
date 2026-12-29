@@ -264,7 +264,6 @@ face = [
   { key = "chandra, flameshaper", class = "wrong_object", clauses = ["Choose one."] },
   { key = "chandra, heart of fire", class = "dropped_qualifier", clauses = ["[−9]: Search your graveyard and library for any number of red instant and/or sorcery cards, exile them, then shuffle."] },
   { key = "chandra, roaring flame", class = "missing_effect", clauses = ["Each player dealt damage this way gets an emblem with \"At the beginning of your upkeep, this emblem deals 3 damage to you.\""] },
-  { key = "chaos mutation", class = "wrong_zone", clauses = ["For each creature exiled this way, its controller reveals cards from the top of their library until they reveal a creature card, puts that card onto the battlefield, then puts the rest on the bottom of their library in a random order."] },
   { key = "chaos wrap", class = "missing_effect", clauses = ["Then they may look at the top card of their library and may wrap it.", "Otherwise, they may put it onto the battlefield face down as a 4/4 red Present creature."] },
   { key = "chaotic transformation", class = "wrong_zone", clauses = ["puts that card onto the battlefield,", "then shuffles."] },
   { key = "chariot of the sun", class = "missing_effect", clauses = ["Until end of turn, target creature you control gains flying"] },

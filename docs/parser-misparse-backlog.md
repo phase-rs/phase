@@ -1690,7 +1690,6 @@ per-player target announcement.
 - Ceta Sanctuary
 - Chains of Mephistopheles
 - Chance for Glory
-- Chaos Mutation
 - Choco, Seeker of Paradise
 - Circle of Power
 - Clandestine Meddler
