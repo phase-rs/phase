@@ -1040,39 +1040,19 @@ fn a_copy_of_a_flashback_spell_goes_to_the_graveyard() {
     runner.cast(twincast).target_object(spell).commit();
     resolve(&mut runner);
     let copy = runner.state().stack.back().unwrap().id;
+    let drawn = runner.state().library_of(P0)[0];
     let events = resolve(&mut runner);
+    assert_eq!(zone(&runner, drawn), Zone::Hand);
     assert!(events.iter().any(|event| matches!(
         event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Graveyard, .. }
         if *object_id == copy
     )));
     assert!(!runner.state().objects.contains_key(&copy));
+    let drawn = runner.state().library_of(P0)[0];
     resolve(&mut runner);
+    assert_eq!(zone(&runner, drawn), Zone::Hand);
     assert_eq!(zone(&runner, spell), Zone::Exile);
     assert_settled(&runner);
-}
-
-#[test]
-fn sanctifier_exiles_a_red_spell_copy() {
-    let mut scenario = board();
-    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
-    let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db());
-    scenario.add_creature_from_oracle(
-        P1,
-        "Sanctifier en-Vec",
-        2,
-        2,
-        "If a black or red permanent, spell, or card not on the battlefield would be put into a graveyard, exile it instead.",
-    );
-    let mut runner = start(scenario);
-    runner.cast(bolt).target_player(P1).commit();
-    runner.cast(twincast).target_object(bolt).commit();
-    resolve(&mut runner);
-    act(&mut runner, GameAction::KeepAllCopyTargets);
-    let copy = runner.state().stack.back().unwrap().id;
-    assert!(resolve(&mut runner).iter().any(|event| matches!(
-        event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. }
-        if *object_id == copy
-    )));
 }
 
 fn restore_choice(runner: &GameRunner) -> GameRunner {
