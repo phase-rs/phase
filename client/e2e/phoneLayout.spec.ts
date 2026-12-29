@@ -15,7 +15,7 @@ import { BOLT_SAVE, openSave, openScene, PLANAR_SAVE, savedGame, sceneState } fr
 const PHONES = [
   { width: 375, height: 812, badgeWidth: 19, badgeDepth: 44 },
   { width: 390, height: 844, badgeWidth: 22, badgeDepth: 44 },
-  { width: 812, height: 375, badgeWidth: 29, badgeDepth: 44 },
+  { width: 812, height: 375, badgeWidth: 44, badgeDepth: 44 },
   { width: 568, height: 320, badgeWidth: 17, badgeDepth: 17 },
 ];
 const SEATS = [2, 4];
