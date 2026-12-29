@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { LOG_CATEGORIES, type GameLogEntry, type LogCategory, type ObjectId } from "../../adapter/types.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -277,6 +278,7 @@ export function GameLogPanel() {
   return (
         <aside
           data-game-log-panel=""
+          onKeyDown={keepActivationKeysLocal}
           onScroll={handleScroll}
           role="region"
           aria-label={t("log.panelLabel")}

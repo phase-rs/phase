@@ -374,6 +374,7 @@ export function useKeyboardShortcuts({
 
         case "Escape": {
           e.preventDefault();
+          if (e.repeat) break;
           // The same engine-published answer as Enter.
           if (canCancelAutoPass) {
             void dispatchAction({ type: "CancelAutoPass" }).catch(() => undefined);

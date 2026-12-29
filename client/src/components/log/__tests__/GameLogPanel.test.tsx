@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineSnapshot, GameLogEntry } from "../../../adapter/types.ts";
+import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
@@ -15,6 +16,12 @@ import {
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { GameLogPanel } from "../GameLogPanel.tsx";
+
+const { dispatchActionMock } = vi.hoisted(() => ({ dispatchActionMock: vi.fn() }));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, dispatchAction: dispatchActionMock };
+});
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
@@ -738,6 +745,38 @@ describe("GameLogPanel", () => {
     await waitFor(() => expect(useUiStore.getState().inspectedObjectId).toBeNull());
     expect(hitTest).toHaveBeenCalledWith(1300, 30);
     expect(useUiStore.getState().logPanelOpen).toBe(false);
+  });
+
+  function LogPanelWithShortcuts() {
+    useKeyboardShortcuts();
+    return <GameLogPanel />;
+  }
+
+  it("keeps Enter and Space on focused log controls out of the game shortcuts", () => {
+    const gameState = buildGameState({ waiting_for: buildPriorityWaitingFor() });
+    useGameStore.setState({
+      gameState,
+      waitingFor: gameState.waiting_for,
+      gameMode: "ai",
+      logHistory: [entry(0, "", {
+        segments: [{ type: "CardName", value: { object_id: 42, name: "Aetherling" } }],
+      })],
+    });
+    render(<LogPanelWithShortcuts />);
+    dispatchActionMock.mockClear();
+
+    for (const control of [
+      screen.getByRole("button", { name: "Aetherling" }),
+      screen.getByRole("button", { name: "Details" }),
+    ]) {
+      for (const key of ["Enter", " "]) {
+        control.focus();
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        fireEvent(control, event);
+        expect(event.defaultPrevented).toBe(false);
+        expect(dispatchActionMock).not.toHaveBeenCalled();
+      }
+    }
   });
 
   it("copies filtered entries with their translated context and announces success", async () => {
