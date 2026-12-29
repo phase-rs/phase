@@ -6816,7 +6816,10 @@ fn finish_cost_declarations(
             // cards) triggers a clean cast reversal instead of trapping the
             // prompt on an unpayable selection.
             let payable = with_payment_root(state, pending.payment_reservation_root(), |state| {
-                req_cost.is_payable_for_spell(state, player, pending.object_id)
+                // CR 601.2g-h: a library alternative waits for the mana window.
+                super::casting::priority_payment::fixed_price(state, player, &pending).as_ref()
+                    == Some(&req_cost)
+                    || req_cost.is_payable_for_spell(state, player, pending.object_id)
             });
             if !payable {
                 return Err(EngineError::SpellCastReversed {
@@ -10443,10 +10446,20 @@ struct SpellPaymentResources {
     replacements: HashSet<ReplacementEvent>,
 }
 
+pub(super) fn queued_payment_shortfall(state: &GameState, player: PlayerId) -> bool {
+    state.pending_cast.as_deref().is_some_and(|pending| {
+        SpellPaymentResources::for_spell(state, pending).shortfall(state, player, pending)
+    })
+}
+
 impl SpellPaymentResources {
     fn for_spell(state: &GameState, pending: &PendingCast) -> Self {
         let mut totals = Self {
+            // CR 113.6: a hidden card's replacement must not steer the estimate.
             replacements: super::functioning_abilities::active_replacements(state)
+                .filter(|(_, obj, definition)| {
+                    super::functioning_abilities::replacement_functions_in_zone(obj, definition)
+                })
                 .map(|(_, _, definition)| definition.event.clone())
                 .collect(),
             ..Self::default()
@@ -18677,6 +18690,10 @@ struct DefilerReduction {
     reach: CostReductionReach,
     /// Display label for the CR 601.2f ordering prompt.
     source_name: String,
+}
+
+pub(super) fn has_defiler_choice(state: &GameState, player: PlayerId, spell: ObjectId) -> bool {
+    find_defiler_static(state, player, spell).is_some()
 }
 
 /// CR 601.2b: Find the first applicable Defiler cost reduction for a spell being

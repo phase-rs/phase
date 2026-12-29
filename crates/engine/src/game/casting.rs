@@ -1,3 +1,5 @@
+pub(super) mod priority_payment;
+
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::object_reads::Reader;
 use crate::types::ability::LifeGainBasis;
@@ -10507,6 +10509,7 @@ pub fn for_each_structurally_selectable_alternate_spell_payload(
 }
 
 struct CastableSpellVerdict {
+    joint_mode: Option<CastPaymentMode>,
     payment_state: Option<GameState>,
     prepared_cost: Option<ManaCost>,
 }
@@ -12148,19 +12151,22 @@ fn prepare_spell_cast_announced(
                 variant_override,
             );
             if let (Some(first), Some(second)) = (eligible.next(), eligible.next()) {
-                // CR 601.2a + CR 609.4b: Price each cast with the terms of its
-                // own grant. Prefer unlimited grants among payable routes.
-                for grant in
-                    top_of_library_grants_by_preference([first, second].into_iter().chain(eligible))
-                {
-                    let mut priced = state.clone();
-                    priced.active_top_of_library_cast_latch = Some(Box::new(grant.latch()));
-                    if let Ok(prepared) = prepare(&priced) {
-                        if prepared.top_of_library_cast_latch
-                            == priced.active_top_of_library_cast_latch
-                            && can_cast_prepared_now_with_probe(&priced, player, &prepared, None)
+                // CR 601.2a + CR 609.4b: price each cast with the terms of its own
+                // grant, unlimited grants first. A grant that only pays through the
+                // mana window comes last, so the offer stays automatic without it.
+                let grants = top_of_library_grants_by_preference(
+                    [first, second].into_iter().chain(eligible),
+                );
+                let mut priced = state.clone();
+                for payable in [can_cast_without_joint_probe, can_cast_prepared_now] {
+                    for grant in &grants {
+                        priced.active_top_of_library_cast_latch = Some(Box::new(grant.latch()));
+                        let Ok(cast) = prepare(&priced) else { continue };
+                        let policy = UnpayableResidual::Refused;
+                        if cast.top_of_library_cast_latch == priced.active_top_of_library_cast_latch
+                            && payable(&priced, player, &cast, None, policy)
                         {
-                            return Ok(prepared);
+                            return Ok(cast);
                         }
                     }
                 }
@@ -22353,7 +22359,7 @@ fn continue_cast_from_prepared(
         );
     }
     prepared.payment_mode = payment_mode;
-    continue_with_prepared(state, player, prepared, events)
+    priority_payment::submit(state, player, prepared, events)
 }
 
 fn continue_cast_with_alternative_spell_face(
@@ -22781,7 +22787,7 @@ fn continue_with_prepared_casting_variant(
     } = candidate;
     *state = transformed_state;
     prepared.payment_mode = payment_mode;
-    continue_with_prepared(state, player, prepared, events)
+    priority_payment::submit(state, player, prepared, events)
 }
 
 pub fn handle_casting_variant_choice(
@@ -27653,6 +27659,7 @@ fn castable_alternative_spell_face_verdict(
         } = prepare_graveyard_adventure(state, player, object_id, CastingMode::Actual).ok()?;
         return can_cast_prepared_now_with_probe(&transformed_state, player, &prepared, None).then(
             || CastableSpellVerdict {
+                joint_mode: None,
                 payment_state: prepared_payment_terms_state(&transformed_state, player, &prepared)
                     .or(Some(transformed_state)),
                 prepared_cost: Some(prepared.mana_cost),
@@ -27737,6 +27744,7 @@ fn castable_spell_verdict(
         // down) changes the qualities it reads.
         if face_down_cast_is_feasible(state, player, object_id) {
             return Some(CastableSpellVerdict {
+                joint_mode: None,
                 payment_state: None,
                 prepared_cost: None,
             });
@@ -27751,12 +27759,21 @@ fn castable_spell_verdict(
             return Some(verdict);
         }
         return (!choices.options.is_empty()).then_some(CastableSpellVerdict {
+            joint_mode: None,
             payment_state: None,
             prepared_cost: None,
         });
     };
-    if can_cast_prepared_now_with_probe(state, player, &prepared, probe) {
+    let ordinary =
+        can_cast_without_joint_probe(state, player, &prepared, probe, UnpayableResidual::Refused);
+    let joint_mode = if ordinary {
+        None
+    } else {
+        priority_payment::evaluate(state, player, &prepared).and_then(Result::ok)
+    };
+    if ordinary || joint_mode.is_some() {
         return Some(CastableSpellVerdict {
+            joint_mode,
             payment_state: prepared_payment_terms_state(state, player, &prepared),
             prepared_cost: Some(prepared.mana_cost),
         });
@@ -27772,6 +27789,7 @@ fn castable_spell_verdict(
     }
     if !choices.options.is_empty() {
         return Some(CastableSpellVerdict {
+            joint_mode: None,
             payment_state: prepared_payment_terms_state(state, player, &prepared),
             prepared_cost: Some(prepared.mana_cost),
         });
@@ -27785,6 +27803,7 @@ fn castable_spell_verdict(
     // prepare-failure rescue above).
     if face_down_cast_is_feasible(state, player, object_id) {
         return Some(CastableSpellVerdict {
+            joint_mode: None,
             payment_state: None,
             prepared_cost: None,
         });
@@ -27812,6 +27831,7 @@ fn sole_elected_option_verdict(
     let option = sole_elected_option(state, object_id, choices)?;
     let prepared = prepare_elected_option(state, player, object_id, option).ok()?;
     Some(CastableSpellVerdict {
+        joint_mode: None,
         payment_state: prepared_payment_terms_state(state, player, &prepared),
         prepared_cost: Some(prepared.mana_cost),
     })
@@ -27845,6 +27865,7 @@ fn sole_indexed_or_static_exile_permission_verdict(
     )
     .ok()?;
     Some(CastableSpellVerdict {
+        joint_mode: None,
         payment_state: prepared_payment_terms_state(
             &candidate.transformed_state,
             player,
@@ -28438,6 +28459,19 @@ fn can_cast_prepared_now_with_probe(
 /// [`can_cast_prepared_now_with_probe`] with the answer to an unpayable non-mana part
 /// explicit.
 fn can_cast_prepared_now(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+    probe: Option<&PriorityCastProbe>,
+    unpayable_residual: UnpayableResidual,
+) -> bool {
+    can_cast_without_joint_probe(state, player, prepared, probe, unpayable_residual)
+        || priority_payment::evaluate(state, player, prepared)
+            .and_then(Result::ok)
+            .is_some()
+}
+
+fn can_cast_without_joint_probe(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
@@ -30730,13 +30764,20 @@ pub(crate) fn castable_spell_payment_mode_with_probe(
         return Some(CastPaymentMode::Auto);
     };
     let payment_state = verdict.payment_state.as_ref().unwrap_or(state);
-    Some(payment_mode_for_prepared_spell_cost(
+    let mode = payment_mode_for_prepared_spell_cost(
         payment_state,
         player,
         source_id,
         cost,
         mana_source_selections,
-    ))
+    );
+    Some(
+        if mode.is_auto() && verdict.joint_mode == Some(CastPaymentMode::Manual) {
+            CastPaymentMode::Manual
+        } else {
+            mode
+        },
+    )
 }
 
 /// CR 601.2g-h: Shared offer verdict for a spell whose exact alternative or
@@ -30847,6 +30888,19 @@ fn exact_cast_payment_mana_successors(
     exact_mana_ability_successors(state, player, selection)
 }
 
+fn exact_mana_action(state: &GameState, selection: &ManaSourceSelection) -> Option<GameAction> {
+    use super::mana_sources::{priority_mana_route, PriorityManaRoute};
+    let route = priority_mana_route(state, selection)?;
+    let selection = selection.clone();
+    Some(match route {
+        PriorityManaRoute::LandTap => GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        },
+        PriorityManaRoute::NonlandActivation => GameAction::ActivateManaSource { selection },
+    })
+}
+
 /// Applies one exact mana action on a clone, then follows only the
 /// mana-ability prompts that have a finite engine-authored answer set.
 ///
@@ -30858,17 +30912,8 @@ fn exact_mana_ability_successors(
     player: PlayerId,
     selection: &ManaSourceSelection,
 ) -> Vec<GameState> {
-    let action = match super::mana_sources::priority_mana_route(&state, selection) {
-        Some(super::mana_sources::PriorityManaRoute::LandTap) => GameAction::TapLandForMana {
-            selection: selection.clone(),
-            payment_mode: CastPaymentMode::Auto,
-        },
-        Some(super::mana_sources::PriorityManaRoute::NonlandActivation) => {
-            GameAction::ActivateManaSource {
-                selection: selection.clone(),
-            }
-        }
-        None => return Vec::new(),
+    let Some(action) = exact_mana_action(&state, selection) else {
+        return Vec::new();
     };
     // The witness clone opens its own action boundary; a spell carrier still on it belongs
     // to the outer action that called this witness.
@@ -50906,6 +50951,175 @@ mod card_hold_scratch_tests {
                     .all(|&id| !is_held_by_payment_probe(probe, id)));
             });
         }
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod library_payment_tests {
+    use super::*;
+    use crate::ai_support::{legal_actions, legal_actions_full};
+    use crate::game::{
+        casting_costs::ReservationVerdict::{self, Exhausted, Rejected, Witness},
+        perf_counters,
+        scenario::{GameRunner, GameScenario, P0, P1},
+        scenario_db::GameScenarioDbExt,
+    };
+    use crate::types::phase::Phase;
+    use priority_payment::WORK;
+    use WaitingFor::{ManaPayment, Priority};
+    use Zone::{Battlefield, Hand, Library};
+
+    type Card = (&'static str, Zone);
+    const TAX: Option<&str> = Some("Thalia, Guardian of Thraben");
+
+    #[test]
+    fn healthy_auto_and_ordinary_cost_work() {
+        for (zone, tax) in [(Hand, None), (Library, None), (Library, TAX)] {
+            let (mut r, spell) = setup(zone, 20, tax, &[]);
+            WORK.set((0, 0, 0));
+            perf_counters::reset();
+            let actions = legal_actions_full(r.state()).0;
+            let c = perf_counters::snapshot();
+            let action = cast(&r, spell, CastPaymentMode::Auto);
+            assert!(actions.contains(&action));
+            r.act(action).unwrap();
+            assert_eq!(WORK.get(), (0, 0, 0));
+            assert_eq!(c.state_clone_for_legality, 0);
+            if zone == Hand {
+                assert_eq!(c.static_full_scans, 0);
+                assert_eq!(c.auto_tap_source_cache_builds, 1);
+                assert_eq!(c.legal_actions_spell_cost_sweeps, 1);
+            }
+        }
+    }
+
+    fn setup(zone: Zone, life: i32, tax: Option<&str>, cards: &[Card]) -> (GameRunner, ObjectId) {
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain).with_life(P0, life);
+        let name = if zone == Library {
+            s.add_real_card(P0, "Bolas's Citadel", Battlefield, &db);
+            "Fumigate"
+        } else {
+            "Revitalize"
+        };
+        if let Some(card) = tax {
+            s.add_real_card(P1, card, Battlefield, &db);
+        }
+        let spell = s.add_real_card(P0, name, zone, &db);
+        for &(card, zone) in cards {
+            let owner = if zone == Hand { P1 } else { P0 };
+            s.add_real_card(owner, card, zone, &db);
+        }
+        let basics = ["Swamp", "Mountain", "Island", "Plains", "Forest"];
+        for name in basics.into_iter().cycle().take(8) {
+            s.add_real_card(P0, name, Battlefield, &db);
+        }
+        let mut runner = s.build();
+        crate::game::rehydrate_game_from_card_db(runner.state_mut(), &db);
+        (runner, spell)
+    }
+
+    fn cast(r: &GameRunner, object_id: ObjectId, payment_mode: CastPaymentMode) -> GameAction {
+        GameAction::CastSpell {
+            object_id,
+            card_id: r.state().objects[&object_id].card_id,
+            targets: vec![],
+            payment_mode,
+        }
+    }
+
+    fn check(life: i32, sources: &[Card], expected: ReservationVerdict, limit: usize) {
+        let (mut runner, spell) = setup(Library, life, TAX, sources);
+        let state = runner.state();
+        let library = state.players[0].library.clone();
+        let field = state.battlefield.clone();
+        WORK.set((0, 0, 0));
+        let actions = legal_actions_full(state).0;
+        let action = cast(&runner, spell, CastPaymentMode::Manual);
+        let admitted = expected != Rejected;
+        assert_eq!(actions.contains(&action), admitted);
+        let (runs, charged, cutoffs) = WORK.get();
+        assert!(runs > 0 && charged <= runs * limit);
+        let exhausted = expected == Exhausted;
+        assert_eq!(cutoffs, runs * usize::from(exhausted));
+        assert_eq!(runner.act(action).is_ok(), admitted);
+        if exhausted {
+            assert_eq!(charged, 97 * runs);
+            assert!(matches!(
+                runner.state().waiting_for,
+                ManaPayment { player: P0, .. }
+            ));
+            let mut actions = legal_actions(runner.state()).into_iter();
+            let cancel = actions.find(|a| *a == GameAction::CancelCast).unwrap();
+            runner.act(cancel).unwrap();
+            let state = runner.state();
+            assert!(matches!(state.waiting_for, Priority { player: P0 }));
+            assert_eq!(state.players[0].library, library);
+            assert_eq!(state.objects[&spell].zone, Library);
+            assert_eq!(state.battlefield, field);
+            assert!(field.iter().all(|id| !state.objects[id].tapped));
+            assert_eq!(runner.life(P0), life);
+            assert_eq!(state.players[0].mana_pool.total(), 0);
+            assert!(state.stack.is_empty() && state.pending_cast.is_none());
+            assert!(!state.stack_paid_facts.contains_key(&spell));
+        }
+    }
+
+    const TALISMAN: Card = ("Pristine Talisman", Battlefield);
+
+    #[test]
+    fn hidden_cards_do_not_change_payment() {
+        let sweep = |card, zone| {
+            let (r, _) = setup(Library, 3, TAX, &[(card, zone)]);
+            WORK.set((0, 0, 0));
+            (legal_actions_full(r.state()).0, WORK.get())
+        };
+        let base = sweep("Island", Library);
+        let (actions, _) = &base;
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, GameAction::CastSpell { .. })));
+        // Nexus of Fate's replacement works from every zone, but on its own move.
+        for name in [
+            "Tranquil Cove",
+            "Ajani's Pridemate",
+            "Alhammarret's Archive",
+            "Bloodletter of Aclazotz",
+            "Nexus of Fate",
+        ] {
+            assert_eq!(sweep(name, Library), base);
+            assert_eq!(sweep(name, Hand), base);
+        }
+        let (_, (_, _, cutoffs)) = sweep("Ajani's Pridemate", Battlefield);
+        assert!(cutoffs > 0);
+    }
+
+    #[test]
+    fn lands_cannot_pay_alternative_life() {
+        check(3, &[], Rejected, 2);
+        check(3, &[TALISMAN], Rejected, 4);
+        check(3, &[TALISMAN, ("Barren Moor", Battlefield)], Rejected, 4);
+        check(4, &[TALISMAN], Witness, 4);
+    }
+
+    #[test]
+    fn exhausted_filter_offer_can_be_cancelled() {
+        let sources = [TALISMAN, ("Sungrass Prairie", Battlefield)];
+        check(3, &sources, Exhausted, 97);
+    }
+
+    #[test]
+    fn trial_installations_stay_private() {
+        use crate::game::lifecycle::enter_action_frame;
+        let sources = [("Brass Infiniscope", Battlefield), TALISMAN];
+        let (mut r, spell) = setup(Library, 4, TAX, &sources);
+        let frame = enter_action_frame();
+        r.act(cast(&r, spell, CastPaymentMode::Manual)).unwrap();
+        assert!(matches!(r.state().waiting_for, ManaPayment { .. }));
+        assert!(r.state().delayed_triggers.is_empty());
+        let facts = frame.take_outer_facts().unwrap();
+        assert_eq!(facts.delayed_installations().count(), 0);
     }
 }
 
