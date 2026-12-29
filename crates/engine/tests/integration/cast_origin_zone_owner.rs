@@ -5,6 +5,7 @@ use engine::types::ability::{
     CardPlayMode, CastingPermission, Duration, PlayFromExileProvenance, TargetRef,
 };
 use engine::types::actions::{CastChoice, GameAction};
+use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastOfferKind, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -16,7 +17,6 @@ use engine::types::zones::{EtbTapState, Zone};
 
 use crate::support::shared_card_db;
 
-const SECRETS: &str = "Whenever you cast a spell from your graveyard, draw a card.";
 const VENGEANCE: &str =
     "Whenever you cast a spell from your graveyard, this enchantment deals 2 damage to any target.";
 const EMET: &str = "Emet-Selch of the Third Seat";
@@ -44,9 +44,12 @@ fn card(scenario: &mut GameScenario, owner: PlayerId, name: &str, zone: Zone) ->
 }
 
 fn secrets(scenario: &mut GameScenario, controller: PlayerId) -> ObjectId {
-    scenario
-        .add_enchantment_from_oracle(controller, "Secrets of the Dead", SECRETS)
-        .id()
+    card(
+        scenario,
+        controller,
+        "Secrets of the Dead",
+        Zone::Battlefield,
+    )
 }
 
 fn fund_cost(runner: &mut GameRunner, caster: PlayerId, cost: &str) {
@@ -169,14 +172,31 @@ fn secrets_of_the_dead_ignores_an_opponents_graveyard() {
     let stolen = card(&mut s, P1, "Revitalize", Zone::Graveyard);
     let own = card(&mut s, P0, "Think Twice", Zone::Graveyard);
     let mut r = s.build();
+    let hand = r.state().players[0].hand.len();
 
     wrexial_cast(&mut r, wrexial, P0, P1, stolen);
     // CR 109.5 + CR 400.3: The cast began in the damaged player's graveyard.
     assert_eq!(triggered(&r, watcher), 0);
     resolve_all(&mut r);
+    assert_eq!(
+        r.state().players[0].hand.len(),
+        hand + 1,
+        "only Revitalize draws"
+    );
+
+    let top = r.state().library_of(P0)[0];
     flashback(&mut r, own, "{2}{U}");
     assert_eq!(triggered(&r, watcher), 1);
+    r.resolve_top();
+    assert_eq!(r.state().objects[&own].zone, Zone::Stack);
+    assert!(r.state().players[0].hand.contains(&top));
+    assert_eq!(
+        r.state().players[0].hand.len(),
+        hand + 2,
+        "Secrets draws before Think Twice"
+    );
     resolve_all(&mut r);
+    assert_eq!(r.state().players[0].hand.len(), hand + 3);
 }
 
 #[test]
@@ -221,6 +241,7 @@ fn sevinne_first_spell_skips_an_opponents_graveyard_cast() {
     let first = card(&mut s, P0, "Think Twice", Zone::Graveyard);
     let second = card(&mut s, P0, "Think Twice", Zone::Graveyard);
     let mut r = s.build();
+    let hand = r.state().players[0].hand.len();
 
     wrexial_cast(&mut r, wrexial, P0, P1, stolen);
     let history = &r.state().spells_cast_this_turn_by_player[&P0];
@@ -228,15 +249,44 @@ fn sevinne_first_spell_skips_an_opponents_graveyard_cast() {
     assert_eq!(history[0].from_zone_owner, Some(P1));
     assert_eq!(triggered(&r, sevinne), 0);
     resolve_all(&mut r);
+    assert_eq!(
+        r.state().players[0].hand.len(),
+        hand + 1,
+        "Revitalize resolves once"
+    );
 
     flashback(&mut r, first, "{2}{U}");
     assert_eq!(triggered(&r, sevinne), 1);
+    let copied = (0..2).any(|_| {
+        r.act(GameAction::PassPriority).unwrap().events.iter().any(|event| {
+            matches!(event, GameEvent::SpellCopied { original_id, .. } if *original_id == first)
+        })
+    });
+    assert!(copied, "Sevinne copied the first Think Twice");
+
+    r.resolve_top();
+    assert_eq!(r.state().objects[&first].zone, Zone::Stack);
+    assert_eq!(
+        r.state().players[0].hand.len(),
+        hand + 2,
+        "the copy draws a card"
+    );
     resolve_all(&mut r);
+    assert_eq!(
+        r.state().players[0].hand.len(),
+        hand + 3,
+        "the original also draws a card"
+    );
     // CR 707.10: The copy was put on the stack without being cast.
     assert_eq!(r.state().spells_cast_this_turn_by_player[&P0].len(), 2);
     flashback(&mut r, second, "{2}{U}");
     assert_eq!(triggered(&r, sevinne), 0);
     resolve_all(&mut r);
+    assert_eq!(
+        r.state().players[0].hand.len(),
+        hand + 4,
+        "the second cast resolves once"
+    );
 }
 
 fn tinybones_steals(reducer: &str) {
@@ -495,12 +545,21 @@ fn a_shared_graveyard_is_yours_whoever_owns_the_card() {
     resolve_all(&mut r);
 
     let (mut s, spell) = shared_game();
-    let watcher = secrets(&mut s, P0);
+    let sevinne = card(&mut s, P0, "Sevinne, the Chronoclasm", Zone::Battlefield);
     let mut r = s.build();
     assert_eq!(r.state().objects[&spell].owner, P1);
     flashback(&mut r, spell, "{2}{U}");
-    assert_eq!(triggered(&r, watcher), 1);
+    assert_eq!(
+        r.state().spells_cast_this_turn_by_player[&P0][0].from_zone_owner,
+        None
+    );
+    assert_eq!(triggered(&r, sevinne), 1);
     resolve_all(&mut r);
+    assert_eq!(
+        r.state().players[0].hand.len(),
+        2,
+        "both Think Twice spells resolve"
+    );
 }
 
 #[test]

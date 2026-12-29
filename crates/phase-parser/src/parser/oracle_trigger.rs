@@ -80,9 +80,9 @@ use super::oracle_static::{
 };
 use super::oracle_target::{
     attachment_kinds_filter_prop, is_object_host_filter, parse_attachment_kind_disjunction,
-    parse_shared_quality_predicate, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    starts_with_type_list_continuation, starts_with_type_word,
-    target_filter_has_meaningful_content,
+    parse_cast_trigger_zone, parse_shared_quality_predicate, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, starts_with_type_list_continuation, starts_with_type_word,
+    target_filter_has_meaningful_content, ZoneQual,
 };
 use super::oracle_trigger_cause::classify_trigger_cause;
 use super::oracle_util::{
@@ -27336,7 +27336,29 @@ fn split_cast_origin(payload: &str) -> Result<(&str, OriginConstraint, Option<Fi
             owner: Some(owner),
         }),
         // The cast reader cannot bind "their" or preserve an owner in a zone exclusion.
-        (_, Some(_)) => return Err(after),
+        (
+            OriginConstraint::Any | OriginConstraint::NotEquals(_) | OriginConstraint::OneOf(_),
+            Some(_),
+        )
+        | (
+            OriginConstraint::Equals(_),
+            Some(
+                ControllerRef::ScopedPlayer
+                | ControllerRef::TargetPlayer
+                | ControllerRef::TargetOpponent
+                | ControllerRef::ParentTargetController
+                | ControllerRef::EventTargetController
+                | ControllerRef::ParentTargetOwner
+                | ControllerRef::DefendingPlayer { .. }
+                | ControllerRef::ChosenPlayer { .. }
+                | ControllerRef::DeclaredPlayer { .. }
+                | ControllerRef::SourceChosenPlayer
+                | ControllerRef::TriggeringPlayer
+                | ControllerRef::EnchantedPlayer
+                | ControllerRef::ActivePlayer
+                | ControllerRef::SpecificPlayer { .. },
+            ),
+        ) => return Err(after),
     };
     Ok((before, constraint, property))
 }
@@ -27359,37 +27381,29 @@ fn parse_cast_origin_zone(input: &str) -> OracleResult<'_, Option<Zone>> {
     map(parse_cast_origin, |(zone, _)| zone).parse(input)
 }
 
-/// CR 601.2a + CR 400.1 + CR 109.5: Read the cast-origin zone and any explicit
-/// owner. Hand refers to the caster's hand. Shared zones carry no owner.
+/// CR 601.2a + CR 109.5: A hand origin names the caster's hand. Other
+/// possessives retain their owner so the trigger can decide whether to bind it.
 fn parse_cast_origin(input: &str) -> OracleResult<'_, (Option<Zone>, Option<ControllerRef>)> {
     alt((
         value((None, None), tag("anywhere")),
-        value(
-            (Some(Zone::Hand), None),
-            preceded(alt((tag("your "), tag("their "))), tag("hand")),
-        ),
-        map(
-            (
-                alt((
-                    value(Some(ControllerRef::You), tag("your ")),
-                    value(Some(ControllerRef::Opponent), tag("an opponent's ")),
-                    value(Some(ControllerRef::TriggeringPlayer), tag("their ")),
-                    value(None, alt((tag("a player's "), tag("any ")))),
-                )),
-                alt((
-                    value(Zone::Graveyard, tag("graveyard")),
-                    value(Zone::Library, tag("library")),
-                )),
-            ),
-            |(owner, zone)| (Some(zone), owner),
-        ),
-        value((Some(Zone::Graveyard), None), tag("a graveyard")),
-        value((Some(Zone::Exile), None), tag("exile")),
-        value(
-            (Some(Zone::Command), None),
-            preceded(alt((tag("the "), tag("a "))), tag("command zone")),
-        ),
-        value((Some(Zone::Battlefield), None), tag("the battlefield")),
+        map_opt(parse_cast_trigger_zone, |(qualifier, zone)| {
+            let owner = match (qualifier, zone) {
+                (ZoneQual::Plain, _)
+                | (ZoneQual::AnyPlayer, Zone::Graveyard | Zone::Library)
+                | (ZoneQual::You | ZoneQual::Owner(ControllerRef::ScopedPlayer), Zone::Hand) => {
+                    None
+                }
+                (ZoneQual::You, Zone::Graveyard | Zone::Library) => Some(ControllerRef::You),
+                (ZoneQual::Owner(ControllerRef::Opponent), Zone::Graveyard | Zone::Library) => {
+                    Some(ControllerRef::Opponent)
+                }
+                (ZoneQual::Owner(ControllerRef::ScopedPlayer), Zone::Graveyard | Zone::Library) => {
+                    Some(ControllerRef::TriggeringPlayer)
+                }
+                _ => return None,
+            };
+            Some((Some(zone), owner))
+        }),
     ))
     .parse(input)
 }
