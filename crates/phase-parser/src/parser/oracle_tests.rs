@@ -39108,6 +39108,7 @@ fn render_net_reaches_every_nested_description_carrier() {
     let mut token_static = static_def("token_static");
     token_static.modifications.push(granted("token_static_mod"));
     parsed.abilities.push(carrier(Effect::Token {
+        attack_requirement: None,
         name: "Probe".to_string(),
         power: PtValue::Fixed(1),
         toughness: PtValue::Fixed(1),

@@ -702,6 +702,7 @@ pub fn apply_debug_action(
             // engine-driven token creation — debug spawns can give bodies the
             // counters they need to survive SBA without bypassing CR 614.
             let spec = crate::types::proposed_event::TokenSpec {
+                required_attack: None,
                 script_name: characteristics.display_name.clone(),
                 characteristics,
                 static_abilities: Vec::new(),
@@ -1268,6 +1269,7 @@ fn route_debug_token_to_battlefield(
         staged.base_defense,
     );
     let copy = CopyTokenSpec {
+        required_attack: None,
         blocking_attacker: None,
         blocking_choice: Default::default(),
         values: Box::new(values.clone()),
@@ -1308,6 +1310,7 @@ fn route_debug_token_to_battlefield(
     state.liminal_entries.insert(
         object_id,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Token(

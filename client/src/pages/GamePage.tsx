@@ -5790,6 +5790,8 @@ function MeldChoiceModal() {
     return (
       <ChoiceModal
         title={t("gamePage.meld.chooseAttackTarget")}
+        // Several added tokens can each owe this choice; name the one it is for.
+        subtitle={waitingFor.type === "EntryAttackTargetChoice" ? objects?.[waitingFor.data.object_id]?.name : undefined}
         options={targets.map((target, index) => {
           const label = target.type === "Player"
             ? t("gamePage.meld.player", { id: target.data })

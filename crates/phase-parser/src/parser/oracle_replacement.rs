@@ -14963,6 +14963,7 @@ fn token_description_to_spec(
     }
 
     Some(TokenSpec {
+        required_attack: None,
         characteristics: crate::types::token_spec::TokenCharacteristics {
             display_name: token.name.clone(),
             power,

@@ -18482,6 +18482,7 @@ mod tests {
         );
         if let ProposedEvent::ZoneChange { enter_as_copy, .. } = &mut event {
             *enter_as_copy = Some(Box::new(crate::types::proposed_event::CopyTokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 values: Box::new(values),
@@ -32729,6 +32730,7 @@ mod tests {
         } = &mut event
         {
             *enter_as_copy = Some(Box::new(CopyTokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 values: Box::new(values),
@@ -35044,6 +35046,7 @@ mod entry_projection_tests {
                     Entrant::Printed => humans,
                     Entrant::Copy => {
                         *enter_as_copy = Some(Box::new(CopyTokenSpec {
+                            required_attack: None,
                             blocking_attacker: None,
                             blocking_choice: Default::default(),
                             values: Box::new(intrinsic_copiable_values(&state.objects[&copied])),
