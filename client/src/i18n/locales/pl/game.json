@@ -1306,7 +1306,7 @@
       "takeTurn": "Rozgrywasz turę {{turn}}",
       "eyebrowOpeningDrawTen": "Ręka startowa · Mulligan teksaski",
       "subtitleOpeningDrawTenFree": "Zatrzymaj tę rękę (położysz {{count}} na spód) lub zrób darmowy mulligan po świeże 7.",
-      "subtitleOpeningDrawTenOne": "Zatrzymaj tę rękę (położysz {{count}} na spód) lub zrób mulligan po świeże 7 (gdy zatrzymasz, położysz 1 na spód)."
+      "subtitleOpeningDrawTenOne": "Zatrzymaj tę rękę (położysz {{count}} na spód) lub zrób mulligan po świeże 7."
     },
     "companion": {
       "eyebrow": "Przed grą",

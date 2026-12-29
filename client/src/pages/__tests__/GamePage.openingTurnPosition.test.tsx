@@ -354,7 +354,10 @@ describe("GamePage opening turn position", () => {
     renderGamePage();
 
     expect(await screen.findByText("Opening Hand · Texas Mulligan")).toBeInTheDocument();
-    expect(screen.getByText(/you'll put 3 on the bottom/i)).toBeInTheDocument();
+    // The forced bottom makes this mulligan cost two cards, so the prompt leaves that number to the button.
+    expect(
+      screen.getByText("Keep this hand (you'll put 3 on the bottom) or mulligan for a fresh 7."),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Mulligan to 5" })).toBeInTheDocument();
   });
 

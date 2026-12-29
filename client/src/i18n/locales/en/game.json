@@ -1342,7 +1342,7 @@
       "subtitleOpeningFree": "Keep this hand or take a free mulligan (no cards to the bottom).",
       "subtitleOpeningOne": "Keep this hand or mulligan for a fresh 7 (you'll put 1 on the bottom when you keep).",
       "subtitleOpeningDrawTenFree": "Keep this hand (you'll put {{count}} on the bottom) or take a free mulligan for a fresh 7.",
-      "subtitleOpeningDrawTenOne": "Keep this hand (you'll put {{count}} on the bottom) or mulligan for a fresh 7 (1 to the bottom when you keep).",
+      "subtitleOpeningDrawTenOne": "Keep this hand (you'll put {{count}} on the bottom) or mulligan for a fresh 7.",
       "onThePlay": "You're on the play",
       "onTheDraw": "You're on the draw",
       "takeTurn": "You take turn {{turn}}"

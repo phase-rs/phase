@@ -1306,7 +1306,7 @@
       "takeTurn": "Du bist in Zug {{turn}} dran",
       "eyebrowOpeningDrawTen": "Starthand · Texas-Mulligan",
       "subtitleOpeningDrawTenFree": "Behalte diese Hand (du legst {{count}} unter die Bibliothek) oder nimm einen Gratis-Mulligan für frische 7.",
-      "subtitleOpeningDrawTenOne": "Behalte diese Hand (du legst {{count}} unter die Bibliothek) oder nimm einen Mulligan für frische 7 (1 unter die Bibliothek beim Behalten)."
+      "subtitleOpeningDrawTenOne": "Behalte diese Hand (du legst {{count}} unter die Bibliothek) oder nimm einen Mulligan für frische 7."
     },
     "companion": {
       "eyebrow": "Vorspiel",

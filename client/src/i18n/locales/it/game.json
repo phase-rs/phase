@@ -1306,7 +1306,7 @@
       "takeTurn": "Giochi il turno {{turn}}",
       "eyebrowOpeningDrawTen": "Mano iniziale · Mulligan texano",
       "subtitleOpeningDrawTenFree": "Tieni questa mano (metterai {{count}} carte in fondo) o fai un mulligan gratuito per 7 carte nuove.",
-      "subtitleOpeningDrawTenOne": "Tieni questa mano (metterai {{count}} carte in fondo) o fai mulligan per 7 carte nuove (1 in fondo quando tieni)."
+      "subtitleOpeningDrawTenOne": "Tieni questa mano (metterai {{count}} carte in fondo) o fai mulligan per 7 carte nuove."
     },
     "companion": {
       "eyebrow": "Pre-partita",

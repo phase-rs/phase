@@ -1345,7 +1345,7 @@
       "takeTurn": "あなたの{{turn}}ターン目",
       "eyebrowOpeningDrawTen": "初手 · テキサス・マリガン",
       "subtitleOpeningDrawTenFree": "この手札をキープする（{{count}}枚をライブラリーの一番下に置きます）か、無料マリガンで新しく7枚引きます。",
-      "subtitleOpeningDrawTenOne": "この手札をキープする（{{count}}枚をライブラリーの一番下に置きます）か、マリガンで新しく7枚引きます（キープ時に1枚を一番下に置きます）。"
+      "subtitleOpeningDrawTenOne": "この手札をキープする（{{count}}枚をライブラリーの一番下に置きます）か、マリガンで新しく7枚引きます。"
     },
     "companion": {
       "eyebrow": "ゲーム開始前",

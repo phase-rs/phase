@@ -1306,7 +1306,7 @@
       "takeTurn": "Juegas el turno {{turn}}",
       "eyebrowOpeningDrawTen": "Mano inicial · Mulligan de Texas",
       "subtitleOpeningDrawTenFree": "Conserva esta mano (pondrás {{count}} en el fondo de la biblioteca) o haz un mulligan gratis para 7 cartas nuevas.",
-      "subtitleOpeningDrawTenOne": "Conserva esta mano (pondrás {{count}} en el fondo de la biblioteca) o haz mulligan para 7 cartas nuevas (pondrás 1 en el fondo al conservar)."
+      "subtitleOpeningDrawTenOne": "Conserva esta mano (pondrás {{count}} en el fondo de la biblioteca) o haz mulligan para 7 cartas nuevas."
     },
     "companion": {
       "eyebrow": "Antes de la partida",

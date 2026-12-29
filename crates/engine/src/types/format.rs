@@ -1600,7 +1600,8 @@ impl MulliganRule {
     }
 
     /// Extra cards beyond [`Self::STARTING_HAND_SIZE`] dealt on the opening
-    /// hand that must be put on the bottom when keeping at `mulligan_count == 0`.
+    /// hand that must be put on the bottom when keeping before any regular
+    /// mulligan.
     pub fn opening_keep_bottoms(self) -> u8 {
         self.opening_draw_size()
             .saturating_sub(Self::STARTING_HAND_SIZE) as u8

@@ -1306,7 +1306,7 @@
       "takeTurn": "Vous jouez au tour {{turn}}",
       "eyebrowOpeningDrawTen": "Main de départ · Mulligan texan",
       "subtitleOpeningDrawTenFree": "Gardez cette main (vous placerez {{count}} cartes en dessous) ou prenez un mulligan gratuit pour 7 cartes fraîches.",
-      "subtitleOpeningDrawTenOne": "Gardez cette main (vous placerez {{count}} cartes en dessous) ou faites un mulligan pour 7 cartes fraîches (1 en dessous quand vous gardez)."
+      "subtitleOpeningDrawTenOne": "Gardez cette main (vous placerez {{count}} cartes en dessous) ou faites un mulligan pour 7 cartes fraîches."
     },
     "companion": {
       "eyebrow": "Avant-partie",
