@@ -6,7 +6,7 @@
 //!
 //! Every card is built from its verbatim Oracle text (MTGJSON 5.3.0+20261224) and driven
 //! through cast or activation, resolution and trigger placement by `apply`. Every board ends at
-//! `Priority` on an empty stack; a prompt other than trigger ordering (and, for the two
+//! `Priority` on an empty stack; a prompt other than trigger ordering (and, for the three
 //! activated abilities, their target, cost and mana payment, and for Tempt with Bunnies each
 //! opponent's offer) fails the test.
 //!
@@ -71,6 +71,10 @@ Whenever Sin enters or attacks, exile a permanent card from your graveyard at ra
 const TEMPT_WITH_BUNNIES: &str = "Tempting Offer \u{2014} Draw a card and create a 1/1 white Rabbit creature token. Then each opponent may draw a card and create a 1/1 white Rabbit creature token. For each opponent who does, you draw a card and you create a 1/1 white Rabbit creature token.";
 const SLIMEFOOT_AND_SQUEE: &str = "Whenever Slimefoot and Squee enters or attacks, create a 1/1 green Saproling creature token.\n\
 {1}{B}{R}{G}, Sacrifice a Saproling: Return this card and up to one other target creature card from your graveyard to the battlefield. Activate only as a sorcery.";
+const RAT_KING: &str = "Disappear \u{2014} At the beginning of your end step, if a permanent left the battlefield under your control this turn, create a 1/1 black Rat creature token and put a +1/+1 counter on Rat King.\n\
+{T}, Sacrifice three Rats: Return target creature card and all other cards with the same name as that card from your graveyard to the battlefield tapped.";
+const RAT_COLONY: &str = "This creature gets +1/+0 for each other Rat you control.\n\
+A deck can have any number of cards named Rat Colony.";
 
 const LIBRARY: [&str; 5] = ["Card A", "Card B", "Card C", "Card D", "Card E"];
 const P2: PlayerId = PlayerId(2);
@@ -775,5 +779,167 @@ fn the_repetitions_of_a_counted_for_each_stay_together() {
     assert_eq!(
         counters, 2,
         "one trigger for the opening Rabbit, one for the caster's two repetitions"
+    );
+}
+
+/// T18 — CR 603.6a + CR 603.2: each time an event puts permanents onto the battlefield, "all
+/// permanents on the battlefield (including the newcomers) are checked" for enters triggers that
+/// match it, so an ability of a permanent triggers for the event that put it there and for later
+/// ones, and not for an entry event that was over before the permanent was on the battlefield.
+/// Saheeli's Artistry's ruling (2016-09-20) states the principle: "If you choose both modes, the
+/// tokens enter one at a time. Thus, if the token created by the second mode has an ability that
+/// triggers “whenever an artifact enters the battlefield,” the token created by the first mode
+/// will already be on the battlefield and won't cause that ability to trigger."
+///
+/// Sin, Spira's Punishment exiles the Island card and creates its copy, repeats the process,
+/// then exiles Marneus Calgar and creates its copy. The token copy of Marneus Calgar is the only
+/// "one or more tokens you control enter" ability on the board: it triggers for the event that
+/// put it onto the battlefield, and not for the Island copy's earlier entry. The exile is "at
+/// random"; the scenario's seed fixes it, and the first reach guard fails if Marneus Calgar is
+/// exiled first (the process then stops and the Island card stays in the graveyard). An observer
+/// that was on the battlefield before the resolution triggers for each of the two events:
+/// `a_process_repeated_on_a_condition_is_a_later_entry_event`.
+#[test]
+fn a_newcomer_does_not_trigger_for_an_entry_event_that_preceded_it() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &LIBRARY);
+    let marneus = scenario
+        .add_creature_to_graveyard(P0, "Marneus Calgar", 3, 5)
+        .from_oracle_text(MARNEUS_CALGAR)
+        .as_legendary()
+        .with_subtypes(vec!["Astartes", "Warrior"])
+        .id();
+    let island = scenario.add_land_to_graveyard(P0, "Island").id();
+    let sin = scenario
+        .add_creature_to_hand_from_oracle(P0, "Sin, Spira's Punishment", 7, 7, SIN)
+        .as_legendary()
+        .with_subtypes(vec!["Leviathan", "Avatar"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![
+                ManaCostShard::Black,
+                ManaCostShard::Green,
+                ManaCostShard::Blue,
+            ],
+            generic: 4,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        pool(&[
+            ManaType::Black,
+            ManaType::Green,
+            ManaType::Blue,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    let drawn = cast_and_count_draws(&mut runner, sin, &[]);
+    let state = runner.state();
+    assert_eq!(
+        (state.objects[&island].zone, state.objects[&marneus].zone),
+        (Zone::Exile, Zone::Exile),
+        "reach: the Island card was exiled first, then Marneus Calgar"
+    );
+    assert_eq!(
+        (
+            tokens_named(state, P0, "Island"),
+            tokens_named(state, P0, "Marneus Calgar"),
+            tokens_of(state, P0)
+        ),
+        (1, 1, 2),
+        "reach: a copy of the Island card, then a copy of Marneus Calgar"
+    );
+    assert_eq!(
+        drawn, 1,
+        "the copy of Marneus Calgar triggers for its own entry event only"
+    );
+}
+
+/// T19 — CR 608.2f + CR 603.2c: Rat King, Verminister's "Return target creature card and all
+/// other cards with the same name as that card from your graveyard to the battlefield tapped"
+/// is one "return" on several cards, so they enter in one event. Satoru's "one or more other
+/// nontoken creatures you control enter" triggers once for the two Grizzly Bears. The three
+/// Rats sacrificed for the cost are Rat Colony cards; Rat King, itself a Rat, is not sacrificed.
+#[test]
+fn one_return_of_a_target_and_its_namesakes_is_one_entry_event() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature_from_oracle(P0, "Satoru, the Infiltrator", 2, 3, SATORU)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Ninja", "Rogue"]);
+    let rat_king = scenario
+        .add_creature_from_oracle(P0, "Rat King, Verminister", 1, 1, RAT_KING)
+        .as_legendary()
+        .with_subtypes(vec!["Rat", "Avatar"])
+        .id();
+    let rats = [(); 3].map(|()| {
+        scenario
+            .add_creature_from_oracle(P0, "Rat Colony", 2, 1, RAT_COLONY)
+            .with_subtypes(vec!["Rat"])
+            .id()
+    });
+    let bears = [(); 2].map(|()| {
+        scenario
+            .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id()
+    });
+    scenario.with_library_top(P0, &LIBRARY);
+    let mut runner = scenario.build();
+    let before = library_size(runner.state(), P0);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: rat_king,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Rat King's ability is activated");
+    for _ in 0..80 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears[0])),
+            },
+            WaitingFor::PayCost { .. } => GameAction::SelectCards {
+                cards: rats.to_vec(),
+            },
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("the action is accepted");
+    }
+
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "reach: settled"
+    );
+    assert_eq!(
+        (
+            rats.map(|rat| state.objects[&rat].zone),
+            state.objects[&rat_king].zone,
+            state.objects[&rat_king].tapped
+        ),
+        ([Zone::Graveyard; 3], Zone::Battlefield, true),
+        "reach: Rat King was tapped and the three Rat Colony cards were sacrificed"
+    );
+    assert_eq!(
+        bears.map(|bear| (state.objects[&bear].zone, state.objects[&bear].tapped)),
+        [(Zone::Battlefield, true); 2],
+        "reach: the targeted Grizzly Bears and its namesake returned tapped"
+    );
+    assert_eq!(
+        before - library_size(state, P0),
+        1,
+        "the two cards entered together: one trigger"
     );
 }

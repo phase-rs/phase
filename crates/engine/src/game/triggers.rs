@@ -2192,8 +2192,8 @@ fn triggers_on_battlefield_entries(trig_def: &TriggerDefinition) -> bool {
 /// CR 603.6a + CR 608.2c: the instruction that recorded, on this turn's ledger,
 /// the battlefield entry `member` reports
 /// ([`GameState::instruction_of_zone_change`]): the entry itself, or the entry
-/// of the token a creation report names. Entries with the same value were put
-/// onto the battlefield by one instruction and are one entry event. `None` for
+/// of the token a creation report names. Entries with the same value have no
+/// instruction boundary between them and are treated as one entry event. `None` for
 /// any other event, and for an entry recorded on an earlier turn, whose ledger
 /// rows and instruction boundaries are gone.
 fn entering_instruction(state: &GameState, member: &GameEvent) -> Option<usize> {
@@ -2223,11 +2223,20 @@ fn entering_instruction(state: &GameState, member: &GameEvent) -> Option<usize> 
 /// and, for a trigger on battlefield entries, one per entering instruction.
 /// Every other member stays in one group, so every other batched class keeps
 /// its whole-batch grouping. No empty group is produced.
+///
+/// CR 603.2 + CR 603.6a + CR 603.10: an entering instruction is no firing when
+/// the trigger's source was present for none of its members: that event was
+/// over before the source was on the battlefield ("the token created by the
+/// first mode will already be on the battlefield and won't cause that ability
+/// to trigger", Saheeli's Artistry, ruling 2016-09-20). `source_presence` is
+/// the scan's reading of that source ([`ScanSourcePresence`]); without one,
+/// every group fires. A group that fires keeps all its members.
 fn split_members_at_simultaneous_occurrences(
     state: &GameState,
     trig_def: &TriggerDefinition,
     event_batch: &[GameEvent],
     members: Vec<(usize, GameEvent)>,
+    source_presence: Option<ScanSourcePresence<'_>>,
 ) -> Vec<Vec<(usize, GameEvent)>> {
     let mut groups: Vec<(SimultaneousOccurrenceKey, Vec<(usize, GameEvent)>)> = Vec::new();
     for (index, member) in members {
@@ -2237,7 +2246,18 @@ fn split_members_at_simultaneous_occurrences(
             None => groups.push((key, vec![(index, member)])),
         }
     }
-    groups.into_iter().map(|(_, events)| events).collect()
+    groups
+        .into_iter()
+        .filter(|(key, events)| match key {
+            SimultaneousOccurrenceKey::Entry(_) => source_presence.is_none_or(|presence_at| {
+                events
+                    .iter()
+                    .any(|(index, _)| presence_at(*index).is_some())
+            }),
+            SimultaneousOccurrenceKey::Batch | SimultaneousOccurrenceKey::Sacrifice(_) => true,
+        })
+        .map(|(_, events)| events)
+        .collect()
 }
 
 /// CR 603.2c: "Whenever you put one or more counters on a creature" triggers
@@ -3172,7 +3192,9 @@ fn mana_production_admits_trigger(event: &GameEvent, ability: &ResolvedAbility) 
 /// is checked once per group against that player's event), per candidate inside
 /// the batch shapes, and on each narrowed firing for every non-batched shape.
 /// `admitted` is the raw index of `event` in `event_batch` when the caller
-/// knows it.
+/// knows it. `source_presence` is the scan's presence reading of the visiting
+/// source, when the visit has one ([`ScanSourcePresence`]); the batched shape
+/// reads it for a trigger on battlefield entries.
 #[allow(clippy::too_many_arguments)] // Each input is an independent collection fact.
 fn trigger_firing_groups(
     state: &GameState,
@@ -3186,6 +3208,7 @@ fn trigger_firing_groups(
     active_suppress_triggers: &[ActiveSuppressTriggerStatic],
     conditions: FiringConditions<'_>,
     ability: &ResolvedAbility,
+    source_presence: Option<ScanSourcePresence<'_>>,
 ) -> Vec<FiringGroup> {
     if !mana_production_admits_trigger(event, ability) {
         return Vec::new();
@@ -3353,6 +3376,7 @@ fn trigger_firing_groups(
             trig_def,
             event_batch,
             members,
+            source_presence,
         ))
     } else if let Some((phase, players)) = step_players {
         players
@@ -4548,6 +4572,7 @@ fn collect_matching_triggers(
     active_suppress_triggers: &[ActiveSuppressTriggerStatic],
     collection: LogicalZoneTriggerCollection<'_>,
     visit: TriggerSourceVisit,
+    source_presence: Option<ScanSourcePresence<'_>>,
 ) -> Vec<MatchedTrigger> {
     collect_matching_triggers_inner(
         state,
@@ -4562,6 +4587,7 @@ fn collect_matching_triggers(
         active_suppress_triggers,
         collection,
         visit,
+        source_presence,
     )
 }
 
@@ -4591,6 +4617,7 @@ fn collect_matching_triggers_from_context(
         active_suppress_triggers,
         collection,
         visit,
+        None,
     )
 }
 
@@ -4732,6 +4759,7 @@ fn collect_matching_triggers_inner(
     active_suppress_triggers: &[ActiveSuppressTriggerStatic],
     collection: LogicalZoneTriggerCollection<'_>,
     visit: TriggerSourceVisit,
+    source_presence: Option<ScanSourcePresence<'_>>,
 ) -> Vec<MatchedTrigger> {
     let mut pending = Vec::new();
     let source_context = match source {
@@ -5292,6 +5320,7 @@ fn collect_matching_triggers_inner(
                 active_suppress_triggers,
                 FiringConditions::printed(trig_def, definition_ref.as_ref()),
                 &ability,
+                source_presence,
             );
             for FiringGroup {
                 events: trigger_events,
@@ -6524,6 +6553,14 @@ fn scan_source_presence_at_event(
             .then_some(TriggerObservationTime::ImmediatelyAfter)
     })
 }
+
+/// CR 603.2 + CR 603.6a: the scan's reading of one live battlefield source for
+/// each event of the scanned batch, by batch index
+/// ([`scan_source_presence_at_event`]): `None` for an event the source was not
+/// yet on the battlefield to observe. Only the battlefield candidate loop of
+/// `collect_pending_triggers` (and its debug shadow scan) has one; every other
+/// visit passes `None`, as it passes `exists_from: ImmediatelyBefore`.
+type ScanSourcePresence<'a> = &'a dyn Fn(usize) -> Option<TriggerObservationTime>;
 
 fn storm_copy_count_before_cast(state: &GameState) -> i32 {
     state
@@ -9883,14 +9920,19 @@ fn collect_pending_triggers_with_collection(
             {
                 continue;
             }
-            let Some(exists_from) = scan_source_presence_at_event(
-                state,
-                event_idx,
-                events,
-                obj_id,
-                &battlefield_entry_observations,
-                &entry_ledger_index,
-            ) else {
+            // CR 603.2 + CR 603.6a: one reading of this source's presence serves the visited
+            // event and, for a batched entry trigger, the entry events of its other members.
+            let source_presence = |batch_idx: usize| {
+                scan_source_presence_at_event(
+                    state,
+                    batch_idx,
+                    events,
+                    obj_id,
+                    &battlefield_entry_observations,
+                    &entry_ledger_index,
+                )
+            };
+            let Some(exists_from) = source_presence(event_idx) else {
                 continue;
             };
             let (
@@ -9956,6 +9998,7 @@ fn collect_pending_triggers_with_collection(
                         &active_suppress_triggers,
                         collection,
                         TriggerSourceVisit::Observer { exists_from },
+                        Some(&source_presence),
                     ),
                 )
             };
@@ -10410,14 +10453,17 @@ fn collect_pending_triggers_with_collection(
                     {
                         continue;
                     }
-                    let Some(exists_from) = scan_source_presence_at_event(
-                        state,
-                        event_idx,
-                        events,
-                        obj_id,
-                        &battlefield_entry_observations,
-                        &entry_ledger_index,
-                    ) else {
+                    let source_presence = |batch_idx: usize| {
+                        scan_source_presence_at_event(
+                            state,
+                            batch_idx,
+                            events,
+                            obj_id,
+                            &battlefield_entry_observations,
+                            &entry_ledger_index,
+                        )
+                    };
+                    let Some(exists_from) = source_presence(event_idx) else {
                         continue;
                     };
                     let Some(obj) = state.objects.get(&obj_id) else {
@@ -10435,6 +10481,7 @@ fn collect_pending_triggers_with_collection(
                         &active_suppress_triggers,
                         collection,
                         TriggerSourceVisit::Observer { exists_from },
+                        Some(&source_presence),
                     );
                     for m in matched {
                         shadow_matched.insert((obj_id, m.trig_idx));
@@ -10671,6 +10718,7 @@ fn collect_pending_triggers_with_collection(
                             TriggerSourceVisit::Observer {
                                 exists_from: TriggerObservationTime::ImmediatelyBefore,
                             },
+                            None,
                         )
                     };
                     for matched in matched_triggers {
@@ -10943,6 +10991,7 @@ fn collect_pending_triggers_with_collection(
                         TriggerSourceVisit::Observer {
                             exists_from: TriggerObservationTime::ImmediatelyBefore,
                         },
+                        None,
                     )
                 };
 
@@ -24189,6 +24238,7 @@ fn delayed_whenever_event_firings(
             active_suppress_triggers,
             conditions,
             &delayed.ability,
+            None,
         );
         let fired = !groups.is_empty();
         for group in groups {
@@ -43957,6 +44007,7 @@ pub mod tests {
             &[],
             FiringConditions::printed(trig_def, None),
             &ability,
+            None,
         )
     }
 

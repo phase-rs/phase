@@ -9081,8 +9081,10 @@ fn held_later_instruction_matches(state: &GameState, query: LaterInstructionQuer
 /// entries off for a second reason: the list is one instruction lowered as several nodes, so no
 /// slot's owner holds the whole entry event. The post-action collector checks the slots' entries
 /// together, as one event (`triggers::split_members_at_simultaneous_occurrences`). The two
-/// conditions on a later instruction that acts on a moved object apply unchanged; a later slot
-/// names its own objects, never an earlier slot's (`moved_objects_continuation` stops at it).
+/// conditions on a later instruction that acts on a moved object apply unchanged. A later slot
+/// with targets of its own is outside that walk (`moved_objects_continuation` stops at it); a
+/// slot without them is walked and moves cards from another zone, never an earlier slot's
+/// permanents (`restricted_off_battlefield`).
 pub(crate) fn entry_occurrence_collector(
     state: &GameState,
     instruction: Option<&ResolvedAbility>,
@@ -9106,15 +9108,23 @@ pub(crate) fn entry_occurrence_collector(
 
 /// CR 608.2f + CR 603.6a: is `instruction` one slot of a list that puts permanents onto the
 /// battlefield ("Return target creature card and up to one target Cleric, Rogue, Warrior, or
-/// Wizard creature card from your graveyard to the battlefield", Thwart the Grave): a node that
-/// continues the entering instruction before it, or an entering node whose next node does?
+/// Wizard creature card from your graveyard to the battlefield", Thwart the Grave): an entering
+/// node whose join is recorded as a list slot (`Some(InstructionJoin::ListSlot)`), or an entering
+/// node whose next node is one? A node whose join was never recorded (`None`, saved before the
+/// join existed) is not a slot here, and neither is the entering node before it: each keeps the
+/// collector it was saved under. The boundary reads such a node through
+/// [`continues_entering_instruction`].
 fn is_slot_of_entering_list(instruction: &ResolvedAbility) -> bool {
-    continues_entering_instruction(instruction)
+    let recorded_entering_slot = |node: &ResolvedAbility| {
+        effect_enters_battlefield(&node.effect)
+            && node.instruction_join == Some(InstructionJoin::ListSlot)
+    };
+    recorded_entering_slot(instruction)
         || (effect_enters_battlefield(&instruction.effect)
             && instruction
                 .sub_ability
                 .as_deref()
-                .is_some_and(continues_entering_instruction))
+                .is_some_and(recorded_entering_slot))
 }
 
 /// CR 608.2c: which of the objects a ChangeZone instruction moves a referent filter, read in
@@ -91234,6 +91244,22 @@ mod with_entry_effect_tests {
             collector(&slot(InstructionJoin::Own)),
             EntryOccurrenceCollector::Owner,
             "the later return"
+        );
+        // A node saved before the join was recorded keeps the collector it was saved under.
+        let unrecorded = || {
+            let mut node = targeted_return();
+            node.instruction_join = None;
+            node
+        };
+        assert_eq!(
+            collector(&chained(targeted_return(), unrecorded())),
+            EntryOccurrenceCollector::Owner,
+            "a return followed by a return whose join was never recorded"
+        );
+        assert_eq!(
+            collector(&unrecorded()),
+            EntryOccurrenceCollector::Owner,
+            "a return whose join was never recorded"
         );
     }
 
