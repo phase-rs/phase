@@ -340,6 +340,18 @@ function buildManifest(buildHash: string): Plugin {
   };
 }
 
+/** Font families only the optional interface styles use (`src/uiStyle/styles/*.ts`). */
+const UI_STYLE_FONTS = [
+  "anton",
+  "saira-condensed",
+  "oxanium",
+  "jersey-10",
+  "jersey-15",
+  "jacquard-24",
+  "grenze-gotisch",
+  "dotgothic16",
+];
+
 export default defineConfig(({ mode }) => {
   const buildHash = gitHash();
   const manifest = dataFilesManifest();
@@ -417,8 +429,21 @@ export default defineConfig(({ mode }) => {
           // one would never be read. Same mechanism as the wasm entries above:
           // the runtime rule below fetches it from the network instead.
           "**/config.js",
+          // Lettering of the optional interface styles. A player on the default
+          // look never needs it, so it is cached when a style first asks for it.
+          ...UI_STYLE_FONTS.map((font) => `**/${font}-*.woff2`),
         ],
         runtimeCaching: [
+          {
+            // A RegExp, not a function: Workbox writes functions into the
+            // service worker as text, where the font list would not exist.
+            urlPattern: new RegExp(`/(?:${UI_STYLE_FONTS.join("|")})-[^/]*\\.woff2$`),
+            handler: "CacheFirst",
+            options: {
+              cacheName: "ui-style-fonts",
+              expiration: { maxEntries: 160, maxAgeSeconds: 31536000 },
+            },
+          },
           {
             // The deployment's /config.js (see the globIgnores entry above).
             // NetworkFirst reads the deployed copy whenever the network

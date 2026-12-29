@@ -24,12 +24,36 @@ importers:
 
   .:
     dependencies:
+      '@fontsource-variable/grenze-gotisch':
+        specifier: ^6.0.1
+        version: 6.0.1
       '@fontsource-variable/jetbrains-mono':
         specifier: ^5.2.8
         version: 5.2.8
       '@fontsource-variable/newsreader':
         specifier: ^5.2.10
         version: 5.2.10
+      '@fontsource-variable/oxanium':
+        specifier: ^6.0.0
+        version: 6.0.0
+      '@fontsource/anton':
+        specifier: ^6.0.1
+        version: 6.0.1
+      '@fontsource/dotgothic16':
+        specifier: ^6.0.0
+        version: 6.0.0
+      '@fontsource/jacquard-24':
+        specifier: ^6.0.0
+        version: 6.0.0
+      '@fontsource/jersey-10':
+        specifier: ^6.0.0
+        version: 6.0.0
+      '@fontsource/jersey-15':
+        specifier: ^6.0.0
+        version: 6.0.0
+      '@fontsource/saira-condensed':
+        specifier: ^6.0.1
+        version: 6.0.1
       '@supabase/supabase-js':
         specifier: ^2.106.2
         version: 2.106.2
@@ -1410,11 +1434,35 @@ packages:
     resolution: {integrity: sha512-43/qtrDUokr7LJqoF2c3+RInu/t4zfrpYdoSDfYyhg52rwLV6TnOvdG4fXm7IkSB3wErkcmJS9iEhjVtOSEjjA==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
 
+  '@fontsource-variable/grenze-gotisch@6.0.1':
+    resolution: {integrity: sha512-384z3rCcqCUkFYjx441/zU0ZIIMPyuNIChwOWQn9aqBIEcr/7a9/uBzI6HWgq7j+MtqaqUC++j01LrVMElHxgQ==}
+
   '@fontsource-variable/jetbrains-mono@5.2.8':
     resolution: {integrity: sha512-WBA9elru6Jdp5df2mES55wuOO0WIrn3kpXnI4+W2ek5u3ZgLS9XS4gmIlcQhiZOWEKl95meYdvK7xI+ETLCq/Q==}
 
   '@fontsource-variable/newsreader@5.2.10':
     resolution: {integrity: sha512-MdI2iRwrqWpMOU/2aV2BgfZ4dJNlj/XlYaY8Zb7t87mWqHskYW0XiUANkt1cyOCiEfW2VQ0bQ5vZgGPp6B2B4w==}
+
+  '@fontsource-variable/oxanium@6.0.0':
+    resolution: {integrity: sha512-OoRDn1DBycGV7Ys9vG7Y3qmYi/M14sUnfHJr1XSnPi8PyFNu5BBTF9xlirFro3ZeQ7JPuGvLaohdtrc0GQ/7ig==}
+
+  '@fontsource/anton@6.0.1':
+    resolution: {integrity: sha512-Q4ARCWar+8SAZU9pR9jDArUT/jvcDAvuZdZc9BcHxGLscmwXAFpMdpivMuQ9eA/sFTdXKPLs6mbZA3HGMhDrcA==}
+
+  '@fontsource/dotgothic16@6.0.0':
+    resolution: {integrity: sha512-roEKP2iin5rY80hZr2DeBNrjLVa/IRpb0ia5pTahsu4NJGHi4uXLTtXGBui89YmovTljeInTp0i7rIfAs+c2tQ==}
+
+  '@fontsource/jacquard-24@6.0.0':
+    resolution: {integrity: sha512-8u8EC81bieVHzbQtH5VbWdVqmYaWZtR4mh1pC3/aw7HwhO/kGc4iMfgy7lyCshLwzHNsr3ko0V1JnzqoL4a5NA==}
+
+  '@fontsource/jersey-10@6.0.0':
+    resolution: {integrity: sha512-sIXYDsjuZK6TGO6BvnAWdwU9l7CoE0okADkQ0mgxzFgHRXO8IACy0HJ3bcDGmRER0E0G+iLSTjoW1YbHJVQbBQ==}
+
+  '@fontsource/jersey-15@6.0.0':
+    resolution: {integrity: sha512-sFf2hukl0rj6rprWrRnIDfDOr4S5US+lXHGPcb7H2XBFEGakaFS4TQfDB0PSiEkrvkXcnl7nXENvTqI/k6j+qg==}
+
+  '@fontsource/saira-condensed@6.0.1':
+    resolution: {integrity: sha512-57OsU5IZIhQfTS4M0CU45WMRZS7tniei4/om58R3M7vIDtDpxRPZ80R1WZm+cPSE6nM4p5wKUPpyne/Ho2IeOg==}
 
   '@gulpjs/to-absolute-glob@4.0.0':
     resolution: {integrity: sha512-kjotm7XJrJ6v+7knhPaRgaT6q8F8K2jiafwYdNHLzmV0uGLuZY43FK6smNSHUPrhq5kX2slCUy+RGG/xGqmIKA==}
@@ -6305,9 +6353,25 @@ snapshots:
       '@eslint/core': 0.17.0
       levn: 0.4.1
 
+  '@fontsource-variable/grenze-gotisch@6.0.1': {}
+
   '@fontsource-variable/jetbrains-mono@5.2.8': {}
 
   '@fontsource-variable/newsreader@5.2.10': {}
+
+  '@fontsource-variable/oxanium@6.0.0': {}
+
+  '@fontsource/anton@6.0.1': {}
+
+  '@fontsource/dotgothic16@6.0.0': {}
+
+  '@fontsource/jacquard-24@6.0.0': {}
+
+  '@fontsource/jersey-10@6.0.0': {}
+
+  '@fontsource/jersey-15@6.0.0': {}
+
+  '@fontsource/saira-condensed@6.0.1': {}
 
   '@gulpjs/to-absolute-glob@4.0.0':
     dependencies:

@@ -105,7 +105,8 @@ export function TurnBanner() {
       <AnimatePresence>
         {showTurnBanner && (
           <motion.div
-            className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
+            data-yours={isYourTurn}
+            className="turn-banner fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
             ref={bannerRef}
             role="status"
             aria-live="polite"
@@ -115,11 +116,11 @@ export function TurnBanner() {
             onAnimationComplete={onBannerAnimationComplete}
             transition={{ duration: 0.2 }}
           >
-            <div className="absolute inset-0 bg-black/50" />
+            <div className="turn-banner__dim absolute inset-0 bg-black/50" />
             <div className={`relative flex w-full flex-col items-center select-none gap-8 ${BANNER_TITLE_GUTTERS}`}>
               {turnBannerNumber != null && (
                 <span
-                  className="text-3xl font-bold tracking-[0.5em] uppercase"
+                  className="turn-banner__number text-3xl font-bold tracking-[0.5em] uppercase"
                   style={{ color: colors.primary }}
                 >
                   {t("turnBanner.turn", { number: turnBannerNumber })}
@@ -127,7 +128,7 @@ export function TurnBanner() {
               )}
               <span
                 ref={titleRef}
-                className="text-center text-balance text-5xl font-extrabold tracking-wider"
+                className="turn-banner__title text-center text-balance text-5xl font-extrabold tracking-wider"
                 style={{ color: colors.primary }}
               >
                 {turnBannerText}
@@ -143,7 +144,8 @@ export function TurnBanner() {
     <AnimatePresence>
       {showTurnBanner && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
+          data-yours={isYourTurn}
+          className="turn-banner fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
           ref={bannerRef}
           role="status"
           aria-live="polite"
@@ -155,7 +157,7 @@ export function TurnBanner() {
         >
           {/* Dark overlay */}
           <motion.div
-            className="absolute inset-0 bg-black/60"
+            className="turn-banner__dim absolute inset-0 bg-black/60"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -168,7 +170,7 @@ export function TurnBanner() {
               the whole window. */}
           <div className="game-board-x pointer-events-none absolute inset-y-0 overflow-hidden">
             <motion.div
-              className="absolute inset-0"
+              className="turn-banner__rays absolute inset-0"
               style={{
                 background: `radial-gradient(ellipse 120% 40% at 50% 50%, ${colors.ray}, transparent)`,
               }}
@@ -184,10 +186,10 @@ export function TurnBanner() {
               cutting through it. One line keeps the original geometry: 12px of
               padding around the 48px title puts each line 36px from the centre,
               and the strip reaches 4px past them. */}
-          <div className={`relative w-full py-3 ${BANNER_TITLE_GUTTERS}`}>
+          <div className={`turn-banner__band relative w-full py-3 ${BANNER_TITLE_GUTTERS}`}>
             {/* Banner strip background — horizontal bar */}
             <motion.div
-              className="absolute left-0 right-0"
+              className="turn-banner__strip absolute left-0 right-0"
               style={{
                 top: -4,
                 bottom: -4,
@@ -201,7 +203,7 @@ export function TurnBanner() {
 
             {/* Top decorative line */}
             <motion.div
-              className="absolute left-0 right-0 top-0"
+              className="turn-banner__line absolute left-0 right-0 top-0"
               style={{
                 height: 2,
                 background: `linear-gradient(90deg, ${colors.lineFade}, ${colors.line} 30%, ${colors.primary} 50%, ${colors.line} 70%, ${colors.lineFade})`,
@@ -214,7 +216,7 @@ export function TurnBanner() {
 
             {/* Bottom decorative line */}
             <motion.div
-              className="absolute left-0 right-0 bottom-0"
+              className="turn-banner__line absolute left-0 right-0 bottom-0"
               style={{
                 height: 2,
                 background: `linear-gradient(90deg, ${colors.lineFade}, ${colors.line} 30%, ${colors.primary} 50%, ${colors.line} 70%, ${colors.lineFade})`,
@@ -227,7 +229,7 @@ export function TurnBanner() {
 
             {/* Diamond accent — left */}
             <motion.div
-              className="absolute"
+              className="turn-banner__diamond absolute"
               style={{
                 width: 10,
                 height: 10,
@@ -245,7 +247,7 @@ export function TurnBanner() {
 
             {/* Diamond accent — right */}
             <motion.div
-              className="absolute"
+              className="turn-banner__diamond absolute"
               style={{
                 width: 10,
                 height: 10,
@@ -266,7 +268,7 @@ export function TurnBanner() {
                 the title off-centre. */}
             {turnBannerNumber != null && (
               <motion.span
-                className="absolute inset-x-0 bottom-full mb-[38px] text-center text-3xl font-bold tracking-[0.5em] uppercase select-none"
+                className="turn-banner__number absolute inset-x-0 bottom-full mb-[38px] text-center text-3xl font-bold tracking-[0.5em] uppercase select-none"
                 style={{
                   color: colors.primary,
                   textShadow: `0 0 16px ${colors.glow}, 0 0 32px ${colors.glowStrong}, 0 2px 4px rgba(0,0,0,0.6)`,
@@ -286,7 +288,7 @@ export function TurnBanner() {
             <motion.span
               key={turnBannerText}
               ref={titleRef}
-              className="relative block text-center text-balance text-5xl font-extrabold tracking-[0.2em] uppercase select-none"
+              className="turn-banner__title relative block text-center text-balance text-5xl font-extrabold tracking-[0.2em] uppercase select-none"
               style={{
                 color: colors.primary,
                 textShadow: `0 0 20px ${colors.glow}, 0 0 40px ${colors.glow}, 0 0 60px ${colors.glowStrong}, 0 2px 4px rgba(0,0,0,0.5)`,
@@ -305,7 +307,7 @@ export function TurnBanner() {
 
             {/* Center glow pulse behind text */}
             <motion.div
-              className="absolute"
+              className="turn-banner__glow absolute"
               style={{
                 width: 300,
                 height: 60,

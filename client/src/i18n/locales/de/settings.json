@@ -85,6 +85,15 @@
     }
   },
   "visual": {
+    "uiStyle": "Oberflächenstil",
+    "uiStyleHint": "Ändert Aussehen und Bewegung aller Bildschirme. Animationen richten sich nach VFX-Qualität, Animationsgeschwindigkeit und reduzierter Bewegung.",
+    "uiStyleOptions": {
+      "classic": "Standard",
+      "versus": "Versus",
+      "empress": "Empress",
+      "dungeon": "Dungeon",
+      "crimson": "Crimson"
+    },
     "title": "Grafik",
     "vfxQuality": "VFX-Qualität",
     "cardAnimationStyle": "Kartenanimationen",

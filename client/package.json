@@ -25,8 +25,16 @@
     "tauri:build": "tauri build"
   },
   "dependencies": {
+    "@fontsource-variable/grenze-gotisch": "^6.0.1",
     "@fontsource-variable/jetbrains-mono": "^5.2.8",
     "@fontsource-variable/newsreader": "^5.2.10",
+    "@fontsource-variable/oxanium": "^6.0.0",
+    "@fontsource/anton": "^6.0.1",
+    "@fontsource/dotgothic16": "^6.0.0",
+    "@fontsource/jacquard-24": "^6.0.0",
+    "@fontsource/jersey-10": "^6.0.0",
+    "@fontsource/jersey-15": "^6.0.0",
+    "@fontsource/saira-condensed": "^6.0.1",
     "@supabase/supabase-js": "^2.106.2",
     "@tailwindcss/vite": "^4.2.1",
     "@tauri-apps/api": "^2",

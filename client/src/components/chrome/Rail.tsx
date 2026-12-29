@@ -33,7 +33,7 @@ export function Rail({ onSettings, onWhatsNew, hasUnread }: RailProps) {
       // exceeds the viewport (e.g. landscape phones ~390px tall). At short heights
       // it also compacts (icon-only, tighter spacing) so scrolling is rarely
       // needed; `overflow-y-auto` is the safety net for the very shortest devices.
-      className="sticky top-0 z-30 hidden h-[100dvh] w-[96px] shrink-0 self-start flex-col items-center gap-2 overflow-y-auto border-r border-white/[0.08] bg-[linear-gradient(180deg,rgba(9,14,27,0.94),rgba(4,7,17,0.90))] px-2 py-[18px] shadow-[8px_0_28px_rgba(0,0,0,0.12)] backdrop-blur-xl min-[820px]:flex [@media(max-height:540px)]:gap-1 [@media(max-height:540px)]:py-2"
+      className="shell-rail sticky top-0 z-30 hidden h-[100dvh] w-[96px] shrink-0 self-start flex-col items-center gap-2 overflow-y-auto border-r border-white/[0.08] bg-[linear-gradient(180deg,rgba(9,14,27,0.94),rgba(4,7,17,0.90))] px-2 py-[18px] shadow-[8px_0_28px_rgba(0,0,0,0.12)] backdrop-blur-xl min-[820px]:flex [@media(max-height:540px)]:gap-1 [@media(max-height:540px)]:py-2"
       aria-label={t("nav.label")}
     >
       <button

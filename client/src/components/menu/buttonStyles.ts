@@ -1,8 +1,10 @@
 export type MenuButtonTone = "neutral" | "emerald" | "amber" | "blue" | "red" | "indigo" | "slate" | "cyan" | "purple";
 export type MenuButtonSize = "icon" | "xs" | "chrome" | "sm" | "md" | "lg";
 
+// `ui-btn`, `ui-toned` and `ui-tone-*` carry no styles of their own: the optional
+// interface styles (src/uiStyle) hook onto them.
 const BASE =
-  "border border-solid font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 inline-flex items-center justify-center";
+  "ui-btn border border-solid font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 inline-flex items-center justify-center";
 
 const TONES: Record<MenuButtonTone, string> = {
   neutral: "border-white/12 bg-slate-950/80 text-white/78 hover:border-white/20 hover:bg-slate-900 hover:text-white",
@@ -67,7 +69,7 @@ export function menuButtonClass({
   } else if (ghost) {
     appearance = `${GHOST_BASE} ${GHOST_TONES[tone]}`;
   } else {
-    appearance = TONES[tone];
+    appearance = `ui-toned ui-tone-${tone} ${TONES[tone]}`;
   }
   return [BASE, SIZES[size], appearance, className].filter(Boolean).join(" ");
 }

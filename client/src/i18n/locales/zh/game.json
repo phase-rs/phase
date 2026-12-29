@@ -3720,5 +3720,8 @@
     "status": {
       "openingHands": "起手牌"
     }
+  },
+  "encounterSplash": {
+    "versus": "VS"
   }
 }

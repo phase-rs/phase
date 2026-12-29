@@ -1,0 +1,220 @@
+/* Versus: halftone blue, slanted yellow and pink bars, heavy leaning capitals. */
+html[data-ui-style="versus"] {
+  --color-slate-50: #f4f6ff;
+  --color-slate-100: #e3e9ff;
+  --color-slate-200: #c9d4ff;
+  --color-slate-300: #c3cffc;
+  --color-slate-400: #a9b8f5;
+  --color-slate-500: #8f9fee;
+  --color-slate-600: #4a5cc0;
+  --color-slate-700: #2c3c9e;
+  --color-slate-800: #17226e;
+  --color-slate-900: #0d1449;
+  --color-slate-950: #07091c;
+  --color-gray-50: #f4f6ff;
+  --color-gray-100: #e3e9ff;
+  --color-gray-200: #c9d4ff;
+  --color-gray-300: #c3cffc;
+  --color-gray-400: #a9b8f5;
+  --color-gray-500: #8f9fee;
+  --color-gray-600: #4a5cc0;
+  --color-gray-700: #2c3c9e;
+  --color-gray-800: #17226e;
+  --color-gray-900: #0d1449;
+  --color-gray-950: #07091c;
+  --color-zinc-50: #f4f6ff;
+  --color-zinc-100: #e3e9ff;
+  --color-zinc-200: #c9d4ff;
+  --color-zinc-300: #c3cffc;
+  --color-zinc-400: #a9b8f5;
+  --color-zinc-500: #8f9fee;
+  --color-zinc-600: #4a5cc0;
+  --color-zinc-700: #2c3c9e;
+  --color-zinc-800: #17226e;
+  --color-zinc-900: #0d1449;
+  --color-zinc-950: #07091c;
+  --color-indigo-50: #fff0f7;
+  --color-indigo-100: #ffd9ea;
+  --color-indigo-200: #ffbddb;
+  --color-indigo-300: #ff9cc8;
+  --color-indigo-400: #ff6aad;
+  --color-indigo-500: #ff2d8a;
+  --color-indigo-600: #d9156c;
+  --color-indigo-700: #a80f54;
+  --color-indigo-800: #7d0c40;
+  --color-indigo-900: #5c0a30;
+  --color-indigo-950: #3a0620;
+  --color-blue-50: #fff3ea;
+  --color-blue-100: #ffe0cc;
+  --color-blue-200: #ffcaa8;
+  --color-blue-300: #ffb38a;
+  --color-blue-400: #ff8a4c;
+  --color-blue-500: #ff5a00;
+  --color-blue-600: #c94700;
+  --color-blue-700: #9c3700;
+  --color-blue-800: #742900;
+  --color-blue-900: #551f00;
+  --color-blue-950: #331200;
+  --st-body: "Saira Condensed", ui-sans-serif, system-ui, "Noto Sans", sans-serif;
+  --st-display: "Anton", "Saira Condensed", Impact, ui-sans-serif, sans-serif;
+  --st-label: "Saira Condensed", ui-sans-serif, sans-serif;
+  --st-r: 0px;
+  --st-accent: #ffe100;
+  --st-plate: linear-gradient(100deg, #07091c 0 72%, #0b2ad4 72.5%);
+  --st-plate-frame: -5px 0 0 #ffe100, 5px 0 0 #ff2d8a, 0 0 0 2px #07091c;
+  --st-lifebar: linear-gradient(#fff9 0 35%, transparent 36%);
+  --st-accent-ink: #07091c;
+  --st-icon-on: brightness(0);
+  --st-panel: #0a0e33;
+  --st-rail: #07091c;
+  --st-scene: #0a1c8f;
+  font-size-adjust: 0.52;
+}
+html[data-ui-style="versus"] .menu-scene:not(.shell-content *)::before { background: radial-gradient(#1a34bd 30%, transparent 32%) 0 0 / 14px 14px; }
+html[data-ui-style="versus"] .menu-scene:not(.shell-content *)::after { background: linear-gradient(105deg, transparent 62%, #07091c 62.1%, #07091c 70%, #ff2d8a 70.1%, #ff2d8a 73%, transparent 73.1%); opacity: 0.32; }
+html[data-ui-motion][data-ui-style="versus"] .menu-scene:not(.shell-content *)::before { animation: vs-dots 2.4s linear infinite; }
+@keyframes vs-dots { to { background-position: 28px 28px; } }
+
+html[data-ui-style="versus"] :is(.menu-display, .font-display, h1, h2) { text-transform: uppercase; font-style: italic; color: #ffe100; text-shadow: 3px 3px 0 #07091c; line-height: 1.1; }
+html[data-ui-style="versus"] :is(.surface-card, .ui-panel) { border-color: #6fe6ff66; box-shadow: 8px 8px 0 #07091c99; }
+html[data-ui-style="versus"] .shell-rail { border-right: 5px solid #ffe100; }
+html[data-ui-style="versus"] .shell-tabbar { border-top: 4px solid #ffe100; }
+html[data-ui-style="versus"] .action-tile { border-left: 8px solid #ffe100; background: #0a0e33; }
+html[data-ui-style="versus"] .action-tile:hover { border-left-color: #ff2d8a; background: #17226e; }
+
+html[data-ui-style="versus"] .ui-btn.ui-toned {
+  border-color: transparent;
+  background: linear-gradient(100deg, transparent 7px, var(--b-bg) 7.5px calc(100% - 7.5px), transparent calc(100% - 7px));
+  text-transform: uppercase;
+  box-shadow: none;
+}
+html[data-ui-style="versus"] :is(.ui-tone-emerald, .ui-tone-amber) { --b-bg: #ffe100; --b-fg: #07091c; }
+html[data-ui-style="versus"] .ui-tone-amber { --b-bg: #ff9d1c; }
+html[data-ui-style="versus"] :is(.ui-tone-purple, .ui-tone-indigo) { --b-bg: #c9155f; --b-fg: #fff; }
+html[data-ui-style="versus"] :is(.ui-tone-blue, .ui-tone-cyan) { --b-bg: #6fe6ff; --b-fg: #07091c; }
+html[data-ui-style="versus"] .ui-tone-red { --b-bg: #c4122e; --b-fg: #fff; }
+html[data-ui-style="versus"] :is(.ui-tone-neutral, .ui-tone-slate) { --b-bg: #17226e; --b-fg: #fff; }
+
+html[data-ui-motion][data-ui-style="versus"] .ui-panel { animation: vs-open 0.26s cubic-bezier(0.2, 1, 0.3, 1); }
+@keyframes vs-open { from { clip-path: polygon(48% 0, 52% 0, 46% 100%, 42% 100%); } to { clip-path: polygon(-12% -10%, 125% -10%, 112% 110%, -25% 110%); } }
+
+/* Home: a slanted roster beside a big picture. */
+.home-menu--versus { display: grid; grid-template-columns: minmax(300px, 46%) 1fr; gap: 24px; }
+.home-menu--versus .home-menu__list { display: flex; flex-direction: column; justify-content: center; gap: 12px; }
+.home-menu--versus li { transform: skewX(-10deg); }
+.home-menu--versus li button { display: flex; align-items: center; gap: 16px; width: 88%; min-height: 66px; padding: 0 26px; border: 0; background: #07091c; color: #fff; border-left: 10px solid #6fe6ff; font: 400 32px/1 var(--st-display); text-transform: uppercase; text-align: left; }
+.home-menu--versus li button span { transform: skewX(4deg); }
+.home-menu--versus li[data-selected="true"] button { background: #ffe100; color: #07091c; border-left-color: #ff2d8a; translate: 9% 0; }
+html[data-ui-motion] .home-menu--versus li { animation: vs-in 0.4s cubic-bezier(0.2, 1.4, 0.4, 1) calc(var(--i) * 45ms) backwards; }
+html[data-ui-motion] .home-menu--versus li button { transition: translate 0.18s cubic-bezier(0.2, 1.7, 0.4, 1), background-color 0.07s, color 0.07s; }
+@keyframes vs-in { from { transform: translateX(-120%) skewX(-10deg); } }
+.home-menu--versus .home-menu__detail { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 430px; padding: 28px 19% 30px 12%; overflow: hidden; clip-path: polygon(14% 0, 100% 0, 86% 100%, 0 100%); background: #07091c center / cover; }
+.home-menu--versus .home-menu__detail::before { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 30%, #07091ce6 78%); }
+.home-menu--versus .home-menu__detail > * { position: relative; }
+html[data-ui-style] .home-menu--versus h2 { margin: 0; font: italic 400 clamp(40px, 5vw, 68px) / 1.05 var(--st-display); color: #ffe100; text-transform: uppercase; text-shadow: 4px 4px 0 #07091c; }
+.home-menu--versus p { margin: 8px 0 0; font: 700 19px/1.3 var(--st-body); color: #fff; }
+.home-menu--versus [data-entry="setup"] { background-image: url("/battlefield/fire_molten.webp"); }
+.home-menu--versus [data-entry="online"] { background-image: url("/battlefield/air_angelic_sky.webp"); }
+.home-menu--versus [data-entry="draft"] { background-image: url("/battlefield/water_frozen_aurora.webp"); }
+.home-menu--versus [data-entry="decks"] { background-image: url("/battlefield/shadow_ruined_archway.webp"); }
+.home-menu--versus [data-entry="settings"] { background-image: url("/battlefield/shadow_moon_coven_sanctum.webp"); }
+.home-menu--versus li button[data-entry] { background-image: none; }
+html[data-ui-motion] .home-menu--versus .home-menu__detail { animation: vs-slash 0.3s cubic-bezier(0.2, 1, 0.3, 1); }
+html[data-ui-motion] .home-menu--versus h2 { animation: vs-word 0.34s cubic-bezier(0.2, 1, 0.3, 1) 0.1s backwards; }
+html[data-ui-motion] .home-menu--versus p { animation: st-words 0.44s ease-out backwards; }
+@keyframes vs-slash { from { clip-path: polygon(100% 0, 100% 0, 86% 100%, 86% 100%); } }
+@keyframes vs-word { from { transform: translateX(80px); opacity: 0; } 60% { transform: translateX(-6px); opacity: 1; } }
+@media (max-width: 760px) {
+  .home-menu--versus { grid-template-columns: 1fr; }
+  .home-menu--versus .home-menu__detail { min-height: 190px; order: -1; }
+  .home-menu--versus li button { min-height: 54px; font-size: 26px; }
+}
+
+/* Screen change: bars that fill the screen, then streak off in turn. */
+html[data-ui-style="versus"] .rt i { left: -30%; width: 160%; top: calc(var(--i) * 16.67% - 1px); height: calc(16.67% + 2px); background: #0b2ad4; transform: skewX(-18deg); animation: vs-bar 0.36s cubic-bezier(0.6, 0, 0.9, 0.4) calc(0.2s + var(--i) * 28ms) both; }
+html[data-ui-style="versus"] .rt i:nth-of-type(3n + 1) { background: #ffe100; }
+html[data-ui-style="versus"] .rt i:nth-of-type(3n + 2) { background: #ff2d8a; }
+html[data-ui-style="versus"] .rt i:nth-of-type(even) { --dir: -1; }
+@keyframes vs-bar { to { transform: translateX(calc(var(--dir, 1) * 120%)) skewX(-18deg); } }
+html[data-ui-style="versus"] .rt b { color: #fff; font-style: italic; text-transform: uppercase; text-shadow: 8px 8px 0 #07091c; animation: vs-punch 0.56s cubic-bezier(0.2, 1, 0.3, 1) both; }
+@keyframes vs-punch { from { transform: scale(2.2); opacity: 0; } 24% { transform: scale(0.95); opacity: 1; } 62% { transform: none; opacity: 1; } to { transform: translateX(70%); opacity: 0; } }
+
+/* Press: a small starburst. */
+html[data-ui-style="versus"] .fx-select i { left: -3px; top: -3px; width: 26px; height: 6px; transform-origin: 3px 3px; rotate: calc(var(--i) * 45deg); background: #ffe100; animation: vs-ray 0.3s ease-out both; }
+html[data-ui-style="versus"] .fx-select i:nth-child(even) { background: #ff2d8a; }
+@keyframes vs-ray { from { transform: translateX(6px) scaleX(0.3); } to { transform: translateX(44px) scaleX(0); } }
+
+/* Match */
+html[data-ui-style="versus"] .fx-cast::before { content: ""; position: absolute; left: -5%; right: -5%; top: 20%; height: 112px; background: #0b2ad4; border-block: 6px solid #ffe100; animation: vs-band calc(1s * var(--fx-pace)) both; }
+@keyframes vs-band { from { transform: skewY(-4deg) scaleY(0); } 14%, 82% { transform: skewY(-4deg) scaleY(1); } to { transform: skewY(-4deg) scaleY(0); } }
+html[data-ui-style="versus"] .fx-cast i { top: calc(19% + var(--i) * 14px); height: 5px; width: 34%; background: #6fe6ff; animation: vs-streak calc(0.34s * var(--fx-pace)) linear calc(var(--i) * 40ms * var(--fx-pace)) 2 both; }
+@keyframes vs-streak { from { transform: translateX(110vw); } to { transform: translateX(-50vw); } }
+html[data-ui-style="versus"] .fx-cast b { left: 8%; top: calc(20% + 20px); max-width: 84%; overflow: hidden; text-overflow: ellipsis; padding: 0 0.15em; font: italic 400 clamp(34px, 5vw, 62px) / 1.15 var(--st-display); color: #ffe100; text-transform: uppercase; text-shadow: 4px 4px 0 #07091c; animation: vs-name calc(1s * var(--fx-pace)) both; }
+@keyframes vs-name { from { transform: translateX(100vw); } 20% { transform: translateX(-18px); } 80% { transform: none; opacity: 1; } to { transform: none; opacity: 0; } }
+html[data-ui-style="versus"] .fx-hit i { left: -8px; top: -14px; width: calc(120px * var(--power)); height: 28px; transform-origin: 8px 14px; rotate: calc(var(--i) * 45deg + 12deg); clip-path: polygon(0 50%, 12% 0, 100% 50%, 12% 100%); background: #ffe100; animation: vs-burst calc(0.5s * var(--fx-pace)) both; }
+html[data-ui-style="versus"] .fx-hit i:nth-child(even) { background: #ff5a00; }
+@keyframes vs-burst { from { transform: scale(0.1); } 26% { transform: scale(1.1); } 64% { transform: scale(1); opacity: 1; } to { transform: scale(1.25); opacity: 0; } }
+html[data-ui-style="versus"] .fx-ko i { left: -6px; top: -4px; width: 90px; height: 8px; transform-origin: 6px 4px; rotate: calc(var(--i) * 45deg); background: #ff2d8a; animation: vs-ray2 calc(0.5s * var(--fx-pace)) ease-out both; }
+@keyframes vs-ray2 { from { transform: scaleX(0.2); } to { transform: translateX(80px) scaleX(0); } }
+html[data-ui-style="versus"] .fx-combo b { left: 3%; top: 38%; font: italic 400 92px/1 var(--st-display); color: #ffe100; text-shadow: 6px 6px 0 #ff2d8a, 10px 10px 0 #07091c; animation: vs-combo calc(1.05s * var(--fx-pace)) both; }
+@keyframes vs-combo { from { transform: translateX(-300px); } 14%, 80% { transform: none; opacity: 1; } to { opacity: 0; } }
+html[data-ui-style="versus"] .fx-hurt { box-shadow: inset 0 0 0 14px #ff2d8a, inset 0 0 120px #ff2d8a; animation: st-fade calc(0.6s * var(--fx-pace)) ease-out both; }
+html[data-ui-style="versus"] .fx-attack i { left: 0; width: 60%; height: 6px; top: calc(12% + var(--i) * 10%); background: #ffe100; animation: vs-streak calc(0.4s * var(--fx-pace)) linear calc(var(--i) * 26ms) both; }
+html[data-ui-style="versus"] .fx-heal i { left: calc((var(--i) - 3) * 16px); width: 8px; height: 26px; background: #7dff9a; transform: skewX(-10deg); animation: st-rise calc(0.6s * var(--fx-pace)) ease-out calc(var(--i) * 30ms) both; }
+
+/* Match-up */
+html[data-ui-style="versus"] .enc__bg { background: linear-gradient(105deg, #ff2d8a 49.6%, #fff 49.7% 50.3%, #0b2ad4 50.4%); }
+html[data-ui-style="versus"] .enc__bg::after { content: ""; position: absolute; inset: 0; background: radial-gradient(#0000001f 30%, transparent 32%) 0 0 / 16px 16px; animation: vs-dots 1.6s linear infinite; }
+html[data-ui-style="versus"] .enc__side li { font-style: italic; text-transform: uppercase; text-shadow: 4px 4px 0 #07091c; animation: vs-left 1.9s cubic-bezier(0.2, 1, 0.3, 1) both; }
+html[data-ui-style="versus"] .enc__side--theirs li { --from: 110%; }
+html[data-ui-style="versus"] .enc__side em { background: #07091c; color: #ffe100; transform: skewX(-10deg); text-shadow: none; }
+@keyframes vs-left { from { transform: translateX(var(--from, -110%)); } 16%, 100% { transform: none; } }
+html[data-ui-style="versus"] .enc__vs { color: #ffe100; font-style: italic; text-shadow: 8px 8px 0 #07091c; animation: vs-stamp 1.9s cubic-bezier(0.2, 1, 0.3, 1) both; }
+@keyframes vs-stamp { from, 14% { transform: scale(4); opacity: 0; } 26% { transform: scale(0.9); opacity: 1; } 32%, 100% { transform: none; opacity: 1; } }
+html[data-ui-style="versus"] .enc { animation: vs-leave 1.9s both; }
+@keyframes vs-leave { from, 84% { clip-path: polygon(-30% 0, 130% 0, 130% 100%, -30% 100%); } to { clip-path: polygon(130% 0, 130% 0, 100% 100%, 100% 100%); } }
+
+/* Turn banner */
+html[data-ui-style="versus"] .turn-banner__strip { background: #ffe100 !important; clip-path: polygon(0 12%, 100% 0, 100% 88%, 0 100%); inset-block: -34px !important; }
+html[data-ui-style="versus"] .turn-banner[data-yours="false"] .turn-banner__strip { background: #ff2d8a !important; }
+html[data-ui-style="versus"] .turn-banner__line { background: #07091c !important; height: 6px !important; }
+html[data-ui-style="versus"] .turn-banner__title { color: #07091c !important; font-style: italic; text-shadow: none !important; }
+html[data-ui-style="versus"] .turn-banner[data-yours="false"] .turn-banner__title { color: #fff !important; text-shadow: 3px 3px 0 #07091c !important; }
+html[data-ui-style="versus"] .turn-banner__number { color: #fff !important; text-shadow: 3px 3px 0 #07091c !important; }
+
+/* Results */
+html[data-ui-style="versus"] .game-over-screen { --st-over: #0b2ad4; }
+html[data-ui-style="versus"] .game-over-screen::before { background: repeating-conic-gradient(from 0deg at 50% 36%, #2f50ff 0 7deg, transparent 7deg 14deg); }
+html[data-ui-style="versus"] .game-over-screen::after { top: 14%; bottom: auto; height: 38%; background: #ff2d8a; clip-path: polygon(0 20%, 100% 0, 100% 80%, 0 100%); }
+html[data-ui-style="versus"] .game-over-screen[data-outcome="defeat"] { --st-over: #1a0410; }
+html[data-ui-style="versus"] .game-over-screen[data-outcome="defeat"]::before { opacity: 0.12; }
+html[data-ui-style="versus"] .game-over-screen[data-outcome="defeat"]::after { background: #07091c; }
+html[data-ui-style="versus"] .game-over-title { color: #ffe100 !important; font-style: italic; text-shadow: 8px 8px 0 #07091c !important; }
+html[data-ui-style="versus"] .game-over-screen[data-outcome="defeat"] .game-over-title { color: #ff6aad !important; }
+html[data-ui-motion][data-ui-style="versus"] .game-over-screen::after { animation: vs-wipe 0.4s cubic-bezier(0.2, 1, 0.3, 1) both; }
+@keyframes vs-wipe { from { transform: translateX(-110%); } }
+
+/* A blow on a player: a comic-book impact, with speed lines and flying slabs. */
+html[data-ui-style="versus"] .fx-strike .flash { background: #fff; transform: skewX(-10deg); animation: vs-blink calc(0.34s * var(--fx-pace)) steps(1) both; }
+@keyframes vs-blink { from { background: #fff; } 25% { background: #ff2d8a; } 50% { background: #fff; } 75% { background: #ffe10099; } to { opacity: 0; } }
+html[data-ui-style="versus"] .fx-strike .core::before, html[data-ui-style="versus"] .fx-strike .core::after { --s: calc(130px * var(--power)); content: ""; position: absolute; inset: calc(-1 * var(--s)); clip-path: polygon(50% 0, 57% 30%, 76% 8%, 69% 35%, 98% 24%, 74% 46%, 100% 56%, 72% 58%, 88% 86%, 62% 68%, 58% 100%, 47% 71%, 26% 96%, 34% 66%, 4% 80%, 27% 56%, 0 42%, 28% 41%, 12% 14%, 40% 32%); }
+html[data-ui-style="versus"] .fx-strike .core::before { scale: 1.22; background: #07091c; animation: vs-pow calc(0.44s * var(--fx-pace)) both; }
+html[data-ui-style="versus"] .fx-strike .core::after { background: radial-gradient(circle, #fff 0 17%, #ffe100 18% 36%, #ff5a00 37% 50%, #ff2d8a 51%); animation: vs-pow calc(0.44s * var(--fx-pace)) both; }
+@keyframes vs-pow { from { transform: scale(0.1) rotate(-24deg); } 18% { transform: scale(1.16) rotate(4deg); } 30%, 58% { transform: none; opacity: 1; } 84% { transform: scale(0) rotate(30deg); opacity: 1; } to { transform: scale(0); opacity: 0; } }
+html[data-ui-style="versus"] .fx-strike .ring { --s: calc(230px * var(--power)); left: calc(-1 * var(--s)); top: calc(-1 * var(--s)); width: calc(2 * var(--s)); height: calc(2 * var(--s)); background: radial-gradient(#ff2d8a 42%, transparent 46%) 0 0 / 13px 13px; mask: radial-gradient(circle closest-side, transparent 58%, #000 70% 84%, transparent 98%); animation: vs-shock calc(0.6s * var(--fx-pace)) cubic-bezier(0.1, 0.8, 0.3, 1) calc(var(--i) * 80ms * var(--fx-pace)) both; }
+html[data-ui-style="versus"] .fx-strike .ring:nth-of-type(even) { background-image: radial-gradient(#0b2ad4 42%, transparent 46%); }
+@keyframes vs-shock { from { transform: scale(0.15); } 55% { opacity: 1; } to { transform: none; opacity: 0; } }
+html[data-ui-style="versus"] .fx-strike .ray { left: 0; top: -7px; width: calc((150px + var(--r) * 230px) * var(--power)); height: calc(6px + var(--q) * 9px); transform-origin: 0 50%; rotate: calc(var(--i) * 30deg + var(--q) * 18deg); background: #fff; clip-path: polygon(0 50%, 78% 0, 100% 50%, 78% 100%); animation: vs-line calc(0.46s * var(--fx-pace)) ease-out calc(40ms * var(--fx-pace)) both; }
+html[data-ui-style="versus"] .fx-strike .ray:nth-of-type(3n) { background: #ffe100; }
+html[data-ui-style="versus"] .fx-strike .ray:nth-of-type(3n + 1) { background: #07091c; }
+@keyframes vs-line { from { transform: translateX(60px) scaleX(0.1); } 40% { transform: translateX(110px); } to { transform: translateX(330px) scaleX(0); } }
+html[data-ui-style="versus"] .fx-strike .bit { width: calc(14px + var(--q) * 24px); height: calc(9px + var(--r) * 9px); background: #ffe100; clip-path: polygon(24% 0, 100% 0, 76% 100%, 0 100%); animation: st-spray var(--t) cubic-bezier(0.1, 0.8, 0.4, 1) both, st-drop var(--t) cubic-bezier(0.6, 0, 1, 0.7) both; }
+html[data-ui-style="versus"] .fx-strike .bit:nth-of-type(3n) { background: #ff2d8a; }
+html[data-ui-style="versus"] .fx-strike .bit:nth-of-type(3n + 1) { background: #6fe6ff; }
+html[data-ui-style="versus"] .fx-strike .slash { left: -150vw; top: calc(-60px + var(--i) * 46px); width: 300vw; height: calc(54px - var(--i) * 14px); transform-origin: 50% 50%; rotate: -12deg; background: #ffe100; border-block: 6px solid #07091c; animation: vs-cut calc(0.42s * var(--fx-pace)) cubic-bezier(0.1, 0.9, 0.3, 1) calc(var(--i) * 45ms * var(--fx-pace)) both; }
+html[data-ui-style="versus"] .fx-strike .slash:nth-of-type(even) { background: #ff2d8a; }
+@keyframes vs-cut { from { transform: translateX(-100%); } 45%, 60% { transform: none; } to { transform: scaleY(0); } }
+html[data-ui-style="versus"] .fx-hurt::before { content: ""; position: absolute; inset: -12%; background: repeating-conic-gradient(#ff2d8a 0 2.4deg, transparent 2.4deg 6deg, #07091c 6deg 7.4deg, transparent 7.4deg 12deg); mask: radial-gradient(ellipse closest-side, transparent 66%, #000 100%); animation: vs-focus calc(0.6s * var(--fx-pace)) steps(5) both; }
+@keyframes vs-focus { from { transform: scale(1.5); } 40% { transform: none; } to { transform: scale(1.06) rotate(3deg); } }
+html[data-ui-style="versus"] .life-pop { font-style: italic; text-shadow: 3px 3px 0 #07091c, -1px -1px 0 #07091c; }
+html[data-ui-style="versus"] .life-pop-loss { color: #ffe100; }

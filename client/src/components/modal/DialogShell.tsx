@@ -97,7 +97,7 @@ const SIZE_CLASS: Record<NonNullable<DialogShellProps["size"]>, string> = {
 // it has nothing to scroll. In game, the viewport lock keeps the board still
 // regardless.
 const CARD_CLASS = [
-  "relative z-10 flex w-full flex-col overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar",
+  "ui-panel relative z-10 flex w-full flex-col overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar",
   "rounded-[16px] lg:rounded-[24px] border border-white/10 bg-[#0b1020]/96",
   "shadow-[0_28px_80px_rgba(0,0,0,0.42)] backdrop-blur-md",
   "max-h-[calc(100dvh_-_1rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))]",

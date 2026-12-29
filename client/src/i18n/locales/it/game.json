@@ -3720,5 +3720,8 @@
     "status": {
       "openingHands": "Mani iniziali"
     }
+  },
+  "encounterSplash": {
+    "versus": "VS"
   }
 }

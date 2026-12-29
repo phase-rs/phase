@@ -4226,7 +4226,8 @@ export function GameOverScreen({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col items-center overflow-x-hidden overflow-y-auto px-4 [justify-content:safe_center]"
+      className="game-over-screen fixed inset-0 z-50 flex flex-col items-center overflow-x-hidden overflow-y-auto px-4 [justify-content:safe_center]"
+      data-outcome={isDraw ? "draw" : outcomeUnknown ? "complete" : isVictory ? "victory" : "defeat"}
       style={{ background: bgGradient }}
     >
       {isVictory && <VictoryParticles />}

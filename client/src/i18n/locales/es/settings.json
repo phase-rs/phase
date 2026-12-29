@@ -85,6 +85,15 @@
     }
   },
   "visual": {
+    "uiStyle": "Estilo de la interfaz",
+    "uiStyleHint": "Cambia el aspecto y el movimiento de todas las pantallas. Las animaciones respetan la calidad de los efectos, la velocidad y la reducción de movimiento.",
+    "uiStyleOptions": {
+      "classic": "Predeterminado",
+      "versus": "Versus",
+      "empress": "Empress",
+      "dungeon": "Dungeon",
+      "crimson": "Crimson"
+    },
     "title": "Visual",
     "vfxQuality": "Calidad de los efectos visuales",
     "cardAnimationStyle": "Animaciones de cartas",

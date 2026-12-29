@@ -35,6 +35,7 @@ import {
   type RandomPoolSelection,
 } from "../services/randomPoolSelection";
 import type { DeckArchetype } from "../services/engineRuntime";
+import { DEFAULT_UI_STYLE, normalizeUiStyle, type UiStyle } from "../uiStyle/uiStyle";
 import { detectInitialLanguage, normalizeSupportedLng, type SupportedLng } from "../i18n/resources";
 
 /** Literal sentinel for "any deck" in AI deck selection. Mirrors `DeckChoice::Random`
@@ -331,6 +332,7 @@ function buildDefaultPreferences(): PreferencesState {
     boardBackground: "auto-wubrg",
     customBackgroundUrl: "",
     vfxQuality: "full",
+    uiStyle: DEFAULT_UI_STYLE,
     // The WebGL card overlay adds GPU contexts and textures on top of an engine
     // that already sits near iOS Safari's memory ceiling.
     cardAnimationStyle: isMemoryConstrainedDevice() ? "classic" : "webgl",
@@ -415,6 +417,8 @@ interface PreferencesState {
   boardBackground: BoardBackground;
   customBackgroundUrl: string;
   vfxQuality: VfxQuality;
+  /** The interface skin. `"classic"` is the app's own look. */
+  uiStyle: UiStyle;
   /** New (`"webgl"`) or Classic card animations. Independent of `vfxQuality`. */
   cardAnimationStyle: CardAnimationStyle;
   /** Continuous global animation-speed multiplier. `0` = instant (skip waits).
@@ -578,6 +582,7 @@ interface PreferencesActions {
   setBoardBackground: (bg: BoardBackground) => void;
   setCustomBackgroundUrl: (url: string) => void;
   setVfxQuality: (quality: VfxQuality) => void;
+  setUiStyle: (style: UiStyle) => void;
   setCardAnimationStyle: (style: CardAnimationStyle) => void;
   setAnimationSpeedMultiplier: (multiplier: number) => void;
   setPacingMultiplier: (category: PacingCategory, multiplier: number) => void;
@@ -744,6 +749,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       setBoardBackground: (bg) => set({ boardBackground: bg }),
       setCustomBackgroundUrl: (url) => set({ customBackgroundUrl: url.trim() }),
       setVfxQuality: (quality) => set({ vfxQuality: quality }),
+      setUiStyle: (style) => set({ uiStyle: style }),
       setCardAnimationStyle: (style) => set({ cardAnimationStyle: style }),
       setAnimationSpeedMultiplier: (multiplier) =>
         set({ animationSpeedMultiplier: clamp(multiplier, ANIMATION_SPEED_MIN, ANIMATION_SPEED_MAX) }),
@@ -991,7 +997,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
     }),
     {
       name: "phase-preferences",
-      version: 43,
+      version: 44,
       partialize: ({ priorityPassingModePicks: _session, ...stored }) => stored,
       // v0 → v1: flat aiDifficulty + aiDeckName become aiSeats[0].
       // v1 → v2: discrete animationSpeed/combatPacing enums become numeric
@@ -1097,6 +1103,8 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       // v41 → v42: Convert gallery IDs and local images to public patterns with optional overlays.
       // v42 → v43: Add graveyardSort; legacy stores default to "none" (graveyard
       //          order — the prior viewer behavior) via the shallow merge.
+      // v43 → v44: Add uiStyle; legacy stores default to "classic" (the look
+      //          they already have) via the shallow merge.
       migrate: (persisted: unknown, version: number) => {
         if (!persisted || typeof persisted !== "object") return persisted;
         let migrated = persisted as Record<string, unknown>;
@@ -1371,6 +1379,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           showOpponentsSleeves: typeof saved.showOpponentsSleeves === "boolean"
             ? saved.showOpponentsSleeves
             : current.showOpponentsSleeves,
+          uiStyle: normalizeUiStyle(saved.uiStyle),
           showFoilEffects: typeof saved.showFoilEffects === "boolean" ? saved.showFoilEffects : true,
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide

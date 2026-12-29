@@ -1,5 +1,5 @@
 import type { ParseKeys } from "i18next";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 
@@ -12,6 +12,9 @@ import { ManaSymbol } from "../../mana/ManaSymbol";
 import { useCardImage } from "../../../hooks/useCardImage";
 import { useResumables } from "../../../hooks/useResumables";
 import { useCardDataStore } from "../../../stores/cardDataStore";
+import { useActiveUiStyle } from "../../../uiStyle/applyUiStyle";
+import { StyleBoundary } from "../../../uiStyle/StyleBoundary";
+import { isArcadeStyle } from "../../../uiStyle/uiStyle";
 import { evaluateDeckCompatibility } from "../../../services/deckCompatibility";
 import {
   getDeckCardCount,
@@ -20,6 +23,9 @@ import {
   getRepresentativeDeckVisual,
   loadDeck,
 } from "../deckHelpers";
+
+/** Loaded only when an interface style other than the default is chosen. */
+const ArcadeHomeMenu = lazy(() => import("../../../uiStyle/ArcadeHomeMenu"));
 
 interface ActionDef {
   key: string;
@@ -336,6 +342,7 @@ export function HomeDashboard() {
   const { t } = useTranslation("menu");
   const cardStatus = useCardDataStore((s) => s.status);
   const cardsPending = cardStatus !== "ready" && cardStatus !== "error";
+  const uiStyle = useActiveUiStyle((s) => s.style);
 
   // Left-aligned wordmark masthead at the grid's left edge. The wordmark carries
   // the name without re-stating the sigil the rail already owns, so the brand
@@ -353,15 +360,43 @@ export function HomeDashboard() {
     </div>
   );
 
+  const actionTiles = (
+    <div className="grid grid-cols-1 gap-4 min-[680px]:grid-cols-3">
+      {ACTIONS.map((a) => (
+        <CardActionButton key={a.key} action={a} disabled={a.gated && cardsPending} />
+      ))}
+    </div>
+  );
+
   return (
     <MenuShell header={masthead} layout="stacked">
       <div className="flex w-full flex-col gap-4">
         <ResumeHero />
-        <div className="grid grid-cols-1 gap-4 min-[680px]:grid-cols-3">
-          {ACTIONS.map((a) => (
-            <CardActionButton key={a.key} action={a} disabled={a.gated && cardsPending} />
-          ))}
-        </div>
+        {isArcadeStyle(uiStyle) ? (
+          <StyleBoundary fallback={actionTiles}>
+            <Suspense fallback={actionTiles}>
+              <ArcadeHomeMenu
+                style={uiStyle}
+                entries={[
+                  ...ACTIONS.map((a) => ({
+                    key: a.key,
+                    title: t(a.titleKey),
+                    description: t(a.descKey),
+                    to: a.to,
+                    disabled: a.gated && cardsPending,
+                  })),
+                  {
+                    key: "decks",
+                    title: t("nav.decks"),
+                    description: t("myDecksPage.description"),
+                    to: "/my-decks",
+                    disabled: false,
+                  },
+                ]}
+              />
+            </Suspense>
+          </StyleBoundary>
+        ) : actionTiles}
         <div className="grid grid-cols-1 gap-4 min-[760px]:grid-cols-2">
           <ActiveDeckCard />
           <CoverageCard />

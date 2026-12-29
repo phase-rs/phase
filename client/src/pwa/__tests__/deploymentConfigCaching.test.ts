@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import type { ConfigEnv, UserConfigFnObject } from "vite";
 import type { VitePWAOptions } from "vite-plugin-pwa";
 import { describe, expect, it, vi } from "vitest";
@@ -72,5 +74,29 @@ describe("the deployment's /config.js under the service worker", () => {
     const deploymentConfigRule = routeFor(runtimeCaching, `${ORIGIN}/config.js`, ORIGIN);
     expect(deploymentConfigRule).toBeDefined();
     expect(routeFor(runtimeCaching, href, ORIGIN)).not.toBe(deploymentConfigRule);
+  });
+});
+
+describe("the optional interface styles' fonts under the service worker", () => {
+  const stylesDir = path.resolve(__dirname, "../../uiStyle/styles");
+  const families = new Set(readdirSync(stylesDir)
+    .filter((file) => file.endsWith(".ts"))
+    .flatMap((file) => [...readFileSync(path.join(stylesDir, file), "utf8").matchAll(/@fontsource(?:-variable)?\/([\w-]+)\//g)])
+    .map((match) => match[1]));
+
+  it("are left out of the download every player gets, and cached on first use", async () => {
+    const { globIgnores = [], runtimeCaching = [] } = await workboxOptions();
+    expect(families.size).toBeGreaterThan(0);
+    for (const family of families) {
+      expect(globIgnores).toContain(`**/${family}-*.woff2`);
+      const rule = routeFor(runtimeCaching, `${ORIGIN}/assets/${family}-latin-400-normal-AbC123.woff2`, ORIGIN);
+      expect(rule?.options?.cacheName).toBe("ui-style-fonts");
+    }
+  });
+
+  it("does not take over the app's own fonts", async () => {
+    const { globIgnores = [], runtimeCaching = [] } = await workboxOptions();
+    expect(globIgnores.some((glob) => glob.includes("newsreader") || glob.includes("mana"))).toBe(false);
+    expect(routeFor(runtimeCaching, `${ORIGIN}/assets/newsreader-latin-wght-normal-AbC123.woff2`, ORIGIN)).toBeUndefined();
   });
 });

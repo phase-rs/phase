@@ -352,6 +352,15 @@
     "visual": "画面"
   },
   "visual": {
+    "uiStyle": "界面风格",
+    "uiStyleHint": "更改所有画面的外观和动态效果。动画会遵循特效质量、动画速度和减少动态效果设置。",
+    "uiStyleOptions": {
+      "classic": "默认",
+      "versus": "Versus",
+      "empress": "Empress",
+      "dungeon": "Dungeon",
+      "crimson": "Crimson"
+    },
     "cardAnimationPreviewHintHover": "悬停即可预览",
     "cardAnimationPreviewHintTap": "点击即可预览",
     "cardAnimationStyle": "卡牌动画",

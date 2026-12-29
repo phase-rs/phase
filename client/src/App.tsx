@@ -22,6 +22,7 @@ import { useCardDataStore } from "./stores/cardDataStore";
 import { useCloudSyncStore } from "./stores/cloudSyncStore";
 import { useEffectiveOffline } from "./stores/connectivityStore";
 import { MenuPage } from "./pages/MenuPage";
+import { UiStyleOverlay } from "./uiStyle/UiStyleOverlay";
 
 const GamePage = lazy(() =>
   import("./pages/GamePage").then((m) => ({ default: m.GamePage })),
@@ -160,6 +161,7 @@ function AppContent() {
         </Routes>
       </Suspense>
       </ErrorBoundary>
+      <UiStyleOverlay />
       <HostControlTile />
       <AppToast />
       <NativeEngineProgressOverlay />
