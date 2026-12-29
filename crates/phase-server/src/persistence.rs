@@ -2319,7 +2319,7 @@ mod tests {
             );
             assert_eq!(
                 PersistedSession::decode_row(&payload, &detached).unwrap_err(),
-                "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+                "RESTORE_INCOMPATIBLE_GRAVEYARD_TRIGGER_LIMIT: incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
             );
             assert_eq!(column::<String>(&db, "session_state_json", &code), payload);
             assert_eq!(column::<String>(&db, "deck_pools_json", &code), detached);

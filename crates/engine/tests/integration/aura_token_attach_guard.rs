@@ -190,6 +190,7 @@ fn aura_token_effect(attach_to: Option<TargetFilter>) -> Effect {
 
 fn token_effect(name: &str, types: Vec<String>, attach_to: Option<TargetFilter>) -> Effect {
     Effect::Token {
+        attack_requirement: None,
         enters_blocking: None,
         name: name.to_string(),
         power: PtValue::Fixed(0),
@@ -378,6 +379,7 @@ fn an_ordinary_token_without_a_host_is_still_created() {
 fn a_replacement_that_leaves_a_non_aura_entrant_still_creates_the_token() {
     let mut board = board();
     let spec = TokenSpec {
+        required_attack: None,
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
         blocking_choice: Default::default(),
@@ -449,6 +451,7 @@ fn a_replacement_that_leaves_a_non_aura_entrant_still_creates_the_token() {
 fn an_unbound_aura_entrant_is_denied_at_the_apply_seam() {
     let mut board = board();
     let spec = TokenSpec {
+        required_attack: None,
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
         blocking_choice: Default::default(),

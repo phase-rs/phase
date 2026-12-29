@@ -476,8 +476,8 @@
     "attackAll": "Attacca tutti",
     "splitAttacks": "Dividi attacchi",
     "confirmSplitAttacks": "Conferma attacchi divisi",
-    "attackWith_one": "Attacca <name>{{label}}</name> con {{count}} creatura",
-    "attackWith_other": "Attacca <name>{{label}}</name> con {{count}} creature",
+    "attackWith_one": "Attacca <name/> con {{count}} creatura",
+    "attackWith_other": "Attacca <name/> con {{count}} creature",
     "allTo": "Tutti → <name>{{label}}</name>",
     "creatureFallback": "Creatura #{{id}}",
     "planeswalkerFallback": "Planeswalker #{{id}}",
@@ -2795,6 +2795,21 @@
     "keep": "Non scartare una terra"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "Riprendi {{card}} in mano",
+      "handQuestion": "Vuoi riprendere {{card}} in mano?",
+      "handPlayer": "Fai tornare {{card}} in mano a {{player}}",
+      "handPlayerQuestion": "Vuoi far tornare {{card}} in mano a {{player}}?",
+      "field": "Rimetti {{card}} sul campo di battaglia",
+      "fieldQuestion": "Vuoi rimettere {{card}} sul campo di battaglia?",
+      "fieldPlayer": "Rimetti {{card}} sul campo di battaglia sotto il controllo di {{player}}",
+      "fieldPlayerQuestion": "Vuoi rimettere {{card}} sul campo di battaglia sotto il controllo di {{player}}?",
+      "putYouQuestion": "Vuoi mettere {{card}} sul campo di battaglia sotto il tuo controllo?",
+      "putPlayerQuestion": "Vuoi mettere {{card}} sul campo di battaglia sotto il controllo di {{player}}?",
+      "put": "Metti {{card}} sul campo di battaglia",
+      "leave": "Lascia {{card}} nel tuo cimitero",
+      "leavePlayer": "Lascia {{card}} nel cimitero di {{player}}"
+    },
     "payDrawQuestion_one": "Pagare {{cost}} per pescare una carta?",
     "payDrawQuestion_few": "Pagare {{cost}} per pescare {{count}} carte?",
     "payDrawQuestion_many": "Pagare {{cost}} per pescare {{count}} carte?",
@@ -3314,8 +3329,8 @@
     "chooseAttackers": "Scegli attaccanti",
     "yourPriority": "La tua priorità",
     "yourPriorityReason": "La tua priorità — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",

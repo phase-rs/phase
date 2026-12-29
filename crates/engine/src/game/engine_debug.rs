@@ -603,11 +603,8 @@ pub fn apply_debug_action(
             validate_player(state, player_id)?;
             if enabled {
                 // Delegate to the single write authority; record the six Mana axes.
-                state.mark_unbounded_loop(
-                    player_id,
-                    &super::mana_payment::INFINITE_MANA_AXES,
-                    &super::mana_payment::INFINITE_MANA_AXES,
-                );
+                let axes = super::mana_payment::infinite_mana_axes(player_id);
+                state.mark_unbounded_loop(player_id, &axes, &axes);
                 // CR 500.5 debug exemption marker: tag this player's Mana axes as the debug
                 // toggle so the end-of-step keep-gate suppresses the empty for them only (a
                 // loop-backed Mana axis, absent from this set, drains and de-realizes instead).
@@ -705,6 +702,7 @@ pub fn apply_debug_action(
             // engine-driven token creation — debug spawns can give bodies the
             // counters they need to survive SBA without bypassing CR 614.
             let spec = crate::types::proposed_event::TokenSpec {
+                required_attack: None,
                 script_name: characteristics.display_name.clone(),
                 characteristics,
                 static_abilities: Vec::new(),
@@ -1271,6 +1269,7 @@ fn route_debug_token_to_battlefield(
         staged.base_defense,
     );
     let copy = CopyTokenSpec {
+        required_attack: None,
         blocking_attacker: None,
         blocking_choice: Default::default(),
         values: Box::new(values.clone()),
@@ -1311,6 +1310,7 @@ fn route_debug_token_to_battlefield(
     state.liminal_entries.insert(
         object_id,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Token(

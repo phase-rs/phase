@@ -2,7 +2,10 @@
 
 use super::anthem::PrintedSubject;
 use super::evasion::combine_conditions;
-use super::oracle_trigger::{with_card_qualifier, NthEventTimingKind};
+use super::oracle_trigger::{
+    parse_post_spell_modifier, parse_shared_spell_subtype, spell_subtype_reach_is_unclear,
+    with_card_qualifier, NthEventTimingKind,
+};
 #[allow(unused_imports)]
 use super::prelude::*;
 #[allow(unused_imports)]
@@ -10,10 +13,12 @@ use super::support::*;
 use crate::parser::oracle_effect::parse_effect_chain_with_context_ability_root;
 use crate::parser::oracle_nom::defender_exception;
 use crate::parser::oracle_nom::defender_exception::DefenderExceptionSegment;
+use crate::types::ability::spell_history_filter_is_evaluable;
 use crate::types::ability::PlayerFilter;
 use crate::types::ability::TurnWindow;
-use nom::character::complete::{alphanumeric1, char, digit1, one_of};
-use nom::combinator::{all_consuming, map_res, not, opt, peek, recognize};
+use nom::bytes::complete::is_not;
+use nom::character::complete::{alphanumeric1, char, digit1, one_of, satisfy};
+use nom::combinator::{all_consuming, map_res, not, opt, peek, recognize, verify};
 use nom::sequence::{delimited, pair, terminated};
 
 /// CR 509.1b: "can't block X" is the whitelist "can block only attackers that
@@ -2556,59 +2561,71 @@ pub(crate) fn parse_alt_cost_rider(input: &str) -> OracleResult<'_, KeywordKind>
     .parse(input)
 }
 
-/// CR 601.2f: Classification of a cost-modifier subject against the
-/// "the <ordinal> <qualifier> spell <timing> costs …" template.
+/// What [`parse_nth_qualified_spell_filter`] makes of a static line's subject.
 ///
-/// Three outcomes, kept as a typed enum rather than an `Option` so the caller
-/// can tell "not an Nth-spell line" apart from "an Nth-spell line whose
-/// qualifier we can't yet represent." The latter MUST decline the whole cost
-/// static — emitting a filterless, gateless reducer would silently drop both
-/// the printed "<ordinal> … each turn" once-per-turn restriction and the
-/// qualifier (e.g. "kicked"), reducing every spell the controller casts.
+/// Every caller handles all three answers, so a subject this reader knows can't turn
+/// into "every spell you cast" when some of its text is unread.
 pub(crate) enum NthQualifiedSpell {
-    /// The subject is not a "the <ordinal> … spell <timing> costs …" line; the
-    /// caller proceeds with its ordinary cost-modifier parsing.
+    /// [`parse_ordinal_cast_head`] matches nowhere in the unquoted text. An ordinal or
+    /// a caster it doesn't know gets this answer too: "the first spell each player
+    /// casts" (Weftwalking).
     NotApplicable,
-    /// A representable Nth-spell subject: the qualifying spell filter, the timing
-    /// window over which the ordinal is measured, and the 1-based ordinal `N`
-    /// ("first" → 1, "second" → 2, …). The gate is
+    /// Every word was read, and the cast history can answer the filter: who casts
+    /// the spell, the qualifying spell filter, the timing window over which the
+    /// ordinal is measured, and the 1-based ordinal `N`. The gate is
     /// `SpellsCast(filter) == N - 1` (see [`nth_qualified_spell_condition`]).
     Supported {
+        caster: ControllerRef,
         filter: TargetFilter,
         timing: NthEventTimingKind,
         ordinal: u32,
     },
-    /// The "the <ordinal> … spell <timing>" shape is present, but the qualifier or
-    /// timing window can't be lowered to a spell filter + once-per-turn gate
-    /// (e.g. "the first kicked spell you cast each turn" — kicker-paid state is
-    /// not a representable spell-cost filter, or an opponent-/their-turn window
-    /// with no static condition). The caller must decline the cost static.
+    /// An ordinal cast subject is present, and something in it, before it or after
+    /// it was not read or can't be counted. The line must stay unparsed.
     UnsupportedQualifier,
 }
 
-/// CR 601.2f: Parse the leading "the <ordinal> " of an
-/// "the <ordinal> <qualifier> spell <timing> costs/has …" subject, returning the
-/// 1-based ordinal (`"first"` → 1, `"second"` → 2, …) and the remaining subject.
+/// The head of an ordinal cast subject: "the <ordinal> [quality] spell <caster>",
+/// all within one sentence. Returns the 1-based ordinal, the "[quality] spell" text
+/// and the caster; the modifier and timing text is left.
 ///
-/// Parameterizes what was a hardcoded `"the first "` prefix so every printed
-/// ordinal — not just the first — is covered (Highspire Bell-Ringer, Uthros
-/// Psionicist, Monk Class, Raging Battle Mouse, and Alisaie Leveilleur all print
-/// "the second spell you cast each turn costs …"). The ordinal threads into
-/// [`nth_qualified_spell_condition`] as the `SpellsCast == N - 1` gate.
-fn parse_spell_ordinal_prefix(subject: &str) -> Option<(u32, &str)> {
-    preceded(
-        tag::<_, _, OracleError<'_>>("the "),
-        terminated(parse_ordinal_word, tag(" ")),
-    )
-    .parse(subject)
-    .ok()
-    .map(|(rest, ordinal)| (ordinal, rest))
+/// The noun keeps out "the first time you cast a spell". "The first two spells you
+/// cast" is a head, whose quality the reader then refuses.
+fn parse_ordinal_cast_head(i: &str) -> OracleResult<'_, (u32, &str, ControllerRef)> {
+    fn before<'a>(phrase: &'static str) -> impl FnMut(&'a str) -> OracleResult<'a, &'a str> {
+        move |i| {
+            terminated(
+                verify(take_until(phrase), |quality: &str| {
+                    all_consuming(is_not::<_, _, OracleError<'_>>("."))
+                        .parse(quality)
+                        .is_ok()
+                        && nom_primitives::scan_contains(quality, "spell")
+                }),
+                (tag(phrase), not(satisfy(char::is_alphanumeric))),
+            )
+            .parse(i)
+        }
+    }
+    let (i, ordinal) = preceded(tag("the "), terminated(parse_ordinal_word, tag(" "))).parse(i)?;
+    let (i, (quality, caster)) = alt((
+        map(before(" you cast"), |quality| (quality, ControllerRef::You)),
+        map(
+            alt((
+                before(" your opponents cast"),
+                before(" opponents cast"),
+                before(" each opponent casts"),
+            )),
+            |quality| (quality, ControllerRef::Opponent),
+        ),
+    ))
+    .parse(i)?;
+    Ok((i, (ordinal, quality, caster)))
 }
 
 /// Map an English ordinal word to its 1-based value. Only "first"/"second" occur
 /// on printed once-per-turn spell-cost modifiers today; the higher ordinals are
 /// included so the whole ordinal class stays covered without a follow-up edit.
-/// The trailing `" "` guard in [`parse_spell_ordinal_prefix`] enforces a word
+/// The trailing `" "` guard in [`parse_ordinal_cast_head`] enforces a word
 /// boundary, so "firstborn" / "seconds" never partial-match.
 fn parse_ordinal_word(i: &str) -> OracleResult<'_, u32> {
     alt((
@@ -2626,61 +2643,40 @@ fn parse_ordinal_word(i: &str) -> OracleResult<'_, u32> {
     .parse(i)
 }
 
-/// CR 601.2f + CR 107.3: Parse a "first qualified spell <timing> costs less"
-/// cost-reduction subject into the spell filter that qualifies the spell and the
-/// timing window over which "first" is measured.
+/// Read a whole ordinal cast subject, the single authority for "the first/second/...
+/// spell you cast" in static lines:
 ///
-/// Builds for the class, not the card. The subject decomposes into three
-/// independent axes, each parsed by a shared building block:
-///   1. Pre-spell type qualifier ("non-Lemur creature spell with flying") — via
-///      `parse_type_phrase_folding`, which preserves keyword qualifiers.
-///   2. Post-spell modifier ("with {X} in its mana cost", CR 107.3 + CR 202.1) —
-///      via `oracle_trigger::parse_post_spell_modifier`, the same combinator the
-///      paired "whenever you cast your first spell with {X}…" trigger uses.
-///   3. Timing phrase ("each turn" vs "during each of your turns") — via
-///      `split_first_spell_timing`, which distinguishes the unrestricted
-///      ("each turn", any player's turn) from the controller-turn restricted
-///      form (reusing `NthEventTimingKind` from the paired trigger).
+/// ```text
+/// the <ordinal> [quality] spell <caster> [modifier] <timing> [modifier]
+/// ```
 ///
-/// Examples this covers (previously only the "during each of your turns" form
-/// parsed; the "each turn" + "with {X}" form silently dropped its filter and
-/// once-per-turn gate):
-///   - Zimone, Infinite Analyst: "The first spell you cast with {X} in its mana
-///     cost each turn costs {1} less to cast for each +1/+1 counter on ~."
-///   - "The first non-Lemur creature spell with flying you cast during each of
-///     your turns costs {1} less to cast."
+/// `subject` ends where the predicate ("costs ...", "has ...") starts, so text that
+/// is left over is unread and refuses the subject. Modifiers are read by
+/// `oracle_trigger::parse_post_spell_modifier` on both sides of the timing phrase
+/// (TARDIS Bay prints its mana value after it); add new ones there.
 ///
-/// Returns [`NthQualifiedSpell::UnsupportedQualifier`] when the
-/// "the <ordinal> … spell <timing>" shape is present but the qualifier/timing
-/// can't be represented (e.g. "the first kicked spell you cast each turn"), so
-/// the caller declines the static instead of emitting a broad reducer.
-pub(crate) fn parse_nth_qualified_spell_filter(lower: &str) -> NthQualifiedSpell {
-    let Some((ordinal, after_prefix)) = parse_spell_ordinal_prefix(lower) else {
-        return NthQualifiedSpell::NotApplicable;
+/// CR 601.2i: the ordinal counts spells that became cast, from the cast history. A
+/// filter the history can't answer would give a wrong count, so it is refused too.
+pub(crate) fn parse_nth_qualified_spell_filter(subject: &str) -> NthQualifiedSpell {
+    let Ok((post, (ordinal, quality, caster))) = parse_ordinal_cast_head(subject) else {
+        // A head further in means that text before it was not read ("as long as ...,
+        // the first spell you cast"). One inside quotes belongs to a granted ability
+        // (Acolyte of Bahamut), which is parsed on its own.
+        let has_head = |text: &str| {
+            nom_primitives::scan_at_word_boundaries(text, parse_ordinal_cast_head).is_some()
+        };
+        return if has_head(subject) && has_head(&strip_quoted_segments(subject)) {
+            NthQualifiedSpell::UnsupportedQualifier
+        } else {
+            NthQualifiedSpell::NotApplicable
+        };
     };
 
-    // Split the subject at the cast infix that separates the pre-spell
-    // qualifier ("<type> spell") from the post-spell modifier + timing region
-    // ("with {X} in its mana cost each turn cost[s] ..."). CR templating always
-    // places the caster phrase between the spell noun and any post-spell modifier.
-    let Some((pre, post)) = split_first_spell_cast_region(after_prefix) else {
-        return NthQualifiedSpell::NotApplicable;
+    let Some((before_timing, timing, after_timing)) =
+        nom_primitives::scan_preceded(post.trim(), parse_first_spell_timing_phrase)
+    else {
+        return NthQualifiedSpell::UnsupportedQualifier;
     };
-
-    // Scan the post-caster region for the timing phrase. Everything before
-    // it is a leading post-spell modifier ("with {X} in its mana cost"); the
-    // cost-modification verb ("costs {1} less …") follows the timing phrase and
-    // is discarded. The timing phrase — not a " cost" literal — is the anchor,
-    // because " cost" also occurs inside "in its mana cost". A missing timing
-    // phrase means this is some other "the first … you cast" construction, not
-    // the per-turn first-spell cost template.
-    let Some((timing, post_modifier_text)) = split_first_spell_timing(post.trim()) else {
-        return NthQualifiedSpell::NotApplicable;
-    };
-
-    // From here the "the first … spell <timing> costs …" shape is confirmed, so
-    // any failure to represent the qualifier/timing is an UnsupportedQualifier
-    // (decline the whole static), never a silent fall-through to a broad reducer.
 
     // Only the unrestricted ("each turn") and controller-turn ("during each of
     // your turns") windows have a representable `StaticCondition` for a cost
@@ -2696,7 +2692,7 @@ pub(crate) fn parse_nth_qualified_spell_filter(lower: &str) -> NthQualifiedSpell
 
     // Pre-spell type/keyword qualifier (strip a bare trailing "spell" noun so a
     // post-modifier-only subject collapses to no type filter).
-    let pre_trimmed = pre.trim();
+    let pre_trimmed = quality.trim();
     let pre_type = if all_consuming(tag::<_, _, OracleError<'_>>("spell"))
         .parse(pre_trimmed)
         .is_ok()
@@ -2737,9 +2733,14 @@ pub(crate) fn parse_nth_qualified_spell_filter(lower: &str) -> NthQualifiedSpell
         Some(TargetFilter::Typed(
             TypedFilter::card().properties(vec![FilterProp::WasKicked]),
         ))
+    } else if let Some(filter) = parse_shared_spell_subtype(pre_trimmed) {
+        Some(filter)
     } else {
         let (filter, remainder) = parse_type_phrase_folding(pre_type);
-        if remainder.trim().is_empty() && !matches!(filter, TargetFilter::Any) {
+        if remainder.trim().is_empty()
+            && !matches!(filter, TargetFilter::Any)
+            && !spell_subtype_reach_is_unclear(&filter)
+        {
             Some(filter)
         } else {
             // Unrecognized pre-spell qualifier — decline rather than emit a cost
@@ -2748,85 +2749,38 @@ pub(crate) fn parse_nth_qualified_spell_filter(lower: &str) -> NthQualifiedSpell
         }
     };
 
-    // Post-spell modifier ("with {X} in its mana cost", etc.). Empty is allowed
-    // (bare "spell"), but non-empty text that the modifier combinator rejects
-    // means an unsupported qualifier — decline.
-    let post_filter = if post_modifier_text.is_empty() {
-        None
-    } else {
-        match super::oracle_trigger::parse_post_spell_modifier(post_modifier_text) {
-            Some(filter) => Some(filter),
-            None => return NthQualifiedSpell::UnsupportedQualifier,
+    let mut filters = Vec::from_iter(type_filter);
+    for modifier in [before_timing.trim(), after_timing.trim()] {
+        if modifier.is_empty() {
+            continue;
         }
+        let Some(filter) = parse_post_spell_modifier(modifier) else {
+            return NthQualifiedSpell::UnsupportedQualifier;
+        };
+        filters.push(filter);
+    }
+    let filter = match filters.as_slice() {
+        [] => TargetFilter::Typed(TypedFilter::card()),
+        [only] => only.clone(),
+        _ => TargetFilter::And { filters },
     };
-
-    let filter = match (type_filter, post_filter) {
-        (None, None) => TargetFilter::Typed(TypedFilter::card()),
-        (Some(f), None) | (None, Some(f)) => f,
-        (Some(a), Some(b)) => TargetFilter::And {
-            filters: vec![a, b],
-        },
-    };
+    if !spell_history_filter_is_evaluable(&filter) {
+        return NthQualifiedSpell::UnsupportedQualifier;
+    }
     NthQualifiedSpell::Supported {
+        caster,
         filter,
         timing,
         ordinal,
     }
 }
 
-/// CR 601.2f: Audit that a "the <ordinal> … spell <timing> has [keyword]" subject
-/// is FULLY represented by `parse_nth_qualified_spell_filter` — i.e. the text
-/// AFTER the timing phrase is empty.
-///
-/// `parse_nth_qualified_spell_filter` discards everything after the timing
-/// phrase (the cost-modification verb on the cost-reducer path, "costs {1} less
-/// …"). On the keyword-grant path the grant verb was already split off by the
-/// caller, so a clean subject must terminate at the timing phrase. Any trailing
-/// residue means an unrepresentable qualifier sits in the discarded region
-/// (Rain of Riches' "that mana from a Treasure was spent to cast"; TARDIS Bay's
-/// post-timing "with mana value 2 or greater"), so the keyword-grant caller must
-/// decline rather than emit a residue-blind gate.
-///
-/// Lives next to the parser whose discard it audits. Called ONLY from the
-/// keyword-grant arm — the cost-modifier consumer legitimately expects trailing
-/// cost-verb text, so this guard must NOT move into the shared
-/// `parse_nth_qualified_spell_filter`.
-pub(crate) fn nth_qualified_spell_subject_fully_consumed(subject: &str) -> bool {
-    let Some((_ordinal, after_prefix)) = parse_spell_ordinal_prefix(subject) else {
-        return false;
-    };
-    let Some((_, post)) = split_first_spell_cast_region(after_prefix) else {
-        return false;
-    };
-    let Some((_, _, after_timing)) =
-        nom_primitives::scan_preceded(post.trim(), parse_first_spell_timing_phrase)
-    else {
-        return false;
-    };
-    after_timing.trim().is_empty()
-}
-
-fn split_first_spell_cast_region(subject: &str) -> Option<(&str, &str)> {
-    [
-        " you cast ",
-        " your opponents cast ",
-        " opponents cast ",
-        " each opponent casts ",
-    ]
-    .into_iter()
-    .find_map(|phrase| {
-        nom_primitives::split_once_on(subject, phrase)
-            .ok()
-            .map(|(_, split)| split)
-    })
-}
-
 /// CR 601.2 + CR 102.1: Match the timing phrase of a first-qualified-spell
 /// subject at the current position, returning the timing kind. Unlike
-/// `oracle_trigger::parse_timing_tail`, this is NOT `all_consuming` — the
-/// cost-modification verb ("costs {1} less …") follows the timing phrase mid-
-/// string. Longest alternatives are ordered first so "during each of your turns"
-/// wins over "during your turn", and the controller forms over "each turn".
+/// `oracle_trigger::parse_timing_tail`, this is NOT `all_consuming`: a modifier can
+/// follow the timing phrase ("with mana value 2 or greater"). Longest alternatives
+/// are ordered first so "during each of your turns" wins over "during your turn",
+/// and the controller forms over "each turn".
 fn parse_first_spell_timing_phrase(i: &str) -> OracleResult<'_, NthEventTimingKind> {
     alt((
         value(
@@ -2848,15 +2802,6 @@ fn parse_first_spell_timing_phrase(i: &str) -> OracleResult<'_, NthEventTimingKi
         value(NthEventTimingKind::Unrestricted, tag("in a turn")),
     ))
     .parse(i)
-}
-
-/// Isolate the timing phrase of a first-qualified-spell subject from any leading
-/// post-spell modifier. Word-boundary scans for the position where
-/// `parse_first_spell_timing_phrase` matches; text before that is the post-spell
-/// modifier. Returns `None` when no recognized timing phrase is present.
-fn split_first_spell_timing(text: &str) -> Option<(NthEventTimingKind, &str)> {
-    let (before, timing, _) = nom_primitives::scan_preceded(text, parse_first_spell_timing_phrase)?;
-    Some((timing, before.trim_end()))
 }
 
 /// CR 601.2f + CR 107.3: Build the "the <ordinal> qualified spell <timing>" gate.

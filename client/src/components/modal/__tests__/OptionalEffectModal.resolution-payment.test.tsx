@@ -567,3 +567,27 @@ function purposes(n: number) {
     },
   };
 }
+
+it("keeps the payment question of an older save whose wait has no source name", () => {
+  const frame = paymentFrame("Vault");
+  const id = frame.wait.data.source_id;
+  delete frame.wait.data.source_display_name;
+  render(<OptionalEffectModalContent waitingFor={frame.wait} presentation={frame.view} dispatch={dispatch}
+    objects={{ [id]: gameObjectFactory.named(frame.view.source!.name).withId(id).build() }} />);
+  check("Pay {4} to untap Mana Vault?", "Pay {4} to untap Mana Vault", "Don't pay");
+});
+
+it("isolates a payment source from mana symbols and drops it without wait authorization", () => {
+  const frame = paymentFrame("Vault");
+  const name = "Injected{W}";
+  frame.view.source!.name = frame.wait.data.source_display_name = name;
+  const { rerender } = render(prompt(frame));
+  const heading = () => screen.getByRole("heading", { level: 2 });
+  expect(heading().querySelector("bdi")?.textContent).toBe(name);
+  expect(heading().querySelector('img[alt="W"]')).toBeNull();
+  delete frame.wait.data.source_display_name;
+  rerender(prompt(frame));
+  expect(document.body.textContent).not.toContain("Injected");
+  action("Yes");
+  action("No");
+});

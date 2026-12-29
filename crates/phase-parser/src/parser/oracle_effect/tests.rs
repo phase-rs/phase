@@ -20543,14 +20543,14 @@ fn effect_its_controller_manifests_top_card() {
 }
 
 /// The all-player shuffle target normalizer owns the complete parser-marked
-/// hand-to-library wheel chain. It must neither retarget unrelated library
+/// zone-to-library wheel chain. It must neither retarget unrelated library
 /// moves nor overwrite a concrete/anaphoric player target.
 #[test]
-fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
-    fn move_to_library(origin: Zone, target: TargetFilter) -> Effect {
+fn all_player_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
+    fn move_to_library(origin: impl Into<Option<Zone>>, target: TargetFilter) -> Effect {
         Effect::ChangeZoneAll {
             actor: crate::types::ability::LibraryInstructionActor::Controller,
-            origin: Some(origin),
+            origin: origin.into(),
             destination: Zone::Library,
             target,
             enters_under: None,
@@ -20602,24 +20602,25 @@ fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
         }
     ));
 
-    let mut non_hand = all_player_chain(vec![
-        move_to_library(Zone::Graveyard, TargetFilter::Controller),
+    // A move that names no zone isn't part of an ordinary wheel.
+    let mut no_named_zone = all_player_chain(vec![
+        move_to_library(None, TargetFilter::Controller),
         Effect::Shuffle {
             target: TargetFilter::Controller,
         },
     ]);
-    normalize_all_player_library_shuffle_chain(&mut non_hand);
+    normalize_all_player_library_shuffle_chain(&mut no_named_zone);
     assert!(matches!(
-        &*non_hand.effect,
+        &*no_named_zone.effect,
         Effect::ChangeZoneAll {
             target: TargetFilter::Controller,
             ..
         }
     ));
     assert!(matches!(
-        &*non_hand
+        &*no_named_zone
             .sub_ability
-            .expect("shuffle after non-hand move")
+            .expect("shuffle after a move that names no zone")
             .effect,
         Effect::Shuffle {
             target: TargetFilter::Controller,
@@ -20661,6 +20662,12 @@ fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
             target: TargetFilter::Controller,
         },
     ]);
+    // "then draws seven cards" carries the "each player" subject onto the draw.
+    let mut draw = &mut multi_origin_wheel;
+    while let Some(next) = draw.sub_ability.as_deref_mut() {
+        draw = next;
+    }
+    draw.player_scope = Some(PlayerFilter::All);
     normalize_all_player_library_shuffle_chain(&mut multi_origin_wheel);
     assert!(matches!(
         &*multi_origin_wheel.effect,
@@ -22011,6 +22018,105 @@ fn controller_subject_shuffle_up_to_keeps_the_caster_shuffle() {
     }
 }
 
+/// CR 608.2c + CR 701.24d: "each player shuffles their [zones] into their library"
+/// binds every move and the shuffle to the player whose iteration is resolving,
+/// whichever zones it names.
+#[test]
+fn each_player_zone_shuffles_bind_every_step_to_that_player() {
+    for (zones, origins) in [
+        ("their graveyard", [Zone::Graveyard].as_slice()),
+        ("the cards from their graveyard", &[Zone::Graveyard]),
+        ("their hand", &[Zone::Hand]),
+        ("their hand and graveyard", &[Zone::Hand, Zone::Graveyard]),
+        ("their graveyard and hand", &[Zone::Graveyard, Zone::Hand]),
+    ] {
+        let def = parse_effect_chain(
+            &format!("Each player shuffles {zones} into their library."),
+            AbilityKind::Spell,
+        );
+        assert_eq!(def.player_scope, Some(PlayerFilter::All), "{zones}");
+        let mut step = &def;
+        for expected in origins {
+            assert!(
+                matches!(
+                    step.effect.as_ref(),
+                    Effect::ChangeZoneAll {
+                        origin: Some(origin),
+                        destination: Zone::Library,
+                        target: TargetFilter::ScopedPlayer,
+                        library_shuffle: LibraryShuffleMode::TerminalShuffle,
+                        ..
+                    } if origin == expected
+                ),
+                "{zones}: {def:#?}"
+            );
+            step = step.sub_ability.as_deref().expect("the next step");
+        }
+        assert!(
+            matches!(
+                step.effect.as_ref(),
+                Effect::Shuffle {
+                    target: TargetFilter::ScopedPlayer
+                }
+            ),
+            "{zones}: {def:#?}"
+        );
+    }
+}
+
+/// CR 608.2c + CR 109.5: after "each player shuffles their [zones] into their library",
+/// "then draws" is each player's own draw, while "you draw" is the controller's alone.
+#[test]
+fn a_draw_after_an_each_player_shuffle_keeps_its_own_subject() {
+    let each_player = (
+        Some(PlayerFilter::All),
+        SubAbilityLink::ContinuationStep,
+        TargetFilter::ScopedPlayer,
+    );
+    let caster = (
+        None,
+        SubAbilityLink::ContinuationStep,
+        TargetFilter::Controller,
+    );
+    // A separate sentence resolves once, after every player's shuffle.
+    let separate_sentence = (
+        None,
+        SubAbilityLink::SequentialSibling,
+        TargetFilter::ScopedPlayer,
+    );
+    for zones in ["graveyard", "hand", "hand and graveyard"] {
+        for (tail, count, expected) in [
+            (", then draws a card.", 1, &each_player),
+            (", then draws seven cards.", 7, &each_player),
+            (", then you draw a card.", 1, &caster),
+            (", then you draw seven cards.", 7, &caster),
+            (" and you draw a card.", 1, &caster),
+            (". Draw a card.", 1, &separate_sentence),
+            (". You draw a card.", 1, &separate_sentence),
+        ] {
+            let text = format!("Each player shuffles their {zones} into their library{tail}");
+            let def = parse_effect_chain(&text, AbilityKind::Spell);
+            let mut draw = &def;
+            while let Some(next) = draw.sub_ability.as_deref() {
+                draw = next;
+            }
+            let Effect::Draw {
+                count: drawn,
+                target,
+            } = draw.effect.as_ref()
+            else {
+                panic!("{text}: {def:#?}");
+            };
+            assert_eq!(*drawn, QuantityExpr::Fixed { value: count }, "{text}");
+            assert_eq!(
+                (draw.player_scope.clone(), draw.sub_link, target.clone()),
+                *expected,
+                "{text}"
+            );
+        }
+    }
+}
+
 /// CR 115.1 + CR 701.24a + CR 608.2c: whole-graveyard ("their graveyard") and
 /// owner ("its owner shuffles their graveyard") library moves keep their
 /// existing bindings — the sibling mass arm is untouched.
@@ -22051,40 +22157,6 @@ fn mass_and_owner_graveyard_shuffles_keep_their_bindings() {
             })
         ),
         "Gaea's Blessing trigger shuffle must stay on the controller: {gaea:#?}"
-    );
-
-    let nexus = parse_oracle_text(
-        "Each player shuffles their graveyard into their library.",
-        "Mnemonic Nexus",
-        &[],
-        &["Instant".to_string()],
-        &[],
-    );
-    let nexus_root = &nexus.abilities[0];
-    assert_eq!(nexus_root.player_scope, Some(PlayerFilter::All));
-    assert!(
-        matches!(
-            nexus_root.effect.as_ref(),
-            Effect::ChangeZoneAll {
-                origin: Some(Zone::Graveyard),
-                destination: Zone::Library,
-                library_shuffle: LibraryShuffleMode::TerminalShuffle,
-                ..
-            }
-        ),
-        "Mnemonic Nexus must keep one scoped mass move: {nexus:#?}"
-    );
-    assert!(
-        matches!(
-            nexus_root
-                .sub_ability
-                .as_deref()
-                .map(|shuffle| shuffle.effect.as_ref()),
-            Some(Effect::Shuffle {
-                target: TargetFilter::Controller
-            })
-        ),
-        "Mnemonic Nexus shuffle stays scoped, not anchored: {nexus:#?}"
     );
 
     for (card_name, oracle_text, card_type) in [
@@ -23538,9 +23610,9 @@ fn effect_target_creature_gains_keyword_uses_continuous_effect() {
 }
 
 /// Issue #4371 + CR 105.4 + CR 702.16: "gains protection from the color of
-/// your choice" must inject a color `Choose` ahead of the grant so the
-/// granting source carries a `ChosenAttribute::Color` for the layer applier
-/// to bake into `Protection(ChosenColor)`. Without the injected choice the
+/// your choice" must inject a color `Choose` ahead of the grant so the grant
+/// has an answer to latch into `Protection(ChosenColor)` when it is applied.
+/// Without the injected choice the
 /// grant reads a `None` chosen color and protects from nothing (the reported
 /// "doesn't resolve" bug). Mirrors the `try_parse_become_choice` structure.
 #[test]
@@ -29942,11 +30014,8 @@ fn strip_temporal_suffix_next_turns_upkeep() {
     );
 }
 
-/// CR 505.1 + CR 603.7a: "at the beginning of your next main phase" produces
-/// `AtNextPhaseForPlayer` — controller-scoped variant. The `player` field
-/// is a `PlayerId(0)` placeholder rewritten by
-/// `effects::delayed_trigger::resolve` at resolution time. Used by Mana
-/// Sculpt's delayed mana generation.
+/// CR 505.1: "at the beginning of your next main phase" in suffix position (Mana
+/// Sculpt) watches both main phases.
 #[test]
 fn strip_temporal_suffix_your_next_main_phase() {
     let (text, cond) = strip_temporal_suffix(
@@ -29956,14 +30025,9 @@ fn strip_temporal_suffix_your_next_main_phase() {
         text,
         "add an amount of {C} equal to the amount of mana spent to cast that spell"
     );
-    assert_eq!(
-        cond,
-        Some(DelayedTriggerCondition::AtNextPhaseForPlayer {
-            phase: Phase::PreCombatMain,
-            player: crate::types::player::PlayerId(0),
-            gate: crate::types::ability::TurnGate::None,
-            binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
-        })
+    assert_your_next_main_phase(
+        cond.as_ref().expect("a delayed condition"),
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
     );
 }
 
@@ -30138,9 +30202,7 @@ fn strip_temporal_prefix_upkeep() {
     );
 }
 
-/// CR 505.1 + CR 603.7a: "At the beginning of your next main phase, …"
-/// prefix-position form used by Mana Drain. Mirrors the suffix-position
-/// arm in `strip_temporal_suffix`.
+/// CR 505.1: the prefix-position form used by Mana Drain.
 #[test]
 fn strip_temporal_prefix_your_next_main_phase() {
     let (text, cond) = strip_temporal_prefix(
@@ -30150,14 +30212,9 @@ fn strip_temporal_prefix_your_next_main_phase() {
         text,
         "add an amount of {C} equal to that spell's mana value"
     );
-    assert_eq!(
-        cond,
-        Some(DelayedTriggerCondition::AtNextPhaseForPlayer {
-            phase: Phase::PreCombatMain,
-            player: crate::types::player::PlayerId(0),
-            gate: crate::types::ability::TurnGate::None,
-            binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
-        })
+    assert_your_next_main_phase(
+        cond.as_ref().expect("a delayed condition"),
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
     );
 }
 
@@ -30465,7 +30522,7 @@ fn subject_first_multi_untap_chooses_at_resolution() {
 ///   the OUTER level (the Wizard gate evaluates at spell resolution per
 ///   CR 608.2c, not at delayed-trigger firing),
 /// - sub_ability's effect is `CreateDelayedTrigger` with
-///   `AtNextPhaseForPlayer { PreCombatMain, PlayerId(0) /* placeholder */ }`,
+///   a watch on either main phase of `Controller`,
 /// - delayed trigger's inner effect is `Mana { Colorless { count:
 ///   Ref(triggering-spell spent-mana) } }`.
 #[test]
@@ -30521,15 +30578,9 @@ fn mana_sculpt_full_parse_tree() {
             sub.effect
         );
     };
-    assert!(
-        matches!(
-            delayed_cond,
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase: Phase::PreCombatMain,
-                ..
-            }
-        ),
-        "expected AtNextPhaseForPlayer(PreCombatMain), got {delayed_cond:?}"
+    assert_your_next_main_phase(
+        delayed_cond,
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
     );
 
     // Inner delayed effect: Mana(Colorless, Ref(triggering-spell spent-mana)).
@@ -30568,7 +30619,7 @@ fn mana_sculpt_full_parse_tree() {
 /// Asserts:
 /// - primary effect is `Counter` targeting stack spell,
 /// - sub_ability's effect is `CreateDelayedTrigger` with
-///   `AtNextPhaseForPlayer { PreCombatMain, PlayerId(0) /* placeholder */ }`,
+///   a watch on either main phase of `Controller`,
 /// - delayed trigger's inner effect is `Mana { Colorless { count:
 ///   Ref(ObjectManaValue{CostPaidObject}) } }`.
 #[test]
@@ -30598,15 +30649,9 @@ fn mana_drain_full_parse_tree() {
             sub.effect
         );
     };
-    assert!(
-        matches!(
-            delayed_cond,
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase: Phase::PreCombatMain,
-                ..
-            }
-        ),
-        "expected AtNextPhaseForPlayer(PreCombatMain), got {delayed_cond:?}"
+    assert_your_next_main_phase(
+        delayed_cond,
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
     );
 
     // Inner delayed effect: Mana(Colorless, Ref(ObjectManaValue{Demonstrative})).
@@ -34100,7 +34145,7 @@ fn self_disjunctive_delayed_trigger_binds_both_events_and_parent_target() {
     // not prune it before the source's later-turn untap / departure.
     assert_eq!(
         *lifetime,
-        DelayedTriggerLifetime::Persistent,
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
         "open-ended re-entry trigger must be Persistent, not pruned at cleanup"
     );
     assert_eq!(trigger.mode, TriggerMode::Untaps);
@@ -36025,7 +36070,7 @@ fn inline_delayed_head_without_stated_duration_is_persistent() {
         assert_eq!(kind, expect_kind, "{name}");
         assert_eq!(
             condition.one_shot_lifetime(),
-            Some(DelayedTriggerLifetime::Persistent),
+            Some(crate::types::ability::DelayedTriggerLifetime::Persistent),
             "{name}: no stated duration — the trigger waits for its event on any turn"
         );
         let json = serde_json::to_value(condition).expect("condition serializes");
@@ -36381,7 +36426,7 @@ fn self_departure_body_keeps_its_nearer_possessive_antecedent() {
                 condition,
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: TargetFilter::SelfRef,
-                    lifetime: DelayedTriggerLifetime::Persistent,
+                    lifetime: crate::types::ability::DelayedTriggerLifetime::Persistent,
                 }
             ),
             "{text}: got condition {condition:?}"
@@ -36428,7 +36473,7 @@ fn self_departure_pin_preserves_demonstrative_and_disjunctive_cards() {
                 condition,
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: TargetFilter::SelfRef,
-                    lifetime: DelayedTriggerLifetime::Persistent,
+                    lifetime: crate::types::ability::DelayedTriggerLifetime::Persistent,
                 }
             ),
             "{name}: got condition {condition:?}"
@@ -36527,7 +36572,7 @@ fn self_departure_pin_preserves_demonstrative_and_disjunctive_cards() {
             condition,
             DelayedTriggerCondition::WhenNextEvent {
                 or_trigger: Some(_),
-                lifetime: DelayedTriggerLifetime::Persistent,
+                lifetime: crate::types::ability::DelayedTriggerLifetime::Persistent,
                 ..
             }
         ),
@@ -36875,7 +36920,7 @@ fn lagrella_full_oracle_keeps_exile_tracking_entry_controller_and_counter_payloa
                     TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
                 ],
             },
-            lifetime: DelayedTriggerLifetime::Persistent,
+            lifetime: crate::types::ability::DelayedTriggerLifetime::Persistent,
         }
     );
     assert!(matches!(
@@ -59137,6 +59182,117 @@ fn one_sided_fight_guard_skips_pronoun_only_rider() {
 }
 
 // ── RevealUntil tests ──
+
+#[test]
+fn reveal_until_inline_delivery_binds_each_exiled_creature() {
+    let spell = parse_effect_chain(
+        "Exile any number of target creatures controlled by different players. For each creature exiled this way, its controller reveals cards from the top of their library until they reveal a creature card, puts that card onto the battlefield, then puts the rest on the bottom of their library in a random order.",
+        AbilityKind::Spell,
+    );
+    let reveal = spell.sub_ability.as_deref().expect("repeat after exile");
+    assert_eq!(reveal.repeat_timing, RepeatForTiming::SimultaneousInstances);
+    assert!(matches!(
+        reveal.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::FilteredTrackedSetSize {
+                caused_by: Some(ThisWayCause::Exiled),
+                ..
+            }
+        })
+    ));
+    assert!(matches!(
+        &*reveal.effect,
+        Effect::RevealUntil {
+            player: TargetFilter::ParentTargetController,
+            filter: TargetFilter::Typed(typed),
+            count: QuantityExpr::Fixed { value: 1 },
+            kept_destination: Zone::Battlefield,
+            rest_destination: Zone::Library,
+            rest_order: DigRestOrder::Random,
+            ..
+        } if typed.type_filters == [TypeFilter::Creature] && typed.properties.is_empty()
+    ));
+    assert!(reveal.sub_ability.is_none());
+    assert!(reveal.effect.target_filter().is_none());
+    assert_eq!(
+        crate::types::ability::effect_parent_ref_slots(&reveal.effect),
+        [&TargetFilter::ParentTargetController]
+    );
+}
+
+#[test]
+fn reveal_until_inline_imperative_uses_the_same_destinations() {
+    let text = "reveal cards from the top of your library until you reveal an artifact card, then put that card onto the battlefield, then put the rest into your graveyard.";
+    let clause =
+        try_parse_reveal_until(TextPair::new(text, text), TargetFilter::Controller).unwrap();
+    assert!(matches!(
+        &clause.effect,
+        Effect::RevealUntil {
+            player: TargetFilter::Controller,
+            kept_destination: Zone::Battlefield,
+            rest_destination: Zone::Graveyard,
+            rest_order: DigRestOrder::Preserve,
+            ..
+        }
+    ));
+    assert!(crate::types::ability::effect_parent_ref_slots(&clause.effect).is_empty());
+}
+
+#[test]
+fn chaotic_transformation_keeps_an_explicit_shuffle_gap() {
+    let spell = parse_effect_chain(
+        "Exile up to one target artifact, up to one target creature, up to one target enchantment, up to one target planeswalker, and/or up to one target land. For each permanent exiled this way, its controller reveals cards from the top of their library until they reveal a card that shares a card type with it, puts that card onto the battlefield, then shuffles.",
+        AbilityKind::Spell,
+    );
+    let mut last = &spell;
+    while let Some(next) = last.sub_ability.as_deref() {
+        last = next;
+    }
+    assert!(matches!(
+        &*last.effect,
+        Effect::Unimplemented { name, .. } if name == "unconsumed_reveal_until_tail"
+    ));
+}
+
+#[test]
+fn reveal_until_inline_tail_requires_both_complete_instructions() {
+    for tail in [
+        "puts that card onto the battlefield, then shuffles",
+        "puts that card onto the battlefield, then puts the rest on the bottom of their library in a random order, then draws a card",
+        "deals damage to target player or planeswalker",
+        "a player draws a card",
+    ] {
+        let text = format!("Reveal cards from the top of your library until you reveal a creature card, {tail}.");
+        let lower = text.to_lowercase();
+        let clause = try_parse_reveal_until(TextPair::new(&text, &lower), TargetFilter::Controller)
+            .expect("active reveal");
+        assert_eq!(
+            clause.effect,
+            Effect::unimplemented("unconsumed_reveal_until_tail", text)
+        );
+    }
+}
+
+#[test]
+fn reveal_until_active_commas_keep_filter_lists_and_counts() {
+    for phrase in [
+        "a doctor card, a card with doctor's companion, or a vehicle card",
+        "a nonlegendary, nonland card with mana value 3 or less",
+        "an instant, sorcery, or enchantment card with converted mana cost less than the number of eyestalk counters on ~",
+        "two creature cards",
+    ] {
+        let text = format!("reveal cards from the top of your library until you reveal {phrase}.");
+        let clause = try_parse_reveal_until(TextPair::new(&text, &text), TargetFilter::Controller)
+            .expect("active reveal");
+        let (words, expected_count) = parse_reveal_until_count(phrase).unwrap();
+        let (_, words) = parse_reveal_until_active_filter_text(words).unwrap();
+        assert!(matches!(
+            clause.effect,
+            Effect::RevealUntil { filter, count, .. }
+                if filter == build_reveal_until_filter(words) && count == expected_count
+        ));
+    }
+}
 
 #[test]
 fn reveal_until_creature_to_hand_rest_to_library() {
@@ -82729,10 +82885,10 @@ fn ents_fury_power_gate_binds_to_the_gated_target() {
     );
 }
 
-/// CR 508.1c + CR 611.2c: Teyo, Geometric Tactician's [−2] must lower to a
-/// duration-bound grant of the `AttackOnlyNeighbor` static onto the source,
-/// ending at the controller's next turn. Reverting the temporary-grant arm
-/// leaves this as `Effect::Unimplemented`, failing the `GenericEffect` match.
+/// CR 508.1c + CR 611.2a: Teyo, Geometric Tactician's [−2] must lower to a
+/// duration-bound grant of the `AttackOnlyNeighbor` static, ending at the
+/// controller's next turn. Reverting the temporary-grant arm leaves this as
+/// `Effect::Unimplemented`, failing the `GenericEffect` match.
 #[test]
 fn teyo_minus_two_grants_temporary_attack_only_neighbor() {
     let effect = parse_effect(
@@ -83494,7 +83650,7 @@ fn ogre_geargrabber_lose_control_binds_the_stolen_equipment() {
     };
     assert_eq!(
         *lifetime,
-        DelayedTriggerLifetime::Persistent,
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
         "no stated duration: the watch waits for the next loss of control (CR 603.7b)"
     );
     assert_eq!(
@@ -104854,11 +105010,12 @@ fn scoped_reveal_from_it_choice_by_scoped_player_declines_to_a_gap() {
         // Reach-guard: the `FromIt` arm claims the consumer text, so the gate —
         // not a missed arm — produced the decline.
         assert!(matches!(
-            super::sequence::parse_followup_continuation_ast_with_search_destination(
+            super::sequence::parse_followup_continuation_ast_with_provenance(
                 consumer,
                 &root.effect,
                 &mut ParseContext::default(),
                 false,
+                None,
             ),
             Some(ContinuationAst::RevealHandFilter {
                 binding: RevealChoiceBinding::FromIt,
@@ -104997,11 +105154,12 @@ fn assert_consumer_is_a_gap(root: &AbilityDefinition, gap: &str, consumer: &str)
 /// reveal, so the binder or the actor gate — not a missed arm — decided.
 fn assert_revealed_this_way_arm_claims(root: &AbilityDefinition, consumer: &str) {
     assert!(matches!(
-        super::sequence::parse_followup_continuation_ast_with_search_destination(
+        super::sequence::parse_followup_continuation_ast_with_provenance(
             consumer,
             &root.effect,
             &mut ParseContext::default(),
             false,
+            None,
         ),
         Some(ContinuationAst::RevealHandFilter {
             binding: RevealChoiceBinding::RevealedThisWay,
@@ -124203,7 +124361,7 @@ fn teyo_grant_has_resolution_origin() {
     assert_eq!(grants.len(), 1);
     for (target, definition) in grants {
         assert!(matches!(definition.mode, StaticMode::AttackOnlyNeighbor));
-        assert_eq!(*target, Some(TargetFilter::SelfRef));
+        assert_eq!(*target, None);
         assert_eq!(definition.origin, DefinitionOrigin::Resolution);
     }
 }
@@ -124960,6 +125118,72 @@ fn parsed_sacrifice_selections(
         });
     }
     sacrifices
+}
+
+#[test]
+fn token_attack_requirement_shape() {
+    use crate::types::keywords::Keyword;
+    for (name, ty, text, count, keyword, duration, haste) in [
+        ("Furygale Flocking", "Sorcery", "This spell costs {1} less to cast for each instant and sorcery card in your graveyard.\nFor each opponent, create two 3/3 blue and red Elemental creature tokens with flying that attack that opponent this turn if able. They gain haste until end of turn.", 2, Some(Keyword::Flying), Duration::UntilEndOfTurn, Some(Duration::UntilEndOfTurn)),
+        ("City of the Daleks", "Plane", "Whenever you attack, target opponent loses X life, where X is the number of artifacts you control.\nWhenever chaos ensues, for each opponent, you create a 3/3 black Dalek artifact creature token with menace that attacks that opponent this turn if able. Those tokens gain haste. Sacrifice them at the beginning of the next end step.", 1, Some(Keyword::Menace), Duration::UntilEndOfTurn, Some(Duration::Permanent)),
+        ("For Each of You, a Gift", "Scheme", "When you set this scheme in motion, for each opponent, create a 3/3 black Horror creature token that attacks that player each combat if able.", 1, None, Duration::Permanent, None),
+        ("Rotted Ones, Lay Siege", "Scheme", "When you set this scheme in motion, for each opponent, create a 2/2 black Zombie creature token that attacks that player each combat if able.", 1, None, Duration::Permanent, None),
+    ] {
+        let face = parse_named_face(text, name, &[ty]);
+        // "If able" is the requirement itself, not a dropped condition.
+        assert!(face.parse_warnings.is_empty(), "{name}: {:?}", face.parse_warnings);
+        let def = face
+            .abilities
+            .iter()
+            .chain(face.triggers.iter().filter_map(|tr| tr.execute.as_deref()))
+            .find(|def| matches!(*def.effect, Effect::Token { .. }))
+            .expect(name);
+        let Effect::Token {
+            count: actual,
+            keywords,
+            attack_requirement: Some(req),
+            enters_attacking: false,
+            ..
+        } = &*def.effect else {
+            panic!("{name}: {:?}", def.effect)
+        };
+        assert_eq!(*actual, QuantityExpr::Fixed { value: count });
+        assert_eq!(req.defenders, PlayerFilter::Opponent);
+        assert_eq!(req.duration, duration);
+        assert!(def.repeat_for.is_none());
+        assert_eq!(keywords.as_slice(), keyword.as_slice());
+        if let Some(window) = haste {
+            let grant = def.sub_ability.as_deref().expect(name);
+            assert!(super::lower::effect_targets_last_created(&grant.effect));
+            let Effect::GenericEffect { static_abilities, duration, .. } = &*grant.effect else {
+                panic!("{name}: expected a collective grant")
+            };
+            assert_eq!(*duration, Some(window));
+            assert!(static_abilities.iter().any(|s| s.modifications.iter().any(|m| {
+                matches!(m, ContinuousModification::AddKeyword { keyword: Keyword::Haste })
+            })));
+        } else {
+            assert!(def.sub_ability.is_none());
+        }
+    }
+}
+
+#[test]
+fn unbound_or_incomplete_token_attack_is_a_gap() {
+    // Synthetic variations of Rotted Ones, Lay Siege.
+    for text in [
+        "Create a 2/2 black Zombie creature token that attacks that player each combat if able.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player next week if able.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player this turn if able twice more.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player each combat if able. Draw a card.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(
+            matches!(*def.effect, Effect::Unimplemented { .. }),
+            "{text}: {:?}",
+            def.effect
+        );
+    }
 }
 
 #[test]
@@ -133155,6 +133379,100 @@ fn targeted_tap_and_for_each_sacrifice_keep_their_readings() {
         ),
         "{sacrifice:#?}"
     );
+}
+
+/// CR 608.2c: in Pygmy Hippo "at the beginning of your next main phase this
+/// turn" follows "and", so it times only "you add", not the no-combat-damage
+/// instruction before it.
+#[test]
+fn pygmy_hippo_next_main_phase_does_not_delay_no_combat_damage() {
+    let parsed = parse_oracle_text(
+        "Whenever this creature attacks and isn't blocked, you may have defending player activate a mana ability of each land they control and lose all unspent mana. If you do, this creature assigns no combat damage this turn and at the beginning of your next main phase this turn, you add an amount of {C} equal to the amount of mana that player lost this way.",
+        "Pygmy Hippo",
+        &[],
+        &["Creature".to_string()],
+        &["Hippo".to_string()],
+    );
+    let mut effects = Vec::new();
+    let mut pending: Vec<_> = parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .collect();
+    while let Some(def) = pending.pop() {
+        effects.push(def.effect.as_ref());
+        pending.extend(def.sub_ability.as_deref());
+        pending.extend(def.else_ability.as_deref());
+    }
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::GenericEffect { static_abilities, .. }
+                if static_abilities.iter().any(|s| {
+                    s.mode == crate::types::statics::StaticMode::AssignNoCombatDamage
+                })
+        )),
+        "{effects:?}"
+    );
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Unimplemented { description: Some(text), .. }
+                if text.contains("add an amount of {C}")
+        )),
+        "{effects:?}"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::CreateDelayedTrigger { .. })),
+        "{effects:?}"
+    );
+}
+
+/// CR 505.1 + CR 505.1a: both main phases are watched for the ability's controller.
+fn assert_your_next_main_phase(
+    condition: &DelayedTriggerCondition,
+    expected: crate::types::ability::DelayedTriggerLifetime,
+) {
+    let DelayedTriggerCondition::WhenNextEvent {
+        trigger,
+        or_trigger: Some(or_trigger),
+        lifetime,
+    } = condition
+    else {
+        panic!("expected a two-phase WhenNextEvent, got {condition:?}");
+    };
+    assert_eq!(*lifetime, expected);
+    for (watch, phase) in [
+        (trigger, Phase::PreCombatMain),
+        (or_trigger, Phase::PostCombatMain),
+    ] {
+        assert_eq!(watch.mode, crate::types::triggers::TriggerMode::Phase);
+        assert_eq!(watch.phase, Some(phase));
+        assert_eq!(watch.valid_target, Some(TargetFilter::Controller));
+    }
+}
+
+/// CR 603.7b: "this turn" is a stated duration (Conduit of Emrakul).
+#[test]
+fn your_next_main_phase_this_turn_is_bounded_to_the_turn() {
+    let (text, cond) =
+        strip_temporal_suffix("add {C}{C} at the beginning of your next main phase this turn");
+    assert_eq!(text, "add {C}{C}");
+    assert_your_next_main_phase(
+        cond.as_ref().expect("a delayed condition"),
+        crate::types::ability::DelayedTriggerLifetime::ThisTurn,
+    );
+}
+
+/// CR 505.1a: "your next first main phase" (Plasm Capture) is the precombat main
+/// only, so it must not take the either-main-phase reading.
+#[test]
+fn your_next_first_main_phase_is_not_either_main_phase() {
+    let text =
+        "at the beginning of your next first main phase, add x mana in any combination of colors";
+    assert_eq!(strip_temporal_prefix(text), (text, None));
 }
 
 /// CR 701.20a + CR 700.6 + CR 608.2c: Jhoira, Weatherlight Corsair reveals

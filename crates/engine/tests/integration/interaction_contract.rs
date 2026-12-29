@@ -3829,9 +3829,8 @@ fn loop_shortcut_number_schema_accepts_a_fixed_count_above_one() {
 ///   exercised on both sides.
 fn preview_period_delta() -> engine::analysis::resource::ResourceVector {
     let mut delta = engine::analysis::resource::ResourceVector::default();
-    // `MANA_INDEX` is `[W, U, B, R, G, C]`.
-    delta.mana[0] = 1;
-    delta.mana[1] = 2;
+    delta.mana.insert((P0, ManaType::White), 1);
+    delta.mana.insert((P0, ManaType::Blue), 2);
     delta.life.insert(P1, -2);
     delta.tokens_created.insert(P0, 4);
     delta
@@ -4037,7 +4036,7 @@ fn loop_shortcut_preview_states_the_finished_magnitude_for_the_declared_count() 
         delta
             .axis_components()
             .iter()
-            .filter(|(axis, _)| matches!(axis, ResourceAxis::Mana(_)))
+            .filter(|(axis, _)| matches!(axis, ResourceAxis::Mana(..)))
             .count(),
         2,
         "reach-guard: the period moves TWO mana axes, so the single `Mana` entry expected \
@@ -4073,11 +4072,11 @@ fn loop_shortcut_preview_states_the_finished_magnitude_for_the_declared_count() 
     assert_eq!(
         three.entries,
         vec![
-            preview_entry(InteractionShortcutPreviewFamily::Mana, None, 9),
+            preview_entry(InteractionShortcutPreviewFamily::Mana, Some(P0.0), 9),
             preview_entry(InteractionShortcutPreviewFamily::Life, Some(P1.0), -6),
             preview_entry(InteractionShortcutPreviewFamily::Tokens, None, 12),
         ],
-        "CR 733.2a: three repetitions of (+1W +2U, P1 -2 life, +4 tokens) finish at +9 mana, \
+        "CR 733.2a: three repetitions of (+1W +2U, P1 -2 life, +4 tokens) finish at P0 +9 mana, \
          P1 at -6 life, +12 tokens"
     );
 
@@ -4086,7 +4085,7 @@ fn loop_shortcut_preview_states_the_finished_magnitude_for_the_declared_count() 
     assert_eq!(
         five.entries,
         vec![
-            preview_entry(InteractionShortcutPreviewFamily::Mana, None, 15),
+            preview_entry(InteractionShortcutPreviewFamily::Mana, Some(P0.0), 15),
             preview_entry(InteractionShortcutPreviewFamily::Life, Some(P1.0), -10),
             preview_entry(InteractionShortcutPreviewFamily::Tokens, None, 20),
         ],
@@ -4137,8 +4136,8 @@ fn loop_shortcut_preview_is_absent_without_both_a_period_and_a_finite_count() {
     // ── A period whose every family nets to zero (one W gained and one W spent) states
     //    nothing, and is dropped rather than published as a row of zeroes.
     let mut inert = engine::analysis::resource::ResourceVector::default();
-    inert.mana[0] = 1;
-    inert.mana[5] = -1;
+    inert.mana.insert((P0, ManaType::White), 1);
+    inert.mana.insert((P0, ManaType::Colorless), -1);
     assert_eq!(
         inert.axis_components().len(),
         2,
