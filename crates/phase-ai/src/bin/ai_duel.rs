@@ -10,9 +10,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::deck_loading::{
-    load_and_hydrate_decks, resolve_deck_list, DeckList, DeckPayload, PlayerDeckPayload,
+    load_and_hydrate_decks, resolve_deck_list, DeckList, DeckPayload, PlayerDeckList,
+    PlayerDeckPayload,
 };
-use engine::types::format::{FormatConfig, GameFormat};
+use engine::game::deck_validation::validate_player_deck_for_format;
+use engine::types::format::{FormatConfig, FormatTopology, GameFormat};
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::log::{GameLogEntry, LogCategory, LogSegment};
 use engine::types::player::PlayerId;
@@ -31,7 +33,7 @@ use phase_ai::duel_suite::run::{
 };
 use phase_ai::duel_suite::{all_matchups, find_matchup};
 use phase_ai::harness_combo_table;
-use phase_ai::pod::feed::load_commander_decks;
+use phase_ai::pod::feed::{load_commander_decks, FeedDeck};
 pub use phase_ai::pod::StopReason;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -51,8 +53,9 @@ const DEFAULT_GAME_TIMEOUT: Duration = Duration::from_secs(300);
 /// hundred times that on one turn is a loop, not a slow turn.
 const DUEL_STALL_ACTIONS: usize = 40_000;
 
-/// Seats in a 1v1 Commander run. `FormatConfig::commander()` declares
-/// `min_players: 2`, so two seats is a configuration the engine already supports.
+/// Seats in a 1v1 Commander-variant run. Whether the selected `--format` admits
+/// two seats is checked by `validate_format_for_mode` through
+/// `FormatConfig::validate_for_player_count`.
 const DUEL_SEATS: u8 = 2;
 
 /// Actions the next driver step may take: the step size, clamped to whatever the
@@ -158,8 +161,6 @@ fn main() {
             .as_millis() as u64
     });
 
-    let format = cli.format.clone().unwrap_or_else(FormatConfig::commander);
-
     match cli.mode {
         Mode::ListMatchups => {
             unreachable!("--list-matchups returns before the card database is loaded")
@@ -192,7 +193,7 @@ fn main() {
                     cards_root: &path,
                     feed: &cli.feed,
                     combos: &combos,
-                    format: &format,
+                    requested_format: cli.format.as_ref(),
                     games_per_seat: games,
                     base_seed,
                     candidate_difficulty: cli.difficulty,
@@ -220,7 +221,7 @@ fn main() {
                     cards_root: &path,
                     feed: &cli.feed,
                     combos: &combos,
-                    format: &format,
+                    requested_format: cli.format.as_ref(),
                     p0: &p0,
                     p1: &p1,
                     games: cli.games.unwrap_or(4),
@@ -441,9 +442,51 @@ fn validate_format_for_mode(mode: Mode, format: Option<&FormatConfig>) -> Result
             );
         }
     };
+    // Both modes score each seat as an independent player: the suite's win rate
+    // and elimination order, and the duel's head-to-head tally. A team format
+    // (shared life and loss, CR 810.8a) or a one-vs-many format (an archenemy
+    // whose life and role differ by seat, CR 904) would make those numbers mean
+    // something else, so only free-for-all seating is a valid request here.
+    match config.topology() {
+        FormatTopology::IndividualSeats => {}
+        FormatTopology::FixedTeams { .. } | FormatTopology::OneVsMany { .. } => {
+            return Err(format!(
+                "--format {} seats teams or one-vs-many; the Commander modes measure \
+                 free-for-all seats",
+                config.format
+            ));
+        }
+    }
     config
         .validate_for_player_count(seats)
         .map_err(|error| format!("--format {}: {error}", config.format))
+}
+
+/// The format a Commander run plays: the requested `--format`, else Commander.
+fn played_format(requested: Option<&FormatConfig>) -> FormatConfig {
+    requested.cloned().unwrap_or_else(FormatConfig::commander)
+}
+
+/// Checks one deck against an explicitly requested format through the engine's
+/// game-creation gate (`validate_player_deck_for_format`): deck size (CR 903.5a
+/// for Commander's 100, CR 903.12d for Brawl's 60), legality, and commander
+/// eligibility. A requested format is enforced so a `--format Brawl` run cannot
+/// quietly play 100-card Commander decks under Brawl's rules.
+fn check_deck_for_format(
+    db: &CardDatabase,
+    format: &FormatConfig,
+    label: &str,
+    deck: &PlayerDeckList,
+    seats: u8,
+) -> Result<(), String> {
+    validate_player_deck_for_format(db, deck.clone(), &[], format, None, usize::from(seats))
+        .map_err(|reasons| {
+            format!(
+                "{label}: refused by {}: {}",
+                format.format,
+                reasons.join("; ")
+            )
+        })
 }
 
 /// Records the requested mode, refusing a second, different mode flag.
@@ -757,7 +800,9 @@ struct CommanderSuiteOptions<'a> {
     cards_root: &'a std::path::Path,
     feed: &'a str,
     combos: &'a ComboTable,
-    format: &'a FormatConfig,
+    /// `--format`, when given. A requested format is played and enforced on
+    /// the decks; `None` keeps the historical, unvalidated Commander run.
+    requested_format: Option<&'a FormatConfig>,
     games_per_seat: usize,
     base_seed: u64,
     candidate_difficulty: AiDifficulty,
@@ -768,17 +813,33 @@ struct CommanderSuiteOptions<'a> {
 
 fn run_commander_suite(db: &CardDatabase, options: CommanderSuiteOptions<'_>) {
     let seats = usize::from(COMMANDER_SUITE_SEATS);
-    let (feed_decks, skipped) =
-        load_commander_decks(db, options.cards_root, options.feed, Some(seats)).unwrap_or_else(
+    let format = played_format(options.requested_format);
+    // An enforced format may refuse feed decks, so the loader cannot stop at
+    // the first `seats` it resolves; without one, keep the historical early stop.
+    let load_limit = options.requested_format.map_or(Some(seats), |_| None);
+    let (feed_decks, mut skipped) =
+        load_commander_decks(db, options.cards_root, options.feed, load_limit).unwrap_or_else(
             |error| {
                 eprintln!("{error}");
                 std::process::exit(1);
             },
         );
+    let mut deck_lists = Vec::new();
+    for FeedDeck { label, list } in feed_decks {
+        if deck_lists.len() == seats {
+            break;
+        }
+        let verdict = options.requested_format.map(|requested| {
+            check_deck_for_format(db, requested, &label, &list, COMMANDER_SUITE_SEATS)
+        });
+        match verdict {
+            Some(Err(reason)) => skipped.push(reason),
+            Some(Ok(())) | None => deck_lists.push(list),
+        }
+    }
     for message in skipped {
         eprintln!("Skipping {message}");
     }
-    let deck_lists: Vec<_> = feed_decks.into_iter().map(|deck| deck.list).collect();
     if deck_lists.len() < seats {
         eprintln!(
             "Commander suite needs at least {seats} resolvable decks, found {}",
@@ -810,7 +871,7 @@ fn run_commander_suite(db: &CardDatabase, options: CommanderSuiteOptions<'_>) {
             let result = run_commander_game(CommanderGameOptions {
                 db,
                 payload: &payload,
-                format: options.format,
+                format: &format,
                 seed,
                 candidate,
                 candidate_difficulty: options.candidate_difficulty,
@@ -827,6 +888,7 @@ fn run_commander_suite(db: &CardDatabase, options: CommanderSuiteOptions<'_>) {
             all_games.push(serde_json::json!({
                 "candidate_seat": candidate.0,
                 "seed": seed,
+                "format": result.format.to_string(),
                 "winner": result.outcome.winner().map(|p| p.0),
                 "completed": result.outcome.completed(),
                 "stop_reason": result.outcome.stop_reason().map(StopReason::label),
@@ -862,7 +924,8 @@ fn run_commander_suite(db: &CardDatabase, options: CommanderSuiteOptions<'_>) {
     let report = serde_json::json!({
         "schema_version": 1,
         "mode": "commander_suite",
-        "format": options.format.format.to_string(),
+        "format": format.format.to_string(),
+        "decks_validated": options.requested_format.is_some(),
         "feed": options.feed,
         "candidate_difficulty": format!("{:?}", options.candidate_difficulty),
         "baseline_difficulty": format!("{:?}", options.baseline_difficulty),
@@ -1123,6 +1186,9 @@ struct CommanderGameResult {
     turns: u32,
     candidate_survival_turn: u32,
     candidate_elimination_order: u8,
+    /// The format the engine actually played (its `format_config`), so each
+    /// report row records what ran rather than what was asked for.
+    format: GameFormat,
 }
 
 /// Builds the Commander-variant `GameState` both of this binary's Commander paths play.
@@ -1320,6 +1386,7 @@ fn run_commander_game(options: CommanderGameOptions<'_>) -> CommanderGameResult 
         turns: state.turn_number,
         candidate_survival_turn: ledger.survival_turn(candidate, state.turn_number),
         candidate_elimination_order: ledger.elimination_order(candidate),
+        format: state.format_config.format,
     }
 }
 
@@ -1366,7 +1433,9 @@ struct CommanderDuelOptions<'a> {
     cards_root: &'a std::path::Path,
     feed: &'a str,
     combos: &'a ComboTable,
-    format: &'a FormatConfig,
+    /// `--format`, when given. A requested format is played and enforced on
+    /// both named decks; `None` keeps the historical, unvalidated Commander run.
+    requested_format: Option<&'a FormatConfig>,
     p0: &'a str,
     p1: &'a str,
     games: usize,
@@ -1532,7 +1601,8 @@ fn build_duel_report(
     serde_json::json!({
         "schema_version": 1,
         "mode": "commander_duel",
-        "format": options.format.format.to_string(),
+        "format": played_format(options.requested_format).format.to_string(),
+        "decks_validated": options.requested_format.is_some(),
         "feed": options.feed,
         "p0": options.p0,
         "p1": options.p1,
@@ -1595,6 +1665,15 @@ fn run_commander_duel(db: &CardDatabase, options: CommanderDuelOptions<'_>) {
         );
         std::process::exit(1);
     };
+    if let Some(requested) = options.requested_format {
+        for (name, deck) in [(options.p0, &deck0), (options.p1, &deck1)] {
+            if let Err(reason) = check_deck_for_format(db, requested, name, deck, DUEL_SEATS) {
+                eprintln!("{reason}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let format = played_format(options.requested_format);
 
     let mut tally = DuelTally::default();
     let mut rows = Vec::new();
@@ -1623,7 +1702,7 @@ fn run_commander_duel(db: &CardDatabase, options: CommanderDuelOptions<'_>) {
         let result = run_commander_game(CommanderGameOptions {
             db,
             payload: &payload,
-            format: options.format,
+            format: &format,
             seed,
             candidate: deck0_seat,
             candidate_difficulty: options.difficulty,
@@ -1645,6 +1724,7 @@ fn run_commander_duel(db: &CardDatabase, options: CommanderDuelOptions<'_>) {
             "completed": result.outcome.completed(),
             "stop_reason": stop_reason.map(StopReason::label),
             "turns": result.turns,
+            "format": result.format.to_string(),
         }));
         eprintln!(
             "  game {game_idx}: {} (turns={}, on_play={on_play}){}",
@@ -2026,13 +2106,11 @@ mod tests {
         baseline_difficulty: AiDifficulty,
         combos: &'a ComboTable,
     ) -> CommanderDuelOptions<'a> {
-        static COMMANDER: std::sync::LazyLock<FormatConfig> =
-            std::sync::LazyLock::new(FormatConfig::commander);
         CommanderDuelOptions {
             cards_root: std::path::Path::new("."),
             feed: "feeds/test.json",
             combos,
-            format: &COMMANDER,
+            requested_format: None,
             p0,
             p1,
             games: 2,
@@ -2049,7 +2127,8 @@ mod tests {
 
     /// `--format` resolves through the engine's own format authority, so the
     /// config a duel plays is exactly `FormatConfig::for_format`'s — including
-    /// Brawl's 25 life and absent commander-damage loss (CR 903.12h).
+    /// two-player Brawl's 25 life (CR 903.12f) and absent commander-damage loss
+    /// (CR 903.12h).
     #[test]
     fn format_selects_the_engines_config_for_a_commander_variant() {
         let cli = parse_cli(&args(&["--commander-1v1", "--format", "HistoricBrawl"]))
@@ -2090,6 +2169,80 @@ mod tests {
         assert!(parse_cli(&args(&["--commander-suite", "--format", "Commander"])).is_ok());
     }
 
+    /// Team and one-vs-many Commander variants pass the seat check but would
+    /// change what the suite's per-seat numbers mean, so they are refused.
+    #[test]
+    fn format_refuses_team_and_one_vs_many_commander_variants() {
+        for format in ["TwoHeadedGiantCommander", "ArchenemyCommander"] {
+            let err = parse_cli(&args(&["--commander-suite", "--format", format]))
+                .expect_err("not free-for-all seating");
+            assert!(err.contains("free-for-all"), "{format}: {err}");
+        }
+    }
+
+    /// A requested format is enforced on the decks: the fixture's 11-card deck
+    /// is refused by Brawl (CR 903.12d: exactly 60) and by Commander
+    /// (CR 903.5a: exactly 100), with the engine validator's reason attached.
+    #[test]
+    fn a_requested_format_refuses_decks_it_does_not_admit() {
+        let db = fixture_db();
+        let deck = PlayerDeckList {
+            main_deck: vec!["Test Land".to_string(); 10],
+            commander: vec!["Test Commander".to_string()],
+            ..Default::default()
+        };
+        let err = check_deck_for_format(&db, &FormatConfig::brawl(), "Test", &deck, DUEL_SEATS)
+            .expect_err("11 cards is not a Brawl deck");
+        assert!(err.starts_with("Test: refused by Brawl: "), "{err}");
+        assert!(
+            check_deck_for_format(&db, &FormatConfig::commander(), "Test", &deck, DUEL_SEATS)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_duel_report_names_a_requested_format() {
+        let combos = ComboTable::default();
+        let brawl = FormatConfig::brawl();
+        let mut options = duel_options(
+            "deck0",
+            "deck1",
+            AiDifficulty::Medium,
+            AiDifficulty::Medium,
+            &combos,
+        );
+        options.requested_format = Some(&brawl);
+        let report = build_duel_report(&options, DuelTally::default(), Vec::new());
+        assert_eq!(report["format"], "Brawl");
+        assert_eq!(report["decks_validated"], true);
+    }
+
+    /// The game a Commander run plays reports the format the engine actually
+    /// ran, so removing the threading into `build_commander_state` fails here.
+    #[test]
+    fn a_commander_game_plays_the_format_it_is_given() {
+        let db = fixture_db();
+        let payload = fixture_duel_payload(&db);
+        let format = FormatConfig::historic_brawl();
+        let result = run_commander_game(CommanderGameOptions {
+            db: &db,
+            payload: &payload,
+            format: &format,
+            seed: 42,
+            candidate: PlayerId(0),
+            candidate_difficulty: AiDifficulty::VeryEasy,
+            baseline_difficulty: AiDifficulty::VeryEasy,
+            players: DUEL_SEATS,
+            budget: GameBudget {
+                max_actions: 2_000,
+                wall: None,
+                stall_actions: None,
+            },
+            trace: None,
+        });
+        assert_eq!(result.format, GameFormat::HistoricBrawl);
+    }
+
     #[test]
     fn format_is_refused_by_modes_that_never_read_it() {
         for mode in ["--suite", "--list-matchups"] {
@@ -2100,9 +2253,9 @@ mod tests {
         assert!(err.contains("--format applies only"), "{err}");
     }
 
-    /// The selected format reaches the game the duel plays: CR 103.4 starting
-    /// life comes from the format (Brawl 25, Commander 40), with no Brawl
-    /// commander-damage threshold (CR 903.12h).
+    /// The selected format reaches the game the duel plays: starting life comes
+    /// from the format (CR 103.4 + CR 903.12f: two-player Brawl 25; Commander
+    /// 40), with no Brawl commander-damage threshold (CR 903.12h).
     #[test]
     fn commander_setup_uses_the_selected_format() {
         let db = fixture_db();
@@ -2212,6 +2365,8 @@ mod tests {
 
         assert_eq!(report["candidate_difficulty"], "Hard");
         assert_eq!(report["baseline_difficulty"], "Easy");
+        assert_eq!(report["format"], "Commander");
+        assert_eq!(report["decks_validated"], false);
         assert!(
             report.get("difficulty").is_none(),
             "one ambiguous `difficulty` field must not survive beside the two \
