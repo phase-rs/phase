@@ -429,6 +429,8 @@ enum GrantedEtbKeyword {
 }
 
 impl GrantedEtbKeyword {
+    const ALL: [Self; 2] = [Self::Sunburst, Self::Bloodthirst];
+
     fn from_index(index: u64) -> Option<Self> {
         match index {
             GRANTED_SUNBURST_INDEX => Some(Self::Sunburst),
@@ -14007,6 +14009,55 @@ pub(crate) fn draw_instruction_may_be_replaced(state: &GameState) -> bool {
             .any(admits_instruction)
 }
 
+/// CR 614.12: entry filters depend on prospective characteristics. Without
+/// projecting the entrant, rule out every watcher of the move before filtering.
+/// An effect on a permanent's own entry affects only that permanent, so those
+/// count only on the entrant.
+pub(crate) fn graveyard_return_may_be_replaced(
+    state: &GameState,
+    proposal: &ProposedEvent,
+) -> bool {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        to: Zone::Battlefield,
+        ..
+    } = proposal
+    else {
+        return !find_applicable_replacements(state, proposal, replacement_registry()).is_empty();
+    };
+    let watches_entry = |def: &ReplacementDefinition| {
+        matches!(
+            def.event,
+            ReplacementEvent::ChangeZone | ReplacementEvent::Moved
+        ) && def
+            .destination_zone
+            .is_none_or(|zone| zone == Zone::Battlefield)
+    };
+    if super::functioning_abilities::active_replacements(state).any(|(_, source, def)| {
+        watches_entry(def)
+            && def.valid_card != Some(TargetFilter::SelfRef)
+            && super::functioning_abilities::replacement_functions_in_zone(source, def)
+    }) || state.pending_damage_replacements.iter().any(watches_entry)
+        || super::zone_pipeline::entry_counter_statics(state)
+            .next()
+            .is_some()
+        || state.objects.get(object_id).is_some_and(|entrant| {
+            entrant
+                .replacement_definitions
+                .iter_all()
+                .chain(entrant.base_replacement_definitions.iter())
+                .any(watches_entry)
+        })
+    {
+        return true;
+    }
+    // Granted keywords add entry replacements that no definition records.
+    let live = super::off_zone_characteristics::effective_off_zone_keywords(state, *object_id);
+    GrantedEtbKeyword::ALL
+        .into_iter()
+        .any(|kw| !granted_etb_replacement_definitions(state, *object_id, kw, &live).is_empty())
+}
+
 /// CR 614.1c + CR 614.12: whether `def` is an object's own "As [this] enters,
 /// roll …" replacement: an entry replacement of the object itself whose
 /// instructions roll dice (Neverwinter Hydra, Hydradoodle, Hammer Jammer, Jumbo
@@ -15919,7 +15970,7 @@ fn find_applicable_replacements_for_batch(
             // computed at most ONCE (lazily, so an all-applied event pays nothing),
             // then shared by every family instead of being re-swept per family.
             let mut live_keywords: Option<Vec<crate::types::keywords::Keyword>> = None;
-            for kw in [GrantedEtbKeyword::Sunburst, GrantedEtbKeyword::Bloodthirst] {
+            for kw in GrantedEtbKeyword::ALL {
                 let rid = granted_etb_keyword_replacement_id(*object_id, kw);
                 if event.already_applied(&rid) {
                     continue;
