@@ -373,6 +373,12 @@ impl Forecast<'_> {
         if apply_interaction_for_simulation(&mut next, actor, actor, action.clone()).is_err() {
             return Some(None);
         }
+        #[cfg(test)]
+        if let Some(entry) = tests::CAPTURED_RETURN.take() {
+            assert_eq!(next.stack.len(), 1);
+            assert_eq!(entry.source_id, land);
+            next.stack[0] = *entry;
+        }
         for _ in 0..2 {
             if self.deadline.expired() {
                 return None;
@@ -482,6 +488,12 @@ mod tests {
         scenario_db::GameScenarioDbExt,
     };
 
+    // Replace only the snapshot-bearing stack entry after a real simulation.
+    // All forecast acceptance, authentication and outlook logic stays live.
+    thread_local! {
+        pub(super) static CAPTURED_RETURN: std::cell::RefCell<Option<Box<crate::types::game_state::StackEntry>>> = const {std::cell::RefCell::new(None)};
+    }
+
     #[test]
     fn sole_return_authenticates_the_entered_snapshot() {
         use crate::types::{ability::TriggerDefinitionOccurrenceRef, game_state::StackEntryKind};
@@ -511,7 +523,11 @@ mod tests {
                     ..Default::default()
                 }
             );
+            let original = st.clone();
+            assert_eq!(analysis.lands.len(), 1);
             let facts = analysis.lands[0].as_ref().unwrap();
+            assert_eq!(facts.land, land);
+            assert_eq!(facts.tapped_left_behind, Some(0));
             assert_eq!(facts.entry, EtbTapState::Tapped);
             assert_eq!(facts.enabled_now, Some(vec![]));
             let reference = facts.sole_return_trigger.as_ref().unwrap();
@@ -523,18 +539,19 @@ mod tests {
             .unwrap();
             let st = r.state();
             assert_eq!(sole_return(st, P0, land).as_ref(), Some(reference));
-            let mut entry = st.stack.front().unwrap().clone();
-            let lookup = |e: &crate::types::game_state::StackEntry, limit| {
-                super::super::land_return::return_occurrence(e, P0, land, limit).cloned()
-            };
-            assert_eq!(lookup(&entry, 1).as_ref(), Some(reference));
-            assert_eq!(lookup(&entry, 0), None);
-            // Structural boundary only. Keep the real occurrence last, then
-            // exceed the independent snapshot budget by one definition.
-            let StackEntryKind::TriggeredAbility { ability, .. } = &mut entry.kind else {
+            let mut stale = st.clone();
+            stale.objects.get_mut(&land).unwrap().incarnation += 1;
+            assert!(!reference.source.is_current(&stale));
+            assert_eq!(sole_return(&stale, P0, land), None);
+
+            let mut successor = st.clone();
+            let StackEntryKind::TriggeredAbility { ability, .. } =
+                &mut successor.stack.get_mut(0).unwrap().kind
+            else {
                 panic!()
             };
             let entries = &mut ability.trigger_source.as_mut().unwrap().trigger_entries;
+            assert_eq!(entries.len(), 1);
             let mut different = entries[0].clone();
             let TriggerDefinitionOccurrenceRef::Printed { printed_index, .. } =
                 &mut different.occurrence
@@ -543,24 +560,55 @@ mod tests {
             };
             *printed_index += 1;
             entries.splice(0..0, std::iter::repeat_n(different.clone(), 127));
+            assert_eq!(entries.len(), 128);
             assert_eq!(
                 entries
                     .iter()
                     .position(|e| e.occurrence == reference.occurrence),
                 Some(127)
             );
-            assert_eq!(lookup(&entry, 128).as_ref(), Some(reference));
-            let StackEntryKind::TriggeredAbility { ability, .. } = &mut entry.kind else {
-                panic!()
-            };
-            ability
-                .trigger_source
-                .as_mut()
-                .unwrap()
-                .trigger_entries
-                .push(different);
-            assert_eq!(lookup(&entry, 128), None);
-            assert_eq!(lookup(&entry, 129).as_ref(), Some(reference));
+            for size in [128, 129] {
+                if size == 129 {
+                    let StackEntryKind::TriggeredAbility { ability, .. } =
+                        &mut successor.stack.get_mut(0).unwrap().kind
+                    else {
+                        panic!()
+                    };
+                    let entries = &mut ability.trigger_source.as_mut().unwrap().trigger_entries;
+                    entries.push(different.clone());
+                    assert_eq!(entries.len(), 129);
+                }
+                let expected = (size == 128).then_some(reference);
+                assert_eq!(sole_return(&successor, P0, land).as_ref(), expected);
+                let entry = successor.stack.front().unwrap();
+                assert_eq!(
+                    super::super::land_return::return_occurrence(entry, P0, land, size),
+                    Some(reference)
+                );
+                CAPTURED_RETURN.set(Some(Box::new(entry.clone())));
+                let bounded = analyze_land_plays(
+                    &original,
+                    P0,
+                    &candidate_actions(&original),
+                    LandAnalysisLimits {
+                        max_lands: 7,
+                        max_spell_sources: 16,
+                    },
+                    Deadline::none(),
+                )
+                .unwrap();
+                assert!(CAPTURED_RETURN.take().is_none());
+                assert_eq!(bounded.work, analysis.work);
+                assert_eq!(bounded.lands.len(), 1);
+                let slot = bounded.lands[0]
+                    .as_ref()
+                    .expect("budget refusal must preserve the supported slot");
+                assert_eq!(slot.land, land);
+                assert_eq!(slot.entry, facts.entry);
+                assert_eq!(slot.enabled_now, facts.enabled_now);
+                assert_eq!(slot.tapped_left_behind, facts.tapped_left_behind);
+                assert_eq!(slot.sole_return_trigger.as_ref(), expected);
+            }
         }
     }
 

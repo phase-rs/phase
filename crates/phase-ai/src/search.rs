@@ -34020,6 +34020,8 @@ mod land_root_tests {
                 candidates: vec![],
             };
             let (forward, reverse) = retained_ordinals(&original.candidates, land);
+            assert_eq!(reverse.len() + 1, original.candidates.len());
+            assert!(!reverse.is_empty());
             for (j, &i) in reverse.iter().enumerate() {
                 assert_eq!(forward[i], Some(j));
                 compact.candidates.push(original.candidates[i].clone());
@@ -34050,6 +34052,9 @@ mod land_root_tests {
             };
             let full = gate(&original);
             let reduced = gate(&compact);
+            assert!(reduced
+                .iter()
+                .any(|g| g.candidate.action == GameAction::PassPriority));
             assert_eq!(full.len(), reduced.len() + 1);
             for g in &reduced {
                 let i = reverse[g.source_index];
@@ -34128,6 +34133,127 @@ mod land_root_tests {
 
     const CHAMBER: &str = "Simic Growth Chamber";
     const ELVES: &str = "Llanowar Elves";
+
+    #[test]
+    fn timing_simple_scoring_references() {
+        for (field, hand) in [
+            (vec!["Forest"], vec![CHAMBER, ELVES]),
+            (vec!["Mountain"; 2], vec![CHAMBER, "Final Fortune"]),
+            (vec!["Mountain"; 3], vec![CHAMBER, "Stone Rain"]),
+            (vec!["Forest"], vec![CHAMBER, "Island", ELVES]),
+            (vec!["Forest"], vec![CHAMBER, ELVES, "Elvish Spirit Guide"]),
+            (vec!["Forest", "Evolving Wilds"], vec![CHAMBER, ELVES]),
+            (vec!["Forest"; 2], vec![CHAMBER, ELVES, ELVES]),
+        ] {
+            let mut s = GameScenario::new_n_player(2, 42);
+            s.at_phase(Phase::PreCombatMain);
+            for name in field {
+                s.add_real_card(P0, name, Zone::Battlefield, db());
+            }
+            let ids: Vec<_> = hand
+                .iter()
+                .map(|name| s.add_real_card(P0, name, Zone::Hand, db()))
+                .collect();
+            s.add_real_card(P0, "Island", Zone::Library, db());
+            for p in [P0, PlayerId(1)] {
+                for _ in 0..10 {
+                    s.add_real_card(p, "Shivan Dragon", Zone::Library, db());
+                }
+            }
+            let r = s.build();
+            let st = r.state();
+            let original = issue_chooser_contract(st, P0);
+            let (_, reverse) = retained_ordinals(&original.candidates, ids[0]);
+            assert_eq!(reverse.len() + 1, original.candidates.len());
+            let mut compact = original.clone();
+            compact.candidates = reverse
+                .iter()
+                .map(|&i| original.candidates[i].clone())
+                .collect();
+            assert!(compact
+                .candidates
+                .iter()
+                .any(|row| matches!(row.action, GameAction::CastSpell { .. })));
+            for enabled in [true, false] {
+                let mut cfg = create_config_for_players(AiDifficulty::Hard, Platform::Native, 2)
+                    .into_measurement(42);
+                cfg.search.enabled = enabled;
+                let score = |contract| {
+                    let mut root = RootScoringContext::default();
+                    TIMING_JOINS.set(Some(vec![]));
+                    let scores = score_candidates_core_for_root(
+                        &RootPriorityDomain::new(st, P0),
+                        &cfg,
+                        &AiSession::arc_from_game(st),
+                        None,
+                        &mut root,
+                        RootReuse::FromChooser {
+                            contract,
+                            priority_shortcut: RootPriorityShortcut::Recompute,
+                        },
+                        RootScoringPass::new(PromptAnswerValidation::EachCandidate),
+                    );
+                    (scores, root, TIMING_JOINS.take().unwrap())
+                };
+                let (expected, reference, rows) = score(&compact);
+                let (scores, root, joins) = score(&original);
+                assert_eq!(
+                    root.held_lands.unwrap().0,
+                    [(ids[0], st.objects[&ids[0]].card_id)]
+                );
+                assert!(reference.held_lands.unwrap().0.is_empty());
+                assert!(!expected.is_empty());
+                assert_eq!(scores, expected);
+                assert_eq!(scores, score_candidates(st, P0, &cfg));
+                assert_eq!(
+                    scores,
+                    score_candidates_with_session(st, P0, &cfg, &AiSession::arc_from_game(st))
+                );
+                assert_eq!(root.land_selection, LandSelection::Ordinary);
+                assert_eq!(root.land_selection, reference.land_selection);
+                assert_eq!(root.accepted_depths, reference.accepted_depths);
+                if hand[1] == "Island" {
+                    assert_eq!(
+                        scores,
+                        [(
+                            GameAction::PlayLand {
+                                object_id: ids[1],
+                                card_id: st.objects[&ids[1]].card_id
+                            },
+                            1.
+                        )]
+                    );
+                }
+                if !enabled || hand[1] == "Island" {
+                    assert!(joins.is_empty() && rows.is_empty() && root.accepted_depths.is_empty());
+                    continue;
+                }
+                assert!(matches!(root.accepted_depths.as_slice(), [Some(_)]));
+                assert_eq!(joins.len(), rows.len());
+                assert!(!rows.is_empty());
+                for (actual, expected) in joins.iter().zip(&rows) {
+                    let j = expected.gated.source_index;
+                    assert_eq!(expected.prepared.source_index, j);
+                    assert!(association_matches(
+                        &reverse,
+                        j,
+                        actual.gated.source_index,
+                        actual.prepared.source_index
+                    ));
+                    assert_eq!(actual.gated.penalty, expected.gated.penalty);
+                    for row in [actual, expected] {
+                        assert_eq!(row.gated.candidate.action, compact.candidates[j].action);
+                        assert_eq!(row.prepared.candidate.action, row.gated.candidate.action);
+                        assert!(
+                            row.prepared.payment_successor.is_none()
+                                && row.prepared.payment_step.is_none()
+                                && row.prepared.payment_trace.is_none()
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn timing_does_not_restrict_planner_successors() {
@@ -34260,7 +34386,9 @@ mod land_root_tests {
             assert_eq!(LAND_ANALYSES.get(), analyses);
             let w = TIMING_WORK.take();
             let pact = TIMING_PACT_WORK.get().1;
+            assert!(w.issued > 0 && w.membership > 0);
             let forecast = LAND_WORK.get().unwrap_or_default();
+            assert_eq!(forecast.entry_simulations as usize, analyses * lands.len());
             let snapshots =
                 (forecast.entry_simulations + forecast.continuation_submissions) as usize;
             let definitions = w.definitions + 2 * pact + 128 * snapshots;
@@ -34644,7 +34772,9 @@ mod land_root_tests {
             let cfg = create_config_for_players(AiDifficulty::Hard, Platform::Native, 2);
             let mut root = RootScoringContext::default();
             let measurement = cfg.clone().into_measurement(42);
+            TIMING_JOINS.set(Some(Vec::new()));
             let scores = score(&measurement, &mut root);
+            let joins = TIMING_JOINS.take().unwrap();
             let tied = LandKey {
                 tapped_left_behind: Reverse(2),
                 ..UNKNOWN_T
@@ -34737,6 +34867,33 @@ mod land_root_tests {
                 &services,
                 measurement.search.max_branching as usize,
             );
+            let contract = issue_chooser_contract(st, P0);
+            let (_, reverse) = retained_ordinals(&contract.candidates, held);
+            assert_eq!(reverse.len() + 1, contract.candidates.len());
+            assert_eq!(reverse.len(), ctx.candidates.len());
+            assert_eq!(gated.len(), joins.len());
+            assert!(!joins.is_empty());
+            for expected in &gated {
+                let j = expected.source_index;
+                let actual = joins
+                    .iter()
+                    .find(|row| row.gated.source_index == reverse[j])
+                    .unwrap();
+                assert!(association_matches(
+                    &reverse,
+                    j,
+                    actual.gated.source_index,
+                    actual.prepared.source_index
+                ));
+                assert_eq!(actual.gated.penalty, expected.penalty);
+                assert_eq!(actual.gated.candidate.action, expected.candidate.action);
+                assert_eq!(actual.prepared.candidate.action, ctx.candidates[j].action);
+                assert!(
+                    actual.prepared.payment_successor.is_none()
+                        && actual.prepared.payment_step.is_none()
+                        && actual.prepared.payment_trace.is_none()
+                );
+            }
             let result = run_iterative_deepening(
                 st,
                 ranked,
@@ -34747,6 +34904,90 @@ mod land_root_tests {
             .unwrap();
             assert_eq!(result.scores, scores);
             assert_eq!(root.accepted_depths, [result.accepted_depth]);
+            assert_eq!(scores, score_candidates(st, P0, &measurement));
+            assert_eq!(
+                scores,
+                score_candidates_with_session(st, P0, &measurement, &AiSession::arc_from_game(st))
+            );
+            let selection = sweep
+                .land_preference
+                .as_ref()
+                .map_or(LandSelection::Ordinary, |preference| {
+                    LandSelection::PreferHighest(preference.ranked_lands())
+                });
+            assert_eq!(selection, root.land_selection);
+            let mut ordered = result.scores;
+            ordered.sort_by(|l, r| l.0.cmp_stable(&r.0));
+            let position = |id| {
+                ordered.iter().position(|(action,_)|matches!(action,GameAction::PlayLand{object_id,..} if *object_id==id)).unwrap()
+            };
+            let (left, right) = (position(a), position(b));
+            if alternative == "Mountain" {
+                assert!(ordered[left].1 > ordered[right].1);
+            } else {
+                // The Guildgate and Bluff keys tie, but the complete scores do not.
+                assert!(ordered[left].1 < ordered[right].1);
+            }
+            // Find a real draw of each land without querying the production chooser.
+            for target in [left, right] {
+                let (seed, mut reference_rng, sampled) = (0..4096)
+                    .find_map(|seed| {
+                        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+                        let sampled =
+                            softmax_select_index_with(&ordered, measurement.temperature, || {
+                                SelectionDraw::default().uniform(&mut rng)
+                            })
+                            .unwrap();
+                        (sampled == target).then_some((seed, rng, sampled))
+                    })
+                    .expect("each offered land must have a reachable draw");
+                let selected = preferred_land_index(&ordered, sampled, &selection);
+                let expected = if alternative == "Mountain" {
+                    left
+                } else if alternative == "Island" {
+                    sampled
+                } else {
+                    right
+                };
+                assert_eq!(selected, expected);
+                let chosen = ordered[selected].0.clone();
+                let receipt = crate::decision_receipt::chooser_receipt(
+                    &contract,
+                    &ordered,
+                    sampled,
+                    selected,
+                    &selection,
+                    measurement.temperature,
+                    chosen.clone(),
+                );
+                let mut rng = ChaCha20Rng::seed_from_u64(seed);
+                let mut plain = rng.clone();
+                let observed = choose_action_with_session_diagnostic(
+                    st,
+                    &measurement,
+                    &mut rng,
+                    &AiSession::arc_from_game(st),
+                    &contract,
+                );
+                assert_eq!(observed.action, Some(chosen));
+                assert_eq!(
+                    serde_json::to_vec(&observed.receipt.unwrap()).unwrap(),
+                    serde_json::to_vec(&receipt).unwrap()
+                );
+                assert_eq!(
+                    choose_action_with_issued_contract(
+                        st,
+                        &measurement,
+                        &mut plain,
+                        &AiSession::arc_from_game(st),
+                        &contract
+                    ),
+                    observed.action
+                );
+                let next = reference_rng.next_u64();
+                assert_eq!((rng.next_u64(), plain.next_u64()), (next, next));
+                eprintln!("{alternative} seed={seed} sampled={sampled} selected={selected}");
+            }
             if alternative == "Mountain" {
                 let mut late = RootScoringContext {
                     before_rung: Some(Deadline::after(0)),
@@ -34767,7 +35008,7 @@ mod land_root_tests {
         s.at_phase(Phase::PreCombatMain);
         s.add_real_card(P0, "Forest", Zone::Battlefield, db());
         s.add_real_card(P1, "Ankh of Mishra", Zone::Battlefield, db());
-        let [ch, island, _] =
+        let [ch, island, elves] =
             [CHAMBER, "Island", ELVES].map(|n| s.add_real_card(P0, n, Zone::Hand, db()));
         let r = s.build();
         let st = r.state();
@@ -34779,8 +35020,14 @@ mod land_root_tests {
             let output = score_candidates_for_parallel_worker(st, P0, &cfg, None);
             let before = TIMING_BEAM.take().unwrap();
             assert_eq!(land_ids(&before), [ch, island]);
-            assert!(matches!(before[0], GameAction::CastSpell { .. }));
-            assert_eq!(output.len().min(1), usize::from(width > 0));
+            assert!(
+                matches!(before[0], GameAction::CastSpell { object_id,.. } if object_id==elves)
+            );
+            if width == 0 {
+                assert!(output.is_empty());
+            } else {
+                assert!(output.iter().any(|(a, _)| a == &before[0]));
+            }
             assert_eq!(
                 output
                     .iter()
