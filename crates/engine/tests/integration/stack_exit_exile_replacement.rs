@@ -371,15 +371,28 @@ fn self_shuffling_spell_given_flashback_is_exiled() {
     }
 }
 
+/// How `kess_bolt` casts the Bolt from the graveyard.
+#[derive(Clone, Copy)]
+enum BoltCast {
+    Kess,
+    KessWithFlashbackAvailable,
+    FlashbackWithKessAvailable,
+}
+
 fn kess_bolt(
     counter: Option<&str>,
     redirect: Option<&str>,
-    permission: Option<CastingVariant>,
+    cast: BoltCast,
 ) -> (GameRunner, ObjectId, Option<ObjectId>) {
     let mut scenario = board();
     let spell = scenario.add_real_card(P0, "Lightning Bolt", Zone::Graveyard, db());
     let kess = scenario.add_real_card(P0, KESS, Zone::Battlefield, db());
-    let grant = permission.map(|_| scenario.add_real_card(P0, "Past in Flames", Zone::Hand, db()));
+    let grant = match cast {
+        BoltCast::Kess => None,
+        BoltCast::KessWithFlashbackAvailable | BoltCast::FlashbackWithKessAvailable => {
+            Some(scenario.add_real_card(P0, "Past in Flames", Zone::Hand, db()))
+        }
+    };
     let counter = counter.map(|name| scenario.add_real_card(P1, name, Zone::Hand, db()));
     let redirect = redirect.map(|name| scenario.add_real_card(P1, name, Zone::Battlefield, db()));
     let mut runner = start(scenario);
@@ -387,9 +400,9 @@ fn kess_bolt(
         runner.cast(grant).commit();
         runner.resolve_top();
     }
-    let variant = match permission {
-        Some(CastingVariant::Flashback) => CastingVariant::Flashback,
-        _ => kess_variant(kess),
+    let variant = match cast {
+        BoltCast::Kess | BoltCast::KessWithFlashbackAvailable => kess_variant(kess),
+        BoltCast::FlashbackWithKessAvailable => CastingVariant::Flashback,
     };
     runner
         .cast(spell)
@@ -408,7 +421,7 @@ fn kess_rider_only_replaces_the_graveyard() {
         ("Memory Lapse", Zone::Library),
         ("Counterspell", Zone::Exile),
     ] {
-        let (mut runner, spell, _) = kess_bolt(Some(counter), None, None);
+        let (mut runner, spell, _) = kess_bolt(Some(counter), None, BoltCast::Kess);
         assert!(countered(&resolve(&mut runner), spell));
         assert_eq!(zone(&runner, spell), destination);
         if destination == Zone::Library {
@@ -716,7 +729,7 @@ fn bounced_and_tucked_flashback_spells_are_exiled() {
 
 #[test]
 fn kess_rider_competes_with_dauthi() {
-    let (mut runner, spell, dauthi) = kess_bolt(None, Some(DAUTHI), None);
+    let (mut runner, spell, dauthi) = kess_bolt(None, Some(DAUTHI), BoltCast::Kess);
     runner.resolve_top();
     assert_eq!(runner.life(P1), 17);
     both_dauthi_choices(runner, spell, dauthi.unwrap());
@@ -763,10 +776,10 @@ fn paid_buyback_and_kess_offer_both_destinations() {
 #[test]
 fn the_selected_permission_decides_the_rule() {
     for (permission, end) in [
-        (CastingVariant::Normal, Zone::Library),
-        (CastingVariant::Flashback, Zone::Exile),
+        (BoltCast::KessWithFlashbackAvailable, Zone::Library),
+        (BoltCast::FlashbackWithKessAvailable, Zone::Exile),
     ] {
-        let (mut runner, spell, _) = kess_bolt(Some("Memory Lapse"), None, Some(permission));
+        let (mut runner, spell, _) = kess_bolt(Some("Memory Lapse"), None, permission);
         assert!(countered(&resolve(&mut runner), spell));
         assert_eq!(zone(&runner, spell), end);
         if end == Zone::Library {
@@ -1206,7 +1219,7 @@ fn older_recordings_are_refused_when_a_graveyard_spell_changes_destination() {
     assert_eq!(recording.runner.life(P1), 15);
     recording.check(spell, Zone::Exile, Some(1));
 
-    let (runner, spell, _) = kess_bolt(Some("Memory Lapse"), None, None);
+    let (runner, spell, _) = kess_bolt(Some("Memory Lapse"), None, BoltCast::Kess);
     let mut recording = ExitRecording::new(runner);
     assert!(countered(&recording.resolve(), spell));
     assert_eq!(recording.runner.state().library_of(P0)[0], spell);
