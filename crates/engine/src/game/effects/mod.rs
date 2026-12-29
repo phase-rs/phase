@@ -26294,10 +26294,10 @@ pub(crate) fn controller_for_relative_filter(
     }
 }
 
-/// CR 108.3 + CR 400.3 + CR 608.2c: the owner of a source object incarnation.
-/// Reads the live object first, then its LKI snapshot. The single lookup for
-/// every `PlayerFilter::SourceOwner` arm: a later change to how the source's
-/// owner is read happens here, not at each call site.
+/// CR 108.3 + CR 608.2h: the owner of a source object. Reads the live object
+/// first, then its last known information. The shared lookup for the
+/// player-matching `PlayerFilter::SourceOwner` arms; the trigger-condition arm
+/// reads its `TriggerSourceContext` instead.
 pub(crate) fn source_owner_of(state: &GameState, source_id: ObjectId) -> Option<PlayerId> {
     state
         .objects
