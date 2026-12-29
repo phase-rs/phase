@@ -61,12 +61,6 @@ const bears = (id: number) => gameObjectFactory.withId(id).inHand().named("Grizz
   mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
   display_visible_to_viewer: true, entered_battlefield_turn: null,
 });
-const battlefieldBears = (id: number, owner: number, enteredBattlefieldTurn: number) =>
-  gameObjectFactory.withId(id).onBattlefield().named("Grizzly Bears").creature(2, 2).colored("Green").ownedBy(owner).build({
-    card_id: REVEALED, card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
-    mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
-    display_visible_to_viewer: true, entered_battlefield_turn: enteredBattlefieldTurn,
-  });
 
 /** Seat 0 holds two private cards and one public one, seat 1 a private one. Each seat sees its own. */
 function setHands(gameMode: GameMode, seat: 0 | 1 = 0) {
@@ -120,7 +114,6 @@ function handProjection(snapshot: HandProjection) {
 
 const drawerPromptTypes = [
   "TargetSelection", "TriggerTargetSelection", "ChooseXValue", "PayAmountChoice",
-  "DeclareAttackers",
 ] as const;
 
 type DrawerPrompt = {
@@ -128,23 +121,7 @@ type DrawerPrompt = {
   permanents: GameObject[];
   currentTriggerEvent?: GameEvent;
   life?: number;
-  stateOverrides?: Partial<GameState>;
 };
-
-function combatState(): NonNullable<GameState["combat"]> {
-  return {
-    attackers: [],
-    blocker_assignments: {},
-    blocker_to_attacker: {},
-    blockers_declared_by: [],
-    pending_blocker_declaration_events: [],
-    damage_assignments: {},
-    first_strike_done: false,
-    damage_step_index: null,
-    pending_damage: [],
-    regular_damage_done: false,
-  };
-}
 
 function drawerPrompt(type: typeof drawerPromptTypes[number], viewer: "spectate" | 0 | 1): DrawerPrompt {
   const source = gameObjectFactory.withId(601).ownedBy(1);
@@ -200,6 +177,7 @@ function drawerPrompt(type: typeof drawerPromptTypes[number], viewer: "spectate"
       return {
         waitingFor: chooseXValueWaitingForFactory.forPlayer(1).withData({
           min: 0, max: viewer === 1 ? 5 : 0, pending_cast: { ...pending, cost: xCost, activation_residual: "XMana" },
+          has_pending_cast: true,
         }).build(),
         permanents: [candelabra, ...lands],
       };
@@ -218,31 +196,6 @@ function drawerPrompt(type: typeof drawerPromptTypes[number], viewer: "spectate"
         currentTriggerEvent: { type: "LifeChanged", data: { player_id: 1, amount: 3 } },
       };
     }
-    case "DeclareAttackers": {
-      const attacker = battlefieldBears(604, 1, 8);
-      return {
-        waitingFor: {
-          type: "DeclareAttackers",
-          data: {
-            player: 1,
-            valid_attacker_ids: [attacker.id],
-            declarer_valid_attacker_ids: [attacker.id],
-            valid_attacker_ids_by_owner: { "1": [attacker.id] },
-            valid_attack_targets: [{ type: "Player", data: 0 }],
-            valid_attack_targets_by_attacker: { [String(attacker.id)]: [{ type: "Player", data: 0 }] },
-            attacker_constraints: {},
-          },
-        },
-        permanents: [attacker, ...lands],
-        stateOverrides: {
-          active_player: 1,
-          priority_player: 1,
-          phase: "DeclareAttackers",
-          combat: combatState(),
-          derived: { unique_authorized_submitter: 1 },
-        },
-      };
-    }
   }
 }
 
@@ -250,7 +203,7 @@ function deliverPrompt(
   type: typeof drawerPromptTypes[number],
   viewer: "spectate" | 0 | 1,
 ) {
-  const { waitingFor, permanents, currentTriggerEvent, life, stateOverrides } = drawerPrompt(type, viewer);
+  const { waitingFor, permanents, currentTriggerEvent, life } = drawerPrompt(type, viewer);
   const extras = currentTriggerEvent ? { current_trigger_event: currentTriggerEvent } : {};
   const playerExtras = life === undefined ? {} : { life, life_gained_this_turn: 3 };
   act(() => useGameStore.setState((s) => ({
@@ -270,7 +223,6 @@ function deliverPrompt(
         ...Object.fromEntries(permanents.map((card) => [card.id, { ...card, display_visible_to_viewer: true }])),
       },
       next_object_id: 615,
-      ...stateOverrides,
     } as GameState),
   })));
 }

@@ -42,7 +42,7 @@ import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/us
 import { useCanActivateCompanion, useHandArea, type HandAreaSection } from "../../hooks/useHandArea.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
-import type { CardPrinting, CompanionInfo, GameObject, ManaCost, ObjectId, WaitingFor } from "../../adapter/types.ts";
+import type { CardPrinting, CompanionInfo, GameObject, ManaCost, ObjectId } from "../../adapter/types.ts";
 import {
   collectObjectActions,
   isPlayOrCastAction,
@@ -68,17 +68,6 @@ import {
 // organizer's filter memo with a fresh `{}` each render.
 const EMPTY_OBJECTS: Record<string, GameObject> = {};
 const EMPTY_STORM_COUNTS: Record<string, number> = {};
-
-// These prompts are answered on the board the drawer covers.
-const BOARD_ANSWERED_PROMPTS: Partial<Record<WaitingFor["type"], true>> = {
-  TargetSelection: true,
-  TriggerTargetSelection: true,
-  EquipTarget: true,
-  DeclareAttackers: true,
-  DeclareBlockers: true,
-  ChooseXValue: true,
-  PayAmountChoice: true,
-};
 
 interface MobileHandDrawerProps {
   interactionDisabled?: boolean;
@@ -202,8 +191,10 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     if (useGameStore.getState().gameMode === "spectate") return;
     if (
       canActForWaitingState
-      && waitingForType !== undefined
-      && BOARD_ANSWERED_PROMPTS[waitingForType]
+      && (waitingForType === "TargetSelection"
+        || waitingForType === "TriggerTargetSelection"
+        || waitingForType === "ChooseXValue"
+        || waitingForType === "PayAmountChoice")
     ) {
       setOpen(false);
     }
