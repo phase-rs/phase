@@ -180,7 +180,7 @@ impl ReversedCast {
 /// Casts this turn by seat, types and name; activations by seat and source name, with no types.
 type Plays = BTreeMap<(PlayerId, Vec<CoreType>, String), u32>;
 
-/// Two repetitions the engine may need to offer the loop again, one the play itself may add.
+/// Leaves room for the engine's next offer and for what the play itself adds.
 const REPETITIONS_AFTER_A_PLAY: i64 = 3;
 
 /// A loop `seat` declared, and per axis it raises the level it reaches and one repetition's gain.
