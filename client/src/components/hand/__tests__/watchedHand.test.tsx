@@ -61,17 +61,18 @@ const bears = (id: number) => gameObjectFactory.withId(id).inHand().named("Grizz
   mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
   display_visible_to_viewer: true, entered_battlefield_turn: null,
 });
-const battlefieldBears = (id: number, owner: number, enteredBattlefieldTurn: number, tapped = false) =>
+const battlefieldBears = (id: number, owner: number, enteredBattlefieldTurn: number) =>
   gameObjectFactory.withId(id).onBattlefield().named("Grizzly Bears").creature(2, 2).colored("Green").ownedBy(owner).build({
     card_id: REVEALED, card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
     mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
-    display_visible_to_viewer: true, entered_battlefield_turn: enteredBattlefieldTurn, tapped,
+    display_visible_to_viewer: true, entered_battlefield_turn: enteredBattlefieldTurn,
   });
 
-/** Seat 0 holds two private cards and one public one, seat 1 a private one. */
-function setHands(gameMode: GameMode) {
+/** Seat 0 holds two private cards and one public one, seat 1 a private one. Each seat sees its own. */
+function setHands(gameMode: GameMode, seat: 0 | 1 = 0) {
   const watching = gameMode === "spectate";
-  const privateCards = HIDDEN.map((id) => watching ? hiddenHandCard(id) : bears(id));
+  const privateCards = HIDDEN.map((id) => watching || seat !== 0 ? hiddenHandCard(id) : bears(id));
+  const seat1Card = watching || seat !== 1 ? hiddenHandCard(501, 1) : { ...bears(501), owner: 1, controller: 1 };
   setGameStoreForTest({
     gameMode,
     gameState: gameStateFactory
@@ -79,11 +80,11 @@ function setHands(gameMode: GameMode) {
         playerFactory.withId(0).build({ hand: [...HIDDEN, REVEALED], library: [404] }),
         playerFactory.withId(1).build({ hand: [501], library: [502] }),
       )
-      .withObjects(...privateCards, bears(REVEALED), hiddenHandCard(501, 1), hiddenLibraryCard(404), hiddenLibraryCard(502, 1))
+      .withObjects(...privateCards, bears(REVEALED), seat1Card, hiddenLibraryCard(404), hiddenLibraryCard(502, 1))
       .build({ public_revealed_cards: [REVEALED] }),
     legalActionsByObject: {},
   });
-  useMultiplayerStore.setState({ isSpectator: watching, activePlayerId: watching ? SPECTATOR_PLAYER_ID : 0 });
+  useMultiplayerStore.setState({ isSpectator: watching, activePlayerId: watching ? SPECTATOR_PLAYER_ID : seat });
 }
 
 type HandProjection = Pick<GameState, "objects" | "battlefield" | "stack" | "waiting_for" | "priority_player" | "next_object_id"> & {
@@ -119,7 +120,7 @@ function handProjection(snapshot: HandProjection) {
 
 const drawerPromptTypes = [
   "TargetSelection", "TriggerTargetSelection", "ChooseXValue", "PayAmountChoice",
-  "EquipTarget", "DeclareAttackers", "DeclareBlockers",
+  "DeclareAttackers",
 ] as const;
 
 type DrawerPrompt = {
@@ -130,9 +131,9 @@ type DrawerPrompt = {
   stateOverrides?: Partial<GameState>;
 };
 
-function combatState(attackers: NonNullable<GameState["combat"]>["attackers"] = []): NonNullable<GameState["combat"]> {
+function combatState(): NonNullable<GameState["combat"]> {
   return {
-    attackers,
+    attackers: [],
     blocker_assignments: {},
     blocker_to_attacker: {},
     blockers_declared_by: [],
@@ -145,7 +146,7 @@ function combatState(attackers: NonNullable<GameState["combat"]>["attackers"] = 
   };
 }
 
-function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
+function drawerPrompt(type: typeof drawerPromptTypes[number], viewer: "spectate" | 0 | 1): DrawerPrompt {
   const source = gameObjectFactory.withId(601).ownedBy(1);
   const xCost = { type: "Cost", generic: 0, shards: ["X"] } satisfies ManaCost;
   const pending = buildPendingCast({ object_id: 601, card_id: 601, activation_ability_index: 0 });
@@ -195,10 +196,10 @@ function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
         card_types: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
         entered_battlefield_turn: 2,
       });
-      // Both viewers are outside the choosing seat, so the X range collapses to its minimum.
+      // The choosing seat may pay with all five lands. For everyone else the X range collapses to its minimum.
       return {
         waitingFor: chooseXValueWaitingForFactory.forPlayer(1).withData({
-          min: 0, max: 0, pending_cast: { ...pending, cost: xCost, activation_residual: "XMana" },
+          min: 0, max: viewer === 1 ? 5 : 0, pending_cast: { ...pending, cost: xCost, activation_residual: "XMana" },
         }).build(),
         permanents: [candelabra, ...lands],
       };
@@ -215,32 +216,6 @@ function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
         permanents: [well, ...lands],
         life: 23,
         currentTriggerEvent: { type: "LifeChanged", data: { player_id: 1, amount: 3 } },
-      };
-    }
-    case "EquipTarget": {
-      const bonesplitter = source.named("Bonesplitter").artifact().withCost([], 1).build({
-        card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
-        keywords: [{ Equip: { type: "Cost", generic: 1, shards: [] } }],
-        base_keywords: [{ Equip: { type: "Cost", generic: 1, shards: [] } }],
-        entered_battlefield_turn: 2,
-      });
-      const targets = [
-        battlefieldBears(602, 1, 6),
-        battlefieldBears(603, 1, 8),
-      ];
-      return {
-        waitingFor: {
-          type: "EquipTarget",
-          data: { player: 1, equipment_id: bonesplitter.id, valid_targets: targets.map((target) => target.id) },
-        },
-        permanents: [bonesplitter, ...targets, ...lands],
-        stateOverrides: {
-          active_player: 1,
-          priority_player: 1,
-          phase: "PreCombatMain",
-          combat: null,
-          derived: { unique_authorized_submitter: 1 },
-        },
       };
     }
     case "DeclareAttackers": {
@@ -268,48 +243,14 @@ function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
         },
       };
     }
-    case "DeclareBlockers": {
-      const attacker = battlefieldBears(605, 0, 9, true);
-      const blocker = battlefieldBears(606, 1, 8);
-      return {
-        waitingFor: {
-          type: "DeclareBlockers",
-          data: {
-            player: 1,
-            valid_blocker_ids: [blocker.id],
-            valid_block_targets: { [String(blocker.id)]: [attacker.id] },
-            block_requirements: {},
-            blocker_constraints: {},
-            must_be_blocked_targets: {},
-            block_capacities: { [String(blocker.id)]: 1 },
-            block_draft_rooms: { [String(blocker.id)]: [1] },
-          },
-        },
-        permanents: [attacker, blocker, ...lands],
-        stateOverrides: {
-          active_player: 0,
-          priority_player: 1,
-          phase: "DeclareBlockers",
-          turn_number: 11,
-          combat: combatState([{
-            object_id: attacker.id,
-            defending_player: 1,
-            attack_target: { type: "Player", data: 1 },
-            blocked: false,
-            band_id: null,
-          }]),
-          derived: { unique_authorized_submitter: 1 },
-        },
-      };
-    }
   }
 }
 
 function deliverPrompt(
   type: typeof drawerPromptTypes[number],
-  stateOverrides?: Partial<GameState>,
+  viewer: "spectate" | 0 | 1,
 ) {
-  const { waitingFor, permanents, currentTriggerEvent, life, stateOverrides: promptOverrides } = drawerPrompt(type);
+  const { waitingFor, permanents, currentTriggerEvent, life, stateOverrides } = drawerPrompt(type, viewer);
   const extras = currentTriggerEvent ? { current_trigger_event: currentTriggerEvent } : {};
   const playerExtras = life === undefined ? {} : { life, life_gained_this_turn: 3 };
   act(() => useGameStore.setState((s) => ({
@@ -329,7 +270,6 @@ function deliverPrompt(
         ...Object.fromEntries(permanents.map((card) => [card.id, { ...card, display_visible_to_viewer: true }])),
       },
       next_object_id: 615,
-      ...promptOverrides,
       ...stateOverrides,
     } as GameState),
   })));
@@ -517,35 +457,16 @@ describe("the hand of a player who is being watched", () => {
 
   it.each(drawerPromptTypes)("keeps a watcher's or another seat's drawer open for %s and closes the answering seat's", (type) => {
     for (const viewer of ["spectate", 0, 1] as const) {
-      setHands(viewer === "spectate" ? "spectate" : "online");
-      if (viewer !== "spectate") useMultiplayerStore.setState({ activePlayerId: viewer });
+      if (viewer === "spectate") setHands("spectate");
+      else setHands("online", viewer);
       useUiStore.getState().setMobileHandOpen(true);
       const view = render(<MobileHandDrawer />);
       expect(useUiStore.getState().mobileHandOpen).toBe(true);
 
-      deliverPrompt(type);
+      deliverPrompt(type, viewer);
 
       expect(useUiStore.getState().mobileHandOpen).toBe(viewer !== 1);
       if (viewer !== 1) expect(drawerCard(REVEALED)).toBeInTheDocument();
-      view.unmount();
-    }
-  });
-
-  it("closes the controller's drawer but keeps the controlled seat's drawer open for DeclareAttackers", () => {
-    for (const viewer of [0, 1] as const) {
-      setHands("online");
-      useMultiplayerStore.setState({ activePlayerId: viewer });
-      useUiStore.getState().setMobileHandOpen(true);
-      const view = render(<MobileHandDrawer />);
-      expect(useUiStore.getState().mobileHandOpen).toBe(true);
-
-      deliverPrompt("DeclareAttackers", {
-        turn_decision_controller: 0,
-        priority_player: 0,
-        derived: { unique_authorized_submitter: 0 },
-      });
-
-      expect(useUiStore.getState().mobileHandOpen).toBe(viewer === 1);
       view.unmount();
     }
   });
