@@ -462,18 +462,12 @@ describe("getKeywordReminderText", () => {
         Crew: { power: 3, once_per_turn: { type: "Unlimited" } },
       } as unknown as Keyword),
     ).toContain("crew value");
-  });
-
-  it.each([
-    ["Devour", "creatures", "N +1/+1 counters", "creature"],
-    [{ Devour: { n: 2, quality: "Creature" } }, "creatures", "2 +1/+1 counters", "creature"],
-    [{ Devour: { n: 1, quality: "Artifact" } }, "artifact permanents", "a +1/+1 counter", "permanent"],
-    [{ Devour: { n: 3, quality: "Land" } }, "land permanents", "3 +1/+1 counters", "permanent"],
-    [{ Devour: { n: 3, quality: { Subtype: "Food" } } }, "Food permanents", "3 +1/+1 counters", "permanent"],
-  ] satisfies [Keyword, string, string, string][])("gives Devour's rules reminder for %j", (keyword, pool, counters, each) => {
-    expect(getKeywordReminderText(keyword)).toBe(
-      `As this enters, you may sacrifice any number of ${pool}. It enters with ${counters} on it for each ${each} sacrificed this way.`,
-    );
+    // CR 702.82a: the counters go by the number sacrificed, not by their power.
+    for (const devour of [{ n: 2, quality: "Creature" }, { n: 3, quality: { Subtype: "Food" } }]) {
+      const reminder = getKeywordReminderText({ Devour: devour });
+      expect(reminder).toContain("stated number of +1/+1 counters for each one sacrificed");
+      expect(reminder).not.toContain("power");
+    }
   });
 
   it("returns null when no reminder text is defined", () => {

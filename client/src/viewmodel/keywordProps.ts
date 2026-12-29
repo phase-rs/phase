@@ -80,6 +80,7 @@ const KEYWORD_REMINDER_TEXT: Partial<Record<string, string>> = {
   "Banding":       "Creatures with banding can form a band when attacking or blocking; you assign damage for the band.",
   "Affinity":      "This spell costs {1} less to cast for each relevant permanent you control.",
   "Tribute":       "As this enters the battlefield, an opponent may put +1/+1 counters on it; if they don't, you get a triggered effect.",
+  "Devour":        "As this enters, you may sacrifice any number of creatures, or of permanents with the stated quality. It enters with the stated number of +1/+1 counters for each one sacrificed this way.",
   "Amplify":       "As this enters, reveal creature cards in hand to put +1/+1 counters on it.",
   "Soulshift":     "When this dies, return target Spirit card with lesser mana value from your graveyard to your hand.",
   "Prowl":         "If a creature of the relevant type dealt combat damage this turn, you may cast this for its prowl cost.",
@@ -95,32 +96,9 @@ const KEYWORD_REMINDER_TEXT: Partial<Record<string, string>> = {
  * Returns the reminder text for a keyword, or null if none is defined.
  * Parameterized keywords (Ward, Protection, etc.) get their reminder text
  * by name only — the cost/qualifier is already part of the display text.
- * Devour is the exception: its count and quality are part of the rule it states.
  */
 export function getKeywordReminderText(kw: Keyword): string | null {
-  if (getKeywordName(kw) === "Devour") return formatDevourReminder(kw);
   return KEYWORD_REMINDER_TEXT[getKeywordName(kw)] ?? null;
-}
-
-/** The optional printed quality goes before the count. Creature is the unqualified form. */
-function parseDevour(val: unknown): { n: number; word: string | null } | null {
-  if (typeof val === "number") return { n: val, word: null };
-  if (!val || typeof val !== "object") return null;
-  const { n, quality } = val as { n?: unknown; quality?: unknown };
-  if (typeof n !== "number") return null;
-  const leaf = quality && typeof quality === "object" && "Non" in quality ? quality.Non : quality;
-  const word = quality === "Creature" || leaf === "Any" || leaf === "Card" || leaf === "Permanent"
-    ? null
-    : formatTypeFilterWord(quality);
-  return { n, word };
-}
-
-function formatDevourReminder(kw: Keyword): string {
-  const devour = parseDevour(typeof kw === "string" ? null : kw.Devour);
-  const counters = !devour ? "N +1/+1 counters" : devour.n === 1 ? "a +1/+1 counter" : `${devour.n} +1/+1 counters`;
-  const word = devour?.word ?? null;
-  const sacrifice = word ? `${word} permanents` : "creatures";
-  return `As this enters, you may sacrifice any number of ${sacrifice}. It enters with ${counters} on it for each ${word ? "permanent" : "creature"} sacrificed this way.`;
 }
 
 /**
@@ -568,10 +546,17 @@ export function getKeywordDetail(kw: Keyword): string | null {
   return null;
 }
 
+/** The optional printed quality goes before the count. Creature is the unqualified form. */
 function formatDevour(val: unknown): string | null {
-  const devour = parseDevour(val);
-  if (!devour) return null;
-  return devour.word ? `${devour.word} ${devour.n}` : String(devour.n);
+  if (typeof val === "number") return String(val);
+  if (!val || typeof val !== "object") return null;
+  const { n, quality } = val as { n?: unknown; quality?: unknown };
+  if (typeof n !== "number") return null;
+  const leaf = quality && typeof quality === "object" && "Non" in quality ? quality.Non : quality;
+  const word = quality === "Creature" || leaf === "Any" || leaf === "Card" || leaf === "Permanent"
+    ? null
+    : formatTypeFilterWord(quality);
+  return word ? `${word} ${n}` : String(n);
 }
 
 /** HexproofFrom's card type payload already contains the plural. */
