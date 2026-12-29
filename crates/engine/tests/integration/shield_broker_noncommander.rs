@@ -1,6 +1,7 @@
 //! Shield Broker through its real cast and enters trigger, one test per printed
-//! clause and per ruling, plus the other cards that say "noncommander creature"
-//! (Subjugate the Hobbits, Become the Pilot).
+//! clause and per ruling, plus two other cards that say "noncommander creature":
+//! Subjugate the Hobbits and Become the Pilot. The fourth, You Will Know True
+//! Suffering, is tested in `you_will_know_true_suffering.rs`.
 //!
 //! Shield Broker: "When this creature enters, put a shield counter on target
 //! noncommander creature you don't control. You gain control of that creature for
@@ -979,7 +980,7 @@ fn umbra_armor_alone_replaces_lethal_marked_damage() {
 }
 
 // ---------------------------------------------------------------------------
-// The other "noncommander creature" cards
+// Subjugate the Hobbits and Become the Pilot
 // ---------------------------------------------------------------------------
 
 /// T8. Subjugate the Hobbits: "Gain control of each noncommander creature with mana
