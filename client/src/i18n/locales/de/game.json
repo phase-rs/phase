@@ -3347,7 +3347,7 @@
       "priorityCombat": "Kampf",
       "priorityMain": "Hauptphase",
       "priority": "Priorität",
-      "thinking": "Entscheidung treffen"
+      "thinking": "entscheidet"
     },
     "seat": {
       "declareAttackers": "Angreifer",
