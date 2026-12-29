@@ -317,7 +317,7 @@ fn buys_only_mana_and_combats(
             .unbounded_axes_for(proposer)
             .iter()
             .all(|axis| match axis {
-                ResourceAxis::Mana(_) => mana_set_aside,
+                ResourceAxis::Mana(..) => mana_set_aside,
                 ResourceAxis::CombatPhases => true,
                 ResourceAxis::Life(_)
                 | ResourceAxis::DamageDealt(_)
@@ -1695,8 +1695,10 @@ mod tests {
     fn a_count_with_no_read_period_does_not_set_its_mana_aside() {
         let ogre = |life: &[(PlayerId, i64)]| {
             let mut period = periodic(&[], life);
-            // `ResourceVector::mana` is indexed [W, U, B, R, G, C].
-            period.delta.mana[3] = 1;
+            period
+                .delta
+                .mana
+                .insert((P0, engine::types::mana::ManaType::Red), 1);
             bounded_offer_with_period(7, period)
         };
         let mana_only = ogre(&[(P0, -3)]);
@@ -2029,7 +2031,7 @@ mod tests {
         );
         assert_eq!(
             proposer_axes(&state),
-            Some(vec![ResourceAxis::Mana(ManaType::Colorless)]),
+            Some(vec![ResourceAxis::Mana(P0, ManaType::Colorless)]),
             "{mode:?}"
         );
         let schema = schema_of(&state).clone();
@@ -2120,7 +2122,7 @@ mod tests {
         );
         assert_eq!(
             proposer_axes(&state),
-            Some(vec![ResourceAxis::Mana(ManaType::Red)]),
+            Some(vec![ResourceAxis::Mana(P0, ManaType::Red)]),
             "{mode:?}"
         );
         let count = schema_of(&state).iteration_count.clone();

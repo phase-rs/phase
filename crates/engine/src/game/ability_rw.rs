@@ -1130,9 +1130,8 @@ fn feeds(reads: KindSet, writes: KindSet, context: FeedContext<'_>) -> bool {
         || (reads.journal_cast && writes.journal_cast)
         || (reads.stack_shape && writes.stack_shape)
         || (reads.tap_state && writes.tap_state)
-        // CR 500 / CR 506.4c / CR 614.10: sequencing writes only conflict with a
-        // sequencing READ. No profiled read produces `turn_structure` today, so
-        // this row is dormant — but a future sequencing read fails closed here.
+        // CR 500 / CR 506.4 / CR 614.10: sequencing writes only conflict with a
+        // sequencing READ.
         || (reads.turn_structure && writes.turn_structure)
     {
         return true;
@@ -2741,6 +2740,8 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         // CR 607.2d / CR 607.2m (by analogy): player-anchor labels are live
         // per-player state, not one of the frozen-12 event-context refs.
         FilterProp::ControllerChoseLabel { .. } => false,
+        // CR 404.2: reads live pile order, not an event-context ref.
+        FilterProp::TopmostInGraveyard { .. } => false,
         // CR 608.2i: the controller look-back predicate reads live turn-history
         // (damage ledger, life-lost tallies) via its inner PlayerFilter — not one
         // of the frozen-12 event-context refs. Mirrors ControllerChoseLabel.
@@ -2826,6 +2827,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -3062,6 +3064,8 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         // CR 607.2d / CR 607.2m (by analogy): this reads durable per-player anchor
         // state keyed by controller, not per-source member-bound storage.
         FilterProp::ControllerChoseLabel { .. } => false,
+        // CR 404.2: reads the owner's pile, not per-source member-bound storage.
+        FilterProp::TopmostInGraveyard { .. } => false,
         // CR 607.2a: this consults the resolving source's linked-exile set, so
         // normalized siblings with different sources are not one shared function.
         FilterProp::SameNameAsExiledBySource => true,
@@ -3175,6 +3179,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -3406,7 +3411,7 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::GoadAll { target }
         | Effect::Detain { target }
         | Effect::SetRoomDoorLock { target, .. }
-        | Effect::RemoveFromCombat { target }
+        | Effect::RemoveFromCombat { target, .. }
         | Effect::BecomeBlocked { target }
         | Effect::ReselectAttackTarget { target }
         | Effect::ApplyPerpetual { target, .. }
@@ -4564,6 +4569,14 @@ fn board_value_aggregate_read(filter: &TargetFilter, value: StateKind) -> RwProf
     p
 }
 
+/// CR 608.2h: a battlefield population can depend on counters, P/T and filter thresholds.
+fn battlefield_population_reads(target: &TargetFilter) -> RwProfile {
+    let mut p = board_value_aggregate_read(target, StateKind::ObjectCounters);
+    p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
+    p.merge(filter_threshold_quantity_reads(target));
+    p
+}
+
 /// CR 608.2h: the reads a filter's membership test makes through its own
 /// operands, wherever the filter grammar nests them — inside `AnyOf` / `Not`
 /// props, inside the `TargetFilter`s other props box, and across the player axis
@@ -4638,6 +4651,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { zone: _ }
         | FilterProp::CastThisTurn { .. }
@@ -4725,6 +4739,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -4951,6 +4966,7 @@ fn walk_ability(
         cost_paid_objects: _,  // concrete cost-paid membership records
         effect_context_object: _,
         amassed_army_object: _,
+        sacrificed_object: _,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: _,
@@ -6725,9 +6741,9 @@ fn rw_effect(
                 CopyRetargetPermission::KeepOriginalTargets
                 | CopyRetargetPermission::MayChooseNewTargets
                 | CopyRetargetPermission::RetargetEachCopyToIterationMember => {}
-                // CR 707.10e: Legality depends on the event spell and the live source.
+                // CR 707.10e: Read the event spell and live destination population.
                 CopyRetargetPermission::Specified {
-                    referent: CopyTargetReferent::SourcePermanent,
+                    referent: CopyTargetReferent::SourcePermanent | CopyTargetReferent::LastCreated,
                 } => {
                     p.merge(reads_event_live());
                     p.merge(member_bound_read());
@@ -6895,10 +6911,7 @@ fn rw_effect(
             target,
             scope: crate::types::ability::EffectScope::All,
         } => {
-            let mut p = board_value_aggregate_read(target, StateKind::ObjectCounters);
-            p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
-            p.merge(filter_threshold_quantity_reads(target));
-            (p, None)
+            (battlefield_population_reads(target), None)
         }
 
         // ---- Choice wrappers (union descent, §2) ----
@@ -7113,13 +7126,16 @@ fn rw_effect(
             p.merge(rw_quantity_expr(count));
             (p, None)
         }
-        // §L13 (CR 506.4c): removing a creature from combat is idempotent (a
-        // no-op on an already-removed creature) and observed by no profiled read —
-        // a turn/combat-structure write, NOT the maximal-conservative fallback
-        // that falsely conflicted (Gustcloak Savior / Lost in the Woods / Time
-        // Bends to My Will).
-        Effect::RemoveFromCombat { target } => {
+        // §L13 (CR 506.4): removing a creature from combat is idempotent (a
+        // no-op on an already-removed creature) — a turn/combat-structure write,
+        // NOT the maximal-conservative fallback that falsely conflicted (Gustcloak
+        // Savior / Lost in the Woods / Time Bends to My Will).
+        Effect::RemoveFromCombat { target, scope } => {
             let mut p = ext_write(StateKind::TurnStructure);
+            // CR 608.2h: a mass removal tests the live population at resolution.
+            if *scope == crate::types::ability::EffectScope::All {
+                p.merge(battlefield_population_reads(target));
+            }
             flag_legacy_write_target(&mut p, target);
             (p, None)
         }
@@ -11517,14 +11533,15 @@ mod tests {
         );
     }
 
-    /// §L13 (CR 506.4c + CR 614.10): removing from combat / skipping a step or turn
-    /// is an idempotent SEQUENCING write (`TurnStructure`) observed by no profiled
-    /// read — not the maximal-conservative fallback (Gustcloak Savior / Lost in the
-    /// Woods / Time Bends). `TurnStructure` only self-conflicts.
+    /// §L13 (CR 506.4 + CR 614.10): removing from combat / skipping a step or turn
+    /// is an idempotent SEQUENCING write (`TurnStructure`) — not the
+    /// maximal-conservative fallback (Gustcloak Savior / Lost in the Woods / Time
+    /// Bends). `TurnStructure` only self-conflicts.
     #[test]
     fn l13_remove_from_combat_and_skips_are_turn_structure() {
         for eff in [
             Effect::RemoveFromCombat {
+                scope: crate::types::ability::EffectScope::Single,
                 target: TargetFilter::Any,
             },
             Effect::SkipNextStep {
@@ -11548,10 +11565,17 @@ mod tests {
                 "{eff:?} is not the conservative fallback"
             );
         }
+        let mass = ability_rw_profile(&ra(Effect::RemoveFromCombat {
+            target: creature(),
+            scope: crate::types::ability::EffectScope::All,
+        }));
+        assert!(mass.writes_external.turn_structure);
+        assert!(mass.reads_board.object_pt && mass.reads_board.object_counters);
         // POS: RemoveFromCombat (TurnStructure write) × a live board ObjectPt read ⇒
         // TurnStructure feeds no ObjectPt read ⇒ clean.
         let pos = cond(
             ra(Effect::RemoveFromCombat {
+                scope: crate::types::ability::EffectScope::Single,
                 target: TargetFilter::Any,
             }),
             AbilityCondition::TargetMatchesFilter {
@@ -11565,8 +11589,8 @@ mod tests {
             !conflicts(&pos, &batch()),
             "TurnStructure write × board ObjectPt read ⇒ clean"
         );
-        // NEG: the dormant self-conflict row — a (hand-built) TurnStructure READ ×
-        // a TurnStructure write DOES feed (fail-closed for any future sequencing read).
+        // NEG: the self-conflict row — a (hand-built) TurnStructure READ × a
+        // TurnStructure write DOES feed.
         let mut self_conflict = RwProfile::empty();
         self_conflict.reads_board.set(StateKind::TurnStructure);
         self_conflict.writes_external.set(StateKind::TurnStructure);
@@ -11577,6 +11601,7 @@ mod tests {
         // NEG: the attacked-player referent READS combat (`state.combat.attackers`), so a
         // RemoveFromCombat write alongside it DOES feed ⇒ conflict.
         let mut referent_vs_removal = ability_rw_profile(&ra(Effect::RemoveFromCombat {
+            scope: crate::types::ability::EffectScope::Single,
             target: TargetFilter::Any,
         }));
         referent_vs_removal.merge(rw_target_filter(

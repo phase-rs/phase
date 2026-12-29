@@ -268,6 +268,9 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         // Structurally board-population dependent.
         FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::NameMatchesAnyPermanent { .. } => true,
+        // CR 404.2: another card entering or leaving the pile changes which one
+        // is topmost.
+        FilterProp::TopmostInGraveyard { .. } => true,
         // Membership depends on the names of every battlefield permanent matched
         // by the inner filter ("with a different name than each X you control"),
         // so any entry/exit of a matching permanent can flip membership for a
@@ -400,6 +403,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -1006,6 +1010,9 @@ fn filter_prop_characteristic_reads_at(
         // `ControllerRef` (mirrors `Owned`/`ProtectorMatches` above) — layer 2
         // can move the referenced player's board.
         | FilterProp::AttachedTo { to: AttachmentReferent::Player { .. } } => CharacteristicKinds::CONTROLLER,
+        // CR 404.2: which card is topmost depends on the types of the cards
+        // above it.
+        FilterProp::TopmostInGraveyard { .. } => CharacteristicKinds::CARD_TYPES,
         // CR 702.95e: a pair breaks when either half changes controller (layer 2,
         // CR 613.1b) or stops being a creature (layer 4, CR 613.1d), so the
         // unpaired verdict reads both kinds.
@@ -1079,6 +1086,7 @@ fn filter_prop_characteristic_reads_at(
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::HasSingleTarget
         | FilterProp::Modal
@@ -1218,6 +1226,9 @@ fn entered_object_perturbs_filter_prop(
         // CR 701.15b: An entering printed source can goad a pre-existing
         // creature; conservatively refresh the live designation query.
         FilterProp::Goaded => true,
+        // CR 404.2: another card entering or leaving the pile changes which one
+        // is topmost.
+        FilterProp::TopmostInGraveyard { .. } => true,
         // The entered object's name joins the comparison set, so any entry
         // matching the inner filter changes the "different name than each X"
         // membership for pre-existing objects. No inner filter ⇒ conservatively
@@ -1348,6 +1359,7 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -3428,6 +3440,7 @@ fn filter_prop_contains_input(
             | FilterProp::NonToken
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
+            | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::WasPlayed
             | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
@@ -3510,6 +3523,7 @@ fn filter_prop_contains_input(
             | FilterProp::AttackedThisTurn { .. }
             | FilterProp::BlockedThisTurn
             | FilterProp::FoughtThisTurn
+            | FilterProp::HadToAttackThisCombat
             | FilterProp::AttackedOrBlockedThisTurn
             | FilterProp::CountersPutOnThisTurn { .. }
             | FilterProp::FaceDown
@@ -4249,6 +4263,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -4330,6 +4345,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -4914,6 +4930,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -4994,6 +5011,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -7996,6 +8014,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { zone: _ }
@@ -8073,6 +8092,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -8314,6 +8334,16 @@ pub fn matches_target_filter_on_attack_declaration_record(
     )
 }
 
+/// CR 506.7 + CR 400.7: whether this exact creature had to attack this combat, as
+/// recorded when attackers were declared. False outside combat.
+fn had_to_attack_this_combat(state: &GameState, creature: ObjectIncarnationRef) -> bool {
+    state.combat.as_ref().is_some_and(|combat| {
+        combat
+            .required_attacker_incarnations_this_combat
+            .contains(&creature)
+    })
+}
+
 /// CR 120.1 + CR 400.7: The `DamageRecord` written for one damage event — the
 /// same source incarnation, recipient, amount, and combat class. The newest
 /// matching row wins, so a repeated identical event (a double-strike source
@@ -8420,6 +8450,11 @@ pub fn matches_target_filter_on_damage_record_source(
     obj.mana_cost = crate::types::mana::ManaCost::generic(record.source_mana_value);
     obj.keywords = record.source_keywords.clone();
     obj.color = record.source_colors.clone();
+    // CR 400.7: the reconstructed source is the object that dealt the damage. A record
+    // without its incarnation matches no identity-keyed property.
+    obj.incarnation = record
+        .source_incarnation
+        .unwrap_or(crate::types::identifiers::LEGACY_INCARNATION);
 
     filter_inner_for_object(
         state,
@@ -8460,6 +8495,23 @@ pub fn matches_target_filter_on_lki_snapshot(
     matches_target_filter_on_lki_snapshot_with_incarnation(
         state, object_id, lki, filter, ctx, None, None,
     )
+}
+
+/// CR 608.2h: how many of `snapshots`, the objects a cost was paid with, match
+/// `filter` as they were when the payment recorded them.
+pub(crate) fn count_cost_paid_snapshots(
+    state: &GameState,
+    snapshots: &[crate::types::ability::CostPaidObjectSnapshot],
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> u32 {
+    let count = snapshots
+        .iter()
+        .filter(|paid| {
+            matches_target_filter_on_lki_snapshot(state, paid.object_id, &paid.lki, filter, ctx)
+        })
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// CR 113.7 + CR 113.7a + CR 400.7: Evaluate a target filter against the last known
@@ -9619,13 +9671,14 @@ fn filter_inner_for_object(
         // CR 608.2k: "the sacrificed/exiled/discarded <noun>" — the specific
         // untargeted object previously referred to by this ability. Resolve
         // through the documented `cost_paid_object → effect_context_object`
-        // ladder (mirroring `ObjectScope::CostPaidObject`'s P/T and mana-value
-        // arms in `game/quantity.rs`): slot 1 is the canonical cost-paid
-        // referent (activated/cast sacrifice-as-cost); slot 2 is an object a
-        // *Sacrifice effect* moved earlier in the SAME resolution (Descendants'
-        // Fury — "you may sacrifice one of them … shares a creature type with
-        // the sacrificed creature"), captured into `effect_context_object` by
-        // the chain resolver, never into `cost_paid_object`. Without the slot-2
+        // ladder (unlike `ObjectScope::CostPaidObject`'s P/T and mana-value arms
+        // in `game/quantity.rs`, it does not read `sacrificed_object`): slot 1 is
+        // the canonical cost-paid referent (activated/cast sacrifice-as-cost);
+        // slot 2 is an object a *Sacrifice effect* moved earlier in the SAME
+        // resolution (Descendants' Fury — "you may sacrifice one of them …
+        // shares a creature type with the sacrificed creature"), captured into
+        // `effect_context_object` by the chain resolver, never into
+        // `cost_paid_object`. Without the slot-2
         // fallback the `SharesQuality { reference: CostPaidObject }` reference
         // matched nothing and the reveal dug past the shared-type card.
         //
@@ -11426,6 +11479,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::NonToken
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
+            | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
             | FilterProp::CastFromZone { .. }
@@ -11503,6 +11557,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::AttackedThisTurn { .. }
             | FilterProp::BlockedThisTurn
             | FilterProp::FoughtThisTurn
+            | FilterProp::HadToAttackThisCombat
             | FilterProp::AttackedOrBlockedThisTurn
             | FilterProp::CountersPutOnThisTurn { .. }
             | FilterProp::FaceDown
@@ -12030,6 +12085,7 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         // CR 607 (by analogy): the controller's per-player anchor label is a
         // live-game read, not a cast-time snapshot property — fail closed.
         FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -12098,6 +12154,7 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         // CR 122.6: A spell on the stack hasn't received counters as a
         // permanent — fail closed against the spell-cast snapshot.
@@ -12787,9 +12844,9 @@ fn announced_target_incarnation(
 /// incarnation pinned when it was chosen, so a member that left and returned is
 /// a new object whose blocks do not count (CR 400.7). `EventParentTarget`
 /// names the object the current trigger event binds to the `ParentTarget`
-/// anaphor (the narrowed blocked attacker), pinned to its live battlefield
-/// incarnation — a departed subject yields nothing (its sibling effect target
-/// is gone with it, so the count is moot).
+/// anaphor (the narrowed blocked attacker), pinned to the incarnation the event
+/// stamped, so a departed subject still answers from its last known pairings
+/// (CR 608.2h). An event with no stamp pins the live battlefield incarnation.
 /// CR 608.2c + CR 400.7: the seeded blocked-attacker binding for an
 /// `EventParentTarget` count, when the resolving ability carries one: the
 /// first object target plus its firing pin, validated against the live
@@ -12891,14 +12948,22 @@ fn combat_relation_subject_refs(
                 .current_trigger_event
                 .as_ref()
                 .and_then(|event| {
-                    crate::game::targeting::blocked_attacker_from_event(event, source.id)
-                })
-                .and_then(|id| {
-                    live_incarnation(state, id).filter(|_| {
-                        state
-                            .objects
-                            .get(&id)
-                            .is_some_and(|object| object.zone == Zone::Battlefield)
+                    let id = crate::game::targeting::blocked_attacker_from_event(event, source.id)?;
+                    // CR 608.2h + CR 400.7: the occurrence the event stamped, also
+                    // after it left; `current_block_pair_holds` then answers from
+                    // its last known pairings.
+                    crate::game::targeting::event_context_incarnation(
+                        &TargetFilter::TriggeringSource,
+                        event,
+                        id,
+                    )
+                    .or_else(|| {
+                        live_incarnation(state, id).filter(|_| {
+                            state
+                                .objects
+                                .get(&id)
+                                .is_some_and(|object| object.zone == Zone::Battlefield)
+                        })
                     })
                 })
                 .into_iter()
@@ -13926,6 +13991,19 @@ fn matches_filter_prop(
             })
         }
         FilterProp::InZone { zone } => obj.zone == *zone,
+        // CR 404.2: the graveyard is one ordered pile, stored bottom to top, so
+        // the topmost match is the last one. CR 108.2b + CR 707.10: tokens aren't cards, and
+        // neither a token nor a copy of a card stands in for one.
+        FilterProp::TopmostInGraveyard { among } => {
+            state.graveyard_of(obj.owner).iter().rev().find(|id| {
+                state.objects.get(id).is_some_and(|card| {
+                    card.is_represented_by_a_card()
+                        && among
+                            .iter()
+                            .all(|tf| type_filter_matches(tf, card, &state.all_creature_types))
+                })
+            }) == Some(&object_id)
+        }
         FilterProp::Owned { controller } => owned_axis_admits(state, source, controller, obj.owner),
         // CR 303.4 + CR 301.5f: `EnchantedBy` is source-relative when the
         // source is an Aura ("enchanted creature gets +1/+1"). When the source
@@ -14484,6 +14562,10 @@ fn matches_filter_prop(
         FilterProp::FoughtThisTurn => state
             .creatures_fought_this_turn
             .contains(&ObjectIncarnationRef::from_object(obj)),
+        // CR 506.7 + CR 400.7: keyed by exact incarnation.
+        FilterProp::HadToAttackThisCombat => {
+            had_to_attack_this_combat(state, ObjectIncarnationRef::from_object(obj))
+        }
         // CR 508.1a + CR 509.1a: Creature attacked or blocked this turn.
         FilterProp::AttackedOrBlockedThisTurn => {
             state.creatures_attacked_this_turn.contains(&object_id)
@@ -14813,6 +14895,8 @@ fn zone_change_record_matches_property(
         // prove attachment legality against a referenced target.
         FilterProp::CanEnchant { .. } => false,
         FilterProp::CouldBeTargetedByTriggeringSpell => false,
+        // CR 404.2: a zone-change snapshot carries no position in the pile.
+        FilterProp::TopmostInGraveyard { .. } => false,
         // CR 205.4a: Supertype membership as of the zone change.
         FilterProp::HasSupertype { value } => record.supertypes.contains(value),
         FilterProp::NotSupertype { value } => !record.supertypes.contains(value),
@@ -15271,6 +15355,12 @@ fn zone_change_record_matches_property(
             .trigger_source_context()
             .map(|context| context.identity.reference)
             .is_some_and(|candidate| state.creatures_fought_this_turn.contains(&candidate)),
+        // CR 506.7 + CR 608.2h: the record's own departing incarnation; a record
+        // without one fails closed.
+        FilterProp::HadToAttackThisCombat => record
+            .trigger_source_context()
+            .map(|context| context.identity.reference)
+            .is_some_and(|candidate| had_to_attack_this_combat(state, candidate)),
         // CR 508.1a + CR 509.1a + CR 608.2h: disjunction of the two ledgers above.
         FilterProp::AttackedOrBlockedThisTurn => {
             state
@@ -16920,6 +17010,7 @@ fn player_matches_target_filter_with(
 mod tests {
     use super::*;
     use crate::game::zones::create_object;
+    use crate::types::ability::spell_history_filter_is_evaluable;
     use crate::types::ability::TurnWindow;
     use crate::types::ability::{
         filter_contains_filter_prop, filter_prop_contains, player_filter_contains,
@@ -16938,7 +17029,7 @@ mod tests {
         ZoneChangeRecord,
     };
     use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
-    use crate::types::keywords::Keyword;
+    use crate::types::keywords::{Keyword, KeywordKind};
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
     use crate::types::player::PlayerId;
     use crate::types::replacements::ReplacementEvent;
@@ -17923,6 +18014,51 @@ mod tests {
 
     fn creature_filter() -> TargetFilter {
         TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature))
+    }
+
+    /// CR 404.2 + CR 108.2b: the topmost match is ranked per owner, over cards
+    /// only, among the listed types.
+    #[test]
+    fn topmost_in_graveyard_ranks_cards_of_one_owner_among_types() {
+        let mut state = setup();
+        let mut card = |owner: PlayerId, zone: Zone, name: &str, core_type: CoreType| {
+            let id = create_object(&mut state, CardId(900), owner, name.to_string(), zone);
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types = vec![core_type];
+            obj.base_card_types = obj.card_types.clone();
+            id
+        };
+        let p0 = PlayerId(0);
+        let grave = Zone::Graveyard;
+        let bears = card(p0, grave, "Grizzly Bears", CoreType::Creature);
+        let giant = card(p0, grave, "Hill Giant", CoreType::Creature);
+        let wastes = card(p0, grave, "Wastes", CoreType::Land);
+        let token = card(p0, grave, "Saproling", CoreType::Creature);
+        let copy = card(p0, grave, "Grizzly Bears", CoreType::Creature);
+        let theirs = card(PlayerId(1), grave, "Hill Giant", CoreType::Creature);
+        let outside = card(p0, Zone::Battlefield, "Hill Giant", CoreType::Creature);
+        state.objects.get_mut(&token).unwrap().is_token = true;
+        state.objects.get_mut(&copy).unwrap().is_copy = true;
+
+        let topmost = |among: Vec<TypeFilter>| {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: among.clone(),
+                controller: None,
+                properties: vec![FilterProp::TopmostInGraveyard { among }],
+            })
+        };
+        let matching = |filter: &TargetFilter| -> Vec<ObjectId> {
+            [bears, giant, wastes, token, copy, theirs, outside]
+                .into_iter()
+                .filter(|&id| matches_target_filter(&state, id, filter, outside))
+                .collect()
+        };
+
+        assert_eq!(
+            matching(&topmost(vec![TypeFilter::Creature])),
+            vec![giant, theirs]
+        );
+        assert_eq!(matching(&topmost(vec![])), vec![wastes, theirs]);
     }
 
     fn march_board() -> GameState {
@@ -19392,6 +19528,274 @@ mod tests {
             PlayerId(0),
             &[]
         ));
+    }
+
+    /// CR 601.2i: the binder for [`spell_history_filter_is_evaluable`]'s allow-list.
+    ///
+    /// Each allowed property has a record it matches and one it does not. The
+    /// matcher must answer both, and the reverse under `Not`: a matcher arm that
+    /// only fails closed answers "no" to both records and breaks its row.
+    #[test]
+    fn spell_history_guard_agrees_with_matcher() {
+        let blank = SpellCastRecord::default;
+        let typed =
+            |prop: FilterProp| TargetFilter::Typed(TypedFilter::default().properties(vec![prop]));
+        let negated = |filter: TargetFilter| TargetFilter::Not {
+            filter: Box::new(filter),
+        };
+        let red = || SpellCastRecord {
+            colors: vec![ManaColor::Red],
+            ..blank()
+        };
+        let legendary = || SpellCastRecord {
+            supertypes: vec![Supertype::Legendary],
+            ..blank()
+        };
+        let mana_value = |mana_value| SpellCastRecord {
+            mana_value,
+            ..blank()
+        };
+        let cast_from = |from_zone| SpellCastRecord {
+            from_zone,
+            ..blank()
+        };
+        let flying = || SpellCastRecord {
+            keywords: vec![Keyword::Flying],
+            ..blank()
+        };
+
+        let rows: Vec<(FilterProp, SpellCastRecord, SpellCastRecord)> = vec![
+            (
+                FilterProp::WithKeyword {
+                    value: Keyword::Flying,
+                },
+                flying(),
+                blank(),
+            ),
+            (
+                FilterProp::WithoutKeyword {
+                    value: Keyword::Flying,
+                },
+                blank(),
+                flying(),
+            ),
+            (
+                FilterProp::HasKeywordKind {
+                    value: KeywordKind::Flying,
+                },
+                flying(),
+                blank(),
+            ),
+            (
+                FilterProp::WithoutKeywordKind {
+                    value: KeywordKind::Flying,
+                },
+                blank(),
+                flying(),
+            ),
+            (
+                FilterProp::HasColor {
+                    color: ManaColor::Red,
+                },
+                red(),
+                blank(),
+            ),
+            (
+                FilterProp::NotColor {
+                    color: ManaColor::Red,
+                },
+                blank(),
+                red(),
+            ),
+            (
+                FilterProp::ColorCount {
+                    comparator: Comparator::GE,
+                    count: 1,
+                },
+                red(),
+                blank(),
+            ),
+            (
+                FilterProp::HasSupertype {
+                    value: Supertype::Legendary,
+                },
+                legendary(),
+                blank(),
+            ),
+            (
+                FilterProp::NotSupertype {
+                    value: Supertype::Legendary,
+                },
+                blank(),
+                legendary(),
+            ),
+            (
+                FilterProp::CardTypeCount {
+                    comparator: Comparator::GE,
+                    count: 2,
+                },
+                SpellCastRecord {
+                    core_types: vec![CoreType::Artifact, CoreType::Creature],
+                    ..blank()
+                },
+                blank(),
+            ),
+            (FilterProp::Historic, legendary(), blank()),
+            (FilterProp::NotHistoric, blank(), legendary()),
+            (
+                FilterProp::HasXInManaCost,
+                SpellCastRecord {
+                    has_x_in_cost: true,
+                    ..blank()
+                },
+                blank(),
+            ),
+            (
+                FilterProp::HasAdventure,
+                SpellCastRecord {
+                    has_adventure: true,
+                    ..blank()
+                },
+                blank(),
+            ),
+            (
+                FilterProp::WasKicked,
+                SpellCastRecord {
+                    was_kicked: true,
+                    ..blank()
+                },
+                blank(),
+            ),
+            (
+                FilterProp::FaceDown,
+                SpellCastRecord {
+                    cast_variant: crate::types::game_state::CastingVariant::FaceDown,
+                    ..blank()
+                },
+                blank(),
+            ),
+            (
+                FilterProp::PrepareSpell,
+                SpellCastRecord {
+                    prepared_copy_source: Some(ObjectId(1)),
+                    ..blank()
+                },
+                blank(),
+            ),
+            (
+                FilterProp::CastFromZone { zone: Zone::Exile },
+                cast_from(Zone::Exile),
+                cast_from(Zone::Hand),
+            ),
+            (
+                FilterProp::InZone { zone: Zone::Exile },
+                cast_from(Zone::Exile),
+                cast_from(Zone::Hand),
+            ),
+            (
+                FilterProp::InAnyZone {
+                    zones: vec![Zone::Exile, Zone::Graveyard],
+                },
+                cast_from(Zone::Graveyard),
+                cast_from(Zone::Hand),
+            ),
+            (
+                FilterProp::Cmc {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Fixed { value: 3 },
+                },
+                mana_value(3),
+                mana_value(4),
+            ),
+            (
+                FilterProp::ManaValueParity {
+                    parity: ParitySource::Fixed(Parity::Odd),
+                },
+                mana_value(3),
+                mana_value(4),
+            ),
+            (
+                FilterProp::AnyOf {
+                    props: vec![FilterProp::Historic, FilterProp::WasKicked],
+                },
+                legendary(),
+                blank(),
+            ),
+            (
+                FilterProp::Not {
+                    prop: Box::new(FilterProp::Historic),
+                },
+                blank(),
+                legendary(),
+            ),
+        ];
+        for (prop, matching, other) in rows {
+            let filter = typed(prop);
+            let answer = |record: &SpellCastRecord, filter: &TargetFilter| {
+                spell_record_matches_filter(record, filter, PlayerId(0), &[])
+            };
+            assert!(spell_history_filter_is_evaluable(&filter), "{filter:?}");
+            assert!(answer(&matching, &filter), "{filter:?}");
+            assert!(!answer(&other, &filter), "{filter:?}");
+
+            let not = negated(filter);
+            assert!(spell_history_filter_is_evaluable(&not), "{not:?}");
+            assert!(!answer(&matching, &not), "{not:?}");
+            assert!(answer(&other, &not), "{not:?}");
+        }
+
+        let single_target = || typed(FilterProp::HasSingleTarget);
+        let refused = vec![
+            single_target(),
+            typed(FilterProp::IsChosenCreatureType {
+                chosen_by: ChosenCreatureTypeBy::Source,
+            }),
+            typed(FilterProp::ManaSymbolCount {
+                color: Some(ManaColor::Blue),
+                comparator: Comparator::GE,
+                value: 1,
+            }),
+            typed(FilterProp::Token),
+            // Not passed to the matcher, which asserts on a value that isn't fixed.
+            typed(FilterProp::Cmc {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Ref {
+                    qty: QuantityRef::Variable {
+                        name: "X".to_string(),
+                    },
+                },
+            }),
+            typed(FilterProp::ManaValueParity {
+                parity: ParitySource::LastNamedChoice,
+            }),
+            // The record holds one name; a fused split spell has two.
+            typed(FilterProp::Named {
+                name: "Zoo".to_string(),
+            }),
+            TargetFilter::Named {
+                name: "Zoo".to_string(),
+            },
+            // The record does not say whether a card represented the spell.
+            typed(FilterProp::RepresentedByCard),
+            TargetFilter::HasChosenName,
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            negated(single_target()),
+            typed(FilterProp::AnyOf {
+                props: vec![FilterProp::Historic, FilterProp::HasSingleTarget],
+            }),
+            typed(FilterProp::Not {
+                prop: Box::new(FilterProp::HasSingleTarget),
+            }),
+            TargetFilter::And {
+                filters: vec![typed(FilterProp::Historic), single_target()],
+            },
+            TargetFilter::Or {
+                filters: vec![typed(FilterProp::Historic), single_target()],
+            },
+        ];
+        for filter in refused {
+            assert!(!spell_history_filter_is_evaluable(&filter), "{filter:?}");
+        }
     }
 
     /// CR 608.2c: every target-relative player seam must recover the root's
@@ -21151,6 +21555,46 @@ mod tests {
             !super::matches_target_filter(&state, hit_them, &to_you, &ctx),
             "a creature that damaged the sacrificing opponent must NOT be eligible"
         );
+    }
+
+    /// CR 400.7: a damage record's source is the object that dealt the damage. The same
+    /// card under another incarnation is not, and a record without one matches nothing
+    /// keyed by identity.
+    #[test]
+    fn damage_record_source_keeps_its_recorded_incarnation() {
+        use crate::types::game_state::DamageRecord;
+
+        let mut state = setup();
+        let creature = add_creature(&mut state, PlayerId(0), "Juggernaut");
+        state.combat = Some(crate::game::combat::CombatState {
+            required_attacker_incarnations_this_combat: HashSet::from([
+                ObjectIncarnationRef::of(creature, 0),
+                ObjectIncarnationRef::of(creature, 3),
+            ]),
+            ..Default::default()
+        });
+        let filter = TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::HadToAttackThisCombat]),
+        );
+        for (source_incarnation, expected) in [(Some(3), true), (Some(4), false), (None, false)] {
+            let record = DamageRecord {
+                source_id: creature,
+                source_incarnation,
+                amount: 5,
+                is_combat: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                matches_target_filter_on_damage_record_source(
+                    &state,
+                    &record,
+                    &filter,
+                    &FilterContext::neutral(),
+                ),
+                expected,
+                "{source_incarnation:?}"
+            );
+        }
     }
 
     #[test]
@@ -32679,6 +33123,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::NonToken
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
+            | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
             | FilterProp::CastFromZone { .. }
@@ -32767,6 +33212,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::ZoneChangedThisTurn { .. }
             | FilterProp::BlockedThisTurn
             | FilterProp::FoughtThisTurn
+            | FilterProp::HadToAttackThisCombat
             | FilterProp::AttackedOrBlockedThisTurn
             | FilterProp::CountersPutOnThisTurn { .. }
             | FilterProp::FaceDown

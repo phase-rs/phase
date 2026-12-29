@@ -90,13 +90,13 @@ pub use land_return::{
     LandReturnPrompt,
 };
 pub use payment_continuation::{
-    classify_payment_continuation, finalizes_in_one_step, witness_payment_continuation,
-    witness_payment_continuations, witness_targeted_cast_offer, AcceptedPaymentSuccessor,
-    PaymentContinuationBatch, PaymentContinuationBatchStatus, PaymentContinuationIndeterminate,
-    PaymentContinuationRoot, PaymentContinuationState, PaymentContinuationStep,
-    PaymentContinuationUnsupported, TargetedCastVerdict, TargetedCastWitness, WitnessedStepTrace,
-    PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS, PAYMENT_CONTINUATION_MAX_ROOTS,
-    TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
+    classify_payment_continuation, finalizes_in_one_step, settling_spell_costs,
+    witness_payment_continuation, witness_payment_continuations, witness_targeted_cast_offer,
+    AcceptedPaymentSuccessor, PaymentContinuationBatch, PaymentContinuationBatchStatus,
+    PaymentContinuationIndeterminate, PaymentContinuationRoot, PaymentContinuationState,
+    PaymentContinuationStep, PaymentContinuationUnsupported, TargetedCastVerdict,
+    TargetedCastWitness, WitnessedStepTrace, PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS,
+    PAYMENT_CONTINUATION_MAX_ROOTS, TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
 };
 #[cfg(feature = "test-support")]
 pub use payment_continuation::{
@@ -1101,8 +1101,8 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
         // advertised comparator — not a fixed cardinality. Evaluates through
         // the same signed total + `satisfied_by` the payment validator
         // (`handle_tap_creatures_for_spell_cost`) uses, so both seams agree
-        // on which subsets are legal. The `Fixed`/`VariableX` forms are
-        // handled by the range arm immediately below.
+        // on which subsets are legal. The `Fixed`/`VariableX`/`AnyNumber`
+        // forms are handled by the range arm immediately below.
         (
             WaitingFor::PayCost {
                 kind:
@@ -1119,7 +1119,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 crate::game::casting_costs::tap_creatures_signed_total_power(state, chosen);
             selection_mismatch(chosen, choices, None) || !aggregate.satisfied_by(total)
         }
-        // CR 107.3a + CR 118.3: the Fixed/VariableX tap-creatures forms honor the
+        // CR 107.3a + CR 118.3: the Fixed/VariableX/AnyNumber tap-creatures forms honor the
         // [min_count, count] range exactly like the Sacrifice/ExileFromZone arm
         // above — a fixed (non-X) requirement has min_count == count, so this
         // subsumes the exact-match case unchanged; the X-sentinel form additionally
@@ -1128,7 +1128,10 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
             WaitingFor::PayCost {
                 kind:
                     PayCostKind::TapCreatures {
-                        mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                        mode:
+                            TapCreaturesSelectionMode::Fixed
+                            | TapCreaturesSelectionMode::VariableX
+                            | TapCreaturesSelectionMode::AnyNumber,
                         ..
                     },
                 choices,

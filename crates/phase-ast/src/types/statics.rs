@@ -1414,8 +1414,9 @@ pub enum StaticMode {
     /// nearest opponent in the [last] chosen direction and planeswalkers
     /// controlled by that opponent." A nullary marker static — the chosen
     /// direction is stored on the source's `chosen_attributes`
-    /// (`ChosenAttribute::Direction`, CR 607.2d linked ability) and runtime
-    /// enforcement is the attacker-declaration gate in `combat.rs`.
+    /// (`ChosenAttribute::Direction`, CR 607.2d linked ability), or, for a grant
+    /// a player holds, on the transient effect; runtime enforcement is the
+    /// attacker-declaration gate in `combat.rs`.
     AttackOnlyNeighbor,
     /// CR 701.60a + CR 701.60d: The affected permanent can't become suspected
     /// (Airtight Alibi: "Enchanted creature ... can't become suspected"). A
@@ -3816,6 +3817,20 @@ impl StaticMode {
             | StaticMode::Other(_) => None,
         }
     }
+
+    /// Whether this mode restricts a player: can't gain or lose life (CR 119.7,
+    /// CR 119.8), can't win or lose the game (CR 101.2), can't play lands
+    /// (CR 101.2 + CR 305.1). These modes carry no player of their own, so they
+    /// bind to the player their subject names.
+    pub fn is_player_restriction(&self) -> bool {
+        matches!(
+            self,
+            StaticMode::CantGainLife
+                | StaticMode::CantLoseLife
+                | StaticMode::CantLoseTheGame
+                | StaticMode::CantWinTheGame
+        ) || matches!(self, StaticMode::Other(name) if name == "CantPlayLand")
+    }
 }
 
 impl fmt::Display for StaticMode {
@@ -5297,7 +5312,7 @@ where
                 .is_some_and(|fields| !fields.contains_key("subject"))
             {
                 return Err(serde::de::Error::custom(
-                    "Incompatible CantSearchLibrary definition: required field `subject` is missing",
+                    "RESTORE_INCOMPATIBLE_SEARCH_PROHIBITION: Incompatible CantSearchLibrary definition: required field `subject` is missing",
                 ));
             }
             if let Some(mode) = deserialize_legacy_modify_cost_object(&other) {

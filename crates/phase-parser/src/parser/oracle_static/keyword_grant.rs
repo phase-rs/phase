@@ -289,18 +289,7 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
     let condition = scoped_tp.as_ref().map(|_| StaticCondition::DuringYourTurn);
     let tp = scoped_tp.as_ref().unwrap_or(tp);
 
-    // CR 702.74a: keyword-grant lines that read "... gain <keyword> as you cast
-    // them" (Ashling, the Limitless) carry a trailing " as you cast them" after
-    // the keyword text. Strip it structurally (period then suffix) BEFORE the
-    // separator split so the keyword residue is "evoke {4}" rather than
-    // "evoke {4} as you cast them" — `parse_keyword_with_where_x` takes up to the
-    // first comma as keyword_text, and `parse_granted_keyword_fragment` would reject
-    // the trailing clause. Mirror the existing trailing-period handling.
     let trimmed_tp = tp.trim_end_matches('.');
-    let trimmed_tp = trimmed_tp
-        // allow-noncombinator: structural trailing-clause cleanup on the pre-delimited grant phrase, not parsing dispatch (mirrors the trim_end_matches period strip above).
-        .strip_suffix(" as you cast them")
-        .unwrap_or(trimmed_tp);
     let tp = &trimmed_tp;
 
     // Pattern 1: "[type] spell(s) you cast [from zone] have/has/gain/gains [keyword]."
@@ -335,6 +324,16 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
         })?;
     let subject = &tp.lower[..have_pos];
     let keyword_str = tp.lower[have_pos + have_len..].trim();
+    // CR 610.5 + CR 601.2a: "As you cast them" belongs to the grant. The spell
+    // gains the ability as it goes on the stack, in time to announce additional
+    // costs such as offspring (CR 702.175a) and squad (CR 702.157a), or an
+    // alternative cost such as evoke (CR 702.74a).
+    let keyword_str = all_consuming(terminated(
+        take_until::<_, _, VE<'_>>(" as you cast them"),
+        tag(" as you cast them"),
+    ))
+    .parse(keyword_str)
+    .map_or(keyword_str, |(_, keyword)| keyword);
 
     // Parse the keyword — must be a valid keyword. A trailing "where X is …"
     // clause binds an earlier variable-X mana-value qualifier on the subject.
@@ -346,24 +345,22 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
         None => parse_keyword_with_where_x(keyword_str)?,
     };
 
-    // CR 611.2f: "The first <qualifier> spell you cast [from <zone>] <timing> has
-    // [keyword]" — a once-per-turn keyword grant gated on the first qualifying
-    // spell of the turn (Peri Brown, The Twelfth Doctor, Maelstrom Nexus,
-    // Wild-Magic Sorcerer, Current Curriculum). Reuses the same
-    // `parse_nth_qualified_spell_filter` grammar + `nth_qualified_spell_condition`
-    // gate as the paired cost-modifier consumer, so the qualifying spell filter,
-    // cast-origin restriction, and `SpellsCast == 0` gate are all preserved
-    // instead of collapsing to "every spell you cast". `None` falls through to
-    // the ordinary patterns below, preserving the gateless static.
-    if let Some(def) = nth_qualified_spell_grant(
-        subject,
-        StaticMode::CastWithKeyword {
-            keyword: keyword.clone(),
-        },
-        condition.clone(),
-        text,
-    ) {
-        return Some(def);
+    // CR 611.3a: "The first <qualifier> spell you cast [from <zone>] <timing> has
+    // [keyword]" (Peri Brown, The Twelfth Doctor, Maelstrom Nexus, Wild-Magic
+    // Sorcerer, Current Curriculum). A static ability's effect applies at any moment
+    // to whatever its text indicates, so the first-spell count is a condition on the
+    // grant. An ordinal subject the reader refuses gives no static: the ordinary
+    // patterns below would grant the keyword to every spell.
+    match parse_nth_qualified_spell_filter(subject) {
+        NthQualifiedSpell::NotApplicable => {}
+        spell @ (NthQualifiedSpell::Supported { .. } | NthQualifiedSpell::UnsupportedQualifier) => {
+            return nth_qualified_spell_grant(
+                spell,
+                StaticMode::CastWithKeyword { keyword },
+                condition,
+                text,
+            )
+        }
     }
 
     // Find "spells you cast" in the subject — may be preceded by a type descriptor
@@ -575,36 +572,27 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
 }
 
 /// CR 611.3a: Gated `mode` (`CastWithKeyword` or `CastWithFlash`) for a "the
-/// <ordinal> <qualifier> spell you cast <timing>" subject (`subject_lower`), the
-/// single owner of that lowering.
-/// `None` when the subject is not Nth-qualified, its caster is not "you", its
-/// qualifier/timing is unrepresentable, or text after the timing phrase would
-/// be dropped.
+/// <ordinal> <qualifier> spell you cast <timing>" subject, the single owner of that
+/// lowering. `None` when the reader did not support the subject or its caster is not
+/// "you".
 pub(crate) fn nth_qualified_spell_grant(
-    subject_lower: &str,
+    spell: NthQualifiedSpell,
     mode: StaticMode,
     leading: Option<StaticCondition>,
     text: &str,
 ) -> Option<StaticDefinition> {
-    // CR 611.3a: the grant and its spell history below are scoped to the
+    // CR 109.5: the grant and its spell history below are scoped to the
     // source's controller, so an opponent-cast subject ("each opponent casts")
     // must decline rather than grant the controller.
-    if !nom_primitives::scan_contains(subject_lower, "you cast ") {
-        return None;
-    }
     let NthQualifiedSpell::Supported {
+        caster: ControllerRef::You,
         filter,
         timing,
         ordinal,
-    } = parse_nth_qualified_spell_filter(subject_lower)
+    } = spell
     else {
         return None;
     };
-    // CR 601.2f: trailing-residue guard (Rain of Riches' "that mana from a
-    // Treasure was spent to cast"; TARDIS Bay's post-timing MV qualifier).
-    if !nth_qualified_spell_subject_fully_consumed(subject_lower) {
-        return None;
-    }
     // CR 601.2a: scope `ControllerRef::You` to every leaf (And/Not recursion) so
     // an opponent's qualifying spell never qualifies.
     let affected = apply_spell_keyword_subject_constraints(filter.clone(), None, None, Vec::new());
@@ -637,7 +625,13 @@ fn parse_singular_flash_permission_subject(lower: &str) -> OracleResult<'_, &str
 /// the classifier routes exactly the lines the static parser lowers.
 pub(crate) fn is_nth_qualified_spell_flash_permission(lower: &str) -> bool {
     parse_singular_flash_permission_subject(lower).is_ok_and(|(_, subject)| {
-        nth_qualified_spell_grant(subject, StaticMode::CastWithFlash, None, lower).is_some()
+        nth_qualified_spell_grant(
+            parse_nth_qualified_spell_filter(subject),
+            StaticMode::CastWithFlash,
+            None,
+            lower,
+        )
+        .is_some()
     })
 }
 
@@ -658,7 +652,12 @@ pub(crate) fn parse_cast_as_though_flash_static(
     // CR 601.3b + CR 702.8a: singular nth-qualified subject (The Blue Spirit);
     // no ungated fallback, so "this spell" subjects never become a static.
     if let Ok((_, subject)) = parse_singular_flash_permission_subject(tp.lower) {
-        return nth_qualified_spell_grant(subject, StaticMode::CastWithFlash, None, text);
+        return nth_qualified_spell_grant(
+            parse_nth_qualified_spell_filter(subject),
+            StaticMode::CastWithFlash,
+            None,
+            text,
+        );
     }
 
     let (type_text, all_players) = nom_on_lower(tp.original, tp.lower, |i| {

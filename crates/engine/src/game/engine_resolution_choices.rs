@@ -70,7 +70,10 @@ pub(super) fn advance_after_cleanup_settlement(
 /// untargeted `TargetOnly` chooser, whose pick is the whole choice (CR 115.10a).
 /// A `Stack`-timed `TargetOnly` is an ordinary wrapper and keeps the forward.
 fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
-    use crate::types::ability::{Effect, TargetChoiceTiming};
+    use crate::types::ability::{CopyTargetReferent, Effect, TargetChoiceTiming};
+    if chain.effect.specified_copy_target() == Some(CopyTargetReferent::LastCreated) {
+        return false;
+    }
     !matches!(
         chain.effect,
         Effect::PutCounter { .. }
@@ -1181,7 +1184,9 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
     // nothing. CR 800.4g does not apply: the instruction asks its controller,
     // who is still in the game.
     let reverted_to = effects::rebind_open_resolution_object_choice_to_live_controller(state);
-    let Some(current) = effects::open_resolution_object_choice_candidates(state) else {
+    let Some(current) = effects::open_resolution_object_choice_candidates(state)
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+    else {
         return settle_copy_chosen_selection_after_departure(state, events);
     };
     let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for else {
@@ -4078,10 +4083,8 @@ impl VoteRoundState {
 /// [`advance_vote_round`], which either advances to the same voter's next vote
 /// (CR 701.38d), the next voter still in the game (CR 101.4), or — once every
 /// voter has voted — fans out the per-choice sub-effects via
-/// `vote::resolve_tally_step` ([`finalize_vote`]). When an outcome parked a player's choice (the
-/// tally is `Waiting`), the choice still live after dispatch is returned (a
-/// later outcome in the same tally can still replace an earlier outcome's
-/// unanswered prompt, as with Capital Punishment); otherwise priority is granted
+/// `vote::resolve_tally_step` ([`finalize_vote`]). A waiting per-vote outcome
+/// parks the remaining tally behind its choice. Otherwise priority is granted
 /// and the post-vote continuation drains. On either arm the tally action's
 /// observer triggers are parked once when the action does not end at priority.
 ///
@@ -5991,14 +5994,23 @@ pub(super) fn handle_resolution_choice(
             } else {
                 LibraryPosition::Bottom
             };
+            // CR 702.34a / CR 702.127a / CR 702.133a / CR 702.180a: a spell on the
+            // stack can be exiled instead, whichever end its owner chose (Aether Gust,
+            // Subtlety, Endless Detour, Sudden Setback, Swat Away).
+            let destination = super::stack::destination_from_stack(state, object_id, Zone::Library);
+            let request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
+                object_id,
+                destination,
+                object_id,
+            );
+            let request = if destination == Zone::Library {
+                request.at_library_position(position)
+            } else {
+                request
+            };
             crate::game::zone_pipeline::move_objects_simultaneously_then(
                 state,
-                vec![crate::game::zone_pipeline::ZoneMoveRequest::effect(
-                    object_id,
-                    Zone::Library,
-                    object_id,
-                )
-                .at_library_position(position)],
+                vec![request],
                 Some(crate::types::game_state::BatchCompletion::TopOrBottomComplete { player }),
                 events,
             );
@@ -8476,7 +8488,9 @@ pub(super) fn handle_resolution_choice(
             // CR 608.2d: a resolution-time object choice is validated against the
             // objects eligible now, not only the candidates stored when the
             // prompt was raised (a player can't choose an illegal option).
-            if let Some(current) = effects::open_resolution_object_choice_candidates(state) {
+            if let Some(current) = effects::open_resolution_object_choice_candidates(state)
+                .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+            {
                 if chosen.iter().any(|id| !current.contains(id)) {
                     return Err(EngineError::InvalidAction(
                         "Selected object is no longer eligible for this choice".to_string(),
@@ -8710,7 +8724,16 @@ pub(super) fn handle_resolution_choice(
                 .then(|| Box::new(ForwardedResultContext::from_object_ids(state, &cards)));
             if let Some(frame) = state.active_ability_continuation_frame_mut() {
                 let cont = &mut frame.pending;
-                if let Some((id, pin)) = sticker_recipient {
+                if cont.chain.effect.specified_copy_target()
+                    == Some(crate::types::ability::CopyTargetReferent::LastCreated)
+                {
+                    let [id] = chosen.as_slice() else {
+                        return Err(EngineError::InvalidAction(
+                            "Expected one copy destination".into(),
+                        ));
+                    };
+                    effects::bind_copy_destination(&mut cont.chain, *id);
+                } else if let Some((id, pin)) = sticker_recipient {
                     effects::stickers::bind_recipient(&mut cont.chain, id, pin);
                 } else if let Some(snapshot) = counter_kind_choice {
                     if let crate::types::ability::Effect::ChooseCounterKind { target, .. } =
@@ -10412,7 +10435,7 @@ pub(super) fn handle_resolution_choice(
                                     staged_event_start,
                                     collector,
                                     ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                                    triggers::DelayedDepartureHandoff::PinnedOnly,
+                                    triggers::DelayedDepartureHandoff::AllButEntries,
                                 );
                                 logical_zone_change_group = group;
                                 true
@@ -10711,7 +10734,7 @@ pub(super) fn handle_resolution_choice(
                             logical_group_event_start,
                             EntryOccurrenceCollector::Owner,
                             ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                            triggers::DelayedDepartureHandoff::PinnedOnly,
+                            triggers::DelayedDepartureHandoff::AllButEntries,
                         );
                     }
                     if let Some((occurrence_id, result_id)) = pending_return_result_producer {
@@ -11238,7 +11261,7 @@ pub(super) fn handle_resolution_choice(
                         logical_group_event_start,
                         EntryOccurrenceCollector::Owner,
                         ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                        triggers::DelayedDepartureHandoff::PinnedOnly,
+                        triggers::DelayedDepartureHandoff::AllButEntries,
                     );
                     let events_after_move = events.len();
                     // CR 614.12a: this `EffectZoneChoice` was the interactive payment of an
@@ -13762,7 +13785,9 @@ pub(crate) fn paused_payment_x_announcement(
             ..
         } => match mode {
             TapCreaturesSelectionMode::VariableX => Some(ContinuationXAnnouncement::TappedCount),
-            TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::Aggregate(_) => None,
+            TapCreaturesSelectionMode::Fixed
+            | TapCreaturesSelectionMode::AnyNumber
+            | TapCreaturesSelectionMode::Aggregate(_) => None,
         },
         WaitingFor::PayAmountChoice {
             resource,
@@ -13998,10 +14023,9 @@ pub(crate) fn run_batch_completion(
             source_id,
             final_cast,
         } => {
-            // CR 702.60a + CR 603.3b: The final accepted Ripple cast has not yet emitted SpellCast: this
-            // batch completion runs inside its pre-finalization cleanup. Mark the
-            // terminal settlement now, but leave both the resolver LKI and parked
-            // triggers intact until that spell finishes announcement.
+            // CR 702.60a + CR 603.3b: keep the resolver and parked triggers
+            // until the post-action pipeline collects the final cast with
+            // earlier hits, even when bottom ordering paused placement.
             let matches_resolving_ripple =
                 state.resolving_stack_entry.as_ref().is_some_and(|entry| {
                     entry.source_id == source_id
@@ -19619,7 +19643,6 @@ mod tests {
 
         // A kind that names no "<verb>ed this way" action records nothing.
         for kind in [
-            EffectKind::Tap,
             EffectKind::Untap,
             EffectKind::PutAtLibraryPosition,
             EffectKind::CastFromZone,
@@ -19641,6 +19664,12 @@ mod tests {
             causes.is_empty(),
             "a library destination names no \"this way\" action"
         );
+
+        // CR 701.26a: a tap names its own action without a destination (Devout
+        // Invocation's "for each creature tapped this way").
+        let (members, causes) = publish(EffectKind::Tap, None);
+        assert_eq!(members.len(), 1, "a tap must publish its selection");
+        assert_eq!(causes, vec![ThisWayCause::Tapped]);
 
         // CR 701.13a: the same call with a destination whose action exists
         // records it — the live control, so no leg above can pass by the

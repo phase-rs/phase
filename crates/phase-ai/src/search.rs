@@ -57,7 +57,7 @@ use crate::policies::effect_classify::{
 use crate::policies::strategy_helpers::{cmp_sacrifice, sacrifice_key};
 
 use crate::policies::tutor::score_search_choice_selection;
-use crate::policies::{PolicyId, PolicyRegistry, PolicyVerdict};
+use crate::policies::{x_payment, PolicyId, PolicyRegistry, PolicyVerdict, XPayment};
 use crate::session::{AiSession, OwedSteps};
 use crate::tactical_gate::{gate_candidates_in_sweep, gate_prepared_candidates};
 use crate::threat_profile::{
@@ -768,6 +768,8 @@ fn choose_action_with_session_inner(
         contract,
         priority_shortcut,
     };
+    let mana_x = mana_x_preference(&state.waiting_for);
+    let ranks_x = |action: &GameAction| config.search.enabled && mana_x(action);
     let mut draw = SelectionDraw::default();
     let mut score_and_select = |prompt_answers: PromptAnswerValidation| {
         let mut scored = score_candidates_uncertified(
@@ -789,13 +791,16 @@ fn choose_action_with_session_inner(
         // HashSet/HashMap allocation order.
         scored.sort_by(|a, b| a.0.cmp_stable(&b.0));
         let sampled = softmax_select_index_with(&scored, config.temperature, || draw.uniform(rng))?;
-        let land_selection = root_scoring.land_selection.clone();
-        let index = preferred_land_index(&scored, sampled, &land_selection);
+        let preference = ChooserPreference {
+            land_selection: root_scoring.land_selection.clone(),
+            ranks_x,
+        };
+        let index = preference.select(&scored, sampled);
         Some(ScoredPick {
             scored,
             sampled,
             index,
-            land_selection,
+            preference,
         })
     };
     let prompt_answers = PromptAnswerValidation::for_chooser(config);
@@ -810,7 +815,7 @@ fn choose_action_with_session_inner(
         scored,
         sampled,
         index,
-        land_selection,
+        preference,
     }) = pick
     else {
         // No valid candidates from search — fall back to a safe escape action
@@ -844,7 +849,7 @@ fn choose_action_with_session_inner(
                         &scored,
                         sampled,
                         index,
-                        &land_selection,
+                        &preference,
                         config.temperature,
                         selected.clone(),
                     )
@@ -875,21 +880,45 @@ impl LandSelection {
     }
 }
 
-/// Keep a sampled maximum among the ranked lands, including ties. A lower
-/// ranked land moves to the first such maximum in the selector's stable order.
-/// A land the preference didn't rank is neither moved nor moved to: it retains
-/// its ordinary policy verdict and softmax draw.
-pub(crate) fn preferred_land_index(
+/// Bind both rules to the scoring attempt that produced these rows.
+pub(crate) struct ChooserPreference<F> {
+    pub(crate) land_selection: LandSelection,
+    pub(crate) ranks_x: F,
+}
+
+impl<F: Fn(&GameAction) -> bool> ChooserPreference<F> {
+    /// A draw moves only inside its own group: a ranked land to a ranked land, an X
+    /// answer to an X answer. `preferred_index` keeps every draw outside its group.
+    pub(crate) fn select(&self, scored: &[(GameAction, f64)], sampled: usize) -> usize {
+        if self.land_selection.ranks(&scored[sampled].0) {
+            preferred_index(scored, sampled, |action| self.land_selection.ranks(action))
+        } else {
+            preferred_index(scored, sampled, &self.ranks_x)
+        }
+    }
+}
+
+fn mana_x_preference(waiting: &WaitingFor) -> impl Fn(&GameAction) -> bool + Copy {
+    // For activations the engine has already extracted the mana leg into
+    // pending_cast.cost. The remaining activation cost may contain a different kind of X.
+    let mana_x = matches!(waiting, WaitingFor::ChooseXValue { pending_cast, .. }
+        if pending_cast.cost.has_x() && x_payment(pending_cast) == XPayment::Mana);
+    move |action| mana_x && matches!(action, GameAction::ChooseX { .. })
+}
+
+/// Keep draws outside the group and tied maxima. A lower draw moves to
+/// the first highest-scored member in selector order.
+pub(crate) fn preferred_index(
     scored: &[(GameAction, f64)],
     sampled: usize,
-    land_selection: &LandSelection,
+    ranks: impl Fn(&GameAction) -> bool,
 ) -> usize {
-    if !land_selection.ranks(&scored[sampled].0) {
+    if !ranks(&scored[sampled].0) {
         return sampled;
     }
     let mut best = sampled;
     for (index, (action, score)) in scored.iter().enumerate() {
-        if land_selection.ranks(action) && *score > scored[best].1 {
+        if ranks(action) && *score > scored[best].1 {
             best = index;
         }
     }
@@ -898,15 +927,15 @@ pub(crate) fn preferred_land_index(
 
 /// One selection of the chooser's scored path: the scored candidates in the
 /// selector's order, the index softmax sampled, and the index committed after
-/// the land preference.
-struct ScoredPick {
+/// the applicable preference.
+struct ScoredPick<F> {
     sampled: usize,
-    land_selection: LandSelection,
+    preference: ChooserPreference<F>,
     scored: Vec<(GameAction, f64)>,
     index: usize,
 }
 
-impl ScoredPick {
+impl<F> ScoredPick<F> {
     fn action(&self) -> &GameAction {
         &self.scored[self.index].0
     }
@@ -1100,6 +1129,22 @@ pub(crate) fn is_shortcut_accept(action: &GameAction) -> bool {
     )
 }
 
+/// CR 733.2b + CR 733.2c: `ai_player`'s zero-place shorten at `state` and the actions of an answer
+/// there, each of its choices admitted by the policies, proven to stop the sequence.
+pub fn zero_place_answer(
+    state: &GameState,
+    ai_player: PlayerId,
+    config: &AiConfig,
+    session: &Arc<AiSession>,
+) -> Option<(GameAction, Vec<GameAction>)> {
+    let zero = engine::ai_support::zero_place(state, ai_player)?;
+    let admit = |board: &GameState, candidates| {
+        admitted_candidates(board, ai_player, candidates, config, session)
+    };
+    let actions = proven_stop(state, &zero, admit)?;
+    Some((zero.shorten, actions))
+}
+
 /// CR 733.2b + CR 733.2c: the responder's answer from the issued `domain`: the zero-place shorten
 /// when an answer there, each of its choices admitted by [`admitted_candidates`], is proven to stop
 /// the sequence, its actions queued in `session` to be played; otherwise the issued shorten at a
@@ -1114,19 +1159,14 @@ fn shortcut_answer(
 ) -> Option<GameAction> {
     let issued = engine::ai_support::zero_place_shorten(state, ai_player)
         .is_some_and(|(shorten, _)| domain.contains(&shorten));
-    if let Some(zero) = issued
-        .then(|| engine::ai_support::zero_place(state, ai_player))
+    if let Some((shorten, actions)) = issued
+        .then(|| zero_place_answer(state, ai_player, config, session))
         .flatten()
     {
-        let admit = |board: &GameState, candidates| {
-            admitted_candidates(board, ai_player, candidates, config, session)
-        };
-        if let Some(actions) = proven_stop(state, &zero, admit) {
-            if let Ok(mut stops) = session.zero_place_stop.write() {
-                stops.insert(ai_player, OwedSteps::new(actions));
-            }
-            return Some(zero.shorten.clone());
+        if let Ok(mut stops) = session.zero_place_stop.write() {
+            stops.insert(ai_player, OwedSteps::new(actions));
         }
+        return Some(shorten);
     }
     let acts_at_place = |shorten: &&GameAction| {
         engine::ai_support::shortened_priority_state(state, ai_player, shorten)
@@ -16482,6 +16522,210 @@ mod tests {
                 held_fetch_count: 7,
                 last_held_turn: 2,
             })
+        ));
+    }
+
+    fn spell_x_prompt(card: &str) -> GameRunner {
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for land in ["Swamp", "Mountain", "Forest", "Forest"] {
+            scenario.add_real_card(P0, land, Zone::Battlefield, &db);
+        }
+        scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
+        let id = scenario.add_real_card(P0, card, Zone::Hand, &db);
+        let mut runner = scenario.build();
+        let cast = engine::ai_support::candidate_actions(runner.state()).into_iter()
+            .find(|c| matches!(c.action, GameAction::CastSpell { object_id, payment_mode: CastPaymentMode::Auto, .. } if object_id == id))
+            .expect("issued cast");
+        runner.act(cast.action).unwrap();
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::ChooseXValue {
+            player: P0, min: 0, max, pending_cast, ..
+        } if pending_cast.object_id == id && *max >= 2)
+        );
+        runner
+    }
+
+    #[test]
+    fn x_preference_preserves_life_draw_and_receipt() {
+        use crate::decision_receipt::{chooser_receipt, ranked_receipt};
+
+        let scored = [
+            (GameAction::ChooseX { value: 1 }, 1.0),
+            (GameAction::ChooseX { value: 2 }, 3.0),
+        ];
+        let runner = spell_x_prompt("Fire Covenant");
+        let state = runner.state();
+        let contract = issue_chooser_contract(state, P0);
+        for (action, _) in &scored {
+            assert!(contract.candidates.iter().any(|c| c.action == *action));
+        }
+        let ranks = mana_x_preference(&state.waiting_for);
+        let selected = preferred_index(&scored, 0, ranks);
+        assert_eq!(selected, 0);
+        let receipt = chooser_receipt(
+            &contract,
+            &scored,
+            0,
+            selected,
+            &ChooserPreference {
+                land_selection: LandSelection::Ordinary,
+                ranks_x: ranks,
+            },
+            1.0,
+            scored[selected].0.clone(),
+        );
+        let raw = ranked_receipt(&contract, &scored, Some(0), 1.0, scored[0].0.clone());
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            serde_json::to_value(raw).unwrap()
+        );
+
+        let ballista = spell_x_prompt("Walking Ballista");
+        assert_eq!(
+            preferred_index(&scored, 0, mana_x_preference(&ballista.state().waiting_for)),
+            1
+        );
+    }
+
+    #[test]
+    fn x_preference_reads_activation_mana_from_the_prompt() {
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..5 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, &db);
+        }
+        let id = scenario.add_real_card(P0, "Hydra Broodmaster", Zone::Battlefield, &db);
+        let mut runner = scenario.build();
+        let activation = engine::ai_support::candidate_actions(runner.state()).into_iter()
+            .find(|c| matches!(c.action, GameAction::ActivateAbility { source_id, ability_index: 0, .. } if source_id == id))
+            .expect("issued monstrosity activation");
+        runner.act(activation.action).unwrap();
+        let waiting = &runner.state().waiting_for;
+        assert!(matches!(waiting, WaitingFor::ChooseXValue {
+            player: P0, min: 0, max: 2, pending_cast, ..
+        } if pending_cast.object_id == id && pending_cast.activation_ability_index == Some(0)));
+        let scored = [
+            (GameAction::ChooseX { value: 1 }, 1.0),
+            (GameAction::ChooseX { value: 2 }, 3.0),
+        ];
+        assert_eq!(preferred_index(&scored, 0, mana_x_preference(waiting)), 1);
+    }
+
+    #[test]
+    fn x_preference_uses_scores_and_preserves_tied_draws() {
+        let runner = spell_x_prompt("Walking Ballista");
+        let ranks_x = mana_x_preference(&runner.state().waiting_for);
+        let issued = engine::ai_support::candidate_actions(runner.state());
+        let mut scored = Vec::new();
+        for (value, score) in [(0, f64::NEG_INFINITY), (1, 3.0), (2, 1.0)] {
+            let action = GameAction::ChooseX { value };
+            assert!(issued.iter().any(|c| c.action == action) && ranks_x(&action));
+            scored.push((action, score));
+        }
+        assert!(scored[1].1 > scored[2].1 && scored[2].1 > scored[0].1);
+        assert_eq!(preferred_index(&scored, 2, ranks_x), 1);
+        assert_eq!(preferred_index(&scored[1..2], 0, ranks_x), 0);
+        scored[2].1 = scored[1].1;
+        scored.push((GameAction::PassPriority, 4.0));
+        assert!(!ranks_x(&scored[3].0));
+        assert_eq!(preferred_index(&scored, 0, ranks_x), 1);
+        assert_eq!(preferred_index(&scored, 2, ranks_x), 2);
+        assert_eq!(preferred_index(&scored, 3, ranks_x), 3);
+    }
+
+    #[test]
+    fn x_heuristic_chooser_keeps_mana_draws_and_receipts() {
+        // Fireball gives the heuristic tiers distinct scores for positive X values.
+        let runner = spell_x_prompt("Fireball");
+        let state = runner.state();
+        assert!(matches!(&state.waiting_for, WaitingFor::ChooseXValue {
+            player: P0, min: 0, max: 3, pending_cast, ..
+        } if pending_cast.cost.has_x()));
+        let contract = issue_chooser_contract(state, P0);
+        for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Easy] {
+            let config =
+                create_config_for_players(difficulty, Platform::Native, 2).into_measurement(42);
+            assert!(!config.search.enabled);
+            let mut scores = score_candidates(state, P0, &config);
+            scores.sort_by(|a, b| a.0.cmp_stable(&b.0));
+            let mut sampled_lower = false;
+            for seed in 0..64 {
+                let index = softmax_select_index(
+                    &scores,
+                    config.temperature,
+                    &mut SmallRng::seed_from_u64(seed),
+                )
+                .unwrap();
+                let (expected, score) = &scores[index];
+                assert!(matches!(expected, GameAction::ChooseX { .. }));
+                sampled_lower |= scores
+                    .iter()
+                    .any(|(a, s)| matches!(a, GameAction::ChooseX { .. }) && s > score);
+                let selection = choose_action_with_session_diagnostic(
+                    state,
+                    &config,
+                    &mut SmallRng::seed_from_u64(seed),
+                    &AiSession::arc_from_game(state),
+                    &contract,
+                );
+                assert_eq!(selection.action.as_ref(), Some(expected), "seed {seed}");
+                let ordinary = crate::decision_receipt::ranked_receipt(
+                    &contract,
+                    &scores,
+                    Some(index),
+                    config.temperature,
+                    expected.clone(),
+                );
+                assert_eq!(
+                    serde_json::to_value(selection.receipt.unwrap()).unwrap(),
+                    serde_json::to_value(ordinary).unwrap()
+                );
+            }
+            assert!(sampled_lower, "expected a below-best draw in {scores:?}");
+        }
+    }
+
+    #[test]
+    fn x_chooser_receipt_matches_funded_selection() {
+        let mut runner = spell_x_prompt("Walking Ballista");
+        let ranks_x = mana_x_preference(&runner.state().waiting_for);
+        let state = runner.state();
+        let config =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        let contract = issue_chooser_contract(state, P0);
+        let selection = choose_action_with_session_diagnostic(
+            state,
+            &config,
+            &mut SmallRng::seed_from_u64(44),
+            &AiSession::arc_from_game(state),
+            &contract,
+        );
+        let action = selection.action.unwrap();
+        let receipt = selection.receipt.unwrap();
+        assert_eq!(receipt.selected_action, action);
+        let rows = receipt.candidates;
+        assert_eq!(rows.iter().filter(|row| row.is_selected).count(), 1);
+        assert_eq!(rows.iter().filter(|row| ranks_x(&row.action)).count(), 3);
+        let best = rows.iter().find(|row| row.is_selected).unwrap();
+        assert_eq!(best.action, action);
+        let top = best.score.unwrap();
+        assert!(rows.iter().any(|row| row.score.unwrap() < top));
+        for row in &rows {
+            let score = row.score.unwrap();
+            assert!(score <= top);
+            assert_eq!(row.weight, Some(((score - top) / config.temperature).exp()));
+            if score < top {
+                assert_eq!(row.probability, Some(0.0));
+            }
+        }
+        assert!((best.probability.unwrap() - 1.0).abs() < 1e-12);
+        runner.act(action).unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
         ));
     }
 
@@ -35154,13 +35398,20 @@ mod land_root_tests {
         let partial = LandSelection::PreferHighest(vec![land(0), land(2)]);
         for (draw, expected) in [1, 1, 2, 3].into_iter().enumerate() {
             assert_eq!(
-                preferred_land_index(&scored, draw, &LandSelection::Ordinary),
+                preferred_index(&scored, draw, |action| LandSelection::Ordinary
+                    .ranks(action)),
                 draw
             );
-            assert_eq!(preferred_land_index(&scored, draw, &all), expected);
+            assert_eq!(
+                preferred_index(&scored, draw, |action| all.ranks(action)),
+                expected
+            );
         }
         for (draw, expected) in [2, 1, 2, 3].into_iter().enumerate() {
-            assert_eq!(preferred_land_index(&scored, draw, &partial), expected);
+            assert_eq!(
+                preferred_index(&scored, draw, |action| partial.ranks(action)),
+                expected
+            );
         }
     }
 

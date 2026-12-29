@@ -1150,7 +1150,7 @@ fn rise_asks_a_merged_commanders_owner_in_apnap_order_before_moving_either() {
     }
 }
 
-/// R7c. CR 731.2c + CR 903.9c: P0's commander Otrimi is the card underneath, so the permanent
+/// R7c. CR 731.2a + CR 903.9c: P0's commander Otrimi is the card underneath, so the permanent
 /// Rise targets is Gemrazer and the choice is about a card that is not its target.
 #[test]
 fn rise_asks_about_a_commander_mutated_under_another_card() {
