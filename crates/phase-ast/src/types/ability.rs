@@ -31581,6 +31581,45 @@ mod give_control_recipient_slot_authority_tests {
             assert_eq!(gate(recipient.clone()), None, "no slot for {recipient:?}");
         }
     }
+
+    /// Protocol boundary (#1142, P1): `PlayerFilter::SourceOwner` is a new
+    /// serialized tag inside `GameState` ability definitions, so the wire form
+    /// must carry the tag (which is what the `game` protocol bump refuses old
+    /// peers over) and must round-trip exactly. An unknown tag fails closed
+    /// instead of defaulting, so a peer that somehow receives a tag it does
+    /// not know cannot silently reinterpret the recipient.
+    #[test]
+    fn source_owner_exclusion_recipient_is_wire_visible_and_round_trips() {
+        let recipient = TargetFilter::PlayerMatching {
+            player: Box::new(PlayerFilter::AllExcept {
+                exclude: Box::new(PlayerFilter::SourceOwner),
+                relation: PlayerRelation::All,
+            }),
+        };
+        let json = serde_json::to_string(&recipient).expect("serialize recipient");
+        assert!(
+            json.contains("\"SourceOwner\""),
+            "the new tag is on the wire, not normalized away: {json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<TargetFilter>(&json).expect("round trip"),
+            recipient
+        );
+        let effect = Effect::GiveControl {
+            target: TargetFilter::SelfRef,
+            recipient: recipient.clone(),
+        };
+        let effect_json = serde_json::to_string(&effect).expect("serialize effect");
+        assert!(effect_json.contains("\"SourceOwner\""), "{effect_json}");
+        assert_eq!(
+            serde_json::from_str::<Effect>(&effect_json).expect("round trip"),
+            effect
+        );
+        assert!(
+            serde_json::from_str::<PlayerFilter>("{\"type\":\"NotAPlayerFilter\"}").is_err(),
+            "unknown player tags fail closed"
+        );
+    }
 }
 
 pub fn effect_references_target_player(effect: &Effect) -> bool {
