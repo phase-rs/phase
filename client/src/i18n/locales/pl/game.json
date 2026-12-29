@@ -3331,7 +3331,7 @@
     "chooseAttackers": "Wybierz atakujących",
     "yourPriority": "Twój priorytet",
     "yourPriorityReason": "Twój priorytet — {{reason}}",
-    "waitingFor": "Oczekiwanie na gracza: <player/>",
+    "waitingFor": "Czekasz na: <player/>",
     "waitingForReason": "Oczekiwanie na gracza: <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "deklarowanie atakujących",
