@@ -565,7 +565,7 @@ fn gandalf_token_shuffles_without_blocking_the_three_draws() {
     }
 }
 
-/// CR 702.140c + CR 730.3: two cards merge into one creature, so Mass
+/// CR 702.140c + CR 731.3: two cards merge into one creature, so Mass
 /// Polymorph exiles both components and finds one replacement creature.
 #[test]
 fn mass_polymorph_counts_a_mutated_creature_once() {

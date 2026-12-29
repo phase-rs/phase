@@ -27941,7 +27941,7 @@ fn is_per_player_count_producer(kind: EffectKind) -> bool {
 }
 
 /// CR 608.2c + CR 608.2i: count moved permanents and cards for each owner.
-/// CR 730.3: a merged permanent contributes only its battlefield departure.
+/// CR 731.3: a merged permanent contributes only its battlefield departure.
 fn change_zone_arrivals_by_owner<'a>(
     records: impl IntoIterator<Item = &'a ZoneChangeRecord>,
     arrival_zone: Option<Zone>,
@@ -84345,7 +84345,7 @@ mod tests {
         );
     }
 
-    /// CR 608.2i + CR 730.3: count the departing permanent once, including
+    /// CR 608.2i + CR 731.3: count the departing permanent once, including
     /// when a replacement changes its destination.
     #[test]
     fn change_zone_all_count_tracks_permanents_without_their_components() {
