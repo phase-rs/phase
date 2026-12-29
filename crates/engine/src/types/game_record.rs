@@ -2,7 +2,7 @@
 //!
 //! History for the end-of-game screen. No game rule reads it. Written only by
 //! `game::game_record`, and public: every viewer receives the same record. Only
-//! [`DamageTally`] is never sent; the best of its cards are published when the game ends.
+//! [`DamageTally`] and [`LossNotes`] are never sent; what they lead to is published in the record.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::card::{PrintedCardRef, TokenArtDescriptor, TokenImageRef};
 use super::card_printing::SharedPrinting;
 use super::events::LossReason;
-use super::identifiers::ObjectId;
+use super::identifiers::{ObjectId, ObjectIncarnationRef};
 use super::object_data::DisplaySource;
 use super::player::PlayerId;
 
@@ -40,21 +40,57 @@ pub struct DepartedPlayer {
     pub player: PlayerId,
     /// CR 104.3: every reason that applied, as `GameEvent::PlayerLost` reported them.
     pub reasons: BTreeSet<LossReason>,
-    /// CR 810.8a: the player left only because a teammate they share life with lost;
+    /// CR 810.8a / CR 810.8b: the player left only because a teammate they share life with lost;
     /// `reasons` are then the teammate's.
     pub with_teammate: bool,
     /// The place the player has now that they are out. Absent while a teammate is still
     /// in, because their side can still win (CR 104.2c).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<usize>,
-    /// The life total they left with, the team's where it is shared (CR 810.9a). Absent
-    /// without a life total and where a loop made it unbounded.
+    /// CR 810.9 + CR 904.13b: Individual life changes apply to the shared total in Two-Headed
+    /// Giant and for Archenemy Commander heroes. The record shows the departing player's
+    /// total, shared where applicable. Absent without a life total or when a loop made it
+    /// unbounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub life: Option<i32>,
     /// CR 903.10a: the commander whose combat damage they lost to. Absent unless it is certain
     /// which one it was, and every player could see it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commander: Option<LethalCommander>,
+    /// The one card that made them lose. Absent when more than one did, when it is not certain
+    /// that one did alone, and when not every player could see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_blow: Option<FinalBlow>,
+}
+
+/// CR 704.5a governs individual life loss at zero or less; CR 704.6a governs Two-Headed
+/// Giant's shared-life loss, and CR 904.13b applies CR 810.8c to Archenemy Commander's
+/// heroes. CR 903.10a governs loss to 21 or more combat damage from the same commander.
+/// The record identifies a single source that took the relevant totals from safe to losing
+/// since the previous check. Shared-life teammates leaving together get the same entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinalBlow {
+    pub card: Arc<ShownCard>,
+    /// Who controlled it then.
+    pub controller: PlayerId,
+    pub cause: BlowCause,
+    /// What it did since that check, not the total: for `Damage` the damage it dealt, whatever
+    /// life that cost; for `CommanderDamage` only the damage to each player it reached the
+    /// limit on, leaving out a teammate still below the limit.
+    pub amount: u32,
+    /// Who took that amount. Absent when several teammates did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_by: Option<PlayerId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlowCause {
+    Damage,
+    /// CR 119.3: life lost without damage. No version writes it yet.
+    LifeLoss,
+    /// CR 704.5c / CR 704.6b: poison counters. No version writes it yet.
+    Poison,
+    CommanderDamage,
 }
 
 /// A commander as it was when it dealt its last combat damage to the player who lost.
@@ -182,6 +218,60 @@ pub struct DamageTally {
 pub struct SeenCommanderHit {
     pub commander: ObjectId,
     pub player: PlayerId,
+}
+
+/// What has brought each player closer to a loss since the last check for one. Never sent to a
+/// viewer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LossNotes {
+    #[serde(default)]
+    pub notes: Vec<LossNote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LossNote {
+    pub total: LossTotal,
+    /// Where the total stood before the first change noted here.
+    pub before: TotalBefore,
+    pub by: NotedSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TotalBefore {
+    Safe,
+    /// It already meant a loss, which something held back.
+    AtLimit,
+}
+
+/// A total a loss is checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LossTotal {
+    /// A life total, by the first seat that shares it.
+    Life(PlayerId),
+    /// CR 704.5c / CR 704.6b: a poison total, by the first seat that shares it. No version
+    /// writes it yet.
+    Poison(PlayerId),
+    /// CR 903.10a: the combat damage of one commander to one player.
+    Commander {
+        player: PlayerId,
+        commander: ObjectId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotedSource {
+    Alone {
+        source: ObjectIncarnationRef,
+        controller: PlayerId,
+        /// What every player saw of it at delivery.
+        card: Arc<ShownCard>,
+        cause: BlowCause,
+        amount: u32,
+        /// Absent when several teammates took it.
+        taken_by: Option<PlayerId>,
+    },
+    /// More than one source, or one nobody named.
+    SeveralOrUnknown,
 }
 
 /// One life total's place in a finished game.
