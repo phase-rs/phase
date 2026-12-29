@@ -11209,9 +11209,7 @@ pub(super) fn spell_object_matches_filter_with_view(
         return false;
     };
     let mut record = spell_cast_record_from_object_for(spell_obj, origin_zone, fused);
-    record.from_zone_owner = record
-        .from_zone_owner
-        .and_then(|owner| state.sole_zone_owner(record.from_zone, owner));
+    record.from_zone_owner = state.sole_zone_owner(record.from_zone, record.from_zone_owner);
     if let Some(x) = announced_x {
         record.mana_value = spell_obj.spell_mana_value_with_announced_x(fused, x);
     }
