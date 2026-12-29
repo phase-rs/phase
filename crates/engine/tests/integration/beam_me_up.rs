@@ -1,21 +1,27 @@
 //! Printed beam me up (CR 702.196a): a card is cast from its
 //! owner's graveyard for its beam me up cost by also returning a creature its
 //! caster controls to its owner's hand, and the spell is exiled however it
-//! leaves the stack.
+//! leaves the stack. A creature that can't be beamed up can't be returned
+//! (CR 702.196b).
 
 use crate::support::shared_card_db;
-use engine::ai_support::legal_actions;
+use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::database::card_db::CardDatabase;
+use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::parse_oracle_text;
-use engine::types::ability::{AbilityDefinition, Effect, TargetRef};
+use engine::types::ability::{
+    AbilityDefinition, Effect, FilterProp, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, CastingVariant, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaCost, ManaCostShard};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
+use engine::types::statics::{CostPaymentProhibition, ProhibitionScope, StaticMode};
 use engine::types::zones::Zone;
 
 fn db() -> &'static CardDatabase {
@@ -65,18 +71,24 @@ struct Answers {
 
 struct CastTrace {
     prompts: Vec<&'static str>,
+    /// Every legal target offered at a target prompt.
+    target_choices: Vec<TargetRef>,
     return_choices: Vec<ObjectId>,
     variant_options: Vec<(CastingVariant, ManaCost, bool)>,
 }
 
 fn announce(runner: &mut GameRunner, spell: ObjectId) {
+    announce_paying(runner, spell, CastPaymentMode::Auto);
+}
+
+fn announce_paying(runner: &mut GameRunner, spell: ObjectId, payment_mode: CastPaymentMode) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
             object_id: spell,
             card_id,
             targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
+            payment_mode,
         })
         .expect("the cast is announced");
 }
@@ -87,6 +99,7 @@ fn beam_cast(runner: &mut GameRunner, spell: ObjectId, answers: &Answers) -> Cas
     announce(runner, spell);
     let mut trace = CastTrace {
         prompts: Vec::new(),
+        target_choices: Vec::new(),
         return_choices: Vec::new(),
         variant_options: Vec::new(),
     };
@@ -109,9 +122,14 @@ fn beam_cast(runner: &mut GameRunner, spell: ObjectId, answers: &Answers) -> Cas
             WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost {
                 index: answers.casualty.expect("a casualty answer"),
             },
-            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
-                target: target.take(),
-            },
+            WaitingFor::TargetSelection { target_slots, .. } => {
+                trace
+                    .target_choices
+                    .extend(target_slots.iter().flat_map(|s| s.legal_targets.clone()));
+                GameAction::ChooseTarget {
+                    target: target.take(),
+                }
+            }
             WaitingFor::DistributeAmong { total, targets, .. } => GameAction::DistributeAmong {
                 distribution: vec![(targets[0].clone(), *total)],
             },
@@ -724,4 +742,433 @@ fn cancel_at_the_return_prompt_restores_the_board() {
     assert!(!runner.state().objects[&forest].tapped);
     assert!(!runner.state().objects[&elves].tapped);
     assert!(runner.state().pending_cast.is_none());
+}
+
+/// Marooned's printed prohibition: `CantUntap` and the beam me up bar on the
+/// enchanted permanent.
+#[test]
+fn marooned_parses_to_both_restrictions() {
+    let face = db().get_face_by_name("Marooned").expect("fixture face");
+    let oracle = face.oracle_text.as_deref().expect("oracle text");
+    let parsed = parse_oracle_text(
+        oracle,
+        "Marooned",
+        &[],
+        &["Enchantment".to_string()],
+        &["Aura".to_string()],
+    );
+    let enchanted =
+        TargetFilter::Typed(TypedFilter::permanent().properties(vec![FilterProp::EnchantedBy]));
+    let expected = vec![
+        (StaticMode::CantUntap, Some(enchanted.clone())),
+        (
+            StaticMode::CantPayCost {
+                who: ProhibitionScope::AllPlayers,
+                cost: CostPaymentProhibition::BeamUp {
+                    filter: enchanted.clone(),
+                },
+            },
+            Some(enchanted),
+        ),
+    ];
+    let modes = |statics: &[StaticDefinition]| -> Vec<_> {
+        statics
+            .iter()
+            .map(|s| (s.mode.clone(), s.affected.clone()))
+            .collect()
+    };
+
+    assert_eq!(modes(&parsed.statics), expected);
+    assert_eq!(parsed.triggers.len(), 1);
+    assert!(!format!("{parsed:?}").contains("Unimplemented"));
+    assert_eq!(modes(&face.static_abilities), expected);
+    assert_eq!(face.metadata.confirmed_misparse, None);
+}
+
+/// Puts `controller`'s Marooned on `host_name`, the only legal host so far.
+fn maroon(
+    scenario: &mut GameScenario,
+    (host_controller, host_name): (engine::types::player::PlayerId, &str),
+    controller: engine::types::player::PlayerId,
+) -> (ObjectId, ObjectId) {
+    let host = add(scenario, host_controller, host_name, Zone::Battlefield);
+    let marooned = add(scenario, controller, "Marooned", Zone::Battlefield);
+    (host, marooned)
+}
+
+fn assert_attached(runner: &GameRunner, (host, marooned): (ObjectId, ObjectId)) {
+    assert_eq!(
+        runner.state().objects[&marooned].attached_to,
+        Some(AttachTarget::Object(host))
+    );
+}
+
+fn return_prompt(runner: &GameRunner) -> Option<Vec<ObjectId>> {
+    match &runner.state().waiting_for {
+        WaitingFor::PayCost {
+            kind: PayCostKind::ReturnToHand,
+            choices,
+            ..
+        } => Some(choices.clone()),
+        _ => None,
+    }
+}
+
+fn tap_land(runner: &mut GameRunner, land: ObjectId) {
+    let (_, _, by_object) = legal_actions_full(runner.state());
+    let tap = by_object[&land]
+        .iter()
+        .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+        .expect("the land can be tapped for mana")
+        .clone();
+    runner.act(tap).expect("the land is tapped");
+}
+
+fn sacrifice_to(runner: &mut GameRunner, altar: ObjectId, creature: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Ashnod's Altar is activated");
+    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![creature],
+            })
+            .expect("the creature is sacrificed");
+    }
+    assert_eq!(zone(runner, creature), Zone::Graveyard);
+}
+
+/// Confirms the mana payment and returns the events it caused.
+fn confirm_payment(runner: &mut GameRunner) -> Vec<GameEvent> {
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the mana payment is confirmed")
+        .events
+}
+
+/// The cast was reversed: the card is back in its graveyard, nothing is on the
+/// stack, and no spell was cast (CR 734.1).
+fn assert_cast_reversed(runner: &GameRunner, spell: ObjectId, events: &[GameEvent]) {
+    assert_eq!(return_prompt(runner), None);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, GameEvent::SpellCast { .. })));
+    assert!(runner.state().pending_cast.is_none());
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(zone(runner, spell), Zone::Graveyard);
+}
+
+/// The opponent's Marooned bars Final Frontier's caster from returning the
+/// enchanted Grizzly Bears; the Elves are the only choice.
+#[test]
+fn marooned_creature_is_not_a_return_choice() {
+    let mut scenario = main_phase();
+    let marooned = maroon(&mut scenario, (P0, "Grizzly Bears"), P1);
+    add(&mut scenario, P0, "Forest", Zone::Battlefield);
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    add(&mut scenario, P0, "Forest", Zone::Library);
+    let frontier = add(&mut scenario, P0, "Final Frontier", Zone::Graveyard);
+    let mut runner = scenario.build();
+    assert_attached(&runner, marooned);
+
+    let trace = beam_cast(
+        &mut runner,
+        frontier,
+        &Answers {
+            returned: Some(elves),
+            ..Answers::default()
+        },
+    );
+
+    assert_eq!(trace.return_choices, vec![elves]);
+    assert_eq!(trace.prompts, vec!["PayCost", "Priority"]);
+    assert_eq!(zone(&runner, elves), Zone::Hand);
+    assert_eq!(zone(&runner, frontier), Zone::Stack);
+}
+
+/// With Marooned on the caster's only creature the cast isn't offered, and an
+/// announced one is reversed because its return can't be paid (CR 601.2h).
+#[test]
+fn marooned_only_creature_cannot_pay_the_return() {
+    let mut scenario = main_phase();
+    let marooned = maroon(&mut scenario, (P0, "Grizzly Bears"), P1);
+    let forests = add_n(&mut scenario, P0, "Forest", 2);
+    let frontier = add(&mut scenario, P0, "Final Frontier", Zone::Graveyard);
+    let mut runner = scenario.build();
+    assert_attached(&runner, marooned);
+
+    assert!(!offered(&runner, frontier));
+    announce(&mut runner, frontier);
+    assert_eq!(runner.state().waiting_for.variant_name(), "ManaPayment");
+    for forest in forests {
+        tap_land(&mut runner, forest);
+    }
+    let events = confirm_payment(&mut runner);
+
+    assert_cast_reversed(&runner, frontier, &events);
+    assert_eq!(zone(&runner, marooned.0), Zone::Battlefield);
+}
+
+/// Marooned on the opponent's Hill Giant leaves the caster's Bears returnable.
+#[test]
+fn marooned_elsewhere_leaves_the_return_payable() {
+    let mut scenario = main_phase();
+    let marooned = maroon(&mut scenario, (P1, "Hill Giant"), P1);
+    add_n(&mut scenario, P0, "Forest", 2);
+    let bears = add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    let frontier = add(&mut scenario, P0, "Final Frontier", Zone::Graveyard);
+    let mut runner = scenario.build();
+    assert_attached(&runner, marooned);
+
+    assert!(offered(&runner, frontier));
+    let trace = beam_cast(
+        &mut runner,
+        frontier,
+        &Answers {
+            returned: Some(bears),
+            ..Answers::default()
+        },
+    );
+
+    assert_eq!(trace.return_choices, vec![bears]);
+    assert_eq!(zone(&runner, bears), Zone::Hand);
+    assert_eq!(zone(&runner, frontier), Zone::Stack);
+}
+
+/// The Elves leave during the mana window, so the return is chosen from what is
+/// left: nothing when Marooned is on the Bears, the Bears when it isn't.
+#[test]
+fn return_choices_are_read_after_the_mana_window() {
+    for on_bears in [true, false] {
+        let mut scenario = main_phase();
+        let host = if on_bears {
+            (P0, "Grizzly Bears")
+        } else {
+            (P1, "Hill Giant")
+        };
+        let marooned = maroon(&mut scenario, host, P1);
+        let bears = if on_bears {
+            marooned.0
+        } else {
+            add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield)
+        };
+        let mut board = altar_board(scenario, &[]);
+        assert_attached(&board.runner, marooned);
+
+        board.open_window();
+        board.sacrifice(board.elves);
+        let events = board.tap_and_confirm();
+
+        if on_bears {
+            assert_cast_reversed(&board.runner, board.frontier, &events);
+        } else {
+            assert_eq!(return_prompt(&board.runner), Some(vec![bears]));
+        }
+        assert_eq!(zone(&board.runner, bears), Zone::Battlefield);
+    }
+}
+
+/// Marooned doesn't stop Energize from targeting its host, only the return.
+#[test]
+fn marooned_creature_is_still_a_legal_target() {
+    let mut scenario = main_phase();
+    add_n(&mut scenario, P0, "Island", 3);
+    let marooned = maroon(&mut scenario, (P1, "Hill Giant"), P0);
+    let giant = marooned.0;
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    add(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let energize = add(&mut scenario, P0, "Energize", Zone::Graveyard);
+    let mut runner = scenario.build();
+    assert_attached(&runner, marooned);
+
+    let trace = beam_cast(
+        &mut runner,
+        energize,
+        &Answers {
+            target: Some(TargetRef::Object(giant)),
+            returned: Some(elves),
+            ..Answers::default()
+        },
+    );
+
+    assert!(trace.target_choices.contains(&TargetRef::Object(giant)));
+    assert_eq!(trace.return_choices, vec![elves]);
+    resolve_all(&mut runner);
+    assert_eq!(zone(&runner, giant), Zone::Hand);
+    assert!(runner.state().players[1].hand.contains(&giant));
+    assert_eq!(zone(&runner, energize), Zone::Exile);
+}
+
+/// Arctic Merfolk's kicker return is not a beam me up cost, so Marooned's
+/// Grizzly Bears can pay it.
+#[test]
+fn marooned_creature_can_pay_another_return_cost() {
+    let mut scenario = main_phase();
+    add_n(&mut scenario, P0, "Island", 2);
+    let marooned = maroon(&mut scenario, (P0, "Grizzly Bears"), P1);
+    let bears = marooned.0;
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    let merfolk = add(&mut scenario, P0, "Arctic Merfolk", Zone::Hand);
+    let mut runner = scenario.build();
+    assert_attached(&runner, marooned);
+
+    announce(&mut runner, merfolk);
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("the kicker is paid");
+    assert_eq!(return_prompt(&runner), Some(vec![bears, elves]));
+    runner
+        .act(GameAction::SelectCards { cards: vec![bears] })
+        .expect("the Bears are returned");
+    runner.advance_until_stack_empty();
+
+    assert_eq!(zone(&runner, bears), Zone::Hand);
+    assert_eq!(zone(&runner, merfolk), Zone::Battlefield);
+}
+
+/// Final Frontier in the graveyard with a Forest, Ashnod's Altar and Llanowar
+/// Elves to pay for it by hand.
+struct AltarBoard {
+    runner: GameRunner,
+    frontier: ObjectId,
+    forest: ObjectId,
+    altar: ObjectId,
+    elves: ObjectId,
+    others: Vec<ObjectId>,
+}
+
+fn altar_board(mut scenario: GameScenario, others: &[&str]) -> AltarBoard {
+    let forest = add(&mut scenario, P0, "Forest", Zone::Battlefield);
+    let altar = add(&mut scenario, P0, "Ashnod's Altar", Zone::Battlefield);
+    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    let others = others
+        .iter()
+        .map(|name| add(&mut scenario, P0, name, Zone::Battlefield))
+        .collect();
+    add(&mut scenario, P0, "Forest", Zone::Library);
+    let frontier = add(&mut scenario, P0, "Final Frontier", Zone::Graveyard);
+    AltarBoard {
+        runner: scenario.build(),
+        frontier,
+        forest,
+        altar,
+        elves,
+        others,
+    }
+}
+
+impl AltarBoard {
+    /// Announces Final Frontier; the mana window opens before any return.
+    fn open_window(&mut self) {
+        announce_paying(&mut self.runner, self.frontier, CastPaymentMode::Manual);
+        assert_eq!(
+            self.runner.state().waiting_for.variant_name(),
+            "ManaPayment"
+        );
+    }
+
+    fn sacrifice(&mut self, creature: ObjectId) {
+        sacrifice_to(&mut self.runner, self.altar, creature);
+    }
+
+    fn tap_and_confirm(&mut self) -> Vec<GameEvent> {
+        tap_land(&mut self.runner, self.forest);
+        confirm_payment(&mut self.runner)
+    }
+
+    fn pool(&self, color: ManaType) -> usize {
+        self.runner.state().players[0].mana_pool.count_color(color)
+    }
+}
+
+/// A creature sacrificed for mana (CR 601.2g) can't also be returned when the
+/// cost is paid (CR 601.2h); the surviving one can.
+#[test]
+fn creature_sacrificed_for_mana_cannot_be_returned() {
+    for lose_elves in [false, true] {
+        let mut board = altar_board(main_phase(), &["Grizzly Bears"]);
+        let bears = board.others[0];
+        let (lost, kept) = if lose_elves {
+            (board.elves, bears)
+        } else {
+            (bears, board.elves)
+        };
+
+        board.open_window();
+        board.sacrifice(lost);
+        board.tap_and_confirm();
+
+        assert_eq!(return_prompt(&board.runner), Some(vec![kept]));
+        assert!(board
+            .runner
+            .act(GameAction::SelectCards { cards: vec![lost] })
+            .is_err());
+        board
+            .runner
+            .act(GameAction::SelectCards { cards: vec![kept] })
+            .expect("the surviving creature is returned");
+        assert_eq!(zone(&board.runner, board.frontier), Zone::Stack);
+        assert_eq!(zone(&board.runner, kept), Zone::Hand);
+        assert_eq!(zone(&board.runner, lost), Zone::Graveyard);
+    }
+}
+
+/// Sacrificing the only creature for mana leaves nothing to return, so the cast
+/// is reversed; each mana ability is wholly kept or wholly undone (CR 734.1).
+#[test]
+fn sacrificing_the_only_creature_reverses_the_cast() {
+    let mut board = altar_board(main_phase(), &[]);
+
+    board.open_window();
+    board.sacrifice(board.elves);
+    let events = board.tap_and_confirm();
+
+    assert_cast_reversed(&board.runner, board.frontier, &events);
+    let forest_tapped = board.runner.state().objects[&board.forest].tapped;
+    let elves_sacrificed = zone(&board.runner, board.elves) == Zone::Graveyard;
+    assert_eq!(board.pool(ManaType::Green), usize::from(forest_tapped));
+    assert_eq!(
+        board.pool(ManaType::Colorless),
+        2 * usize::from(elves_sacrificed)
+    );
+}
+
+/// Undoing in the mana window reverses the cast, which can then be made again
+/// (CR 734.1 + CR 734.2).
+#[test]
+fn cancel_in_the_mana_window_reverses_the_cast() {
+    for tap_first in [false, true] {
+        let mut board = altar_board(main_phase(), &["Grizzly Bears"]);
+        assert!(offered(&board.runner, board.frontier));
+
+        board.open_window();
+        if tap_first {
+            tap_land(&mut board.runner, board.forest);
+        }
+        let events = board
+            .runner
+            .act(GameAction::CancelCast)
+            .expect("the cast is cancelled")
+            .events;
+
+        assert_cast_reversed(&board.runner, board.frontier, &events);
+        assert_eq!(zone(&board.runner, board.elves), Zone::Battlefield);
+        assert_eq!(zone(&board.runner, board.others[0]), Zone::Battlefield);
+        assert!(offered(&board.runner, board.frontier));
+        let forest_tapped = board.runner.state().objects[&board.forest].tapped;
+        assert!(tap_first || !forest_tapped);
+        assert_eq!(board.pool(ManaType::Green), usize::from(forest_tapped));
+        assert_eq!(
+            board.runner.state().players[0].mana_pool.total(),
+            usize::from(forest_tapped)
+        );
+    }
 }

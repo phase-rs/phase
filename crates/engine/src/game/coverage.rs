@@ -1454,6 +1454,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::CouldBeTargetedByTriggeringSpell => {
                 parts.push("that the spell could target".into())
             }
+            FilterProp::CanBeBeamedUp => parts.push("that can be beamed up".into()),
         }
     }
     if let Some(ctrl) = &tf.controller {

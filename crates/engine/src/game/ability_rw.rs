@@ -2851,6 +2851,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::Historic
         | FilterProp::NotHistoric
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::Other { .. } => false,
     }
 }
@@ -3201,6 +3202,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::Historic
         | FilterProp::NotHistoric
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::Other { .. } => false,
     }
 }
@@ -4751,6 +4753,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked

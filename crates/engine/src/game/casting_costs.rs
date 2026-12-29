@@ -19353,7 +19353,9 @@ pub(super) fn alternative_cost_residual(
             Some(AbilityCost::ReturnToHand {
                 count: 1,
                 filter: Some(TargetFilter::Typed(
-                    TypedFilter::creature().controller(crate::types::ability::ControllerRef::You),
+                    TypedFilter::creature()
+                        .controller(crate::types::ability::ControllerRef::You)
+                        .properties(vec![crate::types::ability::FilterProp::CanBeBeamedUp]),
                 )),
                 from_zone: None,
             })

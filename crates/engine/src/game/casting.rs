@@ -1452,6 +1452,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::TargetsOnly { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked
@@ -17711,6 +17712,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::TargetsOnly { .. }
                 | FilterProp::Targets { .. }
                 | FilterProp::CouldBeTargetedByTriggeringSpell
+                | FilterProp::CanBeBeamedUp
                 | FilterProp::HasXInManaCost
                 | FilterProp::HasXInActivationCost
                 | FilterProp::WasKicked
@@ -44815,6 +44817,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked

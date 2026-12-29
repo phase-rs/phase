@@ -7141,6 +7141,11 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         FilterProp::WithKeyword { value } | FilterProp::WithoutKeyword { value } => {
             scan_keyword(value, mode)
         }
+        // CR 702.196b: reads the static abilities of other permanents.
+        FilterProp::CanBeBeamedUp => Axes {
+            sibling: SiblingReads::Any,
+            ..Axes::NONE
+        },
         // CR 608.2k: each matches against the object or spell its trigger event named.
         FilterProp::OtherThanTriggerObject | FilterProp::CouldBeTargetedByTriggeringSpell => Axes {
             event: true,
@@ -9914,7 +9919,8 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
                 .or(census_opt(targets, mode))
         }
         StaticMode::CantPayCost { cost, .. } => match cost {
-            CostPaymentProhibition::Sacrifice { filter } => census(filter, mode),
+            CostPaymentProhibition::Sacrifice { filter }
+            | CostPaymentProhibition::BeamUp { filter } => census(filter, mode),
             CostPaymentProhibition::PayLife => Axes::NONE,
         },
         StaticMode::PlayerProtection(target) => scan_protection_target(target, mode),

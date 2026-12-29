@@ -6193,6 +6193,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked
@@ -11988,6 +11989,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::TargetsOnly { .. }
             | FilterProp::Targets { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell
+            | FilterProp::CanBeBeamedUp
             | FilterProp::HasXInManaCost
             | FilterProp::HasXInActivationCost
             | FilterProp::WasKicked

@@ -291,6 +291,8 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         // CR 701.15b: A functioning printed source elsewhere on the board can
         // designate an existing permanent, so entry/exit can change this prop.
         FilterProp::Goaded => true,
+        // CR 702.196b: a prohibition's source entering or leaving changes this.
+        FilterProp::CanBeBeamedUp => true,
         // CR 603.4: "shares a quality with" a reference set is population
         // dependent ONLY when a reference filter is present — the reference set
         // is battlefield-derived. The multi-target group-share form
@@ -1028,7 +1030,9 @@ fn filter_prop_characteristic_reads_at(
         | FilterProp::CouldBeTargetedByTriggeringSpell
         // CR 701.15b: Printed sources and their affected filters can read
         // controller, type, abilities, or other layered characteristics.
-        | FilterProp::Goaded => CharacteristicKinds::ALL,
+        | FilterProp::Goaded
+        // CR 702.196b: reads other permanents' prohibition filters.
+        | FilterProp::CanBeBeamedUp => CharacteristicKinds::ALL,
         // CR 701.3a: the filter-matched host axis resolves a host set from the
         // resolving chain's targets, the creation snapshot, or the trigger event,
         // then evaluates a whole inner `TargetFilter` against each host. Its read
@@ -1227,6 +1231,8 @@ fn entered_object_perturbs_filter_prop(
         // CR 701.15b: An entering printed source can goad a pre-existing
         // creature; conservatively refresh the live designation query.
         FilterProp::Goaded => true,
+        // CR 702.196b: an entering prohibition's source can bar a pre-existing one.
+        FilterProp::CanBeBeamedUp => true,
         // CR 404.2: another card entering or leaving the pile changes which one
         // is topmost.
         FilterProp::TopmostInGraveyard { .. } => true,
@@ -3530,6 +3536,7 @@ fn filter_prop_contains_input(
             | FilterProp::FaceDown
             | FilterProp::Transformed
             | FilterProp::CouldBeTargetedByTriggeringSpell
+            | FilterProp::CanBeBeamedUp
             | FilterProp::HasXInManaCost
             | FilterProp::HasXInActivationCost
             | FilterProp::WasKicked
@@ -4354,6 +4361,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::TargetsOnly { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked
@@ -5020,6 +5028,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::TargetsOnly { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked
@@ -8101,6 +8110,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::TargetsOnly { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked
@@ -11572,6 +11582,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::TargetsOnly { .. }
             | FilterProp::Targets { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell
+            | FilterProp::CanBeBeamedUp
             | FilterProp::HasXInManaCost
             | FilterProp::HasXInActivationCost
             | FilterProp::WasKicked
@@ -11988,7 +11999,7 @@ fn spell_record_matches_property(
         // CR 303.4: "could enchant [target]" needs live target context and
         // Aura attachment legality; stack snapshots only record keyword values.
         FilterProp::CanEnchant { .. } => false,
-        FilterProp::CouldBeTargetedByTriggeringSpell => false,
+        FilterProp::CouldBeTargetedByTriggeringSpell | FilterProp::CanBeBeamedUp => false,
         FilterProp::HasColor { color } => record.colors.contains(color),
         FilterProp::NotColor { color } => !record.colors.contains(color),
         FilterProp::HasSupertype { value } => record.supertypes.contains(value),
@@ -13840,6 +13851,12 @@ fn matches_filter_prop(
         FilterProp::CouldBeTargetedByTriggeringSpell => {
             crate::game::targeting::object_could_be_targeted_by_triggering_spell(state, object_id)
         }
+        // CR 702.196b: the permanent's controller is the player barred.
+        FilterProp::CanBeBeamedUp => !crate::game::static_abilities::player_cant_pay_beam_up_cost(
+            state,
+            obj.controller,
+            object_id,
+        ),
         FilterProp::CanEnchant { target } => obj.keywords.iter().any(|keyword| {
             let Keyword::Enchant(enchant_filter) = keyword else {
                 return false;
@@ -14963,7 +14980,7 @@ fn zone_change_record_matches_property(
         // CR 303.4: Requires live target context; zone-change snapshots cannot
         // prove attachment legality against a referenced target.
         FilterProp::CanEnchant { .. } => false,
-        FilterProp::CouldBeTargetedByTriggeringSpell => false,
+        FilterProp::CouldBeTargetedByTriggeringSpell | FilterProp::CanBeBeamedUp => false,
         // CR 404.2: a zone-change snapshot carries no position in the pile.
         FilterProp::TopmostInGraveyard { .. } => false,
         // CR 205.4a: Supertype membership as of the zone change.
@@ -33334,6 +33351,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::TargetsOnly { .. }
             | FilterProp::Targets { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell
+            | FilterProp::CanBeBeamedUp
             | FilterProp::HasXInManaCost
             | FilterProp::HasXInActivationCost
             | FilterProp::WasKicked

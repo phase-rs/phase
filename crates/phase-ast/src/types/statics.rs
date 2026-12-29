@@ -252,11 +252,20 @@ impl fmt::Display for ActivationExemption {
 /// without preventing damage or other life loss, unlike `CantLoseLife`.
 /// `Sacrifice` carries the object filter for the permanents that can't be
 /// sacrificed as costs, allowing "sacrifice a permanent" costs to remain
-/// payable with legal permanents outside the forbidden filter.
+/// payable with legal permanents outside the forbidden filter. `BeamUp`
+/// carries the filter for the permanents that can't be returned to pay a beam
+/// me up cost.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CostPaymentProhibition {
     PayLife,
-    Sacrifice { filter: TargetFilter },
+    Sacrifice {
+        filter: TargetFilter,
+    },
+    /// CR 702.196b: permanents matching `filter` can't be returned to pay the
+    /// return portion of a beam me up cost.
+    BeamUp {
+        filter: TargetFilter,
+    },
 }
 
 impl fmt::Display for CostPaymentProhibition {
@@ -264,6 +273,7 @@ impl fmt::Display for CostPaymentProhibition {
         match self {
             CostPaymentProhibition::PayLife => write!(f, "PayLife"),
             CostPaymentProhibition::Sacrifice { .. } => write!(f, "Sacrifice"),
+            CostPaymentProhibition::BeamUp { .. } => write!(f, "BeamUp"),
         }
     }
 }

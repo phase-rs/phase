@@ -114,6 +114,15 @@ pub(crate) fn lower_rule_static(
                 .affected(affected)
                 .description(description.to_string())
         }
+        // CR 702.196b: only the return portion of a beam me up cost is barred.
+        RuleStaticPredicate::CantBeBeamedUp => StaticDefinition::new(StaticMode::CantPayCost {
+            who: ProhibitionScope::AllPlayers,
+            cost: CostPaymentProhibition::BeamUp {
+                filter: affected.clone(),
+            },
+        })
+        .affected(affected)
+        .description(description.to_string()),
         RuleStaticPredicate::MustAttack => StaticDefinition::new(StaticMode::MustAttack)
             .affected(affected)
             .description(description.to_string()),

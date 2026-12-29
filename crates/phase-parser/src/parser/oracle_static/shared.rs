@@ -1411,6 +1411,7 @@ fn rule_static_predicate_to_activation_compound_mode(
         RuleStaticPredicate::CantUntap
         | RuleStaticPredicate::CantBeActivated
         | RuleStaticPredicate::CantBeSacrificed
+        | RuleStaticPredicate::CantBeBeamedUp
         | RuleStaticPredicate::MustAttack
         | RuleStaticPredicate::MustBlock
         | RuleStaticPredicate::MustBeBlocked
@@ -3854,10 +3855,10 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
-    // CR 701.21: "<grant or restriction> and can't be sacrificed" pairs a first
-    // clause with a sacrifice prohibition under one subject (Assault Suit). Split
-    // so the CantBeSacrificed clause is not dropped.
-    if let Some(defs) = try_split_and_cant_be_sacrificed(&stripped) {
+    // CR 701.21a / CR 702.196b: "<grant or restriction> and can't be sacrificed /
+    // beamed up" pairs a first clause with a host prohibition under one subject
+    // (Assault Suit, Marooned).
+    if let Some(defs) = try_split_and_host_prohibition(&stripped) {
         return defs;
     }
 
@@ -7177,6 +7178,18 @@ pub(crate) fn parse_rule_static_predicate(text: &str) -> Option<RuleStaticPredic
     None
 }
 
+/// CR 701.21a / CR 702.196b: "can't be sacrificed" / "can't be beamed up".
+pub(crate) fn parse_host_prohibition_predicate_nom(
+    input: &str,
+) -> OracleResult<'_, RuleStaticPredicate> {
+    let (input, _) = alt((tag("can't be "), tag("can\u{2019}t be "))).parse(input)?;
+    alt((
+        value(RuleStaticPredicate::CantBeSacrificed, tag("sacrificed")),
+        value(RuleStaticPredicate::CantBeBeamedUp, tag("beamed up")),
+    ))
+    .parse(input)
+}
+
 pub(crate) fn parse_rule_static_predicate_nom(
     input: &str,
 ) -> OracleResult<'_, RuleStaticPredicate> {
@@ -7185,10 +7198,7 @@ pub(crate) fn parse_rule_static_predicate_nom(
             parse_combat_rule_static_predicate_with_defended_nom,
             |(predicate, _)| predicate,
         ),
-        value(
-            RuleStaticPredicate::CantBeSacrificed,
-            tag("can't be sacrificed"),
-        ),
+        parse_host_prohibition_predicate_nom,
         // NOTE: "can't become untapped" / "can't be untapped" (CR 701.26b) is the
         // BROAD untap prohibition and is NOT a rule-static predicate. It would
         // conflate with `StaticMode::CantUntap`, which is the untap-step-only

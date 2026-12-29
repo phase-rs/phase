@@ -4429,6 +4429,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::TargetsOnly { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::Other { .. } => None,
     });
     let matcher = counter_props.next()?.clone();

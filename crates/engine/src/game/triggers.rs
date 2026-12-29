@@ -20630,6 +20630,7 @@ fn latched_property_kind(
         | FilterProp::TargetsOnly { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked
@@ -23334,6 +23335,8 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // CR 400.1: live zone membership, scanned identically on both legs.
         | FilterProp::InZone { .. }
         | FilterProp::InAnyZone { .. }
+        // CR 702.196b: the prohibitions live on the battlefield.
+        | FilterProp::CanBeBeamedUp
         // CR 110.5 + CR 208 + CR 700: live permanent state and designations.
         | FilterProp::Tapped
         | FilterProp::Untapped
