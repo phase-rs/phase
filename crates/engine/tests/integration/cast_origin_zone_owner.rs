@@ -1,9 +1,8 @@
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{
-    CardPlayMode, CastingPermission, Duration, PlayFromExileProvenance, TargetRef,
-};
+use engine::game::zones::move_to_library_at_index;
+use engine::types::ability::TargetRef;
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
@@ -12,8 +11,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::statics::CastFrequency;
-use engine::types::zones::{EtbTapState, Zone};
+use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
@@ -60,6 +58,7 @@ fn fund_cost(runner: &mut GameRunner, caster: PlayerId, cost: &str) {
         |shard| match shard {
             ManaCostShard::Green => ManaType::Green,
             ManaCostShard::Blue => ManaType::Blue,
+            ManaCostShard::Red => ManaType::Red,
             ManaCostShard::White => ManaType::White,
             other => panic!("unexpected test mana shard: {other:?}"),
         },
@@ -389,35 +388,16 @@ fn doc_aurlock_reads_each_origin() {
     let mut s = new_game();
     card(&mut s, P0, DOC, Zone::Battlefield);
     let own = card(&mut s, P0, "Think Twice", Zone::Graveyard);
-    let exiled = card(&mut s, P0, "Revitalize", Zone::Exile);
+    let impulse = card(&mut s, P0, "Reckless Impulse", Zone::Hand);
+    let exiled = card(&mut s, P0, "Revitalize", Zone::Library);
     let hand = card(&mut s, P0, "Revitalize", Zone::Hand);
     let mut r = s.build();
-    r.state_mut()
-        .objects
-        .get_mut(&exiled)
-        .unwrap()
-        .casting_permissions
-        .push(CastingPermission::PlayFromExile {
-            duration: Duration::UntilEndOfTurn,
-            granted_to: P0,
-            mode: CardPlayMode::Cast,
-            frequency: CastFrequency::Unlimited,
-            provenance: PlayFromExileProvenance::Impulse,
-            source_id: None,
-            source_name: None,
-            invalidation: None,
-            exiled_by_ability_controller: None,
-            mana_spend_permission: None,
-            card_filter: None,
-            single_use_group: None,
-            single_use: false,
-            cast_cost_modifier: None,
-            alt_ability_cost: None,
-            without_paying_mana_cost: false,
-            land_enter_tapped: EtbTapState::Unspecified,
-            graveyard_replacement: None,
-            play_window: None,
-        });
+    move_to_library_at_index(r.state_mut(), exiled, Some(0), &mut Vec::new());
+
+    fund_cost(&mut r, P0, "{1}{R}");
+    r.cast(impulse)
+        .resolve()
+        .assert_zone(&[exiled], Zone::Exile);
 
     flashback(&mut r, own, "{U}");
     assert!(r.state().players[0].mana_pool.is_empty());
@@ -425,10 +405,15 @@ fn doc_aurlock_reads_each_origin() {
 
     // CR 601.2f: the {2} exile discount removes generic mana only.
     fund_cost(&mut r, P0, "{W}");
-    r.cast(exiled).commit();
-    assert_eq!(r.state().objects[&exiled].cast_from_zone, Some(Zone::Exile));
-    assert!(r.state().players[0].mana_pool.is_empty());
-    resolve_all(&mut r);
+    let cast = r.cast(exiled).commit();
+    assert_eq!(
+        cast.state().objects[&exiled].cast_from_zone,
+        Some(Zone::Exile)
+    );
+    assert!(cast.state().players[0].mana_pool.is_empty());
+    let outcome = cast.resolve();
+    outcome.assert_hand_drawn(P0, 1);
+    outcome.assert_life_delta(P0, 3);
 
     fund_cost(&mut r, P0, "{1}{W}");
     r.cast(hand).commit();
@@ -489,6 +474,7 @@ fn a_copy_of_an_exiled_card_is_not_cast_from_a_graveyard() {
             .stop_at_optional()
             .resolve();
         assert_eq!(r.state().objects[&original].zone, Zone::Exile);
+        let hand = r.state().players[0].hand.len();
         let action = match &r.state().waiting_for {
             WaitingFor::ChooseFromZoneChoice {
                 player: P0, cards, ..
@@ -517,10 +503,21 @@ fn a_copy_of_an_exiled_card_is_not_cast_from_a_graveyard() {
         assert_eq!(copy.cast_from_zone, Some(Zone::Exile));
         assert_eq!(triggered(&r, watcher), 0);
         resolve_all(&mut r);
+        assert_eq!(
+            r.state().players[0].hand.len(),
+            hand + 1,
+            "Revitalize draws"
+        );
+        assert_eq!(r.state().objects[&ritual].zone, Zone::Exile);
 
         flashback(&mut r, own, "{2}{U}");
         assert_eq!(triggered(&r, watcher), 1);
         resolve_all(&mut r);
+        assert_eq!(
+            r.state().players[0].hand.len(),
+            hand + 3,
+            "Secrets and Think Twice both draw"
+        );
     }
 }
 
@@ -585,7 +582,18 @@ fn an_opponent_casting_from_your_graveyard_does_not_trigger_you() {
         WaitingFor::Priority { player: P1 }
     ));
     r.act(GameAction::PassPriority).unwrap();
+    let hand = r.state().players[0].hand.len();
+    let top = r.state().library_of(P0)[0];
     flashback(&mut r, own, "{2}{U}");
     assert_eq!(triggered(&r, ours), 1);
+    r.resolve_top();
+    assert_eq!(r.state().objects[&own].zone, Zone::Stack);
+    assert!(r.state().players[0].hand.contains(&top));
+    assert_eq!(r.state().players[0].hand.len(), hand + 1, "Secrets draws");
     resolve_all(&mut r);
+    assert_eq!(
+        r.state().players[0].hand.len(),
+        hand + 2,
+        "Think Twice also draws"
+    );
 }

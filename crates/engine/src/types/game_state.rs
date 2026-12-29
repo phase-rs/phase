@@ -17220,10 +17220,10 @@ impl GameState {
 
     /// CR 400.1 + CR 400.3: The owner of a per-player zone, if the format
     /// doesn't share that zone.
-    pub(crate) fn sole_zone_owner(&self, zone: Zone, owner: PlayerId) -> Option<PlayerId> {
+    pub(crate) fn sole_zone_owner(&self, zone: Zone, owner: Option<PlayerId>) -> Option<PlayerId> {
         match zone {
             Zone::Library | Zone::Hand | Zone::Graveyard => {
-                self.shared_zone_holder(zone).is_none().then_some(owner)
+                owner.filter(|_| self.shared_zone_holder(zone).is_none())
             }
             Zone::Battlefield | Zone::Stack | Zone::Exile | Zone::Command => None,
         }

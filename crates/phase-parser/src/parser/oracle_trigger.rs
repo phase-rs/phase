@@ -27388,7 +27388,15 @@ fn parse_cast_origin(input: &str) -> OracleResult<'_, (Option<Zone>, Option<Cont
         value((None, None), tag("anywhere")),
         map_opt(parse_cast_trigger_zone, |(qualifier, zone)| {
             let owner = match (qualifier, zone) {
-                (ZoneQual::Plain, _)
+                (
+                    ZoneQual::Plain,
+                    Zone::Library
+                    | Zone::Battlefield
+                    | Zone::Graveyard
+                    | Zone::Stack
+                    | Zone::Exile
+                    | Zone::Command,
+                )
                 | (ZoneQual::AnyPlayer, Zone::Graveyard | Zone::Library)
                 | (ZoneQual::You | ZoneQual::Owner(ControllerRef::ScopedPlayer), Zone::Hand) => {
                     None
@@ -27400,7 +27408,45 @@ fn parse_cast_origin(input: &str) -> OracleResult<'_, (Option<Zone>, Option<Cont
                 (ZoneQual::Owner(ControllerRef::ScopedPlayer), Zone::Graveyard | Zone::Library) => {
                     Some(ControllerRef::TriggeringPlayer)
                 }
-                _ => return None,
+                (
+                    ZoneQual::Plain
+                    | ZoneQual::AnyPlayer
+                    | ZoneQual::Owner(ControllerRef::Opponent),
+                    Zone::Hand,
+                )
+                | (
+                    ZoneQual::You
+                    | ZoneQual::AnyPlayer
+                    | ZoneQual::Owner(ControllerRef::Opponent | ControllerRef::ScopedPlayer),
+                    Zone::Battlefield | Zone::Stack | Zone::Exile | Zone::Command,
+                )
+                | (
+                    ZoneQual::OtherPoss
+                    | ZoneQual::ChosenPlayer
+                    | ZoneQual::Owner(
+                        ControllerRef::You
+                        | ControllerRef::TargetPlayer
+                        | ControllerRef::TargetOpponent
+                        | ControllerRef::ParentTargetController
+                        | ControllerRef::EventTargetController
+                        | ControllerRef::ParentTargetOwner
+                        | ControllerRef::DefendingPlayer { .. }
+                        | ControllerRef::ChosenPlayer { .. }
+                        | ControllerRef::DeclaredPlayer { .. }
+                        | ControllerRef::SourceChosenPlayer
+                        | ControllerRef::TriggeringPlayer
+                        | ControllerRef::EnchantedPlayer
+                        | ControllerRef::ActivePlayer
+                        | ControllerRef::SpecificPlayer { .. },
+                    ),
+                    Zone::Library
+                    | Zone::Hand
+                    | Zone::Battlefield
+                    | Zone::Graveyard
+                    | Zone::Stack
+                    | Zone::Exile
+                    | Zone::Command,
+                ) => return None,
             };
             Some((Some(zone), owner))
         }),
