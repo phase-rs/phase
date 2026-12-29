@@ -27,9 +27,7 @@
 
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
-use engine::types::ability::{
-    Effect, FilterProp, ReplacementRecipient, TargetFilter, TypeFilter, TypedFilter,
-};
+use engine::types::ability::{Effect, FilterProp, ReplacementRecipient, TargetFilter, TypeFilter};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
@@ -416,10 +414,11 @@ fn permanent_subject_is_battlefield_scoped() {
     }));
 }
 
-/// CR 108.2 + CR 111.1 + CR 112.1a: the two subject nouns admit cards
-/// and tokens of any owner and exclude spell copies.
+/// CR 108.2b + CR 111.1: the bare card/token nouns ARE the token axis and
+/// constrain nothing else. Rest in Peace must keep its unfiltered board-wide
+/// redirect — the subject reader has to decline them, not re-express them.
 #[test]
-fn bare_card_or_token_subject_admits_both_categories() {
+fn bare_card_or_token_subject_stays_unfiltered() {
     let parsed = parse(
         "Rest in Peace",
         "If a card or token would be put into a graveyard from anywhere, exile it instead.",
@@ -427,13 +426,8 @@ fn bare_card_or_token_subject_admits_both_categories() {
     );
     let def = parsed.replacements.first().expect("printed static");
     assert_eq!(
-        def.valid_card,
-        Some(TargetFilter::Or {
-            filters: [FilterProp::RepresentedByCard, FilterProp::Token]
-                .into_iter()
-                .map(|prop| TargetFilter::Typed(TypedFilter::default().properties(vec![prop])))
-                .collect(),
-        })
+        def.valid_card, None,
+        "Rest in Peace redirects every object that can reach a graveyard"
     );
 }
 

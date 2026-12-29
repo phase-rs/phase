@@ -12938,40 +12938,10 @@ fn replacement_valid_card_matches(
     repl_def: &ReplacementDefinition,
     event: &ProposedEvent,
     state: &GameState,
+    filter: &TargetFilter,
     source_id: ObjectId,
     controller: Option<PlayerId>,
 ) -> bool {
-    let filter = repl_def.valid_card.as_ref();
-    // CR 108.2 + CR 111.1 + CR 707.10: on departure, a spell copy is a
-    // spell, so only an explicitly stack-scoped clause or its own text can
-    // match it. A resolving permanent copy becomes a token (CR 707.10f).
-    if let ProposedEvent::ZoneChange {
-        object_id,
-        from: Zone::Stack,
-        to,
-        ..
-    } = event
-    {
-        if repl_def.event == ReplacementEvent::Moved
-            && *object_id != source_id
-            && *to != Zone::Battlefield
-            && state
-                .objects
-                .get(object_id)
-                .is_some_and(|object| !object.is_represented_by_a_card())
-        {
-            let ctx = repl_def.valid_card_context(state, source_id, controller);
-            return filter.is_some_and(|filter| {
-                filter
-                    .clauses_naming_zone(Zone::Stack)
-                    .iter()
-                    .any(|clause| matches_target_filter(state, *object_id, clause, &ctx))
-            });
-        }
-    }
-    let Some(filter) = filter else {
-        return true;
-    };
     // CR 400.7 + CR 614.1c: a cast-triggered rider modifies only its pinned
     // spell's entry. Check the pre-move object, not a future incarnation or a
     // stack entry that resolution may already have removed. Never refresh a
@@ -13897,8 +13867,18 @@ fn apply_state_level_gates(
     state: &GameState,
 ) -> bool {
     // CR 614.1: valid_card filter — the event's affected object must match.
-    if !replacement_valid_card_matches(repl_def, event, state, source, Some(source_controller)) {
-        return false;
+    if let Some(ref filter) = repl_def.valid_card {
+        let matches = replacement_valid_card_matches(
+            repl_def,
+            event,
+            state,
+            filter,
+            source,
+            Some(source_controller),
+        );
+        if !matches {
+            return false;
+        }
     }
     // CR 614.6: Zone-change replacements may be scoped to a specific destination.
     if let Some(ref dest_zone) = repl_def.destination_zone {
@@ -14503,8 +14483,18 @@ fn object_replacement_candidate_applies_on_entry_board(
         }
     }
 
-    if !replacement_valid_card_matches(repl_def, event, state, obj.id, Some(replacement_player)) {
-        return false;
+    if let Some(ref filter) = repl_def.valid_card {
+        let matches = replacement_valid_card_matches(
+            repl_def,
+            event,
+            state,
+            filter,
+            obj.id,
+            Some(replacement_player),
+        );
+        if !matches {
+            return false;
+        }
     }
     if let Some(ref dest_zone) = repl_def.destination_zone {
         // CR 614.6: only zone-change-style events can match a destination scope.
@@ -16458,14 +16448,17 @@ fn find_applicable_replacements_for_batch(
                     // damage dealt to players. Delegating to the one authority removes the
                     // divergence in both directions and inherits its Connive / ChangeZone /
                     // TokenEntry handling.
-                    if !replacement_valid_card_matches(
-                        repl_def,
-                        event,
-                        state,
-                        source_host,
-                        repl_def.source_controller,
-                    ) {
-                        continue;
+                    if let Some(ref vc) = repl_def.valid_card {
+                        if !replacement_valid_card_matches(
+                            repl_def,
+                            event,
+                            state,
+                            vc,
+                            source_host,
+                            repl_def.source_controller,
+                        ) {
+                            continue;
+                        }
                     }
                     if prevention_leaves_damage_unchanged(state, event, repl_def, damage_statics)
                         && !has_unpreventable_prevention_rider(state, event, rid, repl_def)

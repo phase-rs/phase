@@ -9224,9 +9224,6 @@ fn constrain_filter_to_origin_zone(filter: Option<TargetFilter>, zone: Zone) -> 
 /// whole input — so acceptance requires BOTH a fully consumed phrase AND a
 /// filter that says something the caller's own axes do not.
 fn graveyard_replacement_subject_filter(subject: &str) -> Option<TargetFilter> {
-    if let Ok((_, filter)) = all_consuming(parse_graveyard_object_categories).parse(subject) {
-        return Some(filter);
-    }
     let subject = nom_primitives::parse_article
         .parse(subject)
         .map_or(subject, |(rest, _)| rest)
@@ -9247,58 +9244,15 @@ fn graveyard_replacement_subject_filter(subject: &str) -> Option<TargetFilter> {
     Some(filter)
 }
 
-/// CR 108.2 + CR 110.1 + CR 112.1a: color qualifiers apply to every named
-/// object category. The spell branch includes copies, and the card branch
-/// excludes them.
-fn parse_graveyard_object_categories(input: &str) -> OracleResult<'_, TargetFilter> {
-    let (input, _) = nom_primitives::parse_article.parse(input)?;
-    let (input, color) = terminated(parse_color_disjunction, multispace1).parse(input)?;
-    let in_zone = |zone| constrain_filter_to_origin_zone(None, zone);
-    let (input, categories) = verify(
-        separated_list1(
-            alt((tag(", or "), tag(", "), tag(" or "))),
-            alt((
-                value(in_zone(Zone::Battlefield), tag("permanent")),
-                value(in_zone(Zone::Stack), tag("spell")),
-                value(
-                    TargetFilter::And {
-                        filters: vec![
-                            TargetFilter::Typed(
-                                TypedFilter::default()
-                                    .properties(vec![FilterProp::RepresentedByCard]),
-                            ),
-                            TargetFilter::Not {
-                                filter: Box::new(in_zone(Zone::Battlefield)),
-                            },
-                        ],
-                    },
-                    tag("card not on the battlefield"),
-                ),
-            )),
-        ),
-        |categories: &Vec<_>| categories.len() > 1,
-    )
-    .parse(input)?;
-    Ok((
-        input,
-        TargetFilter::And {
-            filters: vec![
-                TargetFilter::Typed(TypedFilter::default().properties(vec![color])),
-                TargetFilter::Or {
-                    filters: categories,
-                },
-            ],
-        },
-    ))
-}
-
 /// CR 108.2b + CR 111.1: does this folded subject filter say anything the
 /// caller's own token axis does not?
 ///
 /// The caller handles bare card and token nouns through `TokenScope`. "A card"
 /// (Leyline of the Void) maps to `RepresentedByCard`, excluding tokens and spell
-/// copies. "A card or token" (Rest in Peace) also admits tokens. This predicate
-/// only keeps additional constraints.
+/// copies. "A card or token" (Rest in Peace) currently maps to an unfiltered
+/// `Any` scope. That branch also admits spell copies, which are outside the
+/// printed subject and can reach a graveyard before ceasing to exist
+/// (CR 608.2n + CR 704.5e). This predicate only keeps additional constraints.
 fn filter_constrains_beyond_token_axis(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Typed(typed) => {
@@ -9443,15 +9397,32 @@ fn parse_graveyard_redirect_replacement(
         },
     }
 
-    // CR 108.2 + CR 111.1 + CR 112.1a: even "a card or token" excludes
-    // spell copies. An unscoped subject may instead refer to an object as
-    // a spell, a permanent, or by name.
+    // CR 108.2b + CR 111.1: the subject's token axis. CR 108.2b ("tokens aren't
+    // considered cards") is what makes card-ness and token-ness a real partition
+    // of the objects that can reach a graveyard; CR 111.1 defines the token side.
+    //
+    // Three readings, and every one of them must be represented, because this
+    // axis is the SOLE owner of token-ness for the merged filter:
+    // * `Unscoped` — "a card or token" (Rest in Peace) names both sides, so it
+    //   constrains nothing, and any subject that says nothing about the axis
+    //   (`~`, "that spell", "a permanent") lands here too.
+    // * `CardOnly` — "a card" without an "or token" rider (Leyline of the Void)
+    //   names only objects represented by a card (CR 108.2): it excludes tokens
+    //   (CR 108.2b), so a dying token reaches the graveyard and its dies-triggers
+    //   fire, and it excludes a cast copy of a card (CR 707.12, Mizzix's
+    //   Mastery), which goes to the graveyard and then ceases to exist
+    //   (CR 704.5e).
+    // * `TokenOnly` — "a token" is card-EXCLUDING. Without this reading the
+    //   subject was dropped on the floor: the bare token noun says nothing the
+    //   OTHER two readings encode, so `filter_constrains_beyond_token_axis`
+    //   declined it and the merge produced `valid_card: None` — an unfiltered
+    //   shield that redirected every card headed to any graveyard, including
+    //   the resolving spell itself (CR 608.2n).
     #[derive(Clone, Copy)]
     enum TokenScope {
         Unscoped,
         CardOnly,
         TokenOnly,
-        CardOrToken,
     }
 
     let ((scope, token_scope, outcome, subject, window, origin), consequent) =
@@ -9465,6 +9436,12 @@ fn parse_graveyard_redirect_replacement(
             // — and classify its token axis (CR 108.2b + CR 111.1) from the captured slice.
             let (i, subject) =
                 take_until::<_, _, OracleError<'_>>(" would be put into ").parse(i)?;
+            // CR 108.2b + CR 111.1: a card-noun subject WITHOUT an "or token" rider
+            // is token-excluding (Leyline of the Void: "a card"). The inclusive RIP
+            // phrasing ("a card or token") names tokens explicitly and stays
+            // unscoped. The token-rider check wins over the bare-card check, so
+            // "a card or token" is never misread as token-excluding.
+            //
             // The token axis is a terminal-noun classification of the noun phrase
             // `take_until` already tokenized off. "Ends with <noun>" is expressed as
             // a forward combinator — `take_until(noun) + tag(noun) + eof` — so the
@@ -9489,11 +9466,12 @@ fn parse_graveyard_redirect_replacement(
             // keeps "a nontoken creature" out of this reading.
             let names_token_terminal =
                 subject_ends_with(subject, " token") || subject_ends_with(subject, " tokens");
-            let token_scope = if subject_ends_with(subject, " card or token") {
-                TokenScope::CardOrToken
-            } else if names_card && !names_token {
+            let token_scope = if names_card && !names_token {
                 TokenScope::CardOnly
-            } else if names_token_terminal && !names_token {
+            } else if names_token_terminal && !names_token && !names_card {
+                // CR 108.2b: card-EXCLUDING. Guarded by `!names_token` so the
+                // inclusive "a card or token" rider — which also ends in
+                // "token" — keeps its Unscoped reading.
                 TokenScope::TokenOnly
             } else {
                 TokenScope::Unscoped
@@ -9604,10 +9582,13 @@ fn parse_graveyard_redirect_replacement(
         }),
         Scope::Any => {}
     }
+    // CR 108.2b + CR 111.1: this axis is the sole owner of token-ness on the
+    // merged filter, so every reading that constrains it must emit its property
+    // here. `Unscoped` names both sides and emits nothing.
     match token_scope {
         TokenScope::CardOnly => props.push(FilterProp::RepresentedByCard),
         TokenScope::TokenOnly => props.push(FilterProp::Token),
-        TokenScope::CardOrToken | TokenScope::Unscoped => {}
+        TokenScope::Unscoped => {}
     }
     // CR 614.1: the antecedent's subject narrows the affected object on top of
     // the ownership/token axes above. A self-referential subject binds to its own
@@ -9615,18 +9596,9 @@ fn parse_graveyard_redirect_replacement(
     // `graveyard_replacement_subject_filter`, which declines the bare card/token
     // nouns the token axis already owns.
     let is_self_replacement = graveyard_replacement_subject_is_self_referential(subject);
-    let subject_filter = if matches!(token_scope, TokenScope::CardOrToken) {
-        Some(TargetFilter::Or {
-            filters: [FilterProp::RepresentedByCard, FilterProp::Token]
-                .into_iter()
-                .map(|prop| TargetFilter::Typed(TypedFilter::default().properties(vec![prop])))
-                .collect(),
-        })
-    } else if !is_self_replacement {
-        graveyard_replacement_subject_filter(subject)
-    } else {
-        None
-    };
+    let subject_filter = (!is_self_replacement)
+        .then(|| graveyard_replacement_subject_filter(subject))
+        .flatten();
     let props_filter =
         (!props.is_empty()).then(|| TargetFilter::Typed(TypedFilter::default().properties(props)));
     let valid_card = if is_self_replacement {
@@ -28023,17 +27995,9 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         .unwrap();
         assert_eq!(def.event, ReplacementEvent::Moved);
         assert_eq!(def.destination_zone, Some(Zone::Graveyard));
-        assert_eq!(
-            def.valid_card,
-            Some(TargetFilter::Or {
-                filters: vec![
-                    TargetFilter::Typed(
-                        TypedFilter::default().properties(vec![FilterProp::RepresentedByCard])
-                    ),
-                    TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Token])),
-                ],
-            })
-        );
+        // The unfiltered `Any` scope includes tokens and currently also admits spell
+        // copies, which the printed "a card or token" subject excludes.
+        assert!(def.valid_card.is_none());
         assert!(
             def.active_zones.is_empty(),
             "non-self 'from anywhere' replacement must keep default active_zones (CR 113.6b)"

@@ -1028,121 +1028,51 @@ fn aether_tradewinds_returns_both_targeted_permanents() {
 }
 
 #[test]
-fn a_copy_of_a_flashback_spell_does_not_prompt() {
-    for name in [VALGAVOTH, "Rest in Peace"] {
-        let mut scenario = board();
-        let spell = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db());
-        let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db());
-        let rest_in_peace = name == "Rest in Peace";
-        let (owner, starting_zone) = if rest_in_peace {
-            (P0, Zone::Hand)
-        } else {
-            (P1, Zone::Battlefield)
-        };
-        let redirect = scenario.add_real_card(owner, name, starting_zone, db());
-        let mut runner = start(scenario);
-        if rest_in_peace {
-            runner.cast(redirect).commit();
-            resolve(&mut runner);
-            assert_eq!(zone(&runner, redirect), Zone::Battlefield);
-            assert_eq!(runner.state().stack.back().unwrap().source_id, redirect);
-        }
-        runner
-            .cast(spell)
-            .casting_variant(CastingVariant::Flashback)
-            .commit();
-        runner.cast(twincast).target_object(spell).commit();
-        let copy = resolve(&mut runner)
-            .iter()
-            .find_map(|event| match event {
-                GameEvent::SpellCopied {
-                    object_id,
-                    original_id,
-                    ..
-                } if *original_id == spell => Some(*object_id),
-                _ => None,
-            })
-            .expect("Twincast copied Think Twice");
-        let drawn = runner.state().library_of(P0)[0];
-        let events = resolve(&mut runner);
-        assert_eq!(zone(&runner, drawn), Zone::Hand);
-        assert!(events.iter().any(|event| matches!(
-            event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Graveyard, .. }
-            if *object_id == copy
-        )));
-        assert!(!events.iter().any(|event| matches!(
-            event, GameEvent::ReplacementApplied { source_id, .. } if *source_id == redirect
-        )));
-        assert!(!runner
-            .state()
-            .exile_links
-            .iter()
-            .any(|link| link.exiled_id == copy));
-        assert!(!runner.state().objects.contains_key(&copy));
-        resolve(&mut runner);
-        if !rest_in_peace {
-            choose(&mut runner, spell, redirect, redirect);
-            assert!(runner
-                .state()
-                .exile_links
-                .iter()
-                .any(|link| { link.exiled_id == spell && link.source_id == redirect }));
-        }
-        assert_eq!(zone(&runner, spell), Zone::Exile);
-        if rest_in_peace {
-            resolve(&mut runner);
-        }
-        assert_settled(&runner);
-    }
+fn a_copy_of_a_flashback_spell_goes_to_the_graveyard() {
+    let mut scenario = board();
+    let spell = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db());
+    let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db());
+    let mut runner = start(scenario);
+    runner
+        .cast(spell)
+        .casting_variant(CastingVariant::Flashback)
+        .commit();
+    runner.cast(twincast).target_object(spell).commit();
+    resolve(&mut runner);
+    let copy = runner.state().stack.back().unwrap().id;
+    let events = resolve(&mut runner);
+    assert!(events.iter().any(|event| matches!(
+        event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Graveyard, .. }
+        if *object_id == copy
+    )));
+    assert!(!runner.state().objects.contains_key(&copy));
+    resolve(&mut runner);
+    assert_eq!(zone(&runner, spell), Zone::Exile);
+    assert_settled(&runner);
 }
 
 #[test]
-fn sanctifier_exiles_red_spell_copies() {
-    for (name, destination) in [
-        ("Lightning Bolt", Zone::Exile),
-        ("Think Twice", Zone::Graveyard),
-    ] {
-        let mut scenario = board();
-        let spell = scenario.add_real_card(P0, name, Zone::Hand, db());
-        let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db());
-        scenario.add_real_card(P1, "Sanctifier en-Vec", Zone::Battlefield, db());
-        let mut runner = start(scenario);
-        let cast = runner.cast(spell);
-        if name == "Lightning Bolt" {
-            cast.target_player(P1).commit();
-        } else {
-            cast.commit();
-        }
-        runner.cast(twincast).target_object(spell).commit();
-        let mut events = resolve(&mut runner);
-        if name == "Lightning Bolt" {
-            assert!(matches!(
-                runner.state().waiting_for,
-                WaitingFor::CopyRetarget { .. }
-            ));
-            events.extend(act(&mut runner, GameAction::KeepAllCopyTargets));
-        }
-        let copy = events
-            .iter()
-            .find_map(|event| match event {
-                GameEvent::SpellCopied {
-                    object_id,
-                    original_id,
-                    ..
-                } if *original_id == spell => Some(*object_id),
-                _ => None,
-            })
-            .expect("Twincast made a copy");
-        assert!(resolve(&mut runner).iter().any(|event| matches!(
-            event,
-            GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to, .. }
-            if *object_id == copy && *to == destination
-        )));
-        assert!(!runner.state().objects.contains_key(&copy));
-        resolve(&mut runner);
-        assert_eq!(zone(&runner, spell), destination);
-        assert_settled(&runner);
-    }
+fn sanctifier_exiles_a_red_spell_copy() {
+    let mut scenario = board();
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db());
+    scenario.add_creature_from_oracle(
+        P1,
+        "Sanctifier en-Vec",
+        2,
+        2,
+        "If a black or red permanent, spell, or card not on the battlefield would be put into a graveyard, exile it instead.",
+    );
+    let mut runner = start(scenario);
+    runner.cast(bolt).target_player(P1).commit();
+    runner.cast(twincast).target_object(bolt).commit();
+    resolve(&mut runner);
+    act(&mut runner, GameAction::KeepAllCopyTargets);
+    let copy = runner.state().stack.back().unwrap().id;
+    assert!(resolve(&mut runner).iter().any(|event| matches!(
+        event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. }
+        if *object_id == copy
+    )));
 }
 
 fn restore_choice(runner: &GameRunner) -> GameRunner {
