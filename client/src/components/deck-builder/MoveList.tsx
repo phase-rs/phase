@@ -38,7 +38,7 @@ export interface MoveListProps {
   isCommanderEligible?: (name: string) => boolean;
   /** Forwarded to each row. See `CardEntryRowProps.onSetAsCompanion`. */
   onSetAsCompanion?: (entry: DeckEntry, section: "main" | "sideboard") => void;
-  isCompanionEligible?: (name: string) => boolean;
+  isCompanionEligible?: (name: string, section: "main" | "sideboard") => boolean;
   /** Forwarded to each row. Defaults to "compact", but every current call site
    *  passes "comfortable" — hover-revealed controls are unreachable on touch.
    *  See `CardEntryRowProps`. */

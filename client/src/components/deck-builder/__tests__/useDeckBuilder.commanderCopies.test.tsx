@@ -295,7 +295,7 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
       main: [{ count: 1, name: LEGEND }],
       sideboard: [{ count: 1, name: lurrus }],
     }));
-    await waitFor(() => expect(result.current.isCompanionEligible(lurrus)).toBe(true));
+    await waitFor(() => expect(result.current.isCompanionEligible(lurrus, "sideboard")).toBe(true));
 
     await act(async () => result.current.handleSetCompanion(lurrus));
     expect(result.current.deck.companion).toBe(lurrus);
@@ -312,12 +312,13 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
       main: [lurrus],
       sideboard: [kaheera],
     }));
-    await waitFor(() => expect(result.current.isCompanionEligible(kaheera.name)).toBe(true));
+    await waitFor(() => expect(result.current.isCompanionEligible(kaheera.name, "sideboard")).toBe(true));
 
     await act(async () => result.current.handleSetAsCompanion(lurrus, "main"));
     expect(result.current.deck.companion).toBe(lurrus.name);
     expect(result.current.deck.main).toEqual([]);
 
+    await waitFor(() => expect(result.current.isCompanionEligible(kaheera.name, "sideboard")).toBe(true));
     await act(async () => result.current.handleSetAsCompanion(kaheera, "sideboard"));
     expect(result.current.deck.companion).toBe(kaheera.name);
     expect(result.current.deck.sideboard).toEqual([]);
@@ -333,7 +334,9 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
       sideboard: [lurrus],
       companion: lurrus.name,
     }));
-    await waitFor(() => expect(result.current.isCompanionEligible(lurrus.name)).toBe(true));
+    await waitFor(() => expect(result.current.companionCandidateNames).toEqual([lurrus.name]));
+    expect(result.current.isCompanionEligible(lurrus.name, "main")).toBe(false);
+    expect(result.current.isCompanionEligible(lurrus.name, "sideboard")).toBe(false);
 
     await act(async () => result.current.handleSetAsCompanion(lurrus, "sideboard"));
     expect(result.current.deck.companion).toBe(lurrus.name);
@@ -360,7 +363,9 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
       main: [{ count: 1, name: LEGEND }, lurrus],
       sideboard: [lurrus],
     }));
-    await waitFor(() => expect(result.current.isCompanionEligible(lurrus.name)).toBe(true));
+    await waitFor(() => expect(result.current.isCompanionEligible(lurrus.name, "main")).toBe(true));
+    // Source-aware offer: sideboard copy must NOT be offered while main keeps a duplicate.
+    await waitFor(() => expect(result.current.isCompanionEligible(lurrus.name, "sideboard")).toBe(false));
 
     await act(async () => result.current.handleSetAsCompanion(lurrus, "sideboard"));
     expect(result.current.deck.companion).toBeUndefined();

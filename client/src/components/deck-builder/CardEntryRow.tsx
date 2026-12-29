@@ -129,7 +129,7 @@ export interface CardEntryRowProps {
    *  companion slot (CR 702.139a). Shown in both main and sideboard sections. */
   onSetAsCompanion?: (entry: DeckEntry, section: "main" | "sideboard") => void;
   /** Engine-derived eligibility predicate paired with `onSetAsCompanion`. */
-  isCompanionEligible?: (name: string) => boolean;
+  isCompanionEligible?: (name: string, section: "main" | "sideboard") => boolean;
   /** "compact" (default) keeps the row controls hover-revealed. "comfortable"
    *  makes them always-visible and touch-sized, which is what any surface
    *  reachable on touch needs (hover reveal is invisible there). */
@@ -180,7 +180,7 @@ export function CardEntryRow({
   const showCompanionButton =
     !!onSetAsCompanion &&
     !!isCompanionEligible &&
-    isCompanionEligible(entry.name);
+    isCompanionEligible(entry.name, section);
   // Absent predicate = no known ceiling yet, so don't block a legal add.
   const incrementAllowed = canIncrement?.(entry.name) ?? true;
   const [expanded, setExpanded] = useState(false);

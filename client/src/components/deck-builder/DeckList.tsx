@@ -46,7 +46,7 @@ interface DeckListProps {
    *  renders a button that promotes one copy into the dedicated companion slot
    *  (CR 702.139a). Format-gated by the parent (DeckBuilder). */
   onSetAsCompanion?: (entry: DeckEntry, section: "main" | "sideboard") => void;
-  isCompanionEligible?: (name: string) => boolean;
+  isCompanionEligible?: (name: string, section: "main" | "sideboard") => boolean;
   /** Designated companion (CR 702.139a). Rendered as a pinned section below
    *  Commanders (above the section tabs), excluded from main-deck counts. */
   companion?: string;

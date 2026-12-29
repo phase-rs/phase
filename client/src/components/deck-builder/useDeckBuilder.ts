@@ -238,6 +238,10 @@ export function useDeckBuilder({
   const [commanderEligibleNames, setCommanderEligibleNames] = useState<Set<string>>(new Set());
   const [signatureSpellCandidates, setSignatureSpellCandidates] = useState<string[] | null>(null);
   const [companionCandidateNames, setCompanionCandidateNames] = useState<string[] | null>(null);
+  const [companionSideboardAnswer, setCompanionSideboardAnswer] = useState<{
+    request: unknown;
+    names: Set<string>;
+  } | null>(null);
 
   const artOverrides = usePreferencesStore((s) => s.artOverrides);
   const clearArtOverride = usePreferencesStore((s) => s.clearArtOverride);
@@ -306,29 +310,78 @@ export function useDeckBuilder({
     return () => { cancelled = true; clearTimeout(timer); };
   }, [currentDeck, format]);
 
+  const buildSideboardCompanionRequest = useCallback(
+    (sourceDeck: ParsedDeck, card: string | DeckEntry, targetFormat: GameFormat) => {
+      const cardName = typeof card === "string" ? card : card.name;
+      const sideboard = removeOneCopy(sourceDeck.sideboard, card);
+      const prior = sourceDeck.companion;
+      const main = prior && prior !== cardName
+        ? addOneCopy(sourceDeck.main, prior)
+        : sourceDeck.main;
+      return {
+        ...expandParsedDeck({ ...sourceDeck, main, sideboard, companion: cardName }),
+        selected_format: targetFormat,
+      };
+    },
+    [],
+  );
+
   useEffect(() => {
     let cancelled = false;
     Promise.all([
       signatureSpellSelectionPolicy(candidateRequest),
       offersDedicatedCompanion ? companionCandidates(candidateRequest) : Promise.resolve(null),
     ])
-      .then(([signaturePolicy, companionCandidates]) => {
+      .then(async ([signaturePolicy, companionNames]) => {
         if (cancelled) return;
         setSignatureSpellCandidates(
           signaturePolicy.type === "Required" ? signaturePolicy.data.candidates : null,
         );
-        setCompanionCandidateNames(companionCandidates);
+        setCompanionCandidateNames(companionNames);
+        if (!offersDedicatedCompanion || !companionNames || companionNames.length === 0) {
+          setCompanionSideboardAnswer({ request: candidateRequest, names: new Set() });
+          return;
+        }
+        const sideboardCandidateNames = [
+          ...new Set(
+            currentDeck.sideboard
+              .map((entry) => entry.name)
+              .filter((name) => companionNames.includes(name) && currentDeck.companion !== name),
+          ),
+        ];
+        if (sideboardCandidateNames.length === 0) {
+          setCompanionSideboardAnswer({ request: candidateRequest, names: new Set() });
+          return;
+        }
+        const checks = await Promise.all(
+          sideboardCandidateNames.map(async (name) => {
+            try {
+              const res = await companionCandidates(
+                buildSideboardCompanionRequest(currentDeck, name, format),
+              );
+              return res.includes(name) ? name : null;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        if (cancelled) return;
+        setCompanionSideboardAnswer({
+          request: candidateRequest,
+          names: new Set(checks.filter((name): name is string => name !== null)),
+        });
       })
       .catch(() => {
         if (!cancelled) {
           setSignatureSpellCandidates(null);
           setCompanionCandidateNames(null);
+          setCompanionSideboardAnswer(null);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [candidateRequest, offersDedicatedCompanion]);
+  }, [buildSideboardCompanionRequest, candidateRequest, currentDeck, format, offersDedicatedCompanion]);
 
   const isCommander = formatConfig?.command_zone ?? false;
   const commanderCandidateNames = isCommander && candidateAnswer?.request === candidateRequest
@@ -1112,21 +1165,14 @@ export function useDeckBuilder({
       // duplicate copy in main per CR 903.11a).
       if (resolvedSection === "sideboard") {
         const captured = captureEditor();
-        const sectionWithoutSelected = removeOneCopy(current.deck.sideboard, card);
-        const prior = current.deck.companion;
-        const main = prior && prior !== cardName
-          ? addOneCopy(current.deck.main, prior)
-          : current.deck.main;
-        const proposedRequest = {
-          ...expandParsedDeck({
+        const proposedRequest = buildSideboardCompanionRequest(
+          {
             ...current.deck,
-            main,
-            sideboard: sectionWithoutSelected,
             commander: current.commanderTargets.map(({ entry }) => toCommanderEntry(entry)),
-            companion: cardName,
-          }),
-          selected_format: format,
-        };
+          },
+          card,
+          format,
+        );
         let eligible = false;
         try {
           const candidates = await companionCandidates(proposedRequest);
@@ -1153,6 +1199,7 @@ export function useDeckBuilder({
       markDirty();
     },
     [
+      buildSideboardCompanionRequest,
       captureEditor,
       companionCandidateNames,
       editorChangedSince,
@@ -1174,8 +1221,15 @@ export function useDeckBuilder({
   );
 
   const isCompanionEligible = useCallback(
-    (name: string) => companionCandidateNames?.includes(name) ?? false,
-    [companionCandidateNames],
+    (name: string, section: "main" | "sideboard" = "main") => {
+      if (!offersDedicatedCompanion || deck.companion === name) return false;
+      if (section === "sideboard") {
+        return companionSideboardAnswer?.request === candidateRequest
+          && companionSideboardAnswer.names.has(name);
+      }
+      return companionCandidateNames?.includes(name) ?? false;
+    },
+    [candidateRequest, companionCandidateNames, companionSideboardAnswer, deck.companion, offersDedicatedCompanion],
   );
 
   const handleRemoveCompanion = useCallback(() => {

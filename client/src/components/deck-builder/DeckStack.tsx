@@ -22,7 +22,7 @@ interface DeckStackProps {
   onSetAsCommander?: (entry: DeckEntry) => void;
   isCommanderEligible?: (name: string) => boolean;
   onSetAsCompanion?: (entry: DeckEntry, section: "main" | "sideboard") => void;
-  isCompanionEligible?: (name: string) => boolean;
+  isCompanionEligible?: (name: string, section: "main" | "sideboard") => boolean;
   cardDataCache: Map<string, ScryfallCard>;
   onAddCard: (entry: DeckEntry) => void;
   /** CR 100.2a: engine-resolved copy-limit predicate — disables the `+` on a
@@ -542,7 +542,7 @@ function DeckStackSectionLane({
                       onContextMenu={onContextMenu}
                       onOpenCommanderPicker={onOpenCommanderPicker}
                       onSetAsCommander={item.section === "main" && isCommanderEligible?.(item.name) ? onSetAsCommander : undefined}
-                      onSetAsCompanion={(item.section === "main" || item.section === "sideboard") && isCompanionEligible?.(item.name) ? onSetAsCompanion : undefined}
+                      onSetAsCompanion={(item.section === "main" || item.section === "sideboard") && isCompanionEligible?.(item.name, item.section) ? onSetAsCompanion : undefined}
                     />
                   ))}
                 </div>
