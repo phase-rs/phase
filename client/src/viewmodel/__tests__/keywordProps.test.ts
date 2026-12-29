@@ -464,18 +464,15 @@ describe("getKeywordReminderText", () => {
     ).toContain("crew value");
   });
 
-  it("gives Devour's rules reminder for the bare keyword, Devour N and Devour quality N", () => {
-    expect(getKeywordReminderText("Devour")).toBe(
-      "As this enters, you may sacrifice any number of creatures. It enters with N +1/+1 counters on it for each creature sacrificed this way.",
-    );
-    expect(getKeywordReminderText({ Devour: 2 })).toBe(
-      "As this enters, you may sacrifice any number of creatures. It enters with 2 +1/+1 counters on it for each creature sacrificed this way.",
-    );
-    expect(getKeywordReminderText({ Devour: 1 })).toBe(
-      "As this enters, you may sacrifice any number of creatures. It enters with a +1/+1 counter on it for each creature sacrificed this way.",
-    );
-    expect(getKeywordReminderText({ Devour: { n: 3, quality: { Subtype: "Food" } } })).toBe(
-      "As this enters, you may sacrifice any number of Food permanents. It enters with 3 +1/+1 counters on it for each permanent sacrificed this way.",
+  it.each([
+    ["Devour", "creatures", "N +1/+1 counters", "creature"],
+    [{ Devour: { n: 2, quality: "Creature" } }, "creatures", "2 +1/+1 counters", "creature"],
+    [{ Devour: { n: 1, quality: "Artifact" } }, "artifact permanents", "a +1/+1 counter", "permanent"],
+    [{ Devour: { n: 3, quality: "Land" } }, "land permanents", "3 +1/+1 counters", "permanent"],
+    [{ Devour: { n: 3, quality: { Subtype: "Food" } } }, "Food permanents", "3 +1/+1 counters", "permanent"],
+  ] satisfies [Keyword, string, string, string][])("gives Devour's rules reminder for %j", (keyword, pool, counters, each) => {
+    expect(getKeywordReminderText(keyword)).toBe(
+      `As this enters, you may sacrifice any number of ${pool}. It enters with ${counters} on it for each ${each} sacrificed this way.`,
     );
   });
 

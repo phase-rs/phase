@@ -95,6 +95,7 @@ const KEYWORD_REMINDER_TEXT: Partial<Record<string, string>> = {
  * Returns the reminder text for a keyword, or null if none is defined.
  * Parameterized keywords (Ward, Protection, etc.) get their reminder text
  * by name only — the cost/qualifier is already part of the display text.
+ * Devour is the exception: its count and quality are part of the rule it states.
  */
 export function getKeywordReminderText(kw: Keyword): string | null {
   if (getKeywordName(kw) === "Devour") return formatDevourReminder(kw);
