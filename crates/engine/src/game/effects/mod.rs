@@ -3437,8 +3437,8 @@ fn drain_active_repeat_until(state: &mut GameState, events: &mut Vec<GameEvent>)
                 return;
             }
             // CR 608.2c: the repeated process is the same resolution of the same
-            // ability, so both the loop predicate and the next pass read the
-            // trigger context the first pass read.
+            // ability, so the next pass reads the trigger context the first pass
+            // read.
             // A failed pass ends the loop; it has nothing further to report here.
             let _ = with_carried_trigger_context(state, &ability, |state| {
                 let mut remaining = *max_iterations;

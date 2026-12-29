@@ -1386,9 +1386,7 @@ fn frugivore_scenario(
     );
     let mut scenario = GameScenario::new();
     scenario.at_phase(phase);
-    let source = scenario
-        .add_creature_to_hand_from_oracle(P0, "Insatiable Frugivore", 2, 4, FRUG)
-        .id();
+    let source = scenario.add_real_card(P0, "Insatiable Frugivore", Zone::Hand, db);
     let graveyard = (0..mine)
         .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db))
         .collect();
@@ -1838,7 +1836,8 @@ fn pt_and_menace(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>
 /// CR 107.3a + CR 701.21a: X is the number of Foods sacrificed (ruling: "You can choose
 /// 0 for the value of X in the cost of Insatiable Frugivore's last ability. If you do,
 /// creatures you control will just gain menace until end of turn."). Three Foods come
-/// from the real enters trigger.
+/// from the real enters trigger. "Creatures you control": neither an opponent's creature
+/// nor P0's noncreature permanents (Sol Ring, the Foods left over) are affected.
 #[test]
 fn frugivore_sacrifice_x_foods_pumps_by_x_and_grants_menace() {
     let db = shared_card_db().unwrap();
@@ -1846,6 +1845,7 @@ fn frugivore_sacrifice_x_foods_pumps_by_x_and_grants_menace() {
         let (mut scenario, source, _) = frugivore_scenario(Phase::PostCombatMain, 6, 0);
         let ally = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
         let enemy = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let sol_ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
         let mut runner = scenario.build();
         cast_and_resolve_etb(&mut runner, source);
         accept_and_exile_three(&mut runner, source);
@@ -1876,6 +1876,13 @@ fn frugivore_sacrifice_x_foods_pumps_by_x_and_grants_menace() {
         let mut left = p0_tokens(runner.state(), "Food");
         left.sort();
         assert_eq!(left, foods[x..], "exactly the chosen Foods are sacrificed");
+        for noncreature in left.into_iter().chain([sol_ring]) {
+            assert_eq!(
+                pt_and_menace(&runner, noncreature),
+                (None, None, false),
+                "X={x}"
+            );
+        }
 
         // CR 514.2: "until end of turn" ends in the cleanup step.
         runner.advance_to_upkeep();
@@ -1951,11 +1958,10 @@ fn frugivore_food_spent_on_one_cost_cannot_pay_another() {
 /// The X=0 ruling with no Food at all: the cost is payable and grants menace only.
 #[test]
 fn frugivore_sacrifice_zero_foods_without_a_food() {
+    let db = shared_card_db().expect("production repeat fixtures must load");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PostCombatMain);
-    let source = scenario
-        .add_creature_from_oracle(P0, "Insatiable Frugivore", 2, 4, FRUG)
-        .id();
+    let source = scenario.add_real_card(P0, "Insatiable Frugivore", Zone::Battlefield, db);
     black_mana(&mut scenario);
     let mut runner = scenario.build();
     assert_eq!(pt_and_menace(&runner, source), (Some(2), Some(4), false));

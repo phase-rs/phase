@@ -109538,12 +109538,15 @@ fn insatiable_frugivore_repeats_on_a_directive_gated_by_if_you_do() {
 /// `repeat_process_unverified_gate` gap: no directive and no loop.
 ///
 /// Primal Surge is verbatim. The other rows are synthetic grammar probes (nearest
-/// printed card: Insatiable Frugivore). Each differs from the admitted control ("You
+/// printed card: Insatiable Frugivore; the "that many" count is Nefarious Lich's). Each differs from the admitted control ("You
 /// may exile a card from your graveyard.") in one of these conjuncts of
 /// `is_performed_gate_antecedent_for_repeat`: the instruction is optional, its choice
-/// is made on resolution, its minimum is not zero ("any number of", "up to three"), it
-/// moves the card to exile, and it picks by a type phrase. "Up to three" has the shape
-/// `up_to: false` with a zero minimum, so the `up_to` conjunct has no row of its own.
+/// is made on resolution, its minimum is not zero ("any number of", "up to three"), its
+/// minimum is a fixed number ("that many"), it moves the card to exile, and it picks by
+/// a type phrase. "Up to three" has the shape `up_to: false` with a zero minimum, so the
+/// `up_to` conjunct has no row of its own. "Exile X cards" is not covered: the exile
+/// grammar drops that X, so the clause has no minimum to reject (no printed card pairs
+/// it with this directive).
 #[test]
 fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
     type Antecedent = fn(&AbilityDefinition) -> bool;
@@ -109584,7 +109587,7 @@ fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
         "{control:?}"
     );
 
-    let rows: [(&str, usize, Antecedent); 7] = [
+    let rows: [(&str, usize, Antecedent); 8] = [
         (
             "Exile the top card of your library. If it's a permanent card, you may put it onto the battlefield. If you do, repeat this process.",
             1,
@@ -109630,6 +109633,20 @@ fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
                     true,
                     TargetChoiceTiming::Resolution,
                     Some(QuantityExpr::Fixed { value: 0 }),
+                )
+            },
+        ),
+        (
+            "You may exile that many cards from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                is_exile(
+                    def,
+                    true,
+                    TargetChoiceTiming::Resolution,
+                    Some(QuantityExpr::Ref {
+                        qty: QuantityRef::EventContextAmount,
+                    }),
                 )
             },
         ),

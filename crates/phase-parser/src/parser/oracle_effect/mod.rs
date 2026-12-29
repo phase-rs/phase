@@ -52802,6 +52802,8 @@ enum RepeatProcessOutcome {
 /// its zero minimum; `up_to: false` only guards against a producer that marks it
 /// on the effect instead. Another player's "may" and an "until"-bounded exile are
 /// not distinguished here; no printed card pairs either with this directive.
+/// Nor is "exile X cards": the exile grammar drops the X, so that clause reads as
+/// a one-card exile and is admitted; no printed card pairs it with this directive.
 fn is_performed_gate_antecedent_for_repeat(clause: &ClauseIr) -> bool {
     (clause.is_optional || clause.parsed.optional)
         && matches!(
