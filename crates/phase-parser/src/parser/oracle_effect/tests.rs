@@ -59184,6 +59184,117 @@ fn one_sided_fight_guard_skips_pronoun_only_rider() {
 // ── RevealUntil tests ──
 
 #[test]
+fn reveal_until_inline_delivery_binds_each_exiled_creature() {
+    let spell = parse_effect_chain(
+        "Exile any number of target creatures controlled by different players. For each creature exiled this way, its controller reveals cards from the top of their library until they reveal a creature card, puts that card onto the battlefield, then puts the rest on the bottom of their library in a random order.",
+        AbilityKind::Spell,
+    );
+    let reveal = spell.sub_ability.as_deref().expect("repeat after exile");
+    assert_eq!(reveal.repeat_timing, RepeatForTiming::SimultaneousInstances);
+    assert!(matches!(
+        reveal.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::FilteredTrackedSetSize {
+                caused_by: Some(ThisWayCause::Exiled),
+                ..
+            }
+        })
+    ));
+    assert!(matches!(
+        &*reveal.effect,
+        Effect::RevealUntil {
+            player: TargetFilter::ParentTargetController,
+            filter: TargetFilter::Typed(typed),
+            count: QuantityExpr::Fixed { value: 1 },
+            kept_destination: Zone::Battlefield,
+            rest_destination: Zone::Library,
+            rest_order: DigRestOrder::Random,
+            ..
+        } if typed.type_filters == [TypeFilter::Creature] && typed.properties.is_empty()
+    ));
+    assert!(reveal.sub_ability.is_none());
+    assert!(reveal.effect.target_filter().is_none());
+    assert_eq!(
+        crate::types::ability::effect_parent_ref_slots(&reveal.effect),
+        [&TargetFilter::ParentTargetController]
+    );
+}
+
+#[test]
+fn reveal_until_inline_imperative_uses_the_same_destinations() {
+    let text = "reveal cards from the top of your library until you reveal an artifact card, then put that card onto the battlefield, then put the rest into your graveyard.";
+    let clause =
+        try_parse_reveal_until(TextPair::new(text, text), TargetFilter::Controller).unwrap();
+    assert!(matches!(
+        &clause.effect,
+        Effect::RevealUntil {
+            player: TargetFilter::Controller,
+            kept_destination: Zone::Battlefield,
+            rest_destination: Zone::Graveyard,
+            rest_order: DigRestOrder::Preserve,
+            ..
+        }
+    ));
+    assert!(crate::types::ability::effect_parent_ref_slots(&clause.effect).is_empty());
+}
+
+#[test]
+fn chaotic_transformation_keeps_an_explicit_shuffle_gap() {
+    let spell = parse_effect_chain(
+        "Exile up to one target artifact, up to one target creature, up to one target enchantment, up to one target planeswalker, and/or up to one target land. For each permanent exiled this way, its controller reveals cards from the top of their library until they reveal a card that shares a card type with it, puts that card onto the battlefield, then shuffles.",
+        AbilityKind::Spell,
+    );
+    let mut last = &spell;
+    while let Some(next) = last.sub_ability.as_deref() {
+        last = next;
+    }
+    assert!(matches!(
+        &*last.effect,
+        Effect::Unimplemented { name, .. } if name == "unconsumed_reveal_until_tail"
+    ));
+}
+
+#[test]
+fn reveal_until_inline_tail_requires_both_complete_instructions() {
+    for tail in [
+        "puts that card onto the battlefield, then shuffles",
+        "puts that card onto the battlefield, then puts the rest on the bottom of their library in a random order, then draws a card",
+        "deals damage to target player or planeswalker",
+        "a player draws a card",
+    ] {
+        let text = format!("Reveal cards from the top of your library until you reveal a creature card, {tail}.");
+        let lower = text.to_lowercase();
+        let clause = try_parse_reveal_until(TextPair::new(&text, &lower), TargetFilter::Controller)
+            .expect("active reveal");
+        assert_eq!(
+            clause.effect,
+            Effect::unimplemented("unconsumed_reveal_until_tail", text)
+        );
+    }
+}
+
+#[test]
+fn reveal_until_active_commas_keep_filter_lists_and_counts() {
+    for phrase in [
+        "a doctor card, a card with doctor's companion, or a vehicle card",
+        "a nonlegendary, nonland card with mana value 3 or less",
+        "an instant, sorcery, or enchantment card with converted mana cost less than the number of eyestalk counters on ~",
+        "two creature cards",
+    ] {
+        let text = format!("reveal cards from the top of your library until you reveal {phrase}.");
+        let clause = try_parse_reveal_until(TextPair::new(&text, &text), TargetFilter::Controller)
+            .expect("active reveal");
+        let (words, expected_count) = parse_reveal_until_count(phrase).unwrap();
+        let (_, words) = parse_reveal_until_active_filter_text(words).unwrap();
+        assert!(matches!(
+            clause.effect,
+            Effect::RevealUntil { filter, count, .. }
+                if filter == build_reveal_until_filter(words) && count == expected_count
+        ));
+    }
+}
+
+#[test]
 fn reveal_until_creature_to_hand_rest_to_library() {
     let def = parse_effect_chain(
             "Reveal cards from the top of your library until you reveal a creature card. Put that card into your hand and the rest on the bottom of your library in a random order.",
@@ -125007,6 +125118,72 @@ fn parsed_sacrifice_selections(
         });
     }
     sacrifices
+}
+
+#[test]
+fn token_attack_requirement_shape() {
+    use crate::types::keywords::Keyword;
+    for (name, ty, text, count, keyword, duration, haste) in [
+        ("Furygale Flocking", "Sorcery", "This spell costs {1} less to cast for each instant and sorcery card in your graveyard.\nFor each opponent, create two 3/3 blue and red Elemental creature tokens with flying that attack that opponent this turn if able. They gain haste until end of turn.", 2, Some(Keyword::Flying), Duration::UntilEndOfTurn, Some(Duration::UntilEndOfTurn)),
+        ("City of the Daleks", "Plane", "Whenever you attack, target opponent loses X life, where X is the number of artifacts you control.\nWhenever chaos ensues, for each opponent, you create a 3/3 black Dalek artifact creature token with menace that attacks that opponent this turn if able. Those tokens gain haste. Sacrifice them at the beginning of the next end step.", 1, Some(Keyword::Menace), Duration::UntilEndOfTurn, Some(Duration::Permanent)),
+        ("For Each of You, a Gift", "Scheme", "When you set this scheme in motion, for each opponent, create a 3/3 black Horror creature token that attacks that player each combat if able.", 1, None, Duration::Permanent, None),
+        ("Rotted Ones, Lay Siege", "Scheme", "When you set this scheme in motion, for each opponent, create a 2/2 black Zombie creature token that attacks that player each combat if able.", 1, None, Duration::Permanent, None),
+    ] {
+        let face = parse_named_face(text, name, &[ty]);
+        // "If able" is the requirement itself, not a dropped condition.
+        assert!(face.parse_warnings.is_empty(), "{name}: {:?}", face.parse_warnings);
+        let def = face
+            .abilities
+            .iter()
+            .chain(face.triggers.iter().filter_map(|tr| tr.execute.as_deref()))
+            .find(|def| matches!(*def.effect, Effect::Token { .. }))
+            .expect(name);
+        let Effect::Token {
+            count: actual,
+            keywords,
+            attack_requirement: Some(req),
+            enters_attacking: false,
+            ..
+        } = &*def.effect else {
+            panic!("{name}: {:?}", def.effect)
+        };
+        assert_eq!(*actual, QuantityExpr::Fixed { value: count });
+        assert_eq!(req.defenders, PlayerFilter::Opponent);
+        assert_eq!(req.duration, duration);
+        assert!(def.repeat_for.is_none());
+        assert_eq!(keywords.as_slice(), keyword.as_slice());
+        if let Some(window) = haste {
+            let grant = def.sub_ability.as_deref().expect(name);
+            assert!(super::lower::effect_targets_last_created(&grant.effect));
+            let Effect::GenericEffect { static_abilities, duration, .. } = &*grant.effect else {
+                panic!("{name}: expected a collective grant")
+            };
+            assert_eq!(*duration, Some(window));
+            assert!(static_abilities.iter().any(|s| s.modifications.iter().any(|m| {
+                matches!(m, ContinuousModification::AddKeyword { keyword: Keyword::Haste })
+            })));
+        } else {
+            assert!(def.sub_ability.is_none());
+        }
+    }
+}
+
+#[test]
+fn unbound_or_incomplete_token_attack_is_a_gap() {
+    // Synthetic variations of Rotted Ones, Lay Siege.
+    for text in [
+        "Create a 2/2 black Zombie creature token that attacks that player each combat if able.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player next week if able.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player this turn if able twice more.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player each combat if able. Draw a card.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(
+            matches!(*def.effect, Effect::Unimplemented { .. }),
+            "{text}: {:?}",
+            def.effect
+        );
+    }
 }
 
 #[test]
