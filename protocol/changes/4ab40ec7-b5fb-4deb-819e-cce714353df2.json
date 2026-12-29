@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "TriggerCondition gains TappedByAttackDeclaration (CR 508.1f + CR 603.4) and GameEvent::PermanentTapped records its origin. Older full-game and P2P peers cannot read the new condition, and drop the origin."
+}

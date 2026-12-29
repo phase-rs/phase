@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,6 +9,7 @@ import type {
   InteractionId,
   ViewerInteraction,
 } from "../../../adapter/generated/interaction";
+import { PHASING_SWEEP_MS, usePhasingCues } from "../../../animation/phasingCues.ts";
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -255,6 +257,68 @@ function projection(
     availability: { type: "inputRequired" },
   } as ViewerInteraction;
 }
+
+describe("AttachmentFan phasing", () => {
+  const style = document.createElement("style");
+  beforeEach(() => {
+    style.textContent = readFileSync("src/components/board/phasingDecoration.css", "utf8");
+    document.head.append(style);
+  });
+  afterEach(() => {
+    cleanup();
+    style.remove();
+    usePhasingCues.setState(new Map(), true);
+    useUiStore.setState({ attachmentFanHostId: null });
+  });
+
+  function phase(direction: "out" | "in", startedAt: number | null) {
+    const gameState = useGameStore.getState().gameState!;
+    const objects = { ...gameState.objects };
+    const ids = [HOST_ID, FREED_ID];
+    for (const id of ids) {
+      objects[id] = { ...objects[id], phase_status: direction === "out"
+        ? { status: "PhasedOut", cause: id === HOST_ID ? "Directly" : "Indirectly" }
+        : { status: "PhasedIn" } };
+    }
+    act(() => {
+      useGameStore.setState({ gameState: { ...gameState, objects } });
+      usePhasingCues.setState(new Map(ids.map((id) => [id, {
+        seq: 1, direction, incarnation: objects[id].incarnation ?? 0, startedAt, durationMs: PHASING_SWEEP_MS,
+      }])), true);
+    });
+  }
+
+  it.each(["out", "in"] as const)("sweeps the host and Aura together on phase-%s", (direction) => {
+    seed();
+    const cards = [fanCard("Kilo, Apogee Mind"), fanCard("Freed from the Real")];
+    phase(direction, null);
+    for (const card of cards) {
+      expect(!!card.querySelector("[data-phased-out]")).toBe(direction === "in");
+    }
+    phase(direction, performance.now());
+    for (const card of cards) {
+      expect(card).not.toHaveAttribute("data-permanent-card");
+      const sweep = card.querySelector(`[data-phasing-sweep="${direction}"]`)!;
+      expect(getComputedStyle(sweep).animationName).toBe("permanent-phasing-sweep");
+      expect(card.querySelector("[data-phased-out]")).toBeNull();
+    }
+    act(() => usePhasingCues.setState(new Map(), true));
+    for (const card of cards) {
+      expect(!!card.querySelector("[data-phased-out]")).toBe(direction === "out");
+    }
+  });
+
+  it("dismisses mid-sweep without cancelling the board's cues", () => {
+    seed();
+    phase("out", performance.now() - PHASING_SWEEP_MS / 2);
+    const cues = usePhasingCues.getState();
+    const sweep = fanCard("Freed from the Real").querySelector("[data-phasing-sweep]");
+    expect(sweep).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(sweep).not.toBeInTheDocument();
+    expect(usePhasingCues.getState()).toBe(cues);
+  });
+});
 
 describe("AttachmentFan mode 2 — the permanent's own legal actions", () => {
   beforeEach(() => {

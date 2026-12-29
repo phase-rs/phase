@@ -251,7 +251,7 @@ fn kytheon_end_of_combat_uses_declared_attackers_and_returns_to_owner() {
         assert_eq!(source.zone, Zone::Battlefield, "{case}");
         assert_eq!(source.transformed, transforms, "{case}");
         if transforms {
-            // CR 712.14a + CR 306.5b: Gideon enters back-face-up with printed loyalty.
+            // CR 712.11a + CR 306.5b: Gideon enters back-face-up with printed loyalty.
             assert_eq!(source.name, "Gideon, Battle-Forged", "{case}");
             assert_eq!(
                 source.counters(Reader::Outside).get(&CounterType::Loyalty),

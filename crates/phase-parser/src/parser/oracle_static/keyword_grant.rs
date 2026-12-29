@@ -346,24 +346,22 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
         None => parse_keyword_with_where_x(keyword_str)?,
     };
 
-    // CR 611.2f: "The first <qualifier> spell you cast [from <zone>] <timing> has
-    // [keyword]" — a once-per-turn keyword grant gated on the first qualifying
-    // spell of the turn (Peri Brown, The Twelfth Doctor, Maelstrom Nexus,
-    // Wild-Magic Sorcerer, Current Curriculum). Reuses the same
-    // `parse_nth_qualified_spell_filter` grammar + `nth_qualified_spell_condition`
-    // gate as the paired cost-modifier consumer, so the qualifying spell filter,
-    // cast-origin restriction, and `SpellsCast == 0` gate are all preserved
-    // instead of collapsing to "every spell you cast". `None` falls through to
-    // the ordinary patterns below, preserving the gateless static.
-    if let Some(def) = nth_qualified_spell_grant(
-        subject,
-        StaticMode::CastWithKeyword {
-            keyword: keyword.clone(),
-        },
-        condition.clone(),
-        text,
-    ) {
-        return Some(def);
+    // CR 611.3a: "The first <qualifier> spell you cast [from <zone>] <timing> has
+    // [keyword]" (Peri Brown, The Twelfth Doctor, Maelstrom Nexus, Wild-Magic
+    // Sorcerer, Current Curriculum). A static ability's effect applies at any moment
+    // to whatever its text indicates, so the first-spell count is a condition on the
+    // grant. An ordinal subject the reader refuses gives no static: the ordinary
+    // patterns below would grant the keyword to every spell.
+    match parse_nth_qualified_spell_filter(subject) {
+        NthQualifiedSpell::NotApplicable => {}
+        spell @ (NthQualifiedSpell::Supported { .. } | NthQualifiedSpell::UnsupportedQualifier) => {
+            return nth_qualified_spell_grant(
+                spell,
+                StaticMode::CastWithKeyword { keyword },
+                condition,
+                text,
+            )
+        }
     }
 
     // Find "spells you cast" in the subject — may be preceded by a type descriptor
@@ -575,36 +573,27 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
 }
 
 /// CR 611.3a: Gated `mode` (`CastWithKeyword` or `CastWithFlash`) for a "the
-/// <ordinal> <qualifier> spell you cast <timing>" subject (`subject_lower`), the
-/// single owner of that lowering.
-/// `None` when the subject is not Nth-qualified, its caster is not "you", its
-/// qualifier/timing is unrepresentable, or text after the timing phrase would
-/// be dropped.
+/// <ordinal> <qualifier> spell you cast <timing>" subject, the single owner of that
+/// lowering. `None` when the reader did not support the subject or its caster is not
+/// "you".
 pub(crate) fn nth_qualified_spell_grant(
-    subject_lower: &str,
+    spell: NthQualifiedSpell,
     mode: StaticMode,
     leading: Option<StaticCondition>,
     text: &str,
 ) -> Option<StaticDefinition> {
-    // CR 611.3a: the grant and its spell history below are scoped to the
+    // CR 109.5: the grant and its spell history below are scoped to the
     // source's controller, so an opponent-cast subject ("each opponent casts")
     // must decline rather than grant the controller.
-    if !nom_primitives::scan_contains(subject_lower, "you cast ") {
-        return None;
-    }
     let NthQualifiedSpell::Supported {
+        caster: ControllerRef::You,
         filter,
         timing,
         ordinal,
-    } = parse_nth_qualified_spell_filter(subject_lower)
+    } = spell
     else {
         return None;
     };
-    // CR 601.2f: trailing-residue guard (Rain of Riches' "that mana from a
-    // Treasure was spent to cast"; TARDIS Bay's post-timing MV qualifier).
-    if !nth_qualified_spell_subject_fully_consumed(subject_lower) {
-        return None;
-    }
     // CR 601.2a: scope `ControllerRef::You` to every leaf (And/Not recursion) so
     // an opponent's qualifying spell never qualifies.
     let affected = apply_spell_keyword_subject_constraints(filter.clone(), None, None, Vec::new());
@@ -637,7 +626,13 @@ fn parse_singular_flash_permission_subject(lower: &str) -> OracleResult<'_, &str
 /// the classifier routes exactly the lines the static parser lowers.
 pub(crate) fn is_nth_qualified_spell_flash_permission(lower: &str) -> bool {
     parse_singular_flash_permission_subject(lower).is_ok_and(|(_, subject)| {
-        nth_qualified_spell_grant(subject, StaticMode::CastWithFlash, None, lower).is_some()
+        nth_qualified_spell_grant(
+            parse_nth_qualified_spell_filter(subject),
+            StaticMode::CastWithFlash,
+            None,
+            lower,
+        )
+        .is_some()
     })
 }
 
@@ -658,7 +653,12 @@ pub(crate) fn parse_cast_as_though_flash_static(
     // CR 601.3b + CR 702.8a: singular nth-qualified subject (The Blue Spirit);
     // no ungated fallback, so "this spell" subjects never become a static.
     if let Ok((_, subject)) = parse_singular_flash_permission_subject(tp.lower) {
-        return nth_qualified_spell_grant(subject, StaticMode::CastWithFlash, None, text);
+        return nth_qualified_spell_grant(
+            parse_nth_qualified_spell_filter(subject),
+            StaticMode::CastWithFlash,
+            None,
+            text,
+        );
     }
 
     let (type_text, all_players) = nom_on_lower(tp.original, tp.lower, |i| {
@@ -1501,6 +1501,24 @@ pub(super) fn parse_continuous_modifications_for(
         match member {
             LossMember::Abilities => {
                 modifications.push(ContinuousModification::RemoveAllAbilities);
+            }
+            // CR 113.10 + CR 602.1: "loses this ability" removes exactly the
+            // activated ability the clause belongs to — twelve Licids today,
+            // Flanking Licid's being stripped by `build_continuous_clause`;
+            // Great Fang Chroniclers' ", then" tail is not yet chunked
+            // and does not reach here. The printed slot
+            // is not known here — this parser has no document position — so the
+            // index is left unbound and resolved post-assembly by
+            // `oracle_ir::doc::stamp_printed_ability_slot`, the same pass
+            // CR 707.9a's `RetainPrintedAbilityFromSource` uses.
+            LossMember::ThisAbility => {
+                modifications.push(ContinuousModification::RemoveSourceAbility {
+                    ability_index: None,
+                    // CR 602.2a: the identity of "this ability" is not
+                    // knowable here; `casting::record_activation_announcement`
+                    // binds it when the ability is announced.
+                    ability: None,
+                });
             }
             LossMember::CreatureTypes => {
                 modifications.push(ContinuousModification::RemoveAllSubtypes {

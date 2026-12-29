@@ -1,4 +1,4 @@
-//! CR 714.3b: choose a starting chapter while the Saga is entering.
+//! CR 715.3b: choose a starting chapter while the Saga is entering.
 //! CR 702.155a: only the chapter matching the actual lore total can trigger.
 
 use crate::support::{assert_complete, pass_until_prompt, shared_card_db};
@@ -176,7 +176,7 @@ fn two_sagas_remember_independent_starting_chapters() {
         assert!(runner.state().pending_replacement.is_none());
         assert_eq!(runner.state().players[1].life, life - 2);
     }
-    // CR 714.4: sacrifice only after the final chapter has left the stack.
+    // CR 715.4: sacrifice only after the final chapter has left the stack.
     let state = runner.state();
     assert_eq!(state.objects[&last].zone, Zone::Graveyard);
     assert_saga(state, first, 1, 1);

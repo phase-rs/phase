@@ -524,7 +524,7 @@ pub(crate) enum ConvokeTapOrder {
     #[cfg_attr(not(test), allow(dead_code))]
     Canonical,
     /// Reproduced fodder (token) creatures first, newest token first; lowest ObjectId among
-    /// nontokens. Used only by the CR 732.2a object-growth loop-detection replay so it taps the
+    /// nontokens. Used only by the CR 733.2a object-growth loop-detection replay so it taps the
     /// disposable fodder it reproduces rather than a stable-partition engine permanent.
     DetectionFodderFirst,
 }
@@ -587,7 +587,7 @@ pub(crate) fn select_convoke_taps(
     match order {
         // CR 702.51b: canonical lowest-ObjectId order ⇒ reproducible live/general replay.
         ConvokeTapOrder::Canonical => candidates.sort_by_key(|id| id.0),
-        // CR 702.51a + CR 732.2a: the object-growth loop-detection replay MAY tap any legal
+        // CR 702.51a + CR 733.2a: the object-growth loop-detection replay MAY tap any legal
         // creature (convoke is optional), so it prefers the reproduced fodder tokens it
         // recreates each period over a stable-partition engine permanent. Tapping a stable
         // object would drift its `tapped` flag across the period, so
@@ -11464,7 +11464,7 @@ mod convoke_selection_tests {
     /// The MODE DISCRIMINATOR: on a board with a lower-ObjectId nontoken engine and higher-id
     /// green fodder tokens, `Canonical` taps the nontoken (lowest id) while
     /// `DetectionFodderFirst` taps a token — proving the enum's two variants diverge. This is
-    /// the seam that suppresses the CR 732.2a object-growth offer when it picks the engine.
+    /// the seam that suppresses the CR 733.2a object-growth offer when it picks the engine.
     /// Revert-probe: deleting the `DetectionFodderFirst` sort arm (falling back to lowest-id)
     /// FLIPS `fodder` from the token to the nontoken ⇒ the `assert_ne!` + fodder assertion fail.
     #[test]

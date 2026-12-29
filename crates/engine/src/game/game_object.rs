@@ -298,10 +298,10 @@ mod damage_assignment_basis_serde {
     }
 }
 
-/// CR 712.4c / CR 730.2: Which merge keyword built a merged permanent.
-/// Disambiguates Meld (cannot transform — CR 712.4c) from Mutate, which
+/// CR 713.1c / CR 731.2: Which merge keyword built a merged permanent.
+/// Disambiguates Meld (cannot transform — CR 713.1c) from Mutate, which
 /// `merged_components.len()` alone cannot, since a two-creature mutate also
-/// has `len() == 2`. The transform guard (CR 712.4c) keys on
+/// has `len() == 2`. The transform guard (CR 713.1c) keys on
 /// `Some(MergeKind::Meld)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeKind {
@@ -393,7 +393,7 @@ pub enum PhaseOutCause {
     Indirectly,
 }
 
-/// CR 719.3a + CR 719.3b: a permanent's designation and its own "To solve" condition.
+/// CR 720.3a + CR 720.3b: a permanent's designation and its own "To solve" condition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseState {
     pub is_solved: bool,
@@ -1145,7 +1145,7 @@ pub struct GameObject {
     pub face_down_cause: Option<crate::types::ability::FaceDownCause>,
     /// Whether the Class level or solved status this face-down card carries is public:
     /// `Some(true)` if it was turned face down on the battlefield, where everyone had
-    /// seen it (CR 716.2b + CR 719.3b: both outlast the visible card), `Some(false)` if
+    /// seen it (CR 717.2b + CR 720.3b: both outlast the visible card), `Some(false)` if
     /// it entered face down (CR 708.3). It never depends on what the hidden card is.
     /// `None` for a face-up card, a copy, and a face-down card in a game saved before
     /// the field.
@@ -1156,7 +1156,7 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_down_marks_public: Option<bool>,
     /// Whether this permanent gained its current Class level, and below it its solved status,
-    /// in front of everyone (CR 716.2b + CR 719.3b), whatever is known of the card itself.
+    /// in front of everyone (CR 717.2b + CR 720.3b), whatever is known of the card itself.
     /// While false, `face_down_marks_public` decides.
     #[serde(default, skip_serializing_if = "is_false")]
     pub class_level_public: bool,
@@ -1164,19 +1164,19 @@ pub struct GameObject {
     pub case_solved_public: bool,
     pub flipped: bool,
     pub transformed: bool,
-    /// CR 701.27f: Number of successful transforms/conversions of this object.
+    /// CR 701.27g: Number of successful transforms/conversions of this object.
     /// Stack abilities capture this generation so a stale self-transform
     /// instruction can be ignored after another ability has already flipped it.
     #[serde(default, skip_serializing_if = "is_zero_u32_field")]
     pub transformation_count: u32,
-    /// CR 712.8a + CR 400.7: True when this object is showing its MDFC back face
+    /// CR 712.6a + CR 400.7: True when this object is showing its MDFC back face
     /// (set via ChooseModalFace back_face=true). Reverted to front face on any
-    /// zone exit that is not to the battlefield (CR 712.8a: front face only in
+    /// zone exit that is not to the battlefield (CR 712.6a: front face only in
     /// zones other than battlefield/stack), unlike transform DFCs which use the
     /// `transformed` flag.
     #[serde(default, skip_serializing_if = "is_false")]
     pub modal_back_face: bool,
-    /// CR 601.2b + CR 712.11b / CR 709.3 (#7565): a cast-time face choice for
+    /// CR 601.2b + CR 712.8b / CR 709.3 (#7565): a cast-time face choice for
     /// the CURRENT cast has been made — the cast pipeline's re-entries must
     /// not re-prompt. Transient to the cast conversation: cleared on any zone
     /// change that is not onto the stack, and when the cast is cancelled.
@@ -1331,10 +1331,10 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_rules_text: Option<String>,
     pub card_types: CardType,
-    /// CR 717.1: Which d6 results visit this Attraction (from card variant data).
+    /// CR 718.1: Which d6 results visit this Attraction (from card variant data).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attraction_lights: Vec<u8>,
-    /// CR 717.2: Object is in the supplementary Attraction deck (command zone),
+    /// CR 718.2: Object is in the supplementary Attraction deck (command zone),
     /// tracked via `Player::attraction_deck` rather than `command_zone`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub in_attraction_deck: bool,
@@ -1468,7 +1468,7 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_face: Option<BackFaceData>,
 
-    /// CR 707.8a + CR 722.2b + CR 709.5b: the alternative characteristics a double-faced copy
+    /// CR 707.8a + CR 723.2b + CR 709.5b: the alternative characteristics a double-faced copy
     /// token's copied values carry — a prepare spell, or a Room's other half — which every other
     /// object keeps in `back_face`. A double-faced token's `back_face` holds its other face, so the
     /// copy-token materializer stores them here. Both faces share them: no printed double-faced
@@ -1571,7 +1571,7 @@ pub struct GameObject {
     /// but card-level: no face install or copy changes it. Both printings are cleared by
     /// `conceal_printing` when the object becomes able to hide its name (turned face down, or
     /// merged) and no later face write returns them; the one authority that replays recorded
-    /// values, the cast reversal (CR 733.1), can return the printing held before a cast. Deck
+    /// values, the cast reversal (CR 734.1), can return the printing held before a cast. Deck
     /// loading never stamps a token; a token that is a resolved copy of a permanent spell
     /// (CR 707.10f) carries the printing cloned from the spell it copies. Display-only: CR 203.1 + CR 206.1, a printing has no effect on game
     /// play, so no rules or AI path reads it. Absent from the wire when empty.
@@ -1760,33 +1760,33 @@ pub struct GameObject {
     )]
     pub mutate_form: Option<MutateFormState>,
 
-    /// CR 730.2 + CR 702.140c: The ordered list of card/token `ObjectId`s that
+    /// CR 731.2 + CR 702.140c: The ordered list of card/token `ObjectId`s that
     /// represent this merged permanent. EMPTY for non-merged objects. Convention:
     /// element `[0]` is the TOPMOST component (supplies copiable characteristics
-    /// per CR 730.2a); later elements are progressively lower in the stack. The
+    /// per CR 731.2a); later elements are progressively lower in the stack. The
     /// merged permanent itself always keeps the original target creature's
-    /// `ObjectId` (CR 730.2c continuity) regardless of which component is topmost.
-    /// Each component retains its ORIGINAL owner so CR 730.3 routes each to the
+    /// `ObjectId` (CR 731.2c continuity) regardless of which component is topmost.
+    /// Each component retains its ORIGINAL owner so CR 731.3 routes each to the
     /// correct player's zone when the merged permanent leaves the battlefield.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged_components: Vec<ObjectId>,
 
-    /// CR 712.4c / CR 730.2: Which merge keyword produced this merged permanent
+    /// CR 713.1c / CR 731.2: Which merge keyword produced this merged permanent
     /// (`Mutate` vs `Meld`), or `None` for a non-merged object. The transform
-    /// guard (CR 712.4c) keys on `Some(MergeKind::Meld)` to forbid transforming a
+    /// guard (CR 713.1c) keys on `Some(MergeKind::Meld)` to forbid transforming a
     /// melded permanent WITHOUT also blocking a two-creature mutate pile (which
     /// also has `merged_components.len() == 2`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_kind: Option<MergeKind>,
 
-    /// CR 730.2a + CR 702.140e: Stable id of the layer-1 copy effect that
+    /// CR 731.2a + CR 702.140e: Stable id of the layer-1 copy effect that
     /// represents this merged permanent's topmost copiable values plus component
     /// ability union. `None` for non-merged objects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_layer_effect_id: Option<u64>,
 
-    /// CR 730.2d: A merged permanent is a token only if its TOPMOST component is a
-    /// token. The survivor keeps its own `ObjectId` (CR 730.2c) but adopts the
+    /// CR 731.2d: A merged permanent is a token only if its TOPMOST component is a
+    /// token. The survivor keeps its own `ObjectId` (CR 731.2c) but adopts the
     /// topmost component's token-ness while merged; this captures the survivor's
     /// intrinsic `is_token` (once, on the first merge that overrides it) so
     /// `merge::split_merged_permanent_on_leave` can restore it when the pile
@@ -1794,15 +1794,15 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_merge_is_token: Option<bool>,
 
-    /// CR 730.2e: this object's own face-down status as a component of the merged
+    /// CR 731.2e: this object's own face-down status as a component of the merged
     /// permanent it survives as, while `face_down` holds the topmost component's
     /// status, and the two differ. `None` otherwise. Written by
     /// `merge::merge_object_onto`; read through `is_face_down_component`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component_face_down: Option<bool>,
 
-    /// CR 730.3c: When a merged permanent leaves the battlefield it "becomes"
-    /// multiple new objects (CR 730.3 / CR 400.7). Each absorbed component records
+    /// CR 731.3c: When a merged permanent leaves the battlefield it "becomes"
+    /// multiple new objects (CR 731.3 / CR 400.7). Each absorbed component records
     /// the incarnation the surviving object holds after its leave move (CR 400.7)
     /// here, so that an effect which finds the object the merged permanent
     /// became — a flicker/blink referencing "it" — returns ALL of the
@@ -1997,7 +1997,7 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub casting_options: Vec<SpellCastingOption>,
 
-    /// CR 715.3d: Runtime casting permissions (e.g., Adventure creature castable from exile).
+    /// CR 716.3d: Runtime casting permissions (e.g., Adventure creature castable from exile).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub casting_permissions: Vec<CastingPermission>,
 
@@ -2078,7 +2078,7 @@ pub struct GameObject {
     /// CR 702.xxx: Prepared (Strixhaven) designation. Present only on a
     /// permanent whose printed-card layout is `CardLayout::Prepare(a, b)`.
     /// While prepared, its linked face-`b` copy remains in exile and the
-    /// controller may cast it (CR 722.3c); becoming cast unprepares the source.
+    /// controller may cast it (CR 723.3c); becoming cast unprepares the source.
     /// Cleared by `reset_for_battlefield_exit` (CR 400.7 —
     /// a permanent that leaves the battlefield becomes a new object with no
     /// memory of its previous existence). `Option<PreparedState>` over a bool
@@ -2091,10 +2091,10 @@ pub struct GameObject {
     )]
     pub prepared: Option<PreparedState>,
 
-    /// CR 722.3c: Back-link carried only by the prepare-spell copy created in
+    /// CR 723.3c: Back-link carried only by the prepare-spell copy created in
     /// exile when a permanent becomes prepared. This lets the Prepare authority
     /// retain, cast, and clean up that exact copy without name/card-id guesses.
-    /// CR 722.3d: the marker also survives the cast onto the stack and is
+    /// CR 723.3d: the marker also survives the cast onto the stack and is
     /// inherited by spell copies, so on a Stack-zone object it marks a spell
     /// cast as a prepare spell (or a copy of one); `FilterProp::PrepareSpell`
     /// reads it there.
@@ -2145,7 +2145,7 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "is_false")]
     pub assigns_no_combat_damage: bool,
 
-    /// CR 719.3b: a permanent retains its solved designation even if it stops being a Case.
+    /// CR 720.3b: a permanent retains its solved designation even if it stops being a Case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_state: Option<CaseState>,
 
@@ -2162,7 +2162,7 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_room_halves: Option<crate::types::ability::RoomCopiableHalves>,
 
-    /// CR 722.2b + CR 707.2 + CR 613.1a: the prepare spell the winning Layer-1a
+    /// CR 723.2b + CR 707.2 + CR 613.1a: the prepare spell the winning Layer-1a
     /// copy effect carried (`CopiableValues::prepare_face`). Layer-derived: set
     /// by `apply_copiable_values`, cleared by the Step-1 seed so it expires with
     /// the copy effect. Read only through
@@ -2206,8 +2206,8 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_name_origin: Option<crate::types::ability::CopiedNameOrigin>,
 
-    /// CR 716.3: Class enchantment level. Present only on Class permanents.
-    /// Class level is NOT a counter (CR 716) — proliferate/counter manipulation must not interact.
+    /// CR 717.3: Class enchantment level. Present only on Class permanents.
+    /// Class level is NOT a counter (CR 717) — proliferate/counter manipulation must not interact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_level: Option<u8>,
 
@@ -2249,7 +2249,7 @@ pub struct GameObject {
     /// CR 601.2a + CR 400.7: this spell's identity while it is announced and on
     /// the stack (`GameState::mint_spell_announcement`). Survives the
     /// origin→stack move at finalization; cleared on stack exit and on a
-    /// cancelled cast (CR 733.1).
+    /// cancelled cast (CR 734.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell_announcement: Option<crate::types::game_state::SpellAnnouncement>,
 
@@ -4071,7 +4071,7 @@ impl GameObject {
                 face_down: self.face_down,
                 mana_cost: self.mana_cost.clone(),
                 transformed: self.transformed,
-                // CR 701.27g: latch the authority's answer for this incarnation; the raw bit
+                // CR 701.27h: latch the authority's answer for this incarnation; the raw bit
                 // above stays for reconstruction.
                 transformed_permanent: crate::game::transform::is_transformed_permanent(self),
                 is_renowned: self.is_renowned,
@@ -4170,7 +4170,7 @@ impl GameObject {
             // before `move_to_zone` resets the live flag — so an LTB / cost-paid
             // look-back ("the sacrificed creature was suspected") reads it.
             is_suspected: self.is_suspected,
-            // CR 722.3a + CR 603.4: Snapshot the prepared designation at the
+            // CR 723.3a + CR 603.4: Snapshot the prepared designation at the
             // moment of the move, before `move_to_zone` clears it — so a
             // departed source's intervening-if recheck ("isn't prepared")
             // reads the exit-time value through the LKI record.
@@ -4526,7 +4526,7 @@ impl GameObject {
             // still on the battlefield (cost-paid snapshot precedes the sacrifice
             // zone-change that resets the flag), so `self.is_suspected` is authoritative.
             is_suspected: self.is_suspected,
-            // CR 722.3a: Capture the live prepared designation. Taken while the
+            // CR 723.3a: Capture the live prepared designation. Taken while the
             // object is still in its public zone, so `self.prepared` is
             // authoritative.
             was_prepared: self.prepared.is_some(),
@@ -4700,7 +4700,7 @@ impl GameObject {
         self.base_controller = Some(self.owner);
         self.controller = self.owner;
         self.entered_battlefield_turn = Some(turn_number);
-        // CR 730.3c + CR 400.7: a split-out merge component that (re-)enters the
+        // CR 731.3c + CR 400.7: a split-out merge component that (re-)enters the
         // battlefield is a fresh permanent — drop the survivor back-link so it is
         // not re-collected by a later continuity-reference return.
         self.split_from_merge_survivor = None;
@@ -4781,7 +4781,7 @@ impl GameObject {
         if self.class_level.is_some() {
             self.class_level = Some(1);
         }
-        // CR 719.3b: Solved designation stays until it leaves the battlefield.
+        // CR 720.3b: Solved designation stays until it leaves the battlefield.
         if let Some(ref mut cs) = self.case_state {
             cs.is_solved = false;
         }
@@ -5314,7 +5314,7 @@ impl GameObject {
         self.base_controller = Some(self.owner);
         // CR 400.7: the new object has made no linked choice (CR 607.5a).
         self.linked_color = LinkedColor::Undefined;
-        // CR 719.3b: keep the designation through copy changes, not through battlefield exit.
+        // CR 720.3b: keep the designation through copy changes, not through battlefield exit.
         if let Some(case) = &mut self.case_state {
             case.is_solved = false;
             if case.solve_condition.is_none() {
@@ -5399,26 +5399,26 @@ impl GameObject {
         // stuck in Aura form because the revert block would skip it. The
         // SBA path (CR 702.103f override) handles the in-place battlefield
         // revert explicitly.
-        // CR 730.3: A merged permanent's components are split into their owners'
+        // CR 731.3: A merged permanent's components are split into their owners'
         // zones by `merge::split_merged_permanent_on_leave` at the battlefield-
         // exit seam, BEFORE this reset runs on the surviving object. The merge
         // identity is battlefield-scoped (CR 400.7), so clear it here so a
         // re-entering object is not stuck carrying stale component ids. `mutate_form`
         // (stack-only, paralleling `bestow_form`) is intentionally NOT cleared here.
         self.merged_components.clear();
-        // CR 712.4c / CR 730.2 + CR 400.7: the merge-kind discriminator is
+        // CR 713.1c / CR 731.2 + CR 400.7: the merge-kind discriminator is
         // battlefield-scoped like the rest of the merge identity; clear it so a
         // re-entering object is not stuck as a phantom Meld/Mutate survivor.
         self.merge_kind = None;
-        // CR 730.2d + CR 400.7: the topmost-derived token-ness override is
+        // CR 731.2d + CR 400.7: the topmost-derived token-ness override is
         // battlefield-scoped. `split_merged_permanent_on_leave` restores it before
         // this reset runs; clear it defensively so a re-entering object never
         // carries a stale override value.
         self.pre_merge_is_token = None;
-        // CR 730.2e + CR 400.7: component status belongs to this battlefield object.
+        // CR 731.2e + CR 400.7: component status belongs to this battlefield object.
         self.component_face_down = None;
         self.forget_face_down_marks();
-        // CR 730.3 + CR 400.7: merge copy effects are battlefield-scoped and are
+        // CR 731.3 + CR 400.7: merge copy effects are battlefield-scoped and are
         // pruned at the battlefield-exit seam before this reset. Clear the stored
         // id so a re-entering object cannot point at a stale transient effect.
         self.merge_layer_effect_id = None;
@@ -5492,7 +5492,7 @@ impl GameObject {
         self.phase_status.is_phased_in()
     }
 
-    /// CR 712.8a + CR 708.2a: the mana value this permanent will show **once it
+    /// CR 712.6a + CR 708.2a: the mana value this permanent will show **once it
     /// leaves the battlefield** — the quantity a caller pricing a battlefield exit
     /// must use, and which `self.mana_cost` and `self.base_mana_cost` each get
     /// wrong in a different case.
@@ -5505,8 +5505,8 @@ impl GameObject {
     ///
     /// | flag | gate in `apply_zone_exit_cleanup` | at `from = Battlefield` |
     /// |---|---|---|
-    /// | `transformed` (CR 712.8a + CR 400.7) | no zone gate at all | reverts |
-    /// | `modal_back_face` (CR 712.8a + CR 400.7) | `to != Stack && to != Battlefield` | reverts for any non-stack, non-battlefield destination |
+    /// | `transformed` (CR 712.6a + CR 400.7) | no zone gate at all | reverts |
+    /// | `modal_back_face` (CR 712.6a + CR 400.7) | `to != Stack && to != Battlefield` | reverts for any non-stack, non-battlefield destination |
     /// | `face_down` (CR 708.9) | `from == Battlefield \|\| (from == Stack && to != Battlefield)` | reverts |
     ///
     /// **Each flag INDEPENDENTLY reverts for `Battlefield -> Graveyard`** (CR
@@ -5525,13 +5525,13 @@ impl GameObject {
     /// A modal card cast back face up and then transformed (Valentin, Dean of the
     /// Vein cast as Lisette, Dean of the Root, then Moonmist: "Transform all
     /// Humans.") sets `transformed` AND `modal_back_face`. `transform::face_up`
-    /// reads that pair as front face up, so the base is read: CR 712.8a + CR 712.8d,
+    /// reads that pair as front face up, so the base is read: CR 712.6a + CR 712.6c,
     /// the card leaves as Valentin ({B}).
     ///
     /// The other combination:
     ///
     /// A **flipped permanent that is then turned face down** (Ixidron, Cyber
-    /// Conversion — CR 712.16 does not cover flip cards, so this is legal) sets
+    /// Conversion — CR 712.13 does not cover flip cards, so this is legal) sets
     /// `flipped` AND `face_down` at once, and the two statuses **share the single
     /// `back_face` slot**. `effects::turn_face_down::turn_permanent_face_down`
     /// keeps the FLIP stash there rather than overwriting it with a base snapshot,
@@ -5587,7 +5587,7 @@ impl GameObject {
     /// `printed_cards::snapshot_object_face`, except power and toughness, which come
     /// from the base.
     pub fn mana_value_on_battlefield_exit(&self) -> u32 {
-        // CR 712.8a + CR 712.8d: a front-face-up permanent shows its front face, which is the
+        // CR 712.6a + CR 712.6c: a front-face-up permanent shows its front face, which is the
         // face it keeps off the battlefield, even with both flags set (Lisette Moonmisted into
         // Valentin).
         let shows_stashed_face = self.face_down
@@ -5625,7 +5625,7 @@ impl GameObject {
         self.zone == Zone::Battlefield && self.is_phased_in()
     }
 
-    /// CR 730.2e + CR 708.2: the component's own status, before adopting its topmost's.
+    /// CR 731.2e + CR 708.2: the component's own status, before adopting its topmost's.
     pub fn is_face_down_component(&self) -> bool {
         self.component_face_down.unwrap_or(self.face_down)
     }
@@ -5650,7 +5650,7 @@ impl GameObject {
     }
 
     /// Whether an observer may see the level of this face-down card. It can outlast the
-    /// visible Class (CR 716.2b).
+    /// visible Class (CR 717.2b).
     pub(crate) fn public_class_level(&self) -> bool {
         self.class_level_public
             || self.turned_down_in_public()
@@ -5661,7 +5661,7 @@ impl GameObject {
                 && self.level() >= 2
     }
 
-    /// The same for a solved Case (CR 719.3b). An unsolved one has nothing public to show:
+    /// The same for a solved Case (CR 720.3b). An unsolved one has nothing public to show:
     /// that it has a solve condition at all would tell what the hidden card is.
     pub(crate) fn public_case_solved(&self) -> bool {
         self.case_state.as_ref().is_some_and(|case| case.is_solved)
@@ -5679,7 +5679,7 @@ impl GameObject {
 
     /// Writes down what a game saved before the record still proves, as it is loaded. The proof
     /// is in the shape of the pile and in the stored face, and a merge, a copy or turning the
-    /// pile over can take it away (CR 716.2b + CR 719.3b: the level and "solved" stay). What the
+    /// pile over can take it away (CR 717.2b + CR 720.3b: the level and "solved" stay). What the
     /// save doesn't prove stays open: an ability on the stack can still give a public mark.
     pub(crate) fn settle_marks_of_an_older_save(&mut self) {
         let hidden = self.face_down || self.component_face_down == Some(true);
@@ -5856,24 +5856,24 @@ impl GameObject {
             .collect()
     }
 
-    /// CR 716.2d: This permanent's level — the single authority every class-level
+    /// CR 717.2d: This permanent's level — the single authority every class-level
     /// gate reads. A permanent that doesn't have a level is treated as though its
     /// level is 1, so an object that carries Class abilities without a stored level
     /// (a copy effect grants the `Class` subtype and its level bars through the
-    /// layer system, while CR 716.2b keeps the level itself off the copiable
+    /// layer system, while CR 717.2b keeps the level itself off the copiable
     /// characteristics) still answers every level question, and answers it with 1
     /// rather than the original's level.
     ///
     /// Contract: this answers "what is this permanent's level", which is the only
-    /// question CR 716.2d normalizes. It deliberately does NOT answer "does this
+    /// question CR 717.2d normalizes. It deliberately does NOT answer "does this
     /// object store a level of its own" — read `class_level` directly for that.
-    /// CR 716.4: level counters on leveler cards are a separate designation and are
+    /// CR 717.4: level counters on leveler cards are a separate designation and are
     /// never read here.
     pub fn level(&self) -> u8 {
         Self::level_from_stored(self.class_level)
     }
 
-    /// CR 716.2d: [`Self::level`] for callers that hold a latched level snapshot
+    /// CR 717.2d: [`Self::level`] for callers that hold a latched level snapshot
     /// instead of a live object (`TriggerSourceRead::Latched`). The default lives
     /// here alone so no read site restates it.
     pub fn level_from_stored(class_level: Option<u8>) -> u8 {
@@ -5895,7 +5895,7 @@ impl GameObject {
 
     /// CR 607.2d + CR 508.1c: Look up the persisted chosen seat direction
     /// (left/right) for a directional attack-restriction source (Pramikon,
-    /// Sky Rampart; Mystic Barrier; Teyo, Geometric Tactician). Returns `None`
+    /// Sky Rampart; Mystic Barrier; a Teyo grant from an old save). Returns `None`
     /// until a direction has been chosen, in which case the restriction is
     /// inert. Read by the CR 508.1c attacker-declaration gate in `combat.rs`.
     pub fn chosen_direction(&self) -> Option<SeatDirection> {
@@ -5934,7 +5934,7 @@ impl GameObject {
         self.represented_by_card_with_token_status(self.is_token)
     }
 
-    /// CR 730.2d: the topmost component can mask this component's token status.
+    /// CR 731.2d: the topmost component can mask this component's token status.
     pub(crate) fn component_is_represented_by_a_card(&self) -> bool {
         self.represented_by_card_with_token_status(self.pre_merge_is_token.unwrap_or(self.is_token))
     }
@@ -5966,21 +5966,21 @@ impl GameObject {
     /// (CR 109.1), and a token is not a card (CR 108.2b).
     ///
     /// Zone-aware so mixed-zone enumerations stay correct with one call:
-    /// - `Exile`: only objects represented by a card. CR 722.3c keeps a
+    /// - `Exile`: only objects represented by a card. CR 723.3c keeps a
     ///   prepared permanent's copy in exile as an explicit exception to
     ///   CR 704.5e; that copy is not a card and must not be counted, chosen or
     ///   moved as one.
     /// - `Library`, `Hand`, `Graveyard`: every object. CR 704.5d and CR 704.5e
     ///   make a token or a copy of a card in these zones cease to exist at the
     ///   next state-based-action check; only exile holds a non-card across SBA
-    ///   checks (the CR 722.3c exception), so only exile is gated here, and a
+    ///   checks (the CR 723.3c exception), so only exile is gated here, and a
     ///   transient non-card in another zone stays in the population.
     /// - `Battlefield`, `Stack`, `Command`: every object. These zones
     ///   legitimately hold non-card objects that their populations include —
     ///   tokens are permanents (CR 110.1, CR 111.1), copies of spells are
     ///   spells (CR 707.10), and emblems live in the command zone (CR 114.1).
     ///
-    /// Object-level enumeration (casting the CR 722.3c copy, layers, the
+    /// Object-level enumeration (casting the CR 723.3c copy, layers, the
     /// CR 800.4a leave-the-game sweep) reads every object in the zone and must
     /// not use this predicate. Exhaustive so a new `Zone` forces a decision.
     pub fn is_card_population_member(&self) -> bool {
@@ -6001,15 +6001,15 @@ impl GameObject {
             && self.is_represented_by_a_card()
     }
 
-    /// CR 714.2: Every chapter number this Saga's chapter abilities are keyed
+    /// CR 715.2: Every chapter number this Saga's chapter abilities are keyed
     /// to, read from the chapter-symbol provenance the Saga parser records
     /// (`TriggerDefinition::saga_chapter`).
     ///
-    /// Deliberately NOT inferred from lore-counter thresholds. CR 714.2b gives a
+    /// Deliberately NOT inferred from lore-counter thresholds. CR 715.2b gives a
     /// chapter symbol the shape of a lore threshold trigger, but the converse
     /// does not hold: a lore threshold trigger a Saga acquired some other way is
     /// not a chapter ability, and counting it would corrupt the final chapter
-    /// number that CR 714.2d defines and CR 714.4's sacrifice depends on.
+    /// number that CR 715.2d defines and CR 715.4's sacrifice depends on.
     ///
     /// Empty for a non-Saga. Structural scan of the Saga's own triggers —
     /// intrinsic to the card, not subject to functioning gates. `iter_all` is
@@ -6025,12 +6025,12 @@ impl GameObject {
             .filter_map(|entry| entry.definition.saga_chapter)
     }
 
-    /// CR 714.2d: "A Saga's final chapter number is the greatest value among
+    /// CR 715.2d: "A Saga's final chapter number is the greatest value among
     /// chapter abilities it has." Returns `None` for a non-Saga.
     ///
-    /// CR 714.2d also assigns a final chapter number of 0 to a Saga with no
+    /// CR 715.2d also assigns a final chapter number of 0 to a Saga with no
     /// chapter abilities; this returns `None` there too, because every caller
-    /// uses `None` to mean "not a Saga to begin with" and CR 714.3c / CR 714.4
+    /// uses `None` to mean "not a Saga to begin with" and CR 715.3c / CR 715.4
     /// both exempt a Saga with no chapter abilities from the lore turn-based
     /// action and the sacrifice.
     #[expect(clippy::disallowed_methods, reason = "printed chapter number")]
@@ -6038,15 +6038,15 @@ impl GameObject {
         self.saga_chapter_numbers().max()
     }
 
-    /// CR 714.2 + CR 714.2d: Identify one of this Saga's own chapter abilities
+    /// CR 715.2 + CR 715.2d: Identify one of this Saga's own chapter abilities
     /// by the exact trigger occurrence that produced it, returning
     /// `(chapter_number, final_chapter_number)`.
     ///
-    /// Keyed on the occurrence, so CR 714.2c's two chapter abilities printed on
+    /// Keyed on the occurrence, so CR 715.2c's two chapter abilities printed on
     /// one line stay distinguishable even though they share that line. The
     /// chapter number comes from the recorded chapter symbol, never re-derived
     /// from the lore count (wrong under Read Ahead, and wrong for a
-    /// multi-counter addition, which per CR 714.2b crosses several thresholds at
+    /// multi-counter addition, which per CR 715.2b crosses several thresholds at
     /// once) nor from the `"Chapter {n}"` description string.
     ///
     /// Returns `None` for a non-Saga, or for an occurrence that is not one of
@@ -6465,7 +6465,7 @@ mod tests {
         assert!(!by_two_ogres.cast_payment_stamps_equivalent(&by_one_ogre));
     }
 
-    /// CR 108.2 + CR 109.1 + CR 722.3c: `is_card_population_member` excludes
+    /// CR 108.2 + CR 109.1 + CR 723.3c: `is_card_population_member` excludes
     /// non-card objects (tokens, copies of cards) from the exile card
     /// population only; every other zone keeps its full population (library,
     /// hand and graveyard non-cards cease under CR 704.5d/704.5e; battlefield,
@@ -6920,7 +6920,7 @@ mod tests {
             (1, 0, 0, 1),
             "CR 709.5: each door keeps exactly its own copied text"
         );
-        // CR 707.8a + CR 712.8f: a back-face-up token reads the same doors.
+        // CR 707.8a + CR 712.6e: a back-face-up token reads the same doors.
         let mut back_up = token(Some(BackFaceData {
             name: "Right Door".to_string(),
             ..Default::default()
@@ -7941,7 +7941,7 @@ mod tests {
         obj.back_face = Some(crate::game::printed_cards::snapshot_object_face(&stashed));
     }
 
-    /// CR 712.8a + CR 708.2a: the exit accessor reads the restored face, not a
+    /// CR 712.6a + CR 708.2a: the exit accessor reads the restored face, not a
     /// currently displayed transformed or face-down shell. The paired
     /// flipped-only and flipped-plus-face-down arms pin CR 710.1c's distinction.
     #[test]
@@ -8010,7 +8010,7 @@ mod tests {
             "a missing stash falls back to the baseline rather than panicking"
         );
 
-        // CR 712.8a + CR 712.11b: a modal card cast back face up (Valentin, Dean of the Vein
+        // CR 712.6a + CR 712.8b: a modal card cast back face up (Valentin, Dean of the Vein
         // cast as Lisette, Dean of the Root) keeps its front face, stashed, off the battlefield.
         let mut modal_back = exit_value_fixture(8, 4);
         modal_back.modal_back_face = true;
@@ -8021,7 +8021,7 @@ mod tests {
             "a modal back face up restores its stashed front face"
         );
 
-        // CR 712.8a + CR 712.8d: the same card transformed back to its front face (Moonmist)
+        // CR 712.6a + CR 712.6c: the same card transformed back to its front face (Moonmist)
         // shows its front face, which is the base, even with both flags set.
         let mut both_flags = exit_value_fixture(9, 1);
         both_flags.transformed = true;

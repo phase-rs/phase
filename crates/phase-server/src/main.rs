@@ -62193,7 +62193,7 @@ mod auto_pass_refusal_wire_tests {
         assert!(derived.choice_presentation.is_none());
     }
 
-    /// CR 732.2c: a real shortened pre-cast shortcut (Witherbloom Apprentice and
+    /// CR 733.2c: a real shortened pre-cast shortcut (Witherbloom Apprentice and
     /// Chain of Smog) refuses the obliged player's end-of-turn auto-pass, and
     /// the refusal survives the wire; the other player's frame carries none.
     #[test]
@@ -62982,6 +62982,254 @@ mod eliminated_seat_grace_tests {
         t.sweep().await;
         assert!(says_it_is_back(&t.drain(0).await));
         t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn emblem_creation_takeback_and_replay() {
+        use engine::game::object_reads::Reader;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::ability::{AbilityCost, Effect};
+        use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
+        use engine::types::log::LogSegment;
+
+        async fn update(
+            socket: &mut Ws,
+            after: u64,
+        ) -> (u64, Box<GameState>, Vec<GameEvent>, Vec<GameLogEntry>) {
+            loop {
+                match recv_server_message(socket).await {
+                    ServerMessage::StateUpdate {
+                        state_revision,
+                        state,
+                        events,
+                        log_entries,
+                        ..
+                    } if state_revision > after => {
+                        return (state_revision, state, events, log_entries)
+                    }
+                    ServerMessage::Error { message, .. } => panic!("action rejected: {message}"),
+                    ServerMessage::ActionFailed { message } => panic!("action failed: {message}"),
+                    ServerMessage::TakebackResolved { .. } => {
+                        panic!("resolution before restored state")
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        async fn assert_grant_update(table: &mut Table, watcher: &mut Ws, after: u64) -> u64 {
+            let [recipient, opponent] = table.sockets.as_mut_slice() else {
+                panic!("expected two seats")
+            };
+            let mut grant = None;
+            for (viewer, socket) in [
+                (P0, recipient.as_mut().unwrap()),
+                (P1, opponent.as_mut().unwrap()),
+                (SPECTATOR_PLAYER_ID, watcher),
+            ] {
+                let (revision, state, events, rows) = update(socket, after).await;
+                assert_eq!(state.viewer_projection, Some(viewer));
+                assert!(state.stack.is_empty(), "{viewer:?}");
+                assert_eq!(state.command_zone.len(), 1, "{viewer:?}");
+                let id = state.command_zone[0];
+                assert!(state.objects[&id].is_emblem, "{viewer:?}");
+                assert_eq!(state.objects[&id].owner, P0, "{viewer:?}");
+                assert_eq!((revision, id), *grant.get_or_insert((revision, id)));
+
+                let mut announcements = events
+                    .iter()
+                    .filter(|event| matches!(event, GameEvent::EmblemCreated { .. }));
+                assert_eq!(
+                    announcements.next(),
+                    Some(&GameEvent::EmblemCreated {
+                        player_id: P0,
+                        object_id: id,
+                    }),
+                    "{viewer:?}"
+                );
+                assert_eq!(announcements.next(), None, "{viewer:?}");
+
+                let mut grant_rows = rows.iter().filter(|row| {
+                    row.segments.iter().any(|segment| {
+                        matches!(segment, LogSegment::Text(text) if text.contains(" gets an emblem"))
+                    })
+                });
+                let row = grant_rows.next().expect("missing emblem grant row");
+                assert_eq!(
+                    row.segments.as_slice(),
+                    [
+                        LogSegment::PlayerName {
+                            name: "Host".to_string(),
+                            player_id: P0,
+                        },
+                        LogSegment::Text(" gets an emblem".to_string()),
+                    ],
+                    "{viewer:?}"
+                );
+                assert_eq!(grant_rows.next(), None, "{viewer:?}");
+            }
+            grant.unwrap().0
+        }
+
+        let mut table = table(2, 0, None).await;
+        let mut watcher = within(
+            "a watcher socket",
+            game_submission_tests::connect_and_hello(table.url.clone()),
+        )
+        .await;
+        send_test_message(
+            &mut watcher,
+            &ClientMessage::SpectatorJoin {
+                game_code: table.code.clone(),
+            },
+            false,
+        )
+        .await;
+        assert!(matches!(
+            recv_server_message(&mut watcher).await,
+            ServerMessage::GameStarted { state, .. }
+                if state.viewer_projection == Some(SPECTATOR_PLAYER_ID)
+        ));
+
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let name = "Wrenn and Realmbreaker";
+        let oracle = db
+            .get_face_by_name(name)
+            .unwrap()
+            .oracle_text
+            .as_deref()
+            .unwrap();
+        let mut scenario = GameScenario::new_with_format(FormatConfig::legacy(), 2, 99);
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        let wrenn = scenario
+            .add_planeswalker_from_oracle(P0, name, "Wrenn", 10, oracle)
+            .id();
+        let runner = scenario.build();
+        let ability_index = runner.state().objects[&wrenn]
+            .abilities
+            .iter()
+            .position(|ability| {
+                matches!(
+                    ability.cost.as_ref(),
+                    Some(AbilityCost::Loyalty { amount: -7 })
+                ) && matches!(ability.effect.as_ref(), Effect::CreateEmblem { .. })
+            })
+            .unwrap();
+        let before = {
+            let mut session = lock_session(&table.app.sessions, &table.code)
+                .await
+                .unwrap();
+            let interaction = session.state.interaction_session_id.clone().unwrap();
+            session.state = runner.state().clone();
+            engine::game::interaction::bind_interaction_authority(&mut session.state, interaction)
+                .expect("bind the fixture to the started table");
+            session.state_revision
+        };
+        table
+            .send(
+                0,
+                ClientMessage::Action {
+                    action: GameAction::ActivateAbility {
+                        source_id: wrenn,
+                        ability_index,
+                        payment_mode: CastPaymentMode::Auto,
+                    },
+                },
+            )
+            .await;
+        let (activated, state, events, _) =
+            update(table.sockets[0].as_mut().unwrap(), before).await;
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(state.stack.len(), 1);
+        assert!(state.command_zone.is_empty());
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EmblemCreated { .. })));
+
+        table
+            .send(
+                0,
+                ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                },
+            )
+            .await;
+        let (first_pass, state, events, _) =
+            update(table.sockets[0].as_mut().unwrap(), activated).await;
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EmblemCreated { .. })));
+        table
+            .send(
+                1,
+                ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                },
+            )
+            .await;
+        let granted = assert_grant_update(&mut table, &mut watcher, first_pass).await;
+
+        table.send(0, ClientMessage::RequestTakeback(None)).await;
+        table
+            .until(|session| session.pending_takeback_message().is_some())
+            .await;
+        table
+            .send(1, ClientMessage::RespondTakeback { approve: true })
+            .await;
+        let (restored, state, events, rows) =
+            update(table.sockets[0].as_mut().unwrap(), granted).await;
+        assert!(events.is_empty());
+        assert!(rows.is_empty());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert!(state.command_zone.is_empty());
+        assert_eq!(state.objects[&wrenn].loyalty(Reader::Outside), Some(3));
+        assert_eq!(state.stack.len(), 1);
+        assert!(
+            matches!(&state.stack[0].kind, StackEntryKind::ActivatedAbility { source_id, ability }
+            if *source_id == wrenn && matches!(&ability.effect, Effect::CreateEmblem { .. }))
+        );
+        for socket in [table.sockets[1].as_mut().unwrap(), &mut watcher] {
+            let (revision, state, events, rows) = update(socket, granted).await;
+            assert_eq!(revision, restored);
+            assert!(state.command_zone.is_empty());
+            assert!(events.is_empty());
+            assert!(rows.is_empty());
+        }
+        for socket in table.sockets.iter_mut().flatten() {
+            assert!(matches!(
+                recv_server_message(socket).await,
+                ServerMessage::TakebackResolved {
+                    resolution: TakebackResolution::Approved,
+                    ..
+                }
+            ));
+        }
+
+        table
+            .send(
+                0,
+                ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                },
+            )
+            .await;
+        let (first_pass, state, events, _) =
+            update(table.sockets[0].as_mut().unwrap(), restored).await;
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EmblemCreated { .. })));
+        table
+            .send(
+                1,
+                ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                },
+            )
+            .await;
+        assert_grant_update(&mut table, &mut watcher, first_pass).await;
+        table.server.abort();
     }
 
     /// The sweep reads who has lapsed again when it decides, so a record that

@@ -500,7 +500,7 @@ fn historical_cost_paid_ids_are_never_offered_as_live_choice_candidates() {
     assert_eq!(
         state.monarch,
         Some(P0),
-        "CR 608.2c + CR 609.3 + CR 725.1: an empty candidate pool skips the halves it cannot \
+        "CR 608.2c + CR 609.3 + CR 726.1: an empty candidate pool skips the halves it cannot \
          name, but 'You become the monarch' still happens"
     );
     assert!(

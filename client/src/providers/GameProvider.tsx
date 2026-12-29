@@ -951,7 +951,7 @@ export function GameProvider({
   // Sync persistent gameplay preferences into engine-owned state so the
   // engine remains the single authority for priority recommendations.
   useGameplayPreferencesSync();
-  // CR 732.2a: report the local seat's loop-recording key under Tournament loop detection.
+  // CR 733.2a: report the local seat's loop-recording key under Tournament loop detection.
   useLoopRecordingKey();
 
   // Refs for callback props — these are notifications that should never
@@ -1295,6 +1295,12 @@ export function GameProvider({
             const adapter = useMultiplayerStore.getState().takeActiveP2PHost(gameId);
             if (adapter) {
               p2pAdapter = adapter;
+              // A replay loaded since the names were announced has cleared them.
+              useMultiplayerStore.setState({
+                playerNames: new Map(
+                  adapter.getPlayerSlots().filter((slot) => slot.name).map((slot) => [slot.playerId, slot.name]),
+                ),
+              });
               wireP2PEvents(adapter);
               await resumeP2PHost(gameId, adapter);
               signal.throwIfAborted();

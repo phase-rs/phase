@@ -1072,6 +1072,8 @@ pub(crate) enum DamageRiderDrain {
 /// (`replaced_event_amount`; "that many", `PostReplacementDrain::event_amount`).
 struct ReplacedEventContext {
     source: Option<ObjectId>,
+    /// CR 400.7: the incarnation of `source` that would have dealt the damage.
+    source_incarnation: Option<u64>,
     target: Option<TargetRef>,
     amount: Option<u32>,
     damage_offered: Option<u32>,
@@ -1243,6 +1245,7 @@ fn mandatory_post_drain(
 ) -> PostReplacementDrain {
     let ReplacedEventContext {
         source: event_source,
+        source_incarnation: event_source_incarnation,
         target: event_target,
         amount: event_amount,
         damage_offered,
@@ -1252,6 +1255,7 @@ fn mandatory_post_drain(
         source: Some(source),
         applied,
         event_source,
+        event_source_incarnation,
         event_target,
         // CR 614.6 + CR 615.5: the amount this replacement replaced or prevented, latched as it
         // applied (`replaced_event_amount`).
@@ -2855,6 +2859,64 @@ fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> EntryBra
     EntryBranch::Proven(event)
 }
 
+/// CR 614.12a: structural recognition shared by pending payments and public face reads.
+fn plain_entry_cost(
+    definition: &ReplacementDefinition,
+) -> Option<(&AbilityCost, &AbilityDefinition)> {
+    use crate::types::ability::AbilityKind;
+    let ReplacementMode::MayCost {
+        cost,
+        decline: Some(decline),
+    } = &definition.mode
+    else {
+        return None;
+    };
+    let mut plain = ReplacementDefinition::new(ReplacementEvent::Moved)
+        .valid_card(TargetFilter::SelfRef)
+        .destination_zone(Zone::Battlefield);
+    plain.description.clone_from(&definition.description);
+    let mut branch = AbilityDefinition::new(AbilityKind::Spell, decline.effect.as_ref().clone());
+    branch.description.clone_from(&decline.description);
+    plain.mode = ReplacementMode::MayCost {
+        cost: cost.clone(),
+        decline: Some(Box::new(branch)),
+    };
+    if *definition != plain {
+        return None;
+    }
+
+    Some((cost, decline))
+}
+
+fn life_to_avoid_tap(cost: &AbilityCost, decline: &AbilityDefinition) -> Option<i32> {
+    let AbilityCost::PayLife {
+        amount: QuantityExpr::Fixed { value },
+    } = cost
+    else {
+        return None;
+    };
+    (*value > 0
+        && matches!(
+            enter_tapped_commute_class(&decline.effect),
+            Some(CommuteClass::EnterTapped)
+        ))
+    .then_some(*value)
+}
+
+/// CR 614.12 + CR 707.5: record a fixed life option only on an unambiguous entry.
+pub(crate) fn fixed_untapped_entry_life(definitions: &[ReplacementDefinition]) -> Option<i32> {
+    let mut life = None;
+    for definition in definitions {
+        if has_entry_copy(std::slice::from_ref(definition)) {
+            return None;
+        }
+        if let Some((cost, decline)) = plain_entry_cost(definition) {
+            life = life.or_else(|| life_to_avoid_tap(cost, decline));
+        }
+    }
+    life
+}
+
 /// CR 614.12a: classify only the unpaid self-entry decision. Compare against
 /// the plain definitions so additional costs, conditions, riders and future
 /// executable fields cannot silently inherit these labels.
@@ -2864,8 +2926,8 @@ pub(super) fn entry_payment(
     player: PlayerId,
 ) -> Option<EntryPayment> {
     use crate::types::ability::{
-        AbilityKind, CardSelectionMode, DiscardSelfScope, LibraryInstructionActor,
-        LibraryShuffleMode, TypedFilter,
+        CardSelectionMode, DiscardSelfScope, LibraryInstructionActor, LibraryShuffleMode,
+        TypedFilter,
     };
     let WaitingFor::ReplacementChoice {
         player: actor,
@@ -2925,27 +2987,8 @@ pub(super) fn entry_payment(
     }
     let payer = pending_replacement_cost_payer(state, pending)?;
     let definition = replacement_definition_for_id(state, *rid)?;
-    let ReplacementMode::MayCost {
-        cost,
-        decline: Some(decline),
-    } = &definition.mode
-    else {
-        return None;
-    };
+    let (cost, decline) = plain_entry_cost(definition)?;
     if payer != player || !cost.is_payable_for_replacement(state, payer, source) {
-        return None;
-    }
-    let mut plain = ReplacementDefinition::new(ReplacementEvent::Moved)
-        .valid_card(TargetFilter::SelfRef)
-        .destination_zone(Zone::Battlefield);
-    plain.description.clone_from(&definition.description);
-    let mut branch = AbilityDefinition::new(AbilityKind::Spell, decline.effect.as_ref().clone());
-    branch.description.clone_from(&decline.description);
-    plain.mode = ReplacementMode::MayCost {
-        cost: cost.clone(),
-        decline: Some(Box::new(branch)),
-    };
-    if *definition != plain {
         return None;
     }
 
@@ -2973,14 +3016,8 @@ pub(super) fn entry_payment(
         }
     };
     match cost {
-        AbilityCost::PayLife {
-            amount: QuantityExpr::Fixed { value },
-        } if *value > 0
-            && matches!(
-                enter_tapped_commute_class(&decline.effect),
-                Some(CommuteClass::EnterTapped)
-            ) =>
-        {
+        AbilityCost::PayLife { .. } => {
+            let value = life_to_avoid_tap(cost, decline)?;
             let tap = |index| {
                 let EntryBranch::Proven(
                     event @ ProposedEvent::ZoneChange {
@@ -2999,8 +3036,8 @@ pub(super) fn entry_payment(
                 })
             };
             Some(EntryPayment::Life {
-                amount: *value,
-                totals: entry_life_totals(state, payer, *value),
+                amount: value,
+                totals: entry_life_totals(state, payer, value),
                 paid: tap(0),
                 declined: tap(1),
             })
@@ -3868,11 +3905,7 @@ fn shield_has_inline_runtime_rider(
 /// CR 615.5 + CR 120.1: True when a prevention `runtime_execute` rider reflects
 /// against the PER-EVENT prevented damage source — a `PostReplacementDamageSource`
 /// reflection target or a `PostReplacementDamageSourceMatchesFilter` source-type
-/// gate (Comeuppance). Such riders cannot ride the aggregate combat-batch path
-/// (which only pins a single chosen source), so this excludes them from
-/// `batched_combat_shield` and routes them through the per-event stash where
-/// each prevented event supplies its own damage source. Walks the whole rider
-/// chain.
+/// gate (Comeuppance). Walks the whole rider chain.
 fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
     if matches!(
         &rider.condition,
@@ -3898,13 +3931,22 @@ fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
         .is_some_and(rider_reflects_per_event_damage_source)
 }
 
-/// CR 615.5 + CR 120.1: True when the shield identified by `rid` carries a
-/// per-event-source-reflecting `runtime_execute` rider (Comeuppance). Such a
-/// rider cannot ride the aggregate batch path (which pins a single chosen
-/// source) — it keeps its per-event stash + inline drain so each reflection
-/// binds its own damage source and prevented amount. The shield's PUBLIC
-/// prevented amount still aggregates into the combat batch tally (CR 615.13);
-/// `fire_batch_prevention_riders` emits the aggregate event but does not
+/// CR 615.5 + CR 609.7a: a rider that reads its damage source cannot ride the aggregate
+/// batch path while the shield can meet several sources (Comeuppance). Against one chosen
+/// source the batch has one dealer, so the aggregate path owns the rider and it happens
+/// once for the whole prevented instance (Shadowbane).
+fn shield_needs_per_event_rider(state: &GameState, def: &ReplacementDefinition) -> bool {
+    def.chosen_damage_source.is_none()
+        && state
+            .replacement_rider(def)
+            .is_some_and(rider_reflects_per_event_damage_source)
+}
+
+/// CR 615.5 + CR 120.1: True when the shield identified by `rid` keeps its
+/// `runtime_execute` rider per event (`shield_needs_per_event_rider`) — its per-event
+/// stash + inline drain binds each reflection's own damage source and prevented amount.
+/// The shield's PUBLIC prevented amount still aggregates into the combat batch tally
+/// (CR 615.13); `fire_batch_prevention_riders` emits the aggregate event but does not
 /// re-fire the rider.
 pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: ReplacementId) -> bool {
     let repl = if rid.source == ObjectId(0) {
@@ -3916,8 +3958,7 @@ pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: Replacemen
             .get(&rid.source)
             .and_then(|obj| obj.replacement_definitions.get_by_rid(rid))
     };
-    repl.and_then(|r| state.replacement_rider(r))
-        .is_some_and(rider_reflects_per_event_damage_source)
+    repl.is_some_and(|r| shield_needs_per_event_rider(state, r))
 }
 
 /// CR 510.2 + CR 615.13 + CR 120.3: accumulate one prevention application
@@ -4968,8 +5009,8 @@ fn damage_done_applier(
     // entire next instance, including every simultaneous combat recipient.
     // The generic `consume_on_apply` arms consume immediately; the batch ledger
     // keeps only this source's remaining portions eligible. CR 615.5: Aggregate
-    // the runtime rider's amount, while template/source-reflecting riders retain
-    // their existing per-event continuation path.
+    // the runtime rider's amount, while template riders, and source-reading riders
+    // of a shield with no chosen source, keep their per-event continuation path.
     //
     // CR 120.8: A 0-damage event is not damage at all — it has no event to
     // replace. The shield must not "prevent" it (no DamagePrevented, no
@@ -8136,7 +8177,7 @@ pub(super) fn retarget_intrinsic_entry_counters_to_copy(
             CounterType::Loyalty | CounterType::Defense | CounterType::Lore
         )
     });
-    // CR 306.5b + CR 310.4b + CR 714.3a + CR 613.1f + CR 611.2e: the copied intrinsic
+    // CR 306.5b + CR 310.4b + CR 715.3a + CR 613.1f + CR 611.2e: the copied intrinsic
     // loyalty/defense/lore abilities are abilities of the entrant. An ability-removing effect
     // of the resolution that puts it there applies with the entry, after the layer-1 copy, so
     // they never add counters.
@@ -8457,6 +8498,17 @@ fn chosen_damage_source_admits(
             },
         ) => chosen_source_matches(state, chosen, *source_id, *source_incarnation),
         _ => true,
+    }
+}
+
+/// CR 400.7c + CR 609.7a: the incarnation a chosen source deals its damage as: the chosen
+/// one, or the permanent a chosen permanent spell became.
+pub(crate) fn chosen_source_incarnation(state: &GameState, chosen: ObjectIncarnationRef) -> u64 {
+    let became = ObjectIncarnationRef::of(chosen.object_id, chosen.incarnation + 1);
+    if is_permanent_spell_successor(state, chosen, became) {
+        became.incarnation
+    } else {
+        chosen.incarnation
     }
 }
 
@@ -12219,6 +12271,7 @@ fn hold_unpreventable_counter_removal(
 ) {
     let ProposedEvent::Damage {
         source_id,
+        source_incarnation,
         target,
         amount,
         ..
@@ -12243,6 +12296,7 @@ fn hold_unpreventable_counter_removal(
         });
     let replaced = ReplacedEventContext {
         source: Some(*source_id),
+        source_incarnation: *source_incarnation,
         target: Some(target.clone()),
         amount: Some(if legacy_amount { *amount } else { 0 }),
         damage_offered: Some(*amount),
@@ -12386,6 +12440,7 @@ fn queue_unpreventable_prevention_rider(
 ) {
     let ProposedEvent::Damage {
         source_id,
+        source_incarnation,
         target,
         amount,
         ..
@@ -12408,6 +12463,7 @@ fn queue_unpreventable_prevention_rider(
         event.applied_set().clone(),
         ReplacedEventContext {
             source: Some(*source_id),
+            source_incarnation: *source_incarnation,
             target: Some(target.clone()),
             amount: Some(0),
             damage_offered: Some(*amount),
@@ -12453,7 +12509,10 @@ fn queue_batch_prevention_rider(
     // key only when the printed application is source-led.
     let prevention_application = application.map(|(key, scope)| {
         match scope {
-            PreventionApplicationScope::PerRecipient => drain.event_source = None,
+            PreventionApplicationScope::PerRecipient => {
+                drain.event_source = None;
+                drain.event_source_incarnation = None;
+            }
             PreventionApplicationScope::PerSource => {}
         }
         key
@@ -13619,14 +13678,14 @@ fn evaluate_replacement_condition_on(
                 .count();
             matching_count >= *minimum as usize
         }
-        // CR 611.3b + CR 716.2a + CR 614.1: A Class-level static replacement applies
+        // CR 611.3b + CR 717.2a + CR 614.1: A Class-level static replacement applies
         // only while the source Class enchantment is on the battlefield and at the gated
         // level or higher. Unlike the shared `eval_class_level_ge` (used by
         // StaticCondition/TriggerCondition, where the functioning-abilities path already
         // constrains source availability), replacement effects can persist in lookup
         // tables beyond a source's zone change — so the battlefield zone guard here is
         // load-bearing and must NOT be factored out into the shared helper. The level
-        // itself still comes from the shared CR 716.2d accessor (`GameObject::level`):
+        // itself still comes from the shared CR 717.2d accessor (`GameObject::level`):
         // reading `class_level` raw made an absent level sort BELOW `Some(1)`, which
         // silenced every level gate on a Class copy.
         ReplacementCondition::ClassLevelGE { level } => state
@@ -14149,7 +14208,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     // abilities applies simultaneously with that entry (Xu-Ifit, Osteoharmonist and
     // Bronzehide Lion rulings), so the entrant's own entry abilities (CR 614.1c /
     // CR 603.6d: enters tapped, enters with counters, "as enters" choices, devour
-    // CR 702.82a, enter as a copy, a Saga's CR 714.3a lore counter) never apply. A
+    // CR 702.82a, enter as a copy, a Saga's CR 715.3a lore counter) never apply. A
     // definition functioning from the entrant's current zone keeps applying.
     // CR 613.1f + CR 611.2c: a resolution-installed replacement is not one of its
     // abilities — the layer-6 arm's own predicate.
@@ -14776,7 +14835,7 @@ fn liminal_entry_ref(event: &ProposedEvent) -> Option<ObjectId> {
     }
 }
 
-/// CR 614.12 + CR 712.8c + CR 712.11a + CR 712.13 + CR 712.14a: the object whose battlefield
+/// CR 614.12 + CR 712.6b + CR 712.8a + CR 712.10 + CR 712.11a: the object whose battlefield
 /// entry puts it back face up while it is still front face up now.
 fn transformed_entry_entrant(state: &GameState, event: &ProposedEvent) -> Option<ObjectId> {
     let ProposedEvent::ZoneChange {
@@ -14818,7 +14877,7 @@ fn stored_entrant_superseded_by_projection(
     liminal_entry_ref(event) == Some(source) && state.liminal_entries.contains_key(&source)
 }
 
-/// CR 614.12 + CR 712.14a: the entrant of a transformed battlefield entry as it
+/// CR 614.12 + CR 712.11a: the entrant of a transformed battlefield entry as it
 /// would exist on the battlefield — back face up, transformed, in
 /// `Zone::Battlefield`, under the controller the entry installs. `None` unless
 /// `event` is a transformed entry of a stored object that is front face up now
@@ -14842,7 +14901,7 @@ pub(crate) fn transformed_entry_view(
     };
 
     let mut projected = state.objects.get(&entrant)?.clone();
-    // CR 712.8c + CR 712.14a (#7565): give the projection its back face's
+    // CR 712.6b + CR 712.11a (#7565): give the projection its back face's
     // characteristics through the single symmetric face-swap authority,
     // which also preserves the stored slot's `layout_kind` — the same call
     // `stack.rs`, `zones.rs` and `casting.rs` make on live objects.
@@ -14864,7 +14923,7 @@ pub(crate) fn transformed_entry_view(
     Some(projected)
 }
 
-/// CR 614.12 + CR 712.8c + CR 712.11a + CR 712.13 + CR 712.14a: stage the
+/// CR 614.12 + CR 712.6b + CR 712.8a + CR 712.10 + CR 712.11a: stage the
 /// back-face projection for a transformed battlefield entry so the
 /// replacement pipeline consults the face the permanent will have on the
 /// battlefield, not the face it is leaving. Returns `Some(entrant)` whenever
@@ -15482,7 +15541,7 @@ fn protection_quality_label_tail(quality: MatchedProtectionQuality) -> String {
     }
 }
 
-/// CR 614.1 + CR 616.1 + CR 730.3: conservative pause predicate using the
+/// CR 614.1 + CR 616.1 + CR 731.3: conservative pause predicate using the
 /// execution applicability authority, component delivery and queued tail work.
 pub(crate) fn zone_move_may_pause(state: &GameState, object_id: ObjectId, to: Zone) -> bool {
     let Some(object) = state.objects.get(&object_id) else {
@@ -16738,7 +16797,7 @@ fn plain_life_gain_draw(
             .is_some_and(|source| source.controller == player_id)
 }
 
-/// CR 732.2a: does this proposed event's applier write a board axis the
+/// CR 733.2a: does this proposed event's applier write a board axis the
 /// completeness witness can observe — life, poison, counters, battlefield
 /// cardinality, the CR 121.1 draw ledger or the CR 120.3a damage ledger?
 ///
@@ -18484,9 +18543,7 @@ fn apply_replacement_with(
                 let batched_combat_shield = !unpreventable_prevention
                     && state.combat_prevention_tally.is_some()
                     && repl_def.runtime_execute.is_some()
-                    && !state
-                        .replacement_rider(repl_def)
-                        .is_some_and(rider_reflects_per_event_damage_source)
+                    && !shield_needs_per_event_rider(state, repl_def)
                     && (matches!(
                         repl_def.shield_kind,
                         ShieldKind::Prevention {
@@ -18916,6 +18973,14 @@ fn apply_replacement_with(
     // source's controller draws cards" follow-ups (Swans of Bryn Argoll class).
     let proposed_damage_source = match &proposed {
         ProposedEvent::Damage { source_id, .. } => Some(*source_id),
+        _ => None,
+    };
+    // CR 400.7 + CR 608.2h: the incarnation of that source, for riders that read it
+    // after it has left.
+    let proposed_damage_source_incarnation = match &proposed {
+        ProposedEvent::Damage {
+            source_incarnation, ..
+        } => *source_incarnation,
         _ => None,
     };
     let proposed_event_target = match &proposed {
@@ -19358,6 +19423,11 @@ fn apply_replacement_with(
                             } else {
                                 None
                             },
+                            source_incarnation: if grouped_prevention {
+                                proposed_damage_source_incarnation
+                            } else {
+                                None
+                            },
                             // CR 614.6 + CR 608.2d: carry the replaced Draw's
                             // affected player (the drawing player) so an "any
                             // other player may" execute (Zur's Weirding) can
@@ -19449,6 +19519,7 @@ fn apply_replacement_with(
                         replacement_applied.clone(),
                         ReplacedEventContext {
                             source: proposed_damage_source,
+                            source_incarnation: proposed_damage_source_incarnation,
                             target: proposed_event_target.clone(),
                             damage_offered: prevention_offered_amount(
                                 state,
@@ -21993,7 +22064,7 @@ fn park_entry_controller_choice(
     ReplacementResult::NeedsChoice(player)
 }
 
-/// CR 702.155b + CR 714.3b: a bounded choice can supply the entrant's counter
+/// CR 702.155b + CR 715.3b: a bounded choice can supply the entrant's counter
 /// count directly. Only consume this exact pair before entry, since doing so
 /// replaces execution of the entire chain.
 pub(super) fn as_enters_number_counter(def: &ReplacementDefinition) -> Option<&CounterType> {
@@ -23342,7 +23413,7 @@ pub(crate) fn replacement_auto_choice_key(state: &GameState) -> Option<Replaceme
         return None;
     }
     let player = pending_replacement_chooser(state, pending);
-    // CR 723.5b: saved preferences are not decisions called for by the rules
+    // CR 724.5b: saved preferences are not decisions called for by the rules
     // or an object, so another player's controller cannot set or replay them.
     if super::turn_control::authorized_submitter_for_player(state, player) != player {
         return None;
@@ -23537,7 +23608,7 @@ fn replay_pending_replacement(
     // CR 118.3 + CR 614.12a: when a MayCost replacement is unpayable, only
     // declining remains legal, so apply its decline branch without prompting.
     // No decision is made here, so a forced decline is not recorded as a remembered
-    // answer (it never counts toward the optional-decision tally, CR 732.4).
+    // answer (it never counts toward the optional-decision tally, CR 733.4).
     let forced_decline = if saved_answer.is_none() {
         (|| {
             let pending = state.pending_replacement.as_ref()?;
@@ -26814,10 +26885,14 @@ fn continue_replacement_impl(
             (
                 ReplacementBranch::Execute,
                 ProposedEvent::Damage {
-                    source_id, target, ..
+                    source_id,
+                    source_incarnation,
+                    target,
+                    ..
                 },
             ) => ReplacedEventContext {
                 source: Some(*source_id),
+                source_incarnation: *source_incarnation,
                 target: Some(target.clone()),
                 damage_offered: prevention_offered_amount(state, rid, event_quantity(&proposed)),
                 amount: replaced_event_amount(
@@ -26829,6 +26904,7 @@ fn continue_replacement_impl(
             },
             _ => ReplacedEventContext {
                 source: None,
+                source_incarnation: None,
                 target: None,
                 amount: None,
                 damage_offered: None,
@@ -26866,6 +26942,7 @@ fn continue_replacement_impl(
                     source: Some(rid.source),
                     applied: applied_after,
                     event_source: replaced.source,
+                    event_source_incarnation: replaced.source_incarnation,
                     event_target: replaced.target,
                     event_amount: replaced.amount,
                     damage_offered: replaced.damage_offered,
@@ -27449,7 +27526,7 @@ fn resume_pending_replacement(
 mod tests {
     use crate::types::ability::CombatDamageScope;
 
-    /// CR 614.12 + CR 712.14a: Radiant Grace // Radiant Restraints. Front
+    /// CR 614.12 + CR 712.11a: Radiant Grace // Radiant Restraints. Front
     /// (Enchantment - Aura): "Enchant creature / Enchanted creature gets +1/+0
     /// and has vigilance. / When enchanted creature dies, return this card to
     /// the battlefield transformed under your control attached to target
@@ -27514,7 +27591,7 @@ mod tests {
             vec![TargetFilter::Player],
             "the view carries the back face's Enchant filter"
         );
-        assert!(view.transformed, "CR 712.14a: it enters transformed");
+        assert!(view.transformed, "CR 712.11a: it enters transformed");
         assert_eq!(view.zone, Zone::Battlefield);
         assert_eq!(
             view.controller, P1,
@@ -27614,6 +27691,7 @@ mod tests {
                 HashSet::new(),
                 ReplacedEventContext {
                     source: Some(source),
+                    source_incarnation: None,
                     target: Some(TargetRef::Player(recipient)),
                     amount: Some(prevented),
                     damage_offered: Some(offered),
@@ -34362,6 +34440,7 @@ mod tests {
                     source: None,
                     applied: HashSet::new(),
                     event_source: None,
+                    event_source_incarnation: None,
                     event_target: Some(TargetRef::Player(PlayerId(0))),
                     event_amount: None,
                     damage_offered: None,
