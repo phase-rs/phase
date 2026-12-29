@@ -12522,7 +12522,9 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
             target,
             cant_regenerate: _,
         } => (Some(vec![target]), ParentTargetHandling::NotAudited),
+        Effect::Token { attack_requirement: Some(_), .. } => (None, ParentTargetHandling::NotAudited),
         Effect::Token {
+            attack_requirement: None,
             name: _,
             power,
             toughness,
@@ -18626,14 +18628,16 @@ fn resolve_effect_step_with_damage_run(
     )
 }
 
-/// CR 608.2c + CR 608.2f: resolve a joined return
-/// (`bounce::prepare_joined_return_run`) as the one instruction its head begins.
+/// CR 608.2c + CR 608.2f: resolve simultaneous moves under one instruction.
 #[inline(never)]
-fn resolve_joined_return_step(
+fn resolve_joined_step(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    requests: Vec<crate::game::zone_pipeline::ZoneMoveRequest>,
     events: &mut Vec<GameEvent>,
+    resolve: impl FnOnce(
+        &mut GameState,
+        &mut Vec<GameEvent>,
+    ) -> Result<Option<EffectResolutionResult>, EffectError>,
 ) -> Result<EffectStep, EffectError> {
     crate::game::zones::within_instruction(
         state,
@@ -18642,8 +18646,7 @@ fn resolve_joined_return_step(
         |state, events| {
             let (result, progress) =
                 LegacyEffectBoundary::run(state, ability, |state, boundary| {
-                    let result =
-                        bounce::resolve_joined_return_run(state, ability, requests, events);
+                    let result = resolve(state, events)?;
                     retire_empty_replacement_frames(state, boundary);
                     Ok(result)
                 })?;
@@ -33645,6 +33648,7 @@ fn simultaneous_token_fan_out_applies(
             matches!(
                 member,
                 Effect::Token {
+                    attack_requirement: None,
                     count: QuantityExpr::Fixed { .. }
                         | QuantityExpr::Ref { qty: QuantityRef::TrackedSetSize },
                     attach_to: None,
@@ -36896,6 +36900,16 @@ fn resolve_chain_body(
                     .sub_ability
                     .as_deref()
                     .is_some_and(tail_reads_created_referent);
+            let iter_tracked_members =
+                reveal_until::members_in_turn_order(state, effective, iter_tracked_members);
+            // CR 608.2e + CR 608.2f: distinct libraries share one delivery and pause.
+            let simultaneous_reveals =
+                reveal_until::simultaneous_reveals(state, effective, &iter_tracked_members);
+            let iterations = if simultaneous_reveals.is_some() {
+                1
+            } else {
+                iterations
+            };
             let mut repetition_created: Vec<ObjectIncarnationRef> = Vec::new();
             while iteration < iterations {
                 // CR 104.1: a prior iteration ended the game; the counted loop
@@ -37080,7 +37094,23 @@ fn resolve_chain_body(
                                 with_iteration_return_result_occurrence(
                                     state,
                                     iter_effective,
-                                    |state| resolve_effect_step(state, iter_effective, events),
+                                    |state| match &simultaneous_reveals {
+                                        Some(reveals) => resolve_joined_step(
+                                            state,
+                                            iter_effective,
+                                            events,
+                                            |state, events| {
+                                                reveal_until::resolve_simultaneous(
+                                                    state,
+                                                    iter_effective,
+                                                    reveals,
+                                                    events,
+                                                )?;
+                                                Ok(None)
+                                            },
+                                        ),
+                                        None => resolve_effect_step(state, iter_effective, events),
+                                    },
                                 )
                             })
                         } else if let Some(run) =
@@ -37089,7 +37119,14 @@ fn resolve_chain_body(
                             // The joined instruction owns this first hand-off now.
                             state.last_parent_target_missing_reason = None;
                             joined_run_tail = Some(run.tail_anchor);
-                            resolve_joined_return_step(state, iter_effective, run.requests, events)
+                            resolve_joined_step(state, iter_effective, events, |state, events| {
+                                Ok(bounce::resolve_joined_return_run(
+                                    state,
+                                    iter_effective,
+                                    run.requests,
+                                    events,
+                                ))
+                            })
                         } else {
                             let portions =
                                 deal_damage::prepare_joined_damage_run(state, iter_effective).map(
@@ -39257,6 +39294,9 @@ fn resolve_chain_body(
                     .copy_token_at_child_boundary(child_stack_start)
                     .is_some()
                 || state
+                    .resolution_stack
+                    .token_event_delivery_at_child_boundary(child_stack_start)
+                || state
                     .active_repeat_for()
                     .is_some_and(|frame| frame.staged_copies.is_some())
                 || deal_damage::is_multi_event_damage_instruction(&ability.effect))
@@ -39269,6 +39309,8 @@ fn resolve_chain_body(
                 // producer's batch frame; a battlefield move must finish its entry
                 // replacements before its later instructions (Flash's payment);
                 // a copy-token producer parks its own batch owner at that boundary;
+                // a token creation of several batches parks the rest of its event there, and
+                // "they" are every token of that event;
                 // a die roll parks its DieRoll frame, and a gift delivery
                 // (`gift_delivery::resolve`) its own completion, at the boundary captured
                 // before the producer, so the rest of the chain is inserted outside both.
@@ -54578,6 +54620,7 @@ mod tests {
         };
         assert!(effect_has_iteration_bound_recipient(&draw_scoped));
         let token_original = Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Treasure".to_string(),
             power: PtValue::Fixed(0),
@@ -56112,6 +56155,7 @@ mod tests {
         });
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Zombie".to_string(),
                 power: tracked_pt.clone(),
@@ -56256,6 +56300,7 @@ mod tests {
     fn token_tracked_entry_counter_marks_ability_as_referencing_tracked_set() {
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Zombie".to_string(),
                 power: PtValue::Fixed(2),
@@ -58800,6 +58845,7 @@ mod tests {
         );
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Salamander Warrior".to_string(),
                 power: PtValue::Fixed(4),
@@ -63315,6 +63361,7 @@ mod tests {
 
             let token_sub = ResolvedAbility::new(
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Treasure".to_string(),
                     power: PtValue::Fixed(0),
@@ -64529,6 +64576,7 @@ mod tests {
 
         let token_sub = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Spirit".to_string(),
                 power: PtValue::Fixed(3),
@@ -69984,6 +70032,7 @@ mod tests {
         let make_chain = |child_effect: Effect, link: SubAbilityLink| {
             let mut token = ResolvedAbility::new(
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     attack_destination:
                         crate::types::ability::TokenAttackDestination::ControllerChooses,
@@ -70548,6 +70597,7 @@ mod tests {
     #[test]
     fn mark_co_scoped_created_referent_consumer_requires_the_matching_producer() {
         let token = || Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             name: "Fractal".to_string(),
@@ -70652,6 +70702,7 @@ mod tests {
             end_cost: None,
         };
         let elemental = || Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             name: "Elemental".to_string(),
@@ -71086,6 +71137,7 @@ mod tests {
             }))
         };
         let token = |static_abilities: Vec<StaticDefinition>| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             name: "Soldier".to_string(),
@@ -71462,6 +71514,7 @@ mod tests {
             end_cost: None,
         };
         let token = |static_def: StaticDefinition| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             name: "Soldier".to_string(),
@@ -72121,6 +72174,7 @@ mod tests {
             target: TargetFilter::LastCreated,
         };
         let token_attached = Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             name: "Aura".to_string(),
@@ -72953,6 +73007,7 @@ mod tests {
             (
                 "Token keyword Protection(Filter)",
                 effect_row(Box::new(move |filter| Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     attack_destination:
                         crate::types::ability::TokenAttackDestination::ControllerChooses,
@@ -75563,6 +75618,7 @@ mod tests {
 
         let mut ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: PtValue::Quantity(QuantityExpr::Ref {
@@ -75729,6 +75785,7 @@ mod tests {
 
         let mut ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: PtValue::Quantity(QuantityExpr::Ref {
@@ -77184,6 +77241,7 @@ mod tests {
 
         let token_rider = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Treasure".to_string(),
                 power: PtValue::Fixed(0),
@@ -79831,6 +79889,7 @@ mod tests {
 
         let token = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Myr".to_string(),
                 power: PtValue::Fixed(1),
@@ -81875,6 +81934,7 @@ mod tests {
         );
 
         let make_cat = || Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Cat".to_string(),
             power: PtValue::Fixed(1),
@@ -87700,6 +87760,7 @@ mod resolution_progress_contract_tests {
             );
             let effect = if token {
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     attack_destination:
                         crate::types::ability::TokenAttackDestination::ControllerChooses,
