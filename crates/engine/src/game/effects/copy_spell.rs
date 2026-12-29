@@ -29,7 +29,18 @@ pub fn resolve(
     if let Some(card) = card_copied_to_be_cast(state, ability) {
         return copy_exiled_card(state, ability, card, events);
     }
-    let Some(copy) = prepare(state, ability, None)? else {
+    let copy = if matches!(
+        ability.effect,
+        Effect::CopySpell {
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ) {
+        prepare_iteration_copy(state, ability)?
+    } else {
+        prepare(state, ability, None)?
+    };
+    let Some(copy) = copy else {
         emit_copy_resolved(ability.source_id, events);
         return Ok(());
     };
@@ -319,6 +330,17 @@ fn stage_copy(
     ability: &ResolvedAbility,
     event: Option<&GameEvent>,
 ) -> Result<Option<StagedSpellCopy>, EffectError> {
+    let Some(source) = staging_source(state, ability, event)? else {
+        return Ok(None);
+    };
+    prepare_from_source(state, ability, *source, None)
+}
+
+fn staging_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    event: Option<&GameEvent>,
+) -> Result<Option<Box<CopySource>>, EffectError> {
     // CR 400.7 + CR 603.7c: a delayed copy whose pinned referent became a new
     // object copies nothing. The trigger DID fire and DID resolve (CR 603.7b) —
     // it simply affected nothing — so the game log, event observers and the
@@ -352,46 +374,48 @@ fn stage_copy(
     } else {
         copy_source_entry(state, ability)
     };
-    let mut top_entry = match source {
-        CopySourceLookup::Source(source) => source,
-        CopySourceLookup::Gone => {
-            return Ok(None);
-        }
-        CopySourceLookup::Absent => {
-            return Err(EffectError::MissingParam(
-                "No spell or ability on stack to copy".to_string(),
-            ));
-        }
+    match source {
+        CopySourceLookup::Source(source) => Ok(Some(source)),
+        CopySourceLookup::Gone => Ok(None),
+        CopySourceLookup::Absent => Err(EffectError::MissingParam(
+            "No spell or ability on stack to copy".to_string(),
+        )),
+    }
+}
+
+/// CR 707.10d: The copy for the creature the repeat loop bound. The caller
+/// owns the state, so a departed original is read in place, not from a clone.
+fn prepare_iteration_copy(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<StagedSpellCopy>, EffectError> {
+    let Some(mut top_entry) = staging_source(state, ability, state.current_trigger_event.as_ref())?
+    else {
+        return Ok(None);
     };
-    if matches!(
-        ability.effect,
-        Effect::CopySpell {
-            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
-            ..
-        }
-    ) {
-        // CR 707.10d + CR 115.7f: Install the original's assignment, including
-        // its shares, before rebinding source and controller on the copy.
-        let Some(member) = ability
+    // CR 707.10d + CR 115.7f: Install the original's assignment, including
+    // its shares, before rebinding source and controller on the copy.
+    let Some(member) =
+        ability
             .live_object_targets(state)
             .into_iter()
             .find_map(|target| match target {
                 TargetRef::Object(id) => Some(id),
                 TargetRef::Player(_) => None,
             })
-        else {
-            return Ok(None);
-        };
-        let assigned = crate::game::targeting::with_triggering_spell_entry(state, |view, entry| {
+    else {
+        return Ok(None);
+    };
+    let assigned =
+        crate::game::targeting::with_triggering_spell_entry_in_place(state, |view, entry| {
             specified_assignment(view, entry, member)
         })
         .transpose()?
         .flatten();
-        let (Some(assigned), Some(copied)) = (assigned, top_entry.entry.ability_mut()) else {
-            return Ok(None);
-        };
-        *copied = assigned;
-    }
+    let (Some(assigned), Some(copied)) = (assigned, top_entry.entry.ability_mut()) else {
+        return Ok(None);
+    };
+    *copied = assigned;
     prepare_from_source(state, ability, *top_entry, None)
 }
 
