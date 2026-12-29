@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "ResolvedAbility gains sacrificed_object, the permanent whose sacrifice created a reflexive ability (CR 603.12 + CR 608.2i). It is serialized on the stack and in parked continuations, defaulted and omitted when empty, so an older peer reading a newer state drops it without an error and resolves the ability as if no creature had been sacrificed: Minsc & Boo, Timeless Heroes draws no cards for a Hamster. Lobby, draft and directory surfaces are unchanged."
+}

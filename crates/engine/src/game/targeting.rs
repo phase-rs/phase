@@ -2132,9 +2132,9 @@ pub(crate) fn resolved_targets_with(
         // (sacrifice/exile-as-cost), slot 2 is an object a *Sacrifice effect*
         // moved earlier in the same resolution (captured into
         // `effect_context_object`, never `cost_paid_object`). Mirrors the
-        // filter-layer `TargetFilter::CostPaidObject` arm in `game/filter.rs`
-        // and the `ObjectScope::CostPaidObject` P/T ladder in `game/quantity.rs`
-        // so every `CostPaidObject` reader binds the same referent.
+        // filter-layer `TargetFilter::CostPaidObject` arm in `game/filter.rs`.
+        // The `ObjectScope::CostPaidObject` P/T ladder in `game/quantity.rs`
+        // reads `sacrificed_object` first; this one does not.
         // CR 400.7 + CR 608.2k: CR 608.2k keeps this untargeted back-reference
         // alive across *characteristic* changes, but an object that changed
         // zones became a NEW object (CR 400.7) that the reference no longer

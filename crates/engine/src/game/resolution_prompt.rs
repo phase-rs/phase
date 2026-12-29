@@ -881,6 +881,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         cost_paid_objects: _, // concrete cost-paid membership records (issue #4948)
         effect_context_object: _, // concrete captured-object snapshot
         amassed_army_object: _, // concrete captured-object snapshot
+        sacrificed_object: _, // concrete captured-object snapshot
         ability_index: _, // usize provenance
         may_trigger_origin: _, // provenance tag
         target_selection_mode, // CR 115.1: the controller chooses, or the game at random

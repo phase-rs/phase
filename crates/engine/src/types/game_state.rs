@@ -77446,6 +77446,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         CostPaidObject,
         EffectContextObject,
         AmassedArmyObject,
+        SacrificedObject,
         /// The source epoch a noted mana payment was stamped with.
         NotedManaPayment,
         /// CR 400.7: the incarnation the source had when the ability was created or put on
@@ -77566,6 +77567,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             AbilityPinSlot::EffectContextObject => {
                 ability.effect_context_object = Some(snapshot(false))
             }
+            AbilityPinSlot::SacrificedObject => ability.sacrificed_object = Some(snapshot(false)),
             AbilityPinSlot::AmassedArmyObject => {
                 ability.amassed_army_object = Some(snapshot(false))
             }
@@ -78218,6 +78220,11 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ability_pin_case!(
             "stack trigger amassed_army_object.incarnation",
             AmassedArmyObject,
+            StackTrigger
+        ),
+        ability_pin_case!(
+            "stack trigger sacrificed_object.incarnation",
+            SacrificedObject,
             StackTrigger
         ),
         ability_pin_case!(
