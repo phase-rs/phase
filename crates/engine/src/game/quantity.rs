@@ -11845,9 +11845,8 @@ pub(crate) fn opponent_dealt_damage_matches(
     if min_sources <= 1 {
         return matching.next().is_some();
     }
-    distinct_damage_sources(matching)
-        .nth((min_sources - 1) as usize)
-        .is_some()
+    let mut sources = distinct_damage_sources(matching);
+    sources.nth((min_sources - 1) as usize).is_some()
 }
 
 /// CR 608.2c + CR 608.2h + CR 109.4: Did `player` possess a member of the most
