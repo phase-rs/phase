@@ -1889,7 +1889,6 @@ const KEPT_SCALAR_OPTION_OR_ALLOCATOR: &[&str] = &[
     "resolving_begin_game_abilities",
     "last_named_choice",
     "chosen_counter_kind_this_resolution",
-    "chosen_color_this_resolution",
     "named_color_this_resolution",
     "named_label_this_resolution",
     "named_card_name_this_resolution",

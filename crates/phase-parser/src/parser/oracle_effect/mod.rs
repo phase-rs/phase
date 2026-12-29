@@ -222,9 +222,10 @@ use self::subject::{
 };
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
-    bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, DamageRecipientBinding,
-    DemonstrativeObjectPin, PendingTrackedSet, PrintedActivationBody, PriorTriggerBodyTargets,
-    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
+    bind_controller_phrase, BlockItSubject, BodyScope, ChainPriorPublishers, ClauseChooser,
+    ConditionObjectAntecedent, DamageRecipientBinding, DemonstrativeObjectPin, PendingTrackedSet,
+    PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot, TrackedSetProducer,
+    TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -20263,6 +20264,26 @@ fn parse_reveal_until_passive_prefix(
     parse_reveal_cards_from_library_until(input)
 }
 
+// CR 701.20a + CR 608.2c: keep comma-separated types, adjectives and card
+// phrases together. The next instruction must consume the entire remainder.
+fn active_reveal_filter_span(input: &str) -> OracleResult<'_, &str> {
+    let component = || nom::bytes::complete::is_not::<_, _, OracleError<'_>>(",");
+    recognize((
+        component(),
+        nom::multi::many0_count((
+            tag(", "),
+            peek((
+                opt(tag("or ")),
+                opt(nom_primitives::parse_article),
+                opt(tag("non")),
+                nom_target::parse_type_filter_word,
+            )),
+            component(),
+        )),
+    ))
+    .parse(input)
+}
+
 fn parse_reveal_until_active_filter_text(input: &str) -> OracleResult<'_, &str> {
     // Each arm is individually `all_consuming` so that when a leading `take_until`
     // arm leaves a remainder (the filter is a disjunctive list with MORE THAN ONE
@@ -20275,11 +20296,6 @@ fn parse_reveal_until_active_filter_text(input: &str) -> OracleResult<'_, &str> 
     // form) is tried before singular " card" so "permanent cards" strips the full
     // noun, not "permanent" + a stray "s".
     alt((
-        // CR 701.20a + CR 608.2c: chained continuation after the until-filter
-        // ("…creature card that shares a creature type with it, then you may…"
-        // — Heirloom Blade). Stop before ", then" so the shares-type tail
-        // reaches `build_reveal_until_filter` intact.
-        terminated(take_until(", then"), tag(", then")),
         all_consuming(terminated(
             take_until(" cards"),
             (tag(" cards"), opt(tag("."))),
@@ -20598,7 +20614,16 @@ fn try_parse_reveal_until(tp: TextPair, player: TargetFilter) -> Option<ParsedEf
         let player = reveal_player_for_possessor(player, possessor);
         let rest_lower = &count_tp.lower[count_tp.lower.len() - rest_orig.len()..];
         let (after_count_lower, raw_count) = parse_reveal_until_count(rest_lower).ok()?;
-        let (_, filter_text) = parse_reveal_until_active_filter_text(after_count_lower).ok()?;
+        let (tail, span) = active_reveal_filter_span(after_count_lower).ok()?;
+        let (_, filter_text) = parse_reveal_until_active_filter_text(span).ok()?;
+        let Ok((_, kept)) =
+            all_consuming(opt(sequence::parse_inline_reveal_until_kept)).parse(tail)
+        else {
+            return Some(parsed_clause(Effect::unimplemented(
+                "unconsumed_reveal_until_tail",
+                tp.original,
+            )));
+        };
         let filter = build_reveal_until_filter(filter_text);
         // CR 107.3c: fail honestly instead of fabricating a raw-text placeholder.
         // `try_parse_reveal_until` takes no `ParseContext`, so there is no
@@ -20607,7 +20632,7 @@ fn try_parse_reveal_until(tp: TextPair, player: TargetFilter) -> Option<ParsedEf
             raw_count,
             WhereXBinding::bare(where_x_expression.as_deref()),
         )?;
-        return Some(parsed_clause(Effect::RevealUntil {
+        let mut effect = Effect::RevealUntil {
             player,
             filter,
             count,
@@ -20624,7 +20649,11 @@ fn try_parse_reveal_until(tp: TextPair, player: TargetFilter) -> Option<ParsedEf
             kept_optional_to: None,
             enters_under: None,
             kept_destination_if: None,
-        }));
+        };
+        if let Some(kept) = kept {
+            sequence::apply_reveal_until_kept(&mut effect, kept);
+        }
+        return Some(parsed_clause(effect));
     }
 
     // CR 701.20a: Passive-voice form — "…until a/an <filter> [card] is revealed
@@ -32142,6 +32171,51 @@ fn starts_counted_card_object(sub_lower: &str) -> bool {
     .is_ok()
 }
 
+/// CR 608.2c: single-word object pronouns; kept in sync with `is_bare_object_pronoun`.
+const BARE_OBJECT_PRONOUNS: [&str; 8] = [
+    "it",
+    "itself",
+    "him",
+    "himself",
+    "her",
+    "herself",
+    "them",
+    "themselves",
+];
+
+const DEMONSTRATIVE_OBJECT_ANAPHORS: [&str; 4] = [
+    "that creature",
+    "that card",
+    "those cards",
+    "that permanent",
+];
+
+fn scan_anaphor_words(lower: &str, words: &[&str]) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |candidate| {
+        for word in words {
+            if let Ok((rest, ())) = super::oracle_target::parse_word_bounded(candidate, word) {
+                return Ok((rest, ()));
+            }
+        }
+        Err(oracle_err(candidate))
+    })
+    .is_some()
+}
+
+fn has_bare_object_pronoun(lower: &str) -> bool {
+    debug_assert!(
+        BARE_OBJECT_PRONOUNS
+            .iter()
+            .all(|p| is_bare_object_pronoun(p)),
+        "BARE_OBJECT_PRONOUNS must stay in sync with is_bare_object_pronoun"
+    );
+    scan_anaphor_words(lower, &BARE_OBJECT_PRONOUNS)
+}
+
+fn has_demonstrative_anaphor(lower: &str) -> bool {
+    scan_anaphor_words(lower, &DEMONSTRATIVE_OBJECT_ANAPHORS)
+}
+
 /// Check if text contains anaphoric pronouns referencing a previously mentioned object.
 /// Unlike `contains_object_pronoun`, this handles word boundaries at end-of-string
 /// (e.g., "counter on it" where "it" is the last word).
@@ -32151,47 +32225,7 @@ fn starts_counted_card_object(sub_lower: &str) -> bool {
 /// heuristic. The bare-object-pronoun set is sourced from `is_bare_object_pronoun`
 /// so it has a single authority; the demonstratives are matched as two-word phrases.
 fn has_anaphoric_reference(lower: &str) -> bool {
-    // Single-word object pronouns (it/itself/him/himself/her/herself/them/themselves).
-    const PRONOUNS: [&str; 8] = [
-        "it",
-        "itself",
-        "him",
-        "himself",
-        "her",
-        "herself",
-        "them",
-        "themselves",
-    ];
-    // Two-word demonstrative anaphors ("that creature", "those cards", ...).
-    const DEMONSTRATIVES: [&str; 4] = [
-        "that creature",
-        "that card",
-        "those cards",
-        "that permanent",
-    ];
-    debug_assert!(
-        PRONOUNS.iter().all(|p| is_bare_object_pronoun(p)),
-        "PRONOUNS must stay in sync with is_bare_object_pronoun"
-    );
-
-    let mut remaining = lower;
-    while !remaining.is_empty() {
-        let matched = PRONOUNS
-            .iter()
-            .chain(DEMONSTRATIVES.iter())
-            .any(|w| super::oracle_target::parse_word_bounded(remaining, w).is_ok());
-        if matched {
-            return true;
-        }
-        // structural: not dispatch — advance to the next word boundary so the
-        // `parse_word_bounded` combinator can be retried at each position
-        // (the `scan_timing_restrictions` scan-loop idiom).
-        remaining = match remaining.find(' ') {
-            Some(i) => remaining[i + 1..].trim_start(),
-            None => "",
-        };
-    }
-    false
+    has_bare_object_pronoun(lower) || has_demonstrative_anaphor(lower)
 }
 
 /// CR 608.2c: "that player" / "the player" after an earlier explicit player
@@ -38869,12 +38903,24 @@ fn lower_subject_predicate_ast_body(
                     };
                 }
             }
-            // CR 509.3c + CR 120.1: under a bare "becomes blocked" condition
-            // "it" names the blocked attacker (`ParentTarget`, pinned by
-            // `trigger_object_pronoun_ref_for_condition`). `DamageSource` has no
-            // value naming that attacker, so "it deals N damage" would be dealt
-            // by the ability's source. Fail it closed instead.
-            if subject_is_unbindable_damage_source(&subject, &clause.effect, ctx) {
+            if subject_is_blocked_attacker_damage_source(&subject, &clause.effect, ctx) {
+                // CR 509.3c + CR 608.2k + CR 120.1: "it" is the blocked attacker,
+                // which the becomes-blocked event names as its triggering source. Only
+                // this trigger's own body resolves under that event.
+                if ctx.condition_object_antecedent
+                    == Some(ConditionObjectAntecedent::BlockedAttacker)
+                    && ctx.blocking_it_subject() == BlockItSubject::EventSubject
+                    && bind_damage_clause_source(
+                        &mut clause.effect,
+                        DamageSource::TriggeringSource,
+                        ObjectScope::EventSource,
+                    )
+                {
+                    return clause;
+                }
+                // A nearer chain object competes for "it", or a delayed body's own
+                // event does not name the attacker (CR 603.7): fail closed rather
+                // than let the ability's source deal the damage.
                 return unbindable_damage_source_clause(original_clause);
             }
             // CR 608.2c: Inject the subject's target into targeted effects that were
@@ -40175,10 +40221,11 @@ fn rebind_each_target_damage_amount(effect: &mut Effect, power_scope: ObjectScop
 }
 
 /// CR 509.3c + CR 120.1: true when the damage clause's subject is the bare
-/// "becomes blocked" condition's attacker ("it"), which no `DamageSource` value
-/// can name. Typed: the trigger condition's antecedent is the blocked attacker
-/// and the subject resolved to the matching `ParentTarget` pin.
-fn subject_is_unbindable_damage_source(
+/// "becomes blocked" condition's attacker ("it"). Typed: the trigger condition's
+/// antecedent is the blocked attacker, read from the trigger's own body or from a
+/// delayed body it creates, and the subject resolved to the matching
+/// `ParentTarget` pin.
+fn subject_is_blocked_attacker_damage_source(
     subject: &SubjectPhraseAst,
     effect: &Effect,
     ctx: &ParseContext,
@@ -40186,15 +40233,22 @@ fn subject_is_unbindable_damage_source(
     matches!(
         effect,
         Effect::DealDamage { .. } | Effect::DamageAll { .. } | Effect::DamageEachPlayer { .. }
-    ) && ctx.condition_object_antecedent
-        == Some(crate::parser::oracle_ir::context::ConditionObjectAntecedent::BlockedAttacker)
-        && matches!(ctx.object_pronoun_ref, Some(TargetFilter::ParentTarget))
+    ) && matches!(
+        ctx.condition_object_antecedent,
+        Some(
+            ConditionObjectAntecedent::BlockedAttacker
+                | ConditionObjectAntecedent::CreatingBlockedAttacker
+        )
+    ) && matches!(ctx.object_pronoun_ref, Some(TargetFilter::ParentTarget))
         && matches!(
             subject.target.as_ref().or(subject.affected.as_ref()),
             Some(TargetFilter::ParentTarget)
         )
 }
 
+/// The gap for a blocked-attacker damage clause whose "it" is not positively
+/// established as the attacker (`ParseContext::blocking_it_subject`), or whose
+/// own event does not name it (`ConditionObjectAntecedent::CreatingBlockedAttacker`).
 fn unbindable_damage_source_clause(original_clause: &str) -> ParsedEffectClause {
     parsed_clause(Effect::unimplemented(
         "blocked_attacker_damage_source",
@@ -52078,18 +52132,16 @@ fn choose_on_activation_as_any_one_color(effect: &mut Effect) {
 }
 
 /// CR 105.4 + CR 702.11d + CR 702.16: A grant of "protection/hexproof from the
-/// color of your choice" needs a color choice at resolution so the granting
-/// source carries a `ChosenAttribute::Color` for the layer applier to bake into
-/// the granted keyword (see the `chosen_color` pre-read in `game/layers.rs`,
-/// which resolves `Protection(ChosenColor)` / `HexproofFrom(ChosenColor)` from
-/// the source's chosen color). Cards in this class (Mother of Runes, Blessed
+/// color of your choice" needs a color choice at resolution, whose answer the
+/// grant latches when it is applied (`choose::resolution_chosen_color`, read by
+/// `effect::snapshot_transient_modifications`). Cards in this class (Mother of Runes, Blessed
 /// Breath, Aven Liberator) print the grant as a single clause with no separate
 /// "choose a color" sentence, so the parser must inject the choice.
 ///
 /// This mirrors `try_parse_become_choice`, which already emits
 /// `Choose(Color) -> sub_ability(AddChosenColor)` for "becomes the color of your
-/// choice": the `Choose` resolves first (storing the color on the source via
-/// `effects/choose.rs`), then the grant sub-ability bakes it in.
+/// choice": the `Choose` resolves first (`effects/choose.rs` records the
+/// answer), then the grant sub-ability uses it.
 ///
 /// Wraps a `GenericEffect` whose static modifications grant the chosen-color
 /// keyword into `Choose(Color) -> sub_ability(grant)`. Skips clauses already
@@ -52155,15 +52207,11 @@ fn wrap_in_color_choice(def: &mut AbilityDefinition) {
             // carries exact source authority into `WaitingFor::NamedChoice`;
             // answering it then routes through `bind_named_choice`, which writes
             // `ChosenAttribute::Color` onto the granting source and re-runs
-            // layers. The layer applier reads that color off the source
-            // (`game/layers.rs` `chosen_color` pre-read) to bake the grant's
-            // `Protection`/`HexproofFrom(ChosenColor)` into a concrete color.
-            // With `persist: false` no exact object persistence is granted, the source
-            // never gets a chosen color, and the grant resolves to a no-op
-            // (issue #4371). Matches `try_parse_become_choice`'s persisted
-            // `AddChosenColor` choice. The same `persist: true` is what makes
-            // `FilterProp::IsChosenColor` — a fail-closed read of the source's
-            // `ChosenAttribute::Color` — able to match anything at all.
+            // layers. A grant latches this resolution's answer
+            // (`choose::resolution_chosen_color`) and does not depend on
+            // persistence. An object filter's `FilterProp::IsChosenColor` does:
+            // it is a fail-closed read of the source's `ChosenAttribute::Color`,
+            // so without `persist: true` it matches nothing.
             persist: true,
             selection: crate::types::ability::TargetSelectionMode::Chosen,
         }),
@@ -52439,8 +52487,8 @@ fn refuse_printed_color_choice(def: &mut AbilityDefinition, name: &str, fragment
 }
 
 /// CR 105.4 + CR 702.16 + CR 702.11d: supply the colour choice a
-/// `Protection`/`HexproofFrom(ChosenColor)` grant needs, so the source carries a
-/// chosen colour for the layer applier to bake in.
+/// `Protection`/`HexproofFrom(ChosenColor)` grant needs, so the grant has an
+/// answer to latch when it is applied (`choose::resolution_chosen_color`).
 ///
 /// CR 607.2d: linkage is OBJECT-scoped, not chain-scoped. `parent_is_color_choice`
 /// answers "a colour choice already stands in THIS chain"; `injected` answers the
@@ -62973,11 +63021,23 @@ fn parse_effect_chain_ir_body(
                 ..
             }
         );
+        // CR 608.2c + CR 608.2k: Only a bare object pronoun ("it"/"him"/"her")
+        // refers back to `~` named in the preceding SelfRef clause (Ajani,
+        // Coveted Jewel, Tamiyo, Civilized Scholar). A demonstrative anaphor
+        // ("that card", "that creature", "that permanent") after a self-action
+        // in a typed-subject trigger names the trigger's event object (Magnanimous
+        // Magistrate, Angelic Renewal, Grave Peril), never `~` — except in
+        // `attach_anaphor_after_self_ref_transform`, where `replace_target_with_self`
+        // rewrites ONLY the bare-pronoun `attachment` operand and leaves the host
+        // target ("to that creature") intact.
+        let self_ref_pronoun_matches = has_bare_object_pronoun(&recipient_anaphor_lower)
+            && (attach_anaphor_after_self_ref_transform
+                || !has_demonstrative_anaphor(&recipient_anaphor_lower));
         if (typed_trigger_subject
             || exile_then_return_transformed
             || attach_anaphor_after_self_ref_transform
             || transform_anaphor_after_self_ref_clause)
-            && has_anaphoric_reference(&recipient_anaphor_lower)
+            && self_ref_pronoun_matches
             && builder
                 .clauses()
                 .last()

@@ -2942,12 +2942,12 @@ export interface PendingCast {
   activation_ability_index?: number;
   target_constraints?: Array<{ type: string }>;
   deferred_sacrificed_permanents?: DeferredSpellSacrifice[];
-  // CR 601.2g + CR 601.2h: exile-cost selections moved at the payment commit,
-  // after the mana-ability window. Absent when none.
+  // CR 601.2b + CR 601.2h: pitch cards defining X or held exiles from older saves.
   deferred_exiled_objects?: {
     object_ids: ObjectId[];
     source_zone: string;
     filter?: TargetFilter;
+    // Saved forage payments from v0.151.0. New casts leave this unset.
     completed_action?: PlayerActionKind;
     origin?: AdditionalCostOrigin;
   }[];
@@ -4804,7 +4804,8 @@ export type TriggerKind = "Proliferate" | "Magecraft" | "Constellation" | "Landf
  * authority.
  */
 export type ResourceAxis =
-  | { Mana: ManaType }
+  // CR 106.4: one type of mana in one player's pool.
+  | { Mana: [PlayerId, ManaType] }
   | { Life: PlayerId }
   | { DamageDealt: PlayerId }
   | { LibraryDelta: PlayerId }
@@ -6727,6 +6728,12 @@ export const AdapterErrorCode = {
    * finish or leave the other game first.
    */
   ENGINE_OCCUPIED: "ENGINE_OCCUPIED",
+  /**
+   * The engine refused to restore a save because an earlier version of the game
+   * wrote it and this one cannot continue it. The save itself is intact: keep
+   * it and its checkpoints, and show the player the engine's message.
+   */
+  RESTORE_INCOMPATIBLE: "RESTORE_INCOMPATIBLE",
   /**
    * The engine's actor-authorization guards (`check_actor_authorization` /
    * priority checks, CR 117 priority / CR 500 turn structure) rejected the

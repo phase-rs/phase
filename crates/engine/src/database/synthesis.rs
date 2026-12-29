@@ -6130,9 +6130,9 @@ fn is_flanking_trigger(t: &TriggerDefinition) -> bool {
 /// and pumps `SelfRef`, mirroring self-trigger handling in `build_dethrone_trigger`.
 fn build_bushido_trigger(mode: TriggerMode, n: u32) -> TriggerDefinition {
     // CR 702.45a: "it gets +N/+N" — the Bushido creature itself. Target `SelfRef`,
-    // NOT `TriggeringSource`: for a `BecomesBlocked` event the triggering source
-    // resolves to the *blocker* (ambiguous/None with multiple blockers), so
-    // `TriggeringSource` would pump the wrong creature. The pending trigger's
+    // NOT `TriggeringSource`: on the `Blocks` half the triggering source is the
+    // blocker and on the bare `BecomesBlocked` half it is the blocked attacker;
+    // both are this creature, but the ability names itself. The pending trigger's
     // own source is this creature, so `SelfRef` is correct on both the blocks
     // and becomes-blocked halves. Mirrors the self-trigger Dethrone, not Exalted
     // (which watches other attacking creatures).
