@@ -5900,8 +5900,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     if let Some(ref continuation) = ir.repeat_until {
         result.repeat_until = Some(continuation.clone());
     }
-    // CR 608.2c: "If C, do A and repeat this process" — loop the chain while
-    // the repeat directive (a tail child of A's gated clause) is reached.
+    // CR 608.2c: "If C, do A and repeat this process" / "you may A. If you do,
+    // repeat this process" — loop the chain while the repeat directive is reached.
     if bind_repeat_directives(&mut result) && result.repeat_until.is_none() {
         result.repeat_until = Some(RepeatContinuation::WhileCondition {
             condition: Box::new(AbilityCondition::EffectOutcome {

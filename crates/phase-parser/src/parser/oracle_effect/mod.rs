@@ -2735,8 +2735,8 @@ fn merge_clause_conditions(
 }
 
 fn apply_outer_condition_to_clause(outer: &AbilityCondition, clause: &mut ClauseIr) {
-    // CR 608.2c: the repeat directive takes no condition of its own; it is
-    // reached through the gate on the clause it trails.
+    // CR 608.2c: the repeat directive takes no outer condition; it is reached
+    // through the gate on the clause it trails, or its own "if you do" gate.
     if clause.parsed.effect.is_repeat_directive() {
         return;
     }

@@ -1484,12 +1484,24 @@ fn decide(runner: &mut GameRunner, accept: bool) {
         .expect("the answer is accepted");
 }
 
-/// Exile the first three listed cards.
+/// Exile the last three listed cards: exactly those move, and the others stay.
 fn exile_three(runner: &mut GameRunner, source: ObjectId) {
-    let cards = frugivore_exile_choice(runner, source)[..3].to_vec();
+    let listed = frugivore_exile_choice(runner, source);
+    let (kept, chosen) = listed.split_at(listed.len() - 3);
     runner
-        .act(GameAction::SelectCards { cards })
+        .act(GameAction::SelectCards {
+            cards: chosen.to_vec(),
+        })
         .expect("three cards are exiled");
+    let zone = |id: &ObjectId| runner.state().objects[id].zone;
+    assert!(
+        chosen.iter().all(|id| zone(id) == Zone::Exile),
+        "the chosen cards are exiled"
+    );
+    assert!(
+        kept.iter().all(|id| zone(id) == Zone::Graveyard),
+        "the other cards stay in the graveyard"
+    );
 }
 
 /// Answer the live offer with "yes" and exile three cards.
@@ -1809,10 +1821,11 @@ fn sacrifice_foods_and_resolve(runner: &mut GameRunner, foods: &[ObjectId]) {
     assert_repeat_idle(runner);
 }
 
-fn power_and_menace(runner: &GameRunner, id: ObjectId) -> (Option<i32>, bool) {
+fn pt_and_menace(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>, bool) {
     let object = &runner.state().objects[&id];
     (
         object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
         object.has_keyword(&Keyword::Menace),
     )
 }
@@ -1842,10 +1855,19 @@ fn frugivore_sacrifice_x_foods_pumps_by_x_and_grants_menace() {
         assert_eq!(choices, foods);
         sacrifice_foods_and_resolve(&mut runner, &foods[..x]);
 
-        let pumped = (Some(2 + x as i32), true);
-        assert_eq!(power_and_menace(&runner, source), pumped, "X={x}");
-        assert_eq!(power_and_menace(&runner, ally), pumped, "X={x}");
-        assert_eq!(power_and_menace(&runner, enemy), (Some(2), false));
+        // "+X/+0": toughness stays 4 (Frugivore) and 2 (Grizzly Bears).
+        let power = Some(2 + x as i32);
+        assert_eq!(
+            pt_and_menace(&runner, source),
+            (power, Some(4), true),
+            "X={x}"
+        );
+        assert_eq!(
+            pt_and_menace(&runner, ally),
+            (power, Some(2), true),
+            "X={x}"
+        );
+        assert_eq!(pt_and_menace(&runner, enemy), (Some(2), Some(2), false));
         let mut left = p0_tokens(runner.state(), "Food");
         left.sort();
         assert_eq!(left, foods[x..], "exactly the chosen Foods are sacrificed");
@@ -1853,8 +1875,8 @@ fn frugivore_sacrifice_x_foods_pumps_by_x_and_grants_menace() {
         // CR 514.2: "until end of turn" ends in the cleanup step.
         runner.advance_to_upkeep();
         assert_eq!(runner.state().phase, Phase::Upkeep);
-        assert_eq!(power_and_menace(&runner, source), (Some(2), false));
-        assert_eq!(power_and_menace(&runner, ally), (Some(2), false));
+        assert_eq!(pt_and_menace(&runner, source), (Some(2), Some(4), false));
+        assert_eq!(pt_and_menace(&runner, ally), (Some(2), Some(2), false));
     }
 }
 
@@ -1868,11 +1890,11 @@ fn frugivore_sacrifice_zero_foods_without_a_food() {
         .id();
     black_mana(&mut scenario);
     let mut runner = scenario.build();
-    assert_eq!(power_and_menace(&runner, source), (Some(2), false));
+    assert_eq!(pt_and_menace(&runner, source), (Some(2), Some(4), false));
     let choices = activate_sacrifice_x_foods(&mut runner, source);
     assert!(choices.is_empty(), "no Food is on the battlefield");
     sacrifice_foods_and_resolve(&mut runner, &[]);
-    assert_eq!(power_and_menace(&runner, source), (Some(2), true));
+    assert_eq!(pt_and_menace(&runner, source), (Some(2), Some(4), true));
 }
 
 /// CR 701.21a (rulings: "If an effect refers to a Food, it means any Food artifact, not
@@ -1917,5 +1939,5 @@ fn frugivore_sacrifices_any_food_artifact_its_controller_controls_once_each() {
     assert!(!battlefield.contains(&gingerbrute) && !battlefield.contains(&token));
     assert!(battlefield.contains(&sol_ring) && battlefield.contains(&theirs));
     assert_eq!(runner.state().objects[&gingerbrute].zone, Zone::Graveyard);
-    assert_eq!(power_and_menace(&runner, source), (Some(4), true));
+    assert_eq!(pt_and_menace(&runner, source), (Some(4), Some(4), true));
 }

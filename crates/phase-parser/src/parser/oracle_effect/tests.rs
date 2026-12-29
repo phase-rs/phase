@@ -109525,22 +109525,50 @@ fn insatiable_frugivore_repeats_on_a_directive_gated_by_if_you_do() {
 /// `repeat_process_unverified_gate` gap: no directive and no loop.
 ///
 /// Primal Surge is verbatim. The other rows are synthetic grammar probes (nearest
-/// printed card: Insatiable Frugivore), one per conjunct of
-/// `is_performed_gate_antecedent_for_repeat`: a mandatory instruction, a targeted
-/// exile, and a zero-minimum pick.
+/// printed card: Insatiable Frugivore). Each differs from the admitted control ("You
+/// may exile a card from your graveyard.") in one of these conjuncts of
+/// `is_performed_gate_antecedent_for_repeat`: the instruction is optional, its choice
+/// is made on resolution, and its minimum is not zero.
 #[test]
 fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
     type Antecedent = fn(&AbilityDefinition) -> bool;
-    fn optional_exile(def: &AbilityDefinition) -> bool {
-        def.optional
-            && matches!(
-                *def.effect,
-                Effect::ChangeZone {
-                    destination: Zone::Exile,
-                    ..
-                }
-            )
+    /// An exile with the admitted effect shape and exactly these other properties.
+    fn is_exile(
+        def: &AbilityDefinition,
+        optional: bool,
+        timing: TargetChoiceTiming,
+        min: Option<QuantityExpr>,
+    ) -> bool {
+        matches!(
+            *def.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                up_to: false,
+                target: TargetFilter::Typed(_),
+                ..
+            }
+        ) && def.optional == optional
+            && def.target_choice_timing == timing
+            && def.multi_target.as_ref().map(|spec| &spec.min) == min.as_ref()
     }
+
+    let control = parse_effect_chain(
+        "You may exile a card from your graveyard. If you do, repeat this process.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        is_exile(&control, true, TargetChoiceTiming::Resolution, None),
+        "{control:?}"
+    );
+    let effects = collect_chain_effects(&control);
+    assert_eq!(effects.len(), 2, "{control:?}");
+    assert!(effects[1].is_repeat_directive(), "{control:?}");
+    assert_eq!(
+        control.repeat_until,
+        Some(repeat_directive_loop()),
+        "{control:?}"
+    );
+
     let rows: [(&str, usize, Antecedent); 4] = [
         (
             "Exile the top card of your library. If it's a permanent card, you may put it onto the battlefield. If you do, repeat this process.",
@@ -109556,18 +109584,27 @@ fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
                     )
             },
         ),
-        ("Draw a card. If you do, repeat this process.", 0, |def| {
-            !def.optional && matches!(*def.effect, Effect::Draw { .. })
-        }),
+        (
+            "Exile a card from your graveyard. If you do, repeat this process.",
+            0,
+            |def| is_exile(def, false, TargetChoiceTiming::Resolution, None),
+        ),
         (
             "You may exile target card from your graveyard. If you do, repeat this process.",
             0,
-            optional_exile,
+            |def| is_exile(def, true, TargetChoiceTiming::Stack, None),
         ),
         (
             "You may exile any number of cards from your graveyard. If you do, repeat this process.",
             0,
-            optional_exile,
+            |def| {
+                is_exile(
+                    def,
+                    true,
+                    TargetChoiceTiming::Resolution,
+                    Some(QuantityExpr::Fixed { value: 0 }),
+                )
+            },
         ),
     ];
     for (text, antecedent_index, is_antecedent) in rows {
