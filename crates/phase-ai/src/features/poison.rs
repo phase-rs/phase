@@ -266,6 +266,7 @@ fn scope_reaches_only_opponents(scope: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. } => false,

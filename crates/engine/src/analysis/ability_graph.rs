@@ -720,6 +720,7 @@ fn scoped_players(scope: &PlayerFilter) -> Option<&'static [PlayerId]> {
         | PlayerFilter::PlayerAttribute { .. }
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::AnyOf { .. }
         | PlayerFilter::TargetPlayer

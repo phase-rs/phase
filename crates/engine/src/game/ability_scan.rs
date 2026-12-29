@@ -7241,6 +7241,9 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
 fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
     match x {
         PlayerFilter::Controller => Axes::NONE,
+        // CR 108.3: ownership is fixed for the game, so the source-object
+        // owner read is not a loop-pumped resource on any axis.
+        PlayerFilter::SourceOwner => Axes::NONE,
         PlayerFilter::Opponent => Axes::NONE,
         PlayerFilter::DefendingPlayer => Axes::NONE,
         PlayerFilter::OpponentLostLife => Axes {

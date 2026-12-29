@@ -57105,16 +57105,16 @@ fn give_control_declared_recipients_keep_verbatim_shape() {
     }
 }
 
-/// CR 115.1c + #8057/F2, SHAPE: Crown of Doom's "Target player other than
-/// this artifact's owner" subject fails closed to `Effect::Unimplemented`
-/// (no player-scoped counterpart to `FilterProp::Another` exists, so the
-/// exclusion is inexpressible — the parser must not report a bare `Player`
-/// recipient as fully supported). Full verbatim MTGJSON Oracle text; the
-/// {2} activated ability is `abilities[0]`, the attack trigger stays a
-/// `Pump` (intact). Reach-guard: Donate's bare "Target player" still lowers
-/// to `GiveControl` (the guard fires on the exclusion, not the player shape).
+/// CR 115.1c + CR 108.3 + #1142, SHAPE: Crown of Doom's "Target player other
+/// than this artifact's owner" subject lowers to `Effect::GiveControl` with a
+/// declared `PlayerMatching { AllExcept { SourceOwner } }` recipient (the
+/// parser's `parse_target` owner-exclusion arm) and a `SelfRef` object. Full
+/// verbatim MTGJSON Oracle text; the {2} activated ability is `abilities[0]`,
+/// the attack trigger stays a `Pump` (intact). Reach-guard: Donate's bare
+/// "Target player" still lowers to `GiveControl` (the exclusion arm fires on
+/// the "other than ~'s owner" suffix, not the player shape).
 #[test]
-fn give_control_player_exclusion_subject_fails_closed_shape() {
+fn give_control_player_exclusion_subject_supported_shape() {
     let none: Vec<String> = vec![];
     let artifact = vec!["Artifact".to_string()];
     let sorcery = vec!["Sorcery".to_string()];
@@ -57128,10 +57128,23 @@ fn give_control_player_exclusion_subject_fails_closed_shape() {
         &none,
     );
     assert!(
-        matches!(&*crown.abilities[0].effect, Effect::Unimplemented { .. }),
-        "Crown's exclusion subject fails closed, got {:?}",
+        matches!(
+            &*crown.abilities[0].effect,
+            Effect::GiveControl {
+                target: TargetFilter::SelfRef,
+                recipient: TargetFilter::PlayerMatching { .. },
+                ..
+            },
+        ),
+        "Crown lowers to GiveControl{{SelfRef, PlayerMatching}}, got {:?}",
         crown.abilities[0].effect
     );
+    if let Effect::GiveControl { recipient, .. } = &*crown.abilities[0].effect {
+        assert!(
+            crate::types::ability::is_declared_source_owner_exclusion_shape(recipient),
+            "Crown's recipient is the declared owner exclusion, got {recipient:?}",
+        );
+    }
     // The attack trigger is untouched by the subject guard.
     assert_eq!(crown.triggers.len(), 1, "Crown keeps its attack trigger");
     assert!(
@@ -88820,6 +88833,7 @@ fn player_filter_has_chosen_color(pf: &PlayerFilter) -> bool {
         | PlayerFilter::PlayerAttribute { .. }
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,

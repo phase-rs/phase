@@ -10702,6 +10702,7 @@ pub fn player_filter_contains(filter: &PlayerFilter, leaf: &dyn Fn(&TargetFilter
         | PlayerFilter::PlayerAttribute { .. }
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
@@ -11014,6 +11015,7 @@ pub fn player_filter_grammar_any(
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
@@ -11772,6 +11774,7 @@ pub fn rewrite_player_filter_props<C>(
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => {}
@@ -14434,6 +14437,7 @@ fn player_filter_has_unsupported_selected_ref(player: &PlayerFilter) -> bool {
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
         | PlayerFilter::VotedFor { .. }
+        | PlayerFilter::SourceOwner
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -17780,6 +17784,15 @@ pub enum PlayerFilter {
     /// player facing the choice is the owner of the targeted permanent named in
     /// the prior clause, not the ability controller.
     ParentObjectTargetOwner,
+    /// CR 108.3: the owner of the filter SOURCE object (not of an ability
+    /// target — unlike `ParentObjectTargetOwner`, this resolves with no
+    /// declared object target, so it works for abilities whose only target is
+    /// the excluded player itself). Read live from
+    /// `state.objects[source_id].owner`, falling back to last-known
+    /// information like `parent_target_owner` does. Powers the "target player
+    /// other than ~'s owner" class (Crown of Doom), where the activator must
+    /// choose anyone but the artifact's owner.
+    SourceOwner,
     /// CR 601.2a + CR 201.5a: the player who cast the granting object; lowered to
     /// `TargetFilter::SpecificPlayer` when the grant is latched.
     GrantingObjectCaster,
@@ -31349,6 +31362,29 @@ pub fn is_declared_opponent_recipient_shape(filter: &TargetFilter) -> bool {
     )
 }
 
+/// CR 115.1 + CR 108.3: whether `filter` is the declared "target player other
+/// than ~'s owner" recipient shape (`PlayerMatching { AllExcept {
+/// exclude: SourceOwner } }`, the Crown of Doom class).
+///
+/// Declared by construction: the only producer of an `AllExcept {
+/// SourceOwner }` recipient is the targeted arm in `parse_target` — untargeted
+/// "each player other than ..." scopes lower to per-player scopes, never to a
+/// `GiveControl` recipient, and no untargeted wording names the source's owner
+/// (corpus survey of "other than" + control-change wordings: only Crown of
+/// Doom). A future untargeted `SourceOwner`-exclusion producer must extend this
+/// predicate with its own declared-shape test, or the gate stays closed for it.
+pub fn is_declared_source_owner_exclusion_shape(filter: &TargetFilter) -> bool {
+    matches!(
+        filter,
+        TargetFilter::PlayerMatching { player }
+            if matches!(
+                player.as_ref(),
+                PlayerFilter::AllExcept { exclude, .. }
+                    if matches!(exclude.as_ref(), PlayerFilter::SourceOwner)
+            )
+    )
+}
+
 /// CR 115.1 + CR 601.2c: the `Effect::GiveControl` RECIPIENT filter that must be
 /// announced as its own target slot, or `None` when the recipient needs no
 /// announcement (an untargeted CR 115.10a population, a resolution-time choice,
@@ -31371,13 +31407,16 @@ pub fn is_declared_opponent_recipient_shape(filter: &TargetFilter) -> bool {
 /// target announcement, so positional parity across the slot, assign,
 /// validate, and retarget arms is what keeps targets[0] the recipient.
 ///
-/// Fires only for `Player` ("target player", the Donate class) and the
+/// Fires only for `Player` ("target player", the Donate class), the
 /// typeless+propertyless `Typed{controller: Some(Opponent)}` ("target
-/// opponent", the Harmless Offering class). Bare `TargetFilter::Opponent`
+/// opponent", the Harmless Offering class), and the declared source-owner
+/// exclusion (`PlayerMatching{ AllExcept{ SourceOwner } }`, "target player
+/// other than ~'s owner", the Crown of Doom class —
+/// `is_declared_source_owner_exclusion_shape`). Bare `TargetFilter::Opponent`
 /// ("an opponent", Vislor/Khârn post-normalization) and every other shape —
-/// `ChoiceAssignment`, `ScopedPlayer`, `Triggering*`, `PlayerMatching`,
-/// `Neighbor`, `SpecificPlayer`, `ParentTarget*`, `DefendingPlayer` — resolve
-/// at resolution time and claim no slot.
+/// `ChoiceAssignment`, `ScopedPlayer`, `Triggering*`, other `PlayerMatching`
+/// shapes, `Neighbor`, `SpecificPlayer`, `ParentTarget*`, `DefendingPlayer` —
+/// resolve at resolution time and claim no slot.
 ///
 /// Named neighbor, distinguished: `payer_is_declared_target` below shares the
 /// `Typed{typeless,propertyless,None|Opponent}` structural shape test, but
@@ -31398,6 +31437,10 @@ pub fn give_control_recipient_slot_filter(effect: &Effect) -> Option<&TargetFilt
             recipient: recipient @ TargetFilter::Typed(_),
             ..
         } if is_declared_opponent_recipient_shape(recipient) => Some(recipient),
+        Effect::GiveControl {
+            recipient: recipient @ TargetFilter::PlayerMatching { .. },
+            ..
+        } if is_declared_source_owner_exclusion_shape(recipient) => Some(recipient),
         _ => None,
     }
 }
@@ -31429,6 +31472,14 @@ mod give_control_recipient_slot_authority_tests {
         assert_eq!(gate(TargetFilter::Player), Some(TargetFilter::Player));
         let opponent = untyped(Some(ControllerRef::Opponent));
         assert_eq!(gate(opponent.clone()), Some(opponent));
+        // CR 115.1 + CR 108.3: "target player other than ~'s owner".
+        let exclusion = TargetFilter::PlayerMatching {
+            player: Box::new(PlayerFilter::AllExcept {
+                exclude: Box::new(PlayerFilter::SourceOwner),
+                relation: PlayerRelation::All,
+            }),
+        };
+        assert_eq!(gate(exclusion.clone()), Some(exclusion));
     }
 
     /// CR 115.10a + CR 608.2d: untargeted, chosen, scoped, event-context, and
@@ -32614,6 +32665,7 @@ fn quantity_ref_recipient_read_with(
             | PlayerFilter::ParentObjectTargetController
             | PlayerFilter::ChosenPlayer { .. }
             | PlayerFilter::ParentObjectTargetOwner
+            | PlayerFilter::SourceOwner
             | PlayerFilter::TargetPlayer
             | PlayerFilter::DeclaredPlayers { .. }
             | PlayerFilter::GrantingObjectCaster

@@ -23446,6 +23446,10 @@ pub(crate) fn player_filter_binding_diverges(player: &PlayerFilter, reader: Bind
         // CR 109.5 + CR 102.3: controller-derived seats, global player state,
         // and per-turn history every reader reads the same way.
         PlayerFilter::Controller
+        // CR 108.3 + CR 400.7: the source object is carried by the
+        // `TriggerSourceContext` on both legs, so the owner read binds
+        // the same state at fire time and at resolution.
+        | PlayerFilter::SourceOwner
         | PlayerFilter::Opponent
         | PlayerFilter::All
         | PlayerFilter::HasLostTheGame
@@ -27227,6 +27231,11 @@ fn evaluate_trigger_condition_with_source(
             PlayerFilter::TriggeringSourceController => trigger_event
                 .and_then(|e| crate::game::targeting::event_referent_controller(state, e))
                 .is_some_and(|p| super::players::is_turn_player(state, p)),
+            // CR 603.4 + CR 102.1 + CR 108.3: "if it's the source-owner's
+            // turn" — the trigger source's owner is the active player.
+            PlayerFilter::SourceOwner => source_context
+                .map(|source| source.lki.owner)
+                .is_some_and(|owner| super::players::is_turn_player(state, owner)),
             // Set-valued / action-result / no-turn-binding variants: no natural
             // "whose turn" semantic. Fail-closed.
             PlayerFilter::DefendingPlayer

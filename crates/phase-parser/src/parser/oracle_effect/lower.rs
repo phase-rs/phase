@@ -9700,6 +9700,7 @@ fn strip_performed_action_this_way_clause(
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
+        | PlayerFilter::SourceOwner
         | PlayerFilter::TrackedSetPossessor { .. } => return None,
     };
     let (remainder, action) =

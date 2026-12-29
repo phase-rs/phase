@@ -270,6 +270,23 @@ pub(crate) fn players_for_filter(
         PlayerFilter::ParentObjectTargetOwner => parent_object_target_owner_player(state, ability)
             .into_iter()
             .collect(),
+        // CR 108.3: the owner of the filter SOURCE object — unlike the
+        // parent-target anchor above, this needs no ability.targets, so it
+        // resolves directly (live owner, last-known fallback) and never
+        // reaches the required-owner guard. Only names live players.
+        PlayerFilter::SourceOwner => state
+            .objects
+            .get(&ability.source_id)
+            .map(|obj| obj.owner)
+            .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner))
+            .filter(|pid| {
+                state
+                    .players
+                    .iter()
+                    .any(|player| player.id == *pid && !player.is_eliminated)
+            })
+            .into_iter()
+            .collect(),
         // CR 201.5a: an unlatched caster names nobody.
         PlayerFilter::GrantingObjectCaster => Vec::new(),
         // CR 102.1 + CR 608.2c: the union of the members, each resolved by its

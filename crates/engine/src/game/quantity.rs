@@ -12241,6 +12241,7 @@ pub(crate) fn player_count_matching_ids(
                     // to a single anchored player, not a counted set).
                     PlayerFilter::ParentObjectTargetController
                     | PlayerFilter::ParentObjectTargetOwner
+                    | PlayerFilter::SourceOwner
                     | PlayerFilter::TargetPlayer
                     | PlayerFilter::DeclaredPlayers { .. }
                     | PlayerFilter::GrantingObjectCaster

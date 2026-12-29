@@ -542,6 +542,7 @@ pub(crate) fn player_scope_reads_trigger_event(scope: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
@@ -795,6 +796,17 @@ pub(crate) fn matches_player_scope_in_trigger_context(
                     // `ability_utils::parent_target_owner`. Resolved in
                     // `choose_one_of::choosing_players`; unreachable here.
                     PlayerFilter::ParentObjectTargetOwner => false,
+                    // CR 108.3: the SOURCE object's owner — unlike the
+                    // parent-target anchors above, this needs no
+                    // `ability.targets`, so it resolves right here: live
+                    // owner, falling back to last-known information exactly
+                    // like `parent_target_owner` does.
+                    PlayerFilter::SourceOwner => state
+                        .objects
+                        .get(&source_id)
+                        .map(|obj| obj.owner)
+                        .or_else(|| state.lki_cache.get(&source_id).map(|lki| lki.owner))
+                        .is_some_and(|owner| owner == p.id),
                     // CR 201.5a: an unlatched caster names nobody.
                     PlayerFilter::GrantingObjectCaster => false,
                     // CR 109.4 + CR 109.5: "each [player class] who controls
@@ -16688,6 +16700,7 @@ fn scope_keeps_scoped_whole_hand_shuffle_local(scope: &PlayerFilter) -> bool {
     match scope {
         // Plain relations and whole-table scopes.
         PlayerFilter::Controller
+        | PlayerFilter::SourceOwner
         | PlayerFilter::Opponent
         | PlayerFilter::All
         // Event-context and trigger anchors.
@@ -20483,6 +20496,7 @@ fn player_filter_references_tracked_set(filter: &PlayerFilter) -> bool {
         | PlayerFilter::VotedFor { .. }
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
@@ -43356,6 +43370,17 @@ fn scoped_player_matches_filter(
         PlayerFilter::AnyOf { filters } => filters
             .iter()
             .any(|f| scoped_player_matches_filter(state, ability, candidate, f)),
+        // CR 108.3: the SOURCE object's owner — read live from the
+        // ability's source, falling back to last-known information.
+        // Unlike the parent-target anchors below, this needs no
+        // ability.targets, so it resolves here instead of failing
+        // closed. Uses the source object, never the rebound controller.
+        PlayerFilter::SourceOwner => state
+            .objects
+            .get(&ability.source_id)
+            .map(|obj| obj.owner)
+            .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner))
+            .is_some_and(|owner| owner == candidate),
         PlayerFilter::OpponentLostLife => {
             crate::game::players::is_opponent(state, controller, candidate)
                 && state

@@ -1775,6 +1775,43 @@ fn parse_target_with_referent<'a>(
         .parse(after_target)
         {
             let after_player_orig = &text[lower.len() - after_player.len()..];
+            // CR 115.1 + CR 108.3: "target player other than ~'s owner" —
+            // the source-owner EXCLUSION is load-bearing at announcement
+            // (Crown of Doom: the activator must choose anyone but the
+            // artifact's owner), so it is modelled in full as a
+            // `PlayerMatching { AllExcept { SourceOwner } }` recipient, not
+            // discarded into a bare `Player`. Runs before the coordination
+            // tail and the `who`-clause hook below: neither consumes an
+            // "other than" suffix, and no corpus wording coordinates or
+            // relativizes past the exclusion (corpus survey of "other than"
+            // + control-change wordings: only Crown of Doom). Only the
+            // `Player` head qualifies — "opponent" heads never print this
+            // suffix, and firing on them would widen the gate's reach.
+            if matches!(player_filter, TargetFilter::Player) {
+                if let Ok((after_exclusion, _)) = preceded(
+                    tag::<_, _, OracleError<'_>>(" other than "),
+                    terminated(
+                        alt((tag("~'s owner"), tag("~\u{2019}s owner"))),
+                        peek(alt((
+                            value((), eof),
+                            value((), satisfy(|c: char| !c.is_alphanumeric())),
+                        ))),
+                    ),
+                )
+                .parse(after_player_orig)
+                {
+                    return (
+                        TargetFilter::PlayerMatching {
+                            player: Box::new(PlayerFilter::AllExcept {
+                                exclude: Box::new(PlayerFilter::SourceOwner),
+                                relation: PlayerRelation::All,
+                            }),
+                        },
+                        after_exclusion,
+                        syntax,
+                    );
+                }
+            }
             let (combined, rest, _) =
                 parse_coordinated_target_tail(player_filter.clone(), after_player_orig, ctx);
             if rest.len() != after_player_orig.len() {

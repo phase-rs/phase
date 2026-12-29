@@ -19327,6 +19327,7 @@ fn player_filter_reads_chain_local_result(filter: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
@@ -41551,10 +41552,30 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
             } else {
                 subject_filter
             };
-            *effect = Effect::GiveControl {
-                target: target.clone(),
-                recipient,
+            // CR 115.1c + CR 108.3: "Target player ... gains control of it"
+            // — "it" is an OBJECT anaphor, but the only chain antecedent is
+            // the player recipient, so the object parser fell back to
+            // `ParentTarget`. A `GiveControl` of a player is incoherent
+            // (control of a player is a different effect); the only coherent
+            // object is the source itself (Crown of Doom: "gains control of
+            // it" is the artifact). Remap to `SelfRef` here, at the same
+            // rewrite that installs the recipient, so no other `ParentTarget`
+            // producer is touched. Gated on a DECLARED player-shaped subject
+            // (`subject.target` set, the same declared/untargeted split the
+            // recipient arm above uses): a resolution-time choice ("that
+            // opponent gains control of that creature", the compound-choice
+            // gamble) keeps its `ParentTarget` — the chosen creature — while
+            // an announcement target has no object for `ParentTarget` to
+            // name. Object-subject fallbacks likewise keep their meaning.
+            let target = if *target == TargetFilter::ParentTarget
+                && subject.target.is_some()
+                && recipient.is_player_scope()
+            {
+                TargetFilter::SelfRef
+            } else {
+                target.clone()
             };
+            *effect = Effect::GiveControl { target, recipient };
         }
         // Object-targeting effects: inject subject filter only when the sentinel
         // is `TargetFilter::Any` (not Controller — these target objects, not players).
