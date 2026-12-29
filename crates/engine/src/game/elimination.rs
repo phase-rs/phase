@@ -3339,7 +3339,8 @@ pub(super) fn reverse_unpayable_cast(
             leaver,
             crate::types::actions::GameAction::Concede { player_id: leaver },
         )?;
-        super::engine_casting::cancel_pending_cast(state, caster, pending_cast, events)
+        super::engine_casting::prefer_whole_cast_inverse(state);
+        super::engine_casting::reverse_pending_cast(state, caster, pending_cast, events)
     })
     .unwrap_or_else(|error| {
         // The payment stays paused, with its choice still open.
@@ -3813,6 +3814,17 @@ fn abandon_pending_zone_change_member_for_player_left(
         .resolution_stack
         .visit_active_zone_change_owners_mut(|owner| match owner {
             ZoneChangeOwnerMut::Batch(pending) => {
+                // CR 800.4a: a deferred remainder is not among the kept
+                // requests. Retire the departing card from both tails.
+                if let Some(crate::types::game_state::BatchCompletion::RevealRestPile {
+                    rest_cards,
+                    clear_markers,
+                    ..
+                }) = &mut pending.completion
+                {
+                    rest_cards.retain(|id| *id != identity.object_id);
+                    clear_markers.retain(|id| *id != identity.object_id);
+                }
                 pending.remaining.retain(|id| *id != identity.object_id);
                 pending
                     .requests

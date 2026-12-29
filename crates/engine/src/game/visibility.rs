@@ -6808,6 +6808,7 @@ fn redact_pending_cast_payment(
     selection_is_private: &impl Fn(ObjectId) -> bool,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
+    pending.unpaid_spell_costs.clear();
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
     // CR 400.2 + CR 402.3: a hand card held for a deferred exile cost stays
@@ -11928,6 +11929,7 @@ mod tests {
             origin_zone: crate::types::zones::Zone::Hand,
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
+            unpaid_spell_costs: Default::default(),
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
@@ -12419,6 +12421,7 @@ mod tests {
         state.liminal_entries.insert(
             entry_ref,
             crate::types::game_state::LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -15759,6 +15762,7 @@ mod tests {
         state.liminal_entries.insert(
             ObjectId(900),
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(TokenProjection::materialize(
