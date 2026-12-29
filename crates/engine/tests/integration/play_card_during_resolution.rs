@@ -147,6 +147,12 @@ struct Drive {
     /// The source of the stack entry being resolved (popped off the stack into
     /// `resolving_stack_entry`) when the target prompt was answered.
     resolving_source_at_target: Option<ObjectId>,
+    /// An `EffectZoneChoice` pick opened during the drive (the migrated
+    /// during-resolution offer: the optional accept is followed by a pick
+    /// from the linked-exile pool, CR 608.2c offer-with-decline).
+    zone_pick_seen: bool,
+    /// The offered cards at that pick.
+    zone_pick_cards: Vec<ObjectId>,
     /// A `ModalFaceChoice` prompt opened during the drive.
     face_choice_seen: bool,
     /// The face-election actions (`ChooseModalFace` / `CancelCast`) the engine
@@ -166,9 +172,10 @@ enum FaceAnswer {
 }
 
 /// Pass priority until the stack is empty, answering the optional offer with
-/// `accept`, a target prompt with `target`, a replacement choice with its
-/// non-decline candidate, and a named choice with its first option. A face
-/// prompt is unexpected.
+/// `accept`, a zone pick with the watched card (or no pick when declining),
+/// a target prompt with `target`, a replacement choice with its non-decline
+/// candidate, and a named choice with its first option. A face prompt is
+/// unexpected.
 fn settle(
     runner: &mut GameRunner,
     watched: ObjectId,
@@ -214,6 +221,22 @@ fn settle_answering_face(
                     .expect("answering the offer");
                 drive.zone_after_decision = runner.state().objects.get(&watched).map(|o| o.zone);
                 result
+            }
+            WaitingFor::EffectZoneChoice { cards, .. } => {
+                drive.zone_pick_seen = true;
+                drive.zone_pick_cards = cards.clone();
+                let pick = if accept {
+                    assert!(
+                        cards.contains(&watched),
+                        "the watched card must be among the offered cards, got {cards:?}"
+                    );
+                    vec![watched]
+                } else {
+                    vec![]
+                };
+                runner
+                    .act(GameAction::SelectCards { cards: pick })
+                    .expect("answering the zone pick")
             }
             WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
                 drive.target_prompt_seen = true;
@@ -1874,8 +1897,10 @@ fn smugglers_buggy_with_nothing_hidden_offers_no_cast_and_stays() {
 
 /// R23 — CR 607.2a + CR 608.2g + CR 608.2c: with a card hidden under its
 /// Hideaway link, Smuggler's Buggy's combat-damage trigger offers the cast;
-/// accepting casts the hidden spell during the resolution and the "If you do"
-/// rider returns the Buggy to its owner's hand.
+/// accept+pick (the reviewed plan-r8 migration: the pre-migration auto-cast
+/// is an offer-with-decline, CR 608.2c) casts the hidden spell during the
+/// resolution and the "If you do" rider returns the Buggy to its owner's
+/// hand.
 #[test]
 fn smugglers_buggy_casts_its_hidden_card_and_returns() {
     let (mut runner, buggy, hidden) = buggy_board(true);
@@ -1888,6 +1913,15 @@ fn smugglers_buggy_casts_its_hidden_card_and_returns() {
     );
     let drive = settle(&mut runner, hidden, true, None);
     assert!(drive.offered, "the live linked card is offered");
+    assert!(
+        drive.zone_pick_seen,
+        "CR 608.2c: the accept opens a pick from the linked-exile pool"
+    );
+    assert_eq!(
+        drive.zone_pick_cards,
+        vec![hidden],
+        "the offer names exactly the hidden card"
+    );
     let state = runner.state();
     assert_eq!(
         state.objects[&hidden].zone,
