@@ -808,7 +808,7 @@ fn discard_cast(code: &str) -> (GameRunner, ObjectId, ObjectId) {
     (runner, spell, fodder)
 }
 
-fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId) {
+fn announce_bitter_triumph(runner: &mut GameRunner, spell: ObjectId) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -821,11 +821,15 @@ fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId) {
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::OptionalCostChoice { .. }
+            WaitingFor::OptionalCostChoice { player: P0, .. }
         ),
         "reach: the additional cost is offered, got {:?}",
         runner.state().waiting_for
     );
+}
+
+fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId) {
+    announce_bitter_triumph(runner, spell);
     runner
         .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("choose to discard");
@@ -836,6 +840,35 @@ fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId) {
         "reach: the cast waits at mana payment, got {:?}",
         runner.state().waiting_for
     );
+}
+
+/// CR 119.4 + CR 734.1: paying life for Bitter Triumph loses life, but cancelling
+/// the cast reverses the payment. The running record must also forget that loss.
+#[test]
+fn cancelling_a_life_paid_cast_restores_the_running_loss_notes() {
+    let (mut runner, spell, _) = discard_cast("STAA");
+    let before = runner.state().loss_notes.get().clone();
+    let life_before = runner.life(P0);
+    announce_bitter_triumph(&mut runner, spell);
+    runner
+        .act(GameAction::DecideOptionalCost { index: 1 })
+        .expect("pay 3 life instead of discarding");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    assert_eq!(runner.life(P0), life_before - 3);
+    assert_ne!(runner.state().loss_notes.get(), &before, "payment noted");
+
+    runner.act(GameAction::CancelCast).expect("cancel the cast");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
+    assert_eq!(runner.life(P0), life_before);
+    assert_eq!(runner.state().loss_notes.get(), &before);
 }
 
 /// CR 734.1: a cost that moves a printed card (an ordinary move, not a concealment) is

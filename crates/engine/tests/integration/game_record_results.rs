@@ -6303,6 +6303,84 @@ fn lightning_rig_crew_names_both_opponents_it_kills_at_once() {
     }
 }
 
+/// CR 113.7a + CR 608.2h: the Crew's ability resolves independently of its source.
+/// Slip Out the Back phases the Crew out without changing zones or control (CR 702.26d).
+#[test]
+fn a_phased_out_lightning_rig_crew_names_its_lethal_hit() {
+    let mut scenario = duel();
+    let crew = on_board(&mut scenario, P0, "Lightning-Rig Crew");
+    let slip = in_hand(&mut scenario, P1, "Slip Out the Back");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 1);
+
+    ping(&mut runner, crew);
+    assert!(runner.state().objects[&crew].tapped);
+    ready(&mut runner, P1, &[BLUE]);
+    runner.cast(slip).target_object(crew).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&slip].zone, Zone::Graveyard);
+    assert!(runner.state().objects[&crew].is_phased_out());
+    assert_eq!(runner.state().stack.len(), 1, "the Crew's ability waits");
+    assert_eq!(runner.life(P1), 1);
+
+    runner.resolve_top();
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert!(state.objects[&crew].is_phased_out());
+    assert_eq!(hit_amounts(state, crew, P1), [1]);
+    assert_eq!(departed_player(state, P1).life, Some(0));
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Lightning-Rig Crew", P0, BlowCause::Damage, 1, Some(P1))
+    );
+}
+
+/// CR 120.3f + CR 614.1a: Lich replaces the Crew's lifelink gain with draws.
+/// The first hit keeps its name, but the record doesn't reuse it across the draw.
+#[test]
+fn an_inline_lich_draw_leaves_the_crews_second_hit_unnamed() {
+    let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+    let crew = on_board(&mut scenario, P0, "Lightning-Rig Crew");
+    on_board(&mut scenario, P0, "Lich");
+    let courage = in_hand(&mut scenario, P0, "Unflinching Courage");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 0);
+    set_life(&mut runner, &[P1, P2], 1);
+    cast_at(
+        &mut runner,
+        P0,
+        courage,
+        &[GREEN, WHITE, ManaType::Colorless],
+        TargetRef::Object(crew),
+    );
+    assert_eq!(
+        runner.state().objects[&courage].attached_to,
+        Some(AttachTarget::Object(crew))
+    );
+    assert!(runner.state().objects[&crew].has_keyword(&Keyword::Lifelink));
+
+    ping(&mut runner, crew);
+    let hand_before = runner.state().players[0].hand.len();
+    // Only pass priority: no replacement choice or other prompt is answered.
+    runner.resolve_top();
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(state.players[0].hand.len(), hand_before + 2);
+    assert_eq!(runner.life(P0), 0);
+    // CR 120.3a + CR 704.5a: each opponent loses their last point of life.
+    for player in [P1, P2] {
+        assert_eq!(hit_amounts(state, crew, player), [1]);
+        let left = departed_player(state, player);
+        assert_eq!(left.life, Some(0));
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    }
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Lightning-Rig Crew", P0, BlowCause::Damage, 1, Some(P1))
+    );
+    assert_eq!(final_blow(state, P2), None);
+}
+
 /// Orcish Artillery's two damage clauses resolve on either side of the Lich's exile choice.
 /// The copy has the Artillery's name for the first clause. If its Aura leaves at the choice,
 /// the second clause can kill the controller after the creature has reverted to Grizzly Bears.
