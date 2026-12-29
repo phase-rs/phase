@@ -2204,6 +2204,104 @@ fn birthing_pod_is_taken_back_when_the_tombs_damage_is_doubled_first() {
     finishes(&mut runner);
 }
 
+/// CR 601.2g + CR 601.2h: Thrill of Possibility ({1}{R}, "As an additional cost to cast this
+/// spell, discard a card.") with its red mana from Battlefield Forge, which asks for an order.
+/// The discard is still owed while the question is open, and is paid once, after the mana.
+#[test]
+fn a_discard_is_paid_after_the_question() {
+    let mut scenario = table(2);
+    let forge = put(&mut scenario, P0, "Battlefield Forge");
+    let plains = put(&mut scenario, P0, "Plains");
+    let armor = put(&mut scenario, P0, "Urza's Armor");
+    put(&mut scenario, P0, "Furnace of Rath");
+    let bears = hold(&mut scenario, P0, "Grizzly Bears");
+    let island = hold(&mut scenario, P0, "Island");
+    let thrill = hold(&mut scenario, P0, "Thrill of Possibility");
+    let mut runner = scenario.build();
+    assert!(offered(&runner).contains(&thrill));
+    cast(&mut runner, thrill, CastPaymentMode::Auto, &[]);
+    assert_mana_payment(&runner, P0);
+    assert!(!tapped(&runner, forge));
+    tap(&mut runner, plains);
+    tap_forge_for_red(&mut runner, forge);
+    assert_asked_for_an_order(&runner, P0);
+    let both_in_hand = |runner: &GameRunner| {
+        [bears, island]
+            .iter()
+            .all(|&card| zone(runner, card) == Zone::Hand)
+    };
+    assert!(both_in_hand(&runner), "nothing is discarded yet");
+    let mut events = apply_first(&mut runner, P0, armor);
+    assert_mana_payment(&runner, P0);
+    assert!(both_in_hand(&runner), "nothing is discarded yet");
+    assert_eq!(pool(&runner, P0), 2);
+
+    events.extend(act(&mut runner, GameAction::PassPriority));
+    let WaitingFor::PayCost { choices, .. } = &runner.state().waiting_for else {
+        panic!("no discard is asked for: {:?}", runner.state().waiting_for);
+    };
+    assert!(choices.contains(&bears) && choices.contains(&island));
+    assert_eq!(times_cast(&events), 0, "P0 is still paying");
+    events.extend(act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![bears] },
+    ));
+    assert_priority(&runner, P0);
+    assert_eq!(times_cast(&events), 1);
+    let discarded: Vec<ObjectId> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::Discarded { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(discarded, [bears]);
+    assert_eq!(on_stack(&runner, "Thrill of Possibility"), 1);
+    assert_eq!((hand(&runner, P0), pool(&runner, P0)), (1, 0));
+    finishes(&mut runner);
+    assert_eq!(runner.life(P0), 20);
+}
+
+/// CR 601.2g + CR 734.1: P0 takes the spell back after the question. The Forge's ability is
+/// finished: its mana stays, and so does its damage, 1 → 2 → 1.
+fn take_a_spell_back_after_the_question(name: &str) {
+    let mut scenario = table(2);
+    let forge = put(&mut scenario, P0, "Battlefield Forge");
+    put(&mut scenario, P0, "Mountain");
+    put(&mut scenario, P0, "Urza's Armor");
+    let furnace = put(&mut scenario, P0, "Furnace of Rath");
+    hold(&mut scenario, P0, "Grizzly Bears");
+    let spell = hold(&mut scenario, P0, name);
+    let mut runner = scenario.build();
+    cast(&mut runner, spell, CastPaymentMode::Manual, &[]);
+    assert_mana_payment(&runner, P0);
+    tap_forge_for_red(&mut runner, forge);
+    apply_first(&mut runner, P0, furnace);
+    assert_mana_payment(&runner, P0);
+
+    act(&mut runner, GameAction::CancelCast);
+    assert_priority(&runner, P0);
+    assert_nothing_parked(&runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(zone(&runner, spell), Zone::Hand);
+    assert_eq!(hand(&runner, P0), 2);
+    assert!(tapped(&runner, forge));
+    assert_eq!(pool_of(&runner, P0, ManaType::Red), 1);
+    assert_eq!(runner.life(P0), 19);
+    finishes(&mut runner);
+}
+
+#[test]
+fn a_spell_is_taken_back_after_the_question() {
+    take_a_spell_back_after_the_question("Ash Zealot");
+}
+
+/// The discard of Thrill of Possibility is still owed when it is taken back.
+#[test]
+fn a_spell_that_owes_a_discard_is_taken_back_after_the_question() {
+    take_a_spell_back_after_the_question("Thrill of Possibility");
+}
+
 // ---------------------------------------------------------------------------
 // Sources an automatic payment leaves alone
 // ---------------------------------------------------------------------------
