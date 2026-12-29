@@ -7028,6 +7028,19 @@ fn visible_zone_change_card(
     }
 }
 
+pub(crate) fn zone_label(zone: Option<Zone>) -> &'static str {
+    match zone {
+        Some(Zone::Battlefield) => "battlefield",
+        Some(Zone::Hand) => "hand",
+        Some(Zone::Library) => "library",
+        Some(Zone::Graveyard) => "graveyard",
+        Some(Zone::Exile) => "exile",
+        Some(Zone::Stack) => "stack",
+        Some(Zone::Command) => "command",
+        None => "nowhere",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

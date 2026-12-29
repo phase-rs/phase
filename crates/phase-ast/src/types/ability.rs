@@ -1233,6 +1233,18 @@ pub enum ChooseFromZoneConstraint {
     MatchEachFilter { filters: Vec<TargetFilter> },
 }
 
+/// Which of a search's listed zones are searched.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum SearchZoneSelection {
+    /// CR 701.23a: Every listed zone ("your graveyard, hand, and library").
+    #[default]
+    EveryListed,
+    /// CR 608.2d: "and/or" lets the searcher choose which listed zones to search
+    /// while applying the effect.
+    AnyListed,
+}
+
 /// Selection constraint applied to multi-card library searches at the
 /// `WaitingFor::SearchChoice` step. Lives one abstraction up from `count` /
 /// `up_to` so the engine can reject illegal combinations and the AI can
@@ -28045,6 +28057,10 @@ pub enum Effect {
             skip_serializing_if = "is_default_search_zones"
         )]
         source_zones: Vec<Zone>,
+        /// CR 608.2d: "and/or" offers the searcher a choice among `source_zones`;
+        /// "and" searches all of them.
+        #[serde(default, skip_serializing_if = "is_default_search_zone_selection")]
+        zone_selection: SearchZoneSelection,
         /// What cards can be found.
         filter: TargetFilter,
         /// How many cards to find (usually 1). `QuantityExpr` so the count can be
@@ -33675,6 +33691,10 @@ fn default_search_zones() -> Vec<Zone> {
 /// only thing serialized into `card-data.json`.
 fn is_default_search_zones(zones: &[Zone]) -> bool {
     zones == [Zone::Library]
+}
+
+fn is_default_search_zone_selection(selection: &SearchZoneSelection) -> bool {
+    *selection == SearchZoneSelection::EveryListed
 }
 
 fn default_zone_hand() -> Zone {

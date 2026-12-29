@@ -432,7 +432,7 @@ fn compound_draws_keep_the_price() {
     payment(&r, P0, P0, source, "{1}", Value::Null);
 }
 
-// CR 707.2, 707.10f, 708.2: the copy enters as a nameless token.
+// CR 707.2 + CR 707.10f + CR 708.2: the copy enters as a nameless token.
 #[test]
 fn nameless_spell_copy_keeps_its_arrival_in_the_payment_offer() {
     let mut s = GameScenario::new();
