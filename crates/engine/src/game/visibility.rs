@@ -7594,6 +7594,7 @@ fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastReco
         has_x_in_cost: _,
         has_adventure: _,
         from_zone: _,
+        from_zone_owner: _,
         from_outside_game: _,
         cast_variant: _,
         was_kicked: _,
