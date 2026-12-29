@@ -1,4 +1,11 @@
-import { isDuelDeck, type DeckEntry, type DeckMap } from "../hooks/useDecks";
+import type { DeckEntry, DeckMap } from "../hooks/useDecks";
+
+/** MTGJSON product types sold as two decks meant to be played against each other. */
+const DUEL_DECK_TYPES: ReadonlySet<string> = new Set(["Duel Deck", "MTGO Duel Deck"]);
+
+export function isDuelDeck(deck: DeckEntry): boolean {
+  return DUEL_DECK_TYPES.has(deck.type);
+}
 
 /** One half of a Duel Decks product, with the id the precon catalog keys it by. */
 export interface DuelDeckHalf {
@@ -47,4 +54,23 @@ export function duelDeckMatchups(decks: DeckMap): DuelDeckMatchup[] {
         : [])
     .sort((a, b) =>
       (b.releaseDate ?? "").localeCompare(a.releaseDate ?? "") || a.code.localeCompare(b.code));
+}
+
+/**
+ * Name the product each Duel Deck was sold in, foreign-language printings included.
+ * "Elves" alone does not say which deck it was built to face, and the set code only does
+ * to a player who knows it. The name becomes part of saved deck names, so it stays the
+ * same in every UI language.
+ */
+export function withDuelDeckProducts(decks: DeckMap): DeckMap {
+  const products = new Map(
+    duelDeckMatchups(decks).map(({ code, halves }) =>
+      [code, halves.map(({ deck }) => deck.name).join(" vs. ")] as const),
+  );
+  return Object.fromEntries(
+    Object.entries(decks).map(([deckId, deck]) => {
+      const product = isDuelDeck(deck) ? products.get(deck.code) : undefined;
+      return [deckId, product ? { ...deck, product } : deck];
+    }),
+  );
 }

@@ -12,9 +12,14 @@ import { withSavedDeckLibrary } from "./savedDeckTransaction";
 /** Prefix of the saved copy made when a precon is picked straight from a deck selector. */
 export const PRECON_DECK_PREFIX = "[Pre-built] ";
 
-/** A precon's name with its set code, the form the deck library and catalog list it under. */
-export function preconDisplayName(deck: Pick<DeckEntry, "name" | "code">): string {
-  return `${deck.name} (${deck.code})`;
+/** A precon's name, led by its product when it is one half of a pair: "Elves vs. Goblins - Elves". */
+export function preconTitle(deck: Pick<DeckEntry, "name" | "product">): string {
+  return deck.product ? `${deck.product} - ${deck.name}` : deck.name;
+}
+
+/** A precon's title with its set code, the form the deck library and catalog list it under. */
+export function preconDisplayName(deck: Pick<DeckEntry, "name" | "product" | "code">): string {
+  return `${preconTitle(deck)} (${deck.code})`;
 }
 
 export function preconDeckEntryToParsedDeck(deck: DeckEntry): ParsedDeck {

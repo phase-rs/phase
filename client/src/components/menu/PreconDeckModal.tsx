@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { preconFormat, useDecks, type DeckEntry } from "../../hooks/useDecks";
-import { preconDisplayName, preconExists, savePreconDeck } from "../../services/preconDecks";
+import { preconDisplayName, preconExists, preconTitle, savePreconDeck } from "../../services/preconDecks";
 import { attemptSavedDeckWrite, notifySavedDeckChanged } from "../../services/savedDeckWriteFailure";
 import { captureSavedDeck } from "../../constants/storage";
 import { menuButtonClass } from "./buttonStyles";
@@ -24,7 +24,7 @@ const ALL_TYPES = "All" as const;
 function matchesQuery(deck: DeckEntry, q: string): boolean {
   if (!q) return true;
   return (
-    deck.name.toLowerCase().includes(q) ||
+    preconTitle(deck).toLowerCase().includes(q) ||
     deck.code.toLowerCase().includes(q) ||
     deck.type.toLowerCase().includes(q)
   );
@@ -316,7 +316,7 @@ export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalPr
                         checked={checked}
                         onChange={() => toggleSelected(id)}
                         className="h-4 w-4 cursor-pointer accent-indigo-400"
-                        aria-label={t("precon.selectDeck", { name: deck.name })}
+                        aria-label={t("precon.selectDeck", { name: preconTitle(deck) })}
                       />
                     </label>
                     {/* Row body — single-import fast path. Multi-select users
@@ -326,7 +326,7 @@ export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalPr
                       className="flex flex-1 items-center justify-between gap-3 py-2 pr-4 text-left transition hover:bg-white/5"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-white">{deck.name}</div>
+                        <div className="truncate text-sm font-medium text-white">{preconTitle(deck)}</div>
                         <div className="truncate text-[11px] text-slate-500">
                           {deck.type}
                           {deck.releaseDate && <span> · {deck.releaseDate}</span>}

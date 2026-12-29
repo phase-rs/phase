@@ -412,7 +412,7 @@ const DeckTile = memo(function DeckTile({ deckName, isActive, compatibility, onC
           </div>
         )}
         <div className="flex items-center gap-2">
-          <p className="min-w-0 flex-1 truncate font-display text-[0.95rem] font-semibold tracking-[-0.01em] text-white">{displayName}</p>
+          <p className="line-clamp-3 min-w-0 flex-1 break-words font-display text-[0.95rem] font-semibold tracking-[-0.01em] text-white">{displayName}</p>
           {onEdit && (
             <button
               onClick={(e) => { e.stopPropagation(); onEdit(); }}

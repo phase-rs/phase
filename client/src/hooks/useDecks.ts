@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import type { GameFormat } from "../adapter/types";
+import { isDuelDeck, withDuelDeckProducts } from "../services/duelDecks";
 
 export interface DeckCardEntry {
   name: string;
@@ -11,6 +12,8 @@ export interface DeckEntry {
   code: string;
   name: string;
   type: string;
+  /** "Elves vs. Goblins", for a half of a two-deck product. Derived on load, not in the file. */
+  product?: string;
   releaseDate?: string;
   /** Share of mainboard+commander copies (counting duplicates) the engine
    *  can play right now, rounded to the nearest percent. 100 = fully
@@ -24,13 +27,6 @@ export interface DeckEntry {
 }
 
 export type DeckMap = Record<string, DeckEntry>;
-
-/** MTGJSON product types sold as two decks meant to be played against each other. */
-const DUEL_DECK_TYPES: ReadonlySet<string> = new Set(["Duel Deck", "MTGO Duel Deck"]);
-
-export function isDuelDeck(deck: DeckEntry): boolean {
-  return DUEL_DECK_TYPES.has(deck.type);
-}
 
 /**
  * The format a precon's product line is offered under, or `undefined` for a line
@@ -81,8 +77,8 @@ export function loadPreconDeckMap(): Promise<DeckMap | null> {
       if (!response.ok) return null;
       const data: unknown = await response.json();
       if (!isDeckMap(data)) return null;
-      cached = data;
-      return data;
+      cached = withDuelDeckProducts(data);
+      return cached;
     })()
       .catch(() => null);
     fetchPromise = pending;

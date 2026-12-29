@@ -552,7 +552,7 @@ export function GameSetupPage() {
                     )}
                   </div>
                   <div className="mt-3 flex items-center gap-2">
-                    <h3 className="min-w-0 flex-1 truncate text-base font-semibold text-white">
+                    <h3 className="line-clamp-4 min-w-0 flex-1 break-words text-base font-semibold text-white">
                       {activeDeckName}
                     </h3>
                     <button

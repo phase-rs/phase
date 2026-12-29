@@ -22,12 +22,12 @@ import { BUNDLED_CEDH_DECKS } from "../data/cedhDecks";
 import { CEDH_BRACKET } from "./cedhLock";
 import type { Feed, FeedDeck } from "../types/feed";
 import {
-  isDuelDeck,
   loadPreconDeckMap,
   preconFormat,
   type DeckEntry as PreconDeckEntry,
 } from "../hooks/useDecks";
 import type { ParsedDeck } from "./deckParser";
+import { isDuelDeck } from "./duelDecks";
 import { preconDeckEntryToParsedDeck, preconDisplayName } from "./preconDecks";
 
 export type DeckCatalogSource =

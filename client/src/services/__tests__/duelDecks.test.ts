@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { DeckEntry, DeckMap } from "../../hooks/useDecks";
-import { duelDeckMatchups } from "../duelDecks";
+import { duelDeckMatchups, withDuelDeckProducts } from "../duelDecks";
+import { preconDisplayName } from "../preconDecks";
 
 function half(name: string, code: string, card: string, overrides: Partial<DeckEntry> = {}): DeckEntry {
   return {
@@ -69,5 +70,29 @@ describe("duelDeckMatchups", () => {
       Eldrazi_DDP: half("Eldrazi", "DDP", "Swamp", at("2015-08-28")),
       Zendikar_DDP: half("Zendikar", "DDP", "Plains", at("2015-08-28")),
     })).toEqual([["Eldrazi", "Zendikar"], ["Elves", "Goblins"]]);
+  });
+});
+
+describe("withDuelDeckProducts", () => {
+  it("puts the matchup in each half's listed name and leaves every other deck's name alone", () => {
+    const named = withDuelDeckProducts({
+      Goblins_DD1: half("Goblins", "DD1", "Mountain"),
+      Elves_DD1: half("Elves", "DD1", "Forest"),
+      ChandraJapanese_DD2: half("Chandra Japanese", "DD2", "Mountain"),
+      Chandra_DD2: half("Chandra", "DD2", "Mountain"),
+      Jace_DD2: half("Jace", "DD2", "Island"),
+      Lonely_AAA: half("Lonely", "AAA", "Forest"),
+      Commander_DD1: half("Commander", "DD1", "Swamp", { type: "Commander Deck" }),
+    });
+
+    expect(Object.values(named).map(preconDisplayName)).toEqual([
+      "Elves vs. Goblins - Goblins (DD1)",
+      "Elves vs. Goblins - Elves (DD1)",
+      "Chandra vs. Jace - Chandra Japanese (DD2)",
+      "Chandra vs. Jace - Chandra (DD2)",
+      "Chandra vs. Jace - Jace (DD2)",
+      "Lonely (AAA)",
+      "Commander (DD1)",
+    ]);
   });
 });

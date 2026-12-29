@@ -73,4 +73,21 @@ describe("loadPreconDeckMap", () => {
     await expect(loadPreconDeckMap()).resolves.toEqual(validDeckMap());
     expect(fetchMock).toHaveBeenCalledTimes(10);
   });
+
+  it("names the product of a loaded Duel Deck", async () => {
+    const half = (name: string, card: string) => ({
+      code: "DD1",
+      name,
+      type: "Duel Deck",
+      coveragePct: 100,
+      mainBoard: [{ name: card, count: 60 }],
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      Elves_DD1: half("Elves", "Forest"),
+      Goblins_DD1: half("Goblins", "Mountain"),
+    }), { status: 200 })));
+    const { loadPreconDeckMap } = await loadDecksModule();
+
+    expect((await loadPreconDeckMap())?.Goblins_DD1.product).toBe("Elves vs. Goblins");
+  });
 });

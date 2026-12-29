@@ -38,6 +38,7 @@ const decks: DeckMap = {
   elves: {
     code: "DD1",
     name: "Elves",
+    product: "Elves vs. Goblins",
     type: "Duel Deck",
     releaseDate: "2007-11-16",
     coveragePct: 100,
@@ -75,6 +76,15 @@ afterEach(() => {
 });
 
 describe("PreconDeckModal", () => {
+  it("finds a Duel Deck by the deck it was built to face", async () => {
+    render(<PreconDeckModal open onClose={vi.fn()} onImported={vi.fn()} />);
+
+    await userEvent.type(screen.getByPlaceholderText(/Search by name/), "goblins");
+
+    expect(screen.getByRole("button", { name: /^Elves vs\. Goblins - Elves/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Aggro Deck/ })).not.toBeInTheDocument();
+  });
+
   it("lists Duel Decks beside Commander decks, and no product line the client does not offer", () => {
     render(<PreconDeckModal open onClose={vi.fn()} onImported={vi.fn()} />);
 

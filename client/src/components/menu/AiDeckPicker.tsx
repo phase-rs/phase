@@ -65,6 +65,7 @@ export function AiDeckPicker({
       fitContainer
       wrapperClassName={wrapperClassName}
       className={className}
+      labelClassName="line-clamp-4 break-words"
     />
   );
 }
