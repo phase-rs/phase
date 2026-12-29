@@ -451,6 +451,20 @@ fn authority_matrix() -> Value {
                 "crates/engine/src/types/game_state.rs:60769:_gamestate_partition_is_total:destructure"
             ]
         }));
+    // The snapshot's `transient_continuous_effects` row predates the loop
+    // comparison's rewrite of `UntilEndOfAddedCombat` entries on its own clone.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .iter_mut()
+        .find(|row| row["field"] == "transient_continuous_effects")
+        .expect("CR733 authority matrix must list transient_continuous_effects")
+        ["excluded_non_gamestate_site_ids"]
+        .as_array_mut()
+        .expect("the row's exclusions must be an array")
+        .push(serde_json::json!(
+            "crates/engine/src/types/game_state.rs:56455:normalize_for_loop_with_rank:clone:mut_method:iter_mut"
+        ));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal
