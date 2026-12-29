@@ -43242,7 +43242,9 @@ declare_game_state! {
     /// existed on the stack (`stack::record_departed_stack_spell`) — keyed by storage id,
     /// then the incarnation the spell had on the stack. Consulted by
     /// `targeting::triggering_spell` / `copy_spell::copy_source_entry` once a
-    /// spell-cast trigger's spell has left the stack. Cleared at step transitions by
+    /// spell-cast trigger's spell has left the stack, and by
+    /// `stack::stack_spell_casting_variant` while a countered spell's card is still
+    /// moving. Cleared at step transitions by
     /// `clear_departed_stack_records`, with its ability siblings
     /// `departed_activated_abilities` and `departed_triggered_abilities`.
     #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
