@@ -21055,6 +21055,7 @@ mod tests {
         let anchor_only = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(1),
@@ -21067,6 +21068,7 @@ mod tests {
         let anchor_and_selected = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![
                 TargetRef::Player(PlayerId(1)),
@@ -21133,6 +21135,7 @@ mod tests {
         let declared = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![
                 TargetRef::Player(PlayerId(2)),
@@ -21204,6 +21207,7 @@ mod tests {
         let declared = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![
                 TargetRef::Player(PlayerId(0)),
@@ -22541,6 +22545,7 @@ mod tests {
                         target_player: None,
                         selection_constraint: SearchSelectionConstraint::None,
                         split: None,
+                        zone_selection: Default::default(),
                         source_zones: vec![crate::types::zones::Zone::Library],
                     },
                 )
@@ -23807,6 +23812,7 @@ mod tests {
                 target_player: Some(TargetFilter::Player),
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![crate::types::zones::Zone::Library],
             },
             vec![],
@@ -29565,6 +29571,7 @@ mod tests {
                 )),
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
             },
             vec![],
