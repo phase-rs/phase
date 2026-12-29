@@ -3498,7 +3498,7 @@ fn parse_parameterized(name: &str, p: &str) -> Option<Keyword> {
                 map_res(digit1::<_, OracleError<'_>>, str::parse),
                 (parse_dash_separator, not(eof)),
             ))
-            .parse(p)
+            .parse(p.trim())
             .ok()?;
             Keyword::Impending {
                 cost: parse_keyword_mana_cost(cost_str)?,
@@ -3639,7 +3639,10 @@ impl FromStr for Keyword {
         }
 
         let name_lower = s.to_ascii_lowercase();
-        if let Some((name, param)) = name_lower.split_once(' ') {
+        if let Ok((param, name)) =
+            terminated(take_till::<_, _, OracleError<'_>>(|c| c == ' '), char(' '))
+                .parse(name_lower.as_str())
+        {
             // CR 702.41a, CR 702.56a, CR 702.176a: these keywords also have
             // space-separated spellings in grants or legacy plain strings.
             if name == "affinity"
@@ -6639,6 +6642,10 @@ mod tests {
         }
         assert_eq!(
             Keyword::from_str("Impending 5--{1}{B}"),
+            Keyword::from_str("Impending 5\u{2014}{1}{B}")
+        );
+        assert_eq!(
+            Keyword::from_str("Impending: 5\u{2014}{1}{B}"),
             Keyword::from_str("Impending 5\u{2014}{1}{B}")
         );
 
