@@ -13302,8 +13302,9 @@ card into your hand at the beginning of your next end step.";
     /// and permission stay unarmed. CR 500.4: the permission that lasts until
     /// the next untap step still ends there.
     ///
-    /// Opening untap expires the step and turn-start deadlines. The actual
-    /// turn transition arms both end-of-next-turn markers for cleanup.
+    /// Opening untap expires the other step and turn-start deadlines. The actual
+    /// turn transition ends the "until your next turn" restriction and arms both
+    /// end-of-next-turn markers for cleanup.
     #[test]
     fn an_added_untap_step_ends_and_arms_no_next_turn_duration() {
         let (mut added, foe, exiled) = next_turn_durations_board();
@@ -13353,7 +13354,7 @@ card into your hand at the beginning of your next end step.";
                 delayed_triggers: 0,
                 replacements: 0,
                 damage_replacements: 0,
-                next_turn_restrictions: 0,
+                next_turn_restrictions: 1,
                 end_of_next_turn_restriction: RestrictionExpiry::UntilEndOfNextTurnOf {
                     player: PlayerId(0),
                 },
@@ -13364,13 +13365,18 @@ card into your hand at the beginning of your next end step.";
             }
         );
 
-        let (mut turn_start, _, exiled) = next_turn_durations_board();
+        let (mut turn_start, foe, exiled) = next_turn_durations_board();
         turn_start.active_player = PlayerId(1);
         start_next_turn(&mut turn_start, &mut Vec::new());
         assert_eq!(
             turn_start.active_player,
             PlayerId(0),
             "reach guard: P0's next real turn began"
+        );
+        assert_eq!(
+            next_turn_durations(&turn_start, foe, exiled).next_turn_restrictions,
+            0,
+            "begin_next_turn ends the until-next-turn prohibition before untap"
         );
         let armed = turn_start
             .restrictions
@@ -14932,14 +14938,14 @@ card into your hand at the beginning of your next end step.";
     }
 
     #[test]
-    fn execute_untap_prunes_until_player_next_turn_restrictions() {
+    fn a_new_turn_prunes_until_player_next_turn_restrictions() {
         use crate::types::ability::{
             GameRestriction, ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope,
         };
         use crate::types::identifiers::{CardId, ObjectId};
 
         let mut state = GameState::new_two_player(42);
-        state.active_player = PlayerId(1);
+        state.active_player = PlayerId(0);
         let source = crate::game::zones::create_object(
             &mut state,
             CardId(1),
@@ -14965,9 +14971,9 @@ card into your hand at the beginning of your next end step.";
                 scope: None,
             });
 
-        let mut events = Vec::new();
-        execute_untap(&mut state, &mut events);
+        start_next_turn(&mut state, &mut Vec::new());
 
+        assert_eq!(state.active_player, PlayerId(1));
         assert_eq!(state.restrictions.len(), 1);
         assert!(matches!(
             state.restrictions[0],
