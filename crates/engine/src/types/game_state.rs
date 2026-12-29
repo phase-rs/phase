@@ -48,7 +48,7 @@ use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
 use super::card::{CardFace, PrintedCardRef, TokenImageRef};
 use super::card_printing::{DeckPrintingRecord, SharedPrinting};
-use super::card_type::{CoreType, Supertype};
+use super::card_type::{CardType, CoreType, Supertype};
 use super::counter::{CounterMatch, CounterType};
 use super::display_only::{
     reported_rules_projection, DisplayOnly, OmittedDisplayData, ReportedRulesProjection,
@@ -2654,6 +2654,10 @@ pub struct SpellCastRecord {
     /// pre-cast probes and the recorded cast agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_copy_source: Option<ObjectId>,
+    /// CR 106.3 + CR 601.2h: the distinct type lines of the sources whose mana was
+    /// spent to cast this spell, as each was then, or as it last existed if already gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mana_source_types: Vec<CardType>,
 }
 
 /// Snapshot of a land play's cast-capable origin for per-turn history queries.
@@ -2692,6 +2696,7 @@ impl Default for SpellCastRecord {
             spell_object_id: None,
             prepared_copy_source: None,
             linked_exile: Vec::new(),
+            mana_source_types: Vec::new(),
         }
     }
 }
@@ -90633,6 +90638,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             spell_object_id: None,
             prepared_copy_source: None,
             from_outside_game: false,
+            mana_source_types: Vec::new(),
         };
         let json = serde_json::to_string(&original).unwrap();
         let round_tripped: SpellCastRecord = serde_json::from_str(&json).unwrap();

@@ -7603,6 +7603,8 @@ fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastReco
         spell_object_id,
         // An id-only link kept as-is; stable-id tracking is out of scope.
         prepared_copy_source: _,
+        // Type lines with no id or name, public when the mana was spent.
+        mana_source_types: _,
     } = record;
     *name = HIDDEN_CARD_NAME.to_string();
     *spell_object_id = None;

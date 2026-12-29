@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "FilterProp gains CastWithManaFrom and SpellCastRecord gains mana_source_types; an older peer rejects the filter and forgets which spells were paid for with a Treasure"
+}

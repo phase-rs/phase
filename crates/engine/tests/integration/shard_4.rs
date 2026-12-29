@@ -780,6 +780,7 @@ mod radiant_strike;
 mod raffine_informant_departed_connive;
 mod rage_reflection_double_strike_grant;
 mod raggadragga_goreguts_boss;
+mod rain_of_riches_mana_source_ordinal;
 mod ral_crackling_wit_emblem_storm;
 mod rally_the_righteous_radiance_pump;
 mod random_discard_cost_replacement_resume;
