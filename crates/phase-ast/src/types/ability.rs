@@ -8057,9 +8057,10 @@ pub enum CombatRelationSubject {
     /// (She-Hulk, Wallbreaker; Spined Sliver). Unlike `ParentTarget`, which
     /// reads ANNOUNCED targets, this reads the UNANNOUNCED event narrowing, so
     /// it applies exactly where no target slot was opened. Yields nothing
-    /// outside a trigger resolution or for a non-block event; the subject is
-    /// pinned to its live battlefield incarnation (a departed subject's count
-    /// is moot — its sibling effect target is gone with it).
+    /// outside a trigger resolution or for a non-block event. The subject is
+    /// pinned to the incarnation the event stamped and answers from its last
+    /// known pairings once it left (CR 608.2h); only an event with no stamp pins
+    /// the live battlefield incarnation.
     EventParentTarget,
 }
 
@@ -13291,6 +13292,14 @@ pub fn filter_requires_parent_target_object(filter: &TargetFilter) -> bool {
 /// an arm here, or its for-each parent-ref form won't rebind.
 pub fn effect_parent_ref_slots(effect: &Effect) -> Vec<&TargetFilter> {
     let mut slots = effect_target_parent_ref_slots(effect);
+    // CR 608.2h: the revealing player reads the departed object's metadata.
+    if let Effect::RevealUntil {
+        player: player @ (TargetFilter::ParentTargetController | TargetFilter::ParentTargetOwner),
+        ..
+    } = effect
+    {
+        slots.push(player);
+    }
     // CR 608.2c + CR 109.4: a zone move's named performer that is derived from
     // the parent OBJECT ("its controller exiles it", "its owner shuffles it
     // into their library") is a parent reference of its own, even when the
@@ -23258,7 +23267,7 @@ impl AbilityCost {
     /// "have an opponent gain 3 life") is deliberately excluded: the activation,
     /// resolution and unless payers have no recipient-choice surface, so they keep
     /// refusing it. Only the spell payer
-    /// (`casting_costs::pay_additional_cost_with_source`) performs it.
+    /// (`casting_costs::pay_cost_leg`) performs it.
     ///
     /// CR 118.1 + CR 121.1: the deterministic effect-as-cost forms are source
     /// counters, fixed mana, and a draw by the cost's context-ref player (the
@@ -24133,14 +24142,15 @@ where
 {
     use serde::Deserialize as _;
     let raw = serde_json::Value::deserialize(d)?;
-    // Try the modern AbilityCost shape first.
-    if let Ok(cost) = serde_json::from_value::<AbilityCost>(raw.clone()) {
-        return Ok(cost);
+    // Try the modern AbilityCost shape first, then fall back to the legacy
+    // `PaymentCost` wrapper shape and translate. When neither decodes, the modern
+    // shape's error is reported: it can carry a `RESTORE_INCOMPATIBLE_*` code.
+    match serde_json::from_value::<AbilityCost>(raw.clone()) {
+        Ok(cost) => Ok(cost),
+        Err(current_err) => serde_json::from_value::<LegacyPaymentCost>(raw)
+            .map(LegacyPaymentCost::into_ability_cost)
+            .map_err(|_| serde::de::Error::custom(current_err)),
     }
-    // Fall back to the legacy `PaymentCost` wrapper shape and translate.
-    let legacy: LegacyPaymentCost =
-        serde_json::from_value(raw).map_err(serde::de::Error::custom)?;
-    Ok(legacy.into_ability_cost())
 }
 
 // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: OpponentLandColors / AnyTypeProduceableBy
@@ -25740,6 +25750,31 @@ impl EntryAttackDestination {
     }
 }
 
+/// CR 508.1d: each player's tokens must attack that player if able.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenAttackRequirement {
+    pub defenders: PlayerFilter,
+    pub duration: Duration,
+}
+
+impl TokenAttackRequirement {
+    pub fn player_count(&self) -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::PlayerCount {
+                filter: self.defenders.clone(),
+            },
+        }
+    }
+
+    /// A product of two dynamic quantities has no exact QuantityExpr.
+    pub fn total_count(&self, per_player: &QuantityExpr) -> Option<QuantityExpr> {
+        let QuantityExpr::Fixed { value } = per_player else {
+            return None;
+        };
+        Some(self.player_count().scaled_by((*value).try_into().ok()?))
+    }
+}
+
 /// CR 508.4: what a token-creating instruction names as the thing its tokens
 /// are attacking.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26442,8 +26477,11 @@ pub enum Effect {
         keywords: Vec<Keyword>,
         #[serde(default)]
         tapped: bool,
+        /// Per matching player when an attack requirement is present, otherwise the total.
         #[serde(default = "default_quantity_one")]
         count: QuantityExpr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attack_requirement: Option<TokenAttackRequirement>,
         /// The player who creates/owns the token(s).
         #[serde(default = "default_target_filter_controller")]
         owner: TargetFilter,
@@ -33405,25 +33443,21 @@ fn default_pt_factor() -> u32 {
 /// and the legacy bare-integer form (`"count": N`, routed here via the
 /// `#[serde(alias = "count")]` on the field). The legacy integer maps to
 /// `Count { count }`, preserving compatibility with pre-parameterization card
-/// data and fixtures.
+/// data and fixtures. The form is picked by the value's type, so a refusal of its
+/// content keeps its own message.
 fn deserialize_tap_creatures_requirement<'de, D>(
     deserializer: D,
 ) -> Result<TapCreaturesRequirement, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Repr {
-        Legacy(u32),
-        Tagged(TapCreaturesRequirement),
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    if raw.is_number() {
+        deserialize_fixed_tap_count(raw).map(TapCreaturesRequirement::count)
+    } else {
+        TapCreaturesRequirement::deserialize(raw)
     }
-    Ok(match Repr::deserialize(deserializer)? {
-        Repr::Legacy(count) => {
-            TapCreaturesRequirement::count(validate_fixed_tap_count::<D::Error>(count)?)
-        }
-        Repr::Tagged(req) => req,
-    })
+    .map_err(serde::de::Error::custom)
 }
 
 fn deserialize_fixed_tap_count<'de, D>(deserializer: D) -> Result<u32, D::Error>
@@ -33448,7 +33482,7 @@ where
 fn validate_fixed_tap_count<E: serde::de::Error>(count: u32) -> Result<u32, E> {
     if count == u32::MAX {
         return Err(E::custom(
-            "legacy tap-X count is no longer accepted; tap X is `announced_x` or `resolution_x`",
+            "RESTORE_INCOMPATIBLE_TAP_X_COUNT: legacy tap-X count is no longer accepted; tap X is `announced_x` or `resolution_x`",
         ));
     }
     Ok(count)
@@ -39981,6 +40015,8 @@ impl Effect {
             | Effect::PutCounterAll { count, .. }
             // CR 122.1 + CR 122.6: how many counters of the chosen kind to add.
             | Effect::PutChosenCounter { count, .. }
+            // CR 122.1: how many counters to remove.
+            | Effect::RemoveCounter { count, .. }
             | Effect::Discard { count, .. }
             | Effect::SearchLibrary { count, .. }
             | Effect::SearchOutsideGame { count, .. }
@@ -40050,7 +40086,6 @@ impl Effect {
             | Effect::CounterAll { .. }
             // CR 701.26a/b: tap/untap carry no QuantityExpr in any scope.
             | Effect::SetTapState { .. }
-            | Effect::RemoveCounter { .. }
             | Effect::DiscardCard { .. }
             | Effect::ChangeZone { .. }
             | Effect::ChangeZoneAll { .. }
@@ -40259,6 +40294,8 @@ impl Effect {
             | Effect::PutCounterAll { count, .. }
             // CR 122.1 + CR 122.6: how many counters of the chosen kind to add.
             | Effect::PutChosenCounter { count, .. }
+            // CR 122.1: how many counters to remove.
+            | Effect::RemoveCounter { count, .. }
             | Effect::Discard { count, .. }
             | Effect::SearchLibrary { count, .. }
             | Effect::SearchOutsideGame { count, .. }
@@ -40328,7 +40365,6 @@ impl Effect {
             | Effect::CounterAll { .. }
             // CR 701.26a/b: tap/untap carry no QuantityExpr in any scope.
             | Effect::SetTapState { .. }
-            | Effect::RemoveCounter { .. }
             | Effect::DiscardCard { .. }
             | Effect::ChangeZone { .. }
             | Effect::ChangeZoneAll { .. }
@@ -45717,6 +45753,12 @@ pub enum TriggerCondition {
     /// permanent is harnessed. Mirrors `ClassLevelGE`'s "active only past a
     /// per-object designation" gating.
     SourceIsHarnessed,
+    /// CR 702.169c + CR 720.3b: True when the source permanent has the solved
+    /// designation. A Case's "Solved — " triggered ability "triggers only if
+    /// this Case is solved", so producers wrap it in [`Self::EventTime`]: it
+    /// is not an intervening "if" and is not rechecked on resolution. The
+    /// trigger counterpart of `StaticCondition::SourceIsSolved`.
+    SourceIsSolved,
     /// CR 701.52a + CR 702.159a: Visit ability on a numbered attraction line —
     /// the roll from `AttractionVisited` must fall within the printed range.
     AttractionVisitRoll { min: u8, max: u8 },
@@ -46351,6 +46393,7 @@ impl TriggerCondition {
             | TriggerCondition::SolveConditionMet
             | TriggerCondition::ClassLevelGE { .. }
             | TriggerCondition::SourceIsHarnessed
+            | TriggerCondition::SourceIsSolved
             | TriggerCondition::AttractionVisitRoll { .. }
             | TriggerCondition::WasCast { .. }
             | TriggerCondition::WasPlayed
@@ -46501,6 +46544,7 @@ impl TriggerCondition {
             | TriggerCondition::SolveConditionMet
             | TriggerCondition::ClassLevelGE { .. }
             | TriggerCondition::SourceIsHarnessed
+            | TriggerCondition::SourceIsSolved
             | TriggerCondition::AttractionVisitRoll { .. }
             | TriggerCondition::WasCast { .. }
             | TriggerCondition::WasPlayed
@@ -48069,13 +48113,9 @@ impl TriggerEntry {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum TriggerEntryWire {
-    IdentityBearing {
-        occurrence: TriggerDefinitionOccurrenceRef,
-        definition: TriggerDefinition,
-    },
-    LegacyPayload(TriggerDefinition),
+struct IdentityBearingTriggerEntryWire {
+    occurrence: TriggerDefinitionOccurrenceRef,
+    definition: TriggerDefinition,
 }
 
 impl<'de> Deserialize<'de> for TriggerEntry {
@@ -48083,22 +48123,23 @@ impl<'de> Deserialize<'de> for TriggerEntry {
     where
         D: Deserializer<'de>,
     {
-        match TriggerEntryWire::deserialize(deserializer)? {
-            TriggerEntryWire::IdentityBearing {
-                occurrence,
-                definition,
-            } => Ok(Self {
-                occurrence,
-                definition,
-            }),
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        // Only the identity-bearing form has an `occurrence`. Picking the form by it
+        // keeps the chosen form's own error, which can carry a
+        // `RESTORE_INCOMPATIBLE_*` code.
+        if raw.get("occurrence").is_some() {
+            serde_json::from_value::<IdentityBearingTriggerEntryWire>(raw).map(|wire| Self {
+                occurrence: wire.occurrence,
+                definition: wire.definition,
+            })
+        } else {
             // A later GameState normalization validates this only for a
             // provable printed/base slot. Keeping the marker here preserves the
             // distinction instead of guessing copied/granted provenance from
             // definition bytes at the serde boundary.
-            TriggerEntryWire::LegacyPayload(definition) => {
-                Ok(Self::unmaterialized_legacy(definition))
-            }
+            serde_json::from_value::<TriggerDefinition>(raw).map(Self::unmaterialized_legacy)
         }
+        .map_err(serde::de::Error::custom)
     }
 }
 
@@ -51758,6 +51799,7 @@ mod tests {
 
     fn goblin_token(attack_destination: TokenAttackDestination) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             name: "Goblin".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -55059,6 +55101,7 @@ mod tests {
 
         // Token and mass-counter vote tally forms bind through the same count slot.
         let token = Effect::Token {
+            attack_requirement: None,
             name: "Treasure".to_string(),
             power: PtValue::Fixed(0),
             toughness: PtValue::Fixed(0),
@@ -55109,6 +55152,19 @@ mod tests {
             count: Some(fixed(3)),
         };
         assert_eq!(bounce_some.count_expr(), Some(&fixed(3)));
+
+        // CR 122.1: RemoveCounter exposes its count slot for quantity rebinding.
+        let mut remove_counter = Effect::RemoveCounter {
+            counter_type: Some(CounterType::Generic("reprieve".to_string())),
+            count: fixed(3),
+            target: TargetFilter::SelfRef,
+            scope: CounterRemovalScope::Single,
+        };
+        assert_eq!(remove_counter.count_expr(), Some(&fixed(3)));
+        *remove_counter
+            .count_expr_mut()
+            .expect("RemoveCounter has a count slot") = fixed(5);
+        assert_eq!(remove_counter.count_expr(), Some(&fixed(5)));
 
         // Magnitude-free effect — no count slot to bind.
         let destroy = Effect::Destroy {
@@ -57953,6 +58009,7 @@ mod tests {
     #[test]
     fn effect_token_roundtrip() {
         let effect = Effect::Token {
+            attack_requirement: None,
             name: "Soldier".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Variable("X".to_string()),

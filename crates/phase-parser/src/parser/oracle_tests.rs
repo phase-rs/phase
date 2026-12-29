@@ -8263,10 +8263,9 @@ fn labels_that_name_a_rules_term_keep_their_base_parse() {
     }
 }
 
-/// CR 702.62a: "Suspend 4" is a keyword with a parameter, so its labeled line
-/// stays on the suspend keyword route and is not an additional cost.
+/// CR 702.62a: Suspend needs a cost for the special action from hand.
 #[test]
-fn suspend_labeled_additional_cost_line_stays_a_suspend_line() {
+fn suspend_with_unread_cost_is_a_gap() {
     let r = parse(
         "Suspend 4 — As an additional cost to cast this spell, discard a card.",
         "Test Creature",
@@ -8275,17 +8274,11 @@ fn suspend_labeled_additional_cost_line_stays_a_suspend_line() {
         &[],
     );
     assert_eq!(r.additional_cost, None);
-    assert!(
-        r.extracted_keywords.iter().any(|k| matches!(
-            k,
-            Keyword::Suspend {
-                count: SuspendCount::Fixed(4),
-                ..
-            }
-        )),
-        "the line stays on the suspend keyword route, got keywords: {:?}",
-        r.extracted_keywords
-    );
+    assert!(!r
+        .extracted_keywords
+        .iter()
+        .any(|keyword| matches!(keyword, Keyword::Suspend { .. })));
+    assert_eq!(t123_unimplemented_count(&r), 1, "{r:#?}");
 }
 
 /// CR 702.159b: the "Prize" paragraph is part of an Attraction's visit
@@ -31961,11 +31954,11 @@ fn solved_triggered_and_activated_lines_are_not_read_as_statics() {
         "Case of the Ransacked Lab",
         &["solved"],
     );
-    // REACH-GUARD: the Solved line is read, as a trigger.
+    // REACH-GUARD: the Solved line is read, as a gated trigger.
     assert!(
         lab.triggers
             .iter()
-            .any(|t| t.mode == TriggerMode::SpellCast),
+            .any(|t| t.mode == TriggerMode::SpellCast && t.condition == Some(solved_trigger_gate())),
         "{:?}",
         lab.triggers
     );
@@ -39115,6 +39108,7 @@ fn render_net_reaches_every_nested_description_carrier() {
     let mut token_static = static_def("token_static");
     token_static.modifications.push(granted("token_static_mod"));
     parsed.abilities.push(carrier(Effect::Token {
+        attack_requirement: None,
         name: "Probe".to_string(),
         power: PtValue::Fixed(1),
         toughness: PtValue::Fixed(1),
@@ -47588,4 +47582,323 @@ fn the_miniaturizer_parses_without_gaps() {
             },
         ]
     );
+}
+
+/// CR 702.169c: the gate every Solved triggered ability carries. It restricts
+/// triggering only, so it is an `EventTime` condition, not an intervening "if".
+fn solved_trigger_gate() -> TriggerCondition {
+    TriggerCondition::EventTime {
+        condition: Box::new(TriggerCondition::SourceIsSolved),
+    }
+}
+
+/// CR 702.169c: every printed Case with a Solved triggered ability parses that
+/// ability, and no other trigger on the card, as triggering only while solved.
+#[test]
+fn every_solved_triggered_ability_is_gated_on_the_solved_designation() {
+    for (name, printed) in [
+        (
+            "Case of the Crimson Pulse",
+            "When this Case enters, discard a card, then draw two cards.\nTo solve — You have no cards in hand. (If unsolved, solve at the beginning of your end step.)\nSolved — At the beginning of your upkeep, discard your hand, then draw two cards.",
+        ),
+        (
+            "Case of the Market Melee",
+            "When this Case enters, it deals 1 damage to any target.\nDamage isn't removed from creatures during cleanup steps.\nTo solve — Three or more creatures are damaged.\nSolved — Whenever you attack with one or more creatures, this Case deals that much damage divided as you choose among any number of targets.",
+        ),
+        (
+            "Case of the Ransacked Lab",
+            "Instant and sorcery spells you cast cost {1} less to cast.\nTo solve — You've cast four or more instant and sorcery spells this turn. (If unsolved, solve at the beginning of your end step.)\nSolved — Whenever you cast an instant or sorcery spell, draw a card.",
+        ),
+        (
+            "Case of the Shattered Pact",
+            "When this Case enters, search your library for a basic land card, reveal it, put it into your hand, then shuffle.\nTo solve — There are five colors among permanents you control. (If unsolved, solve at the beginning of your end step.)\nSolved — At the beginning of combat on your turn, target creature you control gains flying, double strike, and vigilance until end of turn.",
+        ),
+        (
+            "Case of the Shifting Visage",
+            "At the beginning of your upkeep, surveil 1.\nTo solve — There are fifteen or more cards in your graveyard. (If unsolved, solve at the beginning of your end step.)\nSolved — Whenever you cast a nonlegendary creature spell, copy that spell. (The copy becomes a token.)",
+        ),
+        (
+            "Case of the Trampled Garden",
+            "When this Case enters, distribute two +1/+1 counters among one or two target creatures you control.\nTo solve — Creatures you control have total power 8 or greater. (If unsolved, solve at the beginning of your end step.)\nSolved — Whenever you attack, put a +1/+1 counter on target attacking creature. It gains trample until end of turn.",
+        ),
+    ] {
+        let parsed = parse_case(printed, name, &["solved"]);
+        let (_rest_of_card, solved_line) = printed
+            .rsplit_once("Solved — ")
+            .expect("REACH-GUARD: the card prints a Solved line");
+        let gated: Vec<_> = parsed
+            .triggers
+            .iter()
+            .filter(|t| t.condition == Some(solved_trigger_gate()))
+            .collect();
+        assert_eq!(gated.len(), 1, "{name}: {:?}", parsed.triggers);
+        // The description may spell the card's own name as "~", so compare the
+        // opening words only.
+        assert!(
+            gated[0]
+                .description
+                .as_deref()
+                .is_some_and(|d| d.starts_with(&solved_line[..8])),
+            "{name}: the gate is on the Solved line: {:?}",
+            gated[0].description
+        );
+    }
+}
+
+#[test]
+fn roar_of_jukai_reports_the_whole_splice_payment_as_unread() {
+    let pump = "If you control a Forest, each blocked creature gets +2/+2 until end of turn.";
+    let splice = "Splice onto Arcane—An opponent gains 5 life.";
+    let text = format!("{pump}\n{splice} (As you cast an Arcane spell, you may reveal this card from your hand and pay its splice cost. If you do, add this card's effects to that spell.)");
+    let parsed = parse(&text, "Roar of Jukai", &[], &["Instant"], &["Arcane"]);
+
+    assert!(parsed.extracted_keywords.is_empty());
+    assert_eq!(parsed.additional_cost, None);
+    let [ability, gap] = parsed.abilities.as_slice() else {
+        panic!("expected one pump and one gap: {:?}", parsed.abilities);
+    };
+    assert_eq!(ability.description.as_deref(), Some(pump));
+    let Effect::PumpAll {
+        power, toughness, ..
+    } = &*ability.effect
+    else {
+        panic!("expected a pump: {:?}", ability.effect);
+    };
+    assert_eq!((power, toughness), (&PtValue::Fixed(2), &PtValue::Fixed(2)));
+    assert_eq!(ability.duration, Some(Duration::UntilEndOfTurn));
+    assert_eq!(gap.description.as_deref(), Some(splice));
+    assert_eq!(*gap.effect, Effect::unimplemented("unknown", splice));
+}
+
+#[test]
+fn printed_spell_grants_keep_their_keyword_costs() {
+    let two = ManaCost::generic(2);
+    let failures: Vec<_> = [
+        ("Proud Parent", r#"Commander creature spells you cast gain offspring {2} as you cast them. Tokens created this way aren't legendary. (You may pay an additional {2} generic mana as you cast a commander creature spell. If you do, when that creature enters, create a 1/1 token copy of it.)"#, "Enchantment", "Background", Keyword::Offspring(two.clone())),
+        ("Robby, Another Dwarf", r#"Dwarf creature spells, legendary creature spells, and Equipment spells you cast have squad {2}. Tokens created this way aren't legendary. (As an additional cost to cast one of those spells, you may pay {2} any number of times. When that permanent enters, create that many tokens that are copies of it.)"#, "Creature", "Dwarf", Keyword::Squad(two.clone())),
+        ("Zinnia, Valley's Voice", r#"Flying
+Zinnia gets +X/+0, where X is the number of other creatures you control with base power 1.
+Creature spells you cast gain offspring {2} as you cast them. (You may pay an additional {2} as you cast a creature spell. If you do, when that creature enters, create a 1/1 token copy of it.)"#, "Creature", "Bird", Keyword::Offspring(two)),
+    ].into_iter().filter_map(|(name, text, ty, subtype, expected)| {
+        let parsed = parse(text, name, &[], &[ty], &[subtype]);
+        let grants: Vec<_> = parsed.statics.into_iter().filter_map(|definition| {
+            match definition.mode {
+                StaticMode::CastWithKeyword { keyword } => Some(keyword),
+                _ => None,
+            }
+        }).collect();
+        (grants.as_slice() != std::slice::from_ref(&expected)).then_some((name, grants, expected))
+    }).collect();
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn printed_cost_reductions_do_not_add_keyword_instances() {
+    let dash = Keyword::Dash(ManaCost::Cost {
+        generic: 2,
+        shards: vec![ManaCostShard::Red],
+    });
+    let warbringer = parse(
+        r#"Dash costs you pay cost {2} less (as long as this creature is on the battlefield).
+Dash {2}{R} (You may cast this spell for its dash cost. If you do, it gains haste, and it's returned from the battlefield to its owner's hand at the beginning of the next end step.)"#,
+        "Warbringer",
+        std::slice::from_ref(&dash),
+        &["Creature"],
+        &["Orc", "Berserker"],
+    );
+    let henzie = parse(
+        r#"Each creature spell you cast with mana value 4 or greater has blitz. The blitz cost is equal to its mana cost. (You may choose to cast that spell for its blitz cost. If you do, it gains haste and "When this creature dies, draw a card." Sacrifice it at the beginning of the next end step.)
+Blitz costs you pay cost {1} less for each time you've cast your commander from the command zone this game."#,
+        "Henzie \"Toolbox\" Torre",
+        &[],
+        &["Creature"],
+        &["Devil", "Rogue"],
+    );
+    let [grant] = henzie.statics.as_slice() else {
+        panic!("expected one blitz grant: {:?}", henzie.statics);
+    };
+    assert_eq!(
+        grant.mode,
+        StaticMode::CastWithKeyword {
+            keyword: Keyword::Blitz(crate::types::keywords::BlitzCost::Mana(
+                ManaCost::SelfManaCost
+            ))
+        }
+    );
+    assert_eq!(
+        (warbringer.extracted_keywords, henzie.extracted_keywords),
+        (vec![dash], vec![])
+    );
+}
+
+/// CR 509.1g + CR 608.2c: full-card parses keep a restriction to the creatures
+/// the source is blocking, or that are blocking it, on the target or count.
+/// Godo's Irregulars and Flowstone Salamander were already read correctly and are
+/// pinned here as preservation rows.
+#[test]
+fn full_cards_keep_source_relative_block_restrictions() {
+    let creatures =
+        |property| TargetFilter::Typed(TypedFilter::creature().properties(vec![property]));
+    let source_is_blocking = creatures(FilterProp::CombatRelation {
+        relation: CombatRelation::BlockPairing {
+            direction: BlockPairDirection::SubjectIsBlocker,
+            scope: None,
+        },
+        subject: CombatRelationSubject::Source,
+    });
+    let blocking_the_source = creatures(FilterProp::BlockingSource);
+    // The damage and destroy targets of every activated ability chain, in order.
+    let targets = |abilities: &[AbilityDefinition]| {
+        let mut found = Vec::new();
+        for ability in abilities {
+            let mut link = Some(ability);
+            while let Some(current) = link {
+                if let Effect::DealDamage { target, .. } | Effect::Destroy { target, .. } =
+                    current.effect.as_ref()
+                {
+                    found.push(target.clone());
+                }
+                link = current.sub_ability.as_deref();
+            }
+        }
+        found
+    };
+
+    for (name, keywords, oracle, expected) in [
+        (
+            "Tinder Wall",
+            &[Keyword::Defender][..],
+            "Defender (This creature can't attack.)\nSacrifice this creature: Add {R}{R}.\n{R}, Sacrifice this creature: It deals 2 damage to target creature it's blocking.",
+            vec![source_is_blocking.clone()],
+        ),
+        (
+            "Wall of Corpses",
+            &[Keyword::Defender][..],
+            "Defender (This creature can't attack.)\n{B}, Sacrifice this creature: Destroy target creature this creature is blocking.",
+            vec![source_is_blocking.clone()],
+        ),
+        (
+            "Goblin Snowman",
+            &[][..],
+            "Whenever this creature blocks, prevent all combat damage that would be dealt to and dealt by it this turn.\n{T}: This creature deals 1 damage to target creature it's blocking.",
+            vec![source_is_blocking.clone()],
+        ),
+        (
+            "Wall of Vipers",
+            &[Keyword::Defender][..],
+            "Defender\n{3}: Destroy this creature and target creature it's blocking. Any player may activate this ability.",
+            vec![TargetFilter::SelfRef, source_is_blocking.clone()],
+        ),
+        (
+            "Godo's Irregulars",
+            &[][..],
+            "{R}: This creature deals 1 damage to target creature blocking it.",
+            vec![blocking_the_source.clone()],
+        ),
+        (
+            "Flowstone Salamander",
+            &[][..],
+            "{R}: This creature deals 1 damage to target creature blocking it.",
+            vec![blocking_the_source.clone()],
+        ),
+    ] {
+        let parsed = parse(oracle, name, keywords, &["Creature"], &[]);
+        assert_eq!(targets(&parsed.abilities), expected, "{name}: {parsed:#?}");
+    }
+
+    let spitter = parse(
+        "Equipped creature has \"{1}: This creature deals 1 damage to target creature that's blocking it.\"\nEquip {1}",
+        "Arc Spitter",
+        &[],
+        &["Artifact"],
+        &["Equipment"],
+    );
+    let granted: Vec<AbilityDefinition> = spitter
+        .statics
+        .iter()
+        .flat_map(|definition| &definition.modifications)
+        .filter_map(|modification| match modification {
+            ContinuousModification::GrantAbility { definition } => Some((**definition).clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets(&granted), vec![blocking_the_source], "{spitter:#?}");
+
+    let guardian = parse(
+        "Flying\nThis creature can block any number of creatures.\nWhenever this creature blocks, it gets +1/+1 until end of turn for each creature it's blocking.",
+        "Guardian of the Gateless",
+        &[Keyword::Flying],
+        &["Creature"],
+        &["Angel"],
+    );
+    let pump = guardian.triggers[0]
+        .execute
+        .as_deref()
+        .expect("the block trigger has an effect");
+    let count = crate::types::ability::PtValue::Quantity(QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount {
+            filter: source_is_blocking,
+        },
+    });
+    let Effect::Pump {
+        power, toughness, ..
+    } = pump.effect.as_ref()
+    else {
+        panic!("expected a pump: {pump:#?}");
+    };
+    assert_eq!((power, toughness), (&count, &count), "{guardian:#?}");
+}
+
+/// A compound "destroy this creature and target creature ..." keeps a second
+/// target whose block restriction names the source, instead of collapsing it to
+/// `ParentTarget`. These shapes are synthetic: no printed card exhibits them. The
+/// nearest printed card is Wall of Vipers: "{3}: Destroy this creature and target
+/// creature it's blocking. Any player may activate this ability."
+#[test]
+fn compound_destroy_keeps_source_relative_block_restrictions() {
+    let blocking_the_source = FilterProp::BlockingSource;
+    let blocked_by_the_source_this_turn = FilterProp::CombatRelation {
+        relation: CombatRelation::BlockPairing {
+            direction: BlockPairDirection::SubjectIsBlocker,
+            scope: Some(crate::types::ability::CombatHistoryScope::ThisTurn),
+        },
+        subject: CombatRelationSubject::Source,
+    };
+
+    for (oracle, property) in [
+        (
+            "{3}: Destroy this creature and target creature blocking it.",
+            blocking_the_source.clone(),
+        ),
+        (
+            "{3}: Destroy this creature and target creature that's blocking it.",
+            blocking_the_source,
+        ),
+        (
+            "{3}: Destroy this creature and target creature it blocked this turn.",
+            blocked_by_the_source_this_turn,
+        ),
+    ] {
+        let parsed = parse(oracle, "Synthetic Wall", &[], &["Creature"], &[]);
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("{oracle}: expected one ability: {parsed:#?}");
+        };
+        let mut targets = Vec::new();
+        let mut link = Some(ability);
+        while let Some(current) = link {
+            let Effect::Destroy { target, .. } = current.effect.as_ref() else {
+                panic!("{oracle}: expected only destroy effects: {parsed:#?}");
+            };
+            targets.push(target.clone());
+            link = current.sub_ability.as_deref();
+        }
+        assert_eq!(
+            targets,
+            vec![
+                TargetFilter::SelfRef,
+                TargetFilter::Typed(TypedFilter::creature().properties(vec![property])),
+            ],
+            "{oracle}: {parsed:#?}"
+        );
+    }
 }

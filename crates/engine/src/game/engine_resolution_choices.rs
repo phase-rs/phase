@@ -1253,16 +1253,36 @@ pub(crate) fn settle_entry_attack_choice_after_departure(
     let WaitingFor::EntryAttackTargetChoice {
         player,
         object_id,
-        purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+        purpose,
         ..
     } = state.waiting_for
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
+    match purpose {
+        crate::types::game_state::AttackTargetChoicePurpose::Reselect => {
+            return Ok(DepartureSettlement::NotSettled)
+        }
+        crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
+            // CR 800.4a + CR 608.2d + CR 608.2m: the spell still finishes, even if
+            // it left with its owner. The cursor skips vanished tokens and rechecks
+            // each remaining token's controller and defenders.
+            set_priority(state, super::engine::living_priority_seat(state));
+            resume_instructions_after_departure(state, events)?;
+            return Ok(match state.waiting_for {
+                WaitingFor::EntryAttackTargetChoice {
+                    purpose: crate::types::game_state::AttackTargetChoicePurpose::MustAttack,
+                    ..
+                } => DepartureSettlement::NotSettled,
+                _ => DepartureSettlement::Settled,
+            });
+        }
+        crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {}
+    }
+
     if !super::players::is_alive(state, player) {
         return Ok(DepartureSettlement::NotSettled);
     }
-
     let controller = state
         .objects
         .get(&object_id)
@@ -4564,6 +4584,15 @@ pub(super) fn handle_resolution_choice(
             }
             state.set_waiting_for(WaitingFor::Priority { player });
             let reprompted = match purpose {
+                crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
+                    let crate::game::combat::AttackTarget::Player(defender) = target else {
+                        return Err(EngineError::InvalidAction(
+                            "expected a named player".to_string(),
+                        ));
+                    };
+                    effects::token::answer_required_attack(state, object_id, defender);
+                    false
+                }
                 crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {
                     if let Some(defending_player) =
                         crate::game::combat::entry_attack_target_defender(state, player, target)
@@ -14015,10 +14044,9 @@ pub(crate) fn run_batch_completion(
             source_id,
             final_cast,
         } => {
-            // CR 702.60a + CR 603.3b: The final accepted Ripple cast has not yet emitted SpellCast: this
-            // batch completion runs inside its pre-finalization cleanup. Mark the
-            // terminal settlement now, but leave both the resolver LKI and parked
-            // triggers intact until that spell finishes announcement.
+            // CR 702.60a + CR 603.3b: keep the resolver and parked triggers
+            // until the post-action pipeline collects the final cast with
+            // earlier hits, even when bottom ordering paused placement.
             let matches_resolving_ripple =
                 state.resolving_stack_entry.as_ref().is_some_and(|entry| {
                     entry.source_id == source_id

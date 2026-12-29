@@ -496,6 +496,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         cost_paid_objects: _,            // concrete cost-paid membership records
         effect_context_object: _,        // concrete captured-object snapshot
         amassed_army_object: _,          // concrete captured-object snapshot
+        sacrificed_object: _,            // concrete captured-object snapshot
         ability_index: _,                // usize provenance
         may_trigger_origin: _,           // provenance tag
         target_selection_mode: _,        // Chosen/Random tag
@@ -1052,6 +1053,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         // otherwise-bounded loop. Exhaustive destructure, NO `..`: a new
         // field fails to compile until classified.
         Effect::Token {
+            attack_requirement,
             power,
             toughness,
             keywords,
@@ -1081,6 +1083,11 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                     acc = acc.or(scan_keyword(kw, mode));
                 }
                 acc = acc.or(scan_quantity_expr(count, mode));
+                if let Some(req) = attack_requirement {
+                    acc = acc
+                        .or(scan_player_filter(&req.defenders, mode))
+                        .or(scan_duration(&req.duration, mode));
+                }
                 acc = acc.or(scan_token_attack_destination(attack_destination, mode));
                 acc = acc.or(scan_target_filter(
                     owner,
@@ -6128,6 +6135,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
         TriggerCondition::SolveConditionMet => Axes::NONE,
         TriggerCondition::ClassLevelGE { level: _ } => Axes::NONE,
         TriggerCondition::SourceIsHarnessed => Axes::NONE,
+        TriggerCondition::SourceIsSolved => Axes::NONE,
         TriggerCondition::AttractionVisitRoll { min: _, max: _ } => Axes::NONE,
         TriggerCondition::WasCast {
             controller, owner, ..
@@ -8761,8 +8769,8 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
 /// (CR 702.119a) and Offering (CR 702.48a, reduce by the sacrificed permanent's
 /// mana value); the sacrifice-a-board-permanent additional costs — Bargain
 /// (CR 702.166a) and Casualty (CR 702.153a); and Assist (CR 702.132a, another
-/// player funds the generic mana the summed `ResourceVector` per CR 106.1 cannot
-/// attribute — fail-closed).
+/// player may pay for any of the generic mana, so what the caster spends does not
+/// state the cost — fail-closed).
 ///
 /// Undaunted (CR 702.125a) is SAFE — it reduces by the OPPONENT count (CR 119 player
 /// axis), never a board object class, so it cannot read |G|. Every combat/evasion/
@@ -11011,6 +11019,7 @@ fn scan_face_down_profile(profile: &FaceDownProfile, mode: ScanMode) -> Axes<'_>
 /// A resolved token spec's keywords, granted statics and sacrifice duration.
 fn scan_token_spec(spec: &TokenSpec, mode: ScanMode) -> Axes<'_> {
     let TokenSpec {
+        required_attack,
         characteristics,
         // Script name, fixed counter list, state flags, attack/host requests,
         // source/controller ids and attacker pins are leaf values.
@@ -11048,6 +11057,9 @@ fn scan_token_spec(spec: &TokenSpec, mode: ScanMode) -> Axes<'_> {
     }
     for static_def in static_abilities {
         acc = acc.or(scan_resolved_continuous_static(static_def, mode));
+    }
+    if let Some(req) = required_attack {
+        acc = acc.or(scan_duration(&req.duration, mode));
     }
     if let Some(sacrifice_at) = sacrifice_at {
         acc = acc.or(scan_duration(sacrifice_at, mode));
@@ -12323,6 +12335,7 @@ pub(crate) fn trigger_condition_comparators(
         | TriggerCondition::SolveConditionMet
         | TriggerCondition::ClassLevelGE { .. }
         | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::AttractionVisitRoll { .. }
         | TriggerCondition::WasCast { .. }
         | TriggerCondition::WasPlayed
@@ -14215,6 +14228,7 @@ mod tests {
         attack_destination: crate::types::ability::TokenAttackDestination,
     ) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Elf Warrior".to_string(),
             power: PtValue::Fixed(1),
@@ -20586,6 +20600,7 @@ mod comparator_query_tests {
                 _ => unreachable!(),
             }
             TokenSpec {
+                required_attack: None,
                 characteristics,
                 script_name: "Token".to_owned(),
                 static_abilities,

@@ -747,6 +747,7 @@ fn build_mobilize_trigger(qty: &QuantityExpr) -> TriggerDefinition {
     use crate::types::triggers::TriggerMode;
 
     let token_effect = Effect::Token {
+        attack_requirement: None,
         name: "Warrior".to_string(),
         power: PtValue::Fixed(1),
         toughness: PtValue::Fixed(1),
@@ -909,6 +910,7 @@ fn synthesize_etb_token_attach_keyword(
     types.extend(subtype_list.iter().map(|s| s.to_string()));
 
     let token_effect = Effect::Token {
+        attack_requirement: None,
         name: token_name.to_string(),
         power: PtValue::Fixed(power),
         toughness: PtValue::Fixed(toughness),
@@ -4293,6 +4295,7 @@ fn build_fabricate_trigger(n: u32) -> TriggerDefinition {
     let servos_branch = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Token {
+            attack_requirement: None,
             name: "Servo".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -4937,6 +4940,7 @@ fn build_afterlife_trigger(count: u32) -> TriggerDefinition {
     // token with flying. Colors carry both White and Black (CR 105.2b
     // multicolored).
     let token_effect = Effect::Token {
+        attack_requirement: None,
         name: "Spirit".to_string(),
         power: PtValue::Fixed(1),
         toughness: PtValue::Fixed(1),
@@ -6130,9 +6134,9 @@ fn is_flanking_trigger(t: &TriggerDefinition) -> bool {
 /// and pumps `SelfRef`, mirroring self-trigger handling in `build_dethrone_trigger`.
 fn build_bushido_trigger(mode: TriggerMode, n: u32) -> TriggerDefinition {
     // CR 702.45a: "it gets +N/+N" — the Bushido creature itself. Target `SelfRef`,
-    // NOT `TriggeringSource`: for a `BecomesBlocked` event the triggering source
-    // resolves to the *blocker* (ambiguous/None with multiple blockers), so
-    // `TriggeringSource` would pump the wrong creature. The pending trigger's
+    // NOT `TriggeringSource`: on the `Blocks` half the triggering source is the
+    // blocker and on the bare `BecomesBlocked` half it is the blocked attacker;
+    // both are this creature, but the ability names itself. The pending trigger's
     // own source is this creature, so `SelfRef` is correct on both the blocks
     // and becomes-blocked halves. Mirrors the self-trigger Dethrone, not Exalted
     // (which watches other attacking creatures).

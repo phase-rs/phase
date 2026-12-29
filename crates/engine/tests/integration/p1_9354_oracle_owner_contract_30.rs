@@ -835,6 +835,10 @@ fn genuine_baseline_a_ambiguous_dredge_wait_raw_and_trusted_are_rejected() {
             ),
             "{name} reports the precise compatibility limit: {error}"
         );
+        assert!(
+            engine::types::game_state::is_incompatible_save_refusal(&error),
+            "{name}: {error}"
+        );
     }
     println!(
         "task33 genuine baseline-A ambiguous Dredge raw/trusted v3 saves rejected before restore"
