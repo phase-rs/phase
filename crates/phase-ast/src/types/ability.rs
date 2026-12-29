@@ -8212,6 +8212,10 @@ pub enum FilterProp {
     /// on the stack; a spell's current zone is `Stack` after it is proposed.
     CastFromZone {
         zone: Zone,
+        /// CR 109.5 + CR 400.3: Whose zone the spell was cast from.
+        /// `None` leaves the owner unrestricted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<ControllerRef>,
     },
     /// CR 601.2i + CR 707.10: the candidate was cast by the scoped player
     /// in the current turn's journal; an uncast spell copy does not qualify.
@@ -12279,9 +12283,11 @@ fn spell_history_prop_is_evaluable(prop: &FilterProp) -> bool {
         | FilterProp::WasKicked
         | FilterProp::FaceDown
         | FilterProp::PrepareSpell
-        | FilterProp::CastFromZone { .. }
         | FilterProp::InZone { .. }
         | FilterProp::InAnyZone { .. } => true,
+        FilterProp::CastFromZone { owner, .. } => {
+            matches!(owner, None | Some(ControllerRef::You))
+        }
         FilterProp::Cmc { value, .. } => matches!(value, QuantityExpr::Fixed { .. }),
         FilterProp::ManaValueParity { parity } => matches!(parity, ParitySource::Fixed(_)),
         FilterProp::AnyOf { props } => props.iter().all(spell_history_prop_is_evaluable),
@@ -12382,9 +12388,13 @@ pub(crate) fn filter_binds_player(
                 PlayerBindingAxis::ControllerOrOwner => controller.as_ref().is_some_and(pred),
             };
             controlled
-                || properties.iter().any(
-                    |prop| matches!(prop, FilterProp::Owned { controller } if pred(controller)),
-                )
+                || properties.iter().any(|prop| {
+                    matches!(prop,
+                        FilterProp::Owned { controller }
+                        | FilterProp::CastFromZone { owner: Some(controller), .. }
+                            if pred(controller)
+                    )
+                })
         }
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
             filters.iter().any(|f| filter_binds_player(f, axis, pred))
@@ -14350,6 +14360,9 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::MostPrevalentCreatureTypeIn {
             scope: controller, ..
         } => controller_ref_is_selected_dependent(controller, false),
+        FilterProp::CastFromZone { owner, .. } => owner
+            .as_ref()
+            .is_some_and(|axis| controller_ref_is_selected_dependent(axis, false)),
         FilterProp::Attacking { defender, .. }
         | FilterProp::AttackedThisTurn { defender, .. }
         | FilterProp::HasAttachment {
@@ -14378,7 +14391,6 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -25738,6 +25750,31 @@ impl EntryAttackDestination {
     }
 }
 
+/// CR 508.1d: each player's tokens must attack that player if able.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenAttackRequirement {
+    pub defenders: PlayerFilter,
+    pub duration: Duration,
+}
+
+impl TokenAttackRequirement {
+    pub fn player_count(&self) -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::PlayerCount {
+                filter: self.defenders.clone(),
+            },
+        }
+    }
+
+    /// A product of two dynamic quantities has no exact QuantityExpr.
+    pub fn total_count(&self, per_player: &QuantityExpr) -> Option<QuantityExpr> {
+        let QuantityExpr::Fixed { value } = per_player else {
+            return None;
+        };
+        Some(self.player_count().scaled_by((*value).try_into().ok()?))
+    }
+}
+
 /// CR 508.4: what a token-creating instruction names as the thing its tokens
 /// are attacking.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26440,8 +26477,11 @@ pub enum Effect {
         keywords: Vec<Keyword>,
         #[serde(default)]
         tapped: bool,
+        /// Per matching player when an attack requirement is present, otherwise the total.
         #[serde(default = "default_quantity_one")]
         count: QuantityExpr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attack_requirement: Option<TokenAttackRequirement>,
         /// The player who creates/owns the token(s).
         #[serde(default = "default_target_filter_controller")]
         owner: TargetFilter,
@@ -45713,6 +45753,12 @@ pub enum TriggerCondition {
     /// permanent is harnessed. Mirrors `ClassLevelGE`'s "active only past a
     /// per-object designation" gating.
     SourceIsHarnessed,
+    /// CR 702.169c + CR 720.3b: True when the source permanent has the solved
+    /// designation. A Case's "Solved — " triggered ability "triggers only if
+    /// this Case is solved", so producers wrap it in [`Self::EventTime`]: it
+    /// is not an intervening "if" and is not rechecked on resolution. The
+    /// trigger counterpart of `StaticCondition::SourceIsSolved`.
+    SourceIsSolved,
     /// CR 701.52a + CR 702.159a: Visit ability on a numbered attraction line —
     /// the roll from `AttractionVisited` must fall within the printed range.
     AttractionVisitRoll { min: u8, max: u8 },
@@ -46347,6 +46393,7 @@ impl TriggerCondition {
             | TriggerCondition::SolveConditionMet
             | TriggerCondition::ClassLevelGE { .. }
             | TriggerCondition::SourceIsHarnessed
+            | TriggerCondition::SourceIsSolved
             | TriggerCondition::AttractionVisitRoll { .. }
             | TriggerCondition::WasCast { .. }
             | TriggerCondition::WasPlayed
@@ -46497,6 +46544,7 @@ impl TriggerCondition {
             | TriggerCondition::SolveConditionMet
             | TriggerCondition::ClassLevelGE { .. }
             | TriggerCondition::SourceIsHarnessed
+            | TriggerCondition::SourceIsSolved
             | TriggerCondition::AttractionVisitRoll { .. }
             | TriggerCondition::WasCast { .. }
             | TriggerCondition::WasPlayed
@@ -51749,6 +51797,7 @@ mod tests {
 
     fn goblin_token(attack_destination: TokenAttackDestination) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             name: "Goblin".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -55050,6 +55099,7 @@ mod tests {
 
         // Token and mass-counter vote tally forms bind through the same count slot.
         let token = Effect::Token {
+            attack_requirement: None,
             name: "Treasure".to_string(),
             power: PtValue::Fixed(0),
             toughness: PtValue::Fixed(0),
@@ -57957,6 +58007,7 @@ mod tests {
     #[test]
     fn effect_token_roundtrip() {
         let effect = Effect::Token {
+            attack_requirement: None,
             name: "Soldier".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Variable("X".to_string()),
@@ -61455,6 +61506,33 @@ mod damage_redirect_target_serde_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod cast_origin_serde_tests {
+    use super::{ControllerRef, FilterProp, Zone};
+
+    #[test]
+    fn cast_origin_legacy_json_omits_unknown_zone_owner() {
+        let legacy = serde_json::json!({"type":"CastFromZone","zone":"Graveyard"});
+        let prop: FilterProp = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(
+            prop,
+            FilterProp::CastFromZone {
+                zone: Zone::Graveyard,
+                owner: None
+            }
+        );
+        assert_eq!(serde_json::to_value(prop).unwrap(), legacy);
+
+        let owned = FilterProp::CastFromZone {
+            zone: Zone::Graveyard,
+            owner: Some(ControllerRef::You),
+        };
+        let json = serde_json::to_value(&owned).unwrap();
+        assert_eq!(serde_json::from_value::<FilterProp>(json).unwrap(), owned);
+    }
+}
+
 #[cfg(test)]
 mod cast_cost_modifier_serde_tests {
     use super::*;

@@ -595,6 +595,7 @@ fn count_gate_rebind_reaches_token_entry_counters_but_not_granted_statics() {
     let mut execute = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Token {
+            attack_requirement: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             enters_blocking: None,
             name: "Fractal".to_string(),
@@ -15334,7 +15335,7 @@ fn trigger_opponent_casts_from_anywhere_other_than_hand() {
 fn trigger_you_cast_a_spell_from_your_graveyard() {
     let def = parse_trigger_line(
         "Whenever you cast a spell from your graveyard, draw a card.",
-        "Test Card",
+        "Secrets of the Dead",
     );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
@@ -15342,6 +15343,97 @@ fn trigger_you_cast_a_spell_from_your_graveyard() {
         def.spell_cast_origin,
         OriginConstraint::Equals(Zone::Graveyard)
     );
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
+            FilterProp::CastFromZone {
+                zone: Zone::Graveyard,
+                owner: Some(ControllerRef::You),
+            },
+        ])))
+    );
+}
+
+#[test]
+fn cast_trigger_origin_preserves_the_zone_owner() {
+    for (phrase, zone, owner) in [
+        ("your library", Zone::Library, Some(ControllerRef::You)),
+        ("any library", Zone::Library, None),
+        ("a graveyard", Zone::Graveyard, None),
+        ("a player's graveyard", Zone::Graveyard, None),
+        (
+            "an opponent's graveyard",
+            Zone::Graveyard,
+            Some(ControllerRef::Opponent),
+        ),
+        (
+            "an opponent’s graveyard",
+            Zone::Graveyard,
+            Some(ControllerRef::Opponent),
+        ),
+    ] {
+        let def = parse_trigger_line(
+            &format!("Whenever you cast a spell from {phrase}, draw a card."),
+            "Test Card",
+        );
+        assert_eq!(def.mode, TriggerMode::SpellCast, "{phrase}");
+        assert_eq!(
+            def.spell_cast_origin,
+            OriginConstraint::Equals(zone),
+            "{phrase}"
+        );
+        assert_eq!(
+            def.valid_card,
+            owner.map(
+                |owner| TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::CastFromZone {
+                        zone,
+                        owner: Some(owner)
+                    },
+                ]))
+            ),
+            "{phrase}"
+        );
+    }
+    let ownerless =
+        cast_trigger("you cast a spell from anywhere other than a graveyard or any library");
+    assert_eq!(ownerless.mode, TriggerMode::SpellCast);
+    assert_eq!(
+        ownerless.spell_cast_origin,
+        OriginConstraint::OneOf(vec![
+            Zone::Hand,
+            Zone::Battlefield,
+            Zone::Stack,
+            Zone::Exile,
+            Zone::Command,
+        ])
+    );
+    for phrase in [
+        "a hand",
+        "any hand",
+        "an opponent's hand",
+        "their graveyard",
+        "their library",
+        "anywhere other than your graveyard",
+        "anywhere other than a graveyard or your library",
+    ] {
+        assert_unread_clause(&format!("you cast a spell from {phrase}"));
+    }
+}
+
+/// Synthetic lines: no printed trigger says "whenever you play a card from your
+/// graveyard", or joins playing a land to casting from your graveyard.
+#[test]
+fn play_card_trigger_refuses_an_owned_origin_before_land_dispatch() {
+    assert_unread_clause("you play a card from your graveyard");
+    assert_unread_clause("you play a land or cast a spell from your graveyard");
+
+    let def = parse_trigger_line(
+        "Whenever you play a card from exile, draw a card.",
+        "Test Card",
+    );
+    assert_eq!(def.mode, TriggerMode::PlayCard);
+    assert_eq!(def.spell_cast_origin, OriginConstraint::Equals(Zone::Exile));
 }
 
 /// CR 205.3a + CR 601.2: "Whenever you cast an Aura, Equipment, or Vehicle
@@ -47642,8 +47734,8 @@ fn per_opponent_token_clauses_name_each_opponent_as_the_destination() {
         let def = only_token_definition(line, card);
         let (_, enters_attacking, destination) = token_attack_fields(&def);
         assert!(enters_attacking, "{card}: reach guard");
-        let Effect::Token { count, .. } = &*def.effect else {
-            panic!("{card}: expected a Token effect");
+        let Effect::Token { count, attack_requirement: None, .. } = &*def.effect else {
+            panic!("{card}: expected a Token effect without a requirement");
         };
         assert_eq!(*count, opponent_count(), "{card}: reach guard");
         assert!(
@@ -56188,6 +56280,7 @@ fn nth_spell_triggers_refuse_unread_words_and_keep_printed_filters() {
                         TargetFilter::Typed(TypedFilter::new(spell_type).properties(vec![
                             FilterProp::CastFromZone {
                                 zone: Zone::Graveyard,
+                                owner: Some(ControllerRef::You),
                             },
                         ]))
                     })
@@ -56337,7 +56430,10 @@ fn nth_spell_triggers_refuse_filters_the_cast_history_cannot_answer() {
         ),
         (
             "spell from exile",
-            FilterProp::CastFromZone { zone: Zone::Exile },
+            FilterProp::CastFromZone {
+                zone: Zone::Exile,
+                owner: None,
+            },
         ),
         (
             "creature spell with flying",

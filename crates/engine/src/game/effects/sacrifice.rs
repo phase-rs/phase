@@ -2916,6 +2916,7 @@ mod tests {
         // emits for Dark Depths' Marit Lage rider.
         let mut rider = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Test Token".to_string(),
                 power: PtValue::Fixed(1),
@@ -2994,6 +2995,7 @@ mod tests {
             }
             let mut rider = ResolvedAbility::new(
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Test Token".to_string(),
                     power: PtValue::Fixed(1),
