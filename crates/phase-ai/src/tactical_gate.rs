@@ -1352,6 +1352,7 @@ pub(crate) fn cast_may_pay_off_elsewhere(state: &GameState, spell_id: ObjectId) 
                         | Keyword::Retrace
                         | Keyword::Escape(_)
                         | Keyword::Harmonize(_)
+                        | Keyword::BeamMeUp(_)
                         | Keyword::Dredge(_)
                         | Keyword::Overload(_)
                 )
@@ -13272,6 +13273,28 @@ mod tests {
                 GateDecision::Reject,
                 "lethal {lethal}"
             );
+        }
+    }
+
+    /// `cast_may_pay_off_elsewhere` for `name` alone in P0's hand.
+    fn lone_hand_card_pays_off_elsewhere(name: &str) -> bool {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let id = scenario.add_real_card(
+            P0,
+            name,
+            Zone::Hand,
+            crate::test_support::shared_integration_card_db(),
+        );
+        cast_may_pay_off_elsewhere(scenario.build().state(), id)
+    }
+
+    #[test]
+    fn beam_me_up_card_may_pay_off_from_the_graveyard() {
+        assert!(lone_hand_card_pays_off_elsewhere("Channeled Dragonfire"));
+        assert!(!lone_hand_card_pays_off_elsewhere("Divination"));
+        for name in crate::zone_eval::PRINTED_BEAM_ME_UP_CARDS {
+            assert!(lone_hand_card_pays_off_elsewhere(name), "{name}");
         }
     }
 }

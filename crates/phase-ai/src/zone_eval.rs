@@ -127,13 +127,45 @@ fn graveyard_value(state: &GameState, player: PlayerId, weights: &ZoneWeights) -
 
 /// Check if a game object has any graveyard-recursion keyword.
 pub(crate) fn has_recursion_keyword(obj: &engine::game::game_object::GameObject) -> bool {
-    obj.keywords.iter().any(|kw| {
-        matches!(
-            kw,
-            Keyword::Flashback(..) | Keyword::Escape(_) | Keyword::Unearth(..)
-        )
-    })
+    obj.keywords.iter().any(is_graveyard_recursion_keyword)
 }
+
+/// A keyword that lets its card be cast from a graveyard, or activated there to return it or a
+/// token copy of it, however the card got there: CR 702.34a flashback, CR 702.138a escape,
+/// CR 702.84a unearth, CR 702.180a harmonize, CR 702.81a retrace, CR 702.133a jump-start,
+/// CR 702.146a disturb, CR 702.127a aftermath, CR 702.128a embalm, CR 702.129a eternalize,
+/// CR 702.141a encore, CR 702.196a beam me up.
+pub(crate) fn is_graveyard_recursion_keyword(kw: &Keyword) -> bool {
+    matches!(
+        kw,
+        Keyword::Flashback(_)
+            | Keyword::Escape(_)
+            | Keyword::Unearth(_)
+            | Keyword::Harmonize(_)
+            | Keyword::Retrace
+            | Keyword::JumpStart
+            | Keyword::Disturb(_)
+            | Keyword::Aftermath
+            | Keyword::Embalm(_)
+            | Keyword::Eternalize(_)
+            | Keyword::Encore(_)
+            | Keyword::BeamMeUp(_)
+    )
+}
+
+#[cfg(test)]
+pub(crate) const PRINTED_BEAM_ME_UP_CARDS: [&str; 10] = [
+    "Adversary by Algorithm",
+    "Boarding Action",
+    "Energize",
+    "Federation Resupply",
+    "Final Frontier",
+    "Open Communications",
+    "Pattern Buffer Preservation",
+    "Pure Energy",
+    "There's Coffee in that Nebula",
+    "Transporter Malfunction",
+];
 
 /// CR 106.1 + CR 605.1a + CR 701.21: a permanent that is part of `player`'s
 /// standing manabase — a land, or any permanent carrying at least one
@@ -594,5 +626,61 @@ mod tests {
         plain.cost = Some(AbilityCost::Tap);
         Arc::make_mut(&mut obj.abilities).push(plain);
         assert!(is_intrinsic_mana_source(&state.objects[&ok_id]));
+    }
+
+    /// `zone_bonus` for P0 with `name` alone in P0's graveyard and nothing else in play.
+    fn lone_graveyard_bonus(name: &str) -> f64 {
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        let mut scenario = GameScenario::new();
+        scenario.add_real_card(
+            P0,
+            name,
+            Zone::Graveyard,
+            crate::test_support::shared_integration_card_db(),
+        );
+        zone_bonus(scenario.build().state(), P0, DeckArchetype::Midrange)
+    }
+
+    #[test]
+    fn beam_me_up_card_in_graveyard_earns_recursion_bonus() {
+        let recursion_bonus = ZoneWeights::for_archetype(DeckArchetype::Midrange).recursion_bonus;
+        let flashback = lone_graveyard_bonus("Think Twice");
+        let plain = lone_graveyard_bonus("Divination");
+        assert!((flashback - plain - recursion_bonus).abs() < 1e-9);
+        for name in PRINTED_BEAM_ME_UP_CARDS {
+            let bonus = lone_graveyard_bonus(name);
+            assert!(
+                (bonus - flashback).abs() < 1e-9,
+                "{name}: {bonus} vs {flashback}"
+            );
+        }
+    }
+
+    #[test]
+    fn graveyard_cast_keywords_earn_recursion_bonus_except_mayhem() {
+        let flashback = lone_graveyard_bonus("Think Twice");
+        let plain = lone_graveyard_bonus("Divination");
+        assert!(flashback > plain);
+        for name in [
+            "Cling to Dust",
+            "Dregscape Zombie",
+            "Channeled Dragonfire",
+            "Flame Jab",
+            "Quasiduplicate",
+            "Lunarch Veteran",
+            "Sacred Cat",
+            "Fanatic of Rhonas",
+            "Kitesail Skirmisher",
+        ] {
+            let bonus = lone_graveyard_bonus(name);
+            assert!(
+                (bonus - flashback).abs() < 1e-9,
+                "{name}: {bonus} vs {flashback}"
+            );
+        }
+        // Mayhem needs a discard this turn, which a graveyard card does not show.
+        let mayhem = lone_graveyard_bonus("Sadistic Slash");
+        assert!((mayhem - plain).abs() < 1e-9, "{mayhem} vs {plain}");
     }
 }

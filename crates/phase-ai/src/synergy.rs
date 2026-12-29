@@ -247,12 +247,9 @@ fn fills_graveyard(card: &CardFace) -> bool {
 }
 
 fn has_recursion(card: &CardFace) -> bool {
-    card.keywords.iter().any(|kw| {
-        matches!(
-            kw,
-            Keyword::Flashback(..) | Keyword::Escape(_) | Keyword::Unearth(..)
-        )
-    })
+    card.keywords
+        .iter()
+        .any(crate::zone_eval::is_graveyard_recursion_keyword)
 }
 
 fn has_spellcast_trigger(card: &CardFace) -> bool {
@@ -517,5 +514,33 @@ mod tests {
             bonus_2 > bonus_1,
             "More synergy partners should increase bonus: {bonus_2} > {bonus_1}"
         );
+    }
+
+    #[test]
+    fn beam_me_up_card_synergizes_with_graveyard_fillers() {
+        let face = |name: &str| {
+            crate::test_support::shared_integration_card_db()
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .clone()
+        };
+        let score_beside_mill = |name: &str| {
+            let deck = [
+                DeckEntry {
+                    card: face("Dream Twist"),
+                    count: 4,
+                },
+                DeckEntry {
+                    card: face(name),
+                    count: 4,
+                },
+            ];
+            SynergyGraph::build(&deck).card_score(name)
+        };
+        assert!(score_beside_mill("Think Twice") > 0.0);
+        assert_eq!(score_beside_mill("Divination"), 0.0);
+        for name in crate::zone_eval::PRINTED_BEAM_ME_UP_CARDS {
+            assert!(score_beside_mill(name) > 0.0, "{name}");
+        }
     }
 }
