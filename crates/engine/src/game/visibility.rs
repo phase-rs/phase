@@ -6626,9 +6626,9 @@ fn redact_ability_triggered_causes(event: &mut GameEvent, hidden_ids: &HashSet<O
 /// Out of scope: the `cast_cost_paid_object` family (`GameObject`, `TriggerSourceContext`,
 /// `PendingManaAbility.cost_paid_object`, `SpellContext.cost_paid_object(s)`/
 /// `effect_context_object`/`amassed_army_object`), a different payload
-/// (`CostPaidObjectSnapshot`) and writer set, whose devour carriers
-/// (`GameObject.devour`, `TriggerSourceContext.devoured`) `redact_devoured_snapshots`
-/// covers; event carriers outside the loops above;
+/// (`CostPaidObjectSnapshot`) and writer set; the devour record (`GameObject.devour`,
+/// `TriggerSourceContext.devoured`), which has that payload and is redacted by
+/// `redact_devoured_snapshots`; event carriers outside the loops above;
 /// raw-event transport; stable-id tracking and `proposer_hidden_view` (#9377 section 1).
 ///
 /// The payment wire census covers only the `mana_spent_source_snapshots` key;
