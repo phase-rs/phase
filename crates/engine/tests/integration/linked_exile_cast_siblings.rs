@@ -9,6 +9,9 @@
 //!      ledger; Bolt then Divination are cast during resolution, Shock is
 //!      left exiled and uncastable, and post-resolution casts are
 //!      impossible (R126).
+//! (V9b) Forger's Foundry decline-all: declining the first window offer
+//!      matches skipping the effect (nothing cast, pile intact+uncastable,
+//!      no stranded prompt/mana); pins the export row's `optional: false`.
 //! (V12) Skyway Robber, split in two because the escapes-with wrapper is
 //!      `Unimplemented{effect_structure}` per card-data: V12a escapes Skyway
 //!      from the graveyard (production: 5 exiled with CastCost links);
@@ -29,6 +32,7 @@
 
 use std::collections::BTreeSet;
 
+use engine::ai_support::candidate_actions_exact;
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -466,6 +470,144 @@ fn forgers_foundry_window_casts_during_resolution() {
     assert!(
         !spell_objects_available_to_cast(runner.state(), P0).contains(&shock),
         "Shock is uncastable after the window closed"
+    );
+}
+
+/// V9b (fix round 8): declining Forger's Foundry's window on the FIRST offer
+/// behaves identically to skipping the ability's effect: same end state, no
+/// stranded prompts, no stranded mana.
+///
+/// The export row carries `optional: false` because `assemble_effect_chain`'s
+/// `is_resolution_window_cast_from_zone` suppression withholds the upfront
+/// `OptionalEffectChoice` the printed "You may" would otherwise set — the
+/// window's own accept/decline IS that "may" (CR 608.2d choice announced while
+/// applying the effect; WotC ruling 2024-04-12: "You choose which spells (if
+/// any) to cast as Forger's Foundry's last ability resolves"). Restoring
+/// `optional: true` would prompt twice for one choice. The only delta versus
+/// never activating is the paid activation cost (costs are paid on activation,
+/// identically in both worlds).
+#[test]
+fn forgers_foundry_window_decline_all_matches_skip() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Exile, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Exile, db);
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Exile, db);
+    let foundry = scenario
+        .add_artifact_from_oracle(P0, "Forger's Foundry", FORGERY_ORACLE)
+        .id();
+    for i in 0..5 {
+        scenario.add_land_from_oracle(P0, &format!("Island {i}"), "{T}: Add {U}.");
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    for card in [bolt, shock, divination] {
+        link_exiled_card(&mut runner, foundry, card);
+    }
+
+    // Setup guard: all three live-linked to the Foundry.
+    assert_eq!(
+        live_linked_exile_count(runner.state(), foundry),
+        3,
+        "Bolt + Shock + Divination link to the Foundry"
+    );
+    let p0_life = runner.life(P0);
+    let p1_life = runner.life(P1);
+
+    // The parsed ability carries the export shape: a source-linked window
+    // with NO upfront optional gate.
+    let ability_index = runner.state().objects[&foundry]
+        .abilities
+        .iter()
+        .position(|def| matches!(&*def.effect, Effect::CastFromZone { .. }))
+        .expect("the Foundry has a cast-from-exile activated ability");
+    assert!(
+        !runner.state().objects[&foundry].abilities[ability_index].optional,
+        "the window's own decline IS the printed 'may': no upfront OptionalEffectChoice"
+    );
+
+    // Activate and pay {3}{U}{U} (V9 drive).
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: foundry,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the window ability");
+    while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("tap Islands for {3}{U}{U}");
+    }
+
+    // Resolve the activation: the FIRST prompt is the window itself — no
+    // OptionalEffectChoice precedes it.
+    runner.act(GameAction::PassPriority).expect("pass priority");
+    runner.act(GameAction::PassPriority).expect("pass priority");
+    let WaitingFor::CastOffer {
+        kind: CastOfferKind::FreeCastWindow { candidates, .. },
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "the first prompt is the window itself, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(candidates.len(), 3, "candidates == all three pile cards");
+
+    // The AI sees the decline as a legal action.
+    let decline = GameAction::FreeCastWindowChoice { selection: None };
+    assert!(
+        candidate_actions_exact(runner.state())
+            .into_iter()
+            .map(|c| c.action)
+            .any(|action| action == decline),
+        "candidate_actions_exact enumerates the window decline"
+    );
+
+    // Decline the first offer: the whole window is skipped.
+    runner
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("decline the window");
+
+    // End state == skipping the effect: nothing cast, pile intact and
+    // uncastable, no stranded prompt, no stranded mana.
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "no stranded prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.life(P0), p0_life, "P0 life unchanged");
+    assert_eq!(runner.life(P1), p1_life, "P1 life unchanged");
+    assert!(runner.state().players[0].hand.is_empty(), "nothing drawn");
+    for card in [bolt, shock, divination] {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Exile,
+            "the declined pile stays exiled"
+        );
+        assert!(
+            !spell_objects_available_to_cast(runner.state(), P0).contains(&card),
+            "the declined pile is uncastable after the window closed"
+        );
+    }
+    assert!(
+        runner.state().players[0].mana_pool.is_empty(),
+        "no stranded mana on P0"
+    );
+    assert!(
+        runner.state().players[1].mana_pool.is_empty(),
+        "no stranded mana on P1"
     );
 }
 

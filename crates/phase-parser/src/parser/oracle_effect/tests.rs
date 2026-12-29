@@ -67656,6 +67656,74 @@ fn forgers_free_plural_opens_a_source_linked_window() {
     );
 }
 
+/// CR 608.2d + CR 608.2g: Forger's Foundry's VERBATIM activated ability —
+/// ability-level shape, not just the effect node.
+///
+/// The source-linked `ResolutionWindow` arm stamps the driver, and
+/// `assemble_effect_chain`'s `is_resolution_window_cast_from_zone` suppression
+/// withholds the ability-level `optional` the printed "You may" would
+/// otherwise set: the window's own accept/decline — including declining every
+/// cast — IS the printed "may", so a generic `OptionalEffectChoice` would
+/// prompt the controller twice for one choice. WotC ruling 2024-04-12: "You
+/// choose which spells (if any) to cast as Forger's Foundry's last ability
+/// resolves."
+///
+/// This pins the export row's `optional: false` as CORRECT, not a regression:
+/// restoring `true` reintroduces the double prompt with no rules basis.
+#[test]
+fn forgers_verbatim_ability_is_window_without_upfront_optional() {
+    let parsed = parse_card(
+        "{T}: Add {U}. When you spend this mana to cast an instant or sorcery spell with mana value 3 or less, you may exile that spell instead of putting it into its owner's graveyard as it resolves.\n{3}{U}{U}, {T}: You may cast any number of spells from among cards exiled with this artifact without paying their mana costs. Activate only as a sorcery.",
+        "Forger's Foundry",
+        &[],
+        &["Artifact"],
+    );
+    let window = parsed
+        .abilities
+        .iter()
+        .find(|ability| {
+            ability.kind == AbilityKind::Activated
+                && matches!(*ability.effect, Effect::CastFromZone { .. })
+        })
+        .expect("the Foundry has a cast-from-exile activated ability");
+    let Effect::CastFromZone {
+        without_paying_mana_cost,
+        driver,
+        ..
+    } = (*window.effect).clone()
+    else {
+        panic!("expected CastFromZone, got {:?}", window.effect);
+    };
+    assert!(without_paying_mana_cost);
+    assert!(
+        matches!(
+            driver,
+            CastFromZoneDriver::ResolutionWindow {
+                bounds: ResolutionCastWindow {
+                    pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                    max_casts: None,
+                    max_total_mv: None,
+                },
+            }
+        ),
+        "the verbatim ability opens an unbounded source-linked window, got {:?}",
+        driver
+    );
+    assert!(
+        !window.optional,
+        "the window's own decline IS the printed 'may' (assemble_effect_chain's \
+         is_resolution_window_cast_from_zone suppression); an upfront OptionalEffectChoice \
+         would prompt twice for one choice"
+    );
+    assert!(
+        window
+            .activation_restrictions
+            .contains(&ActivationRestriction::AsSorcery),
+        "the pinned ability is the sorcery-speed window, got {:?}",
+        window.activation_restrictions
+    );
+}
+
 /// CR 608.2g + CR 202.3: Rod of Absorption — an X-form suffix budget
 /// ("… with total mana value X or less") is activation-chosen and
 /// unrepresentable in the static window, so it keeps the lingering
