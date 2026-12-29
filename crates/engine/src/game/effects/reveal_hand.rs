@@ -4,9 +4,11 @@ use rand::seq::SliceRandom;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
-    reveal_hand_parks_card_choice, Effect, EffectError, EffectKind, ObjectSelectionCardinality,
-    ParentTargetMissingReason, ResolvedAbility, TargetFilter, TargetRef, ZoneChoiceCandidateSource,
+    reveal_hand_parks_card_choice, Effect, EffectError, EffectKind, FilterProp,
+    ObjectSelectionCardinality, ParentTargetMissingReason, ResolvedAbility, TargetFilter,
+    TargetRef, ZoneChoiceCandidateSource,
 };
+use crate::types::zones::Zone;
 use std::collections::HashSet;
 
 use crate::game::engine::EngineError;
@@ -266,6 +268,11 @@ pub fn resolve(
     }
 
     let needs_reveal_choice = reveal_hand_parks_card_choice(&card_filter, choice_optional);
+    // CR 400.2 + CR 608.2d: Cross-zone choices ("a nonland card from it or a
+    // card from their graveyard", Agonizing Remorse) include the target player's
+    // graveyard in the candidate pool alongside their revealed hand.
+    let graveyard_candidates = graveyard_candidates_for_filter(state, target_player, &card_filter);
+    let has_graveyard_candidates = !graveyard_candidates.is_empty();
     // CR 701.20a + CR 608.2c: "reveals each <filter> card in their hand. You
     // choose one of those cards." reveals only the matching cards, and "those
     // cards" is exactly that revealed set. The choice is made by the chain's
@@ -285,7 +292,7 @@ pub fn resolve(
             )
         });
     if chosen_by_chain_choose_from_zone && !matches!(card_filter, TargetFilter::Any) {
-        let ctx = FilterContext::from_ability(ability);
+        let ctx = filter_context_for_reveal(ability, target_player);
         hand.retain(|&id| matches_target_filter(state, id, &card_filter, &ctx));
     }
     // CR 109.5 + CR 608.2c + CR 608.2d: the post-reveal choice belongs to the
@@ -301,7 +308,8 @@ pub fn resolve(
     let chooser = ability.original_controller.unwrap_or(ability.controller);
 
     if hand.is_empty() {
-        publish_whole_hand(state, ability, hand);
+        publish_whole_hand(state, ability, hand.clone());
+        if !has_graveyard_candidates {
         if needs_reveal_choice {
             // CR 608.2c + issue #4950: an empty hand is the degenerate
             // empty-eligible case — a choice was required and there is nothing
@@ -328,46 +336,49 @@ pub fn resolve(
             subject: None,
         });
         return Ok(());
+        }
     }
 
     // CR 701.20b: Revealing a card doesn't cause it to leave the zone it's in.
-    if is_reveal {
-        state
-            .resolve_and_apply_information(
-                &hand,
-                ResolvedInformationAudience::Controller(ability.controller),
-                ResolvedInformationLifetime::UntilActionBoundary,
-                ResolvedInformationEdit::Reveal,
-            )
-            .expect("resolved hand-reveal occurrences must be live and distinct");
-        state
-            .resolve_and_apply_information(
-                &hand,
-                ResolvedInformationAudience::Public,
-                ResolvedInformationLifetime::UntilZoneChange,
-                ResolvedInformationEdit::Reveal,
-            )
-            .expect("published hand-reveal occurrences must be live and distinct");
+    if !hand.is_empty() {
+        if is_reveal {
+            state
+                .resolve_and_apply_information(
+                    &hand,
+                    ResolvedInformationAudience::Controller(ability.controller),
+                    ResolvedInformationLifetime::UntilActionBoundary,
+                    ResolvedInformationEdit::Reveal,
+                )
+                .expect("resolved hand-reveal occurrences must be live and distinct");
+            state
+                .resolve_and_apply_information(
+                    &hand,
+                    ResolvedInformationAudience::Public,
+                    ResolvedInformationLifetime::UntilZoneChange,
+                    ResolvedInformationEdit::Reveal,
+                )
+                .expect("published hand-reveal occurrences must be live and distinct");
 
-        // Emit event with card names
-        let card_names: Vec<String> = hand
-            .iter()
-            .filter_map(|id| state.objects.get(id).map(|o| o.name.clone()))
-            .collect();
-        events.push(GameEvent::CardsRevealed {
-            player: target_player,
-            occurrences: state.disclosed_occurrences(&hand),
-            card_ids: hand.clone(),
-            card_names,
-        });
-    } else {
-        // CR 701.20e + CR 109.5: "Look at" privately shows the hand to the printed controller (the chooser) — inside a player-scope fan-out `controller` is the iterating player.
-        state.remember_card_identities(
-            crate::game::turn_control::decision_audience_for_player(state, chooser),
-            &hand,
-        );
-        state.private_look_ids = hand.clone();
-        state.private_look_player = Some(chooser);
+            // Emit event with card names
+            let card_names: Vec<String> = hand
+                .iter()
+                .filter_map(|id| state.objects.get(id).map(|o| o.name.clone()))
+                .collect();
+            events.push(GameEvent::CardsRevealed {
+                player: target_player,
+                occurrences: state.disclosed_occurrences(&hand),
+                card_ids: hand.clone(),
+                card_names,
+            });
+        } else {
+            // CR 701.20e + CR 109.5: "Look at" privately shows the hand to the printed controller (the chooser) — inside a player-scope fan-out `controller` is the iterating player.
+            state.remember_card_identities(
+                crate::game::turn_control::decision_audience_for_player(state, chooser),
+                &hand,
+            );
+            state.private_look_ids = hand.clone();
+            state.private_look_player = Some(chooser);
+        }
     }
 
     if !needs_reveal_choice {
@@ -380,9 +391,12 @@ pub fn resolve(
         return Ok(());
     }
 
-    // Filter to only eligible cards for the choice (e.g. "nonland card").
+    // Filter to only eligible cards for the choice (e.g. "nonland card",
+    // or "nonland card from it or a card from their graveyard").
     // CR 107.3a + CR 601.2b: ability-context evaluation for dynamic thresholds.
-    let eligible = matching_hand_cards(state, ability, hand, &card_filter);
+    let mut candidates = hand;
+    candidates.extend(graveyard_candidates);
+    let eligible = matching_candidates(state, ability, target_player, candidates, &card_filter);
 
     if chosen_by_chain_choose_from_zone {
         // The chain's `ChooseFromZone` reads the published set; the revealed
@@ -520,6 +534,53 @@ pub(crate) fn reveal_selected_hand_cards(
     });
 }
 
+/// CR 107.3a + CR 601.2b: build the filter context for a hand reveal choice,
+/// binding `ScopedPlayer` to the player whose hand was revealed so cross-zone
+/// filters ("from their graveyard") resolve ownership to that player.
+fn filter_context_for_reveal<'a>(
+    ability: &'a ResolvedAbility,
+    target_player: PlayerId,
+) -> FilterContext<'a> {
+    let mut ctx = FilterContext::from_ability(ability);
+    if ctx.scoped_iteration_player.is_none() {
+        ctx.scoped_iteration_player = Some(target_player);
+    }
+    ctx
+}
+
+fn filter_includes_graveyard(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(tf) => tf.properties.iter().any(|p| {
+            matches!(
+                p,
+                FilterProp::InZone {
+                    zone: Zone::Graveyard
+                }
+            )
+        }),
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+            filters.iter().any(filter_includes_graveyard)
+        }
+        _ => false,
+    }
+}
+
+fn graveyard_candidates_for_filter(
+    state: &GameState,
+    target_player: PlayerId,
+    card_filter: &TargetFilter,
+) -> Vec<ObjectId> {
+    if !filter_includes_graveyard(card_filter) {
+        return Vec::new();
+    }
+    state
+        .players
+        .iter()
+        .find(|p| p.id == target_player)
+        .map(|p| p.graveyard.iter().copied().collect())
+        .unwrap_or_default()
+}
+
 /// CR 107.3a + CR 601.2b: the hand cards a reveal's card choice may select,
 /// evaluated in the resolving ability's context (dynamic thresholds).
 fn matching_hand_cards(
@@ -533,6 +594,23 @@ fn matching_hand_cards(
     }
     let ctx = FilterContext::from_ability(ability);
     hand.into_iter()
+        .filter(|&id| matches_target_filter(state, id, card_filter, &ctx))
+        .collect()
+}
+
+fn matching_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_player: PlayerId,
+    candidates: Vec<ObjectId>,
+    card_filter: &TargetFilter,
+) -> Vec<ObjectId> {
+    if matches!(card_filter, TargetFilter::Any) {
+        return candidates;
+    }
+    let ctx = filter_context_for_reveal(ability, target_player);
+    candidates
+        .into_iter()
         .filter(|&id| matches_target_filter(state, id, card_filter, &ctx))
         .collect()
 }

@@ -47971,6 +47971,101 @@ fn combine_choose_filter_parts(filter_part: &str, suffix_part: &str) -> String {
     }
 }
 
+/// CR 701.20a + CR 400.2 + CR 608.2d: Parse a cross-zone hand/graveyard choice
+/// like "a nonland card from it or a card from their graveyard" (Agonizing Remorse).
+///
+/// The left leg stays scoped to the revealed hand (`InZone::Hand`); the right leg
+/// is parsed independently via `parse_search_filter` so `InZone::Graveyard` and
+/// `Owned { ScopedPlayer }` never leak onto the hand leg.
+fn parse_choose_or_graveyard_filter(
+    filter_part: &str,
+    suffix_part: &str,
+    ctx: &mut ParseContext,
+) -> Option<TargetFilter> {
+    let trimmed_suffix = suffix_part.trim();
+    let clause_suffix = take_until::<_, _, OracleError<'_>>(".")
+        .parse(trimmed_suffix)
+        .map(|(_, before)| before.trim())
+        .unwrap_or(trimmed_suffix);
+    let (gy_rest, _) = tag::<_, _, OracleError<'_>>("or ")
+        .parse(clause_suffix)
+        .ok()?;
+    let (gy_body, _) = opt(alt((tag::<_, _, OracleError<'_>>("a "), tag("an "))))
+        .parse(gy_rest)
+        .ok()?;
+    let mentions_graveyard = nom_primitives::scan_at_word_boundaries(gy_body, |i| {
+        tag::<_, _, OracleError<'_>>("graveyard").parse(i)
+    })
+    .is_some();
+    if !mentions_graveyard {
+        return None;
+    }
+    let gy_filter = parse_search_filter(gy_body, ctx);
+    if !target_filter_includes_zone(&gy_filter, Zone::Graveyard) {
+        return None;
+    }
+    let hand_leg =
+        add_in_zone_to_filter(parse_choose_single_leg_filter(filter_part, ctx), Zone::Hand);
+    Some(TargetFilter::Or {
+        filters: vec![hand_leg, gy_filter],
+    })
+}
+
+fn target_filter_includes_zone(filter: &TargetFilter, zone: Zone) -> bool {
+    match filter {
+        TargetFilter::Typed(tf) => tf
+            .properties
+            .iter()
+            .any(|p| matches!(p, FilterProp::InZone { zone: z } if *z == zone)),
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+            filters.iter().any(|f| target_filter_includes_zone(f, zone))
+        }
+        _ => false,
+    }
+}
+
+fn add_in_zone_to_filter(filter: TargetFilter, zone: Zone) -> TargetFilter {
+    match filter {
+        TargetFilter::Any => {
+            TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::InZone { zone }]))
+        }
+        TargetFilter::Typed(mut tf) => {
+            if !tf
+                .properties
+                .iter()
+                .any(|p| matches!(p, FilterProp::InZone { .. }))
+            {
+                tf.properties.push(FilterProp::InZone { zone });
+            }
+            TargetFilter::Typed(tf)
+        }
+        TargetFilter::Or { filters } => TargetFilter::Or {
+            filters: filters
+                .into_iter()
+                .map(|f| add_in_zone_to_filter(f, zone))
+                .collect(),
+        },
+        other => other,
+    }
+}
+
+fn parse_choose_single_leg_filter(filter_part: &str, ctx: &mut ParseContext) -> TargetFilter {
+    let body = parse_choose_filter_leading_body(filter_part);
+    if body.is_empty() || body == "a" {
+        return TargetFilter::Any;
+    }
+    let search_filter = parse_search_filter(body, ctx);
+    if !is_unrestricted_card_filter(&search_filter) {
+        return search_filter;
+    }
+    let (phrase_filter, phrase_rem) =
+        parse_type_phrase_folding_with_ctx(body, &mut ctx.clone_player_antecedents());
+    if !matches!(phrase_filter, TargetFilter::Any) && phrase_rem.trim().is_empty() {
+        return phrase_filter;
+    }
+    TargetFilter::Any
+}
+
 /// CR 608.2c + CR 608.2d: split a post-reveal choice clause whose count is a
 /// trailing "for each <quantity>" ("you choose a nonland card from it for each
 /// card discarded this way" — Last Rites) into the choosing phrase and that
@@ -47997,6 +48092,7 @@ pub(super) fn split_reveal_choice_for_each<'a>(
 ///
 /// CR 608.2d: a player can't choose an illegal option. Sly Spy's "with the longest name" has no
 /// filter, so offering every card the read part admits would offer illegal ones.
+
 fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilter> {
     // Extract type info between "choose" and "card from it"
     // Handle both "choose X" and "you choose X" forms
@@ -48018,6 +48114,9 @@ fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilt
     }
 
     let (filter_part, suffix_part) = choose_filter_parts(after_choose);
+    if let Some(cross_zone) = parse_choose_or_graveyard_filter(filter_part, suffix_part, ctx) {
+        return Some(cross_zone);
+    }
     let combined = combine_choose_filter_parts(filter_part, suffix_part);
 
     // Intentional: a bare "a [card]" has no restriction — any card, not a parse failure

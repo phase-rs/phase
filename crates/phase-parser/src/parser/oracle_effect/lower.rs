@@ -2,7 +2,7 @@ use std::ops::ControlFlow;
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::character::complete::{multispace0, multispace1, satisfy};
+use nom::character::complete::{anychar, multispace0, multispace1, satisfy};
 use nom::combinator::{
     all_consuming, eof, map, map_opt, map_parser, not, opt, peek, recognize, rest, value, verify,
 };
@@ -52,18 +52,19 @@ use crate::parser::oracle_ir::effect_chain::{
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AggregateFunction,
-    AttackSubject, CardTypeSetSource, CastCostModifier, CastFromZoneDriver,
-    CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipFilter, CoinFlipResult,
-    CoinFlipRun, CombatHistoryScope, Comparator, ConjureSource, ContinuousEffectOnset,
-    ContinuousModification, ControllerRef, CountBinding, DamageChannel, DamageSource,
-    DelayedTriggerCondition, Duration, Effect, EffectScope, ExiledSpellRider, FilterProp,
-    GameRestriction, LibraryInstructionActor, LibraryPosition, LingeringCastBudget,
-    MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope, PermissionGrantee, PlayerFilter,
-    PlayerRelation, PreventionAmount, PreventionScope, PropertyAggregate, PtValue, QuantityExpr,
-    QuantityRef, RepeatForTiming, ResolutionCastPool, RestrictionPlayerScope, RestrictionScope,
-    RoundingMode, SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TokenCreationMember,
-    TypeFilter, TypedFilter,
+    AttackSubject, CardSelectionMode, CardTypeSetSource, CastCostModifier, CastFromZoneDriver,
+    CastPermissionConstraint, CastingPermission, ChoiceType, ChosenGroupId, CoinFlipFilter,
+    CoinFlipResult, CoinFlipRun, CombatHistoryScope, Comparator, ConjureSource,
+    ContinuousEffectOnset, ContinuousModification, ControllerRef, CountBinding, DamageChannel,
+    DamageSource, DelayedTriggerCondition, Duration, Effect, EffectOutcomeSignal, EffectScope,
+    ExiledSpellRider, FilterProp, GameRestriction, LibraryInstructionActor, LibraryPosition,
+    LingeringCastBudget, MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope,
+    PermissionGrantee, PlayerFilter, PlayerRelation, PreventionAmount, PreventionScope,
+    PropertyAggregate, PtValue, QuantityExpr, QuantityRef, RepeatForTiming, ResolutionCastPool,
+    RestrictionPlayerScope, RestrictionScope, RoundingMode, SpellStackToGraveyardReplacement,
+    StaticCondition, StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter,
+    TargetSelectionMode, TokenCreationMember, TypeFilter, TypedFilter, ZoneChoiceCandidateSource,
+    ZoneChoiceChooser, ZoneOwner,
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
@@ -5326,7 +5327,49 @@ fn parse_trailing_where_x_quantity(tail: &str) -> Option<QuantityExpr> {
 /// object pronoun names the iteration's member, bound per iteration by the
 /// repeat driver, not the last token created (CR 608.2c). The skip is per def,
 /// so a def after the consumer is still rewritten.
+/// CR 108.2b + CR 111.6: Whether a post-token clause may rebind a
+/// `ChangeZone` anaphor (`ParentTarget` / `TriggeringSource`) to the
+/// just-created token (`TargetFilter::LastCreated`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TokenAnaphorScope {
+    /// Ordinary pronoun/token anaphor (`"it"`, `"that token"`, etc.).
+    AllowLastCreated,
+    /// Clause explicitly names a `"card"` anaphor (`"that card"`, `"the card"`,
+    /// `"those cards"`, `"the cards"`). A token is never a card (CR 108.2b,
+    /// CR 111.6), so `Effect::ChangeZone` must keep its non-token referent.
+    ExcludeCardChangeZone,
+}
+
+/// CR 108.2b + CR 111.6: Detect whether a clause fragment names a `"card"`
+/// anaphor (which can never refer to a token).
+pub(super) fn clause_names_card_anaphor(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    nom_primitives::scan_at_word_boundaries(&lower, |input| {
+        terminated(
+            alt((
+                tag::<_, _, OracleError<'_>>("those cards"),
+                tag("that card"),
+                tag("the cards"),
+                tag("the card"),
+            )),
+            peek(alt((
+                value((), eof),
+                value((), verify(anychar, |c: &char| !c.is_alphanumeric())),
+            ))),
+        )
+        .parse(input)
+    })
+    .is_some()
+}
+
 pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
+    resolve_populated_token_anaphors_with_scope(defs, |_| TokenAnaphorScope::AllowLastCreated);
+}
+
+pub(super) fn resolve_populated_token_anaphors_with_scope(
+    defs: &mut [AbilityDefinition],
+    scope_for_index: impl Fn(usize) -> TokenAnaphorScope,
+) {
     for i in 0..defs.len() {
         // CR 608.2c: inside a "for each of <population>" instruction the object
         // pronoun names the iteration's member, bound by the repeat driver, never
@@ -5349,8 +5392,259 @@ pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
             continue;
         };
         let token_is_attachable = token_creator_is_attachable(nearest_creator);
-        rewrite_populated_anaphor_in_def(&mut defs[i], token_is_attachable);
+        let scope = scope_for_index(i);
+        rewrite_populated_anaphor_in_def(&mut defs[i], token_is_attachable, scope);
     }
+}
+
+/// CR 614.1a + CR 608.2c: the Back-for-Seconds instead shape — "Return up to
+/// two target creature cards from your graveyard to your hand. If this spell
+/// was bargained, you may put one of those cards with mana value N or less
+/// onto the battlefield instead of putting it into your hand."
+///
+/// The instead-clause lowers as a bare optional `ChangeZone { ParentTarget →
+/// Battlefield }` gated on the bargain payment, which would move ALL of the
+/// return's targets with no mana-value check. Rewrite that node into the
+/// choose-one-of-those shape the engine already honors: the node becomes the
+/// return's mirror (`ChangeZone { ParentTarget → Hand }`) gated on
+/// `AdditionalCostPaidInstead` (so the engine's instead-swap runs it in place
+/// of the parent return, and the `Replacement_Instead` swallow detector
+/// clears), followed by a declinable `ChooseFromZone { ParentTargets, Hand }`
+/// capped at the printed mana value, followed by the mover that carries only
+/// the chosen card onto the battlefield (`ParentTarget` + `reads_chosen_group`).
+/// The end state matches the printed text in every case: the chosen card
+/// skips staying in hand, every other target stays in hand.
+///
+/// Scoped to the exact printed shape (bargained gate + "one of those cards" +
+/// MV cap + battlefield-instead) so no other bargain or instead card is
+/// touched.
+pub(super) fn rewrite_bargained_one_of_those_instead(
+    defs: &mut [AbilityDefinition],
+    group_and_fragment_for_index: impl Fn(usize) -> Option<(ChosenGroupId, String)>,
+) {
+    for j in 0..defs.len() {
+        let Some((group, fragment)) = group_and_fragment_for_index(j) else {
+            continue;
+        };
+        let Some(mv_cap) = parse_one_of_those_mv_cap(&fragment) else {
+            continue;
+        };
+        if !is_bargained_battlefield_instead_tail(&defs[j]) {
+            continue;
+        }
+        let Some(i) = defs[..j].iter().rposition(|def| {
+            matches!(
+                &*def.effect,
+                Effect::ChangeZone {
+                    origin: Some(Zone::Graveyard),
+                    destination: Zone::Hand,
+                    ..
+                }
+            ) && def.multi_target.is_some()
+        }) else {
+            continue;
+        };
+        if j != i + 1 {
+            continue;
+        }
+        let mut hand_move = defs[i].effect.as_ref().clone();
+        let Effect::ChangeZone { target, .. } = &mut hand_move else {
+            continue;
+        };
+        *target = TargetFilter::ParentTarget;
+
+        let chooser = Effect::ChooseFromZone {
+            count: 1,
+            zone: Zone::Hand,
+            additional_zones: Vec::new(),
+            zone_owner: ZoneOwner::Controller,
+            filter: Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
+                FilterProp::Cmc {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Fixed { value: mv_cap },
+                },
+            ]))),
+            chooser: ZoneChoiceChooser::Controller,
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            reciprocal_role: None,
+            gather_role: None,
+            up_to: true,
+            selection: CardSelectionMode::Chosen,
+            constraint: None,
+        };
+        let mut mover = hand_move.clone();
+        let Effect::ChangeZone {
+            origin,
+            destination,
+            target,
+            ..
+        } = &mut mover
+        else {
+            continue;
+        };
+        *origin = None;
+        *destination = Zone::Battlefield;
+        *target = TargetFilter::ParentTarget;
+
+        let tail = defs[j].sub_ability.clone();
+        let kind = defs[j].kind;
+        let description = defs[j].description.clone();
+        let mut mover_def = AbilityDefinition::new(kind, mover);
+        mover_def.reads_chosen_group = Some(group);
+        mover_def.forward_result = true;
+        mover_def.sub_ability = tail;
+        let mut chooser_def = AbilityDefinition::new(kind, chooser);
+        chooser_def.declares_chosen_group = Some(group);
+        chooser_def.description = description;
+        chooser_def.sub_ability = Some(Box::new(mover_def));
+
+        *defs[j].effect = hand_move;
+        defs[j].condition = Some(AbilityCondition::AdditionalCostPaidInstead);
+        defs[j].optional = false;
+        defs[j].sub_ability = Some(Box::new(chooser_def));
+    }
+}
+
+/// CR 608.2c + CR 701.20a: a "look at the top card ... you may reveal it and put
+/// it into your hand. If you don't put the card into your hand, you may put
+/// it into your graveyard" fallback (Archghoul of Thraben, Gathering Stone).
+///
+/// The fallback lowers as the hand move's sub with `ParentTarget`, which
+/// binds the reveal's result — empty when the reveal was declined or its
+/// condition failed, stranding the looked-at card on top of the library. The
+/// printed "it" names the looked-at card on every path, which the engine
+/// tracks as `LastRevealed` (the unconditional `Dig` publishes it before the
+/// optional reveal runs). Restructure the fallback into the reveal's
+/// `else_ability` reading `LastRevealed` with no gate of its own: the else
+/// position already means "the reveal did not happen", while the lowered
+/// `Not(OptionalEffectPerformed)` gate self-trips — answering the fallback's
+/// own "you may" latches the signal the gate reads and silently skips the
+/// move. Scoped to the exact
+/// Dig → RevealTop → Hand → Graveyard(`Not(OptionalEffectPerformed)`) chain,
+/// so no other graveyard fallback is touched.
+pub(super) fn relink_looked_at_graveyard_fallback_to_last_revealed(def: &mut AbilityDefinition) {
+    // Borrow-safe two passes: match quads on shared refs, then retarget the
+    // fallback node of each match by depth.
+    let mut chain: Vec<&AbilityDefinition> = Vec::new();
+    let mut cursor = Some(&*def);
+    while let Some(node) = cursor {
+        chain.push(node);
+        cursor = node.sub_ability.as_deref();
+    }
+    let mut fallback_depths = Vec::new();
+    for (index, window) in chain.windows(4).enumerate() {
+        let [dig, reveal, hand, grave] = window else {
+            continue;
+        };
+        if !matches!(dig.effect.as_ref(), Effect::Dig { .. }) {
+            continue;
+        }
+        if !(matches!(reveal.effect.as_ref(), Effect::RevealTop { .. }) && reveal.optional) {
+            continue;
+        }
+        if !matches!(
+            hand.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ) {
+            continue;
+        }
+        let is_unperformed_fallback = grave.optional
+            && matches!(
+                grave.effect.as_ref(),
+                Effect::ChangeZone {
+                    destination: Zone::Graveyard,
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            )
+            && matches!(
+                &grave.condition,
+                Some(AbilityCondition::Not { condition })
+                    if matches!(
+                        condition.as_ref(),
+                        AbilityCondition::EffectOutcome {
+                            signal: EffectOutcomeSignal::OptionalEffectPerformed,
+                        }
+                    )
+            );
+        if is_unperformed_fallback {
+            fallback_depths.push(index + 3);
+        }
+    }
+    for grave_depth in fallback_depths {
+        // Walk to the reveal (two links above the fallback), then detach the
+        // fallback from the hand move and rehang it as the reveal's else.
+        let mut cursor: Option<&mut AbilityDefinition> = Some(&mut *def);
+        for _ in 0..grave_depth.saturating_sub(2) {
+            cursor = cursor.and_then(|node| node.sub_ability.as_deref_mut());
+        }
+        let Some(reveal) = cursor else {
+            continue;
+        };
+        if reveal.else_ability.is_some() {
+            continue;
+        }
+        let mut grave = reveal
+            .sub_ability
+            .as_deref_mut()
+            .and_then(|hand| hand.sub_ability.take());
+        let Some(grave_node) = grave.as_deref_mut() else {
+            continue;
+        };
+        if let Effect::ChangeZone { target, .. } = grave_node.effect.as_mut() {
+            *target = TargetFilter::LastRevealed;
+        }
+        grave_node.condition = None;
+        reveal.else_ability = grave;
+    }
+}
+
+/// The printed MV cap of a "you may put one of those cards with mana value N
+/// or less onto the battlefield instead" clause. `None` for every other
+/// clause, so the rewrite above never fires on it.
+fn parse_one_of_those_mv_cap(fragment: &str) -> Option<i32> {
+    let lower = fragment.to_ascii_lowercase();
+    if !lower.contains("you may put") || !lower.contains("instead") {
+        return None;
+    }
+    let marker = "one of those cards with mana value ";
+    let start = lower.find(marker)? + marker.len();
+    let rest = &lower[start..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let cap: u32 = digits.parse().ok()?;
+    let cap = i32::try_from(cap).ok()?;
+    let after = rest[digits.len()..].trim_start();
+    let after = after.strip_prefix("or less")?;
+    if !(after.contains("onto the battlefield") && after.contains("instead")) {
+        return None;
+    }
+    Some(cap)
+}
+
+/// The un-rewritten tail of the Back-for-Seconds instead shape: an optional
+/// bargained `ChangeZone { ParentTarget → Battlefield }` with no follow-up.
+fn is_bargained_battlefield_instead_tail(def: &AbilityDefinition) -> bool {
+    def.optional
+        && matches!(
+            &*def.effect,
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )
+        && matches!(
+            &def.condition,
+            Some(AbilityCondition::AdditionalCostPaid { .. })
+        )
+        && def.sub_ability.is_none()
 }
 
 /// A resolution choice immediately consumed by a token copy leaves the token
@@ -6292,7 +6586,11 @@ fn rebind_self_ref_grant_to_last_created(effect: &mut Effect) {
 /// Walk an ability definition, rewriting the populated-token anaphor at
 /// whichever level it appears. Recurses into `CreateDelayedTrigger.effect` so
 /// the "sacrifice it" pattern inside a delayed trigger also rewrites.
-fn rewrite_populated_anaphor_in_def(def: &mut AbilityDefinition, token_is_attachable: bool) {
+fn rewrite_populated_anaphor_in_def(
+    def: &mut AbilityDefinition,
+    token_is_attachable: bool,
+    scope: TokenAnaphorScope,
+) {
     if let Some((new_effect, onset)) =
         rewrite_token_anaphor_with_onset(&def.effect, def.duration.clone())
     {
@@ -6306,11 +6604,11 @@ fn rewrite_populated_anaphor_in_def(def: &mut AbilityDefinition, token_is_attach
         return;
     }
 
-    rewrite_populated_anaphor_in_effect(&mut def.effect, token_is_attachable);
+    rewrite_populated_anaphor_in_effect(&mut def.effect, token_is_attachable, scope);
     // CR 608.2c + CR 701.36a: recurse into sub_ability chains so anaphoric
     // rewrites apply to sibling followups (Fractal Harness PutCounter/Attach).
     if let Some(sub) = def.sub_ability.as_mut() {
-        rewrite_populated_anaphor_in_def(sub, token_is_attachable);
+        rewrite_populated_anaphor_in_def(sub, token_is_attachable, scope);
     }
 }
 
@@ -6425,7 +6723,11 @@ pub(super) fn fold_token_it_has_grants_into_token_statics(def: &mut AbilityDefin
 /// Walk an effect, rewriting the populated-token anaphor at whichever level
 /// it appears. Recurses into `CreateDelayedTrigger.effect` so the "sacrifice
 /// it" pattern inside a delayed trigger also rewrites.
-fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable: bool) {
+fn rewrite_populated_anaphor_in_effect(
+    effect: &mut Effect,
+    token_is_attachable: bool,
+    scope: TokenAnaphorScope,
+) {
     // Case 1: bare Unimplemented anaphor at the top level (e.g., "the token
     // created this way gains haste").
     if let Some(new_effect) = rewrite_token_created_this_way_unimplemented(effect, None) {
@@ -6457,7 +6759,7 @@ fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable:
         ) {
             return;
         }
-        rewrite_parent_target_to_last_created(&mut inner.effect, token_is_attachable);
+        rewrite_parent_target_to_last_created_scoped(&mut inner.effect, token_is_attachable, scope);
         // CR 603.7c + CR 608.2c (issue #4601): a PHASE-triggered token-copier
         // (Mishra, Eminent One — "At the beginning of combat on your turn,
         // create a token …, Sacrifice it at the beginning of the next end step")
@@ -6465,7 +6767,7 @@ fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable:
         // `SelfRef` (the source) rather than `ParentTarget`/`TriggeringSource`.
         // In this gated post-token scope the antecedent is the created token.
         rewrite_delayed_cleanup_self_ref_to_last_created(&mut inner.effect);
-        rewrite_populated_anaphor_in_effect(&mut inner.effect, token_is_attachable);
+        rewrite_populated_anaphor_in_effect(&mut inner.effect, token_is_attachable, scope);
     }
 
     // Case 3: a bare "it gains/gets X" grant that parsed to a `GenericEffect`
@@ -6480,7 +6782,7 @@ fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable:
     // subject). After a token creator in the same chain, rewrite to LastCreated —
     // on the `attachment` slot when the created token is itself an Equipment/Aura
     // (U.S.Agent, John Walker: "Attach it to ~"), or the `target` slot otherwise.
-    rewrite_parent_target_to_last_created(effect, token_is_attachable);
+    rewrite_parent_target_to_last_created_scoped(effect, token_is_attachable, scope);
 }
 
 /// If `effect` is `Unimplemented { description: "<anaphor> <verb-phrase>" }`,
@@ -6726,6 +7028,18 @@ pub(super) fn rewrite_parent_target_to_last_created(
     effect: &mut Effect,
     token_is_attachable: bool,
 ) {
+    rewrite_parent_target_to_last_created_scoped(
+        effect,
+        token_is_attachable,
+        TokenAnaphorScope::AllowLastCreated,
+    );
+}
+
+fn rewrite_parent_target_to_last_created_scoped(
+    effect: &mut Effect,
+    token_is_attachable: bool,
+    scope: TokenAnaphorScope,
+) {
     match effect {
         Effect::GenericEffect {
             static_abilities,
@@ -6834,10 +7148,11 @@ pub(super) fn rewrite_parent_target_to_last_created(
             }
         }
         Effect::ChangeZone { target, origin, .. }
-            if matches!(
-                target,
-                TargetFilter::ParentTarget | TargetFilter::TriggeringSource
-            ) =>
+            if scope == TokenAnaphorScope::AllowLastCreated
+                && matches!(
+                    target,
+                    TargetFilter::ParentTarget | TargetFilter::TriggeringSource
+                ) =>
         {
             // CR 603.7c: In the gated post-token scope, singular "it"/"that
             // token" anaphors refer to the one just-created token and must

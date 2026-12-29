@@ -133382,3 +133382,367 @@ fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
         "expected that permanent's mana value, got {amount:?}"
     );
 }
+
+/// CR 701.20a + CR 400.2 + CR 608.2d: Agonizing Remorse's choice spans two
+/// zones — a nonland card from the revealed hand OR a card from the target
+/// opponent's graveyard. The hand leg carries `InZone::Hand`; the graveyard
+/// leg carries `InZone::Graveyard` plus `Owned { ScopedPlayer }`, and neither
+/// zone leaks onto the other leg. The chained exile then exiles the chosen
+/// card and the caster loses 1 life.
+#[test]
+fn agonizing_remorse_cross_zone_choice_exiles_and_drains() {
+    let parsed = parse_oracle_text(
+        "Target opponent reveals their hand. You choose a nonland card from it or a card from their graveyard. Exile that card. You lose 1 life.",
+        "Agonizing Remorse",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "Agonizing Remorse must parse warning-free: {:?}",
+        parsed.parse_warnings
+    );
+    let mut defs = Vec::new();
+    collect_parsed_roots(&parsed, true, &mut defs);
+    assert!(
+        defs.iter().all(|def| unimplemented_name(def).is_none()),
+        "Agonizing Remorse must have no Unimplemented nodes"
+    );
+    let root = parsed.abilities.first().expect("Agonizing Remorse spell");
+    let Effect::RevealHand {
+        target,
+        card_filter,
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!("expected a RevealHand head, got {:?}", root.effect);
+    };
+    assert!(
+        matches!(
+            target,
+            TargetFilter::Typed(tf)
+                if tf.controller == Some(ControllerRef::Opponent)
+        ),
+        "reveal targets the opponent: {target:?}"
+    );
+    let TargetFilter::Or { filters } = card_filter else {
+        panic!("expected a two-zone Or choice filter, got {card_filter:?}");
+    };
+    assert_eq!(filters.len(), 2, "{filters:?}");
+    assert!(
+        matches!(
+            &filters[0],
+            TargetFilter::Typed(tf)
+                if tf.type_filters == vec![TypeFilter::Non(Box::new(TypeFilter::Land))]
+                    && tf.properties == vec![FilterProp::InZone { zone: Zone::Hand }]
+        ),
+        "hand leg is nonland cards in hand: {filters:?}"
+    );
+    assert!(
+        matches!(
+            &filters[1],
+            TargetFilter::Typed(tf)
+                if tf.type_filters == vec![TypeFilter::Card]
+                    && tf.properties.iter().any(|p| matches!(
+                        p,
+                        FilterProp::Owned { controller: ControllerRef::ScopedPlayer }
+                    ))
+                    && tf.properties.iter().any(|p| matches!(
+                        p,
+                        FilterProp::InZone { zone: Zone::Graveyard }
+                    ))
+        ),
+        "graveyard leg is cards owned by the revealed player in their graveyard: {filters:?}"
+    );
+    let exile = root.sub_ability.as_deref().expect("chained exile");
+    assert!(
+        matches!(
+            exile.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "exile moves the chosen card: {exile:?}"
+    );
+    let drain = exile.sub_ability.as_deref().expect("life-loss tail");
+    assert!(
+        matches!(
+            drain.effect.as_ref(),
+            Effect::LoseLife {
+                target: Some(TargetFilter::Controller),
+                ..
+            }
+        ),
+        "tail drains the caster: {drain:?}"
+    );
+}
+
+/// CR 608.2c + CR 205.3a/m: Archghoul of Thraben looks at the top card; "If
+/// it's a Zombie card" reads the looked-at card (RevealedHasCardType with a
+/// Zombie subtype filter), not the triggering permanent. The hand move is
+/// optional; "If you don't put the card into your hand" offers the graveyard
+/// exactly when that optional move did not happen.
+#[test]
+fn archghoul_of_thraben_zombie_check_reads_the_looked_at_card() {
+    let parsed = parse_oracle_text(
+        "Whenever this creature or another Zombie you control dies, look at the top card of your library. If it's a Zombie card, you may reveal it and put it into your hand. If you don't put the card into your hand, you may put it into your graveyard.",
+        "Archghoul of Thraben",
+        &[],
+        &["Creature".to_string()],
+        &["Zombie".to_string(), "Cleric".to_string()],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "Archghoul of Thraben must parse warning-free: {:?}",
+        parsed.parse_warnings
+    );
+    let mut defs = Vec::new();
+    collect_parsed_roots(&parsed, true, &mut defs);
+    assert!(
+        defs.iter().all(|def| unimplemented_name(def).is_none()),
+        "Archghoul of Thraben must have no Unimplemented nodes"
+    );
+    let trigger = parsed.triggers.first().expect("Archghoul dies trigger");
+    assert_eq!(trigger.mode, TriggerMode::ChangesZone);
+    assert!(
+        trigger.destination == Some(Zone::Graveyard),
+        "dies means battlefield to graveyard: {trigger:?}"
+    );
+    let execute = trigger.execute.as_deref().expect("look-at body");
+    assert!(
+        matches!(execute.effect.as_ref(), Effect::Dig { .. }),
+        "body opens by looking: {:?}",
+        execute.effect
+    );
+    let reveal = execute.sub_ability.as_deref().expect("reveal step");
+    assert!(
+        matches!(reveal.effect.as_ref(), Effect::RevealTop { .. }),
+        "looked-at card is revealed: {:?}",
+        reveal.effect
+    );
+    assert!(reveal.optional, "reveal-and-hand is optional: {reveal:?}");
+    let Some(AbilityCondition::RevealedHasCardType { subtype_filter, .. }) =
+        reveal.condition.as_ref()
+    else {
+        panic!("reveal must be Zombie-gated: {reveal:?}");
+    };
+    let Some(subtype_filter) = subtype_filter else {
+        panic!("Zombie check must carry a subtype filter: {reveal:?}");
+    };
+    let to_hand = reveal.sub_ability.as_deref().expect("hand move");
+    assert!(
+        matches!(
+            to_hand.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "accepted reveal puts the looked-at card into hand: {to_hand:?}"
+    );
+    assert!(
+        matches!(
+            subtype_filter.as_ref(),
+            TargetFilter::Typed(tf)
+                if tf.type_filters.iter().any(|t| matches!(
+                    t,
+                    TypeFilter::Subtype(name) if name == "Zombie"
+                ))
+        ),
+        "subtype filter names Zombie: {subtype_filter:?}"
+    );
+    assert!(
+        to_hand.sub_ability.is_none(),
+        "hand move carries no gated tail of its own: {to_hand:?}"
+    );
+    let to_graveyard = reveal.else_ability.as_deref().expect("graveyard fallback");
+    assert!(
+        matches!(
+            to_graveyard.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Graveyard,
+                target: TargetFilter::LastRevealed,
+                ..
+            }
+        ) && to_graveyard.optional
+            && to_graveyard.condition.is_none(),
+        "else branch moves the looked-at card when the reveal did not happen: {to_graveyard:?}"
+    );
+}
+
+/// CR 108.2b + CR 111.6: Wight's "exile that card" names the creature that
+/// died (the `TriggeringSource`), never the 2/2 Zombie token just created —
+/// a token is not a card. The enters-tapped replacement stays intact.
+#[test]
+fn wight_exiles_the_died_creature_not_the_token() {
+    let parsed = parse_oracle_text(
+        "This creature enters tapped.\nLife Drain — Whenever a creature dealt damage by this creature this turn dies, create a tapped 2/2 black Zombie creature token and exile that card.",
+        "Wight",
+        &[],
+        &["Creature".to_string()],
+        &["Zombie".to_string(), "Soldier".to_string()],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "Wight must parse warning-free: {:?}",
+        parsed.parse_warnings
+    );
+    let mut defs = Vec::new();
+    collect_parsed_roots(&parsed, true, &mut defs);
+    assert!(
+        defs.iter().all(|def| unimplemented_name(def).is_none()),
+        "Wight must have no Unimplemented nodes"
+    );
+    let trigger = parsed.triggers.first().expect("Wight damage-dies trigger");
+    assert!(
+        matches!(
+            trigger.condition.as_ref(),
+            Some(TriggerCondition::EventTime { condition }) if matches!(
+                condition.as_ref(),
+                TriggerCondition::DealtDamageBySourceThisTurn
+            )
+        ),
+        "trigger is damage-source-gated: {trigger:?}"
+    );
+    let execute = trigger.execute.as_deref().expect("token body");
+    assert!(
+        matches!(execute.effect.as_ref(), Effect::Token { tapped: true, .. }),
+        "body creates a tapped token: {:?}",
+        execute.effect
+    );
+    let exile = execute.sub_ability.as_deref().expect("exile tail");
+    assert!(
+        matches!(
+            exile.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::TriggeringSource,
+                ..
+            }
+        ),
+        "exile names the died creature, not the token: {exile:?}"
+    );
+    assert!(
+        parsed
+            .replacements
+            .iter()
+            .any(|replacement| replacement.valid_card == Some(TargetFilter::SelfRef)),
+        "enters-tapped replacement survives: {parsed:?}"
+    );
+}
+
+/// CR 614.1a + CR 608.2c: Back for Seconds returns up to two targets to hand,
+/// and the bargained instead-clause offers ONE of those cards with MV 4 or
+/// less onto the battlefield. The instead tail rewrites to the return's
+/// mirror gated on `AdditionalCostPaidInstead` (which also clears the
+/// `Replacement_Instead` swallow detector), a declinable `ChooseFromZone {
+/// ParentTargets, Hand }` capped at MV 4, and a mover carrying only the
+/// chosen card to the battlefield.
+#[test]
+fn back_for_seconds_bargained_instead_chooses_one_capped_card() {
+    let parsed = parse_oracle_text(
+        "Bargain (You may sacrifice an artifact, enchantment, or token as you cast this spell.)\nReturn up to two target creature cards from your graveyard to your hand. If this spell was bargained, you may put one of those cards with mana value 4 or less onto the battlefield instead of putting it into your hand.",
+        "Back for Seconds",
+        &["Bargain".to_string()],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "Back for Seconds must parse warning-free: {:?}",
+        parsed.parse_warnings
+    );
+    let mut defs = Vec::new();
+    collect_parsed_roots(&parsed, true, &mut defs);
+    assert!(
+        defs.iter().all(|def| unimplemented_name(def).is_none()),
+        "Back for Seconds must have no Unimplemented nodes"
+    );
+    assert!(
+        parsed
+            .extracted_keywords
+            .iter()
+            .any(|kw| format!("{kw:?}") == "Bargain"),
+        "bargain keyword survives: {:?}",
+        parsed.extracted_keywords
+    );
+    let root = parsed.abilities.first().expect("Back for Seconds spell");
+    let Effect::ChangeZone {
+        origin: Some(Zone::Graveyard),
+        destination: Zone::Hand,
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!("head returns targets to hand: {root:?}");
+    };
+    assert!(
+        root.multi_target.is_some(),
+        "head targets up to two: {root:?}"
+    );
+    let mirror = root.sub_ability.as_deref().expect("instead mirror");
+    assert!(
+        matches!(
+            mirror.effect.as_ref(),
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ) && mirror.condition == Some(AbilityCondition::AdditionalCostPaidInstead)
+            && !mirror.optional,
+        "mirror replays the return under the instead gate: {mirror:?}"
+    );
+    let chooser = mirror.sub_ability.as_deref().expect("one-of-those choice");
+    let Effect::ChooseFromZone {
+        count,
+        zone: Zone::Hand,
+        candidate_source,
+        filter,
+        up_to,
+        ..
+    } = chooser.effect.as_ref()
+    else {
+        panic!("bargained branch chooses among the returned targets: {chooser:?}");
+    };
+    assert_eq!((*count, *up_to), (1, true));
+    assert_eq!(
+        *candidate_source,
+        ZoneChoiceCandidateSource::ParentTargets,
+        "{chooser:?}"
+    );
+    let group = chooser
+        .declares_chosen_group
+        .expect("choice declares a group");
+    let Some(TargetFilter::Typed(chosen_filter)) = filter else {
+        panic!("choice is MV-capped: {chooser:?}");
+    };
+    assert!(
+        chosen_filter.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::Cmc {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 4 }
+            }
+        )),
+        "choice admits only MV 4 or less: {chosen_filter:?}"
+    );
+    let mover = chooser.sub_ability.as_deref().expect("battlefield mover");
+    assert!(
+        matches!(
+            mover.effect.as_ref(),
+            Effect::ChangeZone {
+                origin: None,
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ) && mover.reads_chosen_group == Some(group)
+            && mover.forward_result,
+        "only the chosen card moves to the battlefield: {mover:?}"
+    );
+}

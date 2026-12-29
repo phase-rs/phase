@@ -53,12 +53,13 @@ use super::lower::{
     attach_graveyard_redirect_rider_to_prior_graveyard_cast_grant,
     attach_land_enters_tapped_to_previous_play_from_exile, bind_cast_of_created_card_copy,
     bind_source_antecedent_in_delayed_payload, cast_cost_modifier_rider,
-    chain_references_chosen_card, clone_would_transplant_gated_referent,
-    consolidate_die_and_coin_defs, definition_targets_self_source,
-    effect_publishes_revealed_subject, ensure_remember_card_after_object_choice,
-    exclude_created_tokens_from_other_population, exclude_this_way_cards_from_other_linked_pile,
-    extract_bounded_target_multi_target, extract_exact_target_multi_target,
-    extract_verb_up_to_multi_target, fold_copy_spell_gains_haste_and_quoted_grant,
+    chain_references_chosen_card, clause_names_card_anaphor,
+    clone_would_transplant_gated_referent, consolidate_die_and_coin_defs,
+    definition_targets_self_source, effect_publishes_revealed_subject,
+    ensure_remember_card_after_object_choice, exclude_created_tokens_from_other_population,
+    exclude_this_way_cards_from_other_linked_pile, extract_bounded_target_multi_target,
+    extract_exact_target_multi_target, extract_verb_up_to_multi_target,
+    fold_copy_spell_gains_haste_and_quoted_grant,
     fold_deal_damage_then_prevent_into_computed_amount, fold_enters_this_way_counter_rider,
     fold_exile_resolving_rider, fold_search_choose_type_conditional_destination,
     fold_token_it_has_grants_into_token_statics, gate_other_revealed_card_on_multiplayer_reveal,
@@ -74,13 +75,14 @@ use super::lower::{
     patch_choose_from_zone_counter_continuation_target, patch_population_head_tap_anaphor,
     patch_self_ref_head_tap_anaphor, rebind_revealed_card_type_pronoun_to_moved_object,
     rebind_zone_changed_this_way_pronoun_to_moved_object, relink_gated_token_referent_consumers,
-    relink_gated_tracked_set_consumers, resolve_populated_token_anaphors,
-    resolve_populated_unsuspect_anaphors, resolve_those_tokens_anaphors,
-    rewire_result_anchored_subchain, rewrite_counter_instead_target_from_antecedent,
+    relink_gated_tracked_set_consumers, relink_looked_at_graveyard_fallback_to_last_revealed,
+    resolve_populated_token_anaphors_with_scope, resolve_populated_unsuspect_anaphors,
+    resolve_those_tokens_anaphors, rewire_result_anchored_subchain,
+    rewrite_bargained_one_of_those_instead, rewrite_counter_instead_target_from_antecedent,
     rewrite_else_event_context_to_stable, rewrite_else_parent_target_to_self_ref,
     rewrite_player_anaphor_targets_in_definition, rewrite_those_tokens_from_antecedent,
     rewrite_two_target_counter_chain, target_choice_timing_for_clause,
-    thread_chosen_damage_source_into_oneshot_effects, timed_clause_sub_chain,
+    thread_chosen_damage_source_into_oneshot_effects, timed_clause_sub_chain, TokenAnaphorScope,
 };
 use super::sequence::{
     apply_clause_continuation, clause_is_dig_lookback_transparent, def_bears_retargetable_copy,
@@ -5483,7 +5485,41 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // `TargetFilter::LastCreated` at runtime resolves against
     // `state.last_created_token_ids` (snapshotted at delayed-trigger
     // creation for the Sacrifice case — CR 603.7c).
-    resolve_populated_token_anaphors(&mut defs);
+    resolve_populated_token_anaphors_with_scope(&mut defs, |index| {
+        let names_card = env
+            .arena
+            .prov_at(index)
+            .and_then(|prov| prov.origin)
+            .and_then(|id| ir.clauses.iter().find(|clause| clause.id == id))
+            .and_then(|clause| clause.source.fragment())
+            .is_some_and(clause_names_card_anaphor);
+        if names_card {
+            TokenAnaphorScope::ExcludeCardChangeZone
+        } else {
+            TokenAnaphorScope::AllowLastCreated
+        }
+    });
+
+    // CR 614.1a + CR 608.2c: rewrite a bargained "you may put one of those
+    // cards with mana value N or less onto the battlefield instead" tail
+    // (Back for Seconds) into the choose-one-of-those shape before the fold
+    // below links it under its return.
+    rewrite_bargained_one_of_those_instead(&mut defs, |index| {
+        env.arena
+            .prov_at(index)
+            .and_then(|prov| prov.origin)
+            .and_then(|id| {
+                ir.clauses
+                    .iter()
+                    .find(|clause| clause.id == id)
+                    .map(|clause| {
+                        (
+                            crate::types::ability::ChosenGroupId(clause.id.0),
+                            clause.source.fragment().unwrap_or_default().to_string(),
+                        )
+                    })
+            })
+    });
 
     // The arena still mirrors these slots here. A later fold can consume a
     // slot, so bind its finished operands before folding the instruction line.
@@ -5867,6 +5903,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // with ~" pick as the host's last chosen card (Koh, the Face Stealer).
     append_remember_card_to_standalone_exiled_choice(&mut result);
     fold_search_choose_type_conditional_destination(&mut result);
+    relink_looked_at_graveyard_fallback_to_last_revealed(&mut result);
     if matches!(
         &*result.effect,
         Effect::SearchOutsideGame { count, .. } if count.is_up_to()
