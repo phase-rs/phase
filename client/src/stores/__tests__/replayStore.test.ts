@@ -57,7 +57,14 @@ describe("replayStore.loadReplay currency", () => {
     h.built.length = 0;
     h.parkFirstAt = null;
     h.release = null;
-    useMultiplayerStore.setState({ playerNames: new Map(), opponentDisplayName: null });
+    useMultiplayerStore.setState({
+      playerNames: new Map(),
+      opponentDisplayName: null,
+      playerAvatars: new Map(),
+      disconnectedPlayers: new Set(),
+      playerLatencies: {},
+      connectionStatus: "disconnected",
+    });
   });
 
   it.each(STEPS)("unload() while the load is parked in %s disposes the adapter and publishes nothing", async (parked) => {
@@ -109,6 +116,35 @@ describe("replayStore.loadReplay currency", () => {
     expect(useMultiplayerStore.getState()).toMatchObject({
       playerNames: new Map(),
       opponentDisplayName: null,
+    });
+  });
+
+  it("publishes a replay without the previous game's avatars", async () => {
+    useMultiplayerStore.setState({
+      playerAvatars: new Map([
+        [0, { kind: "card" as const, cardName: "Jace, the Mind Sculptor" }],
+        [1, { kind: "card" as const, cardName: "Liliana of the Veil" }],
+      ]),
+    });
+
+    await useReplayStore.getState().loadReplay("{}");
+
+    expect(useMultiplayerStore.getState().playerAvatars.size).toBe(0);
+  });
+
+  it("publishes a replay without the previous game's connection marks", async () => {
+    useMultiplayerStore.setState({
+      connectionStatus: "connected",
+      disconnectedPlayers: new Set([1]),
+      playerLatencies: { 0: 0, 1: 42 },
+    });
+
+    await useReplayStore.getState().loadReplay("{}");
+
+    expect(useMultiplayerStore.getState()).toMatchObject({
+      connectionStatus: "disconnected",
+      disconnectedPlayers: new Set(),
+      playerLatencies: {},
     });
   });
 });

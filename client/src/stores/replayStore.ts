@@ -94,7 +94,14 @@ export const useReplayStore = create<ReplayStore>()((set, get) => ({
       throwIfStale();
 
       // Replay headers carry no roster. The spectator board uses seat labels.
-      useMultiplayerStore.setState({ playerNames: new Map(), opponentDisplayName: null });
+      useMultiplayerStore.setState({
+        playerNames: new Map(),
+        opponentDisplayName: null,
+        playerAvatars: new Map(),
+        disconnectedPlayers: new Set(),
+        playerLatencies: {},
+        connectionStatus: "disconnected",
+      });
       useGameStore.setState({
         gameId: "replay",
         gameMode: "spectate",
