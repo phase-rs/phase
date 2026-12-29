@@ -8,6 +8,7 @@ import { nextSnapshotSeq } from "../../../adapter/types.ts";
 import { preparePhasingCues, turnBannerPaint } from "../../../animation/phasingCues.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { processRemoteUpdate } from "../../../game/dispatch.ts";
+import { DockedRailReserveContext } from "../../../hooks/useRailFootprintReserve.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -722,6 +723,30 @@ describe("PermanentCard tap edges", () => {
     expect(rotate.isAnimating()).toBe(false);
     expect(card.style.transform).toBe(initiallyTapped ? "rotate(90deg)" : "none");
     expect(drawn.rotationStarts).toEqual([card, card]);
+  });
+
+  it("snaps an eventless quarter turn before a docked host's open fan gives up its side room", async () => {
+    const publishHost = (tapped: boolean) => publish([
+      gameObjectFactory.creature(2, 2).onBattlefield().withId(7).named("Grizzly Bears")
+        .params({ tapped, incarnation: 1, attachments: [8, 9] }).build(),
+      ...[8, 9].map((id) => gameObjectFactory.land().onBattlefield().withId(id).named("Short Sword").params({
+        attached_to: { type: "Object", data: 7 },
+        card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
+      }).build()),
+    ], []);
+    publishHost(false);
+    useUiStore.setState({ selectedObjectId: 7 });
+    const { container } = render(
+      <DockedRailReserveContext.Provider value={true}><PermanentCard objectId={7} /></DockedRailReserveContext.Provider>,
+    );
+    const card = container.querySelector<HTMLElement>('[data-permanent-card="7"]')!;
+    await advanceMotionTime(1000);
+    expect(card.hasAttribute("data-fan-reserve")).toBe(true);
+
+    act(() => publishHost(true));
+    await advanceMotionTime(20);
+    expect(card.hasAttribute("data-fan-down")).toBe(true);
+    expect(visualElementStore.get(card)!.getValue("rotate")!.get()).toBe(90);
   });
 
   it("settles two consecutive mid-turn eventless reversals on the same card", async () => {

@@ -10554,6 +10554,35 @@ fn bare_dealt_damage_relative_clause_owns_suffix(input: &str) -> bool {
         .is_ok()
 }
 
+/// CR 505.1 + CR 505.1a + CR 603.7b: "at the beginning of your next main phase
+/// [this turn]" fires once, at whichever main phase of yours begins next, so it
+/// watches both. "Your" (`Controller`) is bound to a player at creation.
+fn parse_your_next_main_phase(input: &str) -> OracleResult<'_, DelayedTriggerCondition> {
+    use crate::types::ability::{DelayedTriggerLifetime, TriggerDefinition};
+    let watch = |phase| {
+        Box::new(
+            TriggerDefinition::new(crate::types::triggers::TriggerMode::Phase)
+                .phase(phase)
+                .valid_target(TargetFilter::Controller),
+        )
+    };
+    map(
+        preceded(
+            tag("at the beginning of your next main phase"),
+            opt(tag(" this turn")),
+        ),
+        move |this_turn: Option<&str>| DelayedTriggerCondition::WhenNextEvent {
+            trigger: watch(Phase::PreCombatMain),
+            or_trigger: Some(watch(Phase::PostCombatMain)),
+            lifetime: match this_turn {
+                Some(_) => DelayedTriggerLifetime::ThisTurn,
+                None => DelayedTriggerLifetime::Persistent,
+            },
+        },
+    )
+    .parse(input)
+}
+
 /// CR 603.7a + CR 500.1: clause-final "at the beginning of {your next <step> |
 /// that player's next <step> | the <step> on your next turn}" for one named step.
 /// The player is a placeholder rewritten from `binding` at delayed-trigger
@@ -10568,7 +10597,7 @@ fn parse_player_next_step_suffix(
     input: &str,
 ) -> OracleResult<'_, (usize, DelayedTriggerCondition)> {
     use crate::types::ability::{DelayedTriggerPlayerBinding, TurnGate};
-    // A grouped name ("main phase") is two steps, so it is left to the table.
+    // A grouped name ("main phase") is two steps, so it has its own branch below.
     let step = || {
         map_opt(
             super::conditions::parse_phase_name_set,
@@ -10632,23 +10661,30 @@ fn parse_player_next_step_suffix(
             )
         },
     );
-    let (rest, (kept, (binding, gate, phase))) = terminated(
-        alt((map(player_next_step, |shape| (0, shape)), owner_their)),
-        eof,
-    )
-    .parse(input)?;
-    Ok((
-        rest,
-        (
-            kept,
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase,
-                player: crate::types::player::PlayerId(0),
-                gate,
-                binding,
-            },
+    let single_step = map(
+        terminated(
+            alt((map(player_next_step, |shape| (0, shape)), owner_their)),
+            eof,
         ),
+        |(kept, (binding, gate, phase))| {
+            (
+                kept,
+                DelayedTriggerCondition::AtNextPhaseForPlayer {
+                    phase,
+                    player: crate::types::player::PlayerId(0),
+                    gate,
+                    binding,
+                },
+            )
+        },
+    );
+    alt((
+        map(terminated(parse_your_next_main_phase, eof), |condition| {
+            (0, condition)
+        }),
+        single_step,
     ))
+    .parse(input)
 }
 
 /// CR 603.7a: Strip temporal suffix indicating a delayed trigger condition.
@@ -10656,13 +10692,20 @@ fn parse_player_next_step_suffix(
 /// Duration = "effect is active during this period"; DelayedTriggerCondition = "fire once at this
 /// future point".
 ///
-/// CR 505.1: "your next main phase" binds the trigger to the ability's
-/// controller — the `player` field is a compile-time placeholder
-/// (`PlayerId(0)`) rewritten to `ability.controller` at resolution time in
-/// `effects::delayed_trigger::resolve`. Mirrors the existing
-/// `RestrictionScope::SourcesControlledBy` placeholder pattern.
+/// CR 505.1: "your next main phase" watches both main phases for `Controller`,
+/// which `effects::delayed_trigger::resolve` binds to a player at creation.
 pub(super) fn strip_temporal_suffix(text: &str) -> (&str, Option<DelayedTriggerCondition>) {
     let lower = text.to_lowercase();
+    // CR 608.2c: after "and", the phrase opens the following instruction (Pygmy
+    // Hippo: "... and at the beginning of your next main phase this turn, you
+    // add ..."), so it must not delay the instruction before it.
+    if nom_primitives::scan_at_word_boundaries(&lower, |i| {
+        terminated(preceded(tag("and "), parse_your_next_main_phase), eof).parse(i)
+    })
+    .is_some()
+    {
+        return (text, None);
+    }
     if let Some((offset, (kept, condition), _)) =
         nom_primitives::scan_last_at_word_boundaries_with_offset(
             &lower,
@@ -10698,17 +10741,6 @@ pub(super) fn strip_temporal_suffix(text: &str) -> (&str, Option<DelayedTriggerC
             " at end of combat",
             DelayedTriggerCondition::AtNextPhase {
                 phase: Phase::EndCombat,
-            },
-        ),
-        // CR 505.1: Precombat main phase of the controller. "Your" binds
-        // `player` to the ability's controller; resolved at resolve time.
-        (
-            " at the beginning of your next main phase",
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase: Phase::PreCombatMain,
-                player: crate::types::player::PlayerId(0),
-                gate: crate::types::ability::TurnGate::None,
-                binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
             },
         ),
         // CR 603.7a + CR 500.7: anaphoric "that turn's end step" — the extra
@@ -10923,18 +10955,8 @@ pub(crate) fn strip_temporal_prefix(text: &str) -> (&str, Option<DelayedTriggerC
                 },
                 tag("at the beginning of that player's next end step, "),
             ),
-            // CR 505.1 + CR 603.7a: "your next main phase" → PreCombatMain.
-            // PlayerId(0) rewritten to ability.controller at resolve time
-            // in effects::delayed_trigger::resolve.
-            value(
-                DelayedTriggerCondition::AtNextPhaseForPlayer {
-                    phase: Phase::PreCombatMain,
-                    player: crate::types::player::PlayerId(0),
-                    gate: crate::types::ability::TurnGate::None,
-                    binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
-                },
-                tag("at the beginning of your next main phase, "),
-            ),
+            // CR 505.1: "your next main phase" is either main phase.
+            terminated(parse_your_next_main_phase, tag(", ")),
             // CR 603.7a + CR 500.6: "at the beginning of that combat" names the
             // combat phase the preceding instruction added (Moraug, Fury of
             // Akoum; World at War; Swinging Ship). That combat need not be the
@@ -12246,7 +12268,7 @@ enum BattlefieldRider {
     Tapped,
     // CR 708.2a + CR 708.3: turned face down before it enters.
     FaceDown,
-    // CR 712.14a: put onto the battlefield "transformed" — enters with its
+    // CR 712.11a: put onto the battlefield "transformed" — enters with its
     // back face up.
     Transformed,
     // CR 508.4: enters tapped and attacking (attacking flag; the accompanying
@@ -12263,7 +12285,7 @@ struct BattlefieldRiders {
     enters_attacking: bool,
 }
 
-/// CR 712.14a: either adverb puts a double-faced card onto the battlefield
+/// CR 712.11a: either adverb puts a double-faced card onto the battlefield
 /// back face up. The older mana-value term is not an entry instruction.
 pub(super) fn parse_back_face_entry_adverb(input: &str) -> OracleResult<'_, ()> {
     alt((
@@ -12312,7 +12334,7 @@ fn parse_one_battlefield_rider(input: &str) -> OracleResult<'_, BattlefieldRider
 /// table left on `after_destination`, OR-ing each into the flag accumulator.
 /// Returns the unconsumed remainder and the accumulated riders.
 ///
-/// CR 614.1 (tapped) + CR 708.3 (face down) + CR 712.14a (transformed) + CR
+/// CR 614.1 (tapped) + CR 708.3 (face down) + CR 712.11a (transformed) + CR
 /// 508.4 (attacking) are all independent entry conditions, so order doesn't
 /// matter.
 fn strip_trailing_battlefield_riders(after_destination: &str) -> (&str, BattlefieldRiders) {
@@ -12351,7 +12373,7 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     text: &str,
 ) -> (&str, Option<ReturnDestination>, &str) {
     let lower = text.to_lowercase();
-    // CR 712.14a: back-face entry ("transformed" / "converted") is parsed by the
+    // CR 712.11a: back-face entry ("transformed" / "converted") is parsed by the
     // shared rider grammar below, never by table rows. Tuples: (phrase, zone,
     // control, enter_tapped, enters_attacking) CR 110.2a: the `control`
     // column is the parser-table carrier for whatever control clause the row's phrase
@@ -19488,7 +19510,7 @@ mod tests {
         );
     }
 
-    /// CR 725.1 + CR 608.2c + CR 122.1: Heart-Shaped Herb. An instruction
+    /// CR 726.1 + CR 608.2c + CR 122.1: Heart-Shaped Herb. An instruction
     /// printed after the counter clause is NOT part of the destination and must
     /// be handed back as the remainder for normal clause processing. This is
     /// the unit-level discriminator for the bug the PR fixes: the old

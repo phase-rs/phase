@@ -187,7 +187,7 @@ export function CityBlessingBadge({ touch }: BadgeTouchProps) {
 }
 
 /**
- * Game-global day/night indicator (CR 731). Unlike the per-player badges
+ * Game-global day/night indicator (CR 732). Unlike the per-player badges
  * above, this reads `gameState.day_night` directly — day/night is a shared
  * designation, so it mounts once in the action rail, not per HUD. Self-hides
  * when neither is in effect. Art is the matching face of the MID Day //
@@ -684,7 +684,7 @@ export const UNBOUNDED_FAMILY_LABEL_KEY = {
   triggers: "badges.unboundedTriggers",
 } as const satisfies Record<UnboundedFamily, ParseKeys<"game">>;
 
-/** CR 732.2a: a badge for one unbounded-resource display family. */
+/** CR 733.2a: a badge for one unbounded-resource display family. */
 export function UnboundedBadge({
   family,
   published,
@@ -697,7 +697,7 @@ export function UnboundedBadge({
   const { t } = useTranslation("game");
   const resource = t(UNBOUNDED_FAMILY_LABEL_KEY[family]);
   const boundedRepetitions = useBoundedLoopRepetitions();
-  // CR 732.2a: a badge with no published `∞` row behind it, while the engine states a repetition
+  // CR 733.2a: a badge with no published `∞` row behind it, while the engine states a repetition
   // ceiling for the open window, names that ceiling instead of an unbounded glyph.
   const bound = published ? null : boundedRepetitions;
   const title = bound !== null

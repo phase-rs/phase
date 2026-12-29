@@ -661,20 +661,21 @@ pub(crate) fn try_parse_cost_modification(
         None
     };
 
-    let nth_qualified_spell = match parse_nth_qualified_spell_filter(lower) {
-        // CR 601.2f: A recognized "the first … spell <timing> costs …" subject
-        // whose qualifier/timing can't be lowered to a filter + once-per-turn
-        // gate (e.g. "the first kicked spell you cast each turn costs {1} less").
-        // Declining here is mandatory — falling through to the generic
-        // cost-modifier path would emit a filterless, conditionless reducer that
-        // drops both the printed "first … each turn" restriction and the
-        // qualifier, reducing every spell the controller casts.
+    // The subject ends at the cost verb; the reader refuses text it can't read.
+    let cost_subject =
+        nom_primitives::split_once_on(lower, " costs ").map_or(lower, |(_, (subject, _))| subject);
+    let nth_qualified_spell = match parse_nth_qualified_spell_filter(cost_subject) {
+        // CR 601.2f: an ordinal subject the reader refuses (Head of the Class's
+        // "that targets a creature") gives no static. The generic cost-modifier
+        // path would drop the ordinal and the qualifier and reduce every spell the
+        // controller casts.
         NthQualifiedSpell::UnsupportedQualifier => return None,
         NthQualifiedSpell::NotApplicable => None,
         NthQualifiedSpell::Supported {
             filter,
             timing,
             ordinal,
+            ..
         } => Some((filter, timing, ordinal)),
     };
     let nth_qualified_spell_filter = nth_qualified_spell.as_ref().map(|(filter, _, _)| filter);
@@ -693,6 +694,10 @@ pub(crate) fn try_parse_cost_modification(
         let Some(cost_idx) = lower.find(" cost") else {
             break 'origin None;
         };
+        // The ordinal reader has already put its subject's origin in the filter.
+        if nth_qualified_spell.is_some() {
+            break 'origin None;
+        }
         // Use the first " from " to capture compound patterns like
         // "from graveyards or from exile".
         let Ok((from_text, _)) =
@@ -2161,7 +2166,7 @@ pub(crate) enum ConditionGatePolarity {
 ///   evaluates `false` at this enforcement point: `game::layers` hard-codes
 ///   `UnlessPay` (CR 118.12a) and `CastingAsVariant` (CR 702.34a) to `false`,
 ///   `AdditionalCostPaid` (CR 601.2f) is `false` with no in-flight cast, and
-///   `evaluate_condition` rejects a scoped-player designation anchor (CR 725.1)
+///   `evaluate_condition` rejects a scoped-player designation anchor (CR 726.1)
 ///   at its entry boundary. A marker that reads `true` therefore INVERTS the
 ///   very truth value that justified rejecting the leaf, turning a
 ///   coverage-honesty deferral into a rules-behavior change. The inert marker
@@ -2386,9 +2391,9 @@ pub(crate) fn accept_enforceable_condition(
 ///   and the whole-predicate `Continuous` default beneath it that carries the
 ///   trailing `"unless"` rider (Heroic Defiance).
 /// - `oracle_static::grammar::parse_enchanted_equipped_predicate`'s PATTERN 3b
-///   source-hosted restriction companion, which gates a peeled "Otherwise"
-///   restriction conjunct on the complement of the head condition (Burden of
-///   Proof).
+///   "Otherwise" companions, grants and source-hosted restrictions alike, which
+///   it gates on the complement of the head condition (Burden of Proof, Bonds of
+///   Faith).
 pub(crate) fn attach_gated_condition(
     def: &mut StaticDefinition,
     condition: StaticCondition,

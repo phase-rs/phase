@@ -310,7 +310,7 @@ fn kim_activation_pays_counters_from_two_creatures() {
     assert_eq!(runner.state().players[0].mana_pool.total(), 0);
 }
 
-// CR 714.3a + CR 608.2c: entry produces chapter I, drawing before discarding.
+// CR 715.3a + CR 608.2c: entry produces chapter I, drawing before discarding.
 #[test]
 fn scientists_full_multiline_reminder_draws_then_discards() {
     let mut scenario = GameScenario::new();
@@ -1260,7 +1260,7 @@ fn teferis_protection_preserves_mass_phasing_and_empty_population() {
     }
 }
 
-// CR 714.3c: fixture a prior chapter's counter, then let turn progression
+// CR 715.3c: fixture a prior chapter's counter, then let turn progression
 // produce the next chapter; never inject its trigger or ability.
 fn next_chapter_scenario(name: &str, text: &str, previous: u32) -> (GameScenario, ObjectId) {
     let mut scenario = GameScenario::new_n_player(3, 42);
@@ -1278,7 +1278,7 @@ fn next_chapter_scenario(name: &str, text: &str, previous: u32) -> (GameScenario
     (scenario, source)
 }
 
-// CR 714.3c: later Scientists chapters preserve their original selected cards.
+// CR 715.3c: later Scientists chapters preserve their original selected cards.
 #[test]
 fn scientists_second_chapter_returns_the_selected_card() {
     let (mut scenario, source) = next_chapter_scenario(SCIENTISTS_NAME, SCIENTISTS, 1);

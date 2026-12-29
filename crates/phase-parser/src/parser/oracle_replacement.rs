@@ -244,7 +244,7 @@ fn parse_replacement_line_inner(
     }
 
     // --- "~ enters prepared." ---
-    // CR 722.3a: "enters prepared" gives the entering permanent the prepared
+    // CR 723.3a: "enters prepared" gives the entering permanent the prepared
     // designation as part of the entry event, not through a triggered ability.
     if let Some(def) = parse_enters_prepared(&norm_lower, &text) {
         return Some(def);
@@ -3213,12 +3213,17 @@ pub(crate) fn lower_as_enters_becomes_choice_modal(text: &str) -> Option<AsEnter
             return None;
         }
         labels.push(synthesize_mode_label(&spec));
-        mode_mods.push(
+        let mut modifications =
             super::oracle_effect::animation::animation_modifications_with_replacement(
                 &spec,
                 is_additive,
-            ),
-        );
+            );
+        // CR 613.2a: an "as enters" ability that sets power and toughness is a
+        // copiable effect in layer 1a, so layer-4 type effects apply after it.
+        // The mode is modeled as a static with the entrant's timestamp, where
+        // setting the card types would wipe an older effect's types.
+        super::oracle_effect::animation::restore_added_card_types(&mut modifications);
+        mode_mods.push(modifications);
     }
 
     // Require >= 2 modes (CR 208.2b lists "two or more").
@@ -8194,7 +8199,7 @@ fn replacement_condition_from_static(
             GatePolarity::OnlyIf => Some(ReplacementCondition::HasMaxSpeed),
             GatePolarity::Unless => None,
         },
-        // CR 725.1 + CR 301.5a + CR 719.3b: read live by the static-condition authority.
+        // CR 726.1 + CR 301.5a + CR 720.3b: read live by the static-condition authority.
         condition @ (StaticCondition::IsMonarch { .. }
         | StaticCondition::SourceIsEquipped
         | StaticCondition::SourceIsSolved) => match polarity {

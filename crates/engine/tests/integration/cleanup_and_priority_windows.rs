@@ -1723,7 +1723,7 @@ fn legacy_frozen_counts_survive_current_resaves_and_retire_at_delivery() {
             let Err(error) = decode(legacy_prepick(runner.state(), P0, &hand, 8)) else {
                 panic!("an old team prompt with a teammate discard must be refused");
             };
-            assert!(error.contains("teammate's cleanup discard cannot be recovered"));
+            assert!(error.contains("RESTORE_INCOMPATIBLE_CLEANUP_DISCARD: old save: a teammate's cleanup discard cannot be recovered"));
             continue;
         }
         let mut state = decode(legacy_prepick(runner.state(), P0, &hand, 8)).unwrap();
@@ -2344,7 +2344,7 @@ fn nonterminal_archenemy_departure_prunes_only_the_departed_collection_authority
                 let Err(error) = decode(legacy_prepick(runner.state(), P1, &hands[0], 8)) else {
                     panic!("an old team prompt with teammate discards must be refused");
                 };
-                assert!(error.contains("teammate's cleanup discard cannot be recovered"));
+                assert!(error.contains("RESTORE_INCOMPATIBLE_CLEANUP_DISCARD: old save: a teammate's cleanup discard cannot be recovered"));
                 continue;
             }
             let mut state = checked(runner.state());
@@ -3750,7 +3750,7 @@ fn old_team_prompt_whose_teammate_discard_cannot_be_recovered_is_refused() {
         panic!("an unrecoverable teammate discard must refuse the old team save");
     };
     assert!(
-        error.contains("teammate's cleanup discard cannot be recovered"),
+        error.contains("RESTORE_INCOMPATIBLE_CLEANUP_DISCARD: old save: a teammate's cleanup discard cannot be recovered"),
         "{error}"
     );
 }

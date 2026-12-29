@@ -135,7 +135,7 @@ const PERF_TOLERANCE_RATIO: f64 = 1.05;
 const PERF_ABSOLUTE_FLOOR: u64 = 64;
 
 /// The three quick-gate mirror matchups under `Off`, plus affinity-mirror under
-/// `Interactive` to meter CR 732.2a loop recording and confirmation. The matchup
+/// `Interactive` to meter CR 733.2a loop recording and confirmation. The matchup
 /// ids are duplicated from `bin/ai_gate.rs::DEFAULT_QUICK_FILTER` by necessity —
 /// no shared const exists, and each id is verified to resolve via
 /// [`find_matchup`] at suite run time.
@@ -1373,7 +1373,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: the suite drives each configured affinity-mirror mode, and only Interactive
+    /// CR 733.2a: the suite drives each configured affinity-mirror mode, and only Interactive
     /// records play and confirms spans.
     #[test]
     fn the_suite_records_play_and_confirmations_only_in_its_interactive_scenario() {

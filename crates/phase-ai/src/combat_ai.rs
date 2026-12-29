@@ -889,7 +889,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
         }
     }
 
-    // CR 725.2: the monarch keeps home what stops an opponent from connecting.
+    // CR 726.2: the monarch keeps home what stops an opponent from connecting.
     if judges_the_set && state.monarch == Some(player) {
         let held = held_to_guard_crown(
             state,
@@ -15355,7 +15355,7 @@ Whenever this creature attacks while you have the most life or are tied for most
         assert!(pairs(group_board(raiders, &[(1, "Grizzly Bears")], &[])) > 0);
     }
 
-    /// CR 725.2: a creature that connects takes the crown, worth a card.
+    /// CR 726.2: a creature that connects takes the crown, worth a card.
     #[test]
     fn an_attack_that_must_connect_takes_the_crown() {
         let crowned = |mut state: GameState| {
@@ -15397,7 +15397,7 @@ Whenever this creature attacks while you have the most life or are tied for most
         ]);
     }
 
-    /// CR 725.2: the monarch keeps home the creature that stops an opponent from
+    /// CR 726.2: the monarch keeps home the creature that stops an opponent from
     /// connecting, unless its attack is worth more than the card or may win.
     #[test]
     fn the_monarch_keeps_a_guard_home() {
@@ -15730,7 +15730,7 @@ Whenever this creature attacks while you have the most life or are tied for most
         ]);
     }
 
-    /// CR 725.2: the crown decides which player is attacked, and who stays home.
+    /// CR 726.2: the crown decides which player is attacked, and who stays home.
     #[test]
     fn the_crown_counts_in_a_free_for_all() {
         use Attacked::{EachInTurn, Only};

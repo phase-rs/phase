@@ -2859,6 +2859,64 @@ fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> EntryBra
     EntryBranch::Proven(event)
 }
 
+/// CR 614.12a: structural recognition shared by pending payments and public face reads.
+fn plain_entry_cost(
+    definition: &ReplacementDefinition,
+) -> Option<(&AbilityCost, &AbilityDefinition)> {
+    use crate::types::ability::AbilityKind;
+    let ReplacementMode::MayCost {
+        cost,
+        decline: Some(decline),
+    } = &definition.mode
+    else {
+        return None;
+    };
+    let mut plain = ReplacementDefinition::new(ReplacementEvent::Moved)
+        .valid_card(TargetFilter::SelfRef)
+        .destination_zone(Zone::Battlefield);
+    plain.description.clone_from(&definition.description);
+    let mut branch = AbilityDefinition::new(AbilityKind::Spell, decline.effect.as_ref().clone());
+    branch.description.clone_from(&decline.description);
+    plain.mode = ReplacementMode::MayCost {
+        cost: cost.clone(),
+        decline: Some(Box::new(branch)),
+    };
+    if *definition != plain {
+        return None;
+    }
+
+    Some((cost, decline))
+}
+
+fn life_to_avoid_tap(cost: &AbilityCost, decline: &AbilityDefinition) -> Option<i32> {
+    let AbilityCost::PayLife {
+        amount: QuantityExpr::Fixed { value },
+    } = cost
+    else {
+        return None;
+    };
+    (*value > 0
+        && matches!(
+            enter_tapped_commute_class(&decline.effect),
+            Some(CommuteClass::EnterTapped)
+        ))
+    .then_some(*value)
+}
+
+/// CR 614.12 + CR 707.5: record a fixed life option only on an unambiguous entry.
+pub(crate) fn fixed_untapped_entry_life(definitions: &[ReplacementDefinition]) -> Option<i32> {
+    let mut life = None;
+    for definition in definitions {
+        if has_entry_copy(std::slice::from_ref(definition)) {
+            return None;
+        }
+        if let Some((cost, decline)) = plain_entry_cost(definition) {
+            life = life.or_else(|| life_to_avoid_tap(cost, decline));
+        }
+    }
+    life
+}
+
 /// CR 614.12a: classify only the unpaid self-entry decision. Compare against
 /// the plain definitions so additional costs, conditions, riders and future
 /// executable fields cannot silently inherit these labels.
@@ -2868,8 +2926,8 @@ pub(super) fn entry_payment(
     player: PlayerId,
 ) -> Option<EntryPayment> {
     use crate::types::ability::{
-        AbilityKind, CardSelectionMode, DiscardSelfScope, LibraryInstructionActor,
-        LibraryShuffleMode, TypedFilter,
+        CardSelectionMode, DiscardSelfScope, LibraryInstructionActor, LibraryShuffleMode,
+        TypedFilter,
     };
     let WaitingFor::ReplacementChoice {
         player: actor,
@@ -2929,27 +2987,8 @@ pub(super) fn entry_payment(
     }
     let payer = pending_replacement_cost_payer(state, pending)?;
     let definition = replacement_definition_for_id(state, *rid)?;
-    let ReplacementMode::MayCost {
-        cost,
-        decline: Some(decline),
-    } = &definition.mode
-    else {
-        return None;
-    };
+    let (cost, decline) = plain_entry_cost(definition)?;
     if payer != player || !cost.is_payable_for_replacement(state, payer, source) {
-        return None;
-    }
-    let mut plain = ReplacementDefinition::new(ReplacementEvent::Moved)
-        .valid_card(TargetFilter::SelfRef)
-        .destination_zone(Zone::Battlefield);
-    plain.description.clone_from(&definition.description);
-    let mut branch = AbilityDefinition::new(AbilityKind::Spell, decline.effect.as_ref().clone());
-    branch.description.clone_from(&decline.description);
-    plain.mode = ReplacementMode::MayCost {
-        cost: cost.clone(),
-        decline: Some(Box::new(branch)),
-    };
-    if *definition != plain {
         return None;
     }
 
@@ -2977,14 +3016,8 @@ pub(super) fn entry_payment(
         }
     };
     match cost {
-        AbilityCost::PayLife {
-            amount: QuantityExpr::Fixed { value },
-        } if *value > 0
-            && matches!(
-                enter_tapped_commute_class(&decline.effect),
-                Some(CommuteClass::EnterTapped)
-            ) =>
-        {
+        AbilityCost::PayLife { .. } => {
+            let value = life_to_avoid_tap(cost, decline)?;
             let tap = |index| {
                 let EntryBranch::Proven(
                     event @ ProposedEvent::ZoneChange {
@@ -3003,8 +3036,8 @@ pub(super) fn entry_payment(
                 })
             };
             Some(EntryPayment::Life {
-                amount: *value,
-                totals: entry_life_totals(state, payer, *value),
+                amount: value,
+                totals: entry_life_totals(state, payer, value),
                 paid: tap(0),
                 declined: tap(1),
             })
@@ -8144,7 +8177,7 @@ pub(super) fn retarget_intrinsic_entry_counters_to_copy(
             CounterType::Loyalty | CounterType::Defense | CounterType::Lore
         )
     });
-    // CR 306.5b + CR 310.4b + CR 714.3a + CR 613.1f + CR 611.2e: the copied intrinsic
+    // CR 306.5b + CR 310.4b + CR 715.3a + CR 613.1f + CR 611.2e: the copied intrinsic
     // loyalty/defense/lore abilities are abilities of the entrant. An ability-removing effect
     // of the resolution that puts it there applies with the entry, after the layer-1 copy, so
     // they never add counters.
@@ -13645,14 +13678,14 @@ fn evaluate_replacement_condition_on(
                 .count();
             matching_count >= *minimum as usize
         }
-        // CR 611.3b + CR 716.2a + CR 614.1: A Class-level static replacement applies
+        // CR 611.3b + CR 717.2a + CR 614.1: A Class-level static replacement applies
         // only while the source Class enchantment is on the battlefield and at the gated
         // level or higher. Unlike the shared `eval_class_level_ge` (used by
         // StaticCondition/TriggerCondition, where the functioning-abilities path already
         // constrains source availability), replacement effects can persist in lookup
         // tables beyond a source's zone change — so the battlefield zone guard here is
         // load-bearing and must NOT be factored out into the shared helper. The level
-        // itself still comes from the shared CR 716.2d accessor (`GameObject::level`):
+        // itself still comes from the shared CR 717.2d accessor (`GameObject::level`):
         // reading `class_level` raw made an absent level sort BELOW `Some(1)`, which
         // silenced every level gate on a Class copy.
         ReplacementCondition::ClassLevelGE { level } => state
@@ -14175,7 +14208,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     // abilities applies simultaneously with that entry (Xu-Ifit, Osteoharmonist and
     // Bronzehide Lion rulings), so the entrant's own entry abilities (CR 614.1c /
     // CR 603.6d: enters tapped, enters with counters, "as enters" choices, devour
-    // CR 702.82a, enter as a copy, a Saga's CR 714.3a lore counter) never apply. A
+    // CR 702.82a, enter as a copy, a Saga's CR 715.3a lore counter) never apply. A
     // definition functioning from the entrant's current zone keeps applying.
     // CR 613.1f + CR 611.2c: a resolution-installed replacement is not one of its
     // abilities — the layer-6 arm's own predicate.
@@ -14802,7 +14835,7 @@ fn liminal_entry_ref(event: &ProposedEvent) -> Option<ObjectId> {
     }
 }
 
-/// CR 614.12 + CR 712.8c + CR 712.11a + CR 712.13 + CR 712.14a: the object whose battlefield
+/// CR 614.12 + CR 712.6b + CR 712.8a + CR 712.10 + CR 712.11a: the object whose battlefield
 /// entry puts it back face up while it is still front face up now.
 fn transformed_entry_entrant(state: &GameState, event: &ProposedEvent) -> Option<ObjectId> {
     let ProposedEvent::ZoneChange {
@@ -14844,7 +14877,7 @@ fn stored_entrant_superseded_by_projection(
     liminal_entry_ref(event) == Some(source) && state.liminal_entries.contains_key(&source)
 }
 
-/// CR 614.12 + CR 712.14a: the entrant of a transformed battlefield entry as it
+/// CR 614.12 + CR 712.11a: the entrant of a transformed battlefield entry as it
 /// would exist on the battlefield — back face up, transformed, in
 /// `Zone::Battlefield`, under the controller the entry installs. `None` unless
 /// `event` is a transformed entry of a stored object that is front face up now
@@ -14868,7 +14901,7 @@ pub(crate) fn transformed_entry_view(
     };
 
     let mut projected = state.objects.get(&entrant)?.clone();
-    // CR 712.8c + CR 712.14a (#7565): give the projection its back face's
+    // CR 712.6b + CR 712.11a (#7565): give the projection its back face's
     // characteristics through the single symmetric face-swap authority,
     // which also preserves the stored slot's `layout_kind` — the same call
     // `stack.rs`, `zones.rs` and `casting.rs` make on live objects.
@@ -14890,7 +14923,7 @@ pub(crate) fn transformed_entry_view(
     Some(projected)
 }
 
-/// CR 614.12 + CR 712.8c + CR 712.11a + CR 712.13 + CR 712.14a: stage the
+/// CR 614.12 + CR 712.6b + CR 712.8a + CR 712.10 + CR 712.11a: stage the
 /// back-face projection for a transformed battlefield entry so the
 /// replacement pipeline consults the face the permanent will have on the
 /// battlefield, not the face it is leaving. Returns `Some(entrant)` whenever
@@ -15508,7 +15541,7 @@ fn protection_quality_label_tail(quality: MatchedProtectionQuality) -> String {
     }
 }
 
-/// CR 614.1 + CR 616.1 + CR 730.3: conservative pause predicate using the
+/// CR 614.1 + CR 616.1 + CR 731.3: conservative pause predicate using the
 /// execution applicability authority, component delivery and queued tail work.
 pub(crate) fn zone_move_may_pause(state: &GameState, object_id: ObjectId, to: Zone) -> bool {
     let Some(object) = state.objects.get(&object_id) else {
@@ -16764,7 +16797,7 @@ fn plain_life_gain_draw(
             .is_some_and(|source| source.controller == player_id)
 }
 
-/// CR 732.2a: does this proposed event's applier write a board axis the
+/// CR 733.2a: does this proposed event's applier write a board axis the
 /// completeness witness can observe — life, poison, counters, battlefield
 /// cardinality, the CR 121.1 draw ledger or the CR 120.3a damage ledger?
 ///
@@ -19197,10 +19230,10 @@ fn apply_replacement_with(
                         _ => {}
                     }
                 }
-                if let (Some(copy_spec), ProposedEvent::CreateToken { copy, .. }) =
+                if let (Some(copy_spec), ProposedEvent::CreateToken { spec, copy, .. }) =
                     (entry_copy.clone(), &mut new_event)
                 {
-                    *copy = Some(Box::new(copy_spec));
+                    enter_token_batch_as_copy(spec, copy, copy_spec);
                 }
                 if let (
                     Some(copy_spec),
@@ -20205,7 +20238,8 @@ fn creating_instruction_entry_counters(
 /// "Anything else specified in the effect creating the tokens ... still
 /// applies"): single CR 614.6 creating-instruction entry-rider authority
 /// shared by all three token-substitution paths (`substitute`, `ensure_specs`,
-/// and `substitute_token_batch`).
+/// and `substitute_token_batch`) and by the entry-copy rewrite
+/// (`enter_token_batch_as_copy`).
 fn keep_creating_instruction_entry(
     orig_spec: &TokenSpec,
     orig_copy: Option<&CopyTokenSpec>,
@@ -20250,6 +20284,34 @@ fn keep_creating_instruction_entry(
     if !entry_counters.is_empty() {
         sub.extend_enter_with_counters(&entry_counters);
     }
+}
+
+/// CR 614.6 + CR 614.12 + CR 509.4 + CR 508.4: an "enter as a copy" replacement
+/// (Mystic Reflection) changes what this batch's tokens enter as. Everything else
+/// the creating instruction specified still governs the entry: who blocks or
+/// attacks whom, tapped, entry counters, and whose effect it is, so a choice left
+/// to the entrant's controller is not asked of the replacement's controller.
+fn enter_token_batch_as_copy(
+    spec: &mut TokenSpec,
+    copy: &mut Option<Box<CopyTokenSpec>>,
+    mut entry_copy: CopyTokenSpec,
+) {
+    entry_copy.source_id = spec.source_id;
+    entry_copy.controller = spec.controller;
+    keep_creating_instruction_entry(
+        spec,
+        copy.as_deref(),
+        AdmittedBlocking::of_spec(spec, copy.as_deref()).into_request(),
+        ReplacedTokenBatchRole::Primary,
+        &mut entry_copy,
+    );
+    // CR 122.6a: a copy batch's entry counters ride the wrapper spec; the replaced
+    // copy's own ("except it enters with an additional +1/+1 counter on it", Littjara
+    // Mirrorlake) move there. CR 707.9e drops such an exception only when a replacement
+    // effect generated the copy; here the creating instruction did.
+    spec.enter_with_counters =
+        creating_instruction_entry_counters(spec, copy.as_deref(), entry_copy.core_types());
+    *copy = Some(Box::new(entry_copy));
 }
 
 /// CR 614.6: rewrite one covered `CreateToken` view of the event with an
@@ -23284,7 +23346,7 @@ pub(crate) fn replacement_auto_choice_key(state: &GameState) -> Option<Replaceme
         return None;
     }
     let player = pending_replacement_chooser(state, pending);
-    // CR 723.5b: saved preferences are not decisions called for by the rules
+    // CR 724.5b: saved preferences are not decisions called for by the rules
     // or an object, so another player's controller cannot set or replay them.
     if super::turn_control::authorized_submitter_for_player(state, player) != player {
         return None;
@@ -23479,7 +23541,7 @@ fn replay_pending_replacement(
     // CR 118.3 + CR 614.12a: when a MayCost replacement is unpayable, only
     // declining remains legal, so apply its decline branch without prompting.
     // No decision is made here, so a forced decline is not recorded as a remembered
-    // answer (it never counts toward the optional-decision tally, CR 732.4).
+    // answer (it never counts toward the optional-decision tally, CR 733.4).
     let forced_decline = if saved_answer.is_none() {
         (|| {
             let pending = state.pending_replacement.as_ref()?;
@@ -27397,7 +27459,7 @@ fn resume_pending_replacement(
 mod tests {
     use crate::types::ability::CombatDamageScope;
 
-    /// CR 614.12 + CR 712.14a: Radiant Grace // Radiant Restraints. Front
+    /// CR 614.12 + CR 712.11a: Radiant Grace // Radiant Restraints. Front
     /// (Enchantment - Aura): "Enchant creature / Enchanted creature gets +1/+0
     /// and has vigilance. / When enchanted creature dies, return this card to
     /// the battlefield transformed under your control attached to target
@@ -27462,7 +27524,7 @@ mod tests {
             vec![TargetFilter::Player],
             "the view carries the back face's Enchant filter"
         );
-        assert!(view.transformed, "CR 712.14a: it enters transformed");
+        assert!(view.transformed, "CR 712.11a: it enters transformed");
         assert_eq!(view.zone, Zone::Battlefield);
         assert_eq!(
             view.controller, P1,

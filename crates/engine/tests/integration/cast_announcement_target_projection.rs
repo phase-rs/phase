@@ -84,7 +84,7 @@ fn cut_down_targets_crawler_using_hand_size_after_announcement() {
             );
         }
 
-        // CR 733.1: A canceled or rejected cast restores the origin-zone contribution.
+        // CR 734.1: A canceled or rejected cast restores the origin-zone contribution.
         assert_eq!(power_toughness(runner.state()), original);
         assert_eq!(runner.state().objects[&cut_down].zone, Zone::Hand);
         assert!(runner.state().stack.is_empty());
@@ -277,7 +277,7 @@ fn flashback_mystic_retrieval_without_another_target_is_not_castable() {
         "{result:?}"
     );
 
-    // CR 733.1: The rejected cast is reversed.
+    // CR 734.1: The rejected cast is reversed.
     assert_eq!(runner.state().objects[&retrieval].zone, Zone::Graveyard);
     assert!(runner.state().pending_cast.is_none());
     assert_eq!(runner.state().players[0].mana_pool.total(), 3);

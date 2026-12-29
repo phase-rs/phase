@@ -133,7 +133,7 @@ impl NextTurnWindowPossessor {
 /// reached through the POSITIONAL wrappers (`strip_leading_duration` /
 /// `strip_trailing_duration`), which peel a duration phrase off ANY clause, so a
 /// phrase added here is taken away from every other clause-level grammar that
-/// owns it. "during their next turn" is owned by the CR 723.1 control-next-turn
+/// owns it. "during their next turn" is owned by the CR 724.1 control-next-turn
 /// grammar (`try_parse_control_next_turn_suffix` — Mindslaver, Construct a
 /// Cosmic Cube's "you control target opponent during their next turn"), where
 /// the window is part of the effect rather than a separable duration. Accepting
@@ -351,7 +351,7 @@ fn parse_controller_possessive_pronoun(input: &str) -> OracleResult<'_, PlayerSc
 /// on the existing duration axis — not the ability controller's turn. The
 /// strict singular possessive mark accepts `'s`/`’s` and rejects a bare
 /// apostrophe or a missing possessive. Not used by `parse_during_body`:
-/// "during that player's next turn" stays owned by the CR 723.1
+/// "during that player's next turn" stays owned by the CR 724.1
 /// control-next-turn grammar.
 fn parse_declared_player_possessive(input: &str) -> OracleResult<'_, PlayerScope> {
     value(
@@ -971,7 +971,7 @@ mod tests {
     }
 
     /// CR 611.2a + CR 608.2c + CR 115.1: malformed declared-player possessives
-    /// fail closed; the `during` window keeps its own CR 723.1 ownership
+    /// fail closed; the `during` window keeps its own CR 724.1 ownership
     /// (`parse_during_body` is not extended), while controller possessives keep
     /// their `PlayerScope::Controller` readings.
     #[test]
@@ -1649,10 +1649,7 @@ mod tests {
             (
                 "a noncreature spell",
                 Some(typed(
-                    vec![
-                        TypeFilter::Card,
-                        TypeFilter::Non(Box::new(TypeFilter::Creature)),
-                    ],
+                    vec![TypeFilter::Non(Box::new(TypeFilter::Creature))],
                     vec![],
                 )),
             ),
@@ -1673,7 +1670,7 @@ mod tests {
             (
                 "a multicolored spell",
                 Some(typed(
-                    vec![],
+                    vec![TypeFilter::Card],
                     vec![FilterProp::ColorCount {
                         comparator: Comparator::GE,
                         count: 2,

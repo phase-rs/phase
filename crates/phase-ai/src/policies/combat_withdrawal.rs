@@ -148,8 +148,8 @@ mod tests {
     use engine::game::combat::{AttackTarget, AttackerInfo, CombatState};
     use engine::game::zones::create_object;
     use engine::types::ability::{
-        AbilityDefinition, AbilityKind, Effect, EffectKind, PtValue, ResolvedAbility, TargetFilter,
-        TargetRef, TypedFilter,
+        AbilityDefinition, AbilityKind, Effect, EffectKind, EffectScope, PtValue, ResolvedAbility,
+        TargetFilter, TargetRef, TypedFilter,
     };
     use engine::types::card_type::CoreType;
     use engine::types::game_state::{
@@ -214,6 +214,7 @@ mod tests {
     fn direct_ability(source: ObjectId) -> ResolvedAbility {
         ResolvedAbility::new(
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::Typed(TypedFilter::creature()),
             },
             Vec::new(),
@@ -235,6 +236,7 @@ mod tests {
         );
         root.sub_ability = Some(Box::new(ResolvedAbility::new(
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::ParentTarget,
             },
             Vec::new(),
@@ -306,18 +308,30 @@ mod tests {
             parent_target_ability,
         ] {
             let (mut state, source, attacker, _) = combat_state(4, 2);
-            install_target_selection(
-                &mut state,
-                source,
-                ability_builder(source),
-                vec![TargetRef::Object(attacker)],
-            );
-
-            assert!(matches!(
-                verdict(&state, GameAction::ChooseTarget { target: Some(TargetRef::Object(attacker)) }),
-                PolicyVerdict::Score { delta: 0.0, reason }
-                    if reason.kind == "combat_withdrawal_rescue_target"
-            ));
+            for (scope, expected) in [
+                (EffectScope::Single, "combat_withdrawal_rescue_target"),
+                (EffectScope::All, "combat_withdrawal_na"),
+            ] {
+                let mut ability = ability_builder(source);
+                let removal = ability
+                    .sub_ability
+                    .as_deref_mut()
+                    .map_or(&mut ability.effect, |child| &mut child.effect);
+                let Effect::RemoveFromCombat { scope: actual, .. } = removal else {
+                    panic!("expected a combat removal");
+                };
+                *actual = scope;
+                install_target_selection(
+                    &mut state,
+                    source,
+                    ability,
+                    vec![TargetRef::Object(attacker)],
+                );
+                assert!(matches!(
+                    verdict(&state, GameAction::ChooseTarget { target: Some(TargetRef::Object(attacker)) }),
+                    PolicyVerdict::Score { delta: 0.0, reason } if reason.kind == expected
+                ));
+            }
         }
     }
 
@@ -392,6 +406,7 @@ mod tests {
             Arc::make_mut(&mut source_object.abilities).push(AbilityDefinition::new(
                 AbilityKind::Activated,
                 Effect::RemoveFromCombat {
+                    scope: EffectScope::Single,
                     target: TargetFilter::Typed(TypedFilter::creature()),
                 },
             ));
@@ -467,6 +482,7 @@ mod tests {
         let removal = AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::Typed(TypedFilter::creature()),
             },
         );
@@ -495,6 +511,7 @@ mod tests {
         Arc::make_mut(&mut source_object.abilities).push(AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::Typed(TypedFilter::creature()),
             },
         ));
