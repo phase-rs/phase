@@ -38014,15 +38014,17 @@ fn parse_emry_cast_that_card_this_turn_is_cast_from_zone() {
     }
 }
 
-/// CR 607.2a + CR 108.3 + CR 608.2g + CR 118.9: "the exiled card's owner may
-/// cast that card without paying its mana cost" (Spell Queller) is two
-/// existing building blocks composed: the optional linked-exile-owner subject
-/// peel and the ordinary free-cast body. On every subject spelling:
-/// - the choice is optional and fans out per owner (`player_scope`);
+/// CR 607.2a + CR 108.3 + CR 608.2g + CR 118.9 + CR 607.3: "the exiled
+/// card's owner may cast that card without paying its mana cost" (Spell
+/// Queller) is two existing building blocks composed: the linked-exile-owner
+/// subject peel and the ordinary free-cast body. On every subject spelling:
+/// - the cast fans out per owner (`player_scope`);
 /// - the cast happens while the ability resolves, so declining leaves no
 ///   standing permission (the card's ruling: the owner can't wait to cast it
-///   later);
-/// - each owner's cast is limited to the linked card that owner owns.
+///   later) — at assembly the window's own decline IS the printed "may", so
+///   no upfront optional is stamped (pinned on full oracles below);
+/// - each owner's window offers the linked cards that owner owns (CR 607.3:
+///   "the exiled card" is EACH exiled card, uncapped).
 #[test]
 fn parse_linked_exile_owner_may_cast_that_card_is_owner_scoped_resolution_cast() {
     let owned_linked_card = TargetFilter::And {
@@ -38065,9 +38067,22 @@ fn parse_linked_exile_owner_may_cast_that_card_is_owner_scoped_resolution_cast()
         assert_eq!(alt_ability_cost, &None, "{subject}");
         assert_eq!(constraint, &None, "{subject}");
         assert_eq!(duration, &None, "{subject}");
-        assert_eq!(driver, &DuringResolution, "{subject}");
+        assert_eq!(
+            driver,
+            &CastFromZoneDriver::ResolutionWindow {
+                bounds: crate::types::ability::ResolutionCastWindow {
+                    pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                    max_casts: None,
+                    max_total_mv: None,
+                },
+            },
+            "{subject}: CR 607.3 uncapped source-linked window"
+        );
         assert_eq!(mana_spend_permission, &None, "{subject}");
         assert_eq!(cast_cost_modifier, &None, "{subject}");
+        // Clause-level only: this helper bypasses assembly, where the
+        // `is_resolution_window_cast_from_zone` suppression withholds the
+        // upfront prompt (the window's own decline is the printed "may").
         assert!(def.optional, "{subject}");
         assert_eq!(def.optional_for, None, "{subject}");
         assert_eq!(
@@ -127356,7 +127371,9 @@ fn malcolm_cast_binds_the_discarded_card_during_resolution() {
 }
 
 /// SHAPE — CR 400.7j follows the same instruction's exile. CR 607.2a
-/// links a separate hideaway ability to its own exiled card.
+/// links a separate hideaway ability to its own exiled card, and CR 607.3
+/// reads that "the exiled card" as EACH exiled card: an uncapped
+/// source-linked window, never the single-card pick.
 #[test]
 fn malcolm_cast_preserves_immediate_and_linked_exile_references() {
     for (name, text, target) in [
@@ -127369,9 +127386,114 @@ fn malcolm_cast_preserves_immediate_and_linked_exile_references() {
     ] {
         let parsed = parse_named_face(text, name, &["Artifact"]);
         let effect = only_cast_from_zone(&parsed);
-        assert!(matches!(effect, Effect::CastFromZone {
-            target: actual, driver: DuringResolution, mode: Cast, without_paying_mana_cost: true, ..
-        } if *actual == target), "{name}: {effect:?}");
+        // The same-chain exile keeps the single-card driver; the durable
+        // ledger binding rides the uncapped source-linked window.
+        let Effect::CastFromZone {
+            target: actual,
+            driver,
+            mode,
+            without_paying_mana_cost,
+            ..
+        } = effect
+        else {
+            panic!("{name}: expected CastFromZone, got {effect:?}");
+        };
+        assert_eq!(*actual, target, "{name}");
+        assert!(matches!(*mode, Cast), "{name}");
+        assert!(*without_paying_mana_cost, "{name}");
+        let expected = if target == TargetFilter::ParentTarget {
+            CastFromZoneDriver::DuringResolution
+        } else {
+            CastFromZoneDriver::ResolutionWindow {
+                bounds: crate::types::ability::ResolutionCastWindow {
+                    pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                    max_casts: None,
+                    max_total_mv: None,
+                },
+            }
+        };
+        assert_eq!(*driver, expected, "{name}");
+    }
+}
+
+/// CR 607.3 — the verbatim "the exiled card" cast family rides the uncapped
+/// source-linked window: Spell Queller ("the exiled card's owner may cast
+/// that card", owner-scoped), Smirking Spelljacker and Living Lore ("you may
+/// cast the exiled card"). A doubled trigger exiles two, and both are
+/// castable during that resolution — never the single-card pick. Oracle
+/// texts verbatim (Scryfall).
+///
+/// The upfront optional differs by position: top-level trigger casts
+/// (Queller, Spelljacker) keep the printed "may" — the accept opens the
+/// window, whose per-card decline then offers the subset choice — while the
+/// nested Lore cast suppresses it (the sacrifice "may" is the meaningful
+/// decision; the window's own decline is the nested "may"). Pinned as
+/// observed: the engine drives Spelljacker's upfront accept into its window.
+#[test]
+fn the_exiled_card_casts_ride_the_uncapped_source_linked_window() {
+    for (name, text, types, keeps_optional) in [
+        (
+            "Spell Queller",
+            "Flash\nFlying\nWhen this creature enters, exile target spell with mana value 4 or less.\nWhen this creature leaves the battlefield, the exiled card's owner may cast that card without paying its mana cost.",
+            &["Creature"][..],
+            true,
+        ),
+        (
+            "Smirking Spelljacker",
+            "Flash\nFlying\nWhen this creature enters, exile target spell an opponent controls.\nWhenever this creature attacks, if a card is exiled with it, you may cast the exiled card without paying its mana cost.",
+            &["Creature"][..],
+            true,
+        ),
+        (
+            "Living Lore",
+            "As this creature enters, exile an instant or sorcery card from your graveyard.\nLiving Lore's power and toughness are each equal to the exiled card's mana value.\nWhenever this creature deals combat damage, you may sacrifice it. If you do, you may cast the exiled card without paying its mana cost.",
+            &["Creature"][..],
+            false,
+        ),
+    ] {
+        let parsed = parse_named_face(text, name, types);
+        let effect = only_cast_from_zone(&parsed);
+        let Effect::CastFromZone {
+            target,
+            driver,
+            without_paying_mana_cost,
+            mode,
+            ..
+        } = effect
+        else {
+            panic!("{name}: expected CastFromZone, got {effect:?}");
+        };
+        assert!(
+            target.references_exiled_by_source(),
+            "{name}: the cast binds the source ledger, got {target:?}"
+        );
+        assert_eq!(
+            *driver,
+            CastFromZoneDriver::ResolutionWindow {
+                bounds: crate::types::ability::ResolutionCastWindow {
+                    pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                    max_casts: None,
+                    max_total_mv: None,
+                },
+            },
+            "{name}: CR 607.3 uncapped source-linked window"
+        );
+        assert!(matches!(*mode, Cast), "{name}");
+        assert!(*without_paying_mana_cost, "{name}");
+        let mut defs = Vec::new();
+        for ability in &parsed.abilities {
+            collect_cast_from_zone_defs(ability, &mut defs);
+        }
+        for trigger in &parsed.triggers {
+            if let Some(execute) = trigger.execute.as_deref() {
+                collect_cast_from_zone_defs(execute, &mut defs);
+            }
+        }
+        assert_eq!(defs.len(), 1, "{name}: exactly one cast def");
+        assert_eq!(
+            defs[0].optional, keeps_optional,
+            "{name}: the upfront optional shape"
+        );
     }
 }
 

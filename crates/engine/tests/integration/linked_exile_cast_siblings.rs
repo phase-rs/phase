@@ -14,19 +14,22 @@
 //!      no stranded prompt/mana); pins the export row's `optional: false`.
 //! (V12) Skyway Robber, split in two because the escapes-with wrapper is
 //!      `Unimplemented{effect_structure}` per card-data: V12a escapes Skyway
-//!      from the graveyard (production: 5 exiled with CastCost links);
-//!      V12b drives the granted trigger's inner text directly against a
-//!      CastCost-linked pile and picks Sol Ring during resolution.
+//!      from the graveyard (production: 5 exiled, NO links — Skyway has no
+//!      typed 'exiled with' reader yet, CR 607.2q); V12b drives the granted
+//!      trigger's inner text directly against a CastCost-linked pile and
+//!      picks Sol Ring during resolution.
 //! (V13) Shell of the Last Kappa: the exile ability exiles a Bolt that
 //!      targets P0; next turn the sacrifice ability offers it from the
 //!      sacrifice-LKI pool and it is cast during resolution.
-//! (N9a-c) Smuggler's Buggy: accept+pick casts and bounces; decline casts
-//!      nothing and stays; a hidden land opens no offer at all.
-//! (N9d) Smirking Spelljacker: a 2-card pile offers with decline, then a
-//!      later attack picks 1 of the 2.
-//! (N9e) Spell Queller: the exiled card's OWNER (P1) gets the LTB offer.
-//! (N9f-g) Living Lore: sacrifice, then offer, then pick — plus both
-//!      decline legs.
+//! (N9a-c) Smuggler's Buggy: accept+window-cast casts and bounces (the
+//!      if-you-do rider fires); a castless close casts nothing and stays; a
+//!      hidden land opens no offer at all.
+//! (N9d) Smirking Spelljacker: CR 607.3 multi-cast — a 2-card pile casts
+//!      none, then one of two; N9d-ii casts BOTH during one resolution.
+//! (N9e) Spell Queller: the exiled card's OWNER (P1) gets the LTB window;
+//!      N9e-ii: two owners are each offered only their own card.
+//! (N9f-g) Living Lore: sacrifice, then window-cast — plus both decline
+//!      legs (sacrifice decline; window close).
 //! (N9h) Allure of the Unknown: the full chain diverts to the library
 //!      route (Zone::Library pick) — the new gate never fires.
 
@@ -611,15 +614,21 @@ fn forgers_foundry_window_decline_all_matches_skip() {
     );
 }
 
-/// V12a: Skyway Robber escapes from the graveyard (Uro
-/// `issue_3281_uro_escape` pattern): 5 synthetic fodder exiled with CastCost
-/// links keyed to Skyway, Skyway on the battlefield. The fodder is synthetic
-/// (exiled as cost, identity never read — B37). Escape production ONLY — the
-/// granted trigger leg is the V12b half of the test below (direct inner
-/// text, since the escapes-with wrapper is
-/// `Unimplemented{effect_structure}`).
+/// V12a (F6 Closes-when): Uro, Titan of Nature's Wrath escapes from the
+/// graveyard, exiling five other cards — and writes NO "exiled with" links
+/// for them. CR 607.2q links cost exiles only when the permanent "has an
+/// ability that refers to cards 'exiled with [this object]'"; Uro has no
+/// such reader, so the battlefield shows no pile (no ghost card, no badge).
+/// The fodder is synthetic (exiled as cost, identity never read — B37).
+///
+/// The escape drive mirrors `issue_3281_uro_escape` (real card, {G}{G}{U}{U}
+/// pooled, PayCost exile-five pause). Uro's enters triggers resolve on the
+/// way: the sacrifice-unless-escaped sees the escape and spares him, and the
+/// gain/draw/land trigger draws (B42: a stocked library) with its "you may
+/// put a land" declined. Life +3 and the draw prove the ETBs resolved rather
+/// than stalled.
 #[test]
-fn skyway_robber_escapes_with_five_exiled_and_links() {
+fn uro_escape_writes_no_links_without_an_exiled_with_reader() {
     use engine::types::game_state::PayCostKind;
     use engine::types::zones::ExileCostSourceZone;
 
@@ -629,7 +638,7 @@ fn skyway_robber_escapes_with_five_exiled_and_links() {
 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let skyway = scenario.add_real_card(P0, "Skyway Robber", Zone::Graveyard, db);
+    let uro = scenario.add_real_card(P0, "Uro, Titan of Nature's Wrath", Zone::Graveyard, db);
     let ring_fodder = scenario.add_artifact_to_graveyard(P0, "Sol Ring").id();
     let bolt_fodder = scenario
         .add_spell_to_graveyard(P0, "Lightning Bolt", true)
@@ -643,11 +652,15 @@ fn skyway_robber_escapes_with_five_exiled_and_links() {
     let filler_b = scenario
         .add_creature_to_graveyard(P0, "Escape Filler B", 1, 1)
         .id();
+    // B42: Uro's enters trigger draws a card — an empty draw would eliminate
+    // P0 (CR 704.5b), not merely pass.
+    scenario.add_land_to_library_top(P0, "V12a Draw B");
+    scenario.add_land_to_library_top(P0, "V12a Draw A");
     scenario.with_mana_pool(
         P0,
         vec![
-            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
-            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
             ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
             ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
         ],
@@ -656,20 +669,20 @@ fn skyway_robber_escapes_with_five_exiled_and_links() {
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     let fodder = vec![ring_fodder, bolt_fodder, div_fodder, filler_a, filler_b];
 
-    // Setup guard: Skyway is castable via escape with 5 other cards.
+    // Setup guard: Uro is castable via escape with 5 other cards.
     assert!(
-        spell_objects_available_to_cast(runner.state(), P0).contains(&skyway),
-        "Skyway is castable via escape"
+        spell_objects_available_to_cast(runner.state(), P0).contains(&uro),
+        "Uro is castable via escape"
     );
-    let card_id = runner.state().objects[&skyway].card_id;
+    let card_id = runner.state().objects[&uro].card_id;
     let result = runner
         .act(GameAction::CastSpell {
-            object_id: skyway,
+            object_id: uro,
             card_id,
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("Skyway escape cast enters the pipeline");
+        .expect("Uro escape cast enters the pipeline");
     let WaitingFor::PayCost {
         kind:
             PayCostKind::ExileFromZone {
@@ -686,7 +699,7 @@ fn skyway_robber_escapes_with_five_exiled_and_links() {
         );
     };
     assert_eq!(count, 5, "escape exiles five others");
-    assert!(!choices.contains(&skyway), "Skyway can't exile itself");
+    assert!(!choices.contains(&uro), "Uro can't exile itself");
     assert!(
         fodder.iter().all(|id| choices.contains(id)),
         "all five fodder are exilable"
@@ -699,27 +712,69 @@ fn skyway_robber_escapes_with_five_exiled_and_links() {
     assert_eq!(
         runner.state().stack.len(),
         1,
-        "Skyway is on the stack via escape"
+        "Uro is on the stack via escape"
     );
-    runner.advance_until_stack_empty();
+
+    // Resolve the escape plus both enters triggers: pass priority, drain
+    // trigger ordering, and decline the "you may put a land" (P0 holds no
+    // land — the probe may also suppress the prompt outright).
+    for _ in 0..96 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .expect("decline the land drop");
+            }
+            other => panic!("unexpected prompt while resolving Uro: {other:?}"),
+        }
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "the escape and both enters triggers resolved"
+    );
     assert_eq!(
-        runner.state().objects[&skyway].zone,
+        runner.state().objects[&uro].zone,
         Zone::Battlefield,
-        "the escaped Skyway resolved to the battlefield"
+        "the escaped Uro resolved to the battlefield (sacrifice-unless-escaped spared him)"
     );
-    let cast_cost_links = runner
-        .state()
-        .exile_links
-        .iter()
-        .filter(|link| {
-            link.source_id == skyway
-                && link.kind == ExileLinkKind::CastCost
-                && fodder.contains(&link.exiled_id)
-        })
-        .count();
+    // Reach guards: the gain/draw trigger resolved (life +3, drew the filler).
+    assert_eq!(runner.life(P0), 23, "Uro's trigger gained 3 life");
     assert_eq!(
-        cast_cost_links, 5,
-        "all five fodder carry CastCost links keyed to Skyway"
+        runner.state().players[0].hand.len(),
+        1,
+        "Uro's trigger drew a card"
+    );
+
+    // The pin: all five fodder sit exiled, and NONE of them links to Uro —
+    // no CastCost links, no TrackedBySource links, no pile of any kind.
+    for id in &fodder {
+        assert_eq!(
+            runner.state().objects[id].zone,
+            Zone::Exile,
+            "the escape fodder sits exiled"
+        );
+    }
+    assert_eq!(
+        live_linked_exile_count(runner.state(), uro),
+        0,
+        "a permanent without an 'exiled with' ability shows no pile for its escape cost"
+    );
+    assert!(
+        runner
+            .state()
+            .exile_links
+            .iter()
+            .all(|link| link.source_id != uro),
+        "the escape wrote no links keyed to Uro at all"
     );
 }
 
@@ -728,10 +783,12 @@ fn skyway_robber_escapes_with_five_exiled_and_links() {
 /// granted trigger never fires and the trigger leg drives the inner text
 /// directly (documented here, not hidden).
 ///
-/// V12a (escape production, Uro pattern): Skyway escapes from the graveyard —
-/// 5 fodder exiled with CastCost links keyed to Skyway, Skyway on the
-/// battlefield. The fodder is synthetic (exiled as cost, identity never
-/// read — B37).
+/// V12a (escape production, F6): Skyway escapes from the graveyard — 5
+/// fodder exiled, Skyway on the battlefield — and writes NO links: the
+/// escapes-with reader is still `Unimplemented`, so CR 607.2q admits no
+/// pile. (Skyway's links belong with the escapes-with implementation, not
+/// the cost pipeline.) The fodder is synthetic (exiled as cost, identity
+/// never read — B37).
 ///
 /// V12b (granted trigger): the inner trigger text against a CastCost-linked
 /// pile of Sol Ring + Bolt + Divination + Grizzly Bears offers exactly the
@@ -827,19 +884,27 @@ fn skyway_robber_escape_pick_casts_during_resolution() {
         Zone::Battlefield,
         "the escaped Skyway resolved to the battlefield"
     );
-    let cast_cost_links = runner
-        .state()
-        .exile_links
-        .iter()
-        .filter(|link| {
-            link.source_id == skyway
-                && link.kind == ExileLinkKind::CastCost
-                && fodder.contains(&link.exiled_id)
-        })
-        .count();
+    // F6: no typed 'exiled with' reader (escapes-with is Unimplemented),
+    // so the escape writes no links — the pile stays empty.
+    for id in &fodder {
+        assert_eq!(
+            runner.state().objects[id].zone,
+            Zone::Exile,
+            "the escape fodder sits exiled"
+        );
+    }
     assert_eq!(
-        cast_cost_links, 5,
-        "all five fodder carry CastCost links keyed to Skyway"
+        live_linked_exile_count(runner.state(), skyway),
+        0,
+        "Skyway's reader-less escape shows no pile for its cost exiles"
+    );
+    assert!(
+        runner
+            .state()
+            .exile_links
+            .iter()
+            .all(|link| link.source_id != skyway),
+        "the escape wrote no links keyed to Skyway at all"
     );
 
     // V12b: the granted trigger's inner text against a CastCost-linked pile.
@@ -1260,11 +1325,12 @@ fn buggy_board_with_exiled_bolt(
     (runner, buggy, bolt)
 }
 
-/// N9a: the Buggy hits, the offer OPENS with decline, Bolt is picked and
-/// cast during resolution — then the Buggy bounces to hand (the if-you-do
-/// rider). Post-resolution P1 sits at 12 (Buggy 5 + Bolt 3).
+/// N9a (F1): the Buggy hits, the "you may" is accepted, and the CR 607.3
+/// source-linked window offers Bolt — cast during resolution, then the Buggy
+/// bounces to hand (the if-you-do rider fires on the window cast).
+/// Post-resolution P1 sits at 12 (Buggy 5 + Bolt 3).
 #[test]
-fn smugglers_buggy_accept_pick_casts_and_bounces() {
+fn smugglers_buggy_accept_window_casts_and_bounces() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -1273,27 +1339,31 @@ fn smugglers_buggy_accept_pick_casts_and_bounces() {
     run_combat(&mut runner, vec![buggy], vec![]);
     accept_attack_offer(&mut runner, P0, buggy);
 
-    // The offer opens with decline (the old auto-cast opens no prompt).
-    let WaitingFor::EffectZoneChoice {
-        cards,
-        min_count,
-        up_to,
-        ..
-    } = runner.state().waiting_for.clone()
-    else {
+    // The window opens over exactly {Bolt}, uncapped (CR 607.3).
+    let WaitingFor::CastOffer { player, kind } = runner.state().waiting_for.clone() else {
         panic!(
-            "expected the cast offer, got {:?}",
+            "expected the cast window, got {:?}",
             runner.state().waiting_for
         );
     };
-    assert_eq!(cards, vec![bolt], "offer == exactly {{Bolt}}");
-    assert_eq!(min_count, 0, "the pick is skippable");
-    assert!(up_to, "the pick is up-to");
+    assert_eq!(player, P0, "P0 casts from the window");
+    let engine::types::game_state::CastOfferKind::FreeCastWindow {
+        candidates,
+        remaining_casts,
+        ..
+    } = kind
+    else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert_eq!(candidates, vec![bolt], "window == exactly {{Bolt}}");
+    assert_eq!(remaining_casts, None, "the window is uncapped");
 
-    // Pick Bolt, target P1: [Bolt] on the stack with priority.
+    // Cast Bolt, target P1: [Bolt] on the stack with priority.
     runner
-        .act(GameAction::SelectCards { cards: vec![bolt] })
-        .expect("pick Bolt");
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(bolt),
+        })
+        .expect("cast Bolt from the window");
     let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
         panic!("Bolt needs a target, got {:?}", runner.state().waiting_for);
     };
@@ -1323,10 +1393,10 @@ fn smugglers_buggy_accept_pick_casts_and_bounces() {
     );
 }
 
-/// N9b: declining the Buggy's offer casts nothing and does NOT bounce —
-/// the rider is gated on the cast. Same board as N9a.
+/// N9b (F1): closing the Buggy's window without casting casts nothing
+/// and does NOT bounce — the rider is gated on the cast. Same board as N9a.
 #[test]
-fn smugglers_buggy_decline_casts_nothing_and_stays() {
+fn smugglers_buggy_close_window_casts_nothing_and_stays() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -1334,16 +1404,23 @@ fn smugglers_buggy_decline_casts_nothing_and_stays() {
     let (mut runner, buggy, bolt) = buggy_board_with_exiled_bolt(db);
     run_combat(&mut runner, vec![buggy], vec![]);
     accept_attack_offer(&mut runner, P0, buggy);
-    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+    let WaitingFor::CastOffer { kind, .. } = runner.state().waiting_for.clone() else {
         panic!(
-            "expected the cast offer, got {:?}",
+            "expected the cast window, got {:?}",
             runner.state().waiting_for
         );
     };
-    assert_eq!(cards, vec![bolt], "the offer opens before the decline");
+    let engine::types::game_state::CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert_eq!(
+        candidates,
+        vec![bolt],
+        "the window opens before the decline"
+    );
     runner
-        .act(GameAction::SelectCards { cards: vec![] })
-        .expect("decline the pick");
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("close the window without casting");
     runner.advance_until_stack_empty();
     assert!(
         runner.state().stack.is_empty(),
@@ -1471,12 +1548,13 @@ fn smugglers_buggy_hidden_land_opens_no_offer() {
     );
 }
 
-/// N9d: the Spelljacker holds two P1-owned spells. Attack 1 offers both
-/// with decline — and the decline casts nothing; next turn, Attack 2 picks
-/// Divination (target-free) and casts it during resolution while Bolt stays
-/// exiled and grantless (pick-1, not both).
+/// N9d (F1): the Spelljacker holds two P1-owned spells (the doubled-ETB
+/// product). CR 607.3 reads "the exiled card" as EACH: Attack 1 closes the
+/// window with none cast; next turn, Attack 2 casts Divination (target-free)
+/// during resolution, then closes the re-offered window while Bolt stays
+/// exiled and grantless. (Both-cast is the test below.)
 #[test]
-fn smirking_spelljacker_offer_decline_then_pick_one_of_two() {
+fn smirking_spelljacker_window_casts_none_then_one_of_two() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -1512,24 +1590,33 @@ fn smirking_spelljacker_offer_decline_then_pick_one_of_two() {
         "P0's hand starts empty"
     );
 
-    // Attack 1: the 2-card offer opens (the old path grants lingering with
-    // no prompt) — decline it.
+    // Attack 1: the 2-card window opens (the old path grants lingering
+    // with no prompt) — close it without casting.
     run_combat(&mut runner, vec![jacker], vec![]);
     accept_attack_offer(&mut runner, P0, jacker);
-    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+    let WaitingFor::CastOffer { kind, .. } = runner.state().waiting_for.clone() else {
         panic!(
-            "expected the cast offer, got {:?}",
+            "expected the cast window, got {:?}",
             runner.state().waiting_for
         );
     };
-    assert_eq!(cards.len(), 2, "offer == exactly two cards");
+    let engine::types::game_state::CastOfferKind::FreeCastWindow {
+        candidates,
+        remaining_casts,
+        ..
+    } = kind
+    else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert_eq!(candidates.len(), 2, "window == exactly two cards");
     assert!(
-        cards.contains(&divination) && cards.contains(&bolt),
-        "offer == exactly {{Divination, Bolt}}, got {cards:?}"
+        candidates.contains(&divination) && candidates.contains(&bolt),
+        "window == exactly {{Divination, Bolt}}, got {candidates:?}"
     );
+    assert_eq!(remaining_casts, None, "the window is uncapped");
     runner
-        .act(GameAction::SelectCards { cards: vec![] })
-        .expect("decline the pick");
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("close the window without casting");
     runner.advance_until_stack_empty();
     assert!(
         runner.state().stack.is_empty(),
@@ -1547,35 +1634,59 @@ fn smirking_spelljacker_offer_decline_then_pick_one_of_two() {
         );
     }
 
-    // Attack 2 (next P0 turn): accept, pick Divination — [Divination] on
-    // the stack with priority, Bolt still exiled and grantless.
+    // Attack 2 (next P0 turn): accept, cast Divination — [Divination] on
+    // the stack with priority — then close the re-offered window while
+    // Bolt stays exiled and grantless (one of two).
     to_next_p0_precombat_main(&mut runner);
     run_combat(&mut runner, vec![jacker], vec![]);
     accept_attack_offer(&mut runner, P0, jacker);
-    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+    let WaitingFor::CastOffer { kind, .. } = runner.state().waiting_for.clone() else {
         panic!(
-            "expected the cast offer, got {:?}",
+            "expected the cast window, got {:?}",
             runner.state().waiting_for
         );
     };
-    assert_eq!(cards.len(), 2, "the re-offer still names both cards");
+    let engine::types::game_state::CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert_eq!(candidates.len(), 2, "the re-offer still names both cards");
     runner
-        .act(GameAction::SelectCards {
-            cards: vec![divination],
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
         })
-        .expect("pick Divination");
-    assert_pick_on_stack(&runner, jacker, divination);
+        .expect("cast Divination");
+    assert_eq!(
+        runner.state().objects[&divination].zone,
+        Zone::Stack,
+        "Divination is on the stack during resolution"
+    );
 
-    // Post-resolution: Divination drew 2; Bolt stays exiled and grantless.
+    // The window re-offers over Bolt alone at once (casts accumulate on the
+    // stack while the window stays open) — close it.
+    let WaitingFor::CastOffer { kind, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the re-offered window, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let engine::types::game_state::CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert_eq!(candidates, vec![bolt], "the re-offer names only Bolt");
+    runner
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("close the re-offered window");
     runner.advance_until_stack_empty();
     assert!(
         runner.state().stack.is_empty(),
         "resolution reaches an empty stack"
     );
+
+    // Post-resolution: Divination drew 2; Bolt stays exiled and grantless.
     assert_eq!(
         runner.state().objects[&divination].zone,
         Zone::Graveyard,
-        "the picked Divination resolved"
+        "the cast Divination resolved"
     );
     assert!(
         runner.state().players[0].hand.len() >= 2,
@@ -1584,7 +1695,7 @@ fn smirking_spelljacker_offer_decline_then_pick_one_of_two() {
     assert_eq!(
         runner.state().objects[&bolt].zone,
         Zone::Exile,
-        "Bolt stays exiled (pick-1, not both)"
+        "Bolt stays exiled (one of two cast)"
     );
     assert!(
         runner.state().objects[&bolt].casting_permissions.is_empty(),
@@ -1592,9 +1703,123 @@ fn smirking_spelljacker_offer_decline_then_pick_one_of_two() {
     );
 }
 
-/// N9e: Queller leaves and the exiled Divination's OWNER (P1) — not
-/// Queller's controller — gets the LTB offer, picks it, and casts it
-/// during resolution (P1's hand grows by 2).
+/// N9d-ii (F1 Closes-when): the doubled-ETB product — two spells exiled with
+/// the Spelljacker — may BOTH be cast during one attack-trigger resolution
+/// (CR 607.3: "the exiled card" is EACH exiled card). P0 casts Divination
+/// then Bolt (targeting P1); both resolve; P1 takes Bolt's 3 (the attack
+/// trigger resolves before combat damage, so the jacker's 3 is still
+/// pending) and P0 draws 2.
+#[test]
+fn smirking_spelljacker_window_casts_both_during_one_resolution() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // B42: P0 draws once on the turn advance, then twice to Divination.
+    scenario.add_land_to_library_top(P0, "N9d-ii P0 Draw 3");
+    scenario.add_land_to_library_top(P0, "N9d-ii P0 Draw 2");
+    scenario.add_land_to_library_top(P0, "N9d-ii P0 Draw 1");
+    // P1-owned (faithful to the "spell an opponent controls" ETB surface).
+    let divination = scenario.add_real_card(P1, "Divination", Zone::Exile, db);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Exile, db);
+    let jacker = scenario
+        .add_creature_from_oracle(P0, "Smirking Spelljacker", 3, 3, SPELLJACKER_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    for card in [divination, bolt] {
+        link_exiled_card(&mut runner, jacker, card);
+    }
+
+    // Setup guard: both live-linked to the Spelljacker.
+    assert_eq!(
+        live_linked_exile_count(runner.state(), jacker),
+        2,
+        "Divination + Bolt link to the Spelljacker"
+    );
+
+    run_combat(&mut runner, vec![jacker], vec![]);
+    accept_attack_offer(&mut runner, P0, jacker);
+    let WaitingFor::CastOffer { kind, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast window, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let engine::types::game_state::CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert_eq!(candidates.len(), 2, "window == exactly two cards");
+
+    // First cast: Divination (target-free) — the window re-offers Bolt.
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("cast Divination");
+    let WaitingFor::CastOffer { kind, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the re-offered window, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let engine::types::game_state::CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert_eq!(candidates, vec![bolt], "the re-offer names only Bolt");
+
+    // Second cast: Bolt targeting P1 — the window exhausts (no re-offer).
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(bolt),
+        })
+        .expect("cast Bolt");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!("Bolt needs a target, got {:?}", runner.state().waiting_for);
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::CastOffer { .. }),
+        "no third offer: the window exhausted, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // Post-resolution: both resolved during that one trigger.
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(
+        runner.state().objects[&divination].zone,
+        Zone::Graveyard,
+        "Divination resolved"
+    );
+    assert_eq!(
+        runner.state().objects[&bolt].zone,
+        Zone::Graveyard,
+        "Bolt resolved"
+    );
+    assert!(
+        runner.state().players[0].hand.len() >= 2,
+        "Divination drew two cards"
+    );
+    assert_eq!(
+        runner.life(P1),
+        17,
+        "Bolt resolved for 3 (combat damage still pending)"
+    );
+}
+
+/// N9e (F1): Queller leaves and the exiled Divination's OWNER (P1) — not
+/// Queller's controller — gets the LTB "may", accepts, and casts from the
+/// CR 607.3 source-linked window during resolution (P1's hand grows by 2).
 #[test]
 fn spell_queller_owner_gets_the_offer() {
     let Some(db) = shared_card_db() else {
@@ -1683,37 +1908,41 @@ fn spell_queller_owner_gets_the_offer() {
         "the Queller left the battlefield"
     );
 
-    // The opened offer names P1 (a P0-performer bug prompts P0).
-    let WaitingFor::EffectZoneChoice { player, cards, .. } = runner.state().waiting_for.clone()
-    else {
+    // The opened window names P1 (a P0-performer bug prompts P0).
+    let WaitingFor::CastOffer { player, kind } = runner.state().waiting_for.clone() else {
         panic!(
-            "expected the cast offer, got {:?}",
+            "expected the cast window, got {:?}",
             runner.state().waiting_for
         );
     };
-    assert_eq!(player, P1, "the offer names the owner P1");
-    assert_eq!(cards, vec![divination], "offer == exactly {{Divination}}");
-
-    // P1 picks Divination (target-free): [Divination] on the stack with
-    // priority.
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![divination],
-        })
-        .expect("pick Divination");
-    let stack = &runner.state().stack;
-    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(player, P1, "the window names the owner P1");
+    let engine::types::game_state::CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
     assert_eq!(
-        stack[0].id, divination,
-        "the picked spell goes on the stack"
+        candidates,
+        vec![divination],
+        "window == exactly {{Divination}}"
     );
+
+    // P1 casts Divination (target-free) from the window: [Divination] on
+    // the stack, and the window exhausts (no re-offer).
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("cast Divination");
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "only the cast spell is on the stack");
+    assert_eq!(stack[0].id, divination, "the cast spell goes on the stack");
     assert!(
         matches!(&stack[0].kind, StackEntryKind::Spell { .. }),
-        "the pick is a spell on the stack"
+        "the cast is a spell on the stack"
     );
     assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "priority is current after the announcement"
+        !matches!(runner.state().waiting_for, WaitingFor::CastOffer { .. }),
+        "no re-offer: the window exhausted, got {:?}",
+        runner.state().waiting_for
     );
 
     // Post-resolution: the owner drew 2 (the owner actually cast it).
@@ -1726,8 +1955,135 @@ fn spell_queller_owner_gets_the_offer() {
     assert_eq!(
         runner.state().objects[&divination].zone,
         Zone::Graveyard,
-        "the picked Divination resolved"
+        "the cast Divination resolved"
     );
+}
+
+/// N9e-ii (F1): a doubled Queller LTB exiles two spells with DIFFERENT
+/// owners — P0's Bolt and P1's Divination. CR 607.3 reads "the exiled card"
+/// as EACH: each owner's "may" opens a window offering ONLY that owner's
+/// card, and both cast during the one LTB resolution (P0's Bolt burns P1,
+/// P1's Divination draws 2).
+#[test]
+fn spell_queller_each_owner_casts_only_their_own() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // B42: P1 draws twice to Divination.
+    scenario.add_land_to_library_top(P1, "N9e-ii P1 Draw B");
+    scenario.add_land_to_library_top(P1, "N9e-ii P1 Draw A");
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Exile, db);
+    let divination = scenario.add_real_card(P1, "Divination", Zone::Exile, db);
+    let queller = scenario
+        .add_creature_from_oracle(P0, "Spell Queller", 2, 3, QUELLER_ORACLE)
+        .id();
+    let griptide = scenario
+        .add_spell_to_hand_from_oracle(P0, "Griptide", true, GRIPTIDE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    for card in [bolt, divination] {
+        link_exiled_card(&mut runner, queller, card);
+    }
+
+    // Setup guard: both live-linked to the Queller.
+    assert_eq!(
+        live_linked_exile_count(runner.state(), queller),
+        2,
+        "Bolt + Divination link to the Queller"
+    );
+
+    // P0 casts Griptide on the Queller: it leaves, the LTB triggers, and
+    // the per-owner fanout offers each owner only their own card.
+    runner.cast(griptide).target_objects(&[queller]).commit();
+    let mut saw_p0_window = false;
+    let mut saw_p1_window = false;
+    for _ in 0..128 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() && saw_p0_window && saw_p1_window {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            // The cast builder completes Griptide's targeting, so the only
+            // target prompt is Bolt's.
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(P1)],
+                    })
+                    .expect("Bolt targets P1");
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept the owner's may");
+                assert!(
+                    player == P0 || player == P1,
+                    "the may goes to an owner, got {player:?}"
+                );
+            }
+            WaitingFor::CastOffer { player, kind } => {
+                let engine::types::game_state::CastOfferKind::FreeCastWindow { candidates, .. } =
+                    kind
+                else {
+                    panic!("expected a free-cast window, got {kind:?}");
+                };
+                // Each owner is offered ONLY their own card.
+                if player == P0 {
+                    assert_eq!(candidates, vec![bolt], "P0's window == {{Bolt}}");
+                    saw_p0_window = true;
+                    runner
+                        .act(GameAction::FreeCastWindowChoice {
+                            selection: Some(bolt),
+                        })
+                        .expect("P0 casts Bolt");
+                } else {
+                    assert_eq!(
+                        candidates,
+                        vec![divination],
+                        "P1's window == {{Divination}}"
+                    );
+                    saw_p1_window = true;
+                    runner
+                        .act(GameAction::FreeCastWindowChoice {
+                            selection: Some(divination),
+                        })
+                        .expect("P1 casts Divination");
+                }
+            }
+            other => panic!("unexpected prompt while driving the LTB: {other:?}"),
+        }
+    }
+    assert!(saw_p0_window, "P0 was offered their Bolt");
+    assert!(saw_p1_window, "P1 was offered their Divination");
+
+    // Post-resolution: Bolt burned P1 and Divination drew P1 two cards.
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(
+        runner.state().objects[&bolt].zone,
+        Zone::Graveyard,
+        "Bolt resolved"
+    );
+    assert_eq!(
+        runner.state().objects[&divination].zone,
+        Zone::Graveyard,
+        "Divination resolved"
+    );
+    assert_eq!(runner.life(P1), 17, "Bolt burned P1 for 3");
+    assert_eq!(runner.state().players[1].hand.len(), 2, "P1 drew two cards");
 }
 
 /// Build the N9f/N9g board: Living Lore (1/1 base + the live CDA — the
@@ -1798,13 +2154,14 @@ fn accept_lore_sacrifice(runner: &mut GameRunner, lore: ObjectId) {
     panic!("the trigger never reached its sacrifice choice");
 }
 
-/// N9f: Lore hits, the sacrifice is accepted (Lore dies), the cast offer
-/// OPENS with decline, Bolt is picked and cast during resolution.
-/// Post-resolution P1 sits at 16 (Lore 1 via the live CDA on exiled MV 1 +
-/// Bolt 3) and Lore sits in P0's graveyard. The board forces a full
-/// layer evaluation after pushing the seed link so the CDA re-reads it
-/// (without it the stored P/T is a stale 0/0 and SBA kills her before
-/// combat).
+/// N9f (F1): Lore hits, the sacrifice is accepted (Lore dies), and the
+/// CR 607.3 source-linked window opens directly (the nested "you may cast"
+/// carries no second prompt — the window's own decline is that "may").
+/// Bolt is cast during resolution. Post-resolution P1 sits at 16 (Lore 1
+/// via the live CDA on exiled MV 1 + Bolt 3) and Lore sits in P0's
+/// graveyard. The board forces a full layer evaluation after pushing the
+/// seed link so the CDA re-reads it (without it the stored P/T is a stale
+/// 0/0 and SBA kills her before combat).
 #[test]
 fn living_lore_sacrifice_offer_casts_during_resolution() {
     let Some(db) = shared_card_db() else {
@@ -1820,23 +2177,9 @@ fn living_lore_sacrifice_offer_casts_during_resolution() {
         "Lore was sacrificed"
     );
 
-    // The cast choice follows the sacrifice: accept it.
-    let WaitingFor::OptionalEffectChoice {
-        player, source_id, ..
-    } = runner.state().waiting_for.clone()
-    else {
-        panic!(
-            "expected the cast choice, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(player, P0, "the cast choice goes to Lore's controller");
-    assert_eq!(source_id, lore, "the cast choice comes from Lore");
-    runner
-        .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("accept the cast");
+    // The window opens directly after the sacrifice (no second prompt).
     // CR 608.2: Lore is sacrificed but its trigger still resolves from the
-    // carrier — the offer opens mid-resolution.
+    // carrier — the window opens mid-resolution.
     assert!(
         runner
             .state()
@@ -1848,28 +2191,30 @@ fn living_lore_sacrifice_offer_casts_during_resolution() {
             ),
         "the still-resolving trigger holds the carrier at the offer"
     );
-
-    // The offer opens with decline (the old auto-cast opens no prompt).
-    let WaitingFor::EffectZoneChoice {
-        cards,
-        min_count,
-        up_to,
-        ..
-    } = runner.state().waiting_for.clone()
-    else {
+    let WaitingFor::CastOffer { player, kind } = runner.state().waiting_for.clone() else {
         panic!(
-            "expected the cast offer, got {:?}",
+            "expected the cast window, got {:?}",
             runner.state().waiting_for
         );
     };
-    assert_eq!(cards, vec![bolt], "offer == exactly {{Bolt}}");
-    assert_eq!(min_count, 0, "the pick is skippable");
-    assert!(up_to, "the pick is up-to");
+    assert_eq!(player, P0, "the window goes to Lore's controller");
+    let engine::types::game_state::CastOfferKind::FreeCastWindow {
+        candidates,
+        remaining_casts,
+        ..
+    } = kind
+    else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert_eq!(candidates, vec![bolt], "window == exactly {{Bolt}}");
+    assert_eq!(remaining_casts, None, "the window is uncapped");
 
-    // Pick Bolt, target P1: [Bolt] on the stack with priority.
+    // Cast Bolt, target P1: [Bolt] on the stack with priority.
     runner
-        .act(GameAction::SelectCards { cards: vec![bolt] })
-        .expect("pick Bolt");
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(bolt),
+        })
+        .expect("cast Bolt");
     let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
         panic!("Bolt needs a target, got {:?}", runner.state().waiting_for);
     };
@@ -1899,9 +2244,9 @@ fn living_lore_sacrifice_offer_casts_during_resolution() {
     );
 }
 
-/// N9g: both Lore decline legs cast nothing. Runner A declines the
-/// sacrifice (Lore lives, pile intact); Runner B sacrifices but declines
-/// the cast pick (Lore dies, Bolt stays exiled and grantless).
+/// N9g (F1): both Lore decline legs cast nothing. Runner A declines the
+/// sacrifice (Lore lives, pile intact); Runner B sacrifices but closes the
+/// window without casting (Lore dies, Bolt stays exiled and grantless).
 #[test]
 fn living_lore_decline_legs_cast_nothing() {
     let Some(db) = shared_card_db() else {
@@ -1911,6 +2256,9 @@ fn living_lore_decline_legs_cast_nothing() {
     // Runner A: decline the sacrifice choice.
     let (mut runner, lore, bolt) = lore_board_with_exiled_bolt(db);
     run_combat(&mut runner, vec![lore], vec![]);
+    // F5: the sacrifice offer must actually open — without this count the
+    // runner passes if the trigger never offers at all.
+    let mut saw_sacrifice_offer = 0;
     for _ in 0..96 {
         match runner.state().waiting_for.clone() {
             WaitingFor::OrderTriggers { .. } => {
@@ -1922,7 +2270,9 @@ fn living_lore_decline_legs_cast_nothing() {
                 }
                 runner.act(GameAction::PassPriority).expect("pass priority");
             }
-            WaitingFor::OptionalEffectChoice { .. } => {
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                assert_eq!(player, P0, "the sacrifice is offered to P0");
+                saw_sacrifice_offer += 1;
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: false })
                     .expect("decline the sacrifice");
@@ -1930,9 +2280,16 @@ fn living_lore_decline_legs_cast_nothing() {
             WaitingFor::EffectZoneChoice { .. } => {
                 panic!("no pick opens after a sacrifice decline");
             }
+            WaitingFor::CastOffer { .. } => {
+                panic!("no window opens after a sacrifice decline");
+            }
             other => panic!("unexpected prompt while declining Lore: {other:?}"),
         }
     }
+    assert_eq!(
+        saw_sacrifice_offer, 1,
+        "the sacrifice was offered exactly once"
+    );
     assert!(
         runner.state().stack.is_empty(),
         "the decline resolves to an empty stack"
@@ -1952,7 +2309,7 @@ fn living_lore_decline_legs_cast_nothing() {
         "the decline writes no grants"
     );
 
-    // Runner B: accept the sacrifice, decline the cast pick.
+    // Runner B: accept the sacrifice, close the window without casting.
     let (mut runner, lore, bolt) = lore_board_with_exiled_bolt(db);
     run_combat(&mut runner, vec![lore], vec![]);
     accept_lore_sacrifice(&mut runner, lore);
@@ -1961,33 +2318,27 @@ fn living_lore_decline_legs_cast_nothing() {
         Zone::Graveyard,
         "Lore was sacrificed"
     );
-    let WaitingFor::OptionalEffectChoice { .. } = runner.state().waiting_for.clone() else {
+    let WaitingFor::CastOffer { kind, .. } = runner.state().waiting_for.clone() else {
         panic!(
-            "expected the cast choice, got {:?}",
+            "expected the cast window, got {:?}",
             runner.state().waiting_for
         );
     };
-    runner
-        .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("accept the cast");
-    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
-        panic!(
-            "expected the cast offer, got {:?}",
-            runner.state().waiting_for
-        );
+    let engine::types::game_state::CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+        panic!("expected a free-cast window, got {kind:?}");
     };
-    assert_eq!(cards, vec![bolt], "the offer opens before the empty pick");
+    assert_eq!(candidates, vec![bolt], "the window opens before the close");
     runner
-        .act(GameAction::SelectCards { cards: vec![] })
-        .expect("decline the pick");
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("close the window without casting");
     runner.advance_until_stack_empty();
     assert!(
         runner.state().stack.is_empty(),
-        "the empty pick resolves to an empty stack"
+        "the close resolves to an empty stack"
     );
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "priority is current after the empty pick"
+        "priority is current after the close"
     );
     assert_eq!(
         runner.state().objects[&lore].zone,
@@ -2001,7 +2352,7 @@ fn living_lore_decline_legs_cast_nothing() {
     );
     assert!(
         runner.state().objects[&bolt].casting_permissions.is_empty(),
-        "the empty pick writes no grants"
+        "the close writes no grants"
     );
 }
 

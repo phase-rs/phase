@@ -8752,29 +8752,16 @@ fn selected_battlefield_departures<'a>(
     group
 }
 
-/// CR 406.6 + CR 607.2q: Whether this cost move's own zone-pipeline request
-/// records the "exiled with" link at delivery. CR 607.2q's letter covers
-/// permanent spells, so the cite scopes to escape/delve-shaped permanent
-/// casts: the delve exile (it is the casting spell's own cost) and other
-/// spell-cast cost exiles to exile (escape, behold-exile). The predicate reads
-/// only the destination and that the cost belongs to a cast, so a pitch cost
-/// matches it too. The exiled cards paid that cast's cost, so the delivery
-/// tail stamps `CastCost` via `tracked_link_kind` while the announcement is
-/// live. Keyed on the REQUESTED destination: a Hand request a
-/// `Moved` replacement redirects to exile keeps the per-turn record, never a
-/// link. Activations keep the per-turn record too — their exiles are not cast
-/// costs. Every other cost move records its per-turn link through
+/// CR 406.6: Whether this cost move's own zone-pipeline request records the
+/// "exiled with" link at delivery. Only the delve exile does (it is the casting
+/// spell's own cost); every other cost move records its per-turn link through
 /// [`record_untracked_cost_exile`], so each delivered object has exactly one
 /// link authority.
-fn cost_move_tracks_exile_by_source(
-    completion: &PendingCostMoveCompletion,
-    destination: Zone,
-    pending: &PendingCast,
-) -> bool {
+fn cost_move_tracks_exile_by_source(completion: &PendingCostMoveCompletion) -> bool {
     matches!(
         completion,
         PendingCostMoveCompletion::FinalizeDelvedCast { .. }
-    ) || (destination == Zone::Exile && pending.activation_ability_index.is_none())
+    )
 }
 
 /// CR 406.6: Index a delivered cost object in the "exiled with [source] this
@@ -8787,12 +8774,10 @@ fn cost_move_tracks_exile_by_source(
 fn record_untracked_cost_exile(
     state: &mut GameState,
     completion: &PendingCostMoveCompletion,
-    destination: Zone,
-    pending: &PendingCast,
     object_id: ObjectId,
     source_id: ObjectId,
 ) {
-    if !cost_move_tracks_exile_by_source(completion, destination, pending) {
+    if !cost_move_tracks_exile_by_source(completion) {
         super::costs::record_delivered_cost_exile(state, object_id, source_id);
     }
 }
@@ -8895,10 +8880,9 @@ fn move_cost_objects(
     }
     for (index, &object_id) in chosen.iter().enumerate().skip(start_at_index) {
         let mut request = ZoneMoveRequest::cost(object_id, destination, pending.object_id);
-        // CR 406.6 + CR 607.2q (letter: permanent spells): a spell-cast cost
-        // exile is the casting spell's own cost, so a delivered card is linked
-        // to that spell (`CastCost` while the announcement is live).
-        if cost_move_tracks_exile_by_source(completion, destination, pending) {
+        // CR 406.6: the delve exile is the casting spell's own cost, so a delivered
+        // card is linked to that spell.
+        if cost_move_tracks_exile_by_source(completion) {
             request = request.track_exiled_by_source();
         }
         if let Some(position) = &library_position {
@@ -8911,14 +8895,7 @@ fn move_cost_objects(
             |state| zone_pipeline::move_object_with_prepared_exit_layers(state, request, events),
         ) {
             ZoneMoveResult::Done => {
-                record_untracked_cost_exile(
-                    state,
-                    completion,
-                    destination,
-                    pending,
-                    object_id,
-                    pending.object_id,
-                );
+                record_untracked_cost_exile(state, completion, object_id, pending.object_id);
             }
             ZoneMoveResult::NeedsChoice(choice_player) => {
                 // CR 603.10a: the departures so far, and (while a group can still
@@ -9350,18 +9327,9 @@ pub(crate) fn resume_interrupted_cost_payment(
         //
         // Unconditional for the same reason as the delivery site above: the
         // recorder self-guards on the live zone, so keying on the requested
-        // destination can only drop correct links. A tracked move (spell-cast
-        // cost exile, delve) was already linked at delivery, so the recorder
-        // skips it — same predicate, same carried inputs.
+        // destination can only drop correct links.
         if let Some(&paused_object) = chosen.get(paused_at_index) {
-            record_untracked_cost_exile(
-                state,
-                &completion,
-                destination,
-                pending.as_ref(),
-                paused_object,
-                pending.object_id,
-            );
+            record_untracked_cost_exile(state, &completion, paused_object, pending.object_id);
         }
         return finish_cost_object_moves(
             state,

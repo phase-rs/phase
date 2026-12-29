@@ -4423,6 +4423,42 @@ fn finish_damage_rider_choices(
     ))
 }
 
+/// CR 608.2c + CR 607.3: finishing a free-cast window without casting is NOT
+/// performing the "you may cast" (Smuggler's Buggy's "If you do, return ~
+/// to its owner's hand"). The outer Accept latched `optional_effect_performed`
+/// true; a castless close resets it on the pending continuation — the
+/// window's mirror of the up-to `EffectZoneChoice` stamp (the pick path
+/// instead parks its rider unperformed and lets the cast's commit latch mark
+/// it). A committed cast's latch survives: the reset fires only when a
+/// non-empty member pool sits entirely in exile, which proves zero casts
+/// for an exile-only window with no graveyard replacement (a cast needs a
+/// member and moves it stack-ward, never back to exile). Any other window
+/// keeps its behavior.
+fn reset_unperformed_cast_window_gate(
+    state: &mut GameState,
+    member_pool: &[ObjectId],
+    zones: &[crate::types::zones::Zone],
+    graveyard_replacement: &Option<crate::types::ability::SpellStackToGraveyardReplacement>,
+) {
+    use crate::types::zones::Zone;
+    let exile_only = !zones.is_empty() && zones.iter().all(|zone| *zone == Zone::Exile);
+    let none_cast = !member_pool.is_empty()
+        && member_pool.iter().all(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|object| object.zone == Zone::Exile)
+        });
+    if graveyard_replacement.is_none() && exile_only && none_cast {
+        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+            frame
+                .pending
+                .chain
+                .set_optional_effect_performed_recursive(false);
+        }
+    }
+}
+
 pub(super) fn handle_resolution_choice(
     state: &mut GameState,
     waiting_for: WaitingFor,
@@ -5834,6 +5870,12 @@ pub(super) fn handle_resolution_choice(
             let Some(chosen) = selection else {
                 // CR 601.2: "Up to N" — the controller may stop early. Finish the
                 // window and run the continuation (Exile ~).
+                reset_unperformed_cast_window_gate(
+                    state,
+                    &member_pool,
+                    &zones,
+                    &graveyard_replacement,
+                );
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     finish_with_continuation(state, player, events),
                 ));
@@ -13302,12 +13344,26 @@ pub(crate) fn abort_resolution_cast(
                 enters_with_modifications,
                 member_pool,
             };
+            // CR 608.2c: a rejected cast that leaves no further offer finishes
+            // the window — the same castless-close reset as an explicit
+            // decline (the reoffer consumes the resume carrier).
+            let resume_pool = window.member_pool.clone();
+            let resume_zones = window.zones.clone();
+            let resume_replacement = window.graveyard_replacement.clone();
             match window.reoffer(state) {
                 Some(offer) => {
                     state.set_waiting_for(offer);
                     Ok(state.waiting_for.clone())
                 }
-                None => Ok(finish_with_continuation(state, controller, events)),
+                None => {
+                    reset_unperformed_cast_window_gate(
+                        state,
+                        &resume_pool,
+                        &resume_zones,
+                        &resume_replacement,
+                    );
+                    Ok(finish_with_continuation(state, controller, events))
+                }
             }
         }
     }

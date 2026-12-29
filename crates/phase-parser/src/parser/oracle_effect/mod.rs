@@ -44835,6 +44835,36 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         } else {
             TargetFilter::ParentTarget
         };
+        // CR 607.3: a "the exiled card" cast bound to the source's durable
+        // exile ledger (no earlier clause of this chain exiled it — Spell
+        // Queller's owner-cast aside, which the player-scope post-pass
+        // rewrites below) acts on EACH exiled card, not one: "If that
+        // ability performs any actions on 'the' card, it performs that action
+        // on each exiled card." A Panharmonicon-doubled trigger exiles two,
+        // and both are castable during this resolution — so this shape rides
+        // the source-linked resolution window with no cast cap, never the
+        // single-card during-resolution pick. The single pick stays with the
+        // "a … spell from among cards exiled with" grammar (its own arm) and
+        // the "a … card exiled with" grammar, whose singular "a" chooses one
+        // card. Scoped to free Casts: a paid window has no cost channel, and
+        // Play ("play the exiled card" — Hideaway) keeps its immediate-play
+        // route, which the single-card gate never claimed.
+        let driver = if driver == CastFromZoneDriver::DuringResolution
+            && mode == CardPlayMode::Cast
+            && without_paying
+            && alt_ability_cost.is_none()
+            && target.references_exiled_by_source()
+        {
+            CastFromZoneDriver::ResolutionWindow {
+                bounds: ResolutionCastWindow {
+                    pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                    max_casts: None,
+                    max_total_mv: None,
+                },
+            }
+        } else {
+            driver
+        };
         return Some(Effect::CastFromZone {
             target,
             without_paying_mana_cost: without_paying,
@@ -50990,16 +51020,41 @@ fn rewrite_player_scope_refs(def: &mut AbilityDefinition) {
             {
                 *target = TargetFilter::ExiledBySource;
             }
-            // CR 607.2a + CR 108.3 + CR 608.2g: "the exiled card's owner may cast
-            // that card without paying its mana cost" (Spell Queller). Each owner
-            // iteration casts only the linked card that owner owns: the
-            // `Owned { You }` leg rebinds to the iterating owner once the fan-out
-            // makes them the ability's controller, so one owner can never cast
-            // another owner's exiled card. The cast itself stays the
-            // during-resolution driver the body parsed to, so declining leaves no
-            // standing permission.
-            Effect::CastFromZone { target, .. } if matches!(target, TargetFilter::ParentTarget) => {
+            // CR 607.2a + CR 108.3 + CR 608.2g + CR 607.3: "the exiled card's
+            // owner may cast that card without paying its mana cost" (Spell
+            // Queller). Each owner iteration casts only the linked cards that
+            // owner owns: the `Owned { You }` leg rebinds to the iterating
+            // owner once the fan-out makes them the ability's controller, so
+            // one owner can never cast another owner's exiled card. CR 607.3
+            // reads "the exiled card" as EACH exiled card, so a doubled
+            // trigger's two cards are both castable during that resolution:
+            // the cast rides the source-linked window with no cap (whose own
+            // decline still leaves no standing permission), never the
+            // single-card during-resolution pick.
+            Effect::CastFromZone {
+                target,
+                driver,
+                without_paying_mana_cost,
+                mode,
+                duration,
+                alt_ability_cost,
+                ..
+            } if matches!(target, TargetFilter::ParentTarget) => {
                 *target = nom_quantity::linked_exile_owned_filter();
+                if *driver == CastFromZoneDriver::DuringResolution
+                    && *mode == CardPlayMode::Cast
+                    && *without_paying_mana_cost
+                    && duration.is_none()
+                    && alt_ability_cost.is_none()
+                {
+                    *driver = CastFromZoneDriver::ResolutionWindow {
+                        bounds: ResolutionCastWindow {
+                            pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                            max_casts: None,
+                            max_total_mv: None,
+                        },
+                    };
+                }
             }
             _ => {}
         }

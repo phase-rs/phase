@@ -35,7 +35,7 @@ use engine::types::actions::GameAction;
 use engine::types::card::LayoutKind;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{ExileLink, ExileLinkKind, LookGrant, WaitingFor};
+use engine::types::game_state::{CastOfferKind, ExileLink, ExileLinkKind, LookGrant, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
@@ -153,6 +153,12 @@ struct Drive {
     zone_pick_seen: bool,
     /// The offered cards at that pick.
     zone_pick_cards: Vec<ObjectId>,
+    /// A `CastOffer` free-cast window opened during the drive (the CR 607.3
+    /// "the exiled card" shape: the optional accept is followed by a
+    /// source-linked window, each card castable in turn).
+    window_seen: bool,
+    /// The candidates at that window's first offer.
+    window_candidates: Vec<ObjectId>,
     /// A `ModalFaceChoice` prompt opened during the drive.
     face_choice_seen: bool,
     /// The face-election actions (`ChooseModalFace` / `CancelCast`) the engine
@@ -237,6 +243,29 @@ fn settle_answering_face(
                 runner
                     .act(GameAction::SelectCards { cards: pick })
                     .expect("answering the zone pick")
+            }
+            WaitingFor::CastOffer { kind, .. } => {
+                let CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+                    panic!("unexpected cast-offer kind while settling: {kind:?}");
+                };
+                // First offer only: re-offers after a cast carry fewer
+                // candidates and must not overwrite the opening set.
+                if !drive.window_seen {
+                    drive.window_seen = true;
+                    drive.window_candidates = candidates.clone();
+                }
+                let selection = if accept {
+                    assert!(
+                        candidates.contains(&watched),
+                        "the watched card must be among the window candidates, got {candidates:?}"
+                    );
+                    Some(watched)
+                } else {
+                    None
+                };
+                runner
+                    .act(GameAction::FreeCastWindowChoice { selection })
+                    .expect("answering the cast window")
             }
             WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
                 drive.target_prompt_seen = true;
@@ -1855,11 +1884,17 @@ fn smugglers_buggy_with_nothing_hidden_offers_no_cast_and_stays() {
             Effect::CastFromZone {
                 target: TargetFilter::ExiledBySource,
                 mode: CardPlayMode::Cast,
-                driver: CastFromZoneDriver::DuringResolution,
+                driver: CastFromZoneDriver::ResolutionWindow {
+                    bounds: engine::types::ability::ResolutionCastWindow {
+                        pool: engine::types::ability::ResolutionCastPool::SourceLinked,
+                        max_casts: None,
+                        max_total_mv: None,
+                    },
+                },
                 ..
             }
         ),
-        "reach-guard: an unbound resolve-now cast of the exiled card"
+        "reach-guard: an unbound CR 607.3 source-linked window over the exiled card"
     );
     let performed_gate = Some(AbilityCondition::EffectOutcome {
         signal: EffectOutcomeSignal::OptionalEffectPerformed,
@@ -1895,12 +1930,10 @@ fn smugglers_buggy_with_nothing_hidden_offers_no_cast_and_stays() {
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
 
-/// R23 — CR 607.2a + CR 608.2g + CR 608.2c: with a card hidden under its
-/// Hideaway link, Smuggler's Buggy's combat-damage trigger offers the cast;
-/// accept+pick (the reviewed plan-r8 migration: the pre-migration auto-cast
-/// is an offer-with-decline, CR 608.2c) casts the hidden spell during the
-/// resolution and the "If you do" rider returns the Buggy to its owner's
-/// hand.
+/// R23 — CR 607.2a + CR 607.3 + CR 608.2g + CR 608.2c: with a card hidden
+/// under its Hideaway link, Smuggler's Buggy's combat-damage trigger offers
+/// the cast; accept+window-cast casts the hidden spell during the resolution
+/// and the "If you do" rider returns the Buggy to its owner's hand.
 #[test]
 fn smugglers_buggy_casts_its_hidden_card_and_returns() {
     let (mut runner, buggy, hidden) = buggy_board(true);
@@ -1914,13 +1947,17 @@ fn smugglers_buggy_casts_its_hidden_card_and_returns() {
     let drive = settle(&mut runner, hidden, true, None);
     assert!(drive.offered, "the live linked card is offered");
     assert!(
-        drive.zone_pick_seen,
-        "CR 608.2c: the accept opens a pick from the linked-exile pool"
+        drive.window_seen,
+        "CR 607.3: the accept opens the source-linked window"
+    );
+    assert!(
+        !drive.zone_pick_seen,
+        "the window replaces the single-card pick"
     );
     assert_eq!(
-        drive.zone_pick_cards,
+        drive.window_candidates,
         vec![hidden],
-        "the offer names exactly the hidden card"
+        "the window names exactly the hidden card"
     );
     let state = runner.state();
     assert_eq!(

@@ -16,17 +16,27 @@
 //!      library (the bottom-of-library rider).
 //! (V11) Kylox with a 1-card pile: the offer still OPENS (with decline) —
 //!      a 1-card pool is offered, never auto-cast.
+//! (F3) A Cauldron-granted Paleontologist activation exiling Bolt is NOT
+//!      offered by Jeleva's attack trigger (foreign supplier), while her
+//!      own ETB exiles still are.
+//! (F4) Jeleva offers Stomp (the Adventure half of a linked Bonecrusher
+//!      Giant); Kaho X=2 offers Fire // Ice.
+//! (F2) A fully face-up pile stays visible to everyone: P1's filtered
+//!      `waiting_for` keeps the offered ids and bounds.
 
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::AttackTarget;
+use engine::game::game_object::ExileSupplier;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
-use engine::types::ability::{EffectKind, TargetRef};
+use engine::game::visibility::filter_state_for_viewer;
+use engine::types::ability::{AbilityProvenance, Effect, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{ExileLink, ExileLinkKind, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -251,6 +261,88 @@ fn jeleva_attack_casts_during_resolution() {
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "priority is current after the announcement"
+    );
+}
+
+/// F4 (Closes-when, Jeleva leg): CR 709.2 — the clause's legs are judged per
+/// spell face. A linked Bonecrusher Giant is offered for its Stomp half
+/// (whole-card MV 3 with an instant Adventure half; the creature face never
+/// matches the instant-or-sorcery legs), alongside the linked Divination,
+/// while Grizzly Bears stay excluded. Picking the Giant casts Stomp during
+/// resolution (targeting P1); post-resolution P1 sits at 18 (Stomp 2 — the
+/// attack trigger resolves before combat damage).
+#[test]
+fn jeleva_attack_offers_stomp_off_a_linked_giant() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Exile, db);
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Exile, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Exile, db);
+    let jeleva = scenario
+        .add_creature_from_oracle(P0, "Jeleva, Nephalia's Scourge", 1, 3, JELEVA_ORACLE)
+        .as_legendary()
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    for card in [giant, divination, bears] {
+        link_exiled_card(&mut runner, jeleva, card);
+    }
+
+    // Setup guard: all three live-linked to Jeleva.
+    assert_eq!(
+        live_linked_exile_count(runner.state(), jeleva),
+        3,
+        "Giant + Divination + Bears link to Jeleva"
+    );
+
+    run_combat(&mut runner, vec![jeleva], vec![]);
+    accept_attack_offer(&mut runner, P0, jeleva);
+
+    // The offer: the Giant (via Stomp) + Divination; Bears excluded.
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2, "offer == exactly two cards");
+    assert!(
+        cards.contains(&giant) && cards.contains(&divination),
+        "offer == exactly {{Giant, Divination}}, got {cards:?}"
+    );
+
+    // Pick the Giant: Stomp (the only matching face) is elected, targets
+    // P1, and goes on the stack during resolution.
+    runner
+        .act(GameAction::SelectCards { cards: vec![giant] })
+        .expect("pick the Giant");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!("Stomp needs a target, got {:?}", runner.state().waiting_for);
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(stack[0].id, giant, "the Stomp half goes on the stack");
+
+    // Post-resolution: Stomp dealt 2 (combat damage still pending).
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(runner.life(P1), 18, "Stomp resolved for 2");
+    assert_eq!(
+        runner.state().objects[&giant].zone,
+        Zone::Exile,
+        "the cast Adventure returns to exile"
     );
 }
 
@@ -630,4 +722,354 @@ fn kylox_single_card_offer_opens_and_declines() {
         spell_objects_available_to_cast(runner.state(), P0).is_empty(),
         "nothing is castable from exile after the decline"
     );
+}
+
+// --- F3: the Cauldron-grant setup (B33 file-local copies of the
+// `assimilate_linked_ability_pair.rs` model: oracle consts + drivers). ---
+
+const F3_PALEONTOLOGIST: &str = "{T}: Add one mana of any color.\n\
+     {2}: Exile target card from a graveyard.\n\
+     You may cast Dinosaur creature spells from among cards you own exiled with this creature. \
+     If you cast a spell this way, that creature enters with a finality counter on it. (If a \
+     creature with a finality counter on it would die, exile it instead.)";
+
+const F3_CAULDRON: &str =
+    "You may spend mana as though it were mana of any color to activate abilities of creatures \
+     you control.\n\
+     Creatures you control with +1/+1 counters on them have all activated abilities of all \
+     creature cards exiled with Agatha's Soul Cauldron.\n\
+     {T}: Exile target card from a graveyard. When a creature card is exiled this way, put a \
+     +1/+1 counter on target creature you control.";
+
+fn f3_cost(shards: &[ManaCostShard], generic: u32) -> ManaCost {
+    ManaCost::Cost {
+        shards: shards.to_vec(),
+        generic,
+    }
+}
+
+/// Activate `source`'s ability at `index`, answering a target prompt with
+/// `target`, and leave it on the stack (it has not resolved).
+fn f3_activate_on_stack(runner: &mut GameRunner, source: ObjectId, index: usize, target: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: index,
+            payment_mode: Default::default(),
+        })
+        .expect("activation is accepted");
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(target)),
+                    })
+                    .expect("target choice");
+            }
+            WaitingFor::Priority { .. } => return,
+            other => panic!("unexpected prompt while activating: {other:?}"),
+        }
+    }
+    panic!("activation did not reach priority");
+}
+
+/// Both players pass until the original top entry leaves the stack.
+fn f3_resolve_one(runner: &mut GameRunner) {
+    let top_id = runner.state().stack.back().expect("a stack entry").id;
+    for _ in 0..6 {
+        if !runner.state().stack.iter().any(|entry| entry.id == top_id) {
+            return;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    panic!("the top stack object did not resolve");
+}
+
+/// The index of the activated ability of `source` whose effect satisfies `pick`.
+fn f3_ability_index(
+    runner: &GameRunner,
+    source: ObjectId,
+    pick: impl Fn(&Effect) -> bool,
+) -> usize {
+    runner.state().objects[&source]
+        .abilities
+        .iter()
+        .position(|def| pick(&def.effect))
+        .expect("the object has the activated ability")
+}
+
+fn f3_is_exile(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            ..
+        }
+    )
+}
+
+/// F3 (Closes-when): CR 607.2a — Jeleva's attack trigger reads the pile of
+/// her printed ETB pair, not the raw ledger. Agatha's Soul Cauldron grants
+/// Intrepid Paleontologist's "{2}: Exile target card from a graveyard" to
+/// the real, cast Jeleva (X = 4); the granted activation exiles Bolt from
+/// P1's graveyard (supplier `Granted`), while her own ETB exiles Divination
+/// (P0) + Shock (P1) off the tops. On the attack, the offer names her own
+/// exiles — and NOT the granted Bolt, though Bolt is an otherwise-castable
+/// instant. Picking Divination proves the offer functions.
+#[test]
+fn jeleva_attack_does_not_offer_a_granted_ability_exile() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let jeleva = scenario.add_real_card(P0, "Jeleva, Nephalia's Scourge", Zone::Hand, db);
+    // ETB takes the top 4 of each library (X = 4): Divination + Shock are
+    // her own exiles; the two spare P0 lands feed Divination's draw (B42).
+    scenario.add_land_to_library_top(P0, "F3 P0 Spare B");
+    scenario.add_land_to_library_top(P0, "F3 P0 Spare A");
+    scenario.add_land_to_library_top(P0, "F3 P0 Filler C");
+    scenario.add_land_to_library_top(P0, "F3 P0 Filler B");
+    scenario.add_land_to_library_top(P0, "F3 P0 Filler A");
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Library, db);
+    scenario.add_land_to_library_top(P1, "F3 P1 Filler C");
+    scenario.add_land_to_library_top(P1, "F3 P1 Filler B");
+    scenario.add_land_to_library_top(P1, "F3 P1 Filler A");
+    let shock = scenario.add_real_card(P1, "Shock", Zone::Library, db);
+    let granted_bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Graveyard, db);
+    let paleontologist = scenario
+        .add_creature_to_graveyard(P0, "Intrepid Paleontologist", 2, 2)
+        .with_subtypes(vec!["Human", "Druid"])
+        .with_mana_cost(f3_cost(&[ManaCostShard::Green], 1))
+        .from_oracle_text(F3_PALEONTOLOGIST)
+        .id();
+    let cauldron = scenario
+        .add_artifact_from_oracle(P0, "Agatha's Soul Cauldron", F3_CAULDRON)
+        .as_legendary()
+        .with_mana_cost(f3_cost(&[], 2))
+        .id();
+    let _other_recipient = scenario
+        .add_creature(P0, "F3 Bystander", 1, 1)
+        .with_mana_cost(f3_cost(&[ManaCostShard::Green], 1))
+        .id();
+    // Jeleva {1}{U}{B}{R} + the granted {2} activation.
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Blue,
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .to_vec(),
+    );
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    // Setup scaffolding: `add_real_card` appends to the library's bottom,
+    // so lift Divination + Shock to the tops the ETB exiles from.
+    for (player_idx, top) in [(0usize, divination), (1usize, shock)] {
+        let library = &mut runner.state_mut().players[player_idx].library;
+        library.retain(|&id| id != top);
+        library.insert(0, top);
+    }
+
+    // Cast Jeleva (X = 4): her ETB exiles the top 4 of each library.
+    runner.cast(jeleva).resolve();
+    assert_eq!(
+        runner.state().objects[&jeleva].zone,
+        Zone::Battlefield,
+        "Jeleva resolved"
+    );
+    for id in [divination, shock] {
+        assert_eq!(
+            runner.state().objects[&id].zone,
+            Zone::Exile,
+            "her own ETB exiled the top cards"
+        );
+    }
+    assert!(
+        runner.state().exile_links.iter().any(|link| {
+            link.exiled_id == divination
+                && link.source_id == jeleva
+                && !matches!(link.supplier, Some(ExileSupplier::Granted))
+        }),
+        "her own exile links under her printed pair: {:?}",
+        runner.state().exile_links
+    );
+
+    // The Cauldron exiles the donor, then the reflexive trigger grants the
+    // counter (and the exile ability) to Jeleva.
+    let cauldron_exile = f3_ability_index(&runner, cauldron, f3_is_exile);
+    f3_activate_on_stack(&mut runner, cauldron, cauldron_exile, paleontologist);
+    f3_resolve_one(&mut runner);
+    assert_eq!(
+        runner.state().objects[&paleontologist].zone,
+        Zone::Exile,
+        "the donor is exiled with the Cauldron"
+    );
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "Cauldron's reflexive trigger must ask for a creature: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let offered = &target_slots[selection.current_slot].legal_targets;
+    assert!(offered.contains(&TargetRef::Object(jeleva)));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(jeleva)),
+        })
+        .expect("target Jeleva with the reflexive trigger");
+    f3_resolve_one(&mut runner);
+    let granted_index = f3_ability_index(&runner, jeleva, f3_is_exile);
+    assert_eq!(
+        runner.state().objects[&jeleva].activated_ability_provenance(granted_index),
+        AbilityProvenance::Granted,
+        "Jeleva carries the granted exile ability"
+    );
+
+    // The granted activation exiles Bolt: same ledger, foreign supplier.
+    f3_activate_on_stack(&mut runner, jeleva, granted_index, granted_bolt);
+    f3_resolve_one(&mut runner);
+    assert_eq!(
+        runner.state().objects[&granted_bolt].zone,
+        Zone::Exile,
+        "the granted activation exiled Bolt"
+    );
+    let supplier = runner
+        .state()
+        .exile_links
+        .iter()
+        .find(|link| link.exiled_id == granted_bolt && link.source_id == jeleva)
+        .expect("the granted exile links under Jeleva")
+        .supplier;
+    assert!(
+        matches!(supplier, Some(ExileSupplier::Granted)),
+        "the granted exile carries the Granted supplier, got {supplier:?}"
+    );
+
+    // Attack: the offer names her own exiles, never the granted Bolt.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&jeleva)
+        .unwrap()
+        .summoning_sick = false;
+    run_combat(&mut runner, vec![jeleva], vec![]);
+    accept_attack_offer(&mut runner, P0, jeleva);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(
+        cards.contains(&divination) && cards.contains(&shock),
+        "her own ETB exiles are offered, got {cards:?}"
+    );
+    assert!(
+        !cards.contains(&granted_bolt),
+        "the granted-ability exile is NOT offered, got {cards:?}"
+    );
+
+    // The offer functions: pick Divination (target-free).
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![divination],
+        })
+        .expect("pick Divination");
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.id == divination),
+        "Divination is on the stack, got {:?}",
+        runner.state().stack
+    );
+}
+
+/// F2 (Closes-when, face-up leg): a fully face-up pile stays visible to
+/// everyone. V7's seeded pile (Divination + Bolt + Bears, all face up)
+/// offers {Divination, Bolt}; P1's filtered `waiting_for` keeps the
+/// offered ids AND the bounds — the F2 redaction fires only when a
+/// face-down candidate sits in the offer.
+#[test]
+fn jeleva_face_up_offer_stays_visible_to_opponents() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let (mut runner, jeleva, divination, bolt, bears) = v7_shaped_board(db);
+
+    // Setup guard: the pile sits face up in exile, all three linked.
+    for card in [divination, bolt, bears] {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Exile,
+            "seeded pile cards sit in exile"
+        );
+        assert!(
+            !runner.state().objects[&card].face_down,
+            "the seeded pile sits face up"
+        );
+    }
+    assert_eq!(
+        live_linked_exile_count(runner.state(), jeleva),
+        3,
+        "all three link to Jeleva"
+    );
+
+    run_combat(&mut runner, vec![jeleva], vec![]);
+    accept_attack_offer(&mut runner, P0, jeleva);
+
+    // The unfiltered offer: exactly {Divination, Bolt}.
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2, "offer == exactly two cards");
+    assert!(
+        cards.contains(&divination) && cards.contains(&bolt),
+        "offer == exactly {{Divination, Bolt}}, got {cards:?}"
+    );
+
+    // Both seats' filtered views keep the offered ids and the bounds.
+    for viewer in [P0, P1] {
+        let view = filter_state_for_viewer(runner.state(), viewer);
+        let WaitingFor::EffectZoneChoice {
+            cards: seen,
+            count,
+            min_count,
+            ..
+        } = view.waiting_for.clone()
+        else {
+            panic!(
+                "seat {viewer:?} keeps the cast prompt, got {:?}",
+                view.waiting_for
+            );
+        };
+        assert_eq!(seen.len(), 2, "seat {viewer:?} sees two offered cards");
+        assert!(
+            seen.contains(&divination) && seen.contains(&bolt),
+            "seat {viewer:?} sees {{Divination, Bolt}}, got {seen:?}"
+        );
+        assert_eq!(
+            (count, min_count),
+            (1, 0),
+            "seat {viewer:?} sees the bounds"
+        );
+    }
 }

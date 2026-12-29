@@ -24,7 +24,8 @@ use engine::types::game_state::CastPaymentMode;
 use std::collections::VecDeque;
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
-use engine::types::ability::Effect;
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{ExileLink, ExileLinkKind, GameState, StackEntryKind, WaitingFor};
@@ -32,6 +33,8 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const KAHO_TEXT: &str = "When Kaho enters, search your library for up to three instant cards, \
      exile them, then shuffle.\n{X}, {T}: You may cast a spell with mana value X from among cards \
@@ -746,4 +749,204 @@ fn kaho_x_two_blink_still_offers_own_pile() {
             "the offer writes no lingering grants"
         );
     }
+}
+
+/// A `kaho_board_x(0, 2)` board with the real split card linked: half
+/// names seed split cards ("Fire" wheels in Fire // Ice). The islands are
+/// kept so a half can target one.
+struct KahoFireIceBoard {
+    runner: GameRunner,
+    kaho: ObjectId,
+    fire_ice: ObjectId,
+    t1: ObjectId,
+    div3: ObjectId,
+    islands: Vec<ObjectId>,
+}
+
+fn kaho_fire_ice_board(db: &'static engine::database::CardDatabase) -> KahoFireIceBoard {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let kaho = scenario
+        .add_creature_from_oracle(P0, "Kaho, Minamo Historian", 2, 2, KAHO_TEXT)
+        .with_subtypes(vec!["Human", "Wizard"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+            generic: 2,
+        })
+        .id();
+    let mut islands = Vec::new();
+    for i in 0..2 {
+        islands.push(
+            scenario
+                .add_land_from_oracle(P0, &format!("Island {i}"), "{T}: Add {U}.")
+                .id(),
+        );
+    }
+    let fire_ice = scenario.add_real_card(P0, "Fire", Zone::Exile, db);
+    let t1 = scenario
+        .add_spell_to_exile(P0, "T1", true)
+        .with_mana_cost(ManaCost::generic(2))
+        .id();
+    let div3 = scenario
+        .add_spell_to_exile(P0, "Divination", true)
+        .with_mana_cost(ManaCost::generic(3))
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    for exiled_id in [fire_ice, t1, div3] {
+        runner.state_mut().exile_links.push(ExileLink {
+            exiled_id,
+            source_id: kaho,
+            kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
+        });
+    }
+
+    // Setup guard: all three live-linked to Kaho.
+    assert_eq!(
+        runner
+            .state()
+            .exile_links
+            .iter()
+            .filter(|link| link.source_id == kaho)
+            .count(),
+        3,
+        "Fire // Ice + T1 + Divination link to Kaho"
+    );
+    KahoFireIceBoard {
+        runner,
+        kaho,
+        fire_ice,
+        t1,
+        div3,
+        islands,
+    }
+}
+
+/// F4 (Closes-when, Kaho leg): CR 709.2 — the MV-X legs are judged per
+/// spell face. A linked Fire // Ice (whole-card MV 4; halves MV 2/2) is
+/// offered at X=2 alongside the synthetic MV-2 instant T1, while the
+/// MV-3 instant stays excluded. Picking T1 (target-free) proves the
+/// offer functions; the split card stays exiled and grantless.
+#[test]
+fn kaho_x_two_offers_fire_ice_off_its_halves() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let KahoFireIceBoard {
+        mut runner,
+        kaho,
+        fire_ice,
+        t1,
+        div3,
+        ..
+    } = kaho_fire_ice_board(db);
+
+    // The X=2 offer: the split card (via its MV-2 halves) + T1; the MV-3
+    // instant stays excluded.
+    activate_kaho(&mut runner, kaho, 2);
+    accept_kaho_offer(&mut runner, kaho);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2, "X=2 offer == exactly two cards");
+    assert!(
+        cards.contains(&fire_ice) && cards.contains(&t1),
+        "X=2 offer == exactly {{Fire // Ice, T1}}, got {cards:?}"
+    );
+
+    // Pick T1 (target-free): [T1] on the stack with priority.
+    runner
+        .act(GameAction::SelectCards { cards: vec![t1] })
+        .expect("pick T1");
+    assert_pick_on_stack(&runner, kaho, t1);
+
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(
+        runner.state().objects[&t1].zone,
+        Zone::Graveyard,
+        "the picked T1 resolved"
+    );
+    for id in [fire_ice, div3] {
+        assert_eq!(
+            runner.state().objects[&id].zone,
+            Zone::Exile,
+            "the unpicked pile stays exiled"
+        );
+        assert!(
+            runner.state().objects[&id].casting_permissions.is_empty(),
+            "the offer writes no lingering grants"
+        );
+    }
+}
+
+/// F4 (two-face live election): picking the offered Fire // Ice reaches the
+/// modal face choice (both halves MV 2); electing Ice, targeting an Island,
+/// and putting the Ice spell on the stack proves the elected half's MV
+/// reads per-face on the live path too (`selected_resolution_spell_face_is_allowed`).
+#[test]
+fn kaho_x_two_casts_ice_off_the_offered_split() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let KahoFireIceBoard {
+        mut runner,
+        kaho,
+        fire_ice,
+        islands,
+        ..
+    } = kaho_fire_ice_board(db);
+
+    activate_kaho(&mut runner, kaho, 2);
+    accept_kaho_offer(&mut runner, kaho);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(
+        cards.contains(&fire_ice),
+        "Fire // Ice is offered, got {cards:?}"
+    );
+
+    // Pick the split card: both halves legal → the modal face choice.
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![fire_ice],
+        })
+        .expect("pick Fire // Ice");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ModalFaceChoice { object_id, .. } if object_id == fire_ice
+        ),
+        "both halves legal → face choice, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // Elect Ice (back), tap an Island: the Ice spell goes on the stack.
+    runner
+        .act(GameAction::ChooseModalFace { back_face: true })
+        .expect("elect Ice");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!("Ice needs a target, got {:?}", runner.state().waiting_for);
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(islands[0])],
+        })
+        .expect("tap an Island");
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(stack[0].id, fire_ice, "the Ice half goes on the stack");
 }

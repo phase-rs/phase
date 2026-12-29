@@ -15,8 +15,7 @@ use engine::types::zones::Zone;
 // of opening a during-resolution offer. An earlier revision of this fixture
 // misquoted the text as "Once each turn, you may cast ..." (no duration),
 // which parses to a DuringResolution driver and IS offered during
-// resolution under the plan-r8 migration; that shape is a different,
-// unprinted card, not Soul-Jar.
+// resolution; that shape is a different, unprinted card, not Soul-Jar.
 const SOUL_JAR_ORACLE: &str = "\
 Whenever an Elf you control dies, exile it.\n\
 {T}, Pay 2 life: Until end of turn, you may cast a creature spell from among cards exiled with this artifact.";

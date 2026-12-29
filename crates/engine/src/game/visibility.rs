@@ -4849,6 +4849,58 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 entry_withheld: None,
             };
         }
+        // CR 406.3: a during-resolution cast prompt offering face-down
+        // exiled cards leaks eligibility through the offered ids AND the
+        // count — a viewer who can't look at those cards would learn which
+        // face-down cards are castable and how many. Clear both for any
+        // viewer who can't look at one of the face-down candidates; the
+        // chooser (and any looker) keeps the full prompt, and a fully
+        // face-up pile stays visible to everyone.
+        let cast_hides_face_down = matches!(effect_kind, EffectKind::CastFromZone)
+            && cards.iter().any(|id| {
+                state.objects.get(id).is_some_and(|obj| {
+                    obj.zone == Zone::Exile
+                        && obj.face_down
+                        && !viewer.is_some_and(|viewer| {
+                            face_down_exile_visible_to_player(state, *id, viewer)
+                        })
+                })
+            });
+        if !can_view_private_for_player(player) && cast_hides_face_down {
+            filtered.waiting_for = WaitingFor::EffectZoneChoice {
+                player,
+                cards: Vec::new(),
+                prior_choices: prior_choices.clone(),
+                count: 0,
+                min_count: 0,
+                up_to: true,
+                source_id,
+                effect_kind,
+                zone,
+                destination,
+                enter_tapped,
+                enter_transformed,
+                enters_under_player,
+                enters_attacking,
+                owner_library,
+                track_exiled_by_source,
+                face_down_in_exile,
+                face_down_profile: face_down_profile.clone(),
+                with_entry_effect: with_entry_effect.clone(),
+                enter_with_counters: enter_with_counters.clone(),
+                conditional_enter_with_counters: conditional_enter_with_counters.clone(),
+                count_param,
+                library_position: library_position.clone(),
+                library_shuffle,
+                mass_library_order: None,
+                is_cost_payment: false,
+                enters_modified_if: None,
+                duration: duration.clone(),
+                performed_by,
+                privacy_zones: privacy_zones.clone(),
+                entry_withheld: None,
+            };
+        }
     }
     if let WaitingFor::DrawnThisTurnTopdeckChoice {
         player,

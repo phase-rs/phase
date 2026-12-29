@@ -28,6 +28,9 @@
 //!      and a hit with an empty library all cast nothing.
 //! (V10) Optionals through the pick: a free X spell casts with X=0 (Blaze),
 //!      and kicker stays payable through the pick (Into the Roil).
+//! (F2) The cast prompt hides face-down eligibility from opponents: P1's
+//!      filtered `waiting_for` shows neither which face-down cards are
+//!      eligible nor how many; the controller's view stays intact.
 //!
 //! All Scarlets here are non-legendary stand-ins (no `.as_legendary()` —
 //! B40): V5 fields two copies, so the legend rule must never engage.
@@ -1366,5 +1369,106 @@ fn scarlet_witch_kicker_payable_through_the_pick() {
         runner.state().players[0].hand.len(),
         1,
         "the kicked Roil drew one card"
+    );
+}
+
+/// F2 (Closes-when, face-down leg): CR 406.3 — the review's example shape.
+/// Bolt + Island top the library; the hit exiles both face down but only
+/// Bolt is offered (a land can't be cast). The opponent's filtered
+/// `waiting_for` shows NEITHER which face-down card is eligible (Bolt's id
+/// is gone) NOR how many (bounds zeroed); the controller's filtered view
+/// keeps the full offer. (A face-down Bears WOULD be offered — the shipped
+/// CR 406.3a fence reads typeless cards as "noncreature" — so the land
+/// carries the example's one-of-two shape instead.)
+#[test]
+fn scarlet_cast_prompt_hides_face_down_eligibility_from_opponents() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let island = scenario.add_real_card(P0, "Island", Zone::Library, db);
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Setup guard: Bolt + Island top the library.
+    let top_two: Vec<ObjectId> = runner
+        .state()
+        .library_of(P0)
+        .iter()
+        .take(2)
+        .copied()
+        .collect();
+    assert!(
+        top_two.contains(&bolt) && top_two.contains(&island),
+        "Bolt + Island top the library"
+    );
+
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+
+    // The unfiltered offer: exactly {Bolt} (the land uncastable), bounds 1/0.
+    let WaitingFor::EffectZoneChoice {
+        cards,
+        count,
+        min_count,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards, vec![bolt], "offer == exactly {{Bolt}}");
+    assert_eq!((count, min_count), (1, 0), "the tail bounds exist to hide");
+    assert!(
+        runner.state().objects[&bolt].face_down && runner.state().objects[&island].face_down,
+        "both exiles sit face down"
+    );
+
+    // The controller's filtered view keeps the full offer.
+    let own_view = filter_state_for_viewer(runner.state(), P0);
+    let WaitingFor::EffectZoneChoice {
+        cards: own_cards,
+        count: own_count,
+        ..
+    } = own_view.waiting_for.clone()
+    else {
+        panic!(
+            "the chooser keeps the cast prompt, got {:?}",
+            own_view.waiting_for
+        );
+    };
+    assert_eq!(own_cards, vec![bolt], "the chooser sees the eligible card");
+    assert_eq!(own_count, 1, "the chooser sees the bound");
+
+    // The opponent's filtered view hides which AND how many.
+    let opponent_view = filter_state_for_viewer(runner.state(), P1);
+    let WaitingFor::EffectZoneChoice {
+        cards: foe_cards,
+        count: foe_count,
+        min_count: foe_min,
+        ..
+    } = opponent_view.waiting_for.clone()
+    else {
+        panic!(
+            "the opponent still sees a prompt shape, got {:?}",
+            opponent_view.waiting_for
+        );
+    };
+    assert!(
+        foe_cards.is_empty(),
+        "the opponent sees no eligible ids, got {foe_cards:?}"
+    );
+    assert_eq!(
+        (foe_count, foe_min),
+        (0, 0),
+        "the opponent sees no eligible count"
     );
 }

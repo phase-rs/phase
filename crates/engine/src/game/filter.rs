@@ -13897,7 +13897,17 @@ fn matches_filter_prop(
             // CR 202.3d + CR 709.4b: a split card off the stack matches on its
             // combined mana value; on the stack it matches the chosen half (X
             // included per CR 202.3e). `effective_mana_value` no-ops single-face.
-            let cmc = obj.effective_mana_value() as i32;
+            // CR 709.3a: an elected face (mid-cast, or a resolution-cast
+            // face projection judging the spell it would cast) matches its
+            // OWN mana value even while still off the stack — Kaho X=2
+            // offers Fire // Ice off its MV-2 halves. The committed marker
+            // resets on any zone move but onto the stack, so settled
+            // objects keep the combined read.
+            let cmc = if obj.cast_face_committed {
+                obj.spell_mana_value()
+            } else {
+                obj.effective_mana_value()
+            } as i32;
             comparator.evaluate(
                 cmc,
                 resolve_filter_threshold(state, value, source, Some(object_id)),
@@ -13906,7 +13916,13 @@ fn matches_filter_prop(
         FilterProp::ManaValueParity { parity } => {
             // CR 202.3d + CR 709.4b: combined mana value off the stack (a split
             // card's parity is that of both halves), chosen half on the stack.
-            let mana_value = obj.effective_mana_value();
+            // CR 709.3a: an elected face matches its OWN parity off the
+            // stack, mirroring the `Cmc` leg above.
+            let mana_value = if obj.cast_face_committed {
+                obj.spell_mana_value()
+            } else {
+                obj.effective_mana_value()
+            };
             mana_value_matches_parity_source(
                 mana_value,
                 parity,
