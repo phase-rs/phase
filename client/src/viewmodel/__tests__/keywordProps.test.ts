@@ -465,6 +465,8 @@ describe("getKeywordReminderText", () => {
     // CR 702.82a: the counters go by the number sacrificed, not by their power.
     for (const devour of [{ n: 2, quality: "Creature" }, { n: 3, quality: { Subtype: "Food" } }]) {
       const reminder = getKeywordReminderText({ Devour: devour });
+      // CR 702.82c: a stated quality replaces creatures as what may be sacrificed.
+      expect(reminder).toContain("permanents with the stated quality (creatures if no quality is stated)");
       expect(reminder).toContain("stated number of +1/+1 counters for each one sacrificed");
       expect(reminder).not.toContain("power");
     }
