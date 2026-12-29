@@ -214,17 +214,18 @@ function deliverPrompt(
       ...extras,
       waiting_for: waitingFor,
       has_pending_cast: type === "TargetSelection" || type === "ChooseXValue",
-      // CR 724.5: whoever controls seat 1 this turn answers for it, and sees its hand.
+      // CR 724.4 + CR 724.5: whoever controls seat 1 this turn sees its hand and answers for it.
       turn_decision_controller: submitter === 1 ? null : submitter,
       derived: { ...s.gameState.derived, unique_authorized_submitter: submitter },
       active_player: 1,
-      priority_player: 1,
+      priority_player: submitter,
       turn_number: turn,
       players: s.gameState.players.map((player) =>
         player.id === 1 && life !== undefined ? ({ ...player, ...playerExtras } as Player) : player),
       battlefield: permanents.map((card) => card.id),
       objects: {
         ...s.gameState.objects,
+        ...(viewer === 0 && { 501: submitter === 0 ? { ...bears(501), owner: 1, controller: 1 } : hiddenHandCard(501, 1) }),
         ...Object.fromEntries(permanents.map((card) => [card.id, { ...card, display_visible_to_viewer: true }])),
       },
       next_object_id: 615,
