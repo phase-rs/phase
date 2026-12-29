@@ -25869,7 +25869,8 @@ fn lower_clause_ast_with_damage_context(
                         // replacement dispatcher, so without this attempt it gaps
                         // here while the identical sentence on its own line
                         // lowers. The authority's own mandatory "if ... would be
-                        // put into ... graveyard ... instead" grammar is the
+                        // put into ... graveyard ... instead" / "if ... would die
+                        // <window>, exile it instead" (CR 700.4) grammar is the
                         // single recognition gate — anything outside the class
                         // still falls through to the gap below. (Sibling attempt
                         // serves the IR path's deferred marks at
