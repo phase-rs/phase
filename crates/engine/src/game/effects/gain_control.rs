@@ -729,6 +729,28 @@ pub(crate) fn give_control_object_targets(
         };
     }
 
+    // CR 400.7 + CR 110.1 + CR 702.26b: handing over "that permanent"
+    // requires the original battlefield object even after a choice suspends
+    // resolution. A stale occurrence is final, not a cue to look up its ID again.
+    if matches!(filter, TargetFilter::ParentTarget)
+        && super::first_object_target(&ability.targets).is_some()
+    {
+        return ability
+            .targets
+            .iter()
+            .enumerate()
+            .filter_map(|(index, target)| {
+                let TargetRef::Object(id) = target else {
+                    return None;
+                };
+                (ability.target_occurrence_is_current(index, state)
+                    && ability.target_pin_is_current(*id, state)
+                    && crate::game::targeting::is_phased_in_battlefield_permanent(state, *id))
+                .then_some(*id)
+            })
+            .collect();
+    }
+
     // CR 400.7 + CR 603.7c: identical shape to `gain_control_object_targets`
     // above — a RAW read that returns before the chokepoint. `GiveControl` is
     // Tier C (1 pinned pair, `burning cinder fury of crimson chaos fire`, whose

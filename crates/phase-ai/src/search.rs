@@ -557,7 +557,7 @@ fn choose_action_with_session_inner(
     }
 
     if matches!(state.waiting_for, WaitingFor::AuctionBid { .. }) {
-        // The engine offers one jump to the life-safe ceiling and a fallback.
+        // The ceiling leaves one life before replacement effects. The fallback is zero or decline.
         let bid = contract
             .candidates
             .iter()
@@ -17992,7 +17992,7 @@ mod tests {
     }
 
     #[test]
-    fn auction_bid_policy_jumps_once_per_seat_then_declines() {
+    fn auction_bid_policy_jumps_once_per_seat_with_stable_valuations() {
         let mut scenario = GameScenario::new_n_player(4, 4131);
         scenario.at_phase(Phase::PreCombatMain);
         for (id, life, cards) in [

@@ -4899,16 +4899,13 @@ fn candidate(
 }
 
 // Value the prize once per decision, independently of the standing bid.
-// Jumping straight to this ceiling lets each seat raise at most once.
+// While valuations and life totals stay stable, each seat raises at most once.
 fn auction_cap(state: &GameState, player: PlayerId) -> u32 {
+    use crate::game::effects::{counter, first_object_target, gain_control};
     use crate::types::ability::{Effect, QuantityExpr};
     let Some(tail) = state.active_ability_continuation().map(|p| &p.chain) else {
         return 0;
     };
-    let object = tail.targets.iter().find_map(|t| match t {
-        TargetRef::Object(id) => state.objects.get(id),
-        _ => None,
-    });
     let value = match tail.sub_ability.as_deref().map(|a| &a.effect) {
         Some(Effect::Draw {
             count: QuantityExpr::Fixed { value },
@@ -4926,13 +4923,19 @@ fn auction_cap(state: &GameState, player: PlayerId) -> u32 {
             }
             draws.saturating_mul(2)
         }
-        Some(Effect::GiveControl { .. }) => object.map_or(0, |o| {
-            let power = o.power(Reader::Outside).unwrap_or(0).max(0) as u32;
-            o.effective_mana_value().saturating_add(power).max(1)
-        }),
-        Some(Effect::Counter { .. }) => {
-            object.map_or(0, |o| o.spell_mana_value().saturating_mul(2).max(2))
+        Some(Effect::GiveControl { target, .. }) => {
+            gain_control::give_control_object_targets(state, tail, target)
+                .first()
+                .and_then(|id| state.objects.get(id))
+                .map_or(0, |o| {
+                    let power = o.power(Reader::Outside).unwrap_or(0).max(0) as u32;
+                    o.effective_mana_value().saturating_add(power).max(1)
+                })
         }
+        Some(Effect::Counter { .. }) => first_object_target(&tail.targets)
+            .filter(|id| counter::countered_stack_index(state, *id).is_some())
+            .and_then(|id| state.objects.get(&id))
+            .map_or(0, |o| o.spell_mana_value().saturating_mul(2).max(2)),
         _ => 0,
     };
     let life = crate::game::players::team_life_total(state, player);

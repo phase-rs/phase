@@ -133393,15 +133393,28 @@ mod life_auctions {
 
     #[test]
     fn printed_auctions_bind_one_winner_and_only_the_declared_object() {
-        for (name, text, kind, opening) in [
-            ("Illicit Auction", AUCTION, "Sorcery", BidOpening::Fixed(0)),
+        for (name, text, kind, opening, target) in [
+            (
+                "Illicit Auction",
+                AUCTION,
+                "Sorcery",
+                BidOpening::Fixed(0),
+                Some(TargetFilter::Typed(TypedFilter::creature())),
+            ),
             (
                 "Pain's Reward",
                 REWARD,
                 "Sorcery",
                 BidOpening::ControllerChooses,
+                None,
             ),
-            ("Mages' Contest", CONTEST, "Instant", BidOpening::Fixed(1)),
+            (
+                "Mages' Contest",
+                CONTEST,
+                "Instant",
+                BidOpening::Fixed(1),
+                Some(TargetFilter::StackSpell),
+            ),
         ] {
             let parsed = parse_oracle_text(text, name, &[], &boon_strings(&[kind]), &[]);
             assert!(
@@ -133415,10 +133428,10 @@ mod life_auctions {
             let [head @ .., bid, loss, prize] = nodes.as_slice() else {
                 panic!("{nodes:?}")
             };
-            assert_eq!(head.len(), usize::from(text != REWARD));
-            assert!(head
-                .iter()
-                .all(|node| matches!(*node.effect, Effect::TargetOnly { .. })));
+            assert_eq!(head.len(), usize::from(target.is_some()));
+            if let Some(target) = target {
+                assert_eq!(*head[0].effect, Effect::TargetOnly { target });
+            }
             let Effect::BidLife {
                 bidders,
                 opening: actual,
@@ -133490,6 +133503,7 @@ mod life_auctions {
         .map(|phrase| REWARD.replacen(phrase, "unknown", 1))
         .into_iter()
         .chain([
+            format!("{REWARD} Invent a new color."),
             "You lose life equal to the high bid.".to_owned(),
             "The high bidder loses life equal to the high bid.".to_owned(),
         ]) {

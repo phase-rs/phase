@@ -1,6 +1,6 @@
 pub(crate) mod animation;
 pub(super) mod assembly;
-mod auction;
+pub(super) mod auction;
 pub mod become_copy_except;
 pub mod conditions;
 pub mod counter;

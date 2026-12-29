@@ -160,7 +160,7 @@ pub fn resolve(
 /// referent `obj_id`: the entry whose id is `obj_id`. An entry that only has
 /// `obj_id` as its source, such as a spell's own cast trigger, is a different
 /// stack object and is not matched.
-pub(super) fn countered_stack_index(state: &GameState, obj_id: ObjectId) -> Option<usize> {
+pub(crate) fn countered_stack_index(state: &GameState, obj_id: ObjectId) -> Option<usize> {
     state.stack.iter().rposition(|e| e.id == obj_id)
 }
 

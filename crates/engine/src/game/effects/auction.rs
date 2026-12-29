@@ -45,6 +45,7 @@ pub(crate) fn resolve(
         progress: reconcile_auction(state, round, events)?,
         tail: TailOwnership::Transferred,
         result: None,
+        sacrifice: None,
         private_look: None,
         battlefield_arrivals: None,
         parked_zone_group: None,

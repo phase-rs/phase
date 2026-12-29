@@ -24,6 +24,15 @@ pub(super) fn parse(text: &str, kind: AbilityKind, ctx: &ParseContext) -> Option
     ))
 }
 
+pub(in crate::parser) fn bidding_end(input: &str) -> OracleResult<'_, &str> {
+    recognize((
+        tag("the bidding ends "),
+        tag("if "),
+        tag("the high bid stands."),
+    ))
+    .parse(input)
+}
+
 // CR 115.1 + CR 608.2c: declare the object once. Only this procedure binds
 // "the high bidder" and "the high bid" in its following instructions.
 fn procedure<'a>(input: &'a str, ctx: &mut ParseContext) -> OracleResult<'a, ParsedEffectClause> {
@@ -54,12 +63,12 @@ fn procedure<'a>(input: &'a str, ctx: &mut ParseContext) -> OracleResult<'a, Par
         tag(". in turn order, "),
         tag("each player may "),
         tag("top the high bid"),
-        tag(". the bidding ends if "),
-        tag("the high bid stands"),
+        tag(". "),
+        bidding_end,
     )
         .parse(i)?;
     let (i, _) = (
-        tag(". the high bidder "),
+        tag(" the high bidder "),
         tag("loses life equal to "),
         tag("the high bid"),
     )

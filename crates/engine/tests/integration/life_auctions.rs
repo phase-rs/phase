@@ -1,9 +1,9 @@
 use engine::ai_support::candidate_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::FreeEntry;
+use engine::types::ability::{FreeEntry, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, HighBid, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
@@ -79,6 +79,53 @@ fn auction(n: u8, dir: TurnDirection) -> (GameRunner, ObjectId) {
     );
     r.resolve_top();
     (r, bear)
+}
+
+#[test]
+fn illicit_auction_rejects_a_noncreature_permanent() {
+    let mut s = table(2);
+    let land = s.add_land(P1, "Forest").id();
+    // Two legal choices keep the engine from selecting the only creature automatically.
+    s.add_creature_from_oracle(P0, "Grizzly Bears", 2, 2, "");
+    let bear = s
+        .add_creature_from_oracle(P1, "Grizzly Bears", 2, 2, "")
+        .id();
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Illicit Auction", false, AUCTION)
+        .id();
+    let mut r = s.build();
+    r.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id: r.state().objects[&spell].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    let WaitingFor::TargetSelection { target_slots, .. } = &r.state().waiting_for else {
+        panic!("expected a creature target");
+    };
+    assert!(target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(bear)));
+    assert!(r
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(land)),
+        })
+        .is_err());
+}
+
+#[test]
+fn departed_creature_leaves_only_the_winners_life_loss() {
+    let (mut r, bear) = auction(3, TurnDirection::Normal);
+    bid(&mut r, P1, None);
+    bid(&mut r, P2, Some(3));
+    concede(&mut r, P1);
+    let events = bid(&mut r, P0, None);
+    payoff_finished(&r);
+    assert_eq!(r.life(P2), 17);
+    assert!(!events.iter().any(|event| matches!(event,
+        GameEvent::ControllerChanged { object_id, .. } if *object_id == bear)));
+    assert!(r.state().transient_continuous_effects.is_empty());
 }
 
 #[test]
@@ -180,6 +227,16 @@ fn saving_during_bidding_and_dredge_preserves_remaining_draws() {
     let mut r = reward(2, Some(P1));
     bid(&mut r, P0, Some(1));
     reload(&mut r);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::AuctionBid {
+            high: Some(HighBid {
+                bidder: P0,
+                amount: 1
+            }),
+            ..
+        }
+    ));
     bid(&mut r, P1, Some(3));
     bid(&mut r, P0, None);
     assert!(matches!(
@@ -377,6 +434,16 @@ fn substitute_chooses_for_departed_opener_without_becoming_bidder() {
     r.act(GameAction::ChooseZoneOpponentChooser { opponent: P2 })
         .unwrap();
     bid(&mut r, P2, Some(4));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::AuctionBid {
+            high: Some(HighBid {
+                bidder: P0,
+                amount: 4
+            }),
+            ..
+        }
+    ));
     bid(&mut r, P1, None);
     bid(&mut r, P2, None);
     settled(&r);
@@ -518,10 +585,10 @@ fn contest(caster: PlayerId, steal: bool) -> (GameRunner, ObjectId) {
 
 #[test]
 fn only_a_controller_win_counters_even_off_turn_or_on_own_spell() {
-    for caster in [P0, P1] {
-        let (mut r, spell) = contest(caster, false);
+    for (caster, steal) in [(P0, false), (P1, false), (P1, true)] {
+        let (mut r, spell) = contest(caster, steal);
         if caster != P0 {
-            bid(&mut r, P0, None);
+            bid(&mut r, if steal { P2 } else { P0 }, None);
         }
         settled(&r);
         assert_eq!(r.life(caster), 19);
@@ -581,7 +648,41 @@ fn copy_and_original_have_separate_openings_and_payoffs() {
 }
 
 #[test]
+fn ai_bids_only_for_a_surviving_prize() {
+    let (mut creature, _) = auction(3, TurnDirection::Normal);
+    bid(&mut creature, P1, None);
+    let (spell, _) = contest(P1, true);
+    for (mut r, owner) in [(creature, P1), (spell, P0)] {
+        for present in [true, false] {
+            if !present {
+                concede(&mut r, owner);
+            }
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::AuctionBid {
+                    player: P2,
+                    high: Some(_),
+                    ..
+                }
+            ));
+            let actions = candidate_actions(r.state());
+            assert_eq!(actions.len(), if present { 2 } else { 1 });
+            assert!(actions
+                .iter()
+                .any(|c| c.action == GameAction::SubmitBid { amount: None }));
+            assert_eq!(
+                actions
+                    .iter()
+                    .any(|c| matches!(c.action, GameAction::SubmitBid { amount: Some(_) })),
+                present
+            );
+        }
+    }
+}
+
+#[test]
 fn bounded_ai_bids_terminate_without_enumerating_the_domain() {
+    // With stable valuations and life totals, each bidder jumps at most once.
     let mut r = reward(4, None);
     let mut raised = std::collections::HashSet::new();
     for _ in 0..16 {
@@ -655,8 +756,8 @@ fn human_interaction_accepts_non_ai_amounts_and_only_offers_valid_alternatives()
     };
     use engine::game::visibility::filter_state_for_viewer;
     use engine::types::interaction::{
-        InteractionOpportunityResponse, InteractionResponse, InteractionResponseSpec,
-        InteractionSessionId, InteractionSubmission,
+        InteractionChoiceId, InteractionOpportunityResponse, InteractionReasonCode,
+        InteractionResponse, InteractionResponseSpec, InteractionSessionId, InteractionSubmission,
     };
 
     let mut r = reward(3, None);
@@ -677,6 +778,29 @@ fn human_interaction_accepts_non_ai_amounts_and_only_offers_valid_alternatives()
         };
         assert_eq!((*lower, *max), (min, u32::MAX));
         assert_eq!(candidates.len(), usize::from(player != P0));
+        let (invalid, expected) = if player == P0 {
+            (
+                InteractionResponse::Choose {
+                    choice_id: InteractionChoiceId(format!("{}.d0", opportunity.interaction_id.0)),
+                },
+                InteractionReasonCode::MalformedResponse,
+            )
+        } else {
+            (
+                InteractionResponse::Number { value: min - 1 },
+                InteractionReasonCode::ConstraintUnsatisfied,
+            )
+        };
+        let error = submit_interaction(
+            r.state_mut(),
+            player,
+            InteractionSubmission {
+                interaction_id: opportunity.interaction_id.clone(),
+                response: invalid,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, expected);
         let response = match amount {
             Some(value) => InteractionResponse::Number { value },
             None => InteractionResponse::Choose {

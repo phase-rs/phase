@@ -5442,13 +5442,19 @@ fn detect_condition_if(
     // CR 701.38a: the "If <choice> gets more votes[ or the vote is tied], …"
     // sentences of a scope-free top-tally vote are the `Effect::Vote`'s own
     // per-choice branches and tie breaker, not swallowed conditions.
-    let stripped = strip_represented_vote_threshold_sentences(&stripped, parsed);
+    let mut stripped = strip_represented_vote_threshold_sentences(&stripped, parsed);
     // CR 608.2c: BidLife represents only the bidding stop condition.
-    let stripped = if evidence.any_effect(|effect| matches!(effect, Effect::BidLife { .. })) {
-        stripped.replacen(" if the high bid stands.", ".", 1)
-    } else {
-        stripped
-    };
+    if evidence.any_effect(|effect| matches!(effect, Effect::BidLife { .. })) {
+        use crate::parser::oracle_effect::auction::bidding_end;
+        use nom::Offset;
+        if let Some(sentence) = split_sentence_units(&stripped)
+            .into_iter()
+            .find_map(|s| all_consuming(bidding_end).parse(s).ok().map(|(_, end)| end))
+        {
+            let start = stripped.as_str().offset(sentence);
+            stripped.replace_range(start..start + sentence.len(), "");
+        }
+    }
     // CR 608.2h: the "if it has <quality>" of a recipient-qualified grant list is
     // each definition's affected filter, not a swallowed condition.
     let stripped = strip_represented_recipient_qualified_grants(&stripped, parsed, evidence);
