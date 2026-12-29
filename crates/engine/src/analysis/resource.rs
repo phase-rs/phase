@@ -250,19 +250,6 @@ impl Drop for CostTimer {
     }
 }
 
-/// WUBRG + colorless, the canonical index order used by [`ResourceVector::mana`].
-///
-/// Matches `ManaColor::ALL` (WUBRG) with colorless appended, so index `i` of the
-/// mana array is `MANA_INDEX[i]`.
-const MANA_INDEX: [ManaType; 6] = [
-    ManaType::White,
-    ManaType::Blue,
-    ManaType::Black,
-    ManaType::Red,
-    ManaType::Green,
-    ManaType::Colorless,
-];
-
 /// CR 122.1: classification of the object/player a counter sits on, so a counter
 /// axis is keyed by *what kind of thing accumulates it* (a +1/+1 loop on a
 /// creature is a different unbounded resource than loyalty on a planeswalker).
@@ -365,9 +352,9 @@ pub enum TriggerKind {
 /// rides [`PeriodicDelta`] on the `WaitingFor::LoopShortcut` wire; see [`map_key_pairs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceVector {
-    /// CR 106.1: floating mana by color, indexed `[W, U, B, R, G, C]` (see
-    /// [`MANA_INDEX`]). Summed across all players' pools. **State-readable.**
-    pub mana: [i64; 6],
+    /// CR 106.4: unspent mana by the player whose pool holds it and by type. **State-readable.**
+    #[serde(with = "map_key_pairs")]
+    pub mana: BTreeMap<(PlayerId, ManaType), i64>,
 
     /// CR 119.1: per-player life total. **State-readable.**
     #[serde(with = "map_key_pairs")]
@@ -456,8 +443,8 @@ pub struct ResourceVector {
     pub generic_triggers: BTreeMap<TriggerKind, i64>,
 }
 
-/// Serde adaptor for every [`ResourceVector`] map whose key is not string-like:
-/// [`ResourceVector::counters`] (a `(CounterClass, ObjectClass)` TUPLE key) and the four
+/// Serde adaptor for every [`ResourceVector`] map whose key is not string-like: the TUPLE keys of
+/// [`ResourceVector::counters`] and [`ResourceVector::mana`], and the
 /// [`PlayerId`]-keyed maps, riding the wire as a pair SEQUENCE — the shape
 /// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode.
 ///
@@ -2815,10 +2802,11 @@ impl ResourceVector {
     pub fn snapshot(state: &GameState) -> ResourceVector {
         let mut v = ResourceVector::default();
 
-        // CR 106.1: floating mana, summed across every player's pool.
         for player in &state.players {
-            for (i, color) in MANA_INDEX.iter().enumerate() {
-                v.mana[i] += player.mana_pool.count_color(*color) as i64;
+            // CR 106.4: each player's own mana pool.
+            for mana in ManaType::ALL {
+                v.mana
+                    .insert((player.id, mana), player.mana_pool.count_color(mana) as i64);
             }
             // CR 119.1: per-player life.
             v.life.insert(player.id, player.life as i64);
@@ -2879,12 +2867,8 @@ impl ResourceVector {
     ///
     /// The result is the per-cycle change to feed [`Self::is_net_progress`].
     pub fn delta(before: &ResourceVector, after: &ResourceVector) -> ResourceVector {
-        let mut mana = [0i64; 6];
-        for (i, slot) in mana.iter_mut().enumerate() {
-            *slot = after.mana[i] - before.mana[i];
-        }
         ResourceVector {
-            mana,
+            mana: map_delta(&before.mana, &after.mana),
             life: map_delta(&before.life, &after.life),
             damage_dealt: map_delta(&before.damage_dealt, &after.damage_dealt),
             library_delta: map_delta(&before.library_delta, &after.library_delta),
@@ -2926,12 +2910,8 @@ impl ResourceVector {
             out.retain(|_, value| *value != 0);
             out
         }
-        let mut mana = self.mana;
-        for (slot, rate) in mana.iter_mut().zip(step.mana) {
-            *slot = slot.saturating_add(rate.saturating_mul(times));
-        }
         ResourceVector {
-            mana,
+            mana: sum(&self.mana, &step.mana, times),
             life: sum(&self.life, &step.life, times),
             damage_dealt: sum(&self.damage_dealt, &step.damage_dealt, times),
             library_delta: sum(&self.library_delta, &step.library_delta, times),
@@ -3075,11 +3055,7 @@ impl ResourceVector {
     /// with whether that axis is **consumed** (may legitimately be spent inside a
     /// beneficial loop, e.g. mana and life) — see [`Self::is_net_progress`].
     fn components(&self) -> impl Iterator<Item = (Component, i64)> + '_ {
-        let mana = self
-            .mana
-            .iter()
-            .map(|&n| (Component::Consumed, n))
-            .collect::<Vec<_>>();
+        let mana = self.mana.values().map(|&n| (Component::Consumed, n));
         let life = self.life.values().map(|&n| (Component::Consumed, n));
         let library = self.library_delta.values().map(|&n| (Component::Gained, n));
         let damage = self.damage_dealt.values().map(|&n| (Component::Gained, n));
@@ -3106,8 +3082,7 @@ impl ResourceVector {
         ]
         .map(|n| (Component::Gained, n));
 
-        mana.into_iter()
-            .chain(life)
+        mana.chain(life)
             .chain(library)
             .chain(damage)
             .chain(poison)
@@ -3167,9 +3142,9 @@ impl ResourceVector {
     /// deterministic.
     pub fn axis_components(&self) -> Vec<(ResourceAxis, i64)> {
         let mut out = Vec::new();
-        for (i, &n) in self.mana.iter().enumerate() {
+        for (&(pid, mana), &n) in &self.mana {
             if n != 0 {
-                out.push((ResourceAxis::Mana(MANA_INDEX[i]), n));
+                out.push((ResourceAxis::Mana(pid, mana), n));
             }
         }
         for (pid, &n) in &self.life {
@@ -3569,7 +3544,7 @@ impl ResourceVector {
         seat_life_charge: &[(PlayerId, i64)],
     ) -> Option<i64> {
         // UNIFORM over EVERY living player, including the proposer: `net_progress_for`
-        // reads only the proposer's mana and life, so a proposer who drains themselves is
+        // reads only the proposer's life, so a proposer who drains themselves is
         // bounded here like anyone else. What this operator can still miss is a loss an
         // offsetting gain cancels INSIDE one frame, and a CR 704.3 sweep no frame
         // recorded — a property of the DIVISOR it is handed, which the mint derives frame by
@@ -3607,22 +3582,22 @@ impl ResourceVector {
     }
 
     /// CR 733.2a: **controller-scoped** net-progress. Returns true iff the cycle makes
-    /// unbounded progress on ≥1 axis without leaving the loop's controller with an
-    /// unsustainable net deficit on a *consumed* axis (their own life or mana).
+    /// unbounded progress on ≥1 axis with no player's mana pool falling and without the
+    /// loop's controller losing life.
     ///
-    /// Distinct from [`Self::is_net_progress`] only in *who* the consumed-axis
-    /// constraint applies to: the controller's life going negative is unsustainable
+    /// Distinct from [`Self::is_net_progress`] only in whose life may not fall:
+    /// the controller's life going negative is unsustainable
     /// (false), but an *opponent's* life/library going negative is the drain/mill win
     /// (progress).
     pub(crate) fn net_progress_for(&self, controller: PlayerId) -> bool {
         self.progress_for(controller) && !self.life_falls_for(controller)
     }
 
-    /// CR 106.1 + CR 733.2a: no color of mana falls and at least one axis grows without bound.
-    /// Mana is not attributed per player in the summed `mana` array, so any net-negative color
-    /// is a controller-side deficit.
+    /// CR 118.3 + CR 733.2a: no type of mana falls in any player's pool and at least one axis grows
+    /// without bound. A player can spend only the mana in their own pool, so no other pool's gain
+    /// pays for one that falls.
     pub(crate) fn progress_for(&self, controller: PlayerId) -> bool {
-        self.mana.iter().all(|&n| n >= 0)
+        self.mana.values().all(|&n| n >= 0)
             && (!self.unbounded_axes_for(controller).is_empty()
                 || self.tokens_created_by_any_controller() > 0)
     }
@@ -3788,7 +3763,8 @@ enum Component {
 /// used by the `WinKind` classifier to describe a loop certificate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ResourceAxis {
-    Mana(ManaType),
+    /// CR 106.4: one type of mana in one player's pool.
+    Mana(PlayerId, ManaType),
     Life(PlayerId),
     DamageDealt(PlayerId),
     LibraryDelta(PlayerId),
@@ -15479,8 +15455,11 @@ mod tests {
 
         let delta = ResourceVector::delta(&before, &after);
 
-        // Green mana index is 4 in WUBRG+C order.
-        assert_eq!(delta.mana[4], 1, "one green mana floated");
+        assert_eq!(
+            delta.mana[&(PlayerId(0), ManaType::Green)],
+            1,
+            "one green mana floated"
+        );
         assert_eq!(
             delta.life.get(&pid(1)).copied(),
             Some(-5),
@@ -21666,7 +21645,7 @@ mod tests {
         }
         // (h) the PROPOSER at life 3 losing 1/cycle ⇒ N <= 3. Kills the deleted
         //     `p == proposer => unbounded` special case: `net_progress_for` reads only the
-        //     proposer's mana and life, so it cannot see this at all.
+        //     proposer's life, never the bound it sets.
         assert!(bound_with(&life_loss_delta(&[(0, 1)]), &bound_board(&[3, 40]), &[]) <= 3);
         // (i) the PROPOSER gaining 3 poison/cycle from 0 ⇒ N <= 4. Same defect on the axis
         //     `net_progress_for` is entirely blind to.

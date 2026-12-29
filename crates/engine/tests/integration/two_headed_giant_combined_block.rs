@@ -2854,7 +2854,7 @@ fn restored_mid_declaration_save_without_record_is_refused() {
         matches!(
             error,
             PersistedRestoreError::RehydrationFailed(ref message)
-                if message.contains("incompatible mid-declaration save")
+                if message.contains("RESTORE_INCOMPATIBLE_BLOCK_DECLARATION: incompatible mid-declaration save")
         ),
         "the refusal names the incompatibility: {error:?}"
     );

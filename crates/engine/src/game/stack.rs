@@ -268,6 +268,15 @@ pub(super) fn abandon_active_resolution_carrier(
             state.pending_liminal_entry_resume = None;
         }
     }
+    // CR 800.4a: so does the rest of the token event those tokens belong to, with the
+    // projection of the token that asked, which has not entered (CR 614.12a).
+    if super::effects::counters::parked_token_event_delivery_is_ready(state) {
+        let _ = state
+            .take_active_counter_additions()
+            .expect("the checked token event delivery is the active frame");
+        state.liminal_entries.clear();
+        state.pending_liminal_entry_resume = None;
+    }
     // CR 800.4a: so does the copy-token instruction whose token asked the abandoned
     // as-enters question (CR 614.12a).
     if state.active_copy_token().is_some() {
@@ -2474,6 +2483,67 @@ fn arm_on_resolution_hooks(
     })
 }
 
+/// Finds a spell's casting variant while it is on the stack or resolving.
+///
+/// Resolving spells leave `GameState::stack` before their chained instructions
+/// run, so the resolution carrier is also an authoritative source.
+pub(crate) fn stack_spell_casting_variant(
+    state: &GameState,
+    obj_id: ObjectId,
+) -> Option<CastingVariant> {
+    // CR 608.2m + CR 608.2n: resolving spells are popped from the live stack before
+    // their effect chain runs, but their casting variant stays authoritative in the
+    // resolution carrier until the chain completes.
+    state
+        .stack
+        .iter()
+        .chain(state.resolving_stack_entry.as_ref())
+        .filter(|entry| entry.id == obj_id)
+        .find_map(|entry| match &entry.kind {
+            StackEntryKind::Spell {
+                casting_variant, ..
+            } => Some(*casting_variant),
+            StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::TriggeredAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => None,
+        })
+}
+
+/// Whether the spell's own static ability exiles it instead of putting it anywhere
+/// else any time it would leave the stack: CR 702.34a, CR 702.127a, CR 702.133a,
+/// CR 702.180a.
+pub fn spell_is_exiled_on_leaving_stack(
+    state: &GameState,
+    object_id: ObjectId,
+    casting_variant: CastingVariant,
+) -> bool {
+    casting_variant.exiles_when_leaving_stack_for_any_reason()
+        || super::casting::aftermath_spell_cast_from_graveyard(state, object_id)
+}
+
+/// Where an effect that moves `object_id` to `destination` puts it, given
+/// [`spell_is_exiled_on_leaving_stack`]. Anything that isn't a spell on the stack keeps
+/// `destination`.
+pub(crate) fn destination_from_stack(
+    state: &GameState,
+    object_id: ObjectId,
+    destination: Zone,
+) -> Zone {
+    let on_stack = state
+        .objects
+        .get(&object_id)
+        .is_some_and(|object| object.zone == Zone::Stack);
+    let exiled = on_stack
+        && stack_spell_casting_variant(state, object_id)
+            .is_some_and(|variant| spell_is_exiled_on_leaving_stack(state, object_id, variant));
+    if exiled {
+        Zone::Exile
+    } else {
+        destination
+    }
+}
+
 /// The zone a resolving spell leaves the stack for once its instructions are
 /// done: the battlefield for a permanent spell (CR 608.3), its owner's
 /// graveyard for an instant or sorcery (CR 608.2n), or wherever a keyword,
@@ -2511,10 +2581,13 @@ fn resolved_spell_destination(
         } else {
             Zone::Exile
         }
-    } else if casting_variant == CastingVariant::Aftermath {
+    } else if casting_variant == CastingVariant::Aftermath
+        || super::casting::aftermath_spell_cast_from_graveyard(state, entry_id)
+    {
         // CR 702.127a: If an aftermath spell was cast from a graveyard,
         // exile it instead of putting it anywhere else any time it would
-        // leave the stack.
+        // leave the stack. Another effect may have allowed the cast
+        // (Memory Plunder, Underworld Breach's escape).
         Zone::Exile
     } else if casting_variant == CastingVariant::Flashback {
         // CR 702.34a: If the flashback cost was paid, exile this card
@@ -3380,23 +3453,25 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             if fizzle_applies && targeting::check_fizzle(&original_targets, &legal_targets) {
                 // CR 608.2b: no legal targets means no resolution.
                 let delivery_start = events.len();
+                // CR 702.34a / CR 702.127a / CR 702.180a: Flashback,
+                // Aftermath, and Harmonize exile when leaving the stack
+                // for any reason, including fizzle ("exile it instead",
+                // CR 614.1a). The engine picks that destination here, before
+                // the spell's face or zone changes. Escape
+                // (CR 702.138) has no such clause — escaped spells go to
+                // graveyard normally. The Invoke Calamity free-cast rider is
+                // NOT applied here: it is a self-scoped `Moved` replacement
+                // on the spell, consulted by the pipeline below, so it never
+                // double-applies with this static exile (its Graveyard-scoped
+                // def does not match a stack→Exile move).
+                let dest = if casting_variant.replaces_stack_to_graveyard_with_exile()
+                    || spell_is_exiled_on_leaving_stack(state, entry.id, casting_variant)
+                {
+                    Zone::Exile
+                } else {
+                    Zone::Graveyard
+                };
                 let move_pending = if is_spell {
-                    // CR 702.34a / CR 702.127a / CR 702.180a: Flashback,
-                    // Aftermath, and Harmonize exile when leaving the stack
-                    // for any reason, including fizzle. This is a STATIC
-                    // destination rule (the spell exiles instead of going to
-                    // any zone), not a replacement — it is selected here. Escape
-                    // (CR 702.138) has no such clause — escaped spells go to
-                    // graveyard normally. The Invoke Calamity free-cast rider is
-                    // NOT applied here: it is a self-scoped `Moved` replacement
-                    // on the spell, consulted by the pipeline below, so it never
-                    // double-applies with this static exile (its Graveyard-scoped
-                    // def does not match a stack→Exile move).
-                    let dest = if casting_variant.replaces_stack_to_graveyard_with_exile() {
-                        Zone::Exile
-                    } else {
-                        Zone::Graveyard
-                    };
                     if casting_variant.restores_front_face_after_stack_exit() {
                         restore_alternative_spell_face_before_zone_delivery(
                             state,
@@ -3421,11 +3496,6 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 // same cross-resolution boundary as the batched subject count.
                 state.die_result_this_resolution = None;
                 if move_pending {
-                    let dest = if casting_variant.replaces_stack_to_graveyard_with_exile() {
-                        Zone::Exile
-                    } else {
-                        Zone::Graveyard
-                    };
                     owe_spell_delivery(state, dest, StackResolutionOutcome::AllTargetsIllegal);
                     publish_delivered_stack_report(state, events, delivery_start);
                     return 1;
@@ -6077,6 +6147,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index,
         may_trigger_origin,
         target_selection_mode,
@@ -6176,6 +6247,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && ability_index.is_none()
         && may_trigger_origin.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
@@ -6351,6 +6423,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode,
@@ -6429,6 +6502,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
         && target_chooser.is_none()
         && chosen_players.is_empty()
@@ -6604,6 +6678,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode,
@@ -6687,6 +6762,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
         && target_chooser.is_none()
         && chosen_players.is_empty()
@@ -7092,6 +7168,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         cost_paid_objects: a_cost_paid_objects,
         effect_context_object: a_effect_context_object,
         amassed_army_object: a_amassed_army_object,
+        sacrificed_object: a_sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: a_target_selection_mode,
@@ -7195,6 +7272,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         cost_paid_objects: b_cost_paid_objects,
         effect_context_object: b_effect_context_object,
         amassed_army_object: b_amassed_army_object,
+        sacrificed_object: b_sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: b_target_selection_mode,
@@ -7331,6 +7409,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && cost_paid_object_snapshot_ids_eq(a_cost_paid_objects, b_cost_paid_objects)
         && a_effect_context_object == b_effect_context_object
         && a_amassed_army_object == b_amassed_army_object
+        && a_sacrificed_object == b_sacrificed_object
         && a_target_selection_mode == b_target_selection_mode
         && a_target_chooser == b_target_chooser
         && a_chosen_players == b_chosen_players
@@ -12320,6 +12399,7 @@ mod tests {
         /// A bare Insect Token effect: 1/1 green Insect, Fixed count.
         fn insect_token_effect() -> Effect {
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Insect".to_string(),
                 power: PtValue::Fixed(1),
@@ -14680,6 +14760,7 @@ mod tests {
         #[test]
         fn spec_emits_only_etb_pair_field_exclusions() {
             let base = TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),

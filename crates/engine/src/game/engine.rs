@@ -1738,7 +1738,7 @@ fn apply_action_boundary_core(
     if authorize_actor && !recovered_stale_priority_pass {
         if let Err(err) = check_actor_authorization(state, authenticated_actor, &action) {
             lifecycle.discard();
-            *state = cast_undo_boundary.restore(boundary_snapshot);
+            cast_undo_boundary.restore(state, boundary_snapshot);
             return Err(err);
         }
     }
@@ -1884,17 +1884,22 @@ fn apply_action_boundary_core(
             ActionResult::reversed(WaitingFor::Priority { player })
         }
         Err(EngineError::SpellCastReversed { player, pending }) => {
+            let pending = super::engine_casting::rewind_library_payment(
+                state,
+                &boundary_snapshot,
+                journal_start,
+                pending,
+            );
             if let Some(role) = cast_undo_action {
-                if let Err(error) = super::engine_casting::record_spell_cast_undo(
+                if let Err(error) = super::engine_casting::record_failed_spell_payment(
                     state,
                     &boundary_snapshot,
                     journal_start,
-                    None,
                     role,
                 ) {
                     let failure = boundary_life_change_failure(state);
                     lifecycle.discard();
-                    *state = cast_undo_boundary.restore(boundary_snapshot);
+                    cast_undo_boundary.restore(state, boundary_snapshot);
                     return Err(failure.map_or(error, |player| {
                         EngineError::LifeChangeUnrepresentable { player }
                     }));
@@ -1903,7 +1908,7 @@ fn apply_action_boundary_core(
             if boundary_snapshot.spell_cast_reversal.is_none() {
                 let failure = boundary_life_change_failure(state);
                 lifecycle.discard();
-                *state = cast_undo_boundary.restore(boundary_snapshot);
+                cast_undo_boundary.restore(state, boundary_snapshot);
                 return Err(failure.map_or_else(
                     || EngineError::ActionNotAllowed("Cannot pay required additional cost".into()),
                     |player| EngineError::LifeChangeUnrepresentable { player },
@@ -1920,7 +1925,7 @@ fn apply_action_boundary_core(
                     .map(|root| root.journal_start)
                     .unwrap_or(journal_start);
                 let mut events = Vec::new();
-                let waiting = super::engine_casting::cancel_pending_cast(
+                let waiting = super::engine_casting::reverse_pending_cast(
                     state,
                     player,
                     &pending,
@@ -1933,7 +1938,7 @@ fn apply_action_boundary_core(
                 Err(error) => {
                     let failure = boundary_life_change_failure(state);
                     lifecycle.discard();
-                    *state = cast_undo_boundary.restore(boundary_snapshot);
+                    cast_undo_boundary.restore(state, boundary_snapshot);
                     return Err(failure.map_or(error, |player| {
                         EngineError::LifeChangeUnrepresentable { player }
                     }));
@@ -1947,7 +1952,7 @@ fn apply_action_boundary_core(
         Err(err) => {
             let failure = boundary_life_change_failure(state);
             lifecycle.discard();
-            *state = cast_undo_boundary.restore(boundary_snapshot);
+            cast_undo_boundary.restore(state, boundary_snapshot);
             return Err(
                 failure.map_or(err, |player| EngineError::LifeChangeUnrepresentable {
                     player,
@@ -1965,7 +1970,7 @@ fn apply_action_boundary_core(
     if !result.disposition.is_applied() {
         if let Some(player) = boundary_life_change_failure(state) {
             lifecycle.discard();
-            *state = cast_undo_boundary.restore(boundary_snapshot);
+            cast_undo_boundary.restore(state, boundary_snapshot);
             return Err(EngineError::LifeChangeUnrepresentable { player });
         }
         let reversal = result.waiting_for.clone();
@@ -1977,7 +1982,7 @@ fn apply_action_boundary_core(
                     super::engine_casting::restore_sparse_cast_fields(state, &open.undo, None)
                 {
                     lifecycle.discard();
-                    *state = cast_undo_boundary.restore(boundary_snapshot);
+                    cast_undo_boundary.restore(state, boundary_snapshot);
                     return Err(error);
                 }
             }
@@ -2072,7 +2077,7 @@ fn apply_action_boundary_core(
                     }
                     let failure = boundary_life_change_failure(state);
                     lifecycle.discard();
-                    *state = cast_undo_boundary.restore(boundary_snapshot);
+                    cast_undo_boundary.restore(state, boundary_snapshot);
                     return Err(failure.map_or(err, |player| {
                         EngineError::LifeChangeUnrepresentable { player }
                     }));
@@ -2098,7 +2103,7 @@ fn apply_action_boundary_core(
                     }
                     let failure = boundary_life_change_failure(state);
                     lifecycle.discard();
-                    *state = cast_undo_boundary.restore(boundary_snapshot);
+                    cast_undo_boundary.restore(state, boundary_snapshot);
                     return Err(failure.map_or(err, |player| {
                         EngineError::LifeChangeUnrepresentable { player }
                     }));
@@ -2154,9 +2159,9 @@ fn apply_action_boundary_core(
             let settled_entry_continuation_is_parked =
                 matches!(result.waiting_for, WaitingFor::Priority { .. })
                     && !state.deferred_entry_events.is_empty();
-            // CR 117.5 + CR 734.2: before a player receives priority after a reversed cast, the
-            // game performs what a concession during its payments left (state-based actions,
-            // triggers).
+            // CR 117.5 + CR 603.3 + CR 734.2: before a player receives priority after a reversed
+            // cast, the game performs what a concession during its payments left (state-based
+            // actions, triggers), and what legal mana abilities triggered.
             if ((resumed_combat_damage
                 || resumed_parked_root
                 || reconciled_unless_payment
@@ -2176,7 +2181,7 @@ fn apply_action_boundary_core(
                     }
                     let failure = boundary_life_change_failure(state);
                     lifecycle.discard();
-                    *state = cast_undo_boundary.restore(boundary_snapshot);
+                    cast_undo_boundary.restore(state, boundary_snapshot);
                     return Err(failure.map_or(err, |player| {
                         EngineError::LifeChangeUnrepresentable { player }
                     }));
@@ -2195,7 +2200,7 @@ fn apply_action_boundary_core(
                     break 'follow_up Some(error);
                 }
                 lifecycle.discard();
-                *state = cast_undo_boundary.restore(boundary_snapshot);
+                cast_undo_boundary.restore(state, boundary_snapshot);
                 return Err(error);
             }
             None
@@ -3015,6 +3020,8 @@ pub(crate) fn finalize_persisted_restore(
         .map_err(PersistedRestoreError::RehydrationFailed)?;
     finalize_rules_state(state);
     super::casting_costs::restore_additional_cost_prompt_key(state);
+    super::casting_costs::validate_restored_spell_costs(state)
+        .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
     super::casting_costs::validate_restored_replicate_payment(state)
         .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
     effects::deal_damage::validate_restored_damage_decision(state)
@@ -7652,7 +7659,7 @@ fn submit_ordinary_phyrexian_choices(
     }
     // CR 118.3a: `finalize_mana_payment_with_phyrexian_choices` clears
     // `active_payment_pins` itself on every Ok/Err path; no caller clear.
-    casting_costs::finalize_mana_payment_with_phyrexian_choices(state, player, choices, events)
+    casting_costs::resume_phyrexian_mana_payment(state, player, choices, events)
 }
 
 fn begin_non_mana_activation(state: &mut GameState, player: PlayerId) -> Option<Vec<ObjectId>> {
@@ -11081,7 +11088,9 @@ pub(crate) fn resolution_instructions_are_done(state: &GameState) -> bool {
         && state.active_ability_continuation().is_none()
         && state.active_spell_resolution().is_none()
         && state.pending_cast.is_none()
-        && state.pending_resolution_completion.is_none()
+        // CR 608.2g: the child can move from the external mana window
+        // into a cost prompt while its parent's instructions remain open.
+        && !casting::announcement_resolution_live(state, &state.waiting_for)
         && triggers::resolution_completion_can_settle(state)
 }
 
@@ -11404,6 +11413,13 @@ fn drain_pending_deferred_life_cost_resume(
                         }
                         super::life_costs::PayLifeCostResult::InsufficientLife
                         | super::life_costs::PayLifeCostResult::Prohibited => {
+                            // CR 601.2h + CR 734.1: only an announced spell
+                            // belongs to the cast reversal journal.
+                            if pending.activation_ability_index.is_none()
+                                && super::casting::pending_suspend(&pending, player).is_none()
+                            {
+                                return Err(EngineError::SpellCastReversed { player, pending });
+                            }
                             return Err(EngineError::ActionNotAllowed(
                                 "Cannot complete deferred life cost".to_string(),
                             ));
@@ -15215,6 +15231,108 @@ fn settle_paused_resolution_choice_observers(
     }
 }
 
+// Keep the two staged-payment snapshots off the stack of unrelated actions.
+fn apply_concession(
+    state: &mut GameState,
+    player_id: PlayerId,
+    action_boundary: Option<&GameState>,
+) -> Result<ActionResult, EngineError> {
+    // CR 117.3c + CR 608.2g: the announcement seat this departure owes,
+    // captured before the departure mutates any carrier. A resolution-time
+    // cast never owed it in the first place.
+    let departure_owed = casting::interrupted_play_recipient(state).or(state
+        .waiting_for
+        .is_turn_face_up_announcement()
+        .then(|| state.waiting_for.acting_player())
+        .flatten());
+    // CR 614.17a + CR 118.12: keep the pre-departure base so a staged
+    // payment's already-accepted prefix (including a synchronous leg that
+    // completed before the first prompt) is not re-executed under the
+    // departure's new prohibitions (`settle_after_outside_action`).
+    let pre_action = state.payment_transaction.as_ref().map(|_| state.clone());
+    let mut events = Vec::new();
+    let mut departure = super::elimination::concede(state, player_id, &mut events);
+    if let (Some((caster, pending)), Some(before)) =
+        (departure.unpayable_cast.take(), action_boundary)
+    {
+        departure.resume = departure
+            .resume
+            .merge(super::elimination::reverse_unpayable_cast(
+                state,
+                before,
+                player_id,
+                caster,
+                &pending,
+                &mut events,
+            ));
+    }
+    // CR 117.2e + CR 608.2c + CR 117.5: the concession left a resolution
+    // still under way unsettled (`DepartureResume::ResolutionTail`), or it
+    // completed/reversed an announcement (`DepartureResume::AnnouncementTail`).
+    // Settle that boundary, then settle the action as any action that
+    // completed one: the owed final part (CR 608.2n), state-based actions
+    // (CR 704.3), then the triggered abilities the departure queued together
+    // with the resumed ones (CR 603.3b).
+    if let Some(scan_from) = departure.resume.owed_scan_start(events.len()) {
+        settle_owed_boundary_after_departure(state, &mut events, scan_from, departure_owed);
+    }
+    // CR 103.6 + CR 800.4a: the departing player was the seat a beginning-of-game
+    // prompt (such as Gemstone Caverns' exile choice) waited on, and the departure
+    // handed the pause to ordinary priority. No player has priority while the
+    // begin-game queue is active, so the queue resumes here exactly as it does
+    // when that prompt is answered: the next ability, or the first turn (CR 103.8),
+    // whose start also ends a standing Auto-pass (product rule, see
+    // `priority::expire_standing_auto_pass_for_turn`). The pregame position
+    // (turn one, before its first step) is required as well: a save an earlier
+    // version left with the flag still set must not drain the queue, and so
+    // advance the turn again, on a concession in the middle of a game.
+    if state.resolving_begin_game_abilities
+        && state.turn_number == 1
+        && state.phase == Phase::Untap
+        && matches!(state.waiting_for, WaitingFor::Priority { .. })
+    {
+        let wf = super::mulligan::resume_begin_game_abilities(state, &mut events);
+        sync_waiting_for(state, &wf);
+    }
+    // CR 800.4a + CR 118.12: a surviving staged payment re-materializes on
+    // the base the departure changed (`settle_after_outside_action`). CR
+    // 104.3a: the departure itself must survive a fallible payment recovery,
+    // so a recovery that fails, records an unrepresentable player-counter or energy change, or
+    // would leave a checkpoint that does not describe the departed board
+    // (its seats, or a parked prompt naming an object that left) returns to
+    // the departure and retires the payment.
+    let departed = pre_action.as_ref().map(|_| state.clone());
+    let settled = match payment_transaction::settle_after_outside_action(
+        state,
+        pre_action.as_ref(),
+        player_id,
+    ) {
+        Ok(settled)
+            if boundary_life_change_failure(state).is_none()
+                && payment_transaction::checkpoint_describes_board(state) =>
+        {
+            settled
+        }
+        outcome => {
+            tracing::debug!(
+                error = ?outcome.err(),
+                "staged payment recovery failed after a concession; the departure stands"
+            );
+            if let Some(departed) = departed {
+                *state = departed;
+            }
+            payment_transaction::abandon_failed_recovery(state);
+            None
+        }
+    };
+    if let Some(settled) = settled {
+        events.extend(settled.events);
+        return Ok(ActionResult::applied(events, state.waiting_for.clone())
+            .with_log_entries(settled.log_entries));
+    }
+    Ok(ActionResult::applied(events, state.waiting_for.clone()))
+}
+
 fn apply_action(
     state: &mut GameState,
     actor: PlayerId,
@@ -15507,100 +15625,7 @@ fn apply_action(
     // boundary is settled through the post-action pipeline
     // (`settle_owed_boundary_after_departure`).
     if let GameAction::Concede { player_id } = action {
-        // CR 117.3c + CR 608.2g: the announcement seat this departure owes,
-        // captured before the departure mutates any carrier. A resolution-time
-        // cast never owed it in the first place.
-        let departure_owed = casting::interrupted_play_recipient(state).or(state
-            .waiting_for
-            .is_turn_face_up_announcement()
-            .then(|| state.waiting_for.acting_player())
-            .flatten());
-        // CR 614.17a + CR 118.12: keep the pre-departure base so a staged
-        // payment's already-accepted prefix (including a synchronous leg that
-        // completed before the first prompt) is not re-executed under the
-        // departure's new prohibitions (`settle_after_outside_action`).
-        let pre_action = state.payment_transaction.as_ref().map(|_| state.clone());
-        let mut events = Vec::new();
-        let mut departure = super::elimination::concede(state, player_id, &mut events);
-        if let (Some((caster, pending)), Some(before)) =
-            (departure.unpayable_cast.take(), action_boundary)
-        {
-            departure.resume = departure
-                .resume
-                .merge(super::elimination::reverse_unpayable_cast(
-                    state,
-                    before,
-                    player_id,
-                    caster,
-                    &pending,
-                    &mut events,
-                ));
-        }
-        // CR 117.2e + CR 608.2c + CR 117.5: the concession left a resolution
-        // still under way unsettled (`DepartureResume::ResolutionTail`), or it
-        // completed/reversed an announcement (`DepartureResume::AnnouncementTail`).
-        // Settle that boundary, then settle the action as any action that
-        // completed one: the owed final part (CR 608.2n), state-based actions
-        // (CR 704.3), then the triggered abilities the departure queued together
-        // with the resumed ones (CR 603.3b).
-        if let Some(scan_from) = departure.resume.owed_scan_start(events.len()) {
-            settle_owed_boundary_after_departure(state, &mut events, scan_from, departure_owed);
-        }
-        // CR 103.6 + CR 800.4a: the departing player was the seat a beginning-of-game
-        // prompt (such as Gemstone Caverns' exile choice) waited on, and the departure
-        // handed the pause to ordinary priority. No player has priority while the
-        // begin-game queue is active, so the queue resumes here exactly as it does
-        // when that prompt is answered: the next ability, or the first turn (CR 103.8),
-        // whose start also ends a standing Auto-pass (product rule, see
-        // `priority::expire_standing_auto_pass_for_turn`). The pregame position
-        // (turn one, before its first step) is required as well: a save an earlier
-        // version left with the flag still set must not drain the queue, and so
-        // advance the turn again, on a concession in the middle of a game.
-        if state.resolving_begin_game_abilities
-            && state.turn_number == 1
-            && state.phase == Phase::Untap
-            && matches!(state.waiting_for, WaitingFor::Priority { .. })
-        {
-            let wf = super::mulligan::resume_begin_game_abilities(state, &mut events);
-            sync_waiting_for(state, &wf);
-        }
-        // CR 800.4a + CR 118.12: a surviving staged payment re-materializes on
-        // the base the departure changed (`settle_after_outside_action`). CR
-        // 104.3a: the departure itself must survive a fallible payment recovery,
-        // so a recovery that fails, records an unrepresentable player-counter or energy change, or
-        // would leave a checkpoint that does not describe the departed board
-        // (its seats, or a parked prompt naming an object that left) returns to
-        // the departure and retires the payment.
-        let departed = pre_action.as_ref().map(|_| state.clone());
-        let settled = match payment_transaction::settle_after_outside_action(
-            state,
-            pre_action.as_ref(),
-            player_id,
-        ) {
-            Ok(settled)
-                if boundary_life_change_failure(state).is_none()
-                    && payment_transaction::checkpoint_describes_board(state) =>
-            {
-                settled
-            }
-            outcome => {
-                tracing::debug!(
-                    error = ?outcome.err(),
-                    "staged payment recovery failed after a concession; the departure stands"
-                );
-                if let Some(departed) = departed {
-                    *state = departed;
-                }
-                payment_transaction::abandon_failed_recovery(state);
-                None
-            }
-        };
-        if let Some(settled) = settled {
-            events.extend(settled.events);
-            return Ok(ActionResult::applied(events, state.waiting_for.clone())
-                .with_log_entries(settled.log_entries));
-        }
-        return Ok(ActionResult::applied(events, state.waiting_for.clone()));
+        return apply_concession(state, player_id, action_boundary);
     }
 
     // Debug actions bypass WaitingFor dispatch — gated on debug_mode flag
@@ -16436,78 +16461,35 @@ pub(super) fn handle_choose_announcing_opponent(
     )
 }
 
-fn apply_non_priority_pass_action(
+/// The common post-action pipeline also needs the event range and any
+/// resolution or trigger work already completed by the selected handler.
+struct DispatchedAction {
+    waiting_for: WaitingFor,
+    events: Vec<GameEvent>,
+    triggers_processed_inline: bool,
+    completed_resolution: Option<ObjectId>,
+    resolution_answer_event_start: Option<usize>,
+}
+
+/// Keep the general dispatcher off the casting stack. In a debug build its
+/// match reserves space for temporaries from every other action family.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_remaining_action(
     state: &mut GameState,
     actor: PlayerId,
+    input_wait: &WaitingFor,
     action: GameAction,
     mut events: Vec<GameEvent>,
-    semantic_actor: PlayerId,
+    team_priority_acting: PlayerId,
+    pre_announcer: Option<PlayerId>,
+    resolution_live: bool,
     action_boundary: Option<&GameState>,
-    priority_mana_activation: Option<PriorityManaActivation>,
-) -> Result<ActionResult, EngineError> {
+) -> Result<std::ops::ControlFlow<ActionResult, DispatchedAction>, EngineError> {
+    use std::ops::ControlFlow;
     let mut triggers_processed_inline = false;
     let mut completed_resolution = None;
     let mut resolution_answer_event_start = None;
-    let skip_deferred_trigger_drain = false;
-    let action_for_divergence = action.clone();
-    // CR 117.3c: the priority window this action answers, read before the match
-    // consumes the action and before any arm mutates the pre-action state. Only
-    // an action taken as the priority holder can hand that holder priority back.
-    let pre_action_play_window = PreActionPlayWindow::classify(&state.waiting_for);
-    // CR 117.3c + CR 117.5 + CR 601.2i + CR 602.2b: the announcement this
-    // action continues, captured before the match mutates any carrier, and
-    // whether that announcement was granted by a resolving effect (CR 608.2g).
-    // `started_now` reads the stack depth this action began from.
-    let pre_announcer = state.announcement_in_flight_recipient();
-    let recipient_on_entry = state.pending_trigger_construction_priority_recipient;
-    let face_up_payment_before =
-        state.waiting_for.is_turn_face_up_announcement() || state.has_turn_face_up_payment();
-    let turn_up_payment = matches!(action, GameAction::TurnFaceUp { .. }) || face_up_payment_before;
-    let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
-    let stack_len_before = state.stack.len();
-    let cancelled_casts_before = state.cancelled_casts.clone();
-
-    // CR 601.2c + CR 601.2f + CR 602.2: an activation whose cost lock waits for
-    // its targets is accepted where that lock runs, which is inside whichever
-    // action settles the targets (choosing them, choosing modes, announcing X,
-    // dividing among them). The acceptance authority brackets that action: it
-    // opens the manual mana-undo window's close before the action, and puts the
-    // window back if the activation is still short of its lock (a later prompt,
-    // or its settlement election, whose resume accepts it instead).
-    let target_settlement_acceptance =
-        activation_awaiting_target_settlement(state, &action).map(|player| {
-            let cleared = begin_non_mana_activation(state, player);
-            (player, cleared)
-        });
-
-    // CR 608.2g: whether this action answers a step of a spell being cast or
-    // an ability being activated — see the resolution settle below the match.
-    // CR 709.3 / CR 712.8b: choosing which half or face to cast is a step of
-    // that cast, made before it is put onto the stack and before any
-    // `PendingCast` exists.
-    // CR 601.2d: so is dividing an effect among its targets, a prompt whose `PendingCast` is
-    // held by the state.
-    let answers_a_cast_step = state.waiting_for.has_pending_cast()
-        || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. })
-        || divides_among_cast_targets(state);
-    // CR 805.5a: under shared team turns the Priority submitter may be any
-    // living teammate, acting for themselves. Resolve the acting member once
-    // here (the match below moves `action`, so per-arm resolution cannot borrow
-    // it); Priority arms use this instead of the window holder for the
-    // game action itself, while window-liveness checks stay on the holder.
-    let team_priority_acting = match (&state.waiting_for, &action) {
-        (WaitingFor::Priority { player }, _) => {
-            resolve_team_priority_owner(state, *player, actor, &action)
-        }
-        _ => actor,
-    };
-    // CR 510.2: whether this action answers a parked combat damage batch's choice,
-    // and where its events begin — see the convergence below the match.
-    let parked_combat_damage_answer =
-        super::combat_damage::ParkedCombatDamageAnswer::begin(state, events.len());
-    // Validate and process action against current WaitingFor
-    let input_wait = state.waiting_for.clone();
-    let waiting_for = match (&input_wait, action) {
+    let waiting_for = match (input_wait, action) {
         (
             WaitingFor::Priority { player },
             GameAction::BeginResolveAll {
@@ -16528,7 +16510,8 @@ fn apply_non_priority_pass_action(
                         acting,
                         AutoPassRequest::UntilStackEmpty,
                         &mut events,
-                    );
+                    )
+                    .map(ControlFlow::Break);
                 }
                 return Err(EngineError::ActionNotAllowed(
                     "Only the team's representative may begin a shared or limited Resolve All"
@@ -16652,41 +16635,6 @@ fn apply_non_priority_pass_action(
             handle_untap_land_for_mana(state, acting, object_id, &mut events)?;
             WaitingFor::Priority { player: *player }
         }
-        (
-            WaitingFor::Priority { player },
-            GameAction::CastSpell {
-                object_id,
-                card_id,
-                payment_mode,
-                ..
-            },
-        ) => {
-            if state.priority_player
-                != turn_control::authorized_submitter_for_player(state, *player)
-            {
-                return Err(EngineError::NotYourPriority);
-            }
-            // CR 723.3c + CR 601.2i: the linked prepare-spell copy is cast only
-            // through `CastPreparedCopy`, which unprepares its permanent as the
-            // spell becomes cast; a generic cast of it would skip that.
-            if state
-                .objects
-                .get(&object_id)
-                .is_some_and(effects::prepare::is_linked_prepared_copy)
-            {
-                return Err(EngineError::InvalidAction(
-                    "A prepared copy is cast only through its prepared permanent".to_string(),
-                ));
-            }
-            casting::handle_cast_spell_with_payment_mode(
-                state,
-                team_priority_acting,
-                object_id,
-                card_id,
-                payment_mode,
-                &mut events,
-            )?
-        }
         (WaitingFor::Priority { player }, GameAction::Foretell { object_id, card_id }) => {
             if state.priority_player
                 != turn_control::authorized_submitter_for_player(state, *player)
@@ -16741,7 +16689,10 @@ fn apply_non_priority_pass_action(
                 // too. `ManaSourcePenalty::None` is the only variant that
                 // allows undo — painlands (damage on resolution), pay-life
                 // sources, and sacrifice sources all commit irreversible
-                // state atomically with CR 605.3b resolution.
+                // state atomically with CR 605.3b resolution. An activation
+                // whose cost has any component other than {T} (Cabal Coffers'
+                // {2}, Aether Hub's {E}) is refused inside
+                // `record_undoable_mana_tap` (CR 602.1a, CR 107.5).
                 // CR 724.5a: a controller spends only the controlled player's
                 // resources, so the tap books to the seat holding priority, not
                 // to the player authorized to submit for it.
@@ -16913,7 +16864,7 @@ fn apply_non_priority_pass_action(
                 state, *player, *object_id, *card_id,
             );
             if resolution_permission.is_none()
-                && casting::library_spell_face_choice(state, *object_id)
+                && casting::spell_face_choice_is_filtered(state, *object_id)
                 && !casting::spell_face_is_castable(
                     state,
                     *player,
@@ -16922,7 +16873,7 @@ fn apply_non_priority_pass_action(
                 )
             {
                 return Err(EngineError::InvalidAction(
-                    "That face cannot be cast from the library now".to_string(),
+                    "That face cannot be cast now".to_string(),
                 ));
             }
             // Validate the exact indexed paid-cleanup root before changing the
@@ -17363,22 +17314,6 @@ fn apply_non_priority_pass_action(
             },
             GameAction::CancelCast,
         ) => engine_casting::cancel_pending_cast(state, *player, pending_cast, &mut events)?,
-        (WaitingFor::TargetSelection { player, .. }, GameAction::SelectTargets { targets }) => {
-            engine_casting::handle_target_selection_select_targets(
-                state,
-                *player,
-                targets,
-                &mut events,
-            )?
-        }
-        (WaitingFor::TargetSelection { player, .. }, GameAction::ChooseTarget { target }) => {
-            engine_casting::handle_target_selection_choose_target(
-                state,
-                *player,
-                target,
-                &mut events,
-            )?
-        }
         (
             WaitingFor::TargetSelection {
                 player,
@@ -17387,22 +17322,6 @@ fn apply_non_priority_pass_action(
             },
             GameAction::CancelCast,
         ) => engine_casting::cancel_pending_cast(state, *player, pending_cast, &mut events)?,
-        (
-            WaitingFor::OptionalCostChoice {
-                player,
-                cost,
-                pending_cast,
-                ..
-            },
-            GameAction::DecideOptionalCost { index },
-        ) => engine_casting::handle_optional_cost_choice(
-            state,
-            *player,
-            *pending_cast.clone(),
-            cost,
-            index,
-            &mut events,
-        )?,
         (
             WaitingFor::OptionalCostChoice {
                 player,
@@ -17444,26 +17363,6 @@ fn apply_non_priority_pass_action(
             },
             GameAction::CancelCast,
         ) => engine_casting::cancel_pending_cast(state, *player, pending_cast, &mut events)?,
-        // CR 601.2b: Defiler cycle — player decides whether to pay life for mana reduction.
-        (
-            WaitingFor::DefilerPayment {
-                player,
-                life_cost,
-                mana_reduction,
-                reach,
-                pending_cast,
-            },
-            GameAction::DecideOptionalCost { index },
-        ) => engine_casting::handle_defiler_payment(
-            state,
-            *player,
-            *pending_cast.clone(),
-            *life_cost,
-            mana_reduction,
-            *reach,
-            index,
-            &mut events,
-        )?,
         (
             WaitingFor::DefilerPayment {
                 player,
@@ -17512,7 +17411,9 @@ fn apply_non_priority_pass_action(
                 // is reversed. The action boundary restores its pre-action
                 // snapshot and applies only this `Priority`; nothing below runs.
                 casting::ActivationElectionResume::Reversed => {
-                    return Ok(ActionResult::reversed(WaitingFor::Priority { player }));
+                    return Ok(ControlFlow::Break(ActionResult::reversed(
+                        WaitingFor::Priority { player },
+                    )));
                 }
             }
         }
@@ -18284,7 +18185,7 @@ fn apply_non_priority_pass_action(
                             wait
                         };
                         state.set_waiting_for(wait.clone());
-                        return Ok(ActionResult::applied(events, wait));
+                        return Ok(ControlFlow::Break(ActionResult::applied(events, wait)));
                     }
                     wf
                 }
@@ -18337,7 +18238,7 @@ fn apply_non_priority_pass_action(
                     pre_announcer,
                     &wf,
                 );
-                return Ok(ActionResult::applied(events, order_wf));
+                return Ok(ControlFlow::Break(ActionResult::applied(events, order_wf)));
             }
             // CR 603.2c: For a `Priority` resume the post-action pipeline WOULD
             // re-scan these same events, double-firing the multiplier (issue
@@ -18530,7 +18431,8 @@ fn apply_non_priority_pass_action(
                 waiting_for.clone(),
                 accept,
                 &mut events,
-            );
+            )
+            .map(ControlFlow::Break);
         }
         // CR 733.2a: the proposer declares the loop shortcut. The offered `schema` (the
         // declared-choices contract the fail-closed firewall validates the pins against) is
@@ -18541,12 +18443,13 @@ fn apply_non_priority_pass_action(
         (waiting_for, GameAction::DeclareShortcut { count, template })
             if let Some(offer) = LoopShortcutOffer::of(waiting_for) =>
         {
-            return handle_declare_shortcut(state, offer, count, template, &mut events);
+            return handle_declare_shortcut(state, offer, count, template, &mut events)
+                .map(ControlFlow::Break);
         }
         // CR 733.2a: the proposer DECLINES the offered shortcut (suggesting is optional).
         // Proposer-only authorization is enforced upstream by `check_actor_authorization`.
         (WaitingFor::LoopShortcut { proposer, .. }, GameAction::DeclineShortcut) => {
-            return handle_decline_shortcut(state, *proposer, &mut events);
+            return handle_decline_shortcut(state, *proposer, &mut events).map(ControlFlow::Break);
         }
         // The finite pre-cast protocol is intentionally isolated from the
         // legacy generic loop-shortcut handlers above.
@@ -18577,7 +18480,8 @@ fn apply_non_priority_pass_action(
                 proposal.clone(),
                 response,
                 &mut events,
-            );
+            )
+            .map(ControlFlow::Break);
         }
         // CR 702.104a: The chosen opponent for a Tribute creature decided pay/decline.
         (
@@ -18604,7 +18508,8 @@ fn apply_non_priority_pass_action(
                 waiting_for.clone(),
                 Some(&cards),
                 &mut events,
-            );
+            )
+            .map(ControlFlow::Break);
         }
         (
             waiting_for @ WaitingFor::UnlessBlightChoice { .. },
@@ -18615,7 +18520,8 @@ fn apply_non_priority_pass_action(
                 waiting_for.clone(),
                 None,
                 &mut events,
-            );
+            )
+            .map(ControlFlow::Break);
         }
         (waiting_for @ WaitingFor::UnlessPayment { .. }, GameAction::PayUnlessCost { pay }) => {
             return engine_payment_choices::handle_unless_payment(
@@ -18623,7 +18529,8 @@ fn apply_non_priority_pass_action(
                 waiting_for.clone(),
                 pay,
                 &mut events,
-            );
+            )
+            .map(ControlFlow::Break);
         }
         // Un-card (no CR entry): one host-stamped observation of a timed spoken
         // unless-cost — a saying, or the host's clock passing the window. The
@@ -18645,7 +18552,8 @@ fn apply_non_priority_pass_action(
                 payment,
                 SayPhraseObservation { seq, at_ms, report },
                 &mut events,
-            );
+            )
+            .map(ControlFlow::Break);
         }
         // CR 118.12a: Player chose **which** sub-cost of a disjunctive
         // unless-cost to pay (or declined to pay any). On a `Some(idx)`
@@ -18662,7 +18570,8 @@ fn apply_non_priority_pass_action(
                 waiting_for.clone(),
                 choice,
                 &mut events,
-            );
+            )
+            .map(ControlFlow::Break);
         }
         // CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: Player decided whether to
         // pay the locked-in combat tax. Resumes the paused attack/block declaration
@@ -18811,7 +18720,7 @@ fn apply_non_priority_pass_action(
                     pre_announcer,
                     &wf,
                 );
-                return Ok(ActionResult::applied(events, order_wf));
+                return Ok(ControlFlow::Break(ActionResult::applied(events, order_wf)));
             }
             wf
         }
@@ -18891,24 +18800,6 @@ fn apply_non_priority_pass_action(
                     .to_string(),
             ));
         }
-        (
-            WaitingFor::ChooseXValue {
-                player,
-                min,
-                max,
-                convoke_mode,
-                ..
-            },
-            GameAction::ChooseX { value },
-        ) => handle_choose_x(
-            state,
-            *player,
-            *min,
-            *max,
-            *convoke_mode,
-            value,
-            &mut events,
-        )?,
         (
             WaitingFor::ChooseAnnouncingOpponent {
                 player,
@@ -19044,92 +18935,6 @@ fn apply_non_priority_pass_action(
             }
             casting_costs::enter_payment_step(state, caster, convoke_mode, &mut events)?
         }
-        // CR 601.2h: Player has confirmed payment — delegate to the shared finalizer
-        // that both this branch and the auto-pay path in `enter_payment_step` share.
-        (WaitingFor::ManaPayment { player, .. }, GameAction::PassPriority) => {
-            // CR 118.3a: `finalize_mana_payment` clears `active_payment_pins`
-            // itself on every Ok/Err path, so no caller clear is needed.
-            casting_costs::finalize_mana_payment(state, *player, &mut events)?
-        }
-        // CR 107.4f + CR 601.2f + CR 601.2h: Caster submitted per-shard Phyrexian
-        // choices. Validate choice count + current affordability, then resume the
-        // cast via `finalize_mana_payment_with_phyrexian_choices`.
-        (
-            WaitingFor::PhyrexianPayment {
-                player,
-                spell_object,
-                shards,
-            },
-            GameAction::SubmitPhyrexianChoices { choices },
-        ) => {
-            let player = *player;
-            let spell_object = *spell_object;
-            match casting::manual_activation_phyrexian_prompt_kind(state) {
-                // CR 118.13a + CR 601.2b: a manually paid activation's
-                // announcement, made while it is proposed. Nothing is paid and no
-                // resource is checked; the activation resumes its proposal with
-                // the announcement bound (its lock follows). It is accepted where
-                // its cost locks, so the acceptance authority brackets the resume
-                // exactly as it brackets `ActivateAbility`.
-                Some(casting::ManualPhyrexianPrompt::Announcement) => {
-                    let records = casting::native_announcement_records(state, shards, &choices)?;
-                    let cleared = begin_non_mana_activation(state, player);
-                    let waiting_for = casting::resume_activation_after_native_announcement(
-                        state,
-                        player,
-                        records,
-                        None,
-                        &mut events,
-                    )?;
-                    if activation_cost_still_open(state, &waiting_for) {
-                        restore_non_mana_activation(state, player, cleared);
-                    }
-                    waiting_for
-                }
-                // CR 601.2h + CR 107.4f: a manually paid activation's actual
-                // payment, after the CR 601.2g opportunity. The answers are bound
-                // to their raw symbols on the root, then the whole announced route
-                // must be payable now — the moment the cost is paid, so the
-                // current life total limits each life payment (CR 118.3 +
-                // CR 119.4).
-                Some(casting::ManualPhyrexianPrompt::Payment) => {
-                    casting_costs::bind_manual_activation_payment_choices(state, shards, &choices)?;
-                    let payment = {
-                        let pending = state.pending_cast.as_deref().ok_or_else(|| {
-                            EngineError::InvalidAction(
-                                "No pending activation for Phyrexian payment".to_string(),
-                            )
-                        })?;
-                        casting_costs::manual_activation_payment(state, player, pending)?
-                    };
-                    if !casting::pending_phyrexian_route_is_payable_for(
-                        state,
-                        player,
-                        spell_object,
-                        &payment.view,
-                        &payment.choices,
-                    ) {
-                        return Err(EngineError::ActionNotAllowed(
-                            "Cannot pay mana cost with selected Phyrexian route".to_string(),
-                        ));
-                    }
-                    casting_costs::finalize_mana_payment_with_phyrexian_choices(
-                        state,
-                        player,
-                        &payment.choices,
-                        &mut events,
-                    )?
-                }
-                None => submit_ordinary_phyrexian_choices(
-                    state,
-                    player,
-                    spell_object,
-                    shards.len(),
-                    &choices,
-                    &mut events,
-                )?,
-            }
-        }
         // CR 601.2 + CR 734.1: CancelCast during Phyrexian payment rolls back the cast —
         // mirrors the ManaPayment CancelCast path.
         (WaitingFor::PhyrexianPayment { player, .. }, GameAction::CancelCast) => {
@@ -19191,7 +18996,7 @@ fn apply_non_priority_pass_action(
                         pre_announcer,
                         &wf,
                     );
-                    return Ok(ActionResult::applied(events, order_wf));
+                    return Ok(ControlFlow::Break(ActionResult::applied(events, order_wf)));
                 }
                 wf
             } else {
@@ -19231,7 +19036,7 @@ fn apply_non_priority_pass_action(
                     pre_announcer,
                     &waiting_for,
                 );
-                return Ok(ActionResult::applied(events, order_wf));
+                return Ok(ControlFlow::Break(ActionResult::applied(events, order_wf)));
             }
             waiting_for
         }
@@ -19278,7 +19083,7 @@ fn apply_non_priority_pass_action(
                         resume: Box::new(resume),
                     },
                 ) {
-                    return Ok(ActionResult::applied(events, pause));
+                    return Ok(ControlFlow::Break(ActionResult::applied(events, pause)));
                 }
             }
             // CR 605.3a + CR 602.2b: back at a mana ability's payment window once
@@ -19306,7 +19111,7 @@ fn apply_non_priority_pass_action(
                     pre_announcer,
                     &wf,
                 );
-                return Ok(ActionResult::applied(events, order_wf));
+                return Ok(ControlFlow::Break(ActionResult::applied(events, order_wf)));
             }
             wf
         }
@@ -19980,7 +19785,10 @@ fn apply_non_priority_pass_action(
                         &mut events,
                         action_event_start,
                     );
-                    return Ok(ActionResult::applied(events, state.waiting_for.clone()));
+                    return Ok(ControlFlow::Break(ActionResult::applied(
+                        events,
+                        state.waiting_for.clone(),
+                    )));
                 }
             }
             let (filter, grants) = match &pending.effect {
@@ -20041,7 +19849,10 @@ fn apply_non_priority_pass_action(
                         &mut events,
                         action_event_start,
                     );
-                    return Ok(ActionResult::applied(events, state.waiting_for.clone()));
+                    return Ok(ControlFlow::Break(ActionResult::applied(
+                        events,
+                        state.waiting_for.clone(),
+                    )));
                 }
             };
             let chosen = match chosen {
@@ -20137,7 +19948,10 @@ fn apply_non_priority_pass_action(
             )
             .map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
             if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-                return Ok(ActionResult::applied(events, state.waiting_for.clone()));
+                return Ok(ControlFlow::Break(ActionResult::applied(
+                    events,
+                    state.waiting_for.clone(),
+                )));
             }
             state.priority_player = active_player;
             resume_pending_continuation_if_priority(state, &mut events)?;
@@ -20659,7 +20473,7 @@ fn apply_non_priority_pass_action(
                             action_event_start,
                         );
                     }
-                    return Ok(result);
+                    return Ok(ControlFlow::Break(result));
                 }
                 ResolutionChoiceOutcome::WaitingFor(waiting) => {
                     if matches!(waiting, WaitingFor::Priority { .. })
@@ -20924,7 +20738,8 @@ fn apply_non_priority_pass_action(
                 team_priority_acting,
                 mode,
                 &mut events,
-            );
+            )
+            .map(ControlFlow::Break);
         }
         // CR 701.34a: Proliferate — player selected targets to proliferate.
         (
@@ -20969,10 +20784,16 @@ fn apply_non_priority_pass_action(
             );
             if !effects::proliferate::apply_proliferate(state, p, &targets, completion, &mut events)
             {
-                return Ok(ActionResult::applied(events, state.waiting_for.clone()));
+                return Ok(ControlFlow::Break(ActionResult::applied(
+                    events,
+                    state.waiting_for.clone(),
+                )));
             }
             if !effects::proliferate::continue_proliferate_actions(state, pending, &mut events) {
-                return Ok(ActionResult::applied(events, state.waiting_for.clone()));
+                return Ok(ControlFlow::Break(ActionResult::applied(
+                    events,
+                    state.waiting_for.clone(),
+                )));
             }
             state.set_waiting_for(WaitingFor::Priority { player: p });
             state.priority_player = p;
@@ -21216,6 +21037,416 @@ fn apply_non_priority_pass_action(
         // CR 601.2d: Distribute among targets (casting-time distribution). A
         // CR 608.2d resolution-time division belongs to a resolving ability,
         // which cannot be cancelled — it falls to the catch-all rejection.
+        (
+            WaitingFor::MoveCountersDistribution {
+                player,
+                source_id,
+                available,
+                destinations,
+                pending_effect,
+                ..
+            },
+            GameAction::ChooseCounterMoveDistribution { selections },
+        ) => {
+            let p = *player;
+            effects::counters::validate_and_queue_counter_move_distribution(
+                state,
+                &selections,
+                *source_id,
+                available,
+                destinations,
+                pending_effect,
+            )
+            .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
+            state.set_waiting_for(WaitingFor::Priority { player: p });
+            state.priority_player = p;
+            effects::counters::drain_pending_counter_moves(state, &mut events);
+            resume_pending_continuation_if_priority(state, &mut events)?;
+            state.waiting_for.clone()
+        }
+        // CR 107.1c + CR 608.2d: Submit the "remove any number of counters"
+        // resolution-time selection (Rhys, the Evermore; Tetravus). ORDERING
+        // INVARIANT: apply removals (stamping `last_effect_count`) BEFORE draining
+        // the continuation, so a chained "create that many" rider reads the count.
+        (
+            WaitingFor::RemoveCountersChoice {
+                player,
+                available,
+                max_total,
+                min_total,
+                optionality,
+                pending_effect,
+                result_producer,
+                ..
+            },
+            GameAction::ChooseCountersToRemove { response },
+        ) => {
+            let p = *player;
+            effects::counters::validate_and_queue_counter_removal(
+                state,
+                &response,
+                available,
+                effects::counters::CounterRemovalBounds {
+                    min_total: *min_total,
+                    max_total: *max_total,
+                },
+                *optionality,
+                pending_effect,
+                *result_producer,
+            )
+            .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
+            state.set_waiting_for(WaitingFor::Priority { player: p });
+            state.priority_player = p;
+            effects::counters::drain_pending_counter_removals(state, &mut events);
+            resume_pending_continuation_if_priority(state, &mut events)?;
+            state.waiting_for.clone()
+        }
+        // CR 115.7: Retarget a spell or ability on the stack via the dialog
+        // path — for the `All` and `ForcedTo` scopes it submits one entry per
+        // target at once.
+        (
+            WaitingFor::RetargetChoice {
+                player,
+                stack_entry_index,
+                stack_entry_id,
+                scope,
+                current_targets,
+                slots,
+                slot_pools,
+                keep_is_distinct: _,
+                legal_new_targets,
+            },
+            GameAction::RetargetSpell { new_targets },
+        ) => apply_retarget(
+            state,
+            &mut events,
+            RetargetSubmission {
+                player: *player,
+                stack_entry_index: *stack_entry_index,
+                stack_entry_id: *stack_entry_id,
+                scope,
+                current_targets,
+                slots,
+                slot_pools,
+                legal_new_targets,
+                new_targets,
+            },
+        )?,
+        // CR 115.7a: Retarget a single-target spell via a board click. The
+        // universal `ChooseTarget` action — already consumed by every other
+        // targeting state — drives "change the target of" retargets (Bolt Bend,
+        // Misdirection — NOT Redirect, which is "choose new targets", so CR
+        // 115.7d `All`) so the player picks the new target on the battlefield.
+        (
+            WaitingFor::RetargetChoice {
+                player,
+                stack_entry_index,
+                stack_entry_id,
+                scope: RetargetScope::Single,
+                current_targets,
+                slots,
+                slot_pools,
+                keep_is_distinct: _,
+                legal_new_targets,
+            },
+            GameAction::ChooseTarget { target: Some(t) },
+        ) => apply_retarget(
+            state,
+            &mut events,
+            RetargetSubmission {
+                player: *player,
+                stack_entry_index: *stack_entry_index,
+                stack_entry_id: *stack_entry_id,
+                scope: &RetargetScope::Single,
+                current_targets,
+                slots,
+                slot_pools,
+                legal_new_targets,
+                new_targets: vec![Some(t)],
+            },
+        )?,
+        (waiting, action) => {
+            return Err(EngineError::ActionNotAllowed(format!(
+                "Cannot perform {:?} while waiting for {:?}",
+                action, waiting
+            )));
+        }
+    };
+
+    Ok(ControlFlow::Continue(DispatchedAction {
+        waiting_for,
+        events,
+        triggers_processed_inline,
+        completed_resolution,
+        resolution_answer_event_start,
+    }))
+}
+
+fn apply_non_priority_pass_action(
+    state: &mut GameState,
+    actor: PlayerId,
+    action: GameAction,
+    mut events: Vec<GameEvent>,
+    semantic_actor: PlayerId,
+    action_boundary: Option<&GameState>,
+    priority_mana_activation: Option<PriorityManaActivation>,
+) -> Result<ActionResult, EngineError> {
+    use std::ops::ControlFlow;
+    let mut triggers_processed_inline = false;
+    let mut completed_resolution = None;
+    let mut resolution_answer_event_start = None;
+    let skip_deferred_trigger_drain = false;
+    let action_for_divergence = action.clone();
+    // CR 117.3c: the priority window this action answers, read before the match
+    // consumes the action and before any arm mutates the pre-action state. Only
+    // an action taken as the priority holder can hand that holder priority back.
+    let pre_action_play_window = PreActionPlayWindow::classify(&state.waiting_for);
+    // CR 117.3c + CR 117.5 + CR 601.2i + CR 602.2b: the announcement this
+    // action continues, captured before the match mutates any carrier, and
+    // whether that announcement was granted by a resolving effect (CR 608.2g).
+    // `started_now` reads the stack depth this action began from.
+    let pre_announcer = state.announcement_in_flight_recipient();
+    let recipient_on_entry = state.pending_trigger_construction_priority_recipient;
+    let face_up_payment_before =
+        state.waiting_for.is_turn_face_up_announcement() || state.has_turn_face_up_payment();
+    let turn_up_payment = matches!(action, GameAction::TurnFaceUp { .. }) || face_up_payment_before;
+    let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
+    let stack_len_before = state.stack.len();
+    let cancelled_casts_before = state.cancelled_casts.clone();
+
+    // CR 601.2c + CR 601.2f + CR 602.2: an activation whose cost lock waits for
+    // its targets is accepted where that lock runs, which is inside whichever
+    // action settles the targets (choosing them, choosing modes, announcing X,
+    // dividing among them). The acceptance authority brackets that action: it
+    // opens the manual mana-undo window's close before the action, and puts the
+    // window back if the activation is still short of its lock (a later prompt,
+    // or its settlement election, whose resume accepts it instead).
+    let target_settlement_acceptance =
+        activation_awaiting_target_settlement(state, &action).map(|player| {
+            let cleared = begin_non_mana_activation(state, player);
+            (player, cleared)
+        });
+
+    // CR 608.2g: whether this action answers a step of a spell being cast or
+    // an ability being activated — see the resolution settle below the match.
+    // CR 709.3 / CR 712.8b: choosing which half or face to cast is a step of
+    // that cast, made before it is put onto the stack and before any
+    // `PendingCast` exists.
+    // CR 601.2d: so is dividing an effect among its targets, a prompt whose `PendingCast` is
+    // held by the state.
+    let answers_a_cast_step = state.waiting_for.has_pending_cast()
+        || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. })
+        || divides_among_cast_targets(state);
+    // CR 805.5a: under shared team turns the Priority submitter may be any
+    // living teammate, acting for themselves. Resolve the acting member once
+    // here (the match below moves `action`, so per-arm resolution cannot borrow
+    // it); Priority arms use this instead of the window holder for the
+    // game action itself, while window-liveness checks stay on the holder.
+    let team_priority_acting = match (&state.waiting_for, &action) {
+        (WaitingFor::Priority { player }, _) => {
+            resolve_team_priority_owner(state, *player, actor, &action)
+        }
+        _ => actor,
+    };
+    // CR 510.2: whether this action answers a parked combat damage batch's choice,
+    // and where its events begin — see the convergence below the match.
+    let parked_combat_damage_answer =
+        super::combat_damage::ParkedCombatDamageAnswer::begin(state, events.len());
+    // Validate and process action against current WaitingFor
+    let input_wait = state.waiting_for.clone();
+    let waiting_for = match (&input_wait, action) {
+        (
+            WaitingFor::Priority { player },
+            GameAction::CastSpell {
+                object_id,
+                card_id,
+                payment_mode,
+                ..
+            },
+        ) => {
+            if state.priority_player
+                != turn_control::authorized_submitter_for_player(state, *player)
+            {
+                return Err(EngineError::NotYourPriority);
+            }
+            // CR 723.3c + CR 601.2i: the linked prepare-spell copy is cast only
+            // through `CastPreparedCopy`, which unprepares its permanent as the
+            // spell becomes cast; a generic cast of it would skip that.
+            if state
+                .objects
+                .get(&object_id)
+                .is_some_and(effects::prepare::is_linked_prepared_copy)
+            {
+                return Err(EngineError::InvalidAction(
+                    "A prepared copy is cast only through its prepared permanent".to_string(),
+                ));
+            }
+            casting::handle_cast_spell_with_payment_mode(
+                state,
+                team_priority_acting,
+                object_id,
+                card_id,
+                payment_mode,
+                &mut events,
+            )?
+        }
+        (WaitingFor::TargetSelection { player, .. }, GameAction::SelectTargets { targets }) => {
+            engine_casting::handle_target_selection_select_targets(
+                state,
+                *player,
+                targets,
+                &mut events,
+            )?
+        }
+        (WaitingFor::TargetSelection { player, .. }, GameAction::ChooseTarget { target }) => {
+            engine_casting::handle_target_selection_choose_target(
+                state,
+                *player,
+                target,
+                &mut events,
+            )?
+        }
+        (
+            WaitingFor::OptionalCostChoice {
+                player,
+                cost,
+                pending_cast,
+                ..
+            },
+            GameAction::DecideOptionalCost { index },
+        ) => engine_casting::handle_optional_cost_choice(
+            state,
+            *player,
+            *pending_cast.clone(),
+            cost,
+            index,
+            &mut events,
+        )?,
+        // CR 601.2b: Defiler cycle — player decides whether to pay life for mana reduction.
+        (
+            WaitingFor::DefilerPayment {
+                player,
+                life_cost,
+                mana_reduction,
+                reach,
+                pending_cast,
+            },
+            GameAction::DecideOptionalCost { index },
+        ) => engine_casting::handle_defiler_payment(
+            state,
+            *player,
+            *pending_cast.clone(),
+            *life_cost,
+            mana_reduction,
+            *reach,
+            index,
+            &mut events,
+        )?,
+        // CR 107.1b + CR 601.2f: Commit the chosen X value, then advance to mana payment.
+        (
+            WaitingFor::ChooseXValue {
+                player,
+                min,
+                max,
+                convoke_mode,
+                ..
+            },
+            GameAction::ChooseX { value },
+        ) => handle_choose_x(
+            state,
+            *player,
+            *min,
+            *max,
+            *convoke_mode,
+            value,
+            &mut events,
+        )?,
+        // CR 601.2h: Player has confirmed payment — delegate to the shared finalizer
+        // that both this branch and the auto-pay path in `enter_payment_step` share.
+        (WaitingFor::ManaPayment { player, .. }, GameAction::PassPriority) => {
+            // CR 118.3a: `finalize_mana_payment` clears `active_payment_pins`
+            // itself on every Ok/Err path, so no caller clear is needed.
+            casting_costs::finalize_mana_payment(state, *player, &mut events)?
+        }
+        // CR 107.4f + CR 601.2f + CR 601.2h: Caster submitted per-shard Phyrexian
+        // choices. Validate choice count + current affordability, then resume the
+        // cast via `finalize_mana_payment_with_phyrexian_choices`.
+        (
+            WaitingFor::PhyrexianPayment {
+                player,
+                spell_object,
+                shards,
+            },
+            GameAction::SubmitPhyrexianChoices { choices },
+        ) => {
+            let player = *player;
+            let spell_object = *spell_object;
+            match casting::manual_activation_phyrexian_prompt_kind(state) {
+                // CR 118.13a + CR 601.2b: a manually paid activation's
+                // announcement, made while it is proposed. Nothing is paid and no
+                // resource is checked; the activation resumes its proposal with
+                // the announcement bound (its lock follows). It is accepted where
+                // its cost locks, so the acceptance authority brackets the resume
+                // exactly as it brackets `ActivateAbility`.
+                Some(casting::ManualPhyrexianPrompt::Announcement) => {
+                    let records = casting::native_announcement_records(state, shards, &choices)?;
+                    let cleared = begin_non_mana_activation(state, player);
+                    let waiting_for = casting::resume_activation_after_native_announcement(
+                        state,
+                        player,
+                        records,
+                        None,
+                        &mut events,
+                    )?;
+                    if activation_cost_still_open(state, &waiting_for) {
+                        restore_non_mana_activation(state, player, cleared);
+                    }
+                    waiting_for
+                }
+                // CR 601.2h + CR 107.4f: a manually paid activation's actual
+                // payment, after the CR 601.2g opportunity. The answers are bound
+                // to their raw symbols on the root, then the whole announced route
+                // must be payable now — the moment the cost is paid, so the
+                // current life total limits each life payment (CR 118.3 +
+                // CR 119.4).
+                Some(casting::ManualPhyrexianPrompt::Payment) => {
+                    casting_costs::bind_manual_activation_payment_choices(state, shards, &choices)?;
+                    let payment = {
+                        let pending = state.pending_cast.as_deref().ok_or_else(|| {
+                            EngineError::InvalidAction(
+                                "No pending activation for Phyrexian payment".to_string(),
+                            )
+                        })?;
+                        casting_costs::manual_activation_payment(state, player, pending)?
+                    };
+                    if !casting::pending_phyrexian_route_is_payable_for(
+                        state,
+                        player,
+                        spell_object,
+                        &payment.view,
+                        &payment.choices,
+                    ) {
+                        return Err(EngineError::ActionNotAllowed(
+                            "Cannot pay mana cost with selected Phyrexian route".to_string(),
+                        ));
+                    }
+                    casting_costs::finalize_mana_payment_with_phyrexian_choices(
+                        state,
+                        player,
+                        &payment.choices,
+                        &mut events,
+                    )?
+                }
+                None => submit_ordinary_phyrexian_choices(
+                    state,
+                    player,
+                    spell_object,
+                    shards.len(),
+                    &choices,
+                    &mut events,
+                )?,
+            }
+        }
         (
             WaitingFor::DistributeAmong {
                 player,
@@ -21462,140 +21693,26 @@ fn apply_non_priority_pass_action(
                 }
             }
         }
-        (
-            WaitingFor::MoveCountersDistribution {
-                player,
-                source_id,
-                available,
-                destinations,
-                pending_effect,
-                ..
-            },
-            GameAction::ChooseCounterMoveDistribution { selections },
-        ) => {
-            let p = *player;
-            effects::counters::validate_and_queue_counter_move_distribution(
-                state,
-                &selections,
-                *source_id,
-                available,
-                destinations,
-                pending_effect,
-            )
-            .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
-            state.set_waiting_for(WaitingFor::Priority { player: p });
-            state.priority_player = p;
-            effects::counters::drain_pending_counter_moves(state, &mut events);
-            resume_pending_continuation_if_priority(state, &mut events)?;
-            state.waiting_for.clone()
-        }
-        // CR 107.1c + CR 608.2d: Submit the "remove any number of counters"
-        // resolution-time selection (Rhys, the Evermore; Tetravus). ORDERING
-        // INVARIANT: apply removals (stamping `last_effect_count`) BEFORE draining
-        // the continuation, so a chained "create that many" rider reads the count.
-        (
-            WaitingFor::RemoveCountersChoice {
-                player,
-                available,
-                max_total,
-                min_total,
-                optionality,
-                pending_effect,
-                result_producer,
-                ..
-            },
-            GameAction::ChooseCountersToRemove { response },
-        ) => {
-            let p = *player;
-            effects::counters::validate_and_queue_counter_removal(
-                state,
-                &response,
-                available,
-                effects::counters::CounterRemovalBounds {
-                    min_total: *min_total,
-                    max_total: *max_total,
-                },
-                *optionality,
-                pending_effect,
-                *result_producer,
-            )
-            .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
-            state.set_waiting_for(WaitingFor::Priority { player: p });
-            state.priority_player = p;
-            effects::counters::drain_pending_counter_removals(state, &mut events);
-            resume_pending_continuation_if_priority(state, &mut events)?;
-            state.waiting_for.clone()
-        }
-        // CR 115.7: Retarget a spell or ability on the stack via the dialog
-        // path — for the `All` and `ForcedTo` scopes it submits one entry per
-        // target at once.
-        (
-            WaitingFor::RetargetChoice {
-                player,
-                stack_entry_index,
-                stack_entry_id,
-                scope,
-                current_targets,
-                slots,
-                slot_pools,
-                keep_is_distinct: _,
-                legal_new_targets,
-            },
-            GameAction::RetargetSpell { new_targets },
-        ) => apply_retarget(
+        (_, action) => match dispatch_remaining_action(
             state,
-            &mut events,
-            RetargetSubmission {
-                player: *player,
-                stack_entry_index: *stack_entry_index,
-                stack_entry_id: *stack_entry_id,
-                scope,
-                current_targets,
-                slots,
-                slot_pools,
-                legal_new_targets,
-                new_targets,
-            },
-        )?,
-        // CR 115.7a: Retarget a single-target spell via a board click. The
-        // universal `ChooseTarget` action — already consumed by every other
-        // targeting state — drives "change the target of" retargets (Bolt Bend,
-        // Misdirection — NOT Redirect, which is "choose new targets", so CR
-        // 115.7d `All`) so the player picks the new target on the battlefield.
-        (
-            WaitingFor::RetargetChoice {
-                player,
-                stack_entry_index,
-                stack_entry_id,
-                scope: RetargetScope::Single,
-                current_targets,
-                slots,
-                slot_pools,
-                keep_is_distinct: _,
-                legal_new_targets,
-            },
-            GameAction::ChooseTarget { target: Some(t) },
-        ) => apply_retarget(
-            state,
-            &mut events,
-            RetargetSubmission {
-                player: *player,
-                stack_entry_index: *stack_entry_index,
-                stack_entry_id: *stack_entry_id,
-                scope: &RetargetScope::Single,
-                current_targets,
-                slots,
-                slot_pools,
-                legal_new_targets,
-                new_targets: vec![Some(t)],
-            },
-        )?,
-        (waiting, action) => {
-            return Err(EngineError::ActionNotAllowed(format!(
-                "Cannot perform {:?} while waiting for {:?}",
-                action, waiting
-            )));
-        }
+            actor,
+            &input_wait,
+            action,
+            events,
+            team_priority_acting,
+            pre_announcer,
+            resolution_live,
+            action_boundary,
+        )? {
+            ControlFlow::Break(result) => return Ok(result),
+            ControlFlow::Continue(dispatched) => {
+                events = dispatched.events;
+                triggers_processed_inline = dispatched.triggers_processed_inline;
+                completed_resolution = dispatched.completed_resolution;
+                resolution_answer_event_start = dispatched.resolution_answer_event_start;
+                dispatched.waiting_for
+            }
+        },
     };
 
     // CR 608.2g: a spell an effect lets a player cast during a resolution is
@@ -26421,18 +26538,25 @@ mod priority_reducer_census_tests {
     #[test]
     fn priority_reducer_has_the_frozen_action_family_census() {
         let source = include_str!("engine.rs");
-        let start = source
-            .find("(WaitingFor::Priority { player }, GameAction::PassPriority)")
-            .expect("Priority reducer starts at PassPriority");
-        let end_marker = "GameAction::SetAutoPass { mode })";
-        let end = source[start..]
-            .find(end_marker)
-            .map(|offset| start + offset + end_marker.len())
-            .expect("Priority reducer ends at SetAutoPass");
+        // Casting and the remaining actions share one admission surface but
+        // use separate matches to keep the general dispatcher off the cast stack.
+        let reducers = [
+            "let waiting_for = match (&input_wait, action) {",
+            "let waiting_for = match (input_wait, action) {",
+        ]
+        .map(|marker| {
+            source
+                .split_once(marker)
+                .expect("action dispatcher match exists")
+                .1
+                .split_once("\n    };")
+                .expect("action dispatcher match ends")
+                .0
+        });
 
         let mut families = BTreeSet::new();
         let mut lines_after_priority_pattern = 0usize;
-        for line in source[start..end].lines() {
+        for line in reducers.into_iter().flat_map(str::lines) {
             if line.contains("WaitingFor::Priority { player }")
                 || line.contains("WaitingFor::Priority { player: _ }")
             {
@@ -29523,6 +29647,7 @@ mod stage2_injector_tests {
             let mut a = shape_b(
                 src,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Cursed Role".to_string(),
                     power: PtValue::Fixed(1),

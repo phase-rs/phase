@@ -909,6 +909,17 @@ struct EtalisOffer {
 }
 
 fn etali_offers(players: u8, spell: &str, permanents: &[&str], opposing: &[&str]) -> EtalisOffer {
+    etali_offers_with(players, spell, permanents, opposing, |_| {})
+}
+
+/// [`etali_offers`], with what `add_more` adds to the game too.
+fn etali_offers_with(
+    players: u8,
+    spell: &str,
+    permanents: &[&str],
+    opposing: &[&str],
+    add_more: impl FnOnce(&mut GameScenario),
+) -> EtalisOffer {
     let db = shared_card_db().expect("the integration card fixture is committed");
     let mut scenario = GameScenario::new_n_player(players, 42);
     scenario.at_phase(Phase::PreCombatMain);
@@ -929,6 +940,7 @@ fn etali_offers(players: u8, spell: &str, permanents: &[&str], opposing: &[&str]
     }
     let spell = scenario.add_real_card(P1, spell, Zone::Library, db);
     let dragon = scenario.add_real_card(PlayerId(players - 1), "Shivan Dragon", Zone::Library, db);
+    add_more(&mut scenario);
     let mut runner = scenario.build();
     runner.cast(etali).commit();
     for _ in 0..16 {
@@ -1248,6 +1260,56 @@ fn the_offer_goes_on_when_the_abandoned_spells_blight_is_not_paid() {
         .counters(Reader::Outside)
         .is_empty());
     the_dragon_can_still_be_cast(&runner, soul, dragon);
+}
+
+/// CR 601.2g-h: P0 pays Thalia's tax for Tormenting Voice ("As an additional cost to cast this
+/// spell, discard a card.") first and chooses the discard afterwards. P1 leaves in between. The
+/// mana is spent, the rest of the cost is not paid, and the offer goes on at once.
+#[test]
+fn the_offer_goes_on_when_the_abandoned_spells_mana_is_paid_but_not_its_discard() {
+    let db = shared_card_db().expect("the integration card fixture is committed");
+    let mut in_hand = Vec::new();
+    let EtalisOffer {
+        mut runner,
+        spell: voice,
+        dragon,
+        permanents,
+    } = etali_offers_with(
+        3,
+        "Tormenting Voice",
+        &["Mountain"],
+        &["Thalia, Guardian of Thraben"],
+        |scenario| {
+            in_hand = ["Hill Giant", "Runeclaw Bear"]
+                .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db))
+                .to_vec();
+        },
+    );
+    runner
+        .act(cast_offered(voice))
+        .expect("P0 may cast Tormenting Voice");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost { player: P0, .. }
+        ),
+        "reach: P0 is asked for the discard, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().objects[&permanents[0]].tapped
+            && runner.state().players[usize::from(P0.0)].mana_pool.total() == 0,
+        "reach: the tax is paid already"
+    );
+    let mut runner = saved_and_restored(&runner);
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time");
+    assert!(in_hand
+        .iter()
+        .all(|card| runner.state().objects[card].zone == Zone::Hand));
+    assert!(runner.state().objects[&permanents[0]].tapped);
+    the_dragon_can_still_be_cast(&runner, voice, dragon);
 }
 
 /// CR 117.3c: P0 cast P1's card from priority in P2's turn. After whatever outlived the cast, P0

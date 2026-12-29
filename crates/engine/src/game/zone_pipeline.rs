@@ -77,6 +77,7 @@ pub(crate) fn propose_outside_game_card_entry(
     state.liminal_entries.insert(
         entry_ref,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             name: card.name.clone(),
             object: LiminalEntrant::Card(card),
@@ -2600,11 +2601,14 @@ fn deliver_simultaneous_batch(
                     &mut events[event_start..],
                 )
                 .expect("completed batch owns every terminal zone-change outcome");
+                // CR 603.6c + CR 603.7b: this group collected ordinary triggers
+                // only, so it claims for them alone. A delayed "leaves the
+                // battlefield" trigger still sees the departure, whatever zone
+                // it went to.
                 crate::game::triggers::mark_logical_zone_events_consumed_before_priority(
                     state,
                     &logical_zone_change_group,
                     &events[event_start..],
-                    crate::game::triggers::ConsumedTriggerEventScope::AllCollectors,
                 );
             }
             // CR 701.20d + CR 616.1: every member of this library placement is
@@ -7086,7 +7090,7 @@ pub(crate) fn deliver_staged_change_zone_batch(
                 &events[event_start..],
                 crate::game::triggers::EntryOccurrenceCollector::AfterSimultaneousEntryEffects,
                 crate::game::triggers::ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                crate::game::triggers::DelayedDepartureHandoff::PinnedOnly,
+                crate::game::triggers::DelayedDepartureHandoff::AllButEntries,
             );
             StagedChangeZoneOutcome::Settled { group, members }
         }
@@ -8205,7 +8209,7 @@ fn settled_batch_trigger_consumption(
     let delayed_handoff = if single_merged_destroy || is_state_based_death_batch(pending) {
         crate::game::triggers::DelayedDepartureHandoff::AllWatchers
     } else {
-        crate::game::triggers::DelayedDepartureHandoff::PinnedOnly
+        crate::game::triggers::DelayedDepartureHandoff::AllButEntries
     };
     (consumed_scope, delayed_handoff)
 }
@@ -8314,7 +8318,7 @@ mod settled_batch_trigger_consumption_tests {
             consumption(unmerged, settled_explore(Some(destroy.clone()))),
             (
                 ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                DelayedDepartureHandoff::PinnedOnly
+                DelayedDepartureHandoff::AllButEntries
             )
         );
         // A wrapped state-based death population offers its departures to
@@ -8337,7 +8341,7 @@ mod settled_batch_trigger_consumption_tests {
             consumption(unmerged, settled_explore(None)),
             (
                 ConsumedTriggerEventScope::AllCollectors,
-                DelayedDepartureHandoff::PinnedOnly
+                DelayedDepartureHandoff::AllButEntries
             ),
             "a settled explore alone reaches every collector"
         );
@@ -24702,6 +24706,7 @@ mod simultaneous_entry_tests {
             state.liminal_entries.insert(
                 b,
                 LiminalEntry {
+                    required_attack: None,
                     blocking_attacker: None,
                     copy_settlement: None,
                     object,

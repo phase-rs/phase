@@ -1586,6 +1586,46 @@ pub(crate) fn discard_with_cause_and_frame(
     .0
 }
 
+/// CR 701.9a + CR 614.6: check both the discard and the move it lowers to
+/// before relying on a hand card to pay a later graveyard cost.
+pub(crate) fn cost_discard_may_be_replaced(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    [
+        propose_discard(object_id, player, None, DiscardCause::Cost, None),
+        ProposedEvent::zone_change(object_id, Zone::Hand, Zone::Graveyard, None),
+    ]
+    .iter()
+    .any(|event| {
+        !replacement::find_applicable_replacements(
+            state,
+            event,
+            replacement::replacement_registry(),
+        )
+        .is_empty()
+    })
+}
+
+fn propose_discard(
+    object_id: ObjectId,
+    player: PlayerId,
+    source_id: Option<ObjectId>,
+    cause: DiscardCause,
+    discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
+) -> ProposedEvent {
+    ProposedEvent::Discard {
+        player_id: player,
+        object_id,
+        source_id,
+        source_controller: None,
+        caused_by_effect: cause == DiscardCause::Effect,
+        discard_frame,
+        applied: HashSet::new(),
+    }
+}
+
 fn route_discard(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1637,15 +1677,7 @@ fn route_discard(
         }
         return (DiscardOutcome::Complete, None);
     }
-    let proposed = ProposedEvent::Discard {
-        player_id: player,
-        object_id,
-        source_id,
-        source_controller: None,
-        caused_by_effect: cause == DiscardCause::Effect,
-        discard_frame,
-        applied: HashSet::new(),
-    };
+    let proposed = propose_discard(object_id, player, source_id, cause, discard_frame);
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => match event {
             ProposedEvent::Discard {

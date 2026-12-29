@@ -130,7 +130,10 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// the casting of copies for a player who has left the game (CR 800.4b, CR 800.4d);
 /// `ReplayPlayer` rejects an older recording at such a concession, or at the step that offered
 /// them a copy later (Wildfire Devils).
-/// Version 22 takes the cards of a player who leaves out of the game (CR 800.4a). The copies
+/// Version 22 lets a Case's "Solved" triggered ability trigger only while the Case is solved
+/// (CR 702.169c; Case of the Crimson Pulse). Earlier formats let it trigger from the moment the
+/// Case entered; they replay with the rules they were made with (see `SolvedTriggerRules`).
+/// Version 23 takes the cards of a player who leaves out of the game (CR 800.4a). The copies
 /// that another player may still cast of them (Flawless Forgery, Mnemonic Deluge) are made as
 /// their owner leaves (CR 707.12), so they and every later object have other ids, and the
 /// remaining copies of one card are offered together. `ReplayPlayer` rejects an older recording
@@ -139,7 +142,10 @@ pub const REPLAY_FORMAT_VERSION: u32 = DEPARTED_CARD_COPY_FORMAT_VERSION;
 
 /// First format version in which the copies still owed of a leaving player's cards are made
 /// before those cards leave the game.
-pub const DEPARTED_CARD_COPY_FORMAT_VERSION: u32 = 22;
+pub const DEPARTED_CARD_COPY_FORMAT_VERSION: u32 = 23;
+
+/// First format version in which a "Solved" triggered ability needs its Case to be solved.
+pub const SOLVED_TRIGGER_FORMAT_VERSION: u32 = 22;
 
 /// First format version in which "if target player has exactly N life" targets that player.
 pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 21;

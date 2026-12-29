@@ -2463,10 +2463,11 @@ fn resolution_only_scope_referent_present(
         ObjectScope::EventTarget => {
             object_id_for_scope(state, ObjectScope::EventTarget, ctx, targets).is_some()
         }
-        // CR 608.2k + CR 400.7j: cost referent, then effect-context referent, then
-        // trigger-event source — the same fallback chain resolution reads.
+        // CR 608.2k + CR 400.7j: the reflexive's sacrificed permanent, then the cost referent,
+        // then effect-context referent, then trigger-event source — the same fallback
+        // chain resolution reads.
         ObjectScope::CostPaidObject => {
-            ability.cost_paid_object.is_some()
+            ability.sacrificed_or_cost_paid_object().is_some()
                 || ability.effect_context_object.is_some()
                 || event_source_referent_present(state, Some(ability))
         }
@@ -10480,18 +10481,19 @@ where
         // CR 608.2k: An ability's effect referring to a specific untargeted
         // object previously referred to by that ability's cost OR trigger
         // condition still affects it. Resolved (first match wins) via:
-        //   1. `cost_paid_object` — canonical activated/cast sacrifice-cost
+        //   1. `sacrificed_object` — the reflexive's own sacrifice (CR 608.2i).
+        //   2. `cost_paid_object` — canonical activated/cast sacrifice-cost
         // referent (Greater Good).
-        //   2. `effect_context_object` — effect-driven sacrifices captured
+        //   3. `effect_context_object` — effect-driven sacrifices captured
         // mid-resolution (Fire Lord Ozai, The Meep, Venom, Broadside
         // Bombardiers).
-        //   3. trigger-event source — the object named by this ability's
+        //   4. trigger-event source — the object named by this ability's
         // trigger condition in context-free references such as Yorvo's "that
         // creature's power", with live and last-known information as applicable.
         // Where-X bindings to the trigger event use EventSource directly.
         // CR 608.2k pins true cost/trigger referents; CR 608.2c makes a
         // same-resolution effect referent more specific than the trigger source
-        // once the first slot is absent. Exact parity with the
+        // once both earlier slots are absent. Exact parity with the
         // `resolve_object_mana_value` `CostPaidObject` arm.
         //
         // This arm is deliberately NOT a "maybe the target" fallback: a
@@ -10509,7 +10511,7 @@ where
         // the specific cost/trigger/effect-context object (Greater Good,
         // sacrifice-cost and trigger-event power refs depend on this).
         ObjectScope::CostPaidObject => ability
-            .and_then(|a| a.cost_paid_object.as_ref())
+            .and_then(ResolvedAbility::sacrificed_or_cost_paid_object)
             .and_then(|snapshot| {
                 // CR 608.2h + CR 400.7: A chosen permanent supplies its live
                 // characteristics or the departure LKI of that incarnation.
@@ -10547,6 +10549,9 @@ where
                         .filter(|obj| obj.zone == Zone::Hand)
                         .and_then(|obj| obj_extract(hand_card_with_defined_pt(state, obj).as_ref()))
                         .or_else(|| lki_extract(&snapshot.lki))
+                } else if ability.is_some_and(|a| a.sacrificed_object.is_some()) {
+                    // CR 107.2 + CR 608.2i: Missing historical P/T is zero.
+                    Some(lki_extract(&snapshot.lki).unwrap_or(0))
                 } else {
                     lki_extract(&snapshot.lki)
                 }
@@ -10575,9 +10580,7 @@ where
         // instruction* in the same ability (slot 1: `effect_context_object`).
         // CR 608.2k: if no such instruction exists, fall back to the
         // trigger-condition referent (slot 2: trigger-event source) then the
-        // cost referent (slot 3: `cost_paid_object`). This arm differs from
-        // `CostPaidObject` only in slot priority — instruction-order (608.2c)
-        // first, vs. cost referent (608.2k) first.
+        // cost referent (slot 3: `cost_paid_object`).
         //
         // CR 608.2h: When the snapshot exists but its embedded LKI lacks the
         // requested characteristic (cache-gap after a redirected sacrifice),
@@ -10991,19 +10994,21 @@ fn resolve_object_mana_value(
         }
         // CR 608.2k + CR 400.7j + CR 701.21a: The "cost-paid object" mana
         // value resolves (first match wins) via:
-        //   1. `cost_paid_object` — canonical activated/cast-cost referent
+        //   1. `sacrificed_object` — the permanent whose sacrifice created this
+        // reflexive trigger (Megatron, Destructive Force).
+        //   2. `cost_paid_object` — canonical activated/cast-cost referent
         // (Food Chain, Burnt Offering, Dark Confidant).
-        //   2. `effect_context_object` — when a `Sacrifice` *effect* (not a
+        //   3. `effect_context_object` — when a `Sacrifice` *effect* (not a
         // cost) appears mid-resolution (Birthing Ritual: "you may
         // sacrifice a creature. If you do, ..., where X is 1 plus the
         // sacrificed creature's mana value"), the sacrificed permanent is
         // captured into `effect_context_object` by the `EffectZoneChoice`
         // handler.
-        //   3. trigger-event source — the object named by this ability's
+        //   4. trigger-event source — the object named by this ability's
         // trigger condition, live object then LKI.
         // Exact parity with the `resolve_object_pt` `CostPaidObject` arm.
         ObjectScope::CostPaidObject => ability
-            .and_then(|a| a.cost_paid_object.as_ref())
+            .and_then(ResolvedAbility::sacrificed_or_cost_paid_object)
             .map(|snapshot| u32_to_i32_saturating(snapshot.lki.mana_value))
             .or_else(|| {
                 ability
@@ -11063,8 +11068,6 @@ fn resolve_object_mana_value(
         // (#512: "When this creature dies, ... its mana value"), live
         // object then LKI.
         //   3. `cost_paid_object` — the CR 608.2k cost referent, last resort.
-        // The arm differs from `CostPaidObject` only in slot priority:
-        // instruction-order (608.2c) first, vs. cost referent (608.2k) first.
         // `Demonstrative` ("that spell's mana value", Mana Drain) shares this
         // resolution — same earlier-instruction referent named by a noun phrase.
         // CR 202.3e + CR 608.2h: for a SpellCast event, the spell's live mana
@@ -12061,7 +12064,8 @@ pub(crate) fn player_count_matching_ids(
                 defenders
                     .iter()
                     .copied()
-                    .filter(|pid| *pid != controller)
+                    // CR 102.3: exclude teammates even when reading combat history.
+                    .filter(|&pid| crate::game::players::is_opponent(state, controller, pid))
                     .collect()
             })
             .unwrap_or_default();
@@ -12077,7 +12081,10 @@ pub(crate) fn player_count_matching_ids(
             (!p.is_eliminated || player_filter_reads_life_history(filter))
                 && match filter {
                     PlayerFilter::Controller => p.id == controller,
-                    PlayerFilter::Opponent => p.id != controller,
+                    // CR 102.3: only players on other teams are opponents.
+                    PlayerFilter::Opponent => {
+                        crate::game::players::is_opponent(state, controller, p.id)
+                    }
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
@@ -12110,9 +12117,9 @@ pub(crate) fn player_count_matching_ids(
                     PlayerFilter::OpponentDealtDamage { .. } => {
                         opponent_dealt_damage_matches(state, p.id, controller, filter, source_id)
                     }
-                    // CR 508.6: opponent the subject attacked within scope.
+                    // CR 102.3 + CR 508.6: opponent the subject attacked within scope.
                     PlayerFilter::OpponentAttacked { subject, scope } => {
-                        p.id != controller
+                        crate::game::players::is_opponent(state, controller, p.id)
                             && state
                                 .opponent_attacked(*subject, *scope, controller, source_id, p.id)
                     }
@@ -33090,6 +33097,32 @@ mod player_count_list_tests {
             2,
             "the count is the list's length"
         );
+    }
+
+    /// CR 102.3: a teammate is not an opponent, so "each opponent you attacked"
+    /// skips one that an attack was declared against, in either window.
+    /// Revert-probe: compare with `!= controller` in either path ⇒ P1 is listed.
+    #[test]
+    fn an_attacked_teammate_is_not_an_attacked_opponent() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 1);
+        let attacked: HashSet<PlayerId> = [P1, P2].into_iter().collect();
+        let mut combat = CombatState::default();
+        combat
+            .attacked_defenders_this_combat
+            .insert(P0, attacked.clone());
+        state.combat = Some(combat);
+        state.attacked_defenders_this_turn.insert(P0, attacked);
+        for scope in [CombatHistoryScope::ThisCombat, CombatHistoryScope::ThisTurn] {
+            let filter = PlayerFilter::OpponentAttacked {
+                subject: AttackSubject::You,
+                scope,
+            };
+            assert_eq!(
+                player_count_matching_ids(&state, &filter, P0, ctx()),
+                vec![P2],
+                "{scope:?}"
+            );
+        }
     }
 
     fn draw_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility {
