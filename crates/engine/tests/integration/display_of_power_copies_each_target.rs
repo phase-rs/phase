@@ -701,7 +701,7 @@ fn magecraft_observes_the_completed_copy_batch() {
     assert_eq!(library_count(&b.runner), before_display - 1);
 
     let mut staged_events = resolve_display(&mut b.runner, b.display);
-    staged_events.extend(choose_copy(&mut b.runner, &[b.bolt, b.shock], b.bolt));
+    staged_events.extend(choose_copy(&mut b.runner, &[b.bolt, b.shock], b.shock));
     staged_events.extend(retarget(&mut b.runner, GameAction::KeepAllCopyTargets));
     assert!(matches!(
         b.runner.state().waiting_for,
@@ -732,7 +732,7 @@ fn magecraft_observes_the_completed_copy_batch() {
             Some((*object_id, *original_id))
         })
         .collect();
-    let [(bolt_copy, original_bolt), (shock_copy, original_shock)] = copied.as_slice() else {
+    let [(shock_copy, original_shock), (bolt_copy, original_bolt)] = copied.as_slice() else {
         panic!("expected two SpellCopied events, got {copied:?}");
     };
     assert_eq!((*original_bolt, *original_shock), (b.bolt, b.shock));
@@ -766,7 +766,7 @@ fn magecraft_observes_the_completed_copy_batch() {
             .take(4)
             .map(|entry| entry.id)
             .collect::<Vec<_>>(),
-        [b.bolt, b.shock, *bolt_copy, *shock_copy]
+        [b.bolt, b.shock, *shock_copy, *bolt_copy]
     );
     assert!(stack.iter().skip(4).all(is_magecraft));
 

@@ -664,25 +664,7 @@ fn first_growth(accept: GameAction) -> (GameRunner, ObjectId, ObjectId, ObjectId
     r.cast(spell).target_object(drake).commit();
     offer(&mut r, ivy);
     r.act(accept).unwrap();
-    let second = extra(&r, drake);
-    assert_eq!(r.state().stack.len(), 3);
-    let first = r.state().stack[1].id;
-    assert_eq!(targets(&r, first), [TargetRef::Object(ivy)]);
-    r.act(GameAction::KeepAllCopyTargets).unwrap();
-
-    assert!(matches!(&r.state().waiting_for,
-        WaitingFor::OrderTriggers { player: P0, triggers }
-            if triggers.len() == 2 && triggers.iter().all(|t| t.source_id == apprentice)));
-    r.act(GameAction::OrderTriggers { order: vec![0, 1] })
-        .unwrap();
-    for id in [first, second] {
-        pump_apprentice(&mut r, apprentice, id);
-    }
-    assert_eq!(r.state().stack.len(), 5);
-    for id in [spell, second] {
-        assert_eq!(targets(&r, id), [TargetRef::Object(drake)]);
-    }
-    finish(&mut r);
+    finish_growth(&mut r, ivy, drake, apprentice, spell);
     for (id, power) in [(ivy, 5), (drake, 8), (apprentice, 4)] {
         assert_eq!(r.state().objects[&id].power(Reader::Outside), Some(power));
     }
@@ -695,9 +677,36 @@ fn magecraft_with_staff_copy() {
     first_growth(GameAction::DecideOptionalEffect { accept: true });
 }
 
-// CR 707.10c: The Staff copy keeps its choice across a Magecraft target prompt.
-#[test]
-fn remembered_ivy_parks_staff_copy() {
+fn finish_growth(
+    r: &mut GameRunner,
+    ivy: ObjectId,
+    drake: ObjectId,
+    apprentice: ObjectId,
+    spell: ObjectId,
+) {
+    let second = extra(r, drake);
+    assert_eq!(r.state().stack.len(), 3);
+    let first = r.state().stack[1].id;
+    assert_ne!(first, second);
+    assert_eq!(targets(r, first), [TargetRef::Object(ivy)]);
+    r.act(GameAction::KeepAllCopyTargets).unwrap();
+
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::OrderTriggers { player: P0, triggers }
+            if triggers.len() == 2 && triggers.iter().all(|t| t.source_id == apprentice)));
+    r.act(GameAction::OrderTriggers { order: vec![1, 0] })
+        .unwrap();
+    for id in [second, first] {
+        pump_apprentice(r, apprentice, id);
+    }
+    assert_eq!(r.state().stack.len(), 5);
+    for id in [spell, second] {
+        assert_eq!(targets(r, id), [TargetRef::Object(drake)]);
+    }
+    finish(r);
+}
+
+fn remembered_growth() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
     let (mut r, ivy, drake, apprentice, spell) =
         first_growth(GameAction::DecideOptionalEffectAndRemember {
             choice: AutoMayChoice::Accept,
@@ -707,21 +716,14 @@ fn remembered_ivy_parks_staff_copy() {
     r.cast(spell).target_object(drake).commit();
     trigger(&r, ivy);
     r.resolve_top();
-    let first = r.state().stack[1].id;
-    assert_eq!(targets(&r, first), [TargetRef::Object(ivy)]);
-    assert!(
-        r.state().active_repeat_for().is_some(),
-        "{:?}",
-        r.state().waiting_for
-    );
-    pump_apprentice(&mut r, apprentice, first);
-    let second = extra(&r, drake);
-    r.act(GameAction::KeepAllCopyTargets).unwrap();
-    pump_apprentice(&mut r, apprentice, second);
-    assert_eq!(r.state().stack.len(), 5);
-    assert_eq!(targets(&r, spell), [TargetRef::Object(drake)]);
-    assert_eq!(targets(&r, second), [TargetRef::Object(drake)]);
-    finish(&mut r);
+    (r, ivy, drake, apprentice, spell)
+}
+
+// CR 603.3: Remembering the choice must not advance Magecraft placement.
+#[test]
+fn remembered_ivy_parks_staff_copy() {
+    let (mut r, ivy, drake, apprentice, spell) = remembered_growth();
+    finish_growth(&mut r, ivy, drake, apprentice, spell);
     for (id, power) in [(ivy, 8), (drake, 14), (apprentice, 6)] {
         assert_eq!(r.state().objects[&id].power(Reader::Outside), Some(power));
     }
@@ -790,5 +792,137 @@ fn recheck_on_acceptance() {
         assert_eq!(accepted, !leaves);
         assert_eq!(r.state().stack.len(), if leaves { 1 } else { 2 });
         finish(&mut r);
+    }
+}
+
+#[test]
+fn restore_remembered_staff_walk() {
+    let (mut r, ivy, drake, apprentice, spell) = remembered_growth();
+    let staff = extra(&r, drake);
+    let prompt = r.state().waiting_for.clone();
+    restore(&mut r);
+    assert_eq!(r.state().waiting_for, prompt);
+    assert_eq!(extra(&r, drake), staff);
+    finish_growth(&mut r, ivy, drake, apprentice, spell);
+}
+
+// CR 800.4a + CR 800.4d: The copier leaves with both copies, and the waiting
+// triggers that player would control are never put on the stack.
+#[test]
+fn copier_concedes_with_magecraft_waiting() {
+    let (mut r, _, drake, _, spell) = remembered_growth();
+    extra(&r, drake);
+    assert!(!r.state().deferred_triggers.is_empty());
+    r.act(GameAction::Concede { player_id: P0 }).unwrap();
+    assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P1 });
+    assert!(r.state().deferred_triggers.is_empty());
+    assert!(r.state().resolving_stack_entry.is_none());
+    assert!(r.state().active_repeat_for().is_none());
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].id, spell);
+    finish(&mut r);
+    assert_eq!(r.state().objects[&drake].power(Reader::Outside), Some(11));
+}
+
+// CR 707.10 + CR 603.2c: The opponent's cast contributes no Treasure.
+#[test]
+fn artist_observes_each_ivy_copy_once() {
+    let db = shared_card_db().unwrap();
+    let (mut s, ivy, drake) = board(P0);
+    s.add_real_card(P0, "Twinning Staff", Zone::Battlefield, db);
+    let artist = s.add_real_card(P0, "Storm-Kiln Artist", Zone::Battlefield, db);
+    let spell = s.add_real_card(P1, "Giant Growth", Zone::Hand, db);
+    let mut r = s.build();
+    priority(&mut r, P1);
+    r.cast(spell).target_object(drake).commit();
+    offer(&mut r, ivy);
+    answer(&mut r, true);
+    extra(&r, drake);
+    r.act(GameAction::KeepAllCopyTargets).unwrap();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::OrderTriggers {player:P0,triggers}
+        if triggers.len()==2 && triggers.iter().all(|t| t.source_id==artist))
+    );
+    r.act(GameAction::OrderTriggers { order: vec![1, 0] })
+        .unwrap();
+    assert_eq!(r.state().stack.len(), 5, "{:?}", r.state().waiting_for);
+    assert!(r
+        .state()
+        .stack
+        .iter()
+        .skip(3)
+        .all(|e| e.source_id == artist));
+    finish(&mut r);
+    assert_eq!(
+        r.state()
+            .battlefield
+            .iter()
+            .filter(|id| r.state().objects[id].name == "Treasure")
+            .count(),
+        2
+    );
+}
+
+// CR 603.3b: Both observers order their triggers after the Staff choice.
+#[test]
+fn two_observers_wait_for_staff() {
+    let db = shared_card_db().unwrap();
+    let (mut s, ivy, drake) = board(P0);
+    s.add_real_card(P0, "Twinning Staff", Zone::Battlefield, db);
+    let apprentice = s.add_real_card(P0, "Silverquill Apprentice", Zone::Battlefield, db);
+    let mage = s.add_real_card(P0, "Archmage Emeritus", Zone::Battlefield, db);
+    for _ in 0..6 {
+        s.add_real_card(P0, "Island", Zone::Library, db);
+    }
+    let spells = [(); 2].map(|_| s.add_real_card(P1, "Giant Growth", Zone::Hand, db));
+    let mut r = s.build();
+    for (i, spell) in spells.into_iter().enumerate() {
+        priority(&mut r, P1);
+        r.cast(spell).target_object(drake).commit();
+        if i == 0 {
+            offer(&mut r, ivy);
+            r.act(GameAction::DecideOptionalEffectAndRemember {
+                choice: AutoMayChoice::Accept,
+                scope: MayTriggerAutoChoiceScope::ExactInstance,
+            })
+            .unwrap();
+        } else {
+            trigger(&r, ivy);
+            r.resolve_top();
+        }
+        let second = extra(&r, drake);
+        let first = r.state().stack[1].id;
+        assert_ne!(first, second);
+        assert_eq!(targets(&r, first), [TargetRef::Object(ivy)]);
+        assert!(
+            r.state().pending_trigger_order.is_none(),
+            "Staff retarget obscures a pending trigger order on cast {}",
+            i + 1
+        );
+        r.act(GameAction::KeepAllCopyTargets).unwrap();
+        let WaitingFor::OrderTriggers {
+            player: P0,
+            triggers,
+        } = &r.state().waiting_for
+        else {
+            panic!("{:?}", r.state().waiting_for)
+        };
+        assert_eq!(triggers.len(), 4);
+        for source in [apprentice, mage] {
+            assert_eq!(triggers.iter().filter(|t| t.source_id == source).count(), 2);
+        }
+        r.act(GameAction::OrderTriggers {
+            order: vec![3, 2, 1, 0],
+        })
+        .unwrap();
+        pump_apprentice(&mut r, apprentice, second);
+        pump_apprentice(&mut r, apprentice, first);
+        finish(&mut r);
+        assert_eq!(r.state().players[0].library.len(), 6 - 2 * (i + 1));
+        // Each copy's trigger gives the 2/2 Apprentice +1/+0 until end of turn.
+        assert_eq!(
+            r.state().objects[&apprentice].power(Reader::Outside),
+            Some(4 + 2 * i as i32)
+        );
     }
 }

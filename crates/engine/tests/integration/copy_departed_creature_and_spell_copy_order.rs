@@ -5,7 +5,7 @@
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::EffectKind;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
 use engine::types::counter::CounterType;
@@ -500,7 +500,7 @@ fn shiko_flurry_copies_a_targeted_spell_once_per_staff_and_draws_nothing() {
 
 /// A Reversal board: `staffs` Twinning Staffs and enough lands and library to cast
 /// and resolve everything the tests put in hand.
-fn reversal_board(staffs: usize, hand: &[&str]) -> (GameRunner, Vec<ObjectId>) {
+fn reversal_scenario(staffs: usize, hand: &[&str]) -> (GameScenario, Vec<ObjectId>) {
     let db = shared_card_db().expect("the checked-in fixture contains the cards");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -522,6 +522,11 @@ fn reversal_board(staffs: usize, hand: &[&str]) -> (GameRunner, Vec<ObjectId>) {
         .iter()
         .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db))
         .collect();
+    (scenario, ids)
+}
+
+fn reversal_board(staffs: usize, hand: &[&str]) -> (GameRunner, Vec<ObjectId>) {
+    let (scenario, ids) = reversal_scenario(staffs, hand);
     (scenario.build(), ids)
 }
 
@@ -635,13 +640,7 @@ fn fin_fang_foom_shatter(staffs: usize) -> FoomShatter {
     let mut runner = scenario.build();
 
     runner.cast(shatter).target_object(thopter).commit();
-    let counters = |runner: &GameRunner| {
-        runner.state().objects[&foom]
-            .counters(Reader::Outside)
-            .get(&CounterType::Plus1Plus1)
-            .copied()
-            .unwrap_or(0)
-    };
+    let counters = |runner: &GameRunner| plus_counters(runner, foom);
     let mut at_prompts = Vec::new();
     let mut after_last_answer = None;
     let mut events = Vec::new();
@@ -697,4 +696,215 @@ fn fin_fang_foom_puts_its_counters_once_after_every_staff_copy() {
         assert_eq!(run.after_last_answer, (2, run.copies + 1));
         assert_eq!(run.counters, 2);
     }
+}
+
+fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner.state().objects[&id]
+        .counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn target_apprentice(r: &mut GameRunner, apprentice: ObjectId, copy: ObjectId) {
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::TriggerTargetSelection {
+            player: P0, source_id: Some(source),
+            trigger_event: Some(GameEvent::SpellCopied { object_id, .. }), ..
+        } if source == apprentice && object_id == copy),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(apprentice)),
+    })
+    .unwrap();
+}
+
+// CR 608.2c + CR 608.2n + CR 603.3: return the spell and finish Reversal before Magecraft.
+fn reversal_before_magecraft(spell: &str, retarget: Option<GameAction>) {
+    let (mut scenario, ids) = reversal_scenario(0, &[spell, REVERSAL]);
+    let (original, reversal) = (ids[0], ids[1]);
+    scenario.add_real_card(
+        P1,
+        "Wind Drake",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let apprentice = scenario.add_real_card(
+        P0,
+        "Silverquill Apprentice",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let mut r = scenario.build();
+    r.cast(original).target_object(apprentice).commit();
+    assert_eq!(r.state().stack.last().unwrap().source_id, apprentice);
+    r.resolve_top();
+    r.cast(reversal)
+        .target_object(original)
+        .target_object(apprentice)
+        .commit();
+    assert_eq!(r.state().stack.last().unwrap().source_id, apprentice);
+    r.resolve_top();
+    assert_eq!(r.state().stack.last().unwrap().id, reversal);
+    let mut events = r.pass_holding_team().unwrap();
+    events.extend(r.pass_holding_team().unwrap());
+    if let Some(action) = retarget {
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::CopyRetarget { player: P0, .. }
+        ));
+        events.extend(r.act(action).unwrap().events);
+    }
+    assert_eq!(copies_of(&events, original), 1);
+    assert_eq!(bounces(&events, Some(reversal)), 1);
+    assert_eq!(r.state().objects[&original].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&reversal].zone, Zone::Graveyard);
+    assert!(r.state().resolving_stack_entry.is_none());
+    let copy = r.state().stack[0].id;
+    target_apprentice(&mut r, apprentice, copy);
+    assert_eq!(bounces(&settle(&mut r).events, None), 0);
+}
+
+#[test]
+fn reversal_returns_shock_before_magecraft() {
+    reversal_before_magecraft("Shock", Some(GameAction::KeepAllCopyTargets));
+    reversal_before_magecraft(
+        "Shock",
+        Some(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        }),
+    );
+}
+
+#[test]
+fn reversal_returns_opt_before_magecraft() {
+    reversal_before_magecraft("Opt", None);
+}
+
+fn resolve_copy_trigger(
+    r: &mut GameRunner,
+    spell: ObjectId,
+    target: ObjectId,
+    copier: ObjectId,
+    apprentice: ObjectId,
+) {
+    r.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id: r.state().objects[&spell].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, .. }
+    ));
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(target)),
+    })
+    .unwrap();
+    let WaitingFor::OrderTriggers {
+        player: P0,
+        triggers,
+    } = &r.state().waiting_for
+    else {
+        panic!("{:?}", r.state().waiting_for)
+    };
+    assert_eq!(triggers.len(), 2);
+    let first = triggers.iter().position(|t| t.source_id == copier).unwrap();
+    assert_eq!(triggers[1 - first].source_id, apprentice);
+    r.act(GameAction::OrderTriggers {
+        order: vec![first, 1 - first],
+    })
+    .unwrap();
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::TriggerTargetSelection { player: P0, source_id: Some(source), .. } if source == apprentice)
+    );
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(apprentice)),
+    })
+    .unwrap();
+    assert_eq!(r.state().stack.last().unwrap().source_id, apprentice);
+    r.resolve_top();
+    assert_eq!(r.state().stack.last().unwrap().source_id, copier);
+    r.resolve_top();
+}
+
+fn order_magecraft(r: &mut GameRunner, apprentice: ObjectId, copies: Vec<ObjectId>) {
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::OrderTriggers { player: P0, triggers }
+            if triggers.len() == 2 && triggers.iter().all(|t| t.source_id == apprentice)),
+        "expected one order for both copies, got {:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::OrderTriggers { order: vec![1, 0] })
+        .unwrap();
+    for id in copies.into_iter().rev() {
+        target_apprentice(r, apprentice, id);
+    }
+}
+
+// CR 603.2c + CR 603.3b: both Growth copies trigger Magecraft before either trigger is placed.
+#[test]
+fn zada_copies_before_magecraft() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    let zada = scenario.add_real_card(P0, "Zada, Hedron Grinder", Zone::Battlefield, db);
+    let apprentice = scenario.add_real_card(P0, "Silverquill Apprentice", Zone::Battlefield, db);
+    let elf = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let mut r = scenario.build();
+    resolve_copy_trigger(&mut r, growth, zada, zada, apprentice);
+    let stack = &r.state().stack;
+    assert_eq!(stack[0].id, growth);
+    assert_eq!(
+        stack.len(),
+        3,
+        "expected both copies before {:?}",
+        r.state().waiting_for
+    );
+    let copies = vec![stack[1].id, stack[2].id];
+    assert_ne!(copies[0], copies[1]);
+    order_magecraft(&mut r, apprentice, copies);
+    settle(&mut r);
+    for (id, power) in [(zada, 6), (apprentice, 8), (elf, 4)] {
+        assert_eq!(r.state().objects[&id].power(Reader::Outside), Some(power));
+    }
+}
+
+// CR 608.2c + CR 603.2 + CR 603.3b: Both copies trigger Magecraft before the counters
+// are placed; both Magecraft abilities go on the stack afterward.
+#[test]
+fn foom_adds_counters_before_magecraft() {
+    let db = shared_card_db().unwrap();
+    let (mut scenario, ids) = reversal_scenario(1, &["Shatter"]);
+    let shatter = ids[0];
+    let foom = scenario.add_real_card(P0, "Fin Fang Foom", Zone::Battlefield, db);
+    let apprentice = scenario.add_real_card(P0, "Silverquill Apprentice", Zone::Battlefield, db);
+    let thopter = scenario.add_real_card(P1, "Ornithopter", Zone::Battlefield, db);
+    let mut r = scenario.build();
+    resolve_copy_trigger(&mut r, shatter, thopter, foom, apprentice);
+    let mut copies = Vec::new();
+    for _ in 0..2 {
+        let WaitingFor::CopyRetarget {
+            player: P0,
+            copy_id,
+            ..
+        } = r.state().waiting_for
+        else {
+            panic!("{:?}", r.state().waiting_for)
+        };
+        copies.push(copy_id);
+        assert_eq!(plus_counters(&r, foom), 0);
+        r.act(GameAction::KeepAllCopyTargets).unwrap();
+    }
+    assert_ne!(copies[0], copies[1]);
+    assert_eq!(plus_counters(&r, foom), 2);
+    order_magecraft(&mut r, apprentice, copies);
+    settle(&mut r);
+    assert_eq!(plus_counters(&r, foom), 2);
 }
