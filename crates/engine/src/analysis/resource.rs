@@ -10332,6 +10332,22 @@ fn project_out_player_consumables(p: &mut Player) {
     *opponent_spells_cast_since_own_last_turn = 0;
 }
 
+/// CR 120.2a + CR 120.2b + CR 733.2a: the damage-kind latch of `objects` is compared only where
+/// something `state` can bring into play reads it.
+pub(crate) fn forget_unread_damage_kinds<'o>(
+    state: &GameState,
+    objects: impl IntoIterator<Item = &'o mut GameObject>,
+) {
+    if !crate::game::effects::deal_damage::game_has_damage_history_reader(
+        state,
+        crate::types::ability::StaticCondition::reads_dealt_damage,
+    ) {
+        for object in objects {
+            object.dealt_damage_kinds = Default::default();
+        }
+    }
+}
+
 /// CR 120 / CR 122.1 / CR 613.4c: project the monotone per-object resources out of one
 /// object (the single authority, shared by [`project_out_resources`] and the object-growth
 /// hook's fodder-class representative so the class compares in the SAME normalized form as
@@ -10712,15 +10728,7 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     for (_, object) in s.objects.iter_mut() {
         project_object_for_loop(object);
     }
-    // CR 120.2a + CR 120.2b + CR 733.2a: the damage-kind latch is compared only where something can read it.
-    if !crate::game::effects::deal_damage::game_has_damage_history_reader(
-        state,
-        crate::types::ability::StaticCondition::reads_dealt_damage,
-    ) {
-        for (_, object) in s.objects.iter_mut() {
-            object.dealt_damage_kinds = Default::default();
-        }
-    }
+    forget_unread_damage_kinds(state, s.objects.iter_mut().map(|(_, object)| object));
 
     // Per-turn / per-game *bookkeeping* accumulators the dynamic Engine-A path perturbs each
     // cycle. This block edits only the projected clone, never a live game state. The

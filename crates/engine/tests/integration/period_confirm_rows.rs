@@ -21664,3 +21664,181 @@ fn a_growth_not_shown_constant_keeps_its_grown_object_refusal() {
         "{first:?}"
     );
 }
+
+/// The offer at `state`, made after a token dealt damage, counts the opponents' life totals
+/// together, and its take wins.
+fn assert_marked_loop_wins_at_its_count(state: &GameState) {
+    assert!(
+        tokens(state, P0)
+            .iter()
+            .any(|id| !state.objects[id].dealt_damage_kinds.is_empty()),
+        "reach: a token dealt damage"
+    );
+    let left = lives(state)[1..].iter().sum::<i32>() as u32;
+    bounded_recorded_offer(state, left);
+    assert!(matches!(
+        taken(state, left).waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+}
+
+/// Answers that aim at P1 where it may be aimed at, else at `creature`, and accept each "may".
+fn aims_at_p1(creature: ObjectId) -> impl Fn(&GameAction) -> i32 {
+    move |action| match action {
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        } => 2,
+        GameAction::DecideOptionalEffect { accept: true } => 1,
+        _ => names(&[creature])(action),
+    }
+}
+
+/// Four players at 20: P0 casts Scurry Oak ("Whenever one or more +1/+1 counters are put on this
+/// creature, you may create a 1/1 green Squirrel creature token.") beside Ivy Lane Denizen
+/// ("Whenever another green creature you control enters, put a +1/+1 counter on target creature.")
+/// and `beside`, and plays on to an offer.
+fn scurry_oak_offer(beside: &[&str], db: &CardDatabase) -> GameState {
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let oak = scenario.add_real_card(P0, "Scurry Oak", Zone::Hand, db);
+    for name in ["Ivy Lane Denizen", "Forest", "Forest", "Forest"] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    for name in beside {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    cast(&mut runner, oak, vec![], CastPaymentMode::Auto);
+    let score = aims_at_p1(oak);
+    // The loop is one resolution chain, so a board that is not offered would never settle.
+    for _ in 0..60 {
+        match &runner.state().waiting_for {
+            WaitingFor::LoopShortcut { .. } => break,
+            WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority),
+            _ => answer(&mut runner, &score),
+        }
+    }
+    runner.state().clone()
+}
+
+/// CR 120.2b + CR 733.2a: Warstorm Surge ("Whenever a creature you control enters, it deals damage
+/// equal to its power to any target.") has each Squirrel deal 1, so the loop is offered at the life
+/// the three opponents have left and its take wins; without Surge nothing runs out.
+#[test]
+fn a_loop_whose_new_token_deals_damage_is_offered_at_the_opponents_life() {
+    let Some(db) = shared_card_db() else { return };
+    let offer = scurry_oak_offer(&["Warstorm Surge"], db);
+    assert!(offer.players[1].life < 20, "reach: P1 was damaged");
+    assert_marked_loop_wins_at_its_count(&offer);
+
+    let plain = scurry_oak_offer(&[], db);
+    assert_eq!(offer_of(&plain).1, IterationCount::Fixed(1000));
+}
+
+/// CR 120.2b + CR 707.2 + CR 733.2a: Kiki-Jiki, Mirror Breaker copies Goblin Chainwhirler ("When
+/// this creature enters, it deals 1 damage to each opponent and each creature and planeswalker
+/// they control.") and Intruder Alarm ("Whenever a creature enters, untap all creatures.") untaps
+/// him: each copy deals P1 1, so the loop is offered at P1's life and the take wins.
+#[test]
+fn a_loop_whose_token_copy_deals_its_own_damage_is_offered_at_the_opponents_life() {
+    let Some((mut runner, kiki, goblin)) = kiki_copy_board("Goblin Chainwhirler") else {
+        return;
+    };
+    let db = shared_card_db().expect("loaded above");
+    place(runner.state_mut(), P0, "Intruder Alarm", db);
+    let score = kiki_score(kiki, goblin);
+    for _ in 0..4 {
+        kiki_activates(&mut runner, kiki, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    assert_marked_loop_wins_at_its_count(runner.state());
+}
+
+/// Presence of Gond ("Enchanted creature has "{T}: Create a 1/1 green Elf Warrior creature
+/// token."") on Midnight Guard ("Whenever another creature enters, untap this creature.") beside
+/// Warstorm Surge and `beside`, and the Guard.
+fn gond_surge_board(
+    beside: Option<&str>,
+    mode: LoopDetectionMode,
+    db: &CardDatabase,
+) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let guard = scenario.add_real_card(P0, "Midnight Guard", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Warstorm Surge", Zone::Battlefield, db);
+    if let Some(name) = beside {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = mode;
+    let gond = place(runner.state_mut(), P0, "Presence of Gond", db);
+    attach_to(runner.state_mut(), gond, guard);
+    (runner, guard)
+}
+
+/// One Elf Warrior made, its damage aimed at P1.
+fn gond_surge_cycle(runner: &mut GameRunner, guard: ObjectId) {
+    let make = ability(runner.state(), guard, false);
+    activate(runner, guard, make);
+    settle(runner, &aims_at_p1(guard));
+}
+
+/// CR 120.2b + CR 733.2a: each Elf Warrior deals P1 1 through Warstorm Surge, so the loop is
+/// offered at P1's life, beside Karakyk Guardian ("This creature has hexproof as long as it hasn't
+/// dealt damage yet.") too: every Elf is marked alike.
+#[test]
+fn a_gond_loop_whose_elves_deal_damage_is_offered_at_the_opponents_life() {
+    let Some(db) = shared_card_db() else { return };
+    for beside in [None, Some("Karakyk Guardian")] {
+        let (mut runner, guard) = gond_surge_board(beside, LoopDetectionMode::Interactive, db);
+        for _ in 0..4 {
+            gond_surge_cycle(&mut runner, guard);
+            if is_offer(runner.state()) {
+                break;
+            }
+        }
+        assert_marked_loop_wins_at_its_count(runner.state());
+    }
+}
+
+/// CR 120.2b + CR 733.2a: a Midnight Guard that comes to have dealt damage between two repetitions
+/// is compared as a changed board only beside Karakyk Guardian, which reads such a mark.
+#[test]
+fn a_damage_mark_on_a_lasting_creature_refuses_the_loop_only_beside_its_reader() {
+    let Some(db) = shared_card_db() else { return };
+    let certify = |frames: &[GameState; 3]| {
+        certify_object_growth_frames_for_tests([&frames[0], &frames[1], &frames[2]], &[], P0)
+    };
+    for (beside, first) in [
+        (None, vec![]),
+        (
+            Some("Karakyk Guardian"),
+            vec![FodderCoverRefusal::BoardCover],
+        ),
+    ] {
+        let (mut runner, guard) = gond_surge_board(beside, LoopDetectionMode::Off, db);
+        let mut frames = [(); 3].map(|_| {
+            gond_surge_cycle(&mut runner, guard);
+            runner.state().clone()
+        });
+        assert_eq!(
+            certify(&frames),
+            ObjectGrowthVerdict::FodderGrowth([vec![], vec![]]),
+            "reach: {beside:?} unmarked"
+        );
+        let mark = frames[0].objects[&tokens(&frames[0], P0)[0]].dealt_damage_kinds;
+        assert!(!mark.is_empty(), "reach: the Elf dealt damage");
+        for frame in &mut frames[1..] {
+            let guard = frame.objects.get_mut(&guard).expect("Midnight Guard");
+            guard.dealt_damage_kinds = mark;
+        }
+        assert_eq!(
+            certify(&frames),
+            ObjectGrowthVerdict::FodderGrowth([first, vec![]]),
+            "{beside:?}"
+        );
+    }
+}

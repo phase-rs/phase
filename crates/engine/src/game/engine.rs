@@ -7980,7 +7980,7 @@ pub(crate) fn certify_object_growth_frames(
         };
         let first = without(&cs_n, &cs_n1, &first_remade);
         let second = without(&cs_n1, &cs_n2, &second_remade);
-        let Some(mut classes) = derived_fodder_classes(&first.0, &first.1) else {
+        let Some(fodder_classes) = compared_fodder_classes(&first.0, &first.1) else {
             let covers = |(prior, current): &(GameState, GameState), floors| {
                 crate::analysis::resource::resource_recurrence_covers(
                     prior, current, caster, floors, executed,
@@ -7991,10 +7991,6 @@ pub(crate) fn certify_object_growth_frames(
             return rises_held(verdict);
         };
         // CR 111.1: what the period minted beside its remade tokens is judged on the same frames.
-        for (fodder, _) in &mut classes {
-            crate::analysis::resource::project_object_for_loop(fodder);
-        }
-        let fodder_classes: Vec<_> = classes.into_iter().map(|(c, _)| c).collect();
         let refusals = |(prior, current): &(GameState, GameState)| {
             crate::analysis::resource::fodder_classes_growth_cover_refusals(
                 prior,
@@ -8016,12 +8012,8 @@ pub(crate) fn certify_object_growth_frames(
     //  - nothing minted: `resource_recurrence_covers` on each pair. A PARTIAL period never
     //    reaches here covered (the drive re-taps a tapped source and aborts first), so the
     //    drive+cover IS the period-boundary check.
-    match derived_fodder_classes(s_n, s_n1) {
-        Some(mut classes) => {
-            for (fodder, _) in &mut classes {
-                crate::analysis::resource::project_object_for_loop(fodder);
-            }
-            let fodder_classes: Vec<_> = classes.into_iter().map(|(c, _)| c).collect();
+    match compared_fodder_classes(s_n, s_n1) {
+        Some(fodder_classes) => {
             let first = crate::analysis::resource::fodder_classes_growth_cover_refusals(
                 &cs_n,
                 &cs_n1,
@@ -8054,6 +8046,23 @@ pub(crate) fn certify_object_growth_frames(
             rises_held(PairCover::of_pairs(first, second))
         }
     }
+}
+
+/// CR 111.1 + CR 733.2a: the classes `after` minted since `before`, in the form the covers compare
+/// their frames' objects in.
+fn compared_fodder_classes(
+    before: &GameState,
+    after: &GameState,
+) -> Option<Vec<crate::game::game_object::GameObject>> {
+    let mut classes: Vec<_> = derived_fodder_classes(before, after)?
+        .into_iter()
+        .map(|(class, _)| class)
+        .collect();
+    for class in &mut classes {
+        crate::analysis::resource::project_object_for_loop(class);
+    }
+    crate::analysis::resource::forget_unread_damage_kinds(after, &mut classes);
+    Some(classes)
 }
 
 /// CR 733.2a: the fodder verdict of two pairs, without the refusals of grown objects that are read
@@ -33037,7 +33046,7 @@ mod cost_move_drain_priority_boundary_tests {
 /// `after.battlefield − before.battlefield` difference alone cannot see.
 #[cfg(test)]
 mod minted_battlefield_set_tests {
-    use super::{derived_fodder_classes, minted_battlefield_ids};
+    use super::{compared_fodder_classes, derived_fodder_classes, minted_battlefield_ids};
     use crate::game::game_object::GameObject;
     use crate::types::game_state::GameState;
     use crate::types::identifiers::{CardId, ObjectId};
@@ -33368,6 +33377,40 @@ mod minted_battlefield_set_tests {
             matches!(classes.as_slice(), [(_, 2)]),
             "two MINTED members of one class report k = 2; got {classes:?}"
         );
+    }
+
+    /// CR 120.2b + CR 733.2a: the class of a token copy of Goblin Chainwhirler that has dealt damage
+    /// keeps the mark beside Karakyk Guardian ("This creature has hexproof as long as it hasn't
+    /// dealt damage yet.") and loses it where nothing reads it.
+    #[test]
+    fn a_compared_class_keeps_a_damage_mark_only_where_something_reads_it() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        for reader in [None, Some("Karakyk Guardian")] {
+            let mut scenario = GameScenario::new();
+            if let Some(reader) = reader {
+                scenario.add_real_card(P0, reader, Zone::Battlefield, db);
+            }
+            let copy = scenario.add_real_card(P0, "Goblin Chainwhirler", Zone::Battlefield, db);
+            let mut after = scenario.build().state().clone();
+            let token = after.objects.get_mut(&copy).expect("the copy");
+            token.is_token = true;
+            assert!(token.dealt_damage_kinds.record(false), "reach: marked");
+            let mut before = after.clone();
+            before.objects.remove(&copy);
+            before.battlefield.retain(|id| *id != copy);
+
+            let classes = compared_fodder_classes(&before, &after).expect("a minted class");
+            let [class] = classes.as_slice() else {
+                panic!("one minted class, got {classes:?}");
+            };
+            assert_eq!(
+                class.dealt_damage_kinds.is_empty(),
+                reader.is_none(),
+                "{reader:?}"
+            );
+        }
     }
 }
 
