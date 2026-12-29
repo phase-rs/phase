@@ -2,7 +2,7 @@ use std::ops::ControlFlow;
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::character::complete::{anychar, multispace0, multispace1, satisfy};
+use nom::character::complete::{anychar, digit1, multispace0, multispace1, satisfy};
 use nom::combinator::{
     all_consuming, eof, map, map_opt, map_parser, not, opt, peek, recognize, rest, value, verify,
 };
@@ -5612,24 +5612,23 @@ pub(super) fn relink_looked_at_graveyard_fallback_to_last_revealed(def: &mut Abi
 /// clause, so the rewrite above never fires on it.
 fn parse_one_of_those_mv_cap(fragment: &str) -> Option<i32> {
     let lower = fragment.to_ascii_lowercase();
-    if !lower.contains("you may put") || !lower.contains("instead") {
-        return None;
-    }
-    let marker = "one of those cards with mana value ";
-    let start = lower.find(marker)? + marker.len();
-    let rest = &lower[start..];
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return None;
-    }
+    let input = lower.as_str();
+    // "you may put ... one of those cards with mana value N or less ...
+    // onto the battlefield ... instead", in printed order.
+    let (rest, _) = take_until::<_, _, OracleError<'_>>("you may put")(input).ok()?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>("you may put")(rest).ok()?;
+    let (rest, _) =
+        take_until::<_, _, OracleError<'_>>("one of those cards with mana value ")(rest).ok()?;
+    let (rest, _) =
+        tag::<_, _, OracleError<'_>>("one of those cards with mana value ")(rest).ok()?;
+    let (rest, digits) = digit1::<_, OracleError<'_>>(rest).ok()?;
+    let (rest, _) = multispace0::<_, OracleError<'_>>(rest).ok()?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>("or less")(rest).ok()?;
+    let (rest, _) = take_until::<_, _, OracleError<'_>>("onto the battlefield")(rest).ok()?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>("onto the battlefield")(rest).ok()?;
+    let (_, _) = take_until::<_, _, OracleError<'_>>("instead")(rest).ok()?;
     let cap: u32 = digits.parse().ok()?;
-    let cap = i32::try_from(cap).ok()?;
-    let after = rest[digits.len()..].trim_start();
-    let after = after.strip_prefix("or less")?;
-    if !(after.contains("onto the battlefield") && after.contains("instead")) {
-        return None;
-    }
-    Some(cap)
+    i32::try_from(cap).ok()
 }
 
 /// The un-rewritten tail of the Back-for-Seconds instead shape: an optional
