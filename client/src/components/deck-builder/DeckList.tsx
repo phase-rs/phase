@@ -157,6 +157,61 @@ function CommanderRow({
   );
 }
 
+interface CompanionRowProps {
+  name: string;
+  unsupported?: UnsupportedCard;
+  scryfallId?: string;
+  onCardHover?: CardHoverHandler;
+  onRemoveCompanion?: () => void;
+}
+
+/** Pinned companion row (CR 702.139a — outside the starting deck). Owns its
+ *  expand state so unsupported companions keep the same reason marker and
+ *  panel as main-deck and commander rows. */
+function CompanionRow({
+  name,
+  unsupported,
+  scryfallId,
+  onCardHover,
+  onRemoveCompanion,
+}: CompanionRowProps) {
+  const { t } = useTranslation("deck-builder");
+  const [expanded, setExpanded] = useState(false);
+  const hoverInfo = { name, scryfallId };
+  return (
+    <div data-card-name={name.toLowerCase()} data-companion-row="">
+      <div className="group flex items-center justify-between py-0.5 text-sm">
+        <span
+          className={`text-blue-50 ${onCardHover ? "cursor-pointer" : ""}`}
+          onClick={() => onCardHover?.(hoverInfo)}
+          {...mouseHoverPreview(onCardHover, hoverInfo)}
+        >
+          {name}
+          {unsupported && (
+            <UnsupportedExpandButton
+              unsupported={unsupported}
+              expanded={expanded}
+              onToggle={() => setExpanded((value) => !value)}
+            />
+          )}
+        </span>
+        {onRemoveCompanion && (
+          <button
+            type="button"
+            onClick={onRemoveCompanion}
+            className="ml-2 h-9 w-9 rounded text-red-400 hover:bg-red-900/40 lg:h-7 lg:w-7"
+            aria-label={t("deckList.removeCompanion", { name })}
+            title={t("deckList.removeCompanion", { name })}
+          >
+            -
+          </button>
+        )}
+      </div>
+      {expanded && unsupported && <UnsupportedReasonPanel unsupported={unsupported} />}
+    </div>
+  );
+}
+
 
 export function DeckList({
   deck,
@@ -379,28 +434,13 @@ export function DeckList({
             <span aria-hidden="true">◆</span>
             {t("deckList.companionHeading")}
           </div>
-          <div data-card-name={companion.toLowerCase()} data-companion-row="">
-            <div className="group flex items-center justify-between py-0.5 text-sm">
-              <span
-                className={`text-blue-50 ${onCardHover ? "cursor-pointer" : ""}`}
-                onClick={() => onCardHover?.({ name: companion, scryfallId: cardDataCache.get(companion)?.id })}
-                {...mouseHoverPreview(onCardHover, { name: companion, scryfallId: cardDataCache.get(companion)?.id })}
-              >
-                {companion}
-              </span>
-              {onRemoveCompanion && (
-                <button
-                  type="button"
-                  onClick={onRemoveCompanion}
-                  className="ml-2 h-9 w-9 rounded text-red-400 hover:bg-red-900/40 lg:h-7 lg:w-7"
-                  aria-label={t("deckList.removeCompanion", { name: companion })}
-                  title={t("deckList.removeCompanion", { name: companion })}
-                >
-                  -
-                </button>
-              )}
-            </div>
-          </div>
+          <CompanionRow
+            name={companion}
+            unsupported={unsupportedMap.get(companion)}
+            scryfallId={cardDataCache.get(companion)?.id}
+            onCardHover={onCardHover}
+            onRemoveCompanion={onRemoveCompanion}
+          />
         </div>
       )}
 

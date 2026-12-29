@@ -378,6 +378,35 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
     expect(result.current.deck.sideboard).toEqual([lurrus]);
   });
 
+  it("refuses swapping in a main-deck companion when returning the current companion to main breaks its condition", async () => {
+    const { result } = setup();
+    const korvold = "Korvold, Fae-Cursed King";
+    const umori = { count: 1, name: "Umori, the Collector" };
+    const obosh = { count: 1, name: "Obosh, the Preypiercer" };
+    // Answer from the submitted `main_deck` just like the engine's `companion_candidates`:
+    // Obosh rejects Umori (MV 4) once Umori returns to main; Umori alone stays legal.
+    companionQuery.mockImplementation(async (request?: { main_deck?: string[]; companion?: string[] }) => {
+      const mainNames = request?.main_deck ?? [];
+      if (mainNames.includes(umori.name)) {
+        return request?.companion?.includes(umori.name) ? [umori.name] : [];
+      }
+      return [obosh.name];
+    });
+    act(() => result.current.handleImport({
+      main: [{ count: 1, name: korvold }, obosh],
+      sideboard: [],
+      commander: [korvold],
+      companion: umori.name,
+    }));
+    await waitFor(() => expect(result.current.companionCandidateNames).toEqual([obosh.name]));
+    // Returning Umori (MV 4) to main breaks Obosh's odd-mana-value condition (CR 702.139a).
+    expect(result.current.isCompanionEligible(obosh.name, "main")).toBe(false);
+
+    await act(async () => result.current.handleSetAsCompanion(obosh, "main"));
+    expect(result.current.deck.companion).toBe(umori.name);
+    expect(result.current.deck.main).toEqual([{ count: 1, name: korvold }, obosh]);
+  });
+
   it("decrements the main-deck copy count rather than removing every copy", async () => {
     const { result } = setup();
     await withMain(result, [{ count: 3, name: LEGEND }]);

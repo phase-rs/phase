@@ -2995,33 +2995,10 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
-/// Strip a single trailing parenthetical reminder clause (e.g.
-/// `"(If this card is your chosen companion, ...)"`) so companion condition
-/// grammars can match with `all_consuming`.
-fn strip_trailing_reminder(text: &str) -> &str {
-    let trimmed = text.trim_end();
-    let Some(without_close) = trimmed.strip_suffix(')') else {
-        return trimmed;
-    };
-    let mut depth = 1usize;
-    for (idx, ch) in without_close.char_indices().rev() {
-        match ch {
-            ')' => depth += 1,
-            '(' => {
-                depth -= 1;
-                if depth == 0 {
-                    return without_close[..idx].trim_end();
-                }
-            }
-            _ => {}
-        }
-    }
-    trimmed
-}
-
 /// CR 702.139: Parse a companion condition string from Oracle text into a typed enum.
+/// Callers (`oracle_keyword.rs`) strip reminder text before reaching this function.
 fn parse_companion_condition(text: &str) -> Option<CompanionCondition> {
-    let lower = strip_trailing_reminder(text).to_lowercase();
+    let lower = text.to_lowercase();
     let (condition, ()) = companion_condition_lead(&lower).ok()?;
     parse_companion_condition_body(condition)
 }
@@ -3081,7 +3058,7 @@ fn parse_companion_condition_body(condition: &str) -> Option<CompanionCondition>
                 CompanionCondition::NoRepeatedManaSymbols,
                 terminated(
                     tag("no card in your starting deck has more than one of the same mana symbol"),
-                    opt(alt((tag(" in its mana cost"), tag(" in its cost")))),
+                    opt(tag(" in its mana cost")),
                 ),
             ),
         )),
@@ -5056,10 +5033,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_companion_condition_covers_all_printed_forms_and_rejects_unknown() {
+    fn parse_companion_condition_covers_the_ten_modeled_conditions() {
         let cases = [
             (
-                "Companion — Your starting deck contains only cards with even mana values. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)",
+                "Companion — Your starting deck contains only cards with even mana values.",
                 CompanionCondition::EvenManaValues,
             ),
             (
@@ -5069,10 +5046,6 @@ mod tests {
             (
                 "Companion — Your starting deck contains only cards with mana value 3 or greater and land cards.",
                 CompanionCondition::MinManaValue(3),
-            ),
-            (
-                "Companion — Your starting deck contains only cards with mana value 4 or greater and land cards.",
-                CompanionCondition::MinManaValue(4),
             ),
             (
                 "Companion — Each permanent card in your starting deck has mana value 2 or less.",
@@ -5099,7 +5072,7 @@ mod tests {
                 CompanionCondition::MinDeckSizeOver(20),
             ),
             (
-                "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)",
+                "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card.",
                 CompanionCondition::CreatureTypeRestriction(vec![
                     "Cat".to_owned(),
                     "Elemental".to_owned(),
@@ -5113,8 +5086,14 @@ mod tests {
             let text = raw.strip_prefix("Companion").unwrap();
             assert_eq!(parse_companion_condition(text), Some(expected), "{raw}");
         }
+        // Printed unknown condition (Treizeci, Sun of Serra).
+        assert_eq!(
+            parse_companion_condition(" — Your starting deck contains only nostalgic cards."),
+            None
+        );
+        // Synthetic malformed tails: no printed card carries these clauses.
+        // Nearest printed cards: Lutri, the Spellchaser and Gyruda, Doom of Depths.
         for rejected in [
-            " — Some future unrecognized deckbuilding rule.",
             " — Each nonland card in your starting deck has a different name and you lose the game.",
             " — Your starting deck contains only cards with even mana values and no lands.",
             " — — Each nonland card in your starting deck has a different name.",

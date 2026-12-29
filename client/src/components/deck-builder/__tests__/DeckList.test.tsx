@@ -659,3 +659,48 @@ it("renders the pinned companion section and lets eligible main/sideboard rows p
   fireEvent.click(screen.getByRole("button", { name: `Make ${kaheera.name} the companion` }));
   expect(onSetAsCompanion).toHaveBeenCalledWith(kaheera, "sideboard");
 });
+
+it("shows the unsupported reason control on a pinned companion listed in unsupported_cards", () => {
+  const jegantha = "Jegantha, the Wellspring";
+  const reason = "This mana can't be spent to pay generic mana costs.";
+  render(
+    <DeckList
+      deck={emptyDeck}
+      companion={jegantha}
+      onRemoveCompanion={vi.fn()}
+      compatibility={{
+        standard: { compatible: true, reasons: [] },
+        commander: { compatible: true, reasons: [] },
+        bo3_ready: true,
+        unknown_cards: [],
+        selected_format_reasons: [],
+        color_identity: [],
+        color_distribution: [],
+        coverage: {
+          total_unique: 1,
+          supported_unique: 0,
+          unsupported_cards: [
+            {
+              name: jegantha,
+              gaps: ["Misparse:missing_effect"],
+              gap_details: [{ handler: "Misparse:missing_effect", source_text: reason }],
+              entry_names: [jegantha],
+            },
+          ],
+        },
+      }}
+      onRemoveCard={vi.fn()}
+      onIncrementCard={vi.fn()}
+      canIncrementCard={() => true}
+      onMoveCard={vi.fn()}
+      onImport={vi.fn()}
+      cardDataCache={new Map()}
+      groupMode="type"
+    />,
+  );
+  const companionRow = document.querySelector<HTMLElement>("[data-companion-row]");
+  expect(companionRow).not.toBeNull();
+  const expand = within(companionRow!).getByRole("button", { name: /expand details/i });
+  fireEvent.click(expand);
+  expect(within(companionRow!).getByText(reason)).toBeInTheDocument();
+});
