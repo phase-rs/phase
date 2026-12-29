@@ -396,7 +396,7 @@ pub struct CardFace {
 ///
 /// Stored on `BackFaceData` so the engine can distinguish Modal DFCs
 /// (which allow face-choice per CR 712.9) from Transform DFCs at runtime.
-/// Intentionally separate from `database::synthesis::LayoutKind` which is a
+/// Intentionally separate from `phase_parser::mtgjson::LayoutKind` which is a
 /// build-pipeline type without serialization derives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayoutKind {

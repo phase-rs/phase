@@ -6,7 +6,7 @@ use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
 use engine::game::players;
 use engine::game::restrictions::spell_confined_to_sorcery_timing;
-use engine::game::stack::stack_object_controller;
+use engine::game::stack::{spell_is_exiled_on_leaving_stack, stack_object_controller};
 use engine::game::static_abilities::static_kind_in_force;
 use engine::types::ability::{
     is_mana_ability, AbilityDefinition, Effect, QuantityExpr, ResolvedAbility,
@@ -608,7 +608,7 @@ impl<'a> CounterForecast<'a> {
         else {
             return false;
         };
-        !casting_variant.exiles_when_leaving_stack_for_any_reason()
+        !spell_is_exiled_on_leaving_stack(self.state, entry.id, *casting_variant)
             && self.state.objects.get(&entry.id).is_some_and(|spell| {
                 spell.is_represented_by_a_card()
                     && !players::is_opponent(self.state, self.ai, spell.owner)
@@ -4106,6 +4106,43 @@ mod tests {
             targets[&rival] > targets[&wurm],
             "resolving the Wurm beats taking it back: {targets:?}"
         );
+    }
+
+    /// CR 702.127a: Feed (Mouth // Feed) escaped with Underworld Breach was cast from
+    /// a graveyard, so Remand can't return it. Its casting variant doesn't say so; the
+    /// cast facts are seeded because the scenario has no split card.
+    #[test]
+    fn remand_does_not_take_back_a_spell_that_is_exiled_instead() {
+        for from_graveyard in [false, true] {
+            let mut scenario = free_for_all(2);
+            let feed = scenario
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    "Feed",
+                    false,
+                    "Draw a card for each creature you control with power 3 or greater.",
+                )
+                .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{3}{G}"))
+                .id();
+            let rival = instant(&mut scenario, P1, "Counterspell", "{U}{U}", COUNTERSPELL);
+            let remand = instant(&mut scenario, P0, "Remand", "{1}{U}", REMAND);
+            let mut runner = fight_runner(scenario);
+            cast_onto(&mut runner, P0, feed, None);
+            cast_onto(&mut runner, P1, rival, Some(feed));
+            if from_graveyard {
+                let state = runner.state_mut();
+                let spell = state.objects.get_mut(&feed).expect("Feed");
+                spell.base_keywords = vec![Keyword::Aftermath];
+                spell.keywords = vec![Keyword::Aftermath];
+                spell.cast_from_zone = Some(Zone::Graveyard);
+                let entry = state.stack.iter_mut().find(|entry| entry.id == feed);
+                let ability = entry.and_then(StackEntry::ability_mut).expect("Feed");
+                ability.context.cast_from_zone = Some(Zone::Graveyard);
+            }
+            let targets = counter_target_scores(&mut runner, P0, remand);
+            assert!(targets[&rival] > 0.0, "reach guard: {targets:?}");
+            assert_eq!(targets[&feed] > 0.0, !from_graveyard, "{targets:?}");
+        }
     }
 
     #[test]
