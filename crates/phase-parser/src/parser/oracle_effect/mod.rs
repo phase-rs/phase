@@ -20202,6 +20202,26 @@ fn parse_reveal_until_passive_prefix(
     parse_reveal_cards_from_library_until(input)
 }
 
+// CR 701.20a + CR 608.2c: keep comma-separated types, adjectives and card
+// phrases together. The next instruction must consume the entire remainder.
+fn active_reveal_filter_span(input: &str) -> OracleResult<'_, &str> {
+    let component = || nom::bytes::complete::is_not::<_, _, OracleError<'_>>(",");
+    recognize((
+        component(),
+        nom::multi::many0_count((
+            tag(", "),
+            peek((
+                opt(tag("or ")),
+                opt(nom_primitives::parse_article),
+                opt(tag("non")),
+                nom_target::parse_type_filter_word,
+            )),
+            component(),
+        )),
+    ))
+    .parse(input)
+}
+
 fn parse_reveal_until_active_filter_text(input: &str) -> OracleResult<'_, &str> {
     // Each arm is individually `all_consuming` so that when a leading `take_until`
     // arm leaves a remainder (the filter is a disjunctive list with MORE THAN ONE
@@ -20214,11 +20234,6 @@ fn parse_reveal_until_active_filter_text(input: &str) -> OracleResult<'_, &str> 
     // form) is tried before singular " card" so "permanent cards" strips the full
     // noun, not "permanent" + a stray "s".
     alt((
-        // CR 701.20a + CR 608.2c: chained continuation after the until-filter
-        // ("…creature card that shares a creature type with it, then you may…"
-        // — Heirloom Blade). Stop before ", then" so the shares-type tail
-        // reaches `build_reveal_until_filter` intact.
-        terminated(take_until(", then"), tag(", then")),
         all_consuming(terminated(
             take_until(" cards"),
             (tag(" cards"), opt(tag("."))),
@@ -20537,7 +20552,16 @@ fn try_parse_reveal_until(tp: TextPair, player: TargetFilter) -> Option<ParsedEf
         let player = reveal_player_for_possessor(player, possessor);
         let rest_lower = &count_tp.lower[count_tp.lower.len() - rest_orig.len()..];
         let (after_count_lower, raw_count) = parse_reveal_until_count(rest_lower).ok()?;
-        let (_, filter_text) = parse_reveal_until_active_filter_text(after_count_lower).ok()?;
+        let (tail, span) = active_reveal_filter_span(after_count_lower).ok()?;
+        let (_, filter_text) = parse_reveal_until_active_filter_text(span).ok()?;
+        let Ok((_, kept)) =
+            all_consuming(opt(sequence::parse_inline_reveal_until_kept)).parse(tail)
+        else {
+            return Some(parsed_clause(Effect::unimplemented(
+                "unconsumed_reveal_until_tail",
+                tp.original,
+            )));
+        };
         let filter = build_reveal_until_filter(filter_text);
         // CR 107.3c: fail honestly instead of fabricating a raw-text placeholder.
         // `try_parse_reveal_until` takes no `ParseContext`, so there is no
@@ -20546,7 +20570,7 @@ fn try_parse_reveal_until(tp: TextPair, player: TargetFilter) -> Option<ParsedEf
             raw_count,
             WhereXBinding::bare(where_x_expression.as_deref()),
         )?;
-        return Some(parsed_clause(Effect::RevealUntil {
+        let mut effect = Effect::RevealUntil {
             player,
             filter,
             count,
@@ -20563,7 +20587,11 @@ fn try_parse_reveal_until(tp: TextPair, player: TargetFilter) -> Option<ParsedEf
             kept_optional_to: None,
             enters_under: None,
             kept_destination_if: None,
-        }));
+        };
+        if let Some(kept) = kept {
+            sequence::apply_reveal_until_kept(&mut effect, kept);
+        }
+        return Some(parsed_clause(effect));
     }
 
     // CR 701.20a: Passive-voice form — "…until a/an <filter> [card] is revealed
@@ -24291,6 +24319,7 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
     if let Some(effect) = token_effect {
         let effect = match effect {
             Effect::Token {
+                attack_requirement,
                 name,
                 power,
                 toughness,
@@ -24345,6 +24374,7 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
                     scoped_count
                 };
                 Effect::Token {
+                    attack_requirement,
                     name,
                     power,
                     toughness,
@@ -60237,12 +60267,13 @@ fn parse_effect_chain_ir_body(
         // from that player's graveyard") is owned by the per-opponent target
         // fan-out and a non-possessive "that player" is owned by the
         // token-destination / defender binders, so neither is claimed here.
-        if matches!(
-            repeat_for.as_ref().map(RepeatCount::count),
+        let clause_player_iteration = match repeat_for.as_ref().map(RepeatCount::count) {
             Some(QuantityExpr::Ref {
-                qty: QuantityRef::PlayerCount { .. }
-            })
-        ) && {
+                qty: QuantityRef::PlayerCount { filter },
+            }) => Some(filter.clone()),
+            _ => None,
+        };
+        if clause_player_iteration.is_some() && {
             let body_lower = text.to_lowercase();
             nom_primitives::scan_contains(&body_lower, "that player's ")
                 && !nom_primitives::scan_contains(&body_lower, "target ")
@@ -60928,6 +60959,7 @@ fn parse_effect_chain_ir_body(
             current_ability_index: ctx.current_ability_index,
             actor: chunk_actor,
             clause_player_scope: player_scope.clone(),
+            clause_player_iteration,
             clause_opponent_may_scope: opponent_may_scope,
             // CR 109.4 + CR 115.1 + CR 506.2: propagate relative-player scope
             // from the trigger condition so "that player controls" inside any
@@ -72685,6 +72717,7 @@ mod iteration_destination_rebinding_tests {
 
     fn token_naming(attack_destination: TokenAttackDestination) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             name: "Goblin".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -72881,6 +72914,7 @@ mod attack_anaphor_placeholder_rebind_tests {
 
     fn token_naming(attack_destination: TokenAttackDestination) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             name: "Glimmer".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),

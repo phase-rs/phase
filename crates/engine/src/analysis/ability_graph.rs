@@ -943,14 +943,21 @@ fn project_mana_production(p: &ManaProduction) -> (Vec<(ManaType, i64)>, AxisMag
 /// onto the battlefield consults this rather than listing members, so a member added here reaches
 /// the projection. CR 701.36b: populate is not a member, because whether it mints depends
 /// on the creature tokens its controller holds at resolution, which the effect does not carry.
-pub(crate) fn resolution_token_mint(effect: &Effect) -> Option<&QuantityExpr> {
-    static ONE: QuantityExpr = QuantityExpr::Fixed { value: 1 };
+pub(crate) fn resolution_token_mint(effect: &Effect) -> Option<QuantityExpr> {
     match effect {
+        Effect::Token {
+            count,
+            attack_requirement: Some(req),
+            ..
+        } => {
+            // Two dynamic factors still seed an unbounded axis.
+            Some(req.total_count(count).unwrap_or_else(|| req.player_count()))
+        }
         Effect::Token { count, .. }
         | Effect::CopyTokenOf { count, .. }
-        | Effect::CreateTokenCopyFromPool { count, .. } => Some(count),
+        | Effect::CreateTokenCopyFromPool { count, .. } => Some(count.clone()),
         // CR 701.16a: investigate creates one Clue token.
-        Effect::Investigate => Some(&ONE),
+        Effect::Investigate => Some(QuantityExpr::Fixed { value: 1 }),
         _ => None,
     }
 }
@@ -996,7 +1003,7 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
             (effect, count)
         });
         for (member, count) in std::iter::once((effect, count)).chain(additional_mints) {
-            let (a, mag) = count_seed(count);
+            let (a, mag) = count_seed(&count);
             b.add_tokens(a, mag);
             b.add_etb(a, mag, &mint_subject(member, scope));
             for ability in minted_mana_abilities(member) {
@@ -4462,6 +4469,7 @@ mod tests {
     }
     fn token(count: QuantityExpr) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Servo".into(),
             power: PtValue::Fixed(1),
@@ -4606,6 +4614,33 @@ mod tests {
         assert!(np.produces.contains(&AxisKey::Etb));
     }
 
+    #[test]
+    fn distributed_mint_projects_the_player_multiplier() {
+        use crate::types::ability::{Duration, TokenAttackRequirement};
+        let mut mint = token(fixed(2));
+        let Effect::Token {
+            attack_requirement, ..
+        } = &mut mint
+        else {
+            unreachable!()
+        };
+        *attack_requirement = Some(TokenAttackRequirement {
+            defenders: PlayerFilter::Opponent,
+            duration: Duration::UntilEndOfTurn,
+        });
+        let total = resolution_token_mint(&mint).unwrap();
+        assert_eq!(
+            total,
+            QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::PlayerCount {
+                    filter: PlayerFilter::Opponent
+                },
+            }
+            .scaled_by(2)
+        );
+        assert_eq!(count_seed(&total), (1, AxisMagnitude::Unbounded));
+    }
+
     /// `[authority, projection seeds tokens]` for `effect`.
     fn token_family_readers(effect: &Effect) -> [bool; 2] {
         let projection_seeds_tokens = matches!(
@@ -4649,7 +4684,7 @@ mod tests {
         for effect in &members {
             let name: &'static str = effect.into();
             let count = resolution_token_mint(effect).expect("a member answers with its count");
-            let (amount, magnitude) = count_seed(count);
+            let (amount, magnitude) = count_seed(&count);
             let Projection::Modeled {
                 vector, magnitudes, ..
             } = effect_projection(effect, &NodeScope::default())
@@ -4676,7 +4711,7 @@ mod tests {
             assert_eq!(token_family_readers(effect), [true; 2], "{name}");
         }
         // CR 701.16a: investigate creates one Clue token.
-        assert_eq!(resolution_token_mint(&Effect::Investigate), Some(&fixed(1)));
+        assert_eq!(resolution_token_mint(&Effect::Investigate), Some(fixed(1)));
 
         // CR 701.36b: whether populate mints depends on a creature token its controller holds at
         // resolution, which the effect does not carry.

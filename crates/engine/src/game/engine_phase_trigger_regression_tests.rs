@@ -3462,6 +3462,7 @@ fn choose_one_of_controller_token_branch_ignores_faced_opponent() {
     let token_branch = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "b_3_3_a_dalek_menace".to_string(),
             power: crate::types::ability::PtValue::Fixed(0),

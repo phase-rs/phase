@@ -921,6 +921,28 @@ fn drain_pending_counter_additions_inner(state: &mut GameState, events: &mut Vec
                         return;
                     }
                     post_actions.remove(0);
+                    // CR 608.2c: the rest of a token event owes this completion's
+                    // terminal event, so a further pause parks both together, below
+                    // the choice the pause raised.
+                    let action = match action {
+                        PendingCounterPostAction::ContinueTokenEventDelivery { delivery }
+                            if kind == EffectKind::Token
+                                && source_id == delivery.source_id
+                                && post_actions.is_empty()
+                                && player_action.is_none() =>
+                        {
+                            if !super::token::continue_token_event_delivery(
+                                state,
+                                *delivery,
+                                resolution_event,
+                                events,
+                            ) {
+                                return;
+                            }
+                            continue;
+                        }
+                        action => action,
+                    };
                     if !apply_pending_counter_post_action(state, action, events) {
                         merge_pending_counter_completion_after_nested_pause(
                             state,
@@ -1207,6 +1229,7 @@ fn apply_pending_counter_post_action(
             true
         }
         PendingCounterPostAction::FinalizeTokenEntry {
+            required_attack,
             object_id,
             name,
             attach_to,
@@ -1231,6 +1254,8 @@ fn apply_pending_counter_post_action(
                     }
                 }
             }
+            super::token::install_required_attack(state, object_id, required_attack.as_ref());
+
             // CR 400.7 + CR 608.2i + CR 603.2c: route the record and the entry pair through the
             // single `from: None → Battlefield` authority so the emitted `ZoneChanged` carries
             // this turn's real zone-change index. The authority calls `record_battlefield_entry`
@@ -1308,9 +1333,15 @@ fn apply_pending_counter_post_action(
         // batches still to deliver after the one that paused — and the single
         // publication of its created referent.
         PendingCounterPostAction::ContinueTokenEventDelivery { delivery } => {
-            super::token::continue_token_event_delivery(state, *delivery, events)
+            super::token::continue_token_event_delivery(
+                state,
+                *delivery,
+                PendingEffectResolutionEvent::Suppress,
+                events,
+            )
         }
         PendingCounterPostAction::FinalizeCopyTokenEntry {
+            required_attack,
             object_id,
             name,
             enters_attacking,
@@ -1350,6 +1381,7 @@ fn apply_pending_counter_post_action(
             if blocking_choice == crate::types::proposed_event::TokenBlockingChoice::Pinned {
                 super::token::place_token_blocking(state, object_id, blocking_attacker, events);
             }
+            super::token::install_required_attack(state, object_id, required_attack.as_ref());
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
@@ -1400,6 +1432,7 @@ fn apply_pending_counter_post_action(
             )
         }
         PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+            required_attack,
             object_id,
             name,
             enters_attacking,
@@ -1413,6 +1446,7 @@ fn apply_pending_counter_post_action(
             donor,
         } => super::token_copy::apply_remaining_token_modifications_after_counter_pause(
             state,
+            required_attack,
             object_id,
             name,
             enters_attacking,
@@ -10929,6 +10963,7 @@ mod tests {
             );
             let liminal_entry =
                 |entry_events| PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
+                    required_attack: None,
                     blocking_attacker: None,
                     blocking_choice: Default::default(),
                     object_id,
@@ -10946,6 +10981,7 @@ mod tests {
                 };
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
+                    required_attack: None,
                     blocking_attacker: None,
                     blocking_choice: Default::default(),
                     object_id,
@@ -10956,6 +10992,7 @@ mod tests {
                     controller: PlayerId(0),
                 },
                 Route::FinalizeTokenEntry => PendingCounterPostAction::FinalizeTokenEntry {
+                    required_attack: None,
                     object_id,
                     name: "Saproling".to_string(),
                     attach_to: None,
@@ -10968,6 +11005,7 @@ mod tests {
                 // without needing an `, except` body.
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                        required_attack: None,
                         blocking_attacker: None,
                         blocking_choice: Default::default(),
                         object_id,
@@ -11286,6 +11324,7 @@ mod tests {
             );
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
+                    required_attack: None,
                     blocking_attacker: None,
                     blocking_choice: Default::default(),
                     object_id,
@@ -11297,6 +11336,7 @@ mod tests {
                 },
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                        required_attack: None,
                         blocking_attacker: None,
                         blocking_choice: Default::default(),
                         object_id,
