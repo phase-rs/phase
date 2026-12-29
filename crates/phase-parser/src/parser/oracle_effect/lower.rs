@@ -8089,7 +8089,8 @@ fn copy_population_matches(qty: &QuantityExpr, noun: &TypeFilter) -> bool {
 
 /// CR 707.10d: Drop a trailing "Each copy targets a different one of those
 /// [nouns]" rider when the copy instruction before it is made for each of those
-/// objects. Any other rider stays in the text, so it stays visible as a gap.
+/// objects. Any other rider stays in the text; [`copy_rider_matches_previous`]
+/// then decides whether the split sentence is dropped or stays visible as a gap.
 pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> &str {
     let lower = text.to_ascii_lowercase();
     let Some((start, noun, _)) =
@@ -8137,6 +8138,8 @@ fn filter_has_could_be_targeted_by_triggering_spell(filter: &TargetFilter) -> bo
 
 /// CR 707.10d: True when a clause is only the rider (left over after sentence
 /// splitting) and the copy instruction before it is made for each of its objects.
+/// A creature rider after a copy instruction with no parsed population
+/// (Mirrorwing Dragon) also matches, so it is dropped without a visible gap.
 pub(super) fn copy_rider_matches_previous(lower: &str, previous: Option<&ClauseIr>) -> bool {
     let Ok((_, noun)) = copy_rider_noun(lower.trim()) else {
         return false;
