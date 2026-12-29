@@ -10391,6 +10391,25 @@ fn resolve_optional_effect_decision_step(
             depth,
         );
     }
+    // CR 118.3 + CR 122.1 + CR 608.2d + CR 800.4a: a counter-bearing permanent
+    // can leave with its owner while the choice is open; recheck before recording
+    // acceptance so an unaffordable removal resolves as declined rather than
+    // partially paying.
+    if choice == AutoMayChoice::Accept
+        && ability.optional
+        && matches!(&ability.effect, Effect::RemoveCounter { .. })
+    {
+        let effective = hydrate_event_context_targets(state, &ability);
+        if counters::remove_counter_optional_is_infeasible(state, effective.as_ref()) {
+            return resolve_optional_effect_decision_step(
+                state,
+                ability,
+                AutoMayChoice::Decline,
+                events,
+                depth,
+            );
+        }
+    }
     // CR 608.2d + CR 118.12 + CR 800.4a: a recipient can leave with its
     // owner while the offer is open. Decline before recording acceptance.
     if choice == AutoMayChoice::Accept
@@ -24850,12 +24869,15 @@ fn optional_instruction_is_infeasible(
                 target_condition.as_ref(),
             )
         }),
-        // CR 122.1: "you may remove a <kind> counter from <object>. If you do, X"
-        // with zero matching counters cannot be performed — removing a counter
-        // that isn't there does nothing, so the up-front prompt (and its
-        // `OptionalEffectPerformed` rider) must be suppressed (Sun Droplet #4776).
+        // CR 118.3 + CR 122.1 + CR 608.2d: "you may remove N <kind> counters
+        // from <object>. If you do, X" without enough matching counters cannot
+        // be performed — suppress the up-front prompt (and its
+        // `OptionalEffectPerformed` rider) (Sun Droplet #4776, Magnanimous
+        // Magistrate #9620). Hydrate event-context targets first so anaphoric
+        // targets and quantities read the same context as resolution.
         Effect::RemoveCounter { .. } => {
-            counters::remove_counter_optional_is_infeasible(state, ability)
+            let effective = hydrate_event_context_targets(state, ability);
+            counters::remove_counter_optional_is_infeasible(state, effective.as_ref())
         }
         // CR 122.5 + CR 608.2d: hydrate event-context targets before asking the
         // move resolver's feasibility authority, exactly as resolution does.
@@ -35535,6 +35557,11 @@ fn resolve_chain_body(
             | Effect::Bounce { .. }
             | Effect::PutSticker { .. }
             | Effect::MoveCounters { .. }
+            // CR 118.3 + CR 118.12 + CR 608.2d: an optional counter removal that
+            // cannot be paid in full is a declined option — falling through to
+            // `resolve_remove` would strip the short counter pool on a cost
+            // never paid in full (Magnanimous Magistrate #9620, Verazol, Nazar).
+            | Effect::RemoveCounter { .. }
             | Effect::Transform {
                 target: TargetFilter::SelfRef,
                 ..

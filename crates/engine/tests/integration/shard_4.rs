@@ -404,6 +404,7 @@ mod madame_null_integration;
 mod madrush_cyclops_haste_grant;
 mod maestros_ascendancy_permission_destination;
 mod magmatic_scorchwing_intervening_if;
+mod magnanimous_magistrate;
 mod magnetic_mountain_choose_and_pay;
 mod magnificent_end_tapped_target_cost;
 mod magus_of_the_abyss_scoped_chooser;

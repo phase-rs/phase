@@ -3203,7 +3203,7 @@ fn v12_disa_singular_exclusion_preserves_complete_subject() {
             trigger.execute.as_ref().unwrap().effect.as_ref(),
             Effect::ChangeZone {
                 destination: Zone::Battlefield,
-                target: TargetFilter::ParentTarget,
+                target: TargetFilter::TriggeringSource,
                 ..
             }
         ),
