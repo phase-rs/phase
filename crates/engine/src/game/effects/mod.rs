@@ -1547,10 +1547,15 @@ fn rebind_child_to_forwarded_objects(
             // original source no longer describes this child. Re-stamp it from
             // the forwarded object's current incarnation so the rebound
             // child's SelfRef points at that object, not a stale epoch.
+            // The announcement capture names the original source too, and
+            // readers prefer it to the stamp, so clear it. Only this node is
+            // rebound: its continuations keep the original source and both of
+            // that source's captures.
             child.source_incarnation = state
                 .objects
                 .get(&rebound_source)
                 .map(|object| object.incarnation);
+            child.announced_source_incarnation = None;
         }
     }
     if let Effect::Attach {
@@ -59818,6 +59823,64 @@ mod tests {
             assert!(has_forwarded_test_grant(&state, returned, Keyword::Haste));
             assert!(!has_forwarded_test_grant(&state, other, Keyword::Haste));
         }
+    }
+
+    /// CR 400.7 + CR 608.2c: a child rebound to the forwarded object names that
+    /// object's incarnation, not the one its original source was announced with.
+    /// Its continuation, and a primary SelfRef child, are not rebound and keep the
+    /// original source with both captures.
+    #[test]
+    fn rebound_child_drops_the_original_sources_announced_incarnation() {
+        let (mut state, source, returned, _) = forwarded_test_objects();
+        crate::game::zones::move_to_zone(&mut state, returned, Zone::Battlefield, &mut Vec::new());
+        let returned_incarnation = state.objects[&returned].incarnation;
+        let source_incarnation = state.objects[&source].incarnation;
+        assert_ne!(returned_incarnation, source_incarnation);
+        let destroy = |target| {
+            ResolvedAbility::new(
+                Effect::Destroy {
+                    target,
+                    cant_regenerate: false,
+                },
+                vec![],
+                source,
+                PlayerId(0),
+            )
+        };
+        let captures = |ability: &ResolvedAbility| {
+            (
+                ability.source_id,
+                ability.source_incarnation,
+                ability.announced_source_incarnation,
+            )
+        };
+        let original = (source, Some(source_incarnation), Some(source_incarnation));
+
+        let mut child =
+            destroy(TargetFilter::ParentTarget).sub_ability(destroy(TargetFilter::ParentTarget));
+        child.set_source_incarnation_recursive(Some(source_incarnation));
+        child.set_announced_source_incarnation_recursive(Some(source_incarnation));
+        assert_eq!(captures(&child), original);
+        rebind_child_to_forwarded_objects(&state, &mut child, source, &[], &[returned]);
+        assert_eq!(child.source_id, returned);
+        assert_eq!(
+            crate::game::filter::ability_source_incarnation(&state, None, Some(&child), returned),
+            Some(crate::types::identifiers::ObjectIncarnationRef::of(
+                returned,
+                returned_incarnation
+            )),
+        );
+        assert_eq!(
+            captures(&child),
+            (returned, Some(returned_incarnation), None)
+        );
+        assert_eq!(captures(child.sub_ability.as_ref().unwrap()), original);
+
+        let mut self_ref = destroy(TargetFilter::SelfRef);
+        self_ref.set_source_incarnation_recursive(Some(source_incarnation));
+        self_ref.set_announced_source_incarnation_recursive(Some(source_incarnation));
+        rebind_child_to_forwarded_objects(&state, &mut self_ref, source, &[], &[returned]);
+        assert_eq!(captures(&self_ref), original);
     }
 
     #[test]
