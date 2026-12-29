@@ -802,7 +802,9 @@ fn render_net_effect_carrier_census() {
     // `description`, so no RENDER_DESCEND arm.
     // 244: + `Effect::ArrangeLibraryTop` (a `QuantityExpr` count and a `TargetFilter` holder,
     // neither of which reaches a `description`, so no RENDER_DESCEND arm).
-    const EFFECT_VARIANT_PIN: usize = 244;
+    // 245: + `Effect::LoseUnspentMana` (single `TargetFilter`, reaches no `description`, so no
+    // RENDER_DESCEND arm).
+    const EFFECT_VARIANT_PIN: usize = 245;
     /// `(enum header, pinned variant count, the ONE variant the net destructures)`.
     const PAYLOAD_ENUM_PINS: &[(&str, usize, &str)] = &[
         ("pub enum CastingPermission {", 7, "ExileWithAltCost"),

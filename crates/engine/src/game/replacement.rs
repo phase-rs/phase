@@ -10947,6 +10947,7 @@ fn apply_empty_mana_pool_replacement(
     let ProposedEvent::EmptyManaPool {
         player_id,
         mut units,
+        cause,
         mut applied,
     } = proposed
     else {
@@ -10963,6 +10964,7 @@ fn apply_empty_mana_pool_replacement(
             return Ok(ProposedEvent::EmptyManaPool {
                 player_id,
                 units,
+                cause,
                 applied,
             });
         }
@@ -10992,6 +10994,7 @@ fn apply_empty_mana_pool_replacement(
     Ok(ProposedEvent::EmptyManaPool {
         player_id,
         units,
+        cause,
         applied,
     })
 }
@@ -29817,6 +29820,7 @@ mod tests {
                 ProposedEvent::EmptyManaPool {
                     player_id: PlayerId(0),
                     units: Vec::new(),
+                    cause: crate::types::proposed_event::ManaLossCause::StepOrPhaseEnd,
                     applied: HashSet::new(),
                 },
                 Vec::new(),
@@ -31457,6 +31461,7 @@ mod tests {
             proposed: ProposedEvent::EmptyManaPool {
                 player_id: PlayerId(0),
                 units: vec![],
+                cause: crate::types::proposed_event::ManaLossCause::StepOrPhaseEnd,
                 applied: HashSet::new(),
             },
             sacrifice_provenance: None,
@@ -45517,6 +45522,7 @@ mod tests {
                     disposition: UnitDisposition::Drop,
                 },
             ],
+            cause: crate::types::proposed_event::ManaLossCause::StepOrPhaseEnd,
             applied: HashSet::new(),
         };
         assert!(empty_mana_pool_matcher(&with_drop, ObjectId(0), &state));
@@ -45528,6 +45534,7 @@ mod tests {
                 color: ManaType::Green,
                 disposition: UnitDisposition::Recolor(ManaType::Colorless),
             }],
+            cause: crate::types::proposed_event::ManaLossCause::StepOrPhaseEnd,
             applied: HashSet::new(),
         };
         assert!(!empty_mana_pool_matcher(&all_kept, ObjectId(0), &state));
@@ -45580,6 +45587,7 @@ mod tests {
                 color: ManaType::Green,
                 disposition: UnitDisposition::Drop,
             }],
+            cause: crate::types::proposed_event::ManaLossCause::StepOrPhaseEnd,
             applied: HashSet::new(),
         };
         assert!(

@@ -917,6 +917,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
@@ -5512,6 +5513,7 @@ impl ResolvedAbility {
             | Effect::GainEnergy { .. }
             | Effect::GivePlayerCounter { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }

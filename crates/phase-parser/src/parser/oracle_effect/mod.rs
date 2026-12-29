@@ -39125,6 +39125,7 @@ fn lower_subject_predicate_ast_body(
                 );
             }
             inject_subject_into_token_tail(&mut clause, &subject, original_clause);
+            inject_subject_into_elided_mana_loss_tail(&mut clause, &subject, original_clause);
             if let Some(subject_filter) = subject.target.as_ref().or(subject.affected.as_ref()) {
                 sync_player_into_nested_shuffle_sub(&mut clause, subject_filter);
             }
@@ -41637,6 +41638,10 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         Effect::LoseAllPlayerCounters { target } if *target == TargetFilter::Controller => {
             *target = subject_filter;
         }
+        // CR 106.4: "that player loses all unspent mana" — inject subject target
+        Effect::LoseUnspentMana { target } if *target == TargetFilter::Controller => {
+            *target = subject_filter;
+        }
         // CR 115.1: "target player / that player gets an
         // additional …" — the subject names who gets it. A subject no recipient
         // kind names fails closed as an engine limitation rather than granting it
@@ -42045,6 +42050,39 @@ fn inject_subject_into_token_tail(
         }
         inject_subject_target(&mut definition.effect, subject, original_clause);
         next = definition.sub_ability.as_deref_mut();
+    }
+}
+
+/// CR 608.2c: "they tap all lands ... and lose all unspent mana" (Power Sink)
+/// states one subject for both verbs. The compound splitter lowers the second
+/// verb without a subject, which leaves its player at the `Controller` default,
+/// so bind it to the clause's subject here. The conjunct test requires the
+/// subjectless form: "and you lose all unspent mana" keeps its own subject.
+fn inject_subject_into_elided_mana_loss_tail(
+    clause: &mut ParsedEffectClause,
+    subject: &SubjectPhraseAst,
+    original_clause: &str,
+) {
+    let lower = original_clause.to_lowercase();
+    let elides_subject = nom_primitives::scan_at_word_boundaries(&lower, |input| {
+        preceded(tag("and "), imperative::parse_lose_all_unspent_mana).parse(input)
+    })
+    .is_some();
+    if !elides_subject {
+        return;
+    }
+
+    let mut next = clause.sub_ability.as_deref_mut();
+    while let Some(step) = next.filter(|step| step.sub_link == SubAbilityLink::ContinuationStep) {
+        if matches!(
+            step.effect.as_ref(),
+            Effect::LoseUnspentMana {
+                target: TargetFilter::Controller
+            }
+        ) {
+            inject_subject_target(&mut step.effect, subject, original_clause);
+        }
+        next = step.sub_ability.as_deref_mut();
     }
 }
 
@@ -50432,6 +50470,7 @@ pub fn each_target_filter_mut(effect: &mut Effect, f: &mut impl FnMut(&mut Targe
             target: Some(target),
             ..
         } => f(target),
+        Effect::LoseUnspentMana { target } => f(target),
         Effect::GenericEffect {
             target: Some(target),
             ..
@@ -51744,6 +51783,7 @@ fn rebind_event_context_amount_counts(effect: &mut Effect, gate_qty: &QuantityRe
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }

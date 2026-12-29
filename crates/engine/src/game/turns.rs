@@ -21,7 +21,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::{ExtraPhaseId, ExtraTurnId, ObjectId};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
 use crate::types::player::PlayerId;
-use crate::types::proposed_event::{CounterCause, ProposedEvent};
+use crate::types::proposed_event::{CounterCause, ManaLossCause, ProposedEvent};
 use crate::types::statics::{HandSizeModification, StaticMode, StaticModeKind};
 
 use super::combat;
@@ -1124,16 +1124,20 @@ pub(super) enum EmptyManaPoolApplyOutcome {
 }
 
 /// CR 106.4 + CR 703.4q: Apply the final replacement-ordered mana dispositions
-/// as the step or phase ends, then apply one aggregate Yurlok-class life-loss
-/// event for the mana units that were actually removed. Retained or transformed
-/// units are not lost and therefore do not contribute.
+/// of one player's unspent-mana loss, for either [`ManaLossCause`], then apply one
+/// aggregate Yurlok-class life-loss event for the mana units that were actually
+/// removed. Retained or transformed units are not lost and therefore do not
+/// contribute. The format's mana burn applies only as a step or phase ends.
 pub(super) fn apply_empty_mana_pool_event(
     state: &mut GameState,
     event: ProposedEvent,
     events: &mut Vec<GameEvent>,
 ) -> EmptyManaPoolApplyOutcome {
     let ProposedEvent::EmptyManaPool {
-        player_id, units, ..
+        player_id,
+        units,
+        cause,
+        ..
     } = event
     else {
         debug_assert!(false, "expected EmptyManaPool event");
@@ -1147,8 +1151,12 @@ pub(super) fn apply_empty_mana_pool_event(
     // Mana burn is a property of the FORMAT, read from the same resolved rules
     // the deck gate uses, and is deliberately independent of the Yurlok-class
     // query above: a card-granted static and an older rules set are different
-    // reasons to lose life, and neither implies the other.
-    let burns = crate::game::mana_burn::applies(state);
+    // reasons to lose life, and neither implies the other. The rule it models
+    // spoke of a phase ending, so an instruction's loss never burns.
+    let burns = match cause {
+        ManaLossCause::StepOrPhaseEnd => crate::game::mana_burn::applies(state),
+        ManaLossCause::Effect => false,
+    };
     let amount =
         crate::types::mana::apply_empty_mana_pool_decisions(state, player_id, &units, events);
     state.pending_step_end_mana_handlers.clear();
@@ -1509,71 +1517,7 @@ fn drain_pending_phase_transition_segment(
             pool.clear_expired_retention_markers(previous_phase, next_phase_for_retention)
         });
 
-        // Scan active step-end mana handlers for this player. Inlines the
-        // logic previously in `static_abilities::player_step_end_mana_handlers`:
-        // printed statics via `battlefield_active_statics`, then spell-installed
-        // riders via `transient_continuous_effects` keyed on `SpecificPlayer`.
-        let scan_entries = scan_step_end_mana_handlers(state, player_id);
-        state.pending_step_end_mana_handlers = scan_entries;
-
-        // Build per-unit decision payload from the player's surviving pool.
-        //
-        // CR 500.5 + CR 703.4q: expiry-bound units (e.g. Klauth's "you don't
-        // lose this mana as steps and phases end", Firebending's "Until end of
-        // combat..." — CR 702.189a) stay excluded while their duration remains
-        // active. Once it ends, the retention-expiry authority makes them
-        // ordinary `None`-expiry units for this event.
-        //
-        // CR 614.17 + CR 614.17c: "you don't lose this mana …" is a "can't"
-        // effect, not a replacement effect. It prevents the CR 106.4 /
-        // CR 703.4q lose-mana event for the protected units, and per
-        // CR 614.17c, once that event can't happen no other replacement
-        // effect — including a step-end mana handler (Upwelling, Horizon
-        // Stone, Kruphix) — can modify or replace it. So such units must NOT
-        // enter the empty-pool replacement pipeline at all; emitting a `Drop`
-        // decision here would empty the very mana the card promises to keep.
-        // Only `None`-expiry units flow into the pipeline as Drop-disposition
-        // decisions. The `enumerate` runs over the full pool so `pool_index`
-        // stays aligned with the retained expiry units that remain in pool
-        // order (`ManaPool::units`).
-        // CR 500.5: unspent mana empties as a step/phase ends. There are TWO exemptions: the
-        // developer `DebugAction::SetInfiniteMana` toggle (a documented debug departure), and the
-        // Horde advanced-rule infinite mana (`horde::has_horde_infinite_mana`, a standing game
-        // rule derived from the ruleset). A loop-backed ∞-mana axis is NOT exempt — it drains
-        // here and is de-realized in the queue-empty pass below. Gate the keep-override on the
-        // explicit debug marker or the Horde authority, never on "has a Mana axis" (a real loop
-        // sets one too — MEASURED identical footprint). This is the partner of
-        // `mana_payment::refill_infinite_mana`; together they keep an exempt pool full.
-        let keep_for_infinite_mana = super::mana_payment::keeps_infinite_mana(state, player_id);
-        let units: Vec<crate::types::mana::UnitDecision> = state
-            .players
-            .iter()
-            .find(|p| p.id == player_id)
-            .map(|p| {
-                p.mana_pool
-                    .units()
-                    .enumerate()
-                    .filter(|(_, u)| u.expiry.is_none())
-                    .map(|(idx, u)| crate::types::mana::UnitDecision {
-                        pool_index: idx,
-                        color: u.color,
-                        disposition: if keep_for_infinite_mana {
-                            crate::types::mana::UnitDisposition::Keep
-                        } else {
-                            crate::types::mana::UnitDisposition::Drop
-                        },
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let proposed = ProposedEvent::EmptyManaPool {
-            player_id,
-            units,
-            applied: HashSet::new(),
-        };
-
-        match replacement::replace_event(state, proposed, events) {
+        match propose_unspent_mana_loss(state, player_id, ManaLossCause::StepOrPhaseEnd, events) {
             ReplacementResult::Execute(event) => {
                 if apply_empty_mana_pool_event(state, event, events)
                     == EmptyManaPoolApplyOutcome::Deferred
@@ -1612,6 +1556,90 @@ fn drain_pending_phase_transition_segment(
             }
         }
     }
+}
+
+/// CR 106.4 + CR 614.1a + CR 616.1: propose the loss of `player_id`'s unspent mana
+/// through the replacement pipeline, for either cause. Selects the units the loss
+/// takes and the static handlers that apply to it; the caller applies an executed
+/// event with [`apply_empty_mana_pool_event`] and surfaces a `NeedsChoice`.
+pub(super) fn propose_unspent_mana_loss(
+    state: &mut GameState,
+    player_id: PlayerId,
+    cause: ManaLossCause,
+    events: &mut Vec<GameEvent>,
+) -> ReplacementResult {
+    // Scan active step-end mana handlers for this player. Inlines the
+    // logic previously in `static_abilities::player_step_end_mana_handlers`:
+    // printed statics via `battlefield_active_statics`, then spell-installed
+    // riders via `transient_continuous_effects` keyed on `SpecificPlayer`.
+    let scan_entries = scan_step_end_mana_handlers(state, player_id, cause);
+    state.pending_step_end_mana_handlers = scan_entries;
+
+    // Build per-unit decision payload from the player's surviving pool.
+    //
+    // CR 500.5 + CR 703.4q: expiry-bound units (e.g. Klauth's "you don't
+    // lose this mana as steps and phases end", Firebending's "Until end of
+    // combat..." — CR 702.189a) stay excluded while their duration remains
+    // active. Once it ends, the retention-expiry authority makes them
+    // ordinary `None`-expiry units for this event.
+    //
+    // CR 608.2c: those texts protect mana only as steps and phases end, so an
+    // instruction's loss takes every unit.
+    //
+    // CR 614.17 + CR 614.17c: "you don't lose this mana …" is a "can't"
+    // effect, not a replacement effect. It prevents the CR 106.4 /
+    // CR 703.4q lose-mana event for the protected units, and per
+    // CR 614.17c, once that event can't happen no other replacement
+    // effect — including a step-end mana handler (Upwelling, Horizon
+    // Stone, Kruphix) — can modify or replace it. So such units must NOT
+    // enter the empty-pool replacement pipeline at all; emitting a `Drop`
+    // decision here would empty the very mana the card promises to keep.
+    // At a step end only `None`-expiry units flow into the pipeline as
+    // Drop-disposition decisions. The `enumerate` runs over the full pool so `pool_index`
+    // stays aligned with the retained expiry units that remain in pool
+    // order (`ManaPool::units`).
+    // CR 500.5: unspent mana empties as a step/phase ends. There are TWO exemptions: the
+    // developer `DebugAction::SetInfiniteMana` toggle (a documented debug departure), and the
+    // Horde advanced-rule infinite mana (`horde::has_horde_infinite_mana`, a standing game
+    // rule derived from the ruleset). A loop-backed ∞-mana axis is NOT exempt — it drains
+    // here and is de-realized in the drain's queue-empty pass. Gate the keep-override on the
+    // explicit debug marker or the Horde authority, never on "has a Mana axis" (a real loop
+    // sets one too — MEASURED identical footprint). This is the partner of
+    // `mana_payment::refill_infinite_mana`; together they keep an exempt pool full.
+    let keep_for_infinite_mana = super::mana_payment::keeps_infinite_mana(state, player_id);
+    let units: Vec<crate::types::mana::UnitDecision> = state
+        .players
+        .iter()
+        .find(|p| p.id == player_id)
+        .map(|p| {
+            p.mana_pool
+                .units()
+                .enumerate()
+                .filter(|(_, u)| match cause {
+                    ManaLossCause::StepOrPhaseEnd => u.expiry.is_none(),
+                    ManaLossCause::Effect => true,
+                })
+                .map(|(idx, u)| crate::types::mana::UnitDecision {
+                    pool_index: idx,
+                    color: u.color,
+                    disposition: if keep_for_infinite_mana {
+                        crate::types::mana::UnitDisposition::Keep
+                    } else {
+                        crate::types::mana::UnitDisposition::Drop
+                    },
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let proposed = ProposedEvent::EmptyManaPool {
+        player_id,
+        units,
+        cause,
+        applied: HashSet::new(),
+    };
+
+    replacement::replace_event(state, proposed, events)
 }
 
 /// CR 117.3a: the active player receives priority at the beginning of a step or phase only
@@ -1672,13 +1700,25 @@ pub(crate) fn resume_deferred_step_triggers(
 /// `player_id`. Combines printed statics on battlefield permanents and
 /// spell-installed riders via `transient_continuous_effects` keyed on
 /// `SpecificPlayer`. Inlined here (rather than a separate `static_abilities`
-/// helper) because the only consumer is the drain loop above.
+/// helper) because the only consumer is [`propose_unspent_mana_loss`].
+///
+/// The handler's action decides whether it applies to `cause`: `Retain` is
+/// parsed only from "don't lose ... as steps and phases end", `Transform` from
+/// "if you would lose unspent mana", which names no cause.
 fn scan_step_end_mana_handlers(
     state: &GameState,
     player_id: PlayerId,
+    cause: ManaLossCause,
 ) -> Vec<crate::types::game_state::StepEndManaScanEntry> {
     use crate::types::ability::{ContinuousModification, TargetFilter};
     use crate::types::game_state::StepEndManaScanEntry;
+    use crate::types::mana::StepEndManaAction;
+
+    let applies = |action: &StepEndManaAction| match (action, cause) {
+        (StepEndManaAction::Transform(_), _) => true,
+        (StepEndManaAction::Retain, ManaLossCause::StepOrPhaseEnd) => true,
+        (StepEndManaAction::Retain, ManaLossCause::Effect) => false,
+    };
 
     let context = super::static_abilities::StaticCheckContext {
         player_id: Some(player_id),
@@ -1691,6 +1731,9 @@ fn scan_step_end_mana_handlers(
                 let StaticMode::StepEndUnspentMana { filter, action } = &def.mode else {
                     return None;
                 };
+                if !applies(action) {
+                    return None;
+                }
                 if let Some(ref affected) = def.affected {
                     if !super::static_abilities::static_filter_matches(
                         state,
@@ -1737,6 +1780,9 @@ fn scan_step_end_mana_handlers(
                 mode: StaticMode::StepEndUnspentMana { filter, action },
             } = modification
             {
+                if !applies(action) {
+                    continue;
+                }
                 entries.push(StepEndManaScanEntry {
                     source: tce.source_id,
                     controller: tce.controller,

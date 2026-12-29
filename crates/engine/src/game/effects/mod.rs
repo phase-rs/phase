@@ -214,6 +214,7 @@ mod intensify_tests;
 pub mod investigate;
 pub mod learn;
 pub mod life;
+pub mod lose_unspent_mana;
 pub mod mana;
 pub mod manifest;
 pub mod manifest_dread;
@@ -8731,6 +8732,7 @@ fn effect_enters_battlefield(effect: &Effect) -> bool {
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::Discover { .. }
         | Effect::PhysicalContest { .. }
@@ -9398,6 +9400,7 @@ impl MovedObjectsSource {
             | Effect::GainEnergy { .. }
             | Effect::GivePlayerCounter { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
@@ -9888,6 +9891,7 @@ fn effect_may_name_moved_objects(effect: &Effect, source: MovedObjectsSource) ->
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
@@ -10308,6 +10312,7 @@ fn node_with_entry_modifications(
         | Effect::Investigate
         | Effect::Learn
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::LoseLife { .. }
         | Effect::LoseTheGame { .. }
         | Effect::MadnessCast { .. }
@@ -11345,6 +11350,7 @@ fn declined_search_object_operands(ability: &ResolvedAbility) -> Vec<&TargetFilt
         | Effect::Draw { .. }
         | Effect::GainLife { .. }
         | Effect::LoseLife { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::Shuffle { .. }
         | Effect::Mill { .. }
         | Effect::DiscardCard { .. }
@@ -12940,6 +12946,7 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
@@ -14154,7 +14161,9 @@ fn effect_fields_read_filter_population(
         } => has_filter(choose_filter) || copy_modifications.iter().any(has_modification),
         Effect::Exploit { target } => has_filter(target),
         Effect::GivePlayerCounter { target, .. } => has_filter(target),
-        Effect::LoseAllPlayerCounters { target } => has_filter(target),
+        Effect::LoseAllPlayerCounters { target } | Effect::LoseUnspentMana { target } => {
+            has_filter(target)
+        }
         Effect::RevealUntil {
             player,
             filter,
@@ -19258,6 +19267,7 @@ fn resolve_legacy_effect(
         Effect::LoseAllPlayerCounters { .. } => {
             player_counter::resolve_lose_all(state, ability, events)
         }
+        Effect::LoseUnspentMana { .. } => lose_unspent_mana::resolve(state, ability, events),
         Effect::AdditionalPhase { .. } => additional_phase::resolve(state, ability, events),
         Effect::ExileFromTopUntil { .. } => exile_from_top_until::resolve(state, ability, events),
         Effect::RevealUntil { .. } => reveal_until::resolve(state, ability, events),
@@ -27398,6 +27408,7 @@ fn extract_event_context_filter(effect: &Effect) -> Option<&TargetFilter> {
         | Effect::Shuffle { target, .. }
         | Effect::GivePlayerCounter { target, .. }
         | Effect::LoseAllPlayerCounters { target, .. }
+        | Effect::LoseUnspentMana { target, .. }
         // Additional player-targeted effects: when chained off a "that player"
         // subject in trigger context, their target is an event-context ref
         // (e.g., TriggeringPlayer) rather than a fresh target prompt.

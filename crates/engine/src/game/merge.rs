@@ -1428,6 +1428,7 @@ fn is_census_publisher(effect: &Effect) -> bool {
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::Discover { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }

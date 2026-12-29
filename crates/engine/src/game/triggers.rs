@@ -16987,6 +16987,7 @@ pub(crate) fn seed_event_referent_pins(
                 | Effect::GainEnergy { .. }
                 | Effect::GivePlayerCounter { .. }
                 | Effect::LoseAllPlayerCounters { .. }
+                | Effect::LoseUnspentMana { .. }
                 | Effect::ExileFromTopUntil { .. }
                 | Effect::RevealUntil { .. }
                 | Effect::Discover { .. }

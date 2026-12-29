@@ -1,0 +1,478 @@
+//! "Lose(s) all unspent mana" (Mana Short, and Worldpurge's third sentence).
+//! Power Sink's runtime rows are in `unless_cost_zero_is_acknowledged.rs`.
+//!
+//! CR 106.4: a player whose mana pool empties "is said to lose this mana".
+
+use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
+use engine::types::ability::{
+    EffectKind, QuantityModification, ReplacementDefinition, ReplacementPlayerScope,
+};
+use engine::types::actions::GameAction;
+use engine::types::custom_format::old_school_93_94;
+use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{
+    ManaColor, ManaCost, ManaCostShard, ManaExpiry, ManaRestriction, ManaType, ManaUnit,
+};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::replacements::ReplacementEvent;
+use engine::types::zones::Zone;
+
+const P2: PlayerId = PlayerId(2);
+
+const MANA_SHORT: &str =
+    "Tap all lands target player controls and that player loses all unspent mana.";
+const UPWELLING: &str = "Players don't lose unspent mana as steps and phases end.";
+const HORIZON_STONE: &str = "If you would lose unspent mana, that mana becomes colorless instead.";
+const OMNATH_LOCUS_OF_ALL: &str = "If you would lose unspent mana, that mana becomes black instead.\nAt the beginning of your first main phase, look at the top card of your library. You may reveal that card if it has three or more colored mana symbols in its mana cost. If you do, add three mana in any combination of its colors and put it into your hand. If you don't reveal it, put it into your hand.";
+const YURLOK: &str = "Vigilance\nA player losing unspent mana causes that player to lose that much life.\n{1}, {T}: Each player adds {B}{R}{G}.";
+const MAZE_OF_ITH: &str = "{T}: Untap target attacking creature. Prevent all combat damage that would be dealt to and dealt by that creature this turn.";
+const SHOCK: &str = "Shock deals 2 damage to any target.";
+
+fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
+    vec![ManaUnit::new(color, ObjectId(9_999), false, vec![]); count]
+}
+
+fn pool(runner: &GameRunner, player: PlayerId) -> Vec<ManaType> {
+    runner.state().players[player.0 as usize]
+        .mana_pool
+        .units()
+        .map(|unit| unit.color)
+        .collect()
+}
+
+/// A two-player main phase with Mana Short in P0's hand.
+fn mana_short_board() -> (GameScenario, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mana Short", true, MANA_SHORT)
+        .id();
+    (scenario, spell)
+}
+
+fn cast_at_p1(runner: &mut GameRunner, spell: ObjectId) -> CastOutcome {
+    runner.cast(spell).target_player(P1).resolve()
+}
+
+fn advance_one_phase(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    engine::game::turns::advance_phase(runner.state_mut(), &mut events);
+    events
+}
+
+fn units_lost(events: &[GameEvent], player: PlayerId) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(event, GameEvent::ManaPoolEmptied { player_id, .. } if *player_id == player)
+        })
+        .count()
+}
+
+fn life_changes(events: &[GameEvent], player: PlayerId) -> Vec<i32> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::LifeChanged {
+                player_id, amount, ..
+            } if *player_id == player => Some(*amount),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_finished(runner: &GameRunner, spell: ObjectId) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the resolution completes, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert!(runner.state().pending_phase_transition_progress.is_none());
+}
+
+fn replacement_index(runner: &GameRunner, chooser: PlayerId, description: &str) -> usize {
+    match &runner.state().waiting_for {
+        WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        } => {
+            assert_eq!(*player, chooser);
+            assert_eq!(candidates.len(), 2, "{candidates:?}");
+            candidates
+                .iter()
+                .position(|candidate| candidate.description.contains(description))
+                .unwrap_or_else(|| panic!("no {description:?} candidate in {candidates:?}"))
+        }
+        other => panic!("expected a replacement choice, got {other:?}"),
+    }
+}
+
+/// CR 106.4 + CR 608.2c: the targeted player, and only that player, loses the mana.
+/// Ruling: "It even taps lands that do not produce mana."
+#[test]
+fn mana_short_taps_the_targets_lands_and_empties_their_pool() {
+    let (mut scenario, spell) = mana_short_board();
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 2));
+    scenario.with_mana_pool(P1, mana(ManaType::Blue, 1));
+    scenario.with_mana_pool(P1, mana(ManaType::Green, 1));
+    let caster_land = scenario.add_basic_land(P0, ManaColor::Red);
+    let island = scenario.add_basic_land(P1, ManaColor::Blue);
+    let maze = scenario
+        .add_land_from_oracle(P1, "Maze of Ith", MAZE_OF_ITH)
+        .id();
+    let mut runner = scenario.build();
+
+    let outcome = cast_at_p1(&mut runner, spell);
+
+    assert_eq!(units_lost(outcome.events(), P1), 2);
+    assert_eq!(units_lost(outcome.events(), P0), 0);
+    assert_finished(&runner, spell);
+    assert!(pool(&runner, P1).is_empty());
+    assert_eq!(pool(&runner, P0), vec![ManaType::Red; 2]);
+    assert!(runner.state().objects[&island].tapped);
+    assert!(runner.state().objects[&maze].tapped);
+    assert!(!runner.state().objects[&caster_land].tapped);
+}
+
+/// Ruling: "If you play Mana Short in response to a spell, it will have no effect
+/// on that spell since the mana has already been paid."
+#[test]
+fn mana_already_spent_on_a_spell_is_not_affected() {
+    let (mut scenario, spell) = mana_short_board();
+    scenario.with_mana_pool(P1, mana(ManaType::Red, 1));
+    scenario.with_mana_pool(P1, mana(ManaType::Blue, 1));
+    let shock = scenario
+        .add_spell_to_hand_from_oracle(P1, "Shock", true, SHOCK)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    let mut response = runner.cast(shock).target_player(P0).commit();
+    assert_eq!(
+        response.state().players[1].mana_pool.total(),
+        1,
+        "Shock was paid from the pool"
+    );
+    response
+        .act(GameAction::PassPriority)
+        .expect("P1 passes back to P0");
+    let mana_short = response.cast(spell).target_player(P1).commit();
+    assert_eq!(mana_short.state().stack.len(), 2);
+    runner.resolve_top();
+
+    assert!(
+        pool(&runner, P1).is_empty(),
+        "the leftover blue mana is lost"
+    );
+    assert_eq!(runner.state().stack.len(), 1, "Shock is still on the stack");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.life(P0), 18, "Shock still resolves");
+}
+
+/// Upwelling protects mana only "as steps and phases end"; an instruction is
+/// another event.
+#[test]
+fn a_retain_static_does_not_stop_an_instructions_loss() {
+    let (mut scenario, spell) = mana_short_board();
+    scenario.add_enchantment_from_oracle(P1, "Upwelling", UPWELLING);
+    scenario.with_mana_pool(P1, mana(ManaType::Green, 2));
+    let mut runner = scenario.build();
+
+    advance_one_phase(&mut runner);
+    assert_eq!(
+        pool(&runner, P1),
+        vec![ManaType::Green; 2],
+        "Upwelling keeps the mana at a phase end"
+    );
+
+    cast_at_p1(&mut runner, spell);
+
+    assert_finished(&runner, spell);
+    assert!(pool(&runner, P1).is_empty());
+}
+
+/// Klauth, Unrivaled Ancient: "Until end of turn, you don't lose this mana as steps
+/// and phases end." The marker those units carry does not stop an instruction.
+#[test]
+fn mana_kept_until_end_of_turn_is_lost_to_an_instruction() {
+    let (mut scenario, spell) = mana_short_board();
+    let mut units = mana(ManaType::Red, 2);
+    for unit in &mut units {
+        unit.expiry = Some(ManaExpiry::EndOfTurn);
+    }
+    scenario.with_mana_pool(P1, units);
+    let mut runner = scenario.build();
+
+    advance_one_phase(&mut runner);
+    assert_eq!(
+        pool(&runner, P1),
+        vec![ManaType::Red; 2],
+        "the units survive a phase end"
+    );
+
+    cast_at_p1(&mut runner, spell);
+
+    assert_finished(&runner, spell);
+    assert!(pool(&runner, P1).is_empty());
+}
+
+/// CR 614.1a + CR 614.6: Horizon Stone replaces the loss; the mana keeps its
+/// spending restriction.
+#[test]
+fn a_transform_static_recolors_the_mana_instead() {
+    let (mut scenario, spell) = mana_short_board();
+    scenario.add_artifact_from_oracle(P1, "Horizon Stone", HORIZON_STONE);
+    scenario.with_mana_pool(
+        P1,
+        vec![
+            ManaUnit::new(
+                ManaType::Red,
+                ObjectId(9_999),
+                false,
+                vec![ManaRestriction::OnlyForSpell]
+            );
+            2
+        ],
+    );
+    let island = scenario.add_basic_land(P1, ManaColor::Blue);
+    let mut runner = scenario.build();
+
+    let outcome = cast_at_p1(&mut runner, spell);
+
+    assert_eq!(units_lost(outcome.events(), P1), 0);
+    assert_finished(&runner, spell);
+    assert!(
+        runner.state().objects[&island].tapped,
+        "Mana Short resolved"
+    );
+    assert_eq!(pool(&runner, P1), vec![ManaType::Colorless; 2]);
+    assert!(runner.state().players[1]
+        .mana_pool
+        .units()
+        .all(|unit| unit.restrictions == vec![ManaRestriction::OnlyForSpell]));
+}
+
+/// CR 616.1 + CR 614.5: with two applicable replacements the player losing the mana
+/// chooses one, and the changed mana is no longer being lost.
+#[test]
+fn two_transform_statics_prompt_the_losing_player_once() {
+    for (description, color) in [
+        ("colorless", ManaType::Colorless),
+        ("black", ManaType::Black),
+    ] {
+        let (mut scenario, spell) = mana_short_board();
+        scenario.add_artifact_from_oracle(P1, "Horizon Stone", HORIZON_STONE);
+        scenario.add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL);
+        scenario.with_mana_pool(P1, mana(ManaType::Red, 2));
+        let mut runner = scenario.build();
+
+        cast_at_p1(&mut runner, spell);
+        let index = replacement_index(&runner, P1, description);
+        assert_eq!(
+            pool(&runner, P1),
+            vec![ManaType::Red; 2],
+            "nothing applies before the choice"
+        );
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("choose the replacement");
+
+        assert_finished(&runner, spell);
+        assert_eq!(pool(&runner, P1), vec![color; 2]);
+    }
+}
+
+/// Yurlok ruling: "Multiple Yurloks on the battlefield won't cause additional life
+/// loss." Transformed mana is not lost, so it costs no life.
+#[test]
+fn yurlok_costs_life_equal_to_the_mana_lost() {
+    for (yurloks, horizon_stone, expected_life) in [
+        (&[P0][..], false, 17),
+        (&[P0, P1][..], false, 17),
+        (&[P0][..], true, 20),
+    ] {
+        let (mut scenario, spell) = mana_short_board();
+        for controller in yurloks {
+            scenario.add_creature_from_oracle(*controller, "Yurlok of Scorch Thrash", 4, 4, YURLOK);
+        }
+        if horizon_stone {
+            scenario.add_artifact_from_oracle(P1, "Horizon Stone", HORIZON_STONE);
+        }
+        scenario.with_mana_pool(P1, mana(ManaType::Green, 3));
+        let mut runner = scenario.build();
+
+        cast_at_p1(&mut runner, spell);
+
+        assert_finished(&runner, spell);
+        assert_eq!(runner.life(P1), expected_life);
+        assert_eq!(runner.life(P0), 20);
+        let expected_pool = if horizon_stone {
+            vec![ManaType::Colorless; 3]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(pool(&runner, P1), expected_pool);
+    }
+}
+
+/// CR 616.1: Yurlok's life loss can itself pause on a replacement order, inside the
+/// resolution and with no step ending.
+///
+/// The two replacements are synthetic. Printed cards can compete to replace a life
+/// loss (Bloodletter of Aclazotz: "If an opponent would lose life during your turn,
+/// they lose twice that much life instead."; Lich's Duel Mastery: "If you would lose
+/// life, instead put one of your shields into your hand. If you can't, sacrifice
+/// Lich's Duel Mastery."), but that pair ends with no life lost, and the printed
+/// doublers commute. The nearest printed card is Bloodletter of Aclazotz.
+#[test]
+fn yurloks_life_loss_can_pause_and_finish_the_resolution_once() {
+    let (mut scenario, spell) = mana_short_board();
+    scenario.add_creature_from_oracle(P0, "Yurlok of Scorch Thrash", 4, 4, YURLOK);
+    let opponent_loss = |modification, description: &str| {
+        let mut definition = ReplacementDefinition::new(ReplacementEvent::LoseLife)
+            .quantity_modification(modification)
+            .description(description.to_string());
+        definition.valid_player = Some(ReplacementPlayerScope::Opponent);
+        definition
+    };
+    scenario
+        .add_creature(P0, "Life Loss Replacements", 1, 1)
+        .with_replacement_definition(opponent_loss(QuantityModification::DOUBLE, "Double"))
+        .with_replacement_definition(opponent_loss(
+            QuantityModification::Plus { value: 1 },
+            "Plus one",
+        ));
+    scenario.with_mana_pool(P1, mana(ManaType::Black, 1));
+    let mut runner = scenario.build();
+
+    let outcome = cast_at_p1(&mut runner, spell);
+    let mut events = outcome.events().to_vec();
+    let index = replacement_index(&runner, P1, "Double");
+    assert!(runner.state().pending_phase_transition_progress.is_none());
+    assert_eq!(runner.life(P1), 20);
+    let resumed = runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("the choice finishes the resolution");
+    events.extend(resumed.events);
+
+    // (1 * 2) + 1 = 3 life.
+    assert_finished(&runner, spell);
+    assert_eq!(runner.life(P1), 17);
+    assert_eq!(life_changes(&events, P1), vec![-3]);
+    assert_eq!(units_lost(&events, P1), 1);
+    assert!(pool(&runner, P1).is_empty());
+}
+
+/// Mana burn is a rule about a phase ending. An instruction's loss costs no life,
+/// even in a format that uses that rule.
+#[test]
+fn an_instructions_loss_does_not_burn() {
+    let burned = |events: &[GameEvent]| {
+        events
+            .iter()
+            .any(|event| matches!(event, GameEvent::ManaBurn { .. }))
+    };
+    let board = || {
+        let (mut scenario, spell) = mana_short_board();
+        scenario.with_mana_pool(P1, mana(ManaType::Red, 2));
+        let mut runner = scenario.build();
+        runner.state_mut().format_config =
+            FormatConfig::for_custom_rules(&old_school_93_94().rules);
+        (runner, spell)
+    };
+
+    let (mut runner, _) = board();
+    let life = runner.life(P1);
+    let events = advance_one_phase(&mut runner);
+    assert!(burned(&events), "this format burns at a phase end");
+    assert_eq!(runner.life(P1), life - 2);
+
+    let (mut runner, spell) = board();
+    let outcome = cast_at_p1(&mut runner, spell);
+    assert!(!burned(outcome.events()));
+    assert_eq!(units_lost(outcome.events(), P1), 2);
+    assert_finished(&runner, spell);
+    assert_eq!(runner.life(P1), life);
+    assert!(pool(&runner, P1).is_empty());
+}
+
+#[test]
+fn an_empty_pool_loses_nothing_and_the_instruction_completes() {
+    let (mut scenario, spell) = mana_short_board();
+    let island = scenario.add_basic_land(P1, ManaColor::Blue);
+    let mut runner = scenario.build();
+
+    let outcome = cast_at_p1(&mut runner, spell);
+
+    assert_eq!(units_lost(outcome.events(), P1), 0);
+    assert_eq!(
+        outcome
+            .events()
+            .iter()
+            .filter(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::LoseUnspentMana,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert_finished(&runner, spell);
+    assert!(runner.state().objects[&island].tapped);
+}
+
+/// CR 101.4 + CR 616.1: each player loses their own mana, and a seat behind a paused
+/// one still gets its turn, once.
+///
+/// The spell's text is Worldpurge's third sentence as its own instruction. The full
+/// card first returns Horizon Stone and Omnath to hand, so it never reaches this
+/// pause.
+#[test]
+fn each_player_loses_mana_across_a_replacement_pause() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Worldpurge",
+            false,
+            "Each player loses all unspent mana.",
+        )
+        .id();
+    scenario.add_artifact_from_oracle(P1, "Horizon Stone", HORIZON_STONE);
+    scenario.add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL);
+    scenario.with_mana_pool(P0, mana(ManaType::White, 1));
+    scenario.with_mana_pool(P1, mana(ManaType::Red, 2));
+    scenario.with_mana_pool(P2, mana(ManaType::Green, 3));
+    let mut runner = scenario.build();
+
+    let outcome = runner.cast(spell).resolve();
+    let mut events = outcome.events().to_vec();
+    let index = replacement_index(&runner, P1, "black");
+    assert_eq!(pool(&runner, P2), vec![ManaType::Green; 3], "P2 waits");
+    let resumed = runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("choose the replacement");
+    events.extend(resumed.events);
+
+    assert_finished(&runner, spell);
+    assert!(pool(&runner, P0).is_empty());
+    assert_eq!(pool(&runner, P1), vec![ManaType::Black; 2]);
+    assert!(pool(&runner, P2).is_empty());
+    for (player, lost) in [(P0, 1), (P1, 0), (P2, 3)] {
+        assert_eq!(units_lost(&events, player), lost, "{player:?}");
+    }
+}

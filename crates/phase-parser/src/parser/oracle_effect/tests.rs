@@ -12623,9 +12623,8 @@ fn paid_unless_reflexive_continuation_keeps_its_condition() {
 /// lands with mana abilities they control" — reaches the shared type-phrase
 /// with-arm via TapAll and must keep HasManaAbility on the tap target instead
 /// of silently dropping it; "they control" resolves to the declining
-/// unless-payer (the counter target's controller), not the caster. The "lose
-/// all unspent mana" tail stays an explicit Unimplemented node (honest gap, not
-/// a silent drop).
+/// unless-payer (the counter target's controller), not the caster. The elided
+/// "lose all unspent mana" conjunct names that same player.
 #[test]
 fn power_sink_plural_mana_abilities_keeps_qualifier() {
     let parsed = parse_card(
@@ -12672,20 +12671,137 @@ fn power_sink_plural_mana_abilities_keeps_qualifier() {
         "Power Sink: CR 608.2c resolves \"they control\" to the declining \
          unless-payer (the counter target's controller, CR 109.4), not the caster"
     );
-    // Honesty reach-guard (deliberate non-fix): "and lose all unspent mana" has
-    // no mana-drain effect, so it must stay an explicit Unimplemented node —
-    // the suite would catch a re-silencing, and coverage stays red through the
-    // gap channel rather than confirmed_misparse.
+    // CR 608.2c: "they tap ... and lose ..." states one subject for both verbs.
+    let loss = tap
+        .sub_ability
+        .as_deref()
+        .unwrap_or_else(|| panic!("Power Sink: mana-loss clause: {:#?}", parsed.abilities));
+    assert_eq!(
+        *loss.effect,
+        Effect::LoseUnspentMana {
+            target: TargetFilter::ParentTargetController,
+        }
+    );
     assert!(
-        parsed.abilities.iter().flat_map(chain_defs).any(
-            |def| matches!(def.effect.as_ref(), Effect::Unimplemented { description, .. }
-                if description
-                    .as_deref()
-                    .is_some_and(|d| d.contains("lose all unspent mana")))
-        ),
-        "Power Sink: the mana-drain tail must stay an explicit gap: {:#?}",
+        !parsed
+            .abilities
+            .iter()
+            .flat_map(chain_defs)
+            .any(|def| matches!(def.effect.as_ref(), Effect::Unimplemented { .. })),
+        "Power Sink: {:#?}",
         parsed.abilities
     );
+}
+
+/// CR 106.4 + CR 608.2c: "that player" after "target player" is the declared player.
+/// `Controller` would empty the caster's own pool.
+#[test]
+fn mana_short_binds_the_mana_loss_to_the_target_player() {
+    let parsed = parse_card(
+        "Tap all lands target player controls and that player loses all unspent mana.",
+        "Mana Short",
+        &[],
+        &["Instant"],
+    );
+    assert_eq!(parsed.abilities.len(), 1, "{:#?}", parsed.abilities);
+    let defs = chain_defs(&parsed.abilities[0]);
+    assert_eq!(defs.len(), 2, "{defs:#?}");
+    assert!(
+        matches!(
+            defs[0].effect.as_ref(),
+            Effect::SetTapState {
+                scope: EffectScope::All,
+                state: TapStateChange::Tap,
+                ..
+            }
+        ),
+        "{defs:#?}"
+    );
+    assert!(
+        matches!(
+            defs[1].effect.as_ref(),
+            Effect::LoseUnspentMana {
+                target: TargetFilter::ParentTargetController
+                    | TargetFilter::ParentTarget
+                    | TargetFilter::ParentTargetSlot { .. }
+                    | TargetFilter::DeclaredPlayer { .. }
+            }
+        ),
+        "{defs:#?}"
+    );
+}
+
+/// CR 106.13: Drain Power's "and you add the mana lost this way" has no
+/// representation, so its mana-loss clause is not accepted without it. Pygmy
+/// Hippo and Jace's Zendikar keep a gap too. Mana Short is the accepted control.
+#[test]
+fn unsupported_unspent_mana_losses_keep_a_gap() {
+    fn nodes(parsed: &crate::parser::oracle::ParsedAbilities) -> Vec<&AbilityDefinition> {
+        parsed
+            .abilities
+            .iter()
+            .chain(
+                parsed
+                    .triggers
+                    .iter()
+                    .filter_map(|trigger| trigger.execute.as_deref()),
+            )
+            .flat_map(chain_defs)
+            .collect()
+    }
+    let loses_mana = |defs: &[&AbilityDefinition]| {
+        defs.iter()
+            .any(|def| matches!(def.effect.as_ref(), Effect::LoseUnspentMana { .. }))
+    };
+    let has_gap = |defs: &[&AbilityDefinition]| {
+        defs.iter()
+            .any(|def| matches!(def.effect.as_ref(), Effect::Unimplemented { .. }))
+    };
+
+    let mana_short = parse_card(
+        "Tap all lands target player controls and that player loses all unspent mana.",
+        "Mana Short",
+        &[],
+        &["Instant"],
+    );
+    let defs = nodes(&mana_short);
+    assert!(loses_mana(&defs) && !has_gap(&defs), "{defs:#?}");
+
+    let drain_power = parse_card(
+        "Target player activates a mana ability of each land they control. Then that player loses all unspent mana and you add the mana lost this way.",
+        "Drain Power",
+        &[],
+        &["Sorcery"],
+    );
+    let defs = nodes(&drain_power);
+    assert!(has_gap(&defs) && !loses_mana(&defs), "{defs:#?}");
+
+    let pygmy_hippo = parse_card(
+        "Whenever this creature attacks and isn't blocked, you may have defending player activate a mana ability of each land they control and lose all unspent mana. If you do, this creature assigns no combat damage this turn and at the beginning of your next main phase this turn, you add an amount of {C} equal to the amount of mana that player lost this way.",
+        "Pygmy Hippo",
+        &[],
+        &["Creature"],
+    );
+    let defs = nodes(&pygmy_hippo);
+    assert!(has_gap(&defs), "{defs:#?}");
+    assert!(
+        !defs.iter().any(|def| matches!(
+            def.effect.as_ref(),
+            Effect::LoseUnspentMana {
+                target: TargetFilter::Controller
+            }
+        )),
+        "the defending player, not Pygmy Hippo's controller, loses the mana: {defs:#?}"
+    );
+
+    let jaces_zendikar = parse_card(
+        "Whenever a player taps a permanent for mana, they add one mana of any type that permanent produced.\nA player losing unspent mana causes that player to lose that much life.\nWhenever chaos ensues, drain target player's mana. (They untap each land they control, then activate a mana ability of each of those lands, then they lose all unspent mana. Burn! You add the mana they lost this way.)",
+        "Jace's Zendikar",
+        &[],
+        &["Plane"],
+    );
+    let defs = nodes(&jaces_zendikar);
+    assert!(has_gap(&defs), "{defs:#?}");
 }
 
 /// CR 608.2c + CR 118.12a: Frightful Delusion's connector-less consequence
@@ -89896,6 +90012,7 @@ fn effect_filter_has_chosen_color(effect: &Effect) -> bool {
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }

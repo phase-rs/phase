@@ -2806,6 +2806,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
         }
+        // CR 106.4: the instruction empties whatever the pool holds, and under a
+        // Yurlok-class static that amount becomes life loss. The pool is a
+        // resource the loop cover neutralizes, so report the read.
+        Effect::LoseUnspentMana { target } => Axes {
+            projected: true,
+            ..Axes::NONE
+        }
+        .or(scan_target_filter(target, target_ctx, mode)),
         Effect::ExileFromTopUntil { player, until } => {
             let until = match until {
                 UntilCondition::NextMatches { filter, count } => {
@@ -8059,6 +8067,7 @@ pub(crate) fn ability_reads_event_target(ability: &ResolvedAbility) -> bool {
             | Effect::GainEnergy { .. }
             | Effect::GivePlayerCounter { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
@@ -11438,6 +11447,7 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
@@ -11898,6 +11908,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::GiftDelivery { .. }
         | Effect::Goad { .. }
         | Effect::Detain { .. }

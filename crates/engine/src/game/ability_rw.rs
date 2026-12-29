@@ -3408,6 +3408,7 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::ProliferateTarget { target }
         | Effect::Exploit { target }
         | Effect::LoseAllPlayerCounters { target }
+        | Effect::LoseUnspentMana { target }
         | Effect::Heist { target, .. }
         | Effect::Goad { target }
         | Effect::GoadAll { target }
@@ -7331,6 +7332,7 @@ fn rw_effect(
         | Effect::ProliferateTarget { .. }
         | Effect::Exploit { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
         | Effect::Cascade
