@@ -547,18 +547,8 @@ pub(crate) fn spell_cast_record_for(
         from_zone,
         // CR 400.1 + CR 400.3 + CR 707.12: A copy starts in the original
         // card's zone, which can belong to a different player than the copy.
-        from_zone_owner: match from_zone {
-            Zone::Library | Zone::Hand | Zone::Graveyard if !obj.created_outside_game => {
-                Some(CastOrigin::effective(obj).zone_owner)
-            }
-            Zone::Library
-            | Zone::Hand
-            | Zone::Graveyard
-            | Zone::Battlefield
-            | Zone::Stack
-            | Zone::Exile
-            | Zone::Command => None,
-        },
+        from_zone_owner: (from_zone.is_per_player() && !obj.created_outside_game)
+            .then(|| CastOrigin::effective(obj).zone_owner),
         // CR 702.185c: Capture the alternative-cast variant so per-turn
         // spell-history conditions ("a spell was warped this turn") can
         // resolve after the spell has left the stack.
