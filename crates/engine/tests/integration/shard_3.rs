@@ -479,6 +479,7 @@ mod identity_crisis_multi_zone_exile;
 mod idol_of_false_gods_counter_animation;
 mod if_you_do_declined_gate_later_instruction_p7;
 mod illuminated_folio_reveal_cost;
+mod illusionists_gambit;
 mod immediate_chosen_player_attack_condition;
 mod immortal_obligation;
 mod imprison_this_insolent_wretch;

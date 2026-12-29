@@ -1,3 +1,6 @@
+use crate::game::game_record::{
+    DamageAttribution, DamageNoteDealer, FanoutAttribution, ShownDamageDealers,
+};
 use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
@@ -784,15 +787,54 @@ pub(crate) fn apply_damage_to_target(
     is_combat: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageResult, EffectError> {
+    let mut naming = DamageAttribution::Unnamed.for_recipients(state, 1);
+    apply_damage_to_target_naming(state, ctx, target, amount, is_combat, &mut naming, events)
+}
+
+fn apply_damage_to_target_naming(
+    state: &mut GameState,
+    ctx: &DamageContext,
+    target: TargetRef,
+    amount: u32,
+    is_combat: bool,
+    attribution: &mut FanoutAttribution,
+    events: &mut Vec<GameEvent>,
+) -> Result<DamageResult, EffectError> {
     let proposed = match pre_replacement_damage_gate(state, ctx, &target, amount, is_combat) {
         DamageGateOutcome::Proposed(proposed) => proposed,
         DamageGateOutcome::Gated => return Ok(DamageResult::Applied(0)),
     };
 
     match replacement::replace_event(state, proposed, events) {
-        ReplacementResult::Execute(event) => Ok(apply_damage_after_replacement(
-            state, ctx, event, is_combat, events,
-        )),
+        ReplacementResult::Execute(event) => {
+            let excess_to_player = ctx.excess_recipient.is_some()
+                && matches!(
+                    &event,
+                    ProposedEvent::Damage {
+                        target: TargetRef::Object(_),
+                        ..
+                    }
+                );
+            if excess_to_player {
+                // The creature leg has no player-target dealer; hand the fresh
+                // attribution to the whole redirect's player leg instead.
+                let _ = attribution.dealer(state, &event, ctx);
+                Ok(apply_damage_after_replacement_with_redirect(
+                    state,
+                    ctx,
+                    &event,
+                    is_combat,
+                    None,
+                    Some(attribution),
+                    events,
+                ))
+            } else {
+                let dealer = attribution.dealer(state, &event, ctx);
+                Ok(apply_damage_after_replacement_with_dealer(
+                    state, ctx, &event, is_combat, dealer, events,
+                ))
+            }
+        }
         ReplacementResult::Prevented => {
             // CR 615.5: A prevention effect's additional effect (e.g.
             // Phyrexian Hydra's "Put a -1/-1 counter on ~ for each 1 damage
@@ -848,16 +890,6 @@ fn park_damage_context(state: &mut GameState, ctx: &DamageContext) {
     }
 }
 
-/// CR 120.3 + CR 120.4b: Apply a post-replacement `ProposedEvent::Damage` to the game state.
-///
-/// Extracted from `apply_damage_to_target`'s Execute arm so the same logic can be
-/// invoked by `handle_replacement_choice` when a player accepts a damage replacement
-/// choice. Handles wither/infect (CR 702.80 / CR 702.90), planeswalker loyalty
-/// (CR 120.3c / CR 306.8), creature damage marking (CR 120.3e), poison
-/// (CR 702.90 / CR 702.164c),
-/// life loss (CR 120.3a), excess damage (CR 120.10), damage record tracking, and
-/// lifelink (CR 702.15b / CR 120.3f).
-///
 /// CR 120.10: Compute excess damage beyond lethal/loyalty/defense for one
 /// damage leg. If a permanent has multiple card types among creature,
 /// planeswalker, and battle, its excess damage is the greatest calculated
@@ -984,10 +1016,35 @@ pub(crate) fn apply_damage_after_replacement(
     is_combat: bool,
     events: &mut Vec<GameEvent>,
 ) -> DamageResult {
+    apply_damage_after_replacement_with_dealer(state, ctx, &event, is_combat, None, events)
+}
+
+/// CR 120.4c: process the results without re-running damage replacements.
+/// The caller may opt in to naming a source only on an uninterrupted delivery.
+pub(in crate::game) fn apply_damage_after_replacement_with_dealer(
+    state: &mut GameState,
+    ctx: &DamageContext,
+    event: &ProposedEvent,
+    is_combat: bool,
+    dealer: Option<DamageNoteDealer<'_>>,
+    events: &mut Vec<GameEvent>,
+) -> DamageResult {
+    apply_damage_after_replacement_with_redirect(state, ctx, event, is_combat, dealer, None, events)
+}
+
+/// [`apply_damage_after_replacement_with_dealer`], plus the fresh attribution
+/// an unscheduled whole excess redirect hands to its player leg.
+fn apply_damage_after_replacement_with_redirect(
+    state: &mut GameState,
+    ctx: &DamageContext,
+    event: &ProposedEvent,
+    is_combat: bool,
+    dealer: Option<DamageNoteDealer<'_>>,
+    redirect_attribution: Option<&mut FanoutAttribution>,
+    events: &mut Vec<GameEvent>,
+) -> DamageResult {
     let ProposedEvent::Damage {
-        target: ref t,
-        amount: actual_amount,
-        ..
+        target: t, amount, ..
     } = event
     else {
         debug_assert!(
@@ -996,6 +1053,7 @@ pub(crate) fn apply_damage_after_replacement(
         );
         return DamageResult::Applied(0);
     };
+    let actual_amount = *amount;
 
     let counter_result = damage_results_in_counters(state, ctx, t);
     let recipient = match t {
@@ -1248,10 +1306,11 @@ pub(crate) fn apply_damage_after_replacement(
                 }
             } else {
                 // CR 120.3a: Damage to a player causes life loss.
-                if super::life::apply_damage_life_loss(
+                if super::life::apply_attributed_damage_life_loss(
                     state,
                     *player_id,
                     ctx.source_id,
+                    dealer,
                     actual_amount,
                     events,
                 )
@@ -1357,11 +1416,19 @@ pub(crate) fn apply_damage_after_replacement(
                 // primary player-damage path uses (gate + CR 614/615 replacement).
                 // A pause here propagates NeedsChoice; the redirect leg carries
                 // `lifelink_bonus`, so the combined lifelink is still gained on resume.
+                // Only a whole redirect keeps the fresh naming attribution: a true
+                // split stays unnamed and conservative.
+                let naming = if primary_amount == 0 {
+                    redirect_attribution
+                } else {
+                    None
+                };
                 match deliver_legacy_excess(
                     state,
                     redirect_ctx,
                     controller,
                     redirect_excess,
+                    naming,
                     events,
                 ) {
                     Ok(ExcessLifelinkHandoff::Delivered) => {}
@@ -1554,10 +1621,33 @@ fn damage_results_in_counters_with_statics(
     target: &TargetRef,
     statics: Option<&[replacement::DamageStatic<'_>]>,
 ) -> bool {
-    classify_damage_result(state, target, None, statics, |kind| match kind {
-        DamageResultKeyword::Infect => ctx.has_infect,
-        DamageResultKeyword::Wither => ctx.has_wither,
+    classify_damage_result(state, target, None, statics, |kind| {
+        ctx.has_damage_result_keyword(kind)
     })
+}
+
+impl DamageContext {
+    fn has_damage_result_keyword(&self, kind: DamageResultKeyword) -> bool {
+        match kind {
+            DamageResultKeyword::Infect => self.has_infect,
+            DamageResultKeyword::Wither => self.has_wither,
+        }
+    }
+
+    /// CR 702.90b: infect on the source guarantees poison instead of life loss.
+    /// Conditional statics still have to be evaluated at delivery.
+    pub(crate) fn guarantees_player_poison(&self) -> bool {
+        source_deals_counters(false, |kind| self.has_damage_result_keyword(kind))
+    }
+}
+
+/// CR 120.3b + CR 120.3d: infect applies to players and creatures, wither only to creatures.
+fn source_deals_counters(
+    creature: bool,
+    source_has_keyword: impl Fn(DamageResultKeyword) -> bool,
+) -> bool {
+    source_has_keyword(DamageResultKeyword::Infect)
+        || (creature && source_has_keyword(DamageResultKeyword::Wither))
 }
 
 /// CR 120.3a + CR 120.3b + CR 120.3d: only infect can replace player
@@ -1594,9 +1684,7 @@ fn classify_damage_result(
         TargetRef::Object(_) => true,
         TargetRef::Player(_) => false,
     };
-    if source_has_keyword(DamageResultKeyword::Infect)
-        || (creature && source_has_keyword(DamageResultKeyword::Wither))
-    {
+    if source_deals_counters(creature, source_has_keyword) {
         return true;
     }
     if !damage_result_static_may_apply(state, target) {
@@ -2938,11 +3026,13 @@ pub(crate) fn wither_infect_post_counter_core(
                 // primary player-damage path uses (gate + CR 614/615 replacement).
                 // A pause here propagates NeedsChoice; the redirect leg carries
                 // `lifelink_bonus`, so the combined lifelink is still gained on resume.
+                // The post-counter tail stays unnamed.
                 match deliver_legacy_excess(
                     state,
                     redirect_ctx,
                     controller,
                     redirect_excess,
+                    None,
                     events,
                 ) {
                     Ok(ExcessLifelinkHandoff::Delivered) => {}
@@ -4023,10 +4113,37 @@ fn run_damage_batch_phases(
     {
         lifelink = Some(commit_split_damage(state, &mut replaced, legacy_credit));
     }
+    let attribution = if matches!(schedule.origin, DamageBatchOrigin::InternalDamage { .. })
+        || legacy_damage_portion(ability)
+        || matches!(ability.effect, Effect::ResumeDamageBatch { .. })
+    {
+        DamageAttribution::Unnamed
+    } else {
+        DamageAttribution::for_resolution(state, ability)
+    };
+    // CR 120.4b + CR 120.4c + CR 120.3f: joining results for one gain
+    // doesn't partition a hit. Read in the committed, merged delivery order.
+    let mut dealers = if (lifelink.is_some() || replaced.len() > 1)
+        && state
+            .damage_batch_ledger
+            .as_ref()
+            .is_some_and(|ledger| ledger.damage_partition == DamageBatchSplit::Intact)
+    {
+        attribution.read_batch(
+            state,
+            replaced.iter().map(|(ctx, event)| {
+                let hit = (!ctx.guarantees_player_poison()).then_some(event);
+                (ctx.controller, hit)
+            }),
+        )
+    } else {
+        ShownDamageDealers::default()
+    };
+    let mut single = attribution.for_recipients(state, 1);
     for (index, (ctx, event)) in replaced.iter().enumerate() {
-        let delivered = if let Some(results) = &mut lifelink {
+        if let Some(results) = &mut lifelink {
             let remaining = &replaced[index..];
-            if stage_split_gains_before_result(state, remaining, results, events) {
+            if stage_split_gains_before_result(state, remaining, results, &mut dealers, events) {
                 if state.game_end.is_some() {
                     return Ok(DamageTail::Caller);
                 }
@@ -4047,15 +4164,26 @@ fn run_damage_batch_phases(
                     events,
                 );
             }
-            apply_committed_split_damage(state, ctx, event, events)
-        } else {
-            if let ProposedEvent::Damage { target, .. } = event {
-                if !recipient_present(state, target) {
-                    continue;
-                }
+        } else if let ProposedEvent::Damage { target, .. } = event {
+            if !recipient_present(state, target) {
+                continue;
             }
-            apply_damage_after_replacement(state, ctx, event.clone(), false, events)
+        }
+        let before = state.resolution_stack.last_post_replacement_frame_id();
+        let dealer = dealers.get(index);
+        let delivered = if lifelink.is_some() {
+            apply_committed_split_damage(state, ctx, event, dealer, events)
+        } else {
+            let dealer = if replaced.len() == 1 {
+                single.dealer(state, event, ctx)
+            } else {
+                dealer.map(DamageNoteDealer::Shown)
+            };
+            apply_damage_after_replacement_with_dealer(state, ctx, event, false, dealer, events)
         };
+        if state.resolution_stack.last_post_replacement_frame_id() != before {
+            dealers.clear();
+        }
         // CR 104.1: a delivery that ended the game ends the batch.
         if state.game_end.is_some() {
             return Ok(DamageTail::Caller);
@@ -4080,7 +4208,7 @@ fn run_damage_batch_phases(
         }
     }
     if let Some(results) = &mut lifelink {
-        if stage_split_gains_before_result(state, &[], results, events) {
+        if stage_split_gains_before_result(state, &[], results, &mut dealers, events) {
             if state.game_end.is_some() {
                 return Ok(DamageTail::Caller);
             }
@@ -4449,6 +4577,7 @@ fn apply_committed_split_damage(
     state: &mut GameState,
     context: &DamageContext,
     proposal: &ProposedEvent,
+    dealer: Option<&crate::game::game_record::ShownDamageDealer>,
     events: &mut Vec<GameEvent>,
 ) -> DamageResult {
     let mut context = context.clone();
@@ -4475,7 +4604,14 @@ fn apply_committed_split_damage(
             return DamageResult::Applied(*amount);
         }
     }
-    apply_damage_after_replacement(state, &context, proposal.clone(), false, events)
+    apply_damage_after_replacement_with_dealer(
+        state,
+        &context,
+        proposal,
+        false,
+        dealer.map(DamageNoteDealer::Shown),
+        events,
+    )
 }
 
 fn damage_result_rank(state: &GameState, proposal: &ProposedEvent) -> Option<usize> {
@@ -4493,6 +4629,7 @@ fn stage_split_gains_before_result(
     state: &mut GameState,
     remaining: &[(DamageContext, ProposedEvent)],
     results: &mut SplitLifelinkResults,
+    dealers: &mut ShownDamageDealers,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     use crate::game::combat_damage::{
@@ -4540,7 +4677,8 @@ fn stage_split_gains_before_result(
         }
         match stage_damage_lifelink_gain(state, gain, events) {
             GainStageOutcome::Staged(gain) => results.staged.push(gain),
-            GainStageOutcome::Done => {}
+            GainStageOutcome::Suppressed => {}
+            GainStageOutcome::SettledInline => dealers.clear(),
             GainStageOutcome::Paused(reason) => {
                 if matches!(reason, GainStagePause::ReplacementChoice) {
                     results.awaiting = Some(gain.controller);
@@ -5101,10 +5239,13 @@ fn perform_damage_rider_sacrifices(
 
 /// CR 120.4a–b: partition original damage before proposing either leg for
 /// replacement. Both legs keep the source snapshot and go through the same batch.
+/// Returns the scheduler's split (any overflow gathers committed delivery and
+/// lifelink) and the display attribution's split (a residual or pooled delivery;
+/// a whole redirect to one controller is a single whole leg).
 fn partition_original_damage(
     state: &GameState,
     portions: &mut Vec<(DamageContext, TargetRef, u32)>,
-) -> DamageBatchSplit {
+) -> (DamageBatchSplit, DamageBatchSplit) {
     let allocations: Vec<_> = portions
         .iter()
         .enumerate()
@@ -5147,8 +5288,10 @@ fn partition_original_damage(
         context.excess_recipient = None;
     }
     if allocations.is_empty() {
-        return DamageBatchSplit::Intact;
+        return (DamageBatchSplit::Intact, DamageBatchSplit::Intact);
     }
+    let original_count = portions.len();
+    let single_overflow = allocations.len() == 1;
     for (index, primary, overflow, controller) in allocations {
         let (context, _, amount) = &mut portions[index];
         *amount = primary;
@@ -5158,7 +5301,15 @@ fn partition_original_damage(
         };
         portions.push((context, TargetRef::Player(controller), overflow));
     }
-    DamageBatchSplit::Split
+    let original_delivery = portions[..original_count]
+        .iter()
+        .any(|(_, _, amount)| *amount > 0);
+    let display = if single_overflow && !original_delivery {
+        DamageBatchSplit::Intact
+    } else {
+        DamageBatchSplit::Split
+    };
+    (DamageBatchSplit::Split, display)
 }
 
 /// CR 615.12: a freshly started damage instruction needs one owner for any additional
@@ -5215,9 +5366,16 @@ pub(crate) fn run_object_damage_batch(
     mut portions: Vec<(DamageContext, TargetRef, u32)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
-    let partition = partition_original_damage(state, &mut portions);
+    let (partition, display_partition) = partition_original_damage(state, &mut portions);
     if partition == DamageBatchSplit::Split {
         schedule.split = DamageBatchSplit::Split;
+        if let Some(ledger) = state
+            .damage_batch_ledger
+            .as_mut()
+            .filter(|_| display_partition == DamageBatchSplit::Split)
+        {
+            ledger.damage_partition = DamageBatchSplit::Split;
+        }
     }
     let portions = portions
         .into_iter()
@@ -5356,18 +5514,30 @@ fn deliver_legacy_excess(
     context: DamageContext,
     target: PlayerId,
     amount: u32,
+    attribution: Option<&mut FanoutAttribution>,
     events: &mut Vec<GameEvent>,
 ) -> Result<ExcessLifelinkHandoff, EffectError> {
     if !replacement::damage_may_split(state) {
-        return apply_damage_to_target(
-            state,
-            &context,
-            TargetRef::Player(target),
-            amount,
-            false,
-            events,
-        )
-        .map(|damage| match damage {
+        let result = match attribution {
+            Some(attribution) => apply_damage_to_target_naming(
+                state,
+                &context,
+                TargetRef::Player(target),
+                amount,
+                false,
+                attribution,
+                events,
+            ),
+            None => apply_damage_to_target(
+                state,
+                &context,
+                TargetRef::Player(target),
+                amount,
+                false,
+                events,
+            ),
+        };
+        return result.map(|damage| match damage {
             DamageResult::Applied(0) => ExcessLifelinkHandoff::NoDamage,
             DamageResult::Applied(_) => ExcessLifelinkHandoff::Delivered,
             DamageResult::NeedsChoice => ExcessLifelinkHandoff::Paused,
@@ -7592,9 +7762,24 @@ fn resolve_with_splice(
     // recipients behind its answer (`park_recipients_behind_paused_rider`).
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
+    let attribution =
+        if legacy_damage_portion(ability) || splice == RemainingDamageSplice::BeforeContinuation {
+            DamageAttribution::Unnamed
+        } else {
+            DamageAttribution::for_resolution(state, ability)
+        };
+    let mut attribution = attribution.for_recipients(state, recipients);
     if let Some(distribution) = live_distribution.as_deref() {
         for (i, (target, amount)) in distribution.iter().enumerate() {
-            match apply_damage_to_target(state, &ctx, target.clone(), *amount, false, events)? {
+            match apply_damage_to_target_naming(
+                state,
+                &ctx,
+                target.clone(),
+                *amount,
+                false,
+                &mut attribution,
+                events,
+            )? {
                 DamageResult::Applied(_)
                     if replacement::damage_batch_has_paused_rider(state)
                         && park_recipients_behind_paused_rider(
@@ -7628,7 +7813,15 @@ fn resolve_with_splice(
         }
     } else {
         for (i, target) in effective_targets.iter().enumerate() {
-            match apply_damage_to_target(state, &ctx, target.clone(), num_dmg, false, events)? {
+            match apply_damage_to_target_naming(
+                state,
+                &ctx,
+                target.clone(),
+                num_dmg,
+                false,
+                &mut attribution,
+                events,
+            )? {
                 DamageResult::Applied(_)
                     if replacement::damage_batch_has_paused_rider(state)
                         && park_recipients_behind_paused_rider(
@@ -9081,8 +9274,18 @@ fn resolve_all_portions(
 
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
+    let attribution = DamageAttribution::for_resolution(state, ability);
+    let mut attribution = attribution.for_recipients(state, recipient_amounts.len());
     for (i, (target, num_dmg)) in recipient_amounts.iter().enumerate() {
-        match apply_damage_to_target(state, &ctx, target.clone(), *num_dmg, false, events)? {
+        match apply_damage_to_target_naming(
+            state,
+            &ctx,
+            target.clone(),
+            *num_dmg,
+            false,
+            &mut attribution,
+            events,
+        )? {
             // CR 608.2c + CR 616.1: a rider that left its prompt standing (Dralnu, Lich Lord's
             // sacrifice) holds the remaining recipients behind its answer.
             DamageResult::Applied(_)
@@ -9742,9 +9945,19 @@ fn resolve_each_player_portions(
 
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
+    let attribution = DamageAttribution::for_resolution(state, ability);
+    let mut attribution = attribution.for_recipients(state, portions.len());
     for (i, (_, target, dmg)) in portions.iter().enumerate() {
         if *dmg > 0 {
-            let result = apply_damage_to_target(state, &ctx, target.clone(), *dmg, false, events)?;
+            let result = apply_damage_to_target_naming(
+                state,
+                &ctx,
+                target.clone(),
+                *dmg,
+                false,
+                &mut attribution,
+                events,
+            )?;
             let rider_paused = crate::game::replacement::damage_batch_has_paused_rider(state);
             if matches!(result, DamageResult::NeedsChoice) || rider_paused {
                 // CR 120.3 + CR 616.1e: Remaining players must resume after the
