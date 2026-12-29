@@ -192,7 +192,7 @@ fn mana_engine_basalt_power_offers_mana_advantage_shortcut() {
             assert_eq!(*proposer, P0, "the loop's controller proposes the shortcut");
             assert_eq!(
                 certificate.unbounded,
-                vec![ResourceAxis::Mana(ManaType::Colorless)],
+                vec![ResourceAxis::Mana(P0, ManaType::Colorless)],
                 "the mana-engine certificate names exactly the colorless-mana axis"
             );
             assert_eq!(
@@ -520,7 +520,7 @@ fn mana_engine_accept_marks_infinite_mana_independent_of_count() {
 }
 
 /// DESIGN STEP 4 (∞-pile) — MANA-ENGINE PAIRED NEGATIVE: accepting a MANA loop marks the
-/// `Mana(_)` axis (reach-guard proving the accept genuinely materialized) but writes NO
+/// `Mana` axis (reach-guard proving the accept genuinely materialized) but writes NO
 /// `unbounded_loop_pile` — a mana engine reproduces no fodder token, so
 /// `derived_fodder_classes` returns `None` and no pile is registered.
 ///
@@ -559,8 +559,8 @@ fn mana_engine_accept_writes_no_pile_but_marks_mana() {
             .state()
             .unbounded_resources
             .get(&P0)
-            .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(_)))),
-        "the mana-engine accept must mark a Mana(_) axis (reach-guard)"
+            .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(..)))),
+        "the mana-engine accept must mark a Mana axis (reach-guard)"
     );
     // Fodder-gate discriminator: a mana engine reproduces no token ⇒ no ∞ pile.
     assert!(
@@ -760,7 +760,7 @@ fn cond_a_nontargeted_opponent_depletion_noops_at_exhaustion_not_abort() {
     );
 }
 
-/// CR 733.2a: a taken mana engine's `Mana(_)` ∞ row renders on the wire for every viewer.
+/// CR 733.2a: a taken mana engine's `Mana` ∞ row renders on the wire for every viewer.
 #[test]
 fn mana_engine_accept_still_renders_its_infinity_badge() {
     let Some(db) = shared_card_db() else { return };
@@ -793,14 +793,15 @@ fn mana_engine_accept_still_renders_its_infinity_badge() {
         state
             .unbounded_resources
             .get(&P0)
-            .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(_)))),
-        "reach-guard: the mana-engine accept marks a Mana(_) ∞ axis"
+            .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(..)))),
+        "reach-guard: the mana-engine accept marks a Mana ∞ axis"
     );
     // (2) DISCRIMINATOR — on the WIRE, the Mana row still renders for every viewer.
     for viewer in [None, Some(P0), Some(P1)] {
         let rows = engine::game::derived_views::derive_views(state, viewer).unbounded_resources;
         assert!(
-            rows.iter().any(|r| matches!(r.axis, ResourceAxis::Mana(_))),
+            rows.iter()
+                .any(|r| matches!(r.axis, ResourceAxis::Mana(..))),
             "the taken mana axis's ∞ row must \
              still render (viewer {viewer:?}), got {rows:?}"
         );

@@ -220,6 +220,14 @@ fn resolve_chapter_iv_choices(
                     );
                 }
             }
+            // CR 608.2d: search every listed zone.
+            WaitingFor::ChooseOneOfBranch { player, .. } => {
+                assert_eq!(player, P0);
+                let result = runner
+                    .act(GameAction::ChooseBranch { index: 0 })
+                    .expect("the zone choice is accepted");
+                events.extend(result.events);
+            }
             WaitingFor::SearchChoice {
                 player,
                 cards,

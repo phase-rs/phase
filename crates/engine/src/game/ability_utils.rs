@@ -22533,6 +22533,7 @@ mod tests {
                         target_player: None,
                         selection_constraint: SearchSelectionConstraint::None,
                         split: None,
+                        zone_selection: Default::default(),
                         source_zones: vec![crate::types::zones::Zone::Library],
                     },
                 )
@@ -23468,6 +23469,7 @@ mod tests {
         let mode_token = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Treasure".to_string(),
                 power: crate::types::ability::PtValue::Fixed(0),
@@ -23798,6 +23800,7 @@ mod tests {
                 target_player: Some(TargetFilter::Player),
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![crate::types::zones::Zone::Library],
             },
             vec![],
@@ -24249,6 +24252,7 @@ mod tests {
         // target-slot construction must offer only legal opponent players.
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Spirit".to_string(),
                 power: PtValue::Fixed(1),
@@ -29533,6 +29537,7 @@ mod tests {
                 )),
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
             },
             vec![],
@@ -30129,6 +30134,7 @@ mod tests {
         // controller (no player slot from `owner`), while the count reads a
         // "target player controls" population — the count's slot must fire.
         let token_with_count = |count: QuantityExpr| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Warrior".to_string(),
             power: PtValue::Fixed(1),

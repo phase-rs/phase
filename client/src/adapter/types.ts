@@ -2817,7 +2817,12 @@ export type CastingCostOperand =
   | { type: "Energy"; amount: number }
   | { type: "CollectEvidence"; amount: number };
 
+export interface VisibleCard { object_id: ObjectId; name: string }
+export type MoveOrigin = { type: "Graveyard"; player: PlayerRef };
+export type MoveDestination = { type: "Hand"; player: PlayerRef } | { type: "Battlefield"; controller: PlayerRef };
+
 export type ChoiceQuestion =
+  | { type: "MoveCard"; card: VisibleCard; from: MoveOrigin; to: MoveDestination }
   | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
   | {
@@ -2833,6 +2838,7 @@ export type ChoiceQuestion =
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | { type: "MoveCard"; answer: AutoMayChoice }
   | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
   | (LifeEntry & { life: { before: number; after: number } | null })
@@ -2942,12 +2948,12 @@ export interface PendingCast {
   activation_ability_index?: number;
   target_constraints?: Array<{ type: string }>;
   deferred_sacrificed_permanents?: DeferredSpellSacrifice[];
-  // CR 601.2g + CR 601.2h: exile-cost selections moved at the payment commit,
-  // after the mana-ability window. Absent when none.
+  // CR 601.2b + CR 601.2h: pitch cards defining X or held exiles from older saves.
   deferred_exiled_objects?: {
     object_ids: ObjectId[];
     source_zone: string;
     filter?: TargetFilter;
+    // Saved forage payments from v0.151.0. New casts leave this unset.
     completed_action?: PlayerActionKind;
     origin?: AdditionalCostOrigin;
   }[];
@@ -3169,12 +3175,13 @@ export type CastOpponentChoicePurpose =
   | { type: "EffectCost"; cost: SerializedAbilityCost };
 
 /**
- * CR 508.4 + CR 508.7: why `EntryAttackTargetChoice` asks for a destination —
+ * CR 508.1d + CR 508.4 + CR 508.7: why `EntryAttackTargetChoice` asks for a destination —
  * engine-provided purpose; absent = EnterAttacking (serde default).
  */
 export type AttackTargetChoicePurpose =
   | { type: "EnterAttacking" }
-  | { type: "Reselect" };
+  | { type: "Reselect" }
+  | { type: "MustAttack" };
 
 export type ResolutionOptionalPaymentChoice =
   | { type: "Decline" }
@@ -4805,7 +4812,8 @@ export type TriggerKind = "Proliferate" | "Magecraft" | "Constellation" | "Landf
  * authority.
  */
 export type ResourceAxis =
-  | { Mana: ManaType }
+  // CR 106.4: one type of mana in one player's pool.
+  | { Mana: [PlayerId, ManaType] }
   | { Life: PlayerId }
   | { DamageDealt: PlayerId }
   | { LibraryDelta: PlayerId }
@@ -6728,6 +6736,12 @@ export const AdapterErrorCode = {
    * finish or leave the other game first.
    */
   ENGINE_OCCUPIED: "ENGINE_OCCUPIED",
+  /**
+   * The engine refused to restore a save because an earlier version of the game
+   * wrote it and this one cannot continue it. The save itself is intact: keep
+   * it and its checkpoints, and show the player the engine's message.
+   */
+  RESTORE_INCOMPATIBLE: "RESTORE_INCOMPATIBLE",
   /**
    * The engine's actor-authorization guards (`check_actor_authorization` /
    * priority checks, CR 117 priority / CR 500 turn structure) rejected the

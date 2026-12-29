@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MotionGlobalConfig } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -402,6 +402,22 @@ describe("GamePage watching a game", () => {
     showGame("join", waitingFor);
 
     expect((await screen.findAllByText(shows)).length).toBeGreaterThan(0);
+  });
+
+  it("names the token whose attack target is chosen", async () => {
+    act(() => useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false }));
+    showGame("join", {
+      type: "EntryAttackTargetChoice",
+      data: {
+        player: 0, object_id: 7, purpose: { type: "MustAttack" },
+        valid_targets: [{ type: "Player", data: 1 }, { type: "Player", data: 2 }],
+      },
+    });
+
+    const title = await screen.findByText("Choose What It Attacks");
+    const dialog = title.closest<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(within(dialog!).getByText("Ragavan")).toBeInTheDocument();
   });
 
   it.each(PROMPTS)("does not show a watcher $name", async ({ waitingFor, shows }) => {

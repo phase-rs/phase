@@ -1424,8 +1424,8 @@ fn drain_pending_phase_transition_segment(
             let next_phase = progress.next_phase;
             // CR 500.5 + CR 106.4: a taken loop's ∞ display ends with the step, after the drain
             // above emptied its mana; a producer (`mana_payment::keeps_infinite_mana`) keeps only
-            // its `Mana(_)` axes. Runs at true queue-empty, so it also covers a player whose drain
-            // paused on a step-end mana-handler ordering choice (CR 616.1).
+            // the `Mana` axes of its own pool. Runs at true queue-empty, so it also covers a player
+            // whose drain paused on a step-end mana-handler ordering choice (CR 616.1).
             let marked: std::collections::BTreeSet<PlayerId> = state
                 .unbounded_resources
                 .keys()
@@ -3989,7 +3989,7 @@ pub(crate) fn restore_legacy_cleanup_choices(state: &mut GameState) -> Result<()
     // be recovered, so refuse the save rather than invent it.
     if cleanup_discard_requirements(state).any(|(seat, _)| seat != player) {
         return Err(
-            "old save: a teammate's cleanup discard cannot be recovered from the saved board"
+            "RESTORE_INCOMPATIBLE_CLEANUP_DISCARD: old save: a teammate's cleanup discard cannot be recovered from the saved board"
                 .into(),
         );
     }
@@ -7867,11 +7867,11 @@ card into your hand at the beginning of your next end step.";
     /// `DebugAction::SetInfiniteMana` toggle, recorded in `GameState::debug_infinite_mana`.
     /// A player in that set has their non-expiry units dispositioned `Keep` instead of
     /// `Drop`, so the pool survives the transition. A player NOT in the set — even one
-    /// holding a loop-backed `Mana(_)` axis — drains normally. RUNTIME test driving the
+    /// holding a loop-backed `Mana` axis — drains normally. RUNTIME test driving the
     /// live `advance_phase` empty-pool pipeline (the production end-of-step seam).
     ///
     /// MULTI-AUTHORITY (hostile) fixture: P0 is BOTH in `debug_infinite_mana` AND carries
-    /// the recorded `Mana(_)` axes — the debug marker dominates, so the pool is kept. This
+    /// the recorded `Mana` axes — the debug marker dominates, so the pool is kept. This
     /// is exactly the case the pre-fix "has a Mana axis" gate could not distinguish from a
     /// real loop.
     ///
@@ -7879,7 +7879,7 @@ card into your hand at the beginning of your next end step.";
     /// is false) → P0's Blue mana drains → the retention assertion (P0 == 1) FLIPS.
     #[test]
     fn advance_phase_keeps_mana_for_unbounded_mana_player() {
-        use crate::game::mana_payment::INFINITE_MANA_AXES;
+        use crate::game::mana_payment::infinite_mana_axes;
         use crate::types::mana::{ManaType, ManaUnit};
 
         let mut state = setup();
@@ -7889,7 +7889,7 @@ card into your hand at the beginning of your next end step.";
         // P0 is debug-toggled (SetInfiniteMana marks `debug_infinite_mana`) AND holds the
         // recorded Mana axes — the multi-authority case: the debug marker dominates.
         state.debug_infinite_mana.insert(p0);
-        state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
+        state.mark_unbounded_loop(p0, &infinite_mana_axes(p0), &infinite_mana_axes(p0));
         state.players[0].mana_pool.add(ManaUnit::new(
             ManaType::Blue,
             ObjectId(11),

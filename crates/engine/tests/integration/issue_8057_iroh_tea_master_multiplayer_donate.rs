@@ -44,6 +44,7 @@ use engine::types::ability::{
 use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, CopyChoiceMode, GameState, PayCostKind, PersistedGameState,
     PersistedRestoreError, PersistedRestoreFinalization, TargetSelectionSlot,
@@ -901,6 +902,318 @@ fn jon_goad_and_sacrifice_ban_outlast_jon() {
             "round {round}: still goaded on P0's turn"
         );
     }
+}
+
+/// Pass priority until the active player is asked to declare blockers.
+fn pass_priority_until_blockers(runner: &mut GameRunner) {
+    for _ in 0..20 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareBlockers { .. } => return,
+            other => panic!("expected priority or blockers, found {other:?}"),
+        }
+    }
+    panic!("declare-blockers never arrived");
+}
+
+/// CR 603.2 + CR 121.1: Jon's second ability fires when a creature P0 owns
+/// but doesn't control attacks, and P0 draws a card. A creature P0 owns and
+/// controls, and a creature P0 doesn't own, attack with no draw.
+#[test]
+fn jons_draw_fires_only_for_owned_uncontrolled_attackers() {
+    let (mut scenario, jon, bear) = jon_scenario();
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    let p1_bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let p0_spare = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+    target_p2_and(&mut runner, bear);
+    resolve_jon_trigger(&mut runner, jon);
+    assert_eq!(runner.state().objects[&bear].controller, P2);
+
+    // The donated bear attacks P1: Jon's trigger fires and P0 draws a card.
+    next_turn(&mut runner, P2);
+    let hand_before = runner.state().players[0].hand.len();
+    let attackers = attack_prompt(&mut runner);
+    assert!(
+        attackers.contains(&bear),
+        "the donated bear may attack: {attackers:?}"
+    );
+    runner
+        .declare_attackers(&[(bear, AttackTarget::Player(P1))])
+        .expect("the donated bear attacks P1");
+    let top = runner
+        .state()
+        .stack
+        .last()
+        .expect("a trigger is on the stack");
+    assert_eq!(top.source_id, jon, "Jon's draw trigger is on the stack");
+    pass_priority_until_blockers(&mut runner);
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before + 1,
+        "P0 draws for the donated bear's attack"
+    );
+    runner.declare_blockers(&[]).expect("no blockers");
+
+    // P0 attacks with its own spare: owned and controlled, so no draw.
+    // (Jon stays home untapped so P0 can still block later.)
+    next_turn(&mut runner, P0);
+    let hand_before = runner.state().players[0].hand.len();
+    let attackers = attack_prompt(&mut runner);
+    assert!(
+        attackers.contains(&p0_spare),
+        "P0's spare may attack: {attackers:?}"
+    );
+    runner
+        .declare_attackers(&[(p0_spare, AttackTarget::Player(P1))])
+        .expect("P0's spare attacks P1");
+    assert!(
+        runner.state().stack.is_empty(),
+        "no trigger for P0's own attack: {:?}",
+        runner.state().stack
+    );
+    pass_priority_until_blockers(&mut runner);
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before,
+        "no draw when P0 attacks with a creature it owns and controls"
+    );
+    runner.declare_blockers(&[]).expect("no blockers");
+
+    // P0's end step: Jon triggers again; reach it past damage and
+    // postcombat priority, then give it no creature.
+    for _ in 0..60 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => break,
+            other => panic!("expected priority or Jon's targets, found {other:?}"),
+        }
+    }
+    current_target_prompt(&runner, "Jon recipient slot again");
+    choose_target(&mut runner, Some(TargetRef::Player(P1)));
+    current_target_prompt(&runner, "Jon object run again");
+    choose_target(&mut runner, None);
+    resolve_jon_trigger(&mut runner, jon);
+
+    // P1 attacks with its own bear: not owned by P0, so no draw.
+    next_turn(&mut runner, P1);
+    let hand_before = runner.state().players[0].hand.len();
+    let attackers = attack_prompt(&mut runner);
+    assert!(
+        attackers.contains(&p1_bear),
+        "P1's bear may attack: {attackers:?}"
+    );
+    runner
+        .declare_attackers(&[(p1_bear, AttackTarget::Player(P0))])
+        .expect("P1's bear attacks P0");
+    assert!(
+        runner.state().stack.is_empty(),
+        "no trigger for another player's own attack: {:?}",
+        runner.state().stack
+    );
+    pass_priority_until_blockers(&mut runner);
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before,
+        "no draw when the attacker isn't owned by P0"
+    );
+    runner.declare_blockers(&[]).expect("no blockers");
+    next_turn(&mut runner, P2);
+    assert_priority_and_empty_stack(&runner, "draw trigger");
+}
+
+/// Pass the holding team until DeclareAttackers and return the creatures it
+/// offers. The shared-team variant of [`attack_prompt`]: a lone holder pass
+/// never advances a shared-team window, so the whole holding team passes.
+fn team_attack_prompt(runner: &mut GameRunner) -> Vec<ObjectId> {
+    for _ in 0..50 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers {
+                valid_attacker_ids, ..
+            } => return valid_attacker_ids.clone(),
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            other => panic!("unexpected prompt before the attack: {other:?}"),
+        }
+    }
+    panic!("no declare-attackers prompt");
+}
+
+/// Advance through the opposing team's turn and back to our team's next
+/// PreCombatMain in 2HG, declaring nothing. Jon's end-step trigger is answered
+/// with a recipient but no creature, so nothing changes hands on the way.
+fn team_next_main(runner: &mut GameRunner, jon: ObjectId, turn_before: u32) {
+    let mut answered_jon = false;
+    for _ in 0..600 {
+        let state = runner.state();
+        if state.turn_number > turn_before
+            && state.phase == Phase::PreCombatMain
+            && matches!(state.active_player, P0 | P1)
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("declare no attackers");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("declare no blockers");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::ChooseDrawStepOrder { player, .. } => {
+                // CR 121.2d + CR 805.6a: the shared team's draw steps are
+                // ordered; take the leading seat first.
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer { player: *player })
+                    .expect("choose the draw-step order");
+            }
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                assert!(!answered_jon, "Jon prompts only once on the way");
+                current_target_prompt(runner, "Jon recipient slot on the way");
+                choose_target(&mut *runner, Some(TargetRef::Player(P2)));
+                current_target_prompt(runner, "Jon object run on the way");
+                choose_target(&mut *runner, None);
+                resolve_jon_trigger(&mut *runner, jon);
+                answered_jon = true;
+            }
+            other => panic!("unexpected prompt on the way: {other:?}"),
+        }
+    }
+    panic!("never reached our next main phase");
+}
+
+/// CR 108.3 + CR 102.2 + CR 102.3 + CR 805.10: in a team game, a creature P0
+/// owns but its teammate controls still satisfies "a creature you own but
+/// don't control". P0 Donates the bear to teammate P1; on the shared team
+/// turn the bear attacks P2 and Jon's second ability fires, so P0 draws. Jon
+/// attacks too and draws nothing for it. The `Opponent`-scoped encoding
+/// reddens this row (the team-aware opponent relation rejects teammates).
+#[test]
+fn jons_draw_fires_for_teammate_controlled_attacker() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 7791);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2, PlayerId(3)] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    let jon = scenario
+        .add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS)
+        .id();
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let donate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Donate", false, DONATE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+
+    // P0 hands the bear to teammate P1.
+    runner
+        .cast(donate)
+        .target_player(P1)
+        .target_objects(&[bear])
+        .commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&bear].controller,
+        P1,
+        "teammate P1 controls the donated bear"
+    );
+
+    // The handoff was this turn, so the bear is summoning-sick for P1 (CR
+    // 302.6). Play through the opposing team's turn and back to our next
+    // main phase; Jon's end-step trigger is answered with no handoff.
+    let turn_before = runner.state().turn_number;
+    team_next_main(&mut runner, jon, turn_before);
+
+    // The bear attacks an opposing player on the shared team turn: Jon draws.
+    // Jon attacks too, and draws nothing for it — Jon controls Jon.
+    let hand_before = runner.state().players[0].hand.len();
+    let attackers = team_attack_prompt(&mut runner);
+    assert!(
+        attackers.contains(&bear) && attackers.contains(&jon),
+        "both creatures may attack: {attackers:?}"
+    );
+    runner
+        .declare_attackers(&[
+            (bear, AttackTarget::Player(P2)),
+            (jon, AttackTarget::Player(P2)),
+        ])
+        .expect("the team attacks P2");
+    // The shared team turn gives each seat a declaration window: the first
+    // window declares the attack, the rest confirm with nothing further.
+    for _ in 0..8 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("the team confirms");
+            }
+            _ => break,
+        }
+    }
+    let top = runner
+        .state()
+        .stack
+        .last()
+        .expect("a trigger is on the stack");
+    assert_eq!(top.source_id, jon, "Jon's draw trigger is on the stack");
+
+    // Resolve the draw and play through combat into our end step. A blockers
+    // window appears only when a defender could block; P2/P3 control no
+    // creatures, so combat runs straight to damage. Jon's end-step trigger
+    // is answered with no handoff, like on the way here.
+    let mut answered_end_step = false;
+    for _ in 0..120 {
+        if runner.state().phase == Phase::End
+            && runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("no blockers");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::ChooseDrawStepOrder { player, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer { player: *player })
+                    .expect("choose the draw-step order");
+            }
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                assert!(!answered_end_step, "Jon prompts only once at our end step");
+                current_target_prompt(&runner, "Jon recipient slot at our end step");
+                choose_target(&mut runner, Some(TargetRef::Player(P2)));
+                current_target_prompt(&runner, "Jon object slot at our end step");
+                choose_target(&mut runner, None);
+                resolve_jon_trigger(&mut runner, jon);
+                answered_end_step = true;
+            }
+            other => panic!("unexpected prompt after the attack: {other:?}"),
+        }
+    }
+    assert!(answered_end_step, "our end step arrived with Jon's trigger");
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before + 1,
+        "P0 draws for the teammate-controlled bear's attack"
+    );
+    assert_priority_and_empty_stack(&runner, "team draw trigger");
 }
 
 /// CR 113.10 + CR 613.1f + CR 613.7: Jon's creature "gains" the ability that it
@@ -3116,6 +3429,121 @@ fn released_v0_145_donate_is_refused() {
         restore_through_production(raw, &restore_db()),
         "a released 'target player' recipient is refused",
     );
+}
+
+/// CR 108.3 + CR 102.2 + CR 102.3: Coveted Falcon's attack trigger can only
+/// take a permanent its controller doesn't already control. P0 owns Bears A
+/// (kept), B and C (both Donated to P1); Falcon attacks P1, and exactly B
+/// and C are offered — A and the Falcon itself are excluded. Choosing B hands
+/// it back to P0 while C stays with P1.
+#[test]
+fn coveted_falcon_attack_trigger_skips_controlled_permanents() {
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let falcon = scenario
+        .add_creature_from_oracle(P0, "Coveted Falcon", 1, 4, COVETED_FALCON)
+        .id();
+    let a = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let b = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let c = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let donate_b = scenario
+        .add_spell_to_hand_from_oracle(P0, "Donate", false, DONATE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let donate_c = scenario
+        .add_spell_to_hand_from_oracle(P0, "Donate", false, DONATE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+
+    // P0 hands B and C to P1; A and the Falcon stay under P0's control.
+    runner
+        .cast(donate_b)
+        .target_player(P1)
+        .target_objects(&[b])
+        .commit();
+    runner.advance_until_stack_empty();
+    runner
+        .cast(donate_c)
+        .target_player(P1)
+        .target_objects(&[c])
+        .commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&b].controller,
+        P1,
+        "P1 controls the first donated bear"
+    );
+    assert_eq!(
+        runner.state().objects[&c].controller,
+        P1,
+        "P1 controls the second donated bear"
+    );
+
+    // Falcon attacks P1: with two legal targets the trigger prompts, offering
+    // exactly the permanents P0 owns but doesn't control.
+    let attackers = attack_prompt(&mut runner);
+    assert!(
+        attackers.contains(&falcon),
+        "Falcon may attack: {attackers:?}"
+    );
+    runner
+        .declare_attackers(&[(falcon, AttackTarget::Player(P1))])
+        .expect("Falcon attacks P1");
+    let mut answered = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                let (_, legal) = current_target_prompt(&runner, "Falcon attack trigger targets");
+                assert_eq!(
+                    legal.iter().collect::<HashSet<_>>(),
+                    HashSet::from([&TargetRef::Object(b), &TargetRef::Object(c)]),
+                    "only the uncontrolled owned permanents are offered"
+                );
+                choose_target(&mut runner, Some(TargetRef::Object(b)));
+                answered = true;
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            other => panic!("unexpected prompt before Falcon's target: {other:?}"),
+        }
+    }
+    assert!(answered, "Falcon's attack trigger asked for a target");
+
+    // Resolve the trigger, stopping as soon as the stack empties.
+    for _ in 0..16 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            other => panic!("unexpected prompt while resolving Falcon's trigger: {other:?}"),
+        }
+    }
+    assert_eq!(
+        runner.state().objects[&b].controller,
+        P0,
+        "Falcon takes the chosen donated bear back"
+    );
+    assert_eq!(
+        runner.state().objects[&c].controller,
+        P1,
+        "the unchosen donated bear stays with P1"
+    );
+    assert_eq!(
+        runner.state().objects[&a].controller,
+        P0,
+        "the bear P0 kept never moves"
+    );
+    assert!(runner.state().stack.is_empty(), "Falcon's trigger resolved");
 }
 
 /// Pool mana for the current rows.

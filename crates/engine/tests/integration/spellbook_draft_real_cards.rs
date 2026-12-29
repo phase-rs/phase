@@ -3417,7 +3417,7 @@ fn sculpting_steel_legacy_spellbook_refuses_copied_draft_without_saved_face() {
             matches!(
                 &error,
                 PersistedRestoreError::RehydrationFailed(message)
-                    if message == "the spellbook of Key to the Archive can't be determined \
+                    if message == "RESTORE_INCOMPATIBLE_SPELLBOOK_LIST: the spellbook of Key to the Archive can't be determined \
                         from this older save, so the game can't be loaded"
             ),
             "{case}: {error}"

@@ -11,7 +11,7 @@ use crate::types::ability::{
     DoorLockOp, Duration, Effect, EffectScope, FaceDownProfile, ForceBlockAttackerRef,
     GuardReading, LibraryInstructionActor, LibraryPosition, ManaProduction, ManaSpendRestriction,
     ManaTargetRole, ModalSelectionConstraint, OutsideGameSourcePool, PlayerFilter, PtStat, PtValue,
-    QuantityExpr, SearchDestinationSplit, SearchSelectionConstraint,
+    QuantityExpr, SearchDestinationSplit, SearchSelectionConstraint, SearchZoneSelection,
     SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, SubAbilityLink,
     TargetFilter, ThisWayCause, TokenAttackDestination, UnloweredGuard,
 };
@@ -135,6 +135,8 @@ pub(crate) struct SubjectApplication {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct TokenDescription {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) attack_requirement: Option<crate::types::ability::TokenAttackRequirement>,
     pub(crate) name: String,
     pub(crate) power: Option<crate::types::ability::PtValue>,
     pub(crate) toughness: Option<crate::types::ability::PtValue>,
@@ -276,7 +278,11 @@ pub(crate) enum SearchZoneList {
     /// Two or more searchable zones, deduplicated in canonical order
     /// (Graveyard, Hand, Library) — "search your graveyard, hand, and/or
     /// library for …".
-    Zones(Vec<Zone>),
+    Zones {
+        zones: Vec<Zone>,
+        /// CR 608.2d: whether the list is joined by "and/or".
+        selection: SearchZoneSelection,
+    },
     /// A zone list the engine can't represent: a list leg outside the zone
     /// vocabulary ("library, graveyard, and/or outside the game"), or a zone
     /// that can't be searched. Searching only the readable zones would drop the
@@ -1906,6 +1912,8 @@ pub(crate) enum SearchCreationImperativeAst {
         /// CR 701.23a: Zones searched. `[Library]` for ordinary tutors;
         /// `[Graveyard, Hand, Library]` for God-Pharaoh's-Gift-class cards.
         source_zones: Vec<Zone>,
+        /// CR 608.2d: whether the searcher chooses among `source_zones`.
+        zone_selection: SearchZoneSelection,
     },
     SearchOutsideGame {
         filter: TargetFilter,
