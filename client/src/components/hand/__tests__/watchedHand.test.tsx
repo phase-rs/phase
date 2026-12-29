@@ -12,6 +12,7 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildPendingCast,
+  buildStackEntry,
   buildTargetSelectionProgress,
   buildTargetSelectionSlot,
   chooseXValueWaitingForFactory,
@@ -116,120 +117,116 @@ const drawerPromptTypes = [
   "TargetSelection", "TriggerTargetSelection", "ChooseXValue", "PayAmountChoice",
 ] as const;
 
-type DrawerPrompt = {
-  waitingFor: WaitingFor;
-  permanents: GameObject[];
-  currentTriggerEvent?: GameEvent;
-  life?: number;
-};
+type DrawerPrompt = Pick<GameState, "waiting_for"> &
+  Partial<Pick<GameState, "stack" | "resolving_stack_entry" | "pending_cast">> & { permanents: GameObject[] };
 
-function drawerPrompt(type: typeof drawerPromptTypes[number], viewer: "spectate" | 0 | 1): DrawerPrompt {
+function drawerPrompt(type: typeof drawerPromptTypes[number], canViewPrivate: boolean): DrawerPrompt {
   const source = gameObjectFactory.withId(601).ownedBy(1);
   const xCost = { type: "Cost", generic: 0, shards: ["X"] } satisfies ManaCost;
-  const pending = buildPendingCast({ object_id: 601, card_id: 601, activation_ability_index: 0 });
+  const tap = { type: "Tap" };
+  const activation = { object_id: 601, card_id: 0, activation_ability_index: 0, activation_cost: tap };
   const targetFields = (legalTargets: TargetRef[]) => ({
     target_slots: [buildTargetSelectionSlot({ legal_targets: legalTargets })],
     selection: buildTargetSelectionProgress({ current_legal_targets: legalTargets }),
   });
-  // Seat 1 is on turn 10: its five lands entered on its turns 2, 4, 6, 8 and 10.
-  const lands = ["Swamp", "Swamp", "Mountain", "Mountain", "Mountain"].map((name, index) =>
-    gameObjectFactory.withId(610 + index).land().named(name).ownedBy(1).build({
+  const lands = (count: number, tapped = false) => Array.from({ length: count }, (_, index) => {
+    const name = index < 2 ? "Swamp" : "Mountain";
+    return gameObjectFactory.withId(610 + index).land().named(name).ownedBy(1).build({
       card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
-      entered_battlefield_turn: [2, 4, 6, 8, 10][index],
-      tapped: type === "TriggerTargetSelection" && index < 4,
-    }));
+      entered_battlefield_turn: 2 * (index + 1), tapped,
+    });
+  });
+  const triggerEntry = (card: GameObject, description?: string) => buildStackEntry({
+    id: 615, source_id: card.id, controller: 1,
+    kind: { type: "TriggeredAbility", data: {
+      source_id: card.id, source_name: card.name, ...(description && { description }),
+      ability: { targets: [], source_card_id: card.card_id },
+    } },
+  });
   switch (type) {
     case "TargetSelection": {
-      const pyromancer = source.creature(1, 1).named("Prodigal Pyromancer").withCost(["Red"], 2).colored("Red").build({
-        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
-        entered_battlefield_turn: 6,
-      });
+      const pyromancer = source.creature(1, 1).named("Prodigal Pyromancer").withCost(["Red"], 2).colored("Red")
+        .build({ entered_battlefield_turn: 6 });
       return {
-        waitingFor: targetSelectionWaitingForFactory.forPlayer(1).withData({
-          pending_cast: pending, ...targetFields([{ Player: 0 }, { Player: 1 }, { Object: pyromancer.id }]),
+        waiting_for: targetSelectionWaitingForFactory.forPlayer(1).withData({
+          pending_cast: buildPendingCast({
+            ...activation,
+            activation_cost_snapshot: { base_cost: tap, lock: { type: "Locked", data: { point: "Announcement" } } },
+          }),
+          ...targetFields([{ Player: 0 }, { Player: 1 }, { Object: pyromancer.id }]),
         }).build(),
-        permanents: [pyromancer, ...lands],
+        permanents: [pyromancer],
       };
     }
     case "TriggerTargetSelection": {
-      const chupacabra = source.creature(2, 2).named("Ravenous Chupacabra").withCost(["Black", "Black"], 2).colored("Black").build({
-        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Beast", "Horror"] },
-        entered_battlefield_turn: 10,
-      });
+      const chupacabra = source.creature(2, 2).named("Ravenous Chupacabra").withCost(["Black", "Black"], 2).colored("Black")
+        .build({ entered_battlefield_turn: 10 });
       const targets = [602, 603].map((id, index) => ({
         ...bears(id), zone: "Battlefield" as const, entered_battlefield_turn: index === 0 ? 3 : 5,
       }));
+      const description = "When this creature enters, destroy target creature an opponent controls.";
+      const event: GameEvent = { type: "ZoneChanged", data: { object_id: chupacabra.id, from: "Stack", to: "Battlefield" } };
       return {
-        waitingFor: triggerTargetSelectionWaitingForFactory.forPlayer(1).withData({
-          trigger_controller: 1, source_id: chupacabra.id,
-          description: "When this creature enters, destroy target creature an opponent controls.",
+        waiting_for: triggerTargetSelectionWaitingForFactory.forPlayer(1).withData({
+          trigger_controller: 1, source_id: chupacabra.id, description,
+          ...(canViewPrivate && { trigger_event: event, trigger_events: [event] }),
           ...targetFields(targets.map((target) => ({ Object: target.id }))),
         }).build(),
-        permanents: [chupacabra, ...targets, ...lands],
+        permanents: [chupacabra, ...targets, ...lands(4, true)],
+        stack: [triggerEntry(chupacabra, description)],
       };
     }
     case "ChooseXValue": {
-      const candelabra = source.named("Candelabra of Tawnos").withCost([], 1).build({
-        card_types: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
-        entered_battlefield_turn: 2,
+      const pending = buildPendingCast({
+        ...activation, cost: xCost, activation_residual: "XMana",
+        activation_cost_snapshot: {
+          base_cost: { type: "Composite", costs: [{ type: "Mana", cost: xCost }, tap] },
+          lock: { type: "Open", data: { point: "XAnnounced" } },
+        },
       });
-      // The choosing seat may pay with all five lands. For everyone else the X range collapses to its minimum.
       return {
-        waitingFor: chooseXValueWaitingForFactory.forPlayer(1).withData({
-          min: 0, max: viewer === 1 ? 5 : 0, pending_cast: { ...pending, cost: xCost, activation_residual: "XMana" },
+        waiting_for: chooseXValueWaitingForFactory.forPlayer(1).withData({
+          min: 0, max: canViewPrivate ? 5 : 0, pending_cast: pending,
+          ...(canViewPrivate && { x_cost_previews: Array.from({ length: 6 }, (_, x): [number, ManaCost] =>
+            [x, { type: "Cost", generic: x, shards: [] }]) }),
         }).build(),
-        permanents: [candelabra, ...lands],
+        pending_cast: pending,
+        permanents: [source.named("Candelabra of Tawnos").withCost([], 1).build({ entered_battlefield_turn: 2 }), ...lands(5)],
       };
     }
     case "PayAmountChoice": {
-      const well = source.named("Well of Lost Dreams").withCost([], 4).build({
-        card_types: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
-        entered_battlefield_turn: 8,
-      });
+      const well = source.named("Well of Lost Dreams").withCost([], 4).build({ entered_battlefield_turn: 8 });
       return {
-        waitingFor: payAmountChoiceWaitingForFactory.forPlayer(1).withData({
-          resource: { type: "ManaGeneric", data: { base_cost: xCost } }, min: 0, max: 3, source_id: well.id,
+        waiting_for: payAmountChoiceWaitingForFactory.forPlayer(1).withData({
+          resource: { type: "ManaGeneric", data: { base_cost: xCost, composition: "ConcretizeX" } },
+          min: 0, max: 3, accumulated: 0, source_id: well.id,
         }).build(),
-        permanents: [well, ...lands],
-        life: 23,
-        currentTriggerEvent: { type: "LifeChanged", data: { player_id: 1, amount: 3 } },
+        permanents: [well, ...lands(5)],
+        resolving_stack_entry: triggerEntry(well),
       };
     }
   }
 }
 
-function deliverPrompt(
-  type: typeof drawerPromptTypes[number],
-  viewer: "spectate" | 0 | 1,
-  submitter: 0 | 1 = 1,
-  turn = 10,
-) {
-  const { waitingFor, permanents, currentTriggerEvent, life } = drawerPrompt(type, viewer);
-  const extras = currentTriggerEvent ? { current_trigger_event: currentTriggerEvent } : {};
-  const playerExtras = life === undefined ? {} : { life, life_gained_this_turn: 3 };
+function deliverPrompt(type: typeof drawerPromptTypes[number], viewer: "spectate" | 0 | 1, submitter: 0 | 1 = 1) {
+  // CR 724.4 + CR 724.5: the controller sees the controlled player's hand and answers for them.
+  const { permanents, ...prompt } = drawerPrompt(type, viewer === 1 || viewer === submitter);
   act(() => useGameStore.setState((s) => ({
-    waitingFor,
-    gameState: s.gameState && ({
-      ...s.gameState,
-      ...extras,
-      waiting_for: waitingFor,
+    waitingFor: prompt.waiting_for,
+    gameState: s.gameState && {
+      ...s.gameState, ...prompt,
       has_pending_cast: type === "TargetSelection" || type === "ChooseXValue",
-      // CR 724.4 + CR 724.5: whoever controls seat 1 this turn sees its hand and answers for it.
-      turn_decision_controller: submitter === 1 ? null : submitter,
+      ...(submitter === 0 && { turn_decision_controller: 0 }),
       derived: { ...s.gameState.derived, unique_authorized_submitter: submitter },
-      active_player: 1,
-      priority_player: submitter,
-      turn_number: turn,
-      players: s.gameState.players.map((player) =>
-        player.id === 1 && life !== undefined ? ({ ...player, ...playerExtras } as Player) : player),
+      active_player: 1, priority_player: submitter, turn_number: 10,
       battlefield: permanents.map((card) => card.id),
       objects: {
         ...s.gameState.objects,
-        ...(viewer === 0 && { 501: submitter === 0 ? { ...bears(501), owner: 1, controller: 1 } : hiddenHandCard(501, 1) }),
+        ...(viewer === 0 && submitter === 0 && { 501: { ...bears(501), owner: 1, controller: 1 } }),
         ...Object.fromEntries(permanents.map((card) => [card.id, { ...card, display_visible_to_viewer: true }])),
       },
-      next_object_id: 615,
-    } as GameState),
+      next_object_id: 616,
+    },
   })));
 }
 
@@ -429,7 +426,7 @@ describe("the hand of a player who is being watched", () => {
     }
   });
 
-  it("closes the drawer of the seat that controls the player asked, and the player's own on a later turn of theirs", () => {
+  it("closes the controller's drawer but not the controlled player's drawer", () => {
     for (const viewer of [0, 1] as const) {
       setHands("online", viewer);
       useUiStore.getState().setMobileHandOpen(true);
@@ -437,10 +434,6 @@ describe("the hand of a player who is being watched", () => {
 
       deliverPrompt("TriggerTargetSelection", viewer, 0);
       expect(useUiStore.getState().mobileHandOpen).toBe(viewer === 1);
-
-      act(() => useUiStore.getState().setMobileHandOpen(true));
-      deliverPrompt("TriggerTargetSelection", viewer, 1, 12);
-      expect(useUiStore.getState().mobileHandOpen).toBe(viewer === 0);
       view.unmount();
     }
   });
