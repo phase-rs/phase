@@ -166,8 +166,8 @@ export const presentBoardFlight = (
     const advancedArrival = pileArrival?.delivery === "advanced";
     const acceptedAtCommit: BoardArcRequest["accepts"] = (game, presentedEvents) =>
       still && advancedArrival ? game === post && arrivalGuard(game) : accepts(game, presentedEvents);
-    // New flies onto a joined pile's or folded row's own card tile; a summary
-    // button or a drawer surface keeps Classic's burst.
+    // New flies to a pile or folded row's tile, but rings a visible card in
+    // an already-open drawer once without flying. Classic bursts board-side.
     const drawerSelector = '[data-battlefield-drawer], [role="dialog"]';
     const isFoldedSurface = (surface: HTMLElement) =>
       surface.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') !== null;

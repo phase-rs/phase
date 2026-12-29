@@ -1,4 +1,4 @@
-import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import type { RefObject } from "react";
 import { Scene, Texture } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1450,13 +1450,90 @@ describe("commit-owned cast and arrival", () => {
   });
 
   describe.each(["classic", "webgl"] as const)("pile arrivals at a joined or folded pile (%s)", (style) => {
+    it.each([
+      { label: "a tapped Forest visible", covered: false, clipped: false },
+      { label: "a tapped Forest clipped", covered: false, clipped: true },
+      { label: "a fifth tapped Forest covered by its pile", covered: true, clipped: false },
+    ])("$label inside an open battlefield drawer", ({ covered, clipped }) => {
+      vi.useFakeTimers();
+      layer.supported = true;
+      const { collapseLands } = usePreferencesStore.getState();
+      usePreferencesStore.setState({ cardAnimationStyle: style, collapseLands: "on" });
+      // Evolving Wilds fetches a tapped Forest. Only matching tapped lands cover it.
+      const forest = arrivalForest.ownedBy(1);
+      const existing = [7, 8, 9, 10].map((id) =>
+        forest.withId(id).onBattlefield().params({ incarnation: 1, tapped: covered }).build());
+      const entrant = forest.withId(11);
+      const before = entrant.inLibrary().params({ incarnation: 1, display_visible_to_viewer: false }).build();
+      const after = entrant.onBattlefield().tapped().params({ incarnation: 2 }).build();
+      const pre = gameStateFactory.withPlayers(0, { id: 1, library: [before.id] }).withObjects(...existing, before).build();
+      const post = gameStateFactory.withPlayers(0, 1).withObjects(...existing, after).build();
+      const event = { type: "ZoneChanged", data: {
+        object_id: after.id, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+      } } as const;
+      function OpponentLands() {
+        const state = useGameStore((s) => s.gameState)!;
+        const groups = groupByName(state.battlefield.map((id) => state.objects[id]), undefined, undefined, undefined, false);
+        return <BattlefieldZoneOverflow groups={groups} zone="lands" side="right" opponentCards />;
+      }
+
+      const getRect = HTMLElement.prototype.getBoundingClientRect;
+      const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.matches("[data-zone-summary] > button")) return new DOMRect(300, 200, 40, 56);
+        if (this.matches("[data-card-swing-clip]")) return new DOMRect(480, 80, 160, 120);
+        if (this.matches("[data-permanent-card]")) {
+          return this.dataset.permanentCard === String(after.id)
+            ? new DOMRect(560, clipped ? 300 : 100, 40, 56) : new DOMRect(500, 100, 40, 56);
+        }
+        return getRect.call(this);
+      });
+      const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+        return this.getBoundingClientRect().width;
+      });
+      try {
+        useGameStore.setState({ gameState: pre });
+        const { container } = render(<OpponentLands />);
+        const source = mountAnchor(container, "data-library-pile", 1, 10, 20);
+        fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
+        const drawer = screen.getByRole("dialog");
+        currentSnapshot.set(after.id, source.getBoundingClientRect());
+        useAnimationStore.getState().setAnimationNewState(post);
+        useAnimationStore.getState().enqueueSteps(normalizeEvents([event], {
+          preEventState: pre, postEventState: post, positions: capturePositionSnapshot(),
+        }), 1);
+        renderOverlay();
+        commitPresentedState([event]);
+
+        const ownTile = drawer.querySelector(`[data-permanent-card="${after.id}"]`);
+        const tile = covered ? drawer.querySelector(`[data-permanent-card][data-grouped-ids~="${after.id}"]`) : ownTile;
+        if (covered) expect(ownTile).toBeNull();
+        expect(tile).toHaveAttribute("data-object-incarnation", covered ? "1" : "2");
+        const expectCue = (due: boolean) => {
+          const rings = due && style === "webgl" && !clipped ? 1 : 0;
+          expect(tile!.querySelectorAll("[data-arrival-flash]")).toHaveLength(rings);
+          expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(rings);
+          expect(particles.summonBurst.mock.calls.map(([x, y]) => [x, y]))
+            .toEqual(due && style === "classic" ? [[320, 228]] : []);
+          expect(castArcs()).toEqual([]);
+          expect(layer.present).not.toHaveBeenCalled();
+        };
+        expectCue(!covered);
+        act(() => { vi.advanceTimersByTime(161); });
+        expectCue(true);
+      } finally {
+        cleanup();
+        discardPresentationTail(1);
+        usePreferencesStore.setState({ collapseLands });
+        width.mockRestore();
+        rect.mockRestore();
+      }
+    });
+
     it.each(([
       ["a fifth Forest from the library", "Library", "covered"],
       ["five returning Persistent Petitioners", "Graveyard", "representative"],
       ["a creature arriving as the only face in a folded row", "Graveyard", "folded"],
       ["a fifth Forest in a collapsed row", "Library", "summary"],
-      ["a fifth Forest in an open battlefield drawer", "Library", "drawer"],
-      ["a fifth Forest clipped inside an open battlefield drawer", "Library", "clipped drawer"],
       ["a fifth Forest with no surface before timeout", "Library", "late"],
     ] as const).map(([label, from, kind]) => ({
       label, from, kind,
@@ -1492,10 +1569,9 @@ describe("commit-owned cast and arrival", () => {
       renderOverlay();
       commitPresentedState(events);
       if (kind === "late") act(() => { vi.advanceTimersByTime(161); });
-      const inDrawer = kind === "drawer" || kind === "clipped drawer";
-      const pile = kind === "summary" || inDrawer
+      const pile = kind === "summary"
         ? document.createElement("button") : mountAnchor(container, "data-permanent-card", ids[0], 300, 200);
-      if (kind === "summary" || inDrawer) {
+      if (kind === "summary") {
         container.dataset.zoneSummary = "lands";
         Object.defineProperty(pile, "offsetWidth", { value: 40 });
         pile.getBoundingClientRect = () => new DOMRect(300, 200, 40, 56);
@@ -1508,7 +1584,6 @@ describe("commit-owned cast and arrival", () => {
         pile.dataset.groupedIds = ids.join(" ");
         pile.dataset.groupedOccurrences = after.map((obj) => `${obj.id}:${obj.incarnation ?? 0}`).join(" ");
       }
-      let drawerTile: HTMLElement | undefined;
       const claim = (tile: HTMLElement) => takeCardLanding(arriving[0], 2, useGameStore.getState().gameSessionGeneration, 1, tile);
       if (kind === "representative") act(() => claim(pile));
       if (kind === "folded") {
@@ -1521,20 +1596,6 @@ describe("commit-owned cast and arrival", () => {
         container.append(row);
         act(() => claim(pile));
         if (!expectsFlight) expect(particles.summonBurst).toHaveBeenCalledTimes(1);
-      }
-      if (inDrawer) {
-        const drawer = document.createElement("div");
-        drawer.dataset.battlefieldDrawer = "right";
-        drawer.setAttribute("role", "dialog");
-        container.append(drawer);
-        const scroller = document.createElement("div");
-        scroller.dataset.cardSwingClip = "";
-        scroller.getBoundingClientRect = () => new DOMRect(480, 80, 160, 120);
-        drawer.append(scroller);
-        const tile = mountAnchor(scroller, "data-permanent-card", arriving[0], 500, kind === "drawer" ? 100 : 300);
-        drawerTile = tile;
-        act(() => claim(tile));
-        if (style === "classic") expect(particles.summonBurst).toHaveBeenCalledTimes(1);
       }
       act(() => { vi.advanceTimersByTime(161); });
       act(() => claim(pile));
@@ -1560,15 +1621,8 @@ describe("commit-owned cast and arrival", () => {
         }
         expect(particles.summonBurst).not.toHaveBeenCalled();
         expect(castArcs()).toEqual([]);
-      } else if (style === "webgl" && inDrawer) {
-        expect(drawerTile?.querySelectorAll("[data-arrival-flash]")).toHaveLength(kind === "drawer" ? 1 : 0);
-        expect(pile.querySelector("[data-arrival-flash]")).toBeNull();
-        expect(particles.summonBurst).not.toHaveBeenCalled();
-        expect(castArcs()).toEqual([]);
-        expect(layer.present).not.toHaveBeenCalled();
       } else {
         expect(particles.summonBurst.mock.calls.map(([x, y]) => [x, y])).toEqual(kind === "late" ? [] : arriving.map(() => [320, 228]));
-        if (inDrawer) expect(document.querySelector("[data-arrival-flash]")).toBeNull();
         expect(castArcs()).toEqual([]);
         expect(layer.present).not.toHaveBeenCalled();
       }
