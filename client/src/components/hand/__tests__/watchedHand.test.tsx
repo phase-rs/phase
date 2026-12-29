@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent, GameObject, GameState, ManaCost, Player, TargetRef } from "../../../adapter/types.ts";
+import type { GameState, Player } from "../../../adapter/types.ts";
 import { dispatchAction, dispatchActionWithOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { SPECTATOR_PLAYER_ID } from "../../../constants/game.ts";
@@ -11,10 +11,6 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
-  buildPendingCast,
-  buildStackEntry,
-  buildTargetSelectionProgress,
-  buildTargetSelectionSlot,
   chooseXValueWaitingForFactory,
   gameStateFactory,
   payAmountChoiceWaitingForFactory,
@@ -113,119 +109,24 @@ function handProjection(snapshot: HandProjection) {
   });
 }
 
-const drawerPromptTypes = [
-  "TargetSelection", "TriggerTargetSelection", "ChooseXValue", "PayAmountChoice",
-] as const;
+const drawerPrompts = {
+  TargetSelection: targetSelectionWaitingForFactory,
+  TriggerTargetSelection: triggerTargetSelectionWaitingForFactory,
+  ChooseXValue: chooseXValueWaitingForFactory,
+  PayAmountChoice: payAmountChoiceWaitingForFactory,
+};
+const drawerPromptTypes = Object.keys(drawerPrompts) as (keyof typeof drawerPrompts)[];
 
-type DrawerPrompt = Pick<GameState, "waiting_for"> &
-  Partial<Pick<GameState, "stack" | "resolving_stack_entry" | "pending_cast">> & { permanents: GameObject[] };
-
-function drawerPrompt(type: typeof drawerPromptTypes[number], canViewPrivate: boolean): DrawerPrompt {
-  const source = gameObjectFactory.withId(601).ownedBy(1);
-  const xCost = { type: "Cost", generic: 0, shards: ["X"] } satisfies ManaCost;
-  const tap = { type: "Tap" };
-  const activation = { object_id: 601, card_id: 0, activation_ability_index: 0, activation_cost: tap };
-  const targetFields = (legalTargets: TargetRef[]) => ({
-    target_slots: [buildTargetSelectionSlot({ legal_targets: legalTargets })],
-    selection: buildTargetSelectionProgress({ current_legal_targets: legalTargets }),
-  });
-  const lands = (count: number, tapped = false) => Array.from({ length: count }, (_, index) => {
-    const name = index < 2 ? "Swamp" : "Mountain";
-    return gameObjectFactory.withId(610 + index).land().named(name).ownedBy(1).build({
-      card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
-      entered_battlefield_turn: 2 * (index + 1), tapped,
-    });
-  });
-  const triggerEntry = (card: GameObject, description?: string) => buildStackEntry({
-    id: 615, source_id: card.id, controller: 1,
-    kind: { type: "TriggeredAbility", data: {
-      source_id: card.id, source_name: card.name, ...(description && { description }),
-      ability: { targets: [], source_card_id: card.card_id },
-    } },
-  });
-  switch (type) {
-    case "TargetSelection": {
-      const pyromancer = source.creature(1, 1).named("Prodigal Pyromancer").withCost(["Red"], 2).colored("Red")
-        .build({ entered_battlefield_turn: 6 });
-      return {
-        waiting_for: targetSelectionWaitingForFactory.forPlayer(1).withData({
-          pending_cast: buildPendingCast({
-            ...activation,
-            activation_cost_snapshot: { base_cost: tap, lock: { type: "Locked", data: { point: "Announcement" } } },
-          }),
-          ...targetFields([{ Player: 0 }, { Player: 1 }, { Object: pyromancer.id }]),
-        }).build(),
-        permanents: [pyromancer],
-      };
-    }
-    case "TriggerTargetSelection": {
-      const chupacabra = source.creature(2, 2).named("Ravenous Chupacabra").withCost(["Black", "Black"], 2).colored("Black")
-        .build({ entered_battlefield_turn: 10 });
-      const targets = [602, 603].map((id, index) => ({
-        ...bears(id), zone: "Battlefield" as const, entered_battlefield_turn: index === 0 ? 3 : 5,
-      }));
-      const description = "When this creature enters, destroy target creature an opponent controls.";
-      const event: GameEvent = { type: "ZoneChanged", data: { object_id: chupacabra.id, from: "Stack", to: "Battlefield" } };
-      return {
-        waiting_for: triggerTargetSelectionWaitingForFactory.forPlayer(1).withData({
-          trigger_controller: 1, source_id: chupacabra.id, description,
-          ...(canViewPrivate && { trigger_event: event, trigger_events: [event] }),
-          ...targetFields(targets.map((target) => ({ Object: target.id }))),
-        }).build(),
-        permanents: [chupacabra, ...targets, ...lands(4, true)],
-        stack: [triggerEntry(chupacabra, description)],
-      };
-    }
-    case "ChooseXValue": {
-      const pending = buildPendingCast({
-        ...activation, cost: xCost, activation_residual: "XMana",
-        activation_cost_snapshot: {
-          base_cost: { type: "Composite", costs: [{ type: "Mana", cost: xCost }, tap] },
-          lock: { type: "Open", data: { point: "XAnnounced" } },
-        },
-      });
-      return {
-        waiting_for: chooseXValueWaitingForFactory.forPlayer(1).withData({
-          min: 0, max: canViewPrivate ? 5 : 0, pending_cast: pending,
-          ...(canViewPrivate && { x_cost_previews: Array.from({ length: 6 }, (_, x): [number, ManaCost] =>
-            [x, { type: "Cost", generic: x, shards: [] }]) }),
-        }).build(),
-        pending_cast: pending,
-        permanents: [source.named("Candelabra of Tawnos").withCost([], 1).build({ entered_battlefield_turn: 2 }), ...lands(5)],
-      };
-    }
-    case "PayAmountChoice": {
-      const well = source.named("Well of Lost Dreams").withCost([], 4).build({ entered_battlefield_turn: 8 });
-      return {
-        waiting_for: payAmountChoiceWaitingForFactory.forPlayer(1).withData({
-          resource: { type: "ManaGeneric", data: { base_cost: xCost, composition: "ConcretizeX" } },
-          min: 0, max: 3, accumulated: 0, source_id: well.id,
-        }).build(),
-        permanents: [well, ...lands(5)],
-        resolving_stack_entry: triggerEntry(well),
-      };
-    }
-  }
-}
-
-function deliverPrompt(type: typeof drawerPromptTypes[number], viewer: "spectate" | 0 | 1, submitter: 0 | 1 = 1) {
-  // CR 724.4 + CR 724.5: the controller sees the controlled player's hand and answers for them.
-  const { permanents, ...prompt } = drawerPrompt(type, viewer === 1 || viewer === submitter);
+/** The drawer reads a prompt's type and who may answer it, so only these change: no card or board state stands behind it. */
+function deliverPrompt(type: keyof typeof drawerPrompts, player: 0 | 1, submitter: 0 | 1 = player) {
+  const waitingFor = drawerPrompts[type].forPlayer(player).build();
   act(() => useGameStore.setState((s) => ({
-    waitingFor: prompt.waiting_for,
+    waitingFor,
     gameState: s.gameState && {
-      ...s.gameState, ...prompt,
-      has_pending_cast: type === "TargetSelection" || type === "ChooseXValue",
-      ...(submitter === 0 && { turn_decision_controller: 0 }),
+      ...s.gameState,
+      waiting_for: waitingFor,
+      priority_player: submitter,
       derived: { ...s.gameState.derived, unique_authorized_submitter: submitter },
-      active_player: 1, priority_player: submitter, turn_number: 10,
-      battlefield: permanents.map((card) => card.id),
-      objects: {
-        ...s.gameState.objects,
-        ...(viewer === 0 && submitter === 0 && { 501: { ...bears(501), owner: 1, controller: 1 } }),
-        ...Object.fromEntries(permanents.map((card) => [card.id, { ...card, display_visible_to_viewer: true }])),
-      },
-      next_object_id: 616,
     },
   })));
 }
@@ -418,7 +319,7 @@ describe("the hand of a player who is being watched", () => {
       const view = render(<MobileHandDrawer />);
       expect(useUiStore.getState().mobileHandOpen).toBe(true);
 
-      deliverPrompt(type, viewer);
+      deliverPrompt(type, 1);
 
       expect(useUiStore.getState().mobileHandOpen).toBe(viewer !== 1);
       if (viewer !== 1) expect(drawerCard(REVEALED)).toBeInTheDocument();
@@ -432,58 +333,22 @@ describe("the hand of a player who is being watched", () => {
       useUiStore.getState().setMobileHandOpen(true);
       const view = render(<MobileHandDrawer />);
 
-      deliverPrompt("TriggerTargetSelection", viewer, 0);
+      // CR 724.5: the prompt names the controlled player, and its controller answers it.
+      deliverPrompt("TriggerTargetSelection", 1, 0);
       expect(useUiStore.getState().mobileHandOpen).toBe(viewer === 1);
       view.unmount();
     }
   });
 
-  it("closes the drawer when the same target prompt moves on to the player's own choice", () => {
+  it("closes the drawer when a prompt of the same type passes to this seat", () => {
     setHands("online");
     useUiStore.getState().setMobileHandOpen(true);
     render(<MobileHandDrawer />);
 
-    // CR 601.2c: seat 1 casts Volcanic Offering; its second and fourth targets are "of an opponent's choice".
-    const offering = gameObjectFactory.withId(601).ownedBy(1).named("Volcanic Offering").withCost(["Red"], 4).colored("Red")
-      .build({ zone: "Stack", card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] } });
-    const lands = [610, 611].map((id) => gameObjectFactory.withId(id).land().named("Wasteland").ownedBy(0).build({
-      card_types: { supertypes: [], core_types: ["Land"], subtypes: [] },
-    }));
-    const creatures = [602, 603].map((id) => ({ ...bears(id), zone: "Battlefield" as const }));
-    const landTargets = lands.map((card): TargetRef => ({ Object: card.id }));
-    const creatureTargets = creatures.map((card): TargetRef => ({ Object: card.id }));
-    const announce = (slot: 0 | 1, chooser: 0 | 1) => {
-      const waitingFor = targetSelectionWaitingForFactory.forPlayer(chooser).withData({
-        pending_cast: buildPendingCast({ object_id: offering.id, card_id: offering.card_id, cost: offering.mana_cost }),
-        target_slots: [landTargets, landTargets, creatureTargets, creatureTargets].map((legal_targets, index) =>
-          buildTargetSelectionSlot({ legal_targets, ...(index % 2 === 1 && { chooser: 0 }) })),
-        selection: buildTargetSelectionProgress({
-          current_slot: slot,
-          selected_slots: landTargets.slice(0, slot),
-          current_legal_targets: landTargets,
-        }),
-      }).build();
-      act(() => useGameStore.setState((s) => ({
-        waitingFor,
-        gameState: s.gameState && {
-          ...s.gameState,
-          waiting_for: waitingFor,
-          has_pending_cast: true,
-          derived: { ...s.gameState.derived, unique_authorized_submitter: chooser },
-          active_player: 1, priority_player: 1, turn_number: 10,
-          battlefield: [...lands, ...creatures].map((card) => card.id),
-          objects: {
-            ...s.gameState.objects,
-            ...Object.fromEntries([offering, ...lands, ...creatures].map((card) => [card.id, card])),
-          },
-          next_object_id: 616,
-        },
-      })));
-    };
-
-    announce(0, 1);
+    // CR 601.2c: one spell can have targets chosen by its caster and by an opponent.
+    deliverPrompt("TargetSelection", 1);
     expect(useUiStore.getState().mobileHandOpen).toBe(true);
-    announce(1, 0);
+    deliverPrompt("TargetSelection", 0);
     expect(useUiStore.getState().mobileHandOpen).toBe(false);
   });
 
