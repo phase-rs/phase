@@ -15575,7 +15575,8 @@ pub(super) fn collect_action_end_triggers_into_deferred(
 /// (`CompletedEntryCollection::Occurrence`): those are successive entry events (CR 608.2c), so
 /// the completed one is collected here whether or not it was held, and the action's one scan
 /// cannot batch it with the next. The action's scan fires a batched entry trigger once for
-/// each entering instruction it holds (`split_members_at_simultaneous_occurrences`).
+/// each entering instruction it holds, unless it reads the trigger's source as present for
+/// none of that instruction's members (`split_members_at_simultaneous_occurrences`).
 pub(crate) fn collect_completed_entry_instruction(
     state: &mut GameState,
     events: &[GameEvent],
