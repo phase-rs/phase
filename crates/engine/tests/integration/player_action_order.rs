@@ -1,17 +1,17 @@
-use std::sync::Arc;
-
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::combat::AttackTarget;
-use engine::game::deck_loading::{DeckList, PlayerDeckList};
 use engine::game::engine::apply;
-use engine::game::replay::{reconstruct_initial_state, ReplayPlayer};
+use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::replay::ReplayPlayer;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::EffectKind;
-use engine::types::actions::{DebugAction, GameAction, MulliganChoice};
+use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{
+    GameState, PersistedGameState, PlayerActionOrder, ReplacementChoiceKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -23,17 +23,19 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
+const P2: PlayerId = PlayerId(2);
+
 fn db() -> &'static CardDatabase {
     shared_card_db().expect("integration card fixture")
 }
 
-fn wheel_board(players: u8, spell: &str) -> (GameScenario, ObjectId) {
+fn wheel_board(players: u8, spell: &str, mana: usize) -> (GameScenario, ObjectId) {
     let mut scenario = GameScenario::new_n_player(players, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario.add_real_card(P0, spell, Zone::Hand, db());
     scenario.with_mana_pool(
         P0,
-        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 6],
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); mana],
     );
     (scenario, spell)
 }
@@ -68,7 +70,7 @@ fn assert_settled(state: &GameState) {
 }
 
 fn timetwister_with_thief(library: usize, graveyard: usize) -> (GameRunner, ObjectId) {
-    let (mut scenario, spell) = wheel_board(2, "Timetwister");
+    let (mut scenario, spell) = wheel_board(2, "Timetwister", 3);
     scenario.add_real_card(P1, "Notion Thief", Zone::Battlefield, db());
     scenario.with_library_top(P0, &["Card"; 20]);
     scenario.with_library_top(P1, &vec!["Card"; library]);
@@ -103,7 +105,7 @@ fn timetwister_refills_library_before_notion_thief_draws() {
 }
 
 fn assert_timetwister_rounds(players: u8) {
-    let (mut scenario, spell) = wheel_board(players, "Timetwister");
+    let (mut scenario, spell) = wheel_board(players, "Timetwister", 3);
     let seats: Vec<_> = (0..players).map(PlayerId).collect();
     for &seat in &seats {
         scenario.with_library_top(seat, &["Card"; 12]);
@@ -112,13 +114,17 @@ fn assert_timetwister_rounds(players: u8) {
     let outcome = runner.cast(spell).resolve();
     assert_settled(outcome.state());
     let events = outcome.events();
-    assert_eq!(shuffle_order(events), seats);
-    // CR 121.2c: each player finishes their draws in turn order.
+    assert_seven_draws_after_shuffles(events, &seats);
+}
+
+/// CR 608.2e + CR 121.2c: the shuffle round finishes before the first draw,
+/// and each player finishes their draws in turn order.
+fn assert_seven_draws_after_shuffles(events: &[GameEvent], seats: &[PlayerId]) {
+    assert_eq!(shuffle_order(events).as_slice(), seats);
     assert_eq!(
         draw_order(events),
         seats.iter().flat_map(|&seat| [seat; 7]).collect::<Vec<_>>()
     );
-    // CR 608.2e: the last shuffle precedes the first draw.
     let last_shuffle = events.iter().rposition(|event| {
         matches!(
             event,
@@ -145,13 +151,15 @@ fn timetwister_four_players_finish_shuffling_before_drawing() {
 }
 
 fn zurzoth_attack_board() -> (GameScenario, ObjectId) {
-    let mut scenario = GameScenario::new();
+    let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let zurzoth = scenario.add_real_card(P0, "Zurzoth, Chaos Rider", Zone::Battlefield, db());
-    for player in [P0, P1] {
+    for player in [P0, P1, P2] {
         scenario.with_library_top(player, &["Card"; 10]);
     }
-    scenario.with_cards_in_hand(P1, &["Hand"]);
+    for player in [P1, P2] {
+        scenario.with_cards_in_hand(player, &["Hand"]);
+    }
     (scenario, zurzoth)
 }
 
@@ -161,7 +169,7 @@ fn attack_with_zurzoth(runner: &mut GameRunner, zurzoth: ObjectId) -> Vec<GameEv
         .declare_attackers(&[(zurzoth, AttackTarget::Player(P1))])
         .expect("Zurzoth attacks P1");
     assert_eq!(runner.state().stack.back().unwrap().source_id, zurzoth);
-    (0..2)
+    (0..3)
         .flat_map(|_| {
             runner
                 .act(GameAction::PassPriority)
@@ -256,7 +264,7 @@ fn zurzoth_resumes_after_dredge_before_either_player_discards() {
 
 #[test]
 fn time_spiral_untaps_once_after_the_last_draw() {
-    let (mut scenario, spell) = wheel_board(2, "Time Spiral");
+    let (mut scenario, spell) = wheel_board(2, "Time Spiral", 6);
     let land = scenario.add_basic_land(P0, ManaColor::Blue);
     for player in [P0, P1] {
         scenario.with_library_top(player, &["Card"; 20]);
@@ -266,7 +274,31 @@ fn time_spiral_untaps_once_after_the_last_draw() {
     let outcome = runner.cast(spell).effect_zone(&[land]).resolve();
     assert_settled(outcome.state());
     let events = outcome.events();
-    assert_eq!(draw_order(events).len(), 14);
+    assert_seven_draws_after_shuffles(events, &[P0, P1]);
+    let exile = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. }
+                    if *object_id == spell
+            )
+        })
+        .expect("Time Spiral exiles itself");
+    let first_shuffle = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(exile < first_shuffle);
+    outcome.assert_zone(&[spell], Zone::Exile);
     // CR 608.2e: the untap follows the draw round.
     let last_draw = events
         .iter()
@@ -286,7 +318,7 @@ fn time_spiral_untaps_once_after_the_last_draw() {
 
 #[test]
 fn days_undoing_ends_the_turn_once_after_the_last_draw() {
-    let (mut scenario, spell) = wheel_board(2, "Day's Undoing");
+    let (mut scenario, spell) = wheel_board(2, "Day's Undoing", 3);
     for player in [P0, P1] {
         scenario.with_library_top(player, &["Card"; 20]);
     }
@@ -294,7 +326,7 @@ fn days_undoing_ends_the_turn_once_after_the_last_draw() {
     let outcome = runner.cast(spell).resolve();
     assert_settled(outcome.state());
     let events = outcome.events();
-    assert_eq!(draw_order(events).len(), 14);
+    assert_seven_draws_after_shuffles(events, &[P0, P1]);
     // CR 725.1b: ending the turn exiles the resolving spell.
     let last_draw = events
         .iter()
@@ -317,145 +349,145 @@ fn days_undoing_ends_the_turn_once_after_the_last_draw() {
     outcome.assert_zone(&[spell], Zone::Exile);
 }
 
+fn timetwister_commander_board() -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario.add_real_card(P0, "Timetwister", Zone::Hand, db());
+    scenario.add_real_card(P1, "Notion Thief", Zone::Battlefield, db());
+    let commander = scenario.add_real_card(P1, "The Scarab God", Zone::Hand, db());
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    }
+    for seat in [P0, P1] {
+        for _ in 0..20 {
+            scenario.add_real_card(seat, "Island", Zone::Library, db());
+        }
+    }
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&commander)
+        .unwrap()
+        .is_commander = true;
+    let mana_sources = activatable_mana_source_selections(runner.state(), P0);
+    assert_eq!(mana_sources.len(), 3);
+    for selection in mana_sources {
+        runner
+            .act(GameAction::TapLandForMana {
+                selection,
+                payment_mode: Default::default(),
+            })
+            .expect("tap an Island for Timetwister");
+    }
+    (runner, spell, commander)
+}
+
+fn assert_commander_prompt(state: &GameState, commander: ObjectId) {
+    let WaitingFor::ReplacementChoice {
+        player: P1,
+        kind: ReplacementChoiceKind::OptionalBranch,
+        candidates,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected P1's commander choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(candidates[0].source_id, commander);
+}
+
 #[test]
 fn timetwister_replay_preserves_the_recorded_order() {
-    let cards = Arc::new(
-        CardDatabase::from_integration_fixture_cached().expect("integration card fixture"),
-    );
-    let combos = ComboTable::default();
-    let format_config = FormatConfig {
-        allow_debug_actions: true,
-        ..FormatConfig::freeform()
-    };
-    let header = ReplayHeader {
-        format_config,
-        match_config: Default::default(),
-        player_count: 2,
-        first_player: Some(0),
-        seed: 42,
-        deck_data: Some(DeckList {
-            player: PlayerDeckList {
-                main_deck: vec!["Timetwister".to_owned(); 27],
-                ..Default::default()
-            },
-            opponent: PlayerDeckList {
-                main_deck: vec!["Notion Thief".to_owned(); 27],
-                ..Default::default()
-            },
-            ..Default::default()
-        }),
-        accepted_registrations: None,
-    };
-    let mut state = reconstruct_initial_state(&header, Some(&cards), &combos).unwrap();
-    let mut log = ReplayLog::new(header);
-    let submit = |state: &mut GameState, log: &mut ReplayLog, actor, action: GameAction| {
-        let result = apply(state, actor, action.clone()).expect("recorded action is legal");
-        assert!(result.disposition.is_applied());
-        log.push_action_with_events(actor, action, &result.events);
-    };
-    for player in [P0, P1] {
-        submit(
-            &mut state,
-            &mut log,
-            player,
-            GameAction::MulliganDecision {
-                choice: MulliganChoice::Keep,
-            },
-        );
-    }
-    for _ in 0..8 {
-        if state.phase == Phase::PreCombatMain {
-            break;
-        }
-        let actor = state.waiting_for.acting_player().unwrap();
-        submit(&mut state, &mut log, actor, GameAction::PassPriority);
-    }
-    assert_eq!(state.phase, Phase::PreCombatMain);
-
-    let cast = |state: &GameState, player: PlayerId| {
-        let object_id = state.players[player.0 as usize].hand[0];
-        GameAction::CastSpell {
-            object_id,
-            card_id: state.objects[&object_id].card_id,
-            targets: Vec::new(),
-            payment_mode: Default::default(),
-        }
-    };
-    submit(
-        &mut state,
-        &mut log,
-        P0,
-        GameAction::Debug(DebugAction::AddMana {
-            player_id: P1,
-            mana: vec![
-                ManaType::Blue,
-                ManaType::Black,
-                ManaType::Blue,
-                ManaType::Blue,
-            ],
-        }),
-    );
-    submit(&mut state, &mut log, P0, GameAction::PassPriority);
-    let action = cast(&state, P1);
-    submit(&mut state, &mut log, P1, action);
-    for player in [P1, P0] {
-        submit(&mut state, &mut log, player, GameAction::PassPriority);
-    }
-    assert_settled(&state);
-    assert_eq!(state.battlefield.len(), 1);
-    for object_id in state.players[1]
-        .hand
-        .iter()
-        .copied()
-        .take(3)
-        .collect::<Vec<_>>()
-    {
-        submit(
-            &mut state,
-            &mut log,
-            P0,
-            GameAction::Debug(DebugAction::MoveToZone {
-                object_id,
-                to_zone: Zone::Exile,
-                library_position: None,
-                simulate: false,
-            }),
-        );
-    }
-    assert_eq!(state.players[1].hand.len(), 3);
-    assert_eq!(state.players[1].library.len(), 20);
-    submit(
-        &mut state,
-        &mut log,
-        P0,
-        GameAction::Debug(DebugAction::AddMana {
-            player_id: P0,
-            mana: vec![ManaType::Blue; 3],
-        }),
-    );
-    let action = cast(&state, P0);
-    submit(&mut state, &mut log, P0, action);
-    assert_eq!(state.stack.len(), 1);
-    for player in [P0, P1] {
-        submit(&mut state, &mut log, player, GameAction::PassPriority);
-    }
-    assert_settled(&state);
-    for (version, expected) in [
-        (STACK_EXIT_EXILE_FORMAT_VERSION, [0, 7]),
-        (REPLAY_FORMAT_VERSION, [0, 14]),
+    let (runner, spell, commander) = timetwister_commander_board();
+    for (version, before_answer, final_hand) in [
+        (STACK_EXIT_EXILE_FORMAT_VERSION, 7, 7),
+        (REPLAY_FORMAT_VERSION, 0, 14),
     ] {
-        let mut versioned = log.clone();
-        versioned.format_version = Some(version);
-        let mut replay =
-            ReplayPlayer::load(versioned, Some(&cards), &combos).expect("recording loads");
+        let mut log = ReplayLog::new(ReplayHeader {
+            format_config: runner.state().format_config.clone(),
+            match_config: runner.state().match_config,
+            player_count: 2,
+            first_player: Some(0),
+            seed: runner.state().rng_seed,
+            deck_data: None,
+            accepted_registrations: None,
+        });
+        log.format_version = Some(version);
+        // Read the order selected by the log loader, then start recording at
+        // the arranged midgame board where the next spell reaches the choice.
+        let mut loaded = ReplayPlayer::load(log.clone(), None, &ComboTable::default())
+            .expect("the recording header loads");
+        let mut checkpoint = runner.state().clone();
+        checkpoint.player_action_order = loaded.seek(0).unwrap().player_action_order;
+        let mut state = checkpoint.clone();
+
+        for (actor, action) in [
+            (
+                P0,
+                GameAction::CastSpell {
+                    object_id: spell,
+                    card_id: checkpoint.objects[&spell].card_id,
+                    targets: Vec::new(),
+                    payment_mode: Default::default(),
+                },
+            ),
+            (P0, GameAction::PassPriority),
+            (P1, GameAction::PassPriority),
+            (P1, GameAction::ChooseReplacement { index: 0 }),
+        ] {
+            if matches!(&action, GameAction::ChooseReplacement { .. }) {
+                assert_commander_prompt(&state, commander);
+            }
+            let result =
+                apply(&mut state, actor, action.clone()).expect("recorded action is legal");
+            assert!(result.disposition.is_applied());
+            log.push_action_with_events(actor, action, &result.events);
+        }
+
+        let mut replay = ReplayPlayer::from_test_checkpoint(log, checkpoint);
+        let pending = replay
+            .seek(replay.len() - 1)
+            .expect("recording reaches the choice");
+        assert_commander_prompt(pending, commander);
+        assert_eq!(pending.players[1].cards_drawn_this_turn, before_answer);
         let end = replay
             .seek(replay.len())
             .expect("recording reaches the end");
         assert_settled(end);
-        assert_eq!(
-            [P0, P1].map(|player| end.players[player.0 as usize].hand.len()),
-            expected,
-            "Timetwister, replay format {version}"
-        );
+        assert_eq!(end.objects[&commander].zone, Zone::Command);
+        assert_eq!(end.objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(end.players[0].hand.len(), 0);
+        assert_eq!(end.players[1].hand.len(), final_hand);
     }
+}
+
+#[test]
+fn a_saved_replay_continues_with_todays_player_action_order() {
+    let (mut runner, spell, commander) = timetwister_commander_board();
+    runner.state_mut().player_action_order = PlayerActionOrder::EachSeat;
+    runner.cast(spell).resolve();
+    assert_commander_prompt(runner.state(), commander);
+
+    let save = serde_json::to_vec(&PersistedGameState::capture(runner.state().clone()))
+        .expect("save the paused game");
+    let restored = serde_json::from_slice::<PersistedGameState>(&save)
+        .expect("read the saved game")
+        .into_game_state()
+        .expect("the saved game restores");
+    assert_eq!(restored.player_action_order, PlayerActionOrder::EachAction);
+    assert_commander_prompt(&restored, commander);
+
+    let mut resumed = GameRunner::from_state(restored);
+    resumed
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("the restored commander prompt accepts an answer");
+    let end = resumed.state();
+    assert_settled(end);
+    assert_eq!(end.objects[&commander].zone, Zone::Command);
+    assert_eq!(end.objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(end.players[0].hand.len(), 0);
+    assert_eq!(end.players[1].hand.len(), 7);
 }

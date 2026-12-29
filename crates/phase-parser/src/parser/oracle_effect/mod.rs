@@ -26681,15 +26681,7 @@ fn try_parse_verb_and_target<'a>(
             rem,
         ));
     }
-    if let Some((_, rest)) =
-        nom_on_lower(text, lower, |i| value((), tag("gain control of ")).parse(i))
-    {
-        // CR 613.1b: untargeted mass form "gain control of all/each <filter>"
-        // (Hellkite Tyrant) lowers to `Effect::GainControlAll`.
-        let rest_lower = rest.to_ascii_lowercase();
-        let all = alt((tag::<_, _, OracleError<'_>>("all "), tag("each ")))
-            .parse(rest_lower.as_str())
-            .is_ok();
+    if let Some((all, rest)) = nom_on_lower(text, lower, imperative::gain_control_prefix) {
         // CR 115.1d + CR 601.2c: preserve "up to N target …" here too — this compound/rider
         // path (saga chapters carrying a trailing duration, e.g. The Super Hero
         // Civil War) is the second `gain control of` entry point, and dropping

@@ -10,6 +10,8 @@ use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
+use crate::features::spellslinger_prowess::trigger_is_cast_payoff;
+
 /// Pre-computed synergy scores for each card in a deck.
 ///
 /// Built once per game from `DeckEntry` data. Each card gets a score
@@ -257,17 +259,17 @@ fn has_recursion(card: &CardFace) -> bool {
 
 // CR 701.18b: Playing a card includes casting a spell.
 fn has_spellcast_trigger(card: &CardFace) -> bool {
-    card.triggers.iter().any(|trigger| {
-        matches!(
-            trigger.mode,
-            TriggerMode::PlayCard | TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy
-        )
+    card.triggers.iter().any(|trigger| match trigger.mode {
+        TriggerMode::PlayCard => trigger_is_cast_payoff(trigger),
+        TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy => true,
+        _ => false,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::spellslinger_prowess;
     use engine::game::zones::create_object;
     use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
@@ -434,30 +436,72 @@ mod tests {
     }
 
     #[test]
-    fn endstone_has_spellcast_synergy() {
-        let endstone = parse_oracle_text(
-            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
-            "The Endstone",
-            &[],
-            &["Artifact".into()],
-            &[],
-        );
-        let horn = parse_oracle_text(
-            "Whenever a player plays a land, that player draws a card.",
-            "Horn of Greed",
-            &[],
-            &["Artifact".into()],
-            &[],
-        );
-        assert!(has_spellcast_trigger(&CardFace {
-            triggers: endstone.triggers,
-            ..CardFace::default()
-        }));
-        assert_eq!(horn.triggers[0].mode, TriggerMode::LandPlayed);
-        assert!(!has_spellcast_trigger(&CardFace {
-            triggers: horn.triggers,
-            ..CardFace::default()
-        }));
+    fn play_card_draws_are_cast_payoffs_and_self_sacrifice_is_a_drawback() {
+        let mut deck = vec![spell_entry("Lightning Bolt"), spell_entry("Opt")];
+        for (name, text, core_type, mode) in [
+            (
+                "The Endstone",
+                "Whenever you play a land or cast a spell, draw a card.",
+                CoreType::Artifact,
+                TriggerMode::PlayCard,
+            ),
+            (
+                "Recycle",
+                "Whenever you play a card, draw a card.",
+                CoreType::Enchantment,
+                TriggerMode::PlayCard,
+            ),
+            (
+                "Juju Bubble",
+                "When you play a card, sacrifice this artifact.",
+                CoreType::Artifact,
+                TriggerMode::PlayCard,
+            ),
+            (
+                "Horn of Greed",
+                "Whenever a player plays a land, that player draws a card.",
+                CoreType::Artifact,
+                TriggerMode::LandPlayed,
+            ),
+        ] {
+            let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+            let [trigger] = parsed.triggers.as_slice() else {
+                panic!("{name}: expected one trigger, got {:?}", parsed.triggers);
+            };
+            assert_eq!(trigger.mode, mode, "{name}");
+            if name == "Juju Bubble" {
+                assert!(matches!(
+                    trigger
+                        .execute
+                        .as_deref()
+                        .map(|ability| ability.effect.as_ref()),
+                    Some(Effect::Sacrifice {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    })
+                ));
+            }
+            deck.push(DeckEntry {
+                card: CardFace {
+                    name: name.to_string(),
+                    card_type: CardType {
+                        core_types: vec![core_type],
+                        ..Default::default()
+                    },
+                    triggers: parsed.triggers,
+                    ..Default::default()
+                },
+                count: 1,
+            });
+        }
+        let graph = SynergyGraph::build(&deck);
+        assert!(graph.card_score("The Endstone") > 0.0);
+        assert!(graph.card_score("Recycle") > 0.0);
+        assert_eq!(graph.card_score("Juju Bubble"), 0.0);
+        assert_eq!(graph.card_score("Horn of Greed"), 0.0);
+        let feature = spellslinger_prowess::detect(&deck);
+        assert_eq!(feature.cast_payoff_count, 2);
+        assert_eq!(feature.payoff_names, ["The Endstone", "Recycle"]);
     }
 
     #[test]
