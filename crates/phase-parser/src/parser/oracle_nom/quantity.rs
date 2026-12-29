@@ -15,14 +15,15 @@ use nom::multi::{many0, many1, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
-use super::condition::{parse_apostrophe, parse_apostrophe_s, player_recipient_filter};
+use super::condition::{parse_apostrophe, parse_apostrophe_s};
 use super::context::ParseContext;
 use super::duration::parse_cast_snapshot_suffix;
 use super::error::{oracle_err, OracleResult};
 use super::filter as nom_filter;
 use super::primitives::{
     parse_article, parse_color, parse_core_type, parse_counter_type_typed, parse_keyword_name,
-    parse_number, parse_or_closed_list, scan_at_word_boundaries, scan_preceded,
+    parse_number, parse_or_closed_list, scan_at_word_boundaries,
+    scan_at_word_boundaries_with_offset, scan_preceded,
 };
 use super::target::{
     parse_controller_phrase, parse_type_filter_word, ControllerForm, ControllerSubject,
@@ -46,11 +47,12 @@ use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AggregateFunction, AttachmentReferent, BlockPairDirection, CardTypeSetSource,
     CastManaObjectScope, CastManaSpentMetric, CombatRelation, CombatRelationSubject, Comparator,
-    ControllerRef, CountBinding, CountScope, DamageChannel, DamageKindFilter, DevotionColors,
-    DieResultFilter, DieResultTally, FilterProp, LetterQuery, NameStickerSet, ObjectProperty,
-    ObjectScope, Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat,
-    QuantityExpr, QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter,
-    ThisWayCause, TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
+    ControllerRef, CountBinding, CountScope, DamageChannel, DamageHistoryReduction,
+    DamageKindFilter, DevotionColors, DieResultFilter, DieResultTally, FilterProp, LetterQuery,
+    NameStickerSet, ObjectProperty, ObjectScope, Parity, PlayerFilter, PlayerRelation, PlayerScope,
+    PropertyAggregate, PtStat, QuantityExpr, QuantityRef, RoundingMode, SharedQuality,
+    SubtypeExclusion, TargetFilter, ThisWayCause, TrackedAnaphorSource, TurnJournalKind,
+    TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::SubtypeSet;
 use crate::types::counter::{CounterMatch, CounterType};
@@ -5459,6 +5461,7 @@ fn parse_damage_dealt_this_turn_ref(input: &str) -> OracleResult<'_, QuantityRef
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
             tag("total amount of noncombat damage dealt to your opponents this turn"),
         ),
@@ -5479,6 +5482,7 @@ fn parse_damage_dealt_this_turn_ref(input: &str) -> OracleResult<'_, QuantityRef
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
             tag("damage dealt to target opponent this turn"),
         ),
@@ -7244,34 +7248,48 @@ fn parse_population_player_anaphor(input: &str) -> OracleResult<'_, ()> {
 
 /// CR 608.2i: "you controlled" describes the source at the time of the hit.
 fn parse_for_each_damage_source_this_turn(input: &str) -> OracleResult<'_, QuantityRef> {
-    let controller_clause = " you controlled that ";
-    map_opt(
-        pair(
-            terminated(take_until(controller_clause), tag(controller_clause)),
-            parse_dealt_damage_clause,
-        ),
-        |(type_phrase, damage)| {
-            let FilterProp::DealtDamageThisTurn { kind, recipient } = damage else {
-                return None;
-            };
-            let target = match recipient {
-                Some(PlayerFilter::All) => TargetFilter::Player,
-                Some(PlayerFilter::Controller) => player_recipient_filter(ControllerRef::You),
-                _ => return None,
-            };
-            let (mut source, rest) = parse_type_phrase_folding(type_phrase);
-            if !rest.trim().is_empty() || !quantity_filter_has_meaningful_content(&source) {
-                return None;
-            }
-            attach_controller_to_quantity_filter(&mut source, ControllerRef::You);
-            Some(QuantityRef::DamageSourceCountThisTurn {
-                source: Box::new(source),
-                target: Box::new(target),
-                damage_kind: kind,
-            })
+    let (offset, _, rest) = scan_at_word_boundaries_with_offset(input, |candidate| {
+        terminated(
+            verify(parse_controller_phrase, |phrase| {
+                matches!(
+                    phrase.subject,
+                    ControllerSubject::Direct(ControllerRef::You)
+                ) && phrase.tense == ControllerTense::Past
+            }),
+            preceded(
+                tag(" that "),
+                verify(parse_dealt_damage_clause, |prop| {
+                    matches!(
+                        prop,
+                        FilterProp::DealtDamageThisTurn {
+                            kind: DamageKindFilter::CombatOnly,
+                            recipient: Some(PlayerFilter::All),
+                        }
+                    )
+                }),
+            ),
+        )
+        .parse(candidate)
+    })
+    .ok_or_else(|| oracle_err(input))?;
+    let (mut source, remainder) = parse_type_phrase_folding(input[..offset].trim_end());
+    if !remainder.trim().is_empty() || !quantity_filter_has_meaningful_content(&source) {
+        return Err(oracle_err(input));
+    }
+    attach_controller_to_quantity_filter(&mut source, ControllerRef::You);
+    Ok((
+        rest,
+        QuantityRef::DamageDealtThisTurn {
+            source: Box::new(source),
+            target: Box::new(TargetFilter::Player),
+            aggregate: AggregateFunction::Sum,
+            group_by: None,
+            damage_kind: DamageKindFilter::CombatOnly,
+            channel: DamageChannel::Total,
+            window: TurnWindow::ThisTurn,
+            reduction: DamageHistoryReduction::DistinctSources,
         },
-    )
-    .parse(input)
+    ))
 }
 
 fn parse_for_each_clause_ref_with_they_controller<'a>(
@@ -17735,6 +17753,7 @@ mod tests {
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             }
         );
 
@@ -17773,6 +17792,7 @@ mod tests {
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             }
         );
     }

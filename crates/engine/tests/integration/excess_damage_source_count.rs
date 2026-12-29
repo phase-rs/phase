@@ -8,7 +8,6 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{CastingVariant, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -87,8 +86,14 @@ fn hit(runner: &mut GameRunner, attackers: &[ObjectId], damage: i32) {
 }
 
 fn cast_excess(runner: &mut GameRunner, split: ObjectId, expected: usize) {
-    runner.advance_to_phase(Phase::PostCombatMain);
-    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    if runner.state().active_player == P0 {
+        runner.advance_to_phase(Phase::PostCombatMain);
+        assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
     assert_eq!(runner.state().objects[&split].zone, Zone::Graveyard);
     mana(runner, P0, &[ManaType::Red, ManaType::Colorless]);
     let outcome = runner
@@ -182,25 +187,75 @@ fn excess_counts_attacker_stolen_after_damage() {
     cast_excess(&mut runner, split, 1);
 }
 
+// CR 608.2i: gaining control after the hit does not move the damage history.
+#[test]
+fn excess_ignores_attacker_gained_after_damage() {
+    let (mut scenario, split) = board(3);
+    let p2 = PlayerId(2);
+    let attacker = scenario.add_real_card(P1, "Fencing Ace", Zone::Battlefield, db());
+    let theft = scenario.add_real_card(P0, "Ray of Command", Zone::Hand, db());
+    let quicken = scenario.add_real_card(P0, "Quicken", Zone::Hand, db());
+    let mut runner = start(scenario);
+
+    runner.advance_to_end_step();
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    combat(&mut runner, &[(attacker, AttackTarget::Player(p2))], &[]);
+    assert_eq!(runner.life(p2), 18);
+    assert_eq!(runner.state().objects[&attacker].controller, P1);
+
+    mana(
+        &mut runner,
+        P0,
+        &[
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ],
+    );
+    let pass_to_p0 = |runner: &mut GameRunner| {
+        // CR 117.3b + CR 117.3d: P1 holds priority after resolution.
+        for player in [P1, p2] {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { player: p } if p == player)
+            );
+            runner.act(GameAction::PassPriority).expect("pass to P0");
+        }
+    };
+    pass_to_p0(&mut runner);
+    runner
+        .cast(theft)
+        .target_object(attacker)
+        .resolve()
+        .assert_controls(P0, attacker);
+    pass_to_p0(&mut runner);
+    runner.cast(quicken).resolve().assert_hand_drawn(P0, 1);
+    pass_to_p0(&mut runner);
+    cast_excess(&mut runner, split, 0);
+    assert_eq!(runner.state().active_player, P1);
+}
+
 fn double_strike(destroy_after_combat: bool) {
     let (mut scenario, split) = board(2);
-    let striker = scenario
-        .add_creature(P0, "Striker", 2, 2)
-        .with_keyword(Keyword::DoubleStrike)
-        .id();
+    let striker = scenario.add_real_card(P0, "Fencing Ace", Zone::Battlefield, db());
     let blade = scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db());
     let mut runner = start(scenario);
 
     // CR 510.4: both steps deal damage, but the source is the same object.
-    hit(&mut runner, &[striker], 4);
+    hit(&mut runner, &[striker], 2);
     assert_eq!(
         runner
             .state()
             .damage_dealt_this_turn
             .iter()
-            .filter(|hit| hit.source_id == striker)
-            .count(),
-        2
+            .filter(|hit| hit.source_id == striker
+                && hit.is_combat
+                && hit.target == TargetRef::Player(P1))
+            .map(|hit| hit.amount)
+            .collect::<Vec<_>>(),
+        [1, 1]
     );
     if destroy_after_combat {
         mana(&mut runner, P0, &[ManaType::Black, ManaType::Colorless]);
@@ -256,6 +311,78 @@ fn excess_counts_returned_attacker_again() {
     runner.cast(assault).resolve();
     hit(&mut runner, &[attacker], 2);
     cast_excess(&mut runner, split, 2);
+}
+
+// CR 400.7 + CR 608.2i: The returned Pirate is a new object for the three-source threshold.
+#[test]
+fn admiral_beckett_brass_counts_a_returned_pirate_as_a_new_source() {
+    for blink in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let admiral = scenario.add_real_card(P0, "Admiral Beckett Brass", Zone::Battlefield, db());
+        let pirate = scenario.add_real_card(P0, "Siren Stormtamer", Zone::Battlefield, db());
+        let prize = scenario.add_real_card(P1, "Fencing Ace", Zone::Battlefield, db());
+        scenario.add_real_card(P1, "Sol Ring", Zone::Battlefield, db());
+        scenario.add_real_card(P0, "Fervor", Zone::Battlefield, db());
+        let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db());
+        let assault = scenario.add_real_card(P0, "Relentless Assault", Zone::Hand, db());
+        let mut runner = start(scenario);
+
+        hit(&mut runner, &[admiral, pirate], 5);
+        runner.advance_to_phase(Phase::PostCombatMain);
+        mana(
+            &mut runner,
+            P0,
+            &[
+                ManaType::White,
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ],
+        );
+        if blink {
+            let incarnation = runner.state().objects[&pirate].incarnation;
+            runner
+                .cast(cloudshift)
+                .target_object(pirate)
+                .resolve()
+                .assert_zone(&[pirate], Zone::Battlefield);
+            assert_ne!(runner.state().objects[&pirate].incarnation, incarnation);
+        }
+        runner.cast(assault).resolve();
+        hit(&mut runner, &[pirate], 2);
+        runner.advance_to_end_step();
+        assert_eq!(runner.state().phase, Phase::End);
+
+        if blink {
+            let WaitingFor::TriggerTargetSelection {
+                player: P0,
+                target_slots,
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("expected Admiral to offer the damaged player's permanent");
+            };
+            let target = TargetRef::Object(prize);
+            assert!(target_slots[0].legal_targets.contains(&target));
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(target),
+                })
+                .expect("choose Admiral's target");
+            runner.advance_until_stack_empty();
+        }
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(
+            runner.state().objects[&prize].controller,
+            if blink { P0 } else { P1 }
+        );
+    }
 }
 
 // CR 704.5d + CR 608.2i: a token that ceased to exist still dealt damage.

@@ -3625,29 +3625,6 @@ fn scan_property_aggregate_source(source: &CardTypeSetSource, mode: ScanMode) ->
     }
 }
 
-fn scan_damage_journal_filters<'a>(
-    source: &'a TargetFilter,
-    target: &'a TargetFilter,
-    history: HistoryReads,
-    mode: ScanMode,
-) -> Axes<'a> {
-    Axes {
-        projected: true,
-        history,
-        ..Axes::NONE
-    }
-    .or(scan_target_filter(
-        source,
-        FilterReadContext::SnapshotOrEvent,
-        mode,
-    ))
-    .or(scan_target_filter(
-        target,
-        FilterReadContext::SnapshotOrEvent,
-        mode,
-    ))
-}
-
 fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
     match x {
         QuantityRef::HandSize { player, .. } => {
@@ -4411,20 +4388,31 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             damage_kind: _,
             channel: _,
             window,
-        } => scan_damage_journal_filters(
-            source,
-            target,
-            match window {
-                TurnWindow::ThisTurn => HistoryReads::NONE,
-                TurnWindow::LastTurn => HistoryReads::last_turn_damage_history(),
-            },
-            mode,
-        ),
-        QuantityRef::DamageSourceCountThisTurn {
-            source,
-            target,
-            damage_kind: _,
-        } => scan_damage_journal_filters(source, target, HistoryReads::NONE, mode),
+            reduction: _,
+        } => {
+            let mut acc = Axes {
+                event: false,
+                sibling: SiblingReads::None,
+                projected: true,
+                source_counters: false,
+                history: match window {
+                    TurnWindow::ThisTurn => HistoryReads::NONE,
+                    TurnWindow::LastTurn => HistoryReads::last_turn_damage_history(),
+                },
+                that_player: false,
+            };
+            acc = acc.or(scan_target_filter(
+                source,
+                FilterReadContext::SnapshotOrEvent,
+                mode,
+            ));
+            acc = acc.or(scan_target_filter(
+                target,
+                FilterReadContext::SnapshotOrEvent,
+                mode,
+            ));
+            acc
+        }
         QuantityRef::ChosenNumber | QuantityRef::NotedNumber => Axes::NONE,
         // CR 101.4 + CR 608.2d: the number a player chose this resolution. Like
         // its object-axis sibling `ChosenNumber` this is a bounded one-shot
@@ -16516,14 +16504,6 @@ mod tests {
                 window: TurnWindow::ThisTurn,
             }
         )));
-        let count = serde_json::from_value(serde_json::json!({
-            "type": "DamageSourceCountThisTurn",
-            "source": {"type": "Any"},
-            "target": {"type": "Player"},
-        }))
-        .unwrap();
-        let count_ability = ability_with_amount(count);
-        assert!(ability_reads_projected_resource(&count_ability));
         // Damage journal (damage dealt this turn / last turn).
         assert!(ability_reads_projected_resource(&ability_with_amount(
             QuantityRef::DamageDealtThisTurn {
@@ -16534,6 +16514,7 @@ mod tests {
                 damage_kind: crate::types::ability::DamageKindFilter::Any,
                 channel: crate::types::ability::DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             }
         )));
         assert!(ability_reads_projected_resource(&ability_with_amount(
@@ -16545,6 +16526,7 @@ mod tests {
                 damage_kind: crate::types::ability::DamageKindFilter::NoncombatOnly,
                 channel: crate::types::ability::DamageChannel::Total,
                 window: TurnWindow::LastTurn,
+                reduction: Default::default(),
             }
         )));
         // Trigger fire-time intervening-if readers.
@@ -19016,6 +18998,7 @@ mod comparator_query_tests {
             damage_kind: DamageKindFilter::NoncombatOnly,
             channel: crate::types::ability::DamageChannel::Total,
             window,
+            reduction: Default::default(),
         }
     }
 

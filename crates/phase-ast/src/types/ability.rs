@@ -11099,8 +11099,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
             .as_ref()
             .is_some_and(|inner| filter_grammar_any(inner, visit)),
-        QuantityRef::DamageDealtThisTurn { source, target, .. }
-        | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
+        QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             filter_grammar_any(source, visit) || filter_grammar_any(target, visit)
         }
         QuantityRef::ManaSpentToCast { metric, .. } => match metric {
@@ -11964,8 +11963,7 @@ fn rewrite_quantity_ref_filter_props<C>(
                 )
             })
         }
-        QuantityRef::DamageDealtThisTurn { source, target, .. }
-        | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
+        QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             rewrite_filter_props(
                 source,
                 rewrite_node,
@@ -14720,8 +14718,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::ControlledByEachPlayer { filter, .. } => {
             target_filter_has_unsupported_selected_ref(filter, true)
         }
-        QuantityRef::DamageDealtThisTurn { source, target, .. }
-        | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
+        QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             target_filter_has_unsupported_selected_ref(source, true)
                 || target_filter_has_unsupported_selected_ref(target, true)
         }
@@ -15485,7 +15482,7 @@ where
 }
 
 fn quantity_ref_from_value<E: serde::de::Error>(
-    value: serde_json::Value,
+    mut value: serde_json::Value,
 ) -> Result<QuantityRef, E> {
     let tag = value
         .get("type")
@@ -15518,6 +15515,11 @@ fn quantity_ref_from_value<E: serde::de::Error>(
             PropertyAggregate::new(function, property, source)
                 .map(QuantityRef::PropertyAggregate)
                 .map_err(E::custom)
+        }
+        "DamageSourceCountThisTurn" => {
+            value["type"] = "DamageDealtThisTurn".into();
+            value["reduction"] = "DistinctSources".into();
+            serde_json::from_value(value).map_err(E::custom)
         }
         _ => serde_json::from_value(value).map_err(E::custom),
     }
@@ -16433,18 +16435,9 @@ pub enum QuantityRef {
         /// `LastTurn` = `GameState::damage_dealt_last_turn`).
         #[serde(default, skip_serializing_if = "TurnWindow::is_this_turn")]
         window: TurnWindow,
-    },
-    /// CR 608.2i + CR 120.1: Count distinct sources that dealt matching damage
-    /// this turn, using their characteristics at the time of the damage.
-    /// CR 400.7: A source that changed zones has a different incarnation.
-    DamageSourceCountThisTurn {
-        source: Box<TargetFilter>,
-        target: Box<TargetFilter>,
-        #[serde(
-            default = "default_damage_kind",
-            skip_serializing_if = "is_default_damage_kind"
-        )]
-        damage_kind: DamageKindFilter,
+        /// Count sources instead of totaling damage when requested. Source counts are ungrouped.
+        #[serde(default, skip_serializing_if = "DamageHistoryReduction::is_amount")]
+        reduction: DamageHistoryReduction,
     },
     /// Digital-only Alchemy (no CR entry): the resolving player's noted
     /// number (`Player::noted_number`) — "where X is the noted number"
@@ -16864,7 +16857,6 @@ impl QuantityRef {
             | QuantityRef::ZoneChangeCountThisTurn { .. }
             | QuantityRef::ZoneChangeAggregateThisTurn { .. }
             | QuantityRef::DamageDealtThisTurn { .. }
-            | QuantityRef::DamageSourceCountThisTurn { .. }
             | QuantityRef::ChosenNumber
             | QuantityRef::NotedNumber
             | QuantityRef::AttackedThisTurn { .. }
@@ -16957,8 +16949,7 @@ impl QuantityRef {
                 .is_some_and(TargetFilter::references_cost_paid_object),
 
             // Damage history carries a source filter and a recipient filter.
-            QuantityRef::DamageDealtThisTurn { source, target, .. }
-            | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
+            QuantityRef::DamageDealtThisTurn { source, target, .. } => {
                 source.references_cost_paid_object() || target.references_cost_paid_object()
             }
 
@@ -17159,7 +17150,6 @@ impl QuantityRef {
             | QuantityRef::ZoneChangeCountThisTurn { .. }
             | QuantityRef::ZoneChangeAggregateThisTurn { .. }
             | QuantityRef::DamageDealtThisTurn { .. }
-            | QuantityRef::DamageSourceCountThisTurn { .. }
             | QuantityRef::ChosenNumber
             | QuantityRef::NotedNumber
             | QuantityRef::AttackedThisTurn { .. }
@@ -17271,6 +17261,21 @@ pub enum DamageGroupKey {
     /// thresholds, where the axis is exact. A future per-object-incarnation axis
     /// belongs to a separate variant.
     Target,
+}
+
+/// CR 120.1 + CR 608.2i: Reduce the matching damage records to an amount or a source count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum DamageHistoryReduction {
+    #[default]
+    Amount,
+    /// CR 400.7: A source that changes zones becomes a different object.
+    DistinctSources,
+}
+
+impl DamageHistoryReduction {
+    fn is_amount(&self) -> bool {
+        matches!(self, Self::Amount)
+    }
 }
 
 /// A measurable property of a game object for aggregate queries.
@@ -18144,8 +18149,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::EnteredThisTurn { .. } | QuantityRef::DistinctCounterKindsAmong { .. }
         | QuantityRef::FilteredTrackedSetSize { .. } | QuantityRef::ZoneCardCount { .. }
         | QuantityRef::AttackedThisTurn { .. } | QuantityRef::CounterAddedThisTurn { .. }
-        | QuantityRef::DamageDealtThisTurn { .. }
-        | QuantityRef::DamageSourceCountThisTurn { .. } | QuantityRef::PropertyAggregate(_)
+        | QuantityRef::DamageDealtThisTurn { .. } | QuantityRef::PropertyAggregate(_)
         | QuantityRef::DistinctCardTypes { .. } | QuantityRef::SharedCardTypes { .. }
         | QuantityRef::DistinctSubtypes { .. } | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::PlayerCount { .. } | QuantityRef::ControlledByEachPlayer { .. }
@@ -32335,7 +32339,6 @@ pub fn quantity_ref_target_slot_spec(qty: &QuantityRef) -> Option<QuantitySlotDe
         // opponents" class (And{[Player, controller=Opponent]}) returns None here —
         // it surfaces no slot.
         QuantityRef::DamageDealtThisTurn { target, .. }
-        | QuantityRef::DamageSourceCountThisTurn { target, .. }
             if relative_controller_kind(target) == Some(ControllerRef::TargetPlayer) =>
         {
             Some(QuantitySlotDerivation {
@@ -32345,11 +32348,9 @@ pub fn quantity_ref_target_slot_spec(qty: &QuantityRef) -> Option<QuantitySlotDe
                 binding: None,
             })
         }
-        // CR 120.9: a damage-history quantity whose source or target embeds a
-        // target-creature quantity (e.g. aggregate over "target creature") still
-        // needs a creature slot, matching the legacy behavior; otherwise no slot.
-        QuantityRef::DamageDealtThisTurn { source, target, .. }
-        | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
+        // CR 115.1 + CR 601.2c + CR 603.3d: A target named in the source or
+        // recipient filter must be announced as the spell or ability goes on the stack.
+        QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             filter_target_slot_filter(source).or_else(|| filter_target_slot_filter(target))
         }
         // Count-over-filter refs can name a target player whose population is
@@ -32678,8 +32679,7 @@ fn quantity_ref_recipient_read_with(
         QuantityRef::ZoneCardCount { filter, .. }
         | QuantityRef::AttackedThisTurn { filter, .. } => mode.nested(|| filter.as_ref().map_or(RecipientRead::Unread, filter_recipient_read)),
         QuantityRef::CounterAddedThisTurn { target, .. } => mode.nested(|| filter_recipient_read(target)),
-        QuantityRef::DamageDealtThisTurn { source, target, .. }
-        | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
+        QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             mode.nested(|| filter_recipient_read(source).max(filter_recipient_read(target)))
         }
         QuantityRef::PropertyAggregate(aggregate) => {
@@ -58394,19 +58394,20 @@ mod tests {
     }
 
     #[test]
-    fn damage_source_count_serde_preserves_existing_damage_data() {
-        let old =
+    fn damage_history_serde_preserves_amounts_and_reads_legacy_source_counts() {
+        let amount =
             r#"{"type":"DamageDealtThisTurn","source":{"type":"Any"},"target":{"type":"Player"}}"#;
-        let decoded: QuantityRef = serde_json::from_str(old).unwrap();
-        assert_eq!(serde_json::to_string(&decoded).unwrap(), old);
+        let decoded: QuantityRef = serde_json::from_str(amount).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), amount);
 
-        for count in [
-            r#"{"type":"DamageSourceCountThisTurn","source":{"type":"Any"},"target":{"type":"Player"}}"#,
-            r#"{"type":"DamageSourceCountThisTurn","source":{"type":"Any"},"target":{"type":"Player"},"damage_kind":"CombatOnly"}"#,
-        ] {
-            let decoded: QuantityRef = serde_json::from_str(count).unwrap();
-            assert_eq!(serde_json::to_string(&decoded).unwrap(), count);
-        }
+        let legacy = r#"{"type":"Ref","qty":{"type":"DamageSourceCountThisTurn","source":{"type":"Any"},"target":{"type":"Player"},"damage_kind":"CombatOnly"}}"#;
+        let canonical = r#"{"type":"Ref","qty":{"type":"DamageDealtThisTurn","source":{"type":"Any"},"target":{"type":"Player"},"damage_kind":"CombatOnly","reduction":"DistinctSources"}}"#;
+        let decoded: QuantityExpr = serde_json::from_str(legacy).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), canonical);
+        assert_eq!(
+            serde_json::from_str::<QuantityExpr>(canonical).unwrap(),
+            decoded
+        );
     }
 
     /// CR 120.10: Legacy `excess_only: bool` compatibility — a
@@ -58425,6 +58426,7 @@ mod tests {
             damage_kind: default_damage_kind(),
             channel: DamageChannel::Total,
             window: TurnWindow::ThisTurn,
+            reduction: Default::default(),
         };
         let mut v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&modern_total).unwrap()).unwrap();
@@ -58467,6 +58469,7 @@ mod tests {
             damage_kind: default_damage_kind(),
             channel: DamageChannel::Excess,
             window: TurnWindow::ThisTurn,
+            reduction: Default::default(),
         };
         let json = serde_json::to_string(&modern_excess).unwrap();
         assert_eq!(
@@ -58488,6 +58491,7 @@ mod tests {
             damage_kind: default_damage_kind(),
             channel: DamageChannel::Total,
             window: TurnWindow::ThisTurn,
+            reduction: Default::default(),
         };
         let this_turn_json = serde_json::to_string(&this_turn).unwrap();
         assert!(
@@ -58507,6 +58511,7 @@ mod tests {
             damage_kind: DamageKindFilter::NoncombatOnly,
             channel: DamageChannel::Total,
             window: TurnWindow::LastTurn,
+            reduction: Default::default(),
         };
         let last_turn_json = serde_json::to_string(&last_turn).unwrap();
         assert!(

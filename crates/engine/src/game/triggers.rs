@@ -22444,8 +22444,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
             target: filter,
             ..
         } => filter_binding_diverges(filter, reader),
-        QuantityRef::DamageDealtThisTurn { source, target, .. }
-        | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
+        QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             filter_binding_diverges(source, reader) || filter_binding_diverges(target, reader)
         }
         // CR 603.4: a scoped cycling count can bind to a different seat at resolution.
@@ -49058,6 +49057,7 @@ pub mod tests {
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Excess,
                     window: crate::types::ability::TurnWindow::ThisTurn,
+                    reduction: Default::default(),
                 },
             },
             comparator: Comparator::GE,

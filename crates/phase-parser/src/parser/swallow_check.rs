@@ -6678,10 +6678,6 @@ fn detect_duration_this_turn(
     //     the type definitions rather than hand-picked:
     //
     //       $ rg '^    (\w*ThisTurn\w*)\s*[,{(]' crates/engine/src/types/ crates/phase-ast/src/types/
-    //         QuantityRef       18      TriggerCondition  10
-    //         ParsedCondition   18      FilterProp        11
-    //         AbilityCondition   4      StaticCondition    3
-    //         TriggerConstraint  2
     //
     //     `StaticCondition::SourceExertedThisTurn` is the one deliberate absence:
     //     `strip_attack_exert_gate` removes its gate text before this scan, so an arm would
@@ -6737,7 +6733,6 @@ fn detect_duration_this_turn(
                     window: TurnWindow::ThisTurn,
                     ..
                 }
-                | QuantityRef::DamageSourceCountThisTurn { .. }
                 | QuantityRef::AttackedThisTurn { .. }
                 | QuantityRef::DescendedThisTurn
                 | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
@@ -7842,11 +7837,12 @@ mod tests {
         CardPlayMode, CardSelectionMode, CastFromZoneDriver, CastManaObjectScope,
         CastManaSpentMetric, ChooseFromZoneConstraint, ChooseOneOfKind, Chooser,
         CombatHistoryScope, CombatRelation, CombatRelationSubject, Comparator,
-        ContinuousModification, CopyManaValueLimit, CopyRetargetPermission, DamageModification,
-        Effect, EffectOutcomeSignal, FilterProp, ManaProduction, OutsideGameSourcePool,
-        ParsedCondition, PlayerFilter, QuantityExpr, QuantityRef, RestrictionExpiry,
-        SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, TargetFilter,
-        TriggerCondition, TypedFilter, UnlessPayModifier, ZoneChoiceCandidateSource, ZoneOwner,
+        ContinuousModification, ControllerRef, CopyManaValueLimit, CopyRetargetPermission,
+        DamageKindFilter, DamageModification, Effect, EffectOutcomeSignal, FilterProp,
+        ManaProduction, OutsideGameSourcePool, ParsedCondition, PlayerFilter, QuantityExpr,
+        QuantityRef, RestrictionExpiry, SpellStackToGraveyardReplacement, StaticCondition,
+        StaticDefinition, TargetFilter, TriggerCondition, TypeFilter, TypedFilter,
+        UnlessPayModifier, ZoneChoiceCandidateSource, ZoneOwner,
     };
     use crate::types::card_type::CoreType;
     use crate::types::counter::CounterType;
@@ -11910,7 +11906,8 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         let expected = serde_json::json!({
             "type": "Ref",
             "qty": {
-                "type": "DamageSourceCountThisTurn",
+                "type": "DamageDealtThisTurn",
+                "reduction": "DistinctSources",
                 "source": {"type": "Typed", "type_filters": ["Creature"], "controller": "You", "properties": []},
                 "target": {"type": "Player"},
                 "damage_kind": "CombatOnly"
@@ -11925,29 +11922,18 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         let qty = crate::parser::oracle_quantity::parse_for_each_clause(
             "creature you control that dealt combat damage to a player this turn",
         );
-        assert!(
-            matches!(qty, Some(QuantityRef::ObjectCount { .. })),
-            "{qty:?}"
-        );
-    }
-
-    #[test]
-    fn past_controlled_damage_sources_can_count_only_hits_to_you() {
-        let qty = crate::parser::oracle_nom::quantity::parse_for_each_clause_ref_complete(
-            "artifact creature you controlled that dealt noncombat damage to you this turn",
-        )
-        .expect("damage-source count with an explicit player recipient")
-        .1;
-        let encoded = serde_json::to_value(qty).unwrap();
-        assert_eq!(encoded["type"], "DamageSourceCountThisTurn");
-        assert_eq!(encoded["damage_kind"], "NoncombatOnly");
-        assert_eq!(encoded["source"]["controller"], "You");
         assert_eq!(
-            encoded["target"],
-            serde_json::json!({"type": "And", "filters": [
-                {"type": "Player"},
-                {"type": "Typed", "type_filters": [], "controller": "You", "properties": []}
-            ]})
+            qty,
+            Some(QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Creature],
+                    controller: Some(ControllerRef::You),
+                    properties: vec![FilterProp::DealtDamageThisTurn {
+                        kind: DamageKindFilter::CombatOnly,
+                        recipient: Some(PlayerFilter::All),
+                    }],
+                }),
+            }),
         );
     }
 

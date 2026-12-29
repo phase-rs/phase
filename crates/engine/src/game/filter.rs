@@ -3853,8 +3853,7 @@ fn quantity_ref_contains_input(
                     )
             })
         }
-        QuantityRef::DamageDealtThisTurn { source, target, .. }
-        | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
+        QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             scalar_filter(source, object_information_available, slot_context)
                 || filter_contains_input(
                     source,

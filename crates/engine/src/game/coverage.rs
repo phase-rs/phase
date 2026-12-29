@@ -2364,12 +2364,8 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             damage_kind,
             channel,
             window,
+            reduction,
         } => {
-            let group = match group_by {
-                None => "ungrouped".to_string(),
-                Some(crate::types::ability::DamageGroupKey::SourceId) => "by-source".to_string(),
-                Some(crate::types::ability::DamageGroupKey::Target) => "by-target".to_string(),
-            };
             let kind = match damage_kind {
                 crate::types::ability::DamageKindFilter::Any => "",
                 crate::types::ability::DamageKindFilter::CombatOnly => " combat",
@@ -2379,28 +2375,28 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 crate::types::ability::DamageChannel::Excess => " excess",
                 crate::types::ability::DamageChannel::Total => "",
             };
+            if matches!(
+                reduction,
+                crate::types::ability::DamageHistoryReduction::DistinctSources
+            ) {
+                return format!(
+                    "sources that dealt{kind}{excess_tag} damage {} ({} -> {})",
+                    fmt_turn_window(*window),
+                    fmt_target(source),
+                    fmt_target(target)
+                );
+            }
+            let group = match group_by {
+                None => "ungrouped".to_string(),
+                Some(crate::types::ability::DamageGroupKey::SourceId) => "by-source".to_string(),
+                Some(crate::types::ability::DamageGroupKey::Target) => "by-target".to_string(),
+            };
             format!(
                 "{}{}{} damage dealt {} ({} -> {}) [{group}]",
                 fmt_aggregate_function(*aggregate),
                 kind,
                 excess_tag,
                 fmt_turn_window(*window),
-                fmt_target(source),
-                fmt_target(target)
-            )
-        }
-        QuantityRef::DamageSourceCountThisTurn {
-            source,
-            target,
-            damage_kind,
-        } => {
-            let kind = match damage_kind {
-                crate::types::ability::DamageKindFilter::Any => "",
-                crate::types::ability::DamageKindFilter::CombatOnly => " combat",
-                crate::types::ability::DamageKindFilter::NoncombatOnly => " noncombat",
-            };
-            format!(
-                "sources that dealt{kind} damage this turn ({} -> {})",
                 fmt_target(source),
                 fmt_target(target)
             )
@@ -12790,13 +12786,11 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
 /// Coverage for the windowed history families read by
 /// `effects::candidate_player_scalar`. Both life-loss windows are readable.
 /// A this-turn spell attr, a filtered last-turn spell attr, `CardsCycled`,
-/// `DamageDealtThisTurn` (both windows), and `DamageSourceCountThisTurn` fail
-/// closed in that reader and must remain `Unhandled`. Other attrs are unchanged.
+/// and `DamageDealtThisTurn` (both windows) fail closed in that reader.
 fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
     use FeatureSupport::*;
     match attr {
-        QuantityRef::DamageSourceCountThisTurn { .. }
-        | QuantityRef::CardsCycled { .. }
+        QuantityRef::CardsCycled { .. }
         | QuantityRef::DamageDealtThisTurn {
             source: _,
             target: _,
@@ -12805,6 +12799,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
             damage_kind: _,
             channel: _,
             window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
+            reduction: _,
         } => Unhandled,
         QuantityRef::SpellsCast {
             scope: _,
@@ -13507,7 +13502,6 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             window: TurnWindow::LastTurn,
             ..
         } => ("DamageDealtLastTurn", Handled),
-        QuantityRef::DamageSourceCountThisTurn { .. } => ("DamageSourceCountThisTurn", Handled),
         // CR 500 + CR 805.4: the player's or shared-turn team's turn count. Resolver (game/quantity.rs)
         // has always worked; Control Win Condition's CDA now consumes it live. Not a
         // strict-failure marker anywhere, so it is genuinely handled.
@@ -33349,23 +33343,6 @@ mod swallow_provenance_tests {
     }
 
     #[test]
-    fn damage_source_count_coverage_and_label() {
-        let count = serde_json::from_value(serde_json::json!({
-            "type": "DamageSourceCountThisTurn",
-            "source": {"type": "Any"},
-            "target": {"type": "Player"},
-            "damage_kind": "CombatOnly",
-        }))
-        .unwrap();
-        assert_eq!(
-            quantity_ref_feature(&count),
-            ("DamageSourceCountThisTurn", FeatureSupport::Handled)
-        );
-        assert_eq!(window_attr_support(&count), FeatureSupport::Unhandled);
-        assert!(fmt_quantity_ref(&count).contains("sources that dealt combat damage this turn"));
-    }
-
-    #[test]
     fn damage_dealt_turn_window_coverage_and_formatting() {
         use crate::types::ability::{Comparator, PlayerRelation};
 
@@ -33377,6 +33354,7 @@ mod swallow_provenance_tests {
             damage_kind: crate::types::ability::DamageKindFilter::NoncombatOnly,
             channel: crate::types::ability::DamageChannel::Total,
             window,
+            reduction: Default::default(),
         };
 
         let this_turn = make(TurnWindow::ThisTurn);

@@ -650,6 +650,7 @@ mod tests {
                 damage_kind: DamageKindFilter::NoncombatOnly,
                 channel: DamageChannel::Total,
                 window,
+                reduction: Default::default(),
             },
         }
     }

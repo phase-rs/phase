@@ -44300,8 +44300,7 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         QuantityRef::CounterAddedThisTurn { target, .. } => {
             target_filter_reads_chosen_target(target, read)
         }
-        QuantityRef::DamageDealtThisTurn { source, target, .. }
-        | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
+        QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             target_filter_reads_chosen_target(source, read)
                 || target_filter_reads_chosen_target(target, read)
         }

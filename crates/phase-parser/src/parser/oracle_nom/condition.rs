@@ -951,6 +951,7 @@ fn parse_subject_was_dealt_excess_damage_this_turn(
                 // CR 120.10: Only match records where the damage was overkill.
                 channel: DamageChannel::Excess,
                 window,
+                reduction: Default::default(),
             },
             1,
         ),
@@ -990,6 +991,7 @@ fn parse_n_or_more_damage_was_dealt_to_source_this_turn(
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
                 window,
+                reduction: Default::default(),
             },
             amount,
         ),
@@ -1043,7 +1045,7 @@ fn parse_turn_window(input: &str) -> OracleResult<'_, TurnWindow> {
 /// lifts the controller predicate onto the object's controller and the
 /// remaining `Player` child refuses the object outright (`filter.rs`: "Players
 /// are not objects"), so only a player recipient can satisfy the condition.
-pub(super) fn player_recipient_filter(controller: ControllerRef) -> TargetFilter {
+fn player_recipient_filter(controller: ControllerRef) -> TargetFilter {
     TargetFilter::And {
         filters: vec![
             TargetFilter::Player,
@@ -1153,6 +1155,7 @@ fn parse_player_was_dealt_damage_threshold_this_turn(
 
                 channel: DamageChannel::Total,
                 window,
+                reduction: Default::default(),
             },
             amount,
         ),
@@ -1209,6 +1212,7 @@ fn parse_player_dealt_combat_damage_by_source_this_turn(
 
                 channel: DamageChannel::Total,
                 window,
+                reduction: Default::default(),
             },
             1,
         ),
@@ -1271,6 +1275,7 @@ fn parse_source_dealt_damage_this_turn(input: &str) -> OracleResult<'_, StaticCo
                 damage_kind,
                 channel: DamageChannel::Total,
                 window,
+                reduction: Default::default(),
             },
             1,
         ),
@@ -1309,6 +1314,7 @@ fn parse_source_was_dealt_damage_this_turn(input: &str) -> OracleResult<'_, Stat
 
                 channel: DamageChannel::Total,
                 window,
+                reduction: Default::default(),
             },
             1,
         ),
@@ -8933,6 +8939,7 @@ fn parse_source_damage_threshold_this_turn(input: &str) -> OracleResult<'_, Stat
                 damage_kind,
                 channel: DamageChannel::Total,
                 window,
+                reduction: Default::default(),
             },
             amount,
         ),
@@ -14239,8 +14246,9 @@ pub(crate) fn match_when_you_do(i: &str) -> OracleResult<'_, ()> {
 mod tests {
     use super::*;
     use crate::types::ability::{
-        CardTypeSetSource, ControllerRef, CountScope, Effect, PtStat, PtValueScope, RoundingMode,
-        TargetFilter, TriggerCondition, TypeFilter, TypedFilter, UnlessPayScaling, ZoneRef,
+        CardTypeSetSource, ControllerRef, CountScope, DamageHistoryReduction, Effect, PtStat,
+        PtValueScope, RoundingMode, TargetFilter, TriggerCondition, TypeFilter, TypedFilter,
+        UnlessPayScaling, ZoneRef,
     };
     use crate::types::card_type::Supertype;
     use crate::types::mana::{ManaColor, ManaCost, ManaType};
@@ -25268,6 +25276,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25332,6 +25341,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25366,6 +25376,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25397,6 +25408,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25438,6 +25450,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25475,6 +25488,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25509,6 +25523,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25542,6 +25557,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25575,6 +25591,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25608,6 +25625,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25643,6 +25661,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25759,6 +25778,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::NoncombatOnly,
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25790,6 +25810,7 @@ mod tests {
 
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::ThisTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,
@@ -25819,6 +25840,7 @@ mod tests {
 
                         channel: DamageChannel::Total,
                         window: TurnWindow::ThisTurn,
+                        reduction: DamageHistoryReduction::Amount,
                     },
                 },
                 comparator: Comparator::GE,
@@ -25851,6 +25873,7 @@ mod tests {
 
                             channel: DamageChannel::Total,
                             window: TurnWindow::ThisTurn,
+                            reduction: DamageHistoryReduction::Amount,
                         },
                 },
             comparator: Comparator::GE,
@@ -25927,6 +25950,7 @@ mod tests {
                                 damage_kind: DamageKindFilter::NoncombatOnly,
                                 channel: DamageChannel::Total,
                                 window: TurnWindow::LastTurn,
+                                reduction: DamageHistoryReduction::Amount,
                             },
                     },
                 comparator: Comparator::GE,

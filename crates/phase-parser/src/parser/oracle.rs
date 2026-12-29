@@ -2531,8 +2531,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
             .is_some_and(|filter| target_filter_uses_filter_prop(filter, pred)),
         // CR 120.4: damage history has independent source and recipient filters;
         // both are reachable from the quantity and must be inspected.
-        QuantityRef::DamageDealtThisTurn { source, target, .. }
-        | QuantityRef::DamageSourceCountThisTurn { source, target, .. } => {
+        QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             target_filter_uses_filter_prop(source, pred)
                 || target_filter_uses_filter_prop(target, pred)
         }

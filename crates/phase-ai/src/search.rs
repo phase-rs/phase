@@ -7166,24 +7166,23 @@ mod tests {
         runner
             .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
             .unwrap();
-        for _ in 0..32 {
-            if matches!(
-                runner.state().phase,
-                Phase::EndCombat | Phase::PostCombatMain
-            ) {
-                break;
-            }
-            match runner.state().waiting_for {
-                WaitingFor::DeclareBlockers { .. } => {
-                    runner.declare_blockers(&[]).unwrap();
-                }
-                WaitingFor::Priority { .. } => {
-                    runner.act(GameAction::PassPriority).unwrap();
-                }
-                ref prompt => panic!("unexpected combat prompt {prompt:?}"),
-            }
+        runner.advance_to_phase(Phase::DeclareBlockers);
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            runner.declare_blockers(&[]).expect("declare no blockers");
         }
-        assert_eq!(runner.life(P1), 18);
+        runner.combat_damage().assert_life_delta(P1, -2);
+        assert!(matches!(
+            runner.state().phase,
+            Phase::EndCombat | Phase::PostCombatMain
+        ));
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert!(runner.state().stack.is_empty());
         runner.advance_to_phase(Phase::PostCombatMain);
         for kind in [
             ManaType::Black,
@@ -7219,17 +7218,24 @@ mod tests {
         assert_eq!(simulated.objects[&split].zone, Zone::Exile);
         let real = cast.resolve();
         real.assert_zone(&[split], Zone::Exile);
-        let count = |state: &GameState| {
-            state
-                .objects
-                .values()
-                .filter(|object| {
-                    object.is_token && object.name == "Treasure" && object.zone == Zone::Battlefield
-                })
-                .count()
-        };
-        assert_eq!(count(&simulated), count(real.state()));
-        assert_eq!(count(&simulated), 1);
+        for state in [simulated.as_ref(), real.state()] {
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            let count = |player| {
+                state
+                    .objects
+                    .values()
+                    .filter(|object| {
+                        object.is_token
+                            && object.name == "Treasure"
+                            && object.zone == Zone::Battlefield
+                            && object.controller == player
+                    })
+                    .count()
+            };
+            assert_eq!(count(P0), 1);
+            assert_eq!(count(P1), 0);
+        }
     }
 
     #[test]

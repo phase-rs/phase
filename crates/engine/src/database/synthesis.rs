@@ -9211,6 +9211,7 @@ fn bloodthirst_counter_quantity(value: &BloodthirstValue) -> QuantityExpr {
 
                 channel: DamageChannel::Total,
                 window: crate::types::ability::TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         },
     }

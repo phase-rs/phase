@@ -29,18 +29,19 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::EventOccurrence;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
-    filter_recipient_read, quantity_ref_object_scope_read, AbilityCondition, AbilityCost,
-    AbilityDefinition, AggregateFunction, BasicLandType, CardTypeSetSource, CastManaObjectScope,
-    CastManaSpentMetric, CastPermissionConstraint, CastingPermission, CombatHistoryScope,
-    ContinuousModification, ControllerRef, CostPaidObjectSnapshot, CountScope, CrewRelation,
-    DamageChannel, DieResultTally, Duration, Effect, FilterProp, ModalSelectionCondition,
-    ModalSelectionConstraint, NameStickerSet, ObjectProperty, ObjectScope, ObjectScopeRead,
-    ParentTargetMissingReason, ParsedCondition, PlayerFilter, PlayerScope, PossessionAxis,
-    QuantityExpr, QuantityRef, RecipientRead, RepeatContinuation, ResolvedAbility, RoundingMode,
-    SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
-    TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause, TrackedAnaphorSource,
-    TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
-    ZoneRef,
+    filter_recipient_read, lifetime_damage_source_name, quantity_ref_object_scope_read,
+    AbilityCondition, AbilityCost, AbilityDefinition, AggregateFunction, BasicLandType,
+    CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric, CastPermissionConstraint,
+    CastingPermission, CombatHistoryScope, ContinuousModification, ControllerRef,
+    CostPaidObjectSnapshot, CountScope, CrewRelation, DamageChannel, DamageGroupKey,
+    DamageHistoryReduction, DamageKindFilter, DieResultTally, Duration, Effect, FilterProp,
+    HistoryWindow, ModalSelectionCondition, ModalSelectionConstraint, NameStickerSet,
+    ObjectProperty, ObjectScope, ObjectScopeRead, ParentTargetMissingReason, ParsedCondition,
+    PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis, QuantityExpr, QuantityRef,
+    RecipientRead, RepeatContinuation, ResolvedAbility, RoundingMode, SpellCastingOption,
+    StaticCondition, StaticDefinition, SubtypeExclusion, TargetDamageSourceBinding, TargetFilter,
+    TargetRef, ThisWayCause, TrackedAnaphorSource, TriggerCondition, TriggerDefinition,
+    TurnJournalKind, TurnWindow, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
@@ -2714,7 +2715,6 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::ZoneChangeCountThisTurn { .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
-        | QuantityRef::DamageSourceCountThisTurn { .. }
         | QuantityRef::ChosenNumber
         | QuantityRef::NotedNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -3077,7 +3077,6 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::ZoneChangeCountThisTurn { .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
-        | QuantityRef::DamageSourceCountThisTurn { .. }
         | QuantityRef::ChosenNumber
         | QuantityRef::NotedNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -3420,7 +3419,6 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
         // CR 120.1: damage records store the amount actually dealt.
         | QuantityRef::DamageDealtThisTurn { .. }
-        | QuantityRef::DamageSourceCountThisTurn { .. }
         | QuantityRef::ChosenNumber
         | QuantityRef::NotedNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -3728,7 +3726,6 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::ZoneChangeCountThisTurn { .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
-        | QuantityRef::DamageSourceCountThisTurn { .. }
         | QuantityRef::ChosenNumber
         | QuantityRef::NotedNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -7846,11 +7843,7 @@ fn resolve_ref_exact(
                 AggregateFunction::Sum => return sum_exact_i64(vals),
             }
         }
-        // CR 120.1 + CR 120.9 + CR 500.1 + CR 500.7 + CR 603.4 + CR 614.10:
-        // Damage dealt during `window` matching the supplied source/target
-        // filters. `group_by` selects whether records are partitioned (per
-        // CR 120.9 "by a specific source") before `aggregate` collapses each
-        // group's sum into a single value.
+        // CR 120.1 + CR 608.2i: Reduce matching records from the selected turn.
         QuantityRef::DamageDealtThisTurn {
             source,
             target,
@@ -7859,40 +7852,35 @@ fn resolve_ref_exact(
             damage_kind,
             channel,
             window,
-        } => resolve_damage_dealt_this_turn(
-            matching_damage_records(
-                state,
-                controller,
-                ctx,
-                &filter_ctx,
-                source,
-                target,
-                *damage_kind,
-                *window,
-                *channel,
-            ),
-            *aggregate,
-            *group_by,
-        ),
-        QuantityRef::DamageSourceCountThisTurn {
-            source,
-            target,
-            damage_kind,
+            reduction,
         } => {
-            let sources: HashSet<_> = matching_damage_records(
+            let matching = matching_damage_records(
                 state,
-                controller,
-                ctx,
-                &filter_ctx,
-                source,
-                target,
+                *window,
                 *damage_kind,
-                TurnWindow::ThisTurn,
-                DamageChannel::Total,
-            )
-            .map(|record| (record.source_id, record.source_incarnation))
-            .collect();
-            usize_to_i32_saturating(sources.len())
+                *channel,
+                Some(source.as_ref()),
+                &filter_ctx,
+                |record| {
+                    damage_record_target_matches(
+                        state,
+                        record,
+                        controller,
+                        ctx.clone(),
+                        ability,
+                        target,
+                        &filter_ctx,
+                    )
+                },
+            );
+            match reduction {
+                DamageHistoryReduction::Amount => {
+                    resolve_damage_dealt_this_turn(matching, *aggregate, *group_by)
+                }
+                DamageHistoryReduction::DistinctSources => {
+                    usize_to_i32_saturating(distinct_damage_sources(matching).count())
+                }
+            }
         }
         // CR 500.1 + CR 805.4: a shared team turn is taken by the whole team but counted on the one
         // seat that held it, so the seats' counts add up to the team's turns. A departed member's
@@ -8785,21 +8773,6 @@ fn count_scope_actor_matches(
     }
 }
 
-/// CR 120.9 + CR 608.2i + CR 608.2h: Match a damage record's source against
-/// `filter` using the source's snapshot captured at damage time (look-back —
-/// criteria need not still hold). `TargetFilter::Any` short-circuits.
-fn damage_record_source_matches(
-    state: &GameState,
-    record: &DamageRecord,
-    filter: &TargetFilter,
-    ctx: &FilterContext<'_>,
-) -> bool {
-    if matches!(filter, TargetFilter::Any) {
-        return true;
-    }
-    matches_target_filter_on_damage_record_source(state, record, filter, ctx)
-}
-
 /// CR 120.2a + CR 120.2b: does a damage record fall in the requested damage
 /// class? Single authority shared by the quantity/player-scope damage readers
 /// and `filter::matches_filter_prop`'s `DealtDamageThisTurn` arms.
@@ -8852,7 +8825,7 @@ fn aggregate_per_group<'a, K: Eq + std::hash::Hash>(
 fn resolve_damage_dealt_this_turn<'a>(
     matching: impl Iterator<Item = &'a DamageRecord>,
     aggregate: AggregateFunction,
-    group_by: Option<crate::types::ability::DamageGroupKey>,
+    group_by: Option<DamageGroupKey>,
 ) -> i32 {
     match group_by {
         // No grouping: every matching record is a single bucket, so `aggregate`
@@ -8864,7 +8837,7 @@ fn resolve_damage_dealt_this_turn<'a>(
         ),
         // CR 120.9: per-source partitioning — "the most damage dealt by any
         // single source".
-        Some(crate::types::ability::DamageGroupKey::SourceId) => {
+        Some(DamageGroupKey::SourceId) => {
             aggregate_per_group(matching, |record| record.source_id, aggregate)
         }
         // CR 603.4: per-recipient partitioning — the existential reading of
@@ -8872,25 +8845,22 @@ fn resolve_damage_dealt_this_turn<'a>(
         // intervening-if is satisfied when SOME ONE recipient was dealt that
         // much; summing across recipients (the ungrouped arm above) would let
         // two recipients' separate hits satisfy a threshold neither met alone.
-        Some(crate::types::ability::DamageGroupKey::Target) => {
+        Some(DamageGroupKey::Target) => {
             aggregate_per_group(matching, |record| record.target.clone(), aggregate)
         }
     }
 }
 
-/// CR 608.2i: Filter the selected turn's damage records by the source at damage time,
-/// recipient, and kind of damage.
-#[allow(clippy::too_many_arguments)]
+/// CR 608.2i: Both turn-history readers match the source at damage time.
+/// Each caller supplies its own recipient predicate.
 fn matching_damage_records<'a>(
     state: &'a GameState,
-    controller: PlayerId,
-    ctx: QuantityContext<'a>,
-    filter_ctx: &'a FilterContext<'a>,
-    source: &'a TargetFilter,
-    target: &'a TargetFilter,
-    damage_kind: crate::types::ability::DamageKindFilter,
     window: TurnWindow,
+    kind: DamageKindFilter,
     channel: DamageChannel,
+    source: Option<&'a TargetFilter>,
+    filter_ctx: &'a FilterContext<'a>,
+    mut recipient_matches: impl FnMut(&DamageRecord) -> bool + 'a,
 ) -> impl Iterator<Item = &'a DamageRecord> + 'a {
     let ledger = match window {
         TurnWindow::ThisTurn => &state.damage_dealt_this_turn,
@@ -8898,20 +8868,25 @@ fn matching_damage_records<'a>(
     };
 
     ledger.iter().filter(move |record| {
-        // CR 120.10: the excess channel only reads records with excess damage.
+        // CR 120.10: The excess channel only reads records with excess damage.
         (matches!(channel, DamageChannel::Total) || record.excess > 0)
-            && damage_record_matches_kind(record, damage_kind)
-            && damage_record_source_matches(state, record, source, filter_ctx)
-            && damage_record_target_matches(
-                state,
-                record,
-                controller,
-                ctx.clone(),
-                filter_ctx.ability,
-                target,
-                filter_ctx,
-            )
+            && damage_record_matches_kind(record, kind)
+            && recipient_matches(record)
+            && source.is_none_or(|filter| {
+                matches!(filter, TargetFilter::Any)
+                    || matches_target_filter_on_damage_record_source(
+                        state, record, filter, filter_ctx,
+                    )
+            })
     })
+}
+
+/// CR 120.1 + CR 400.7: Each object counts once, including a new object with a reused ID.
+fn distinct_damage_sources<'a>(
+    records: impl Iterator<Item = &'a DamageRecord>,
+) -> impl Iterator<Item = &'a DamageRecord> {
+    let mut seen = HashSet::new();
+    records.filter(move |record| seen.insert((record.source_id, record.source_incarnation)))
 }
 
 /// Split a target/source filter into (controller-stripped clone, lifted controller).
@@ -11835,7 +11810,6 @@ pub(crate) fn opponent_dealt_damage_matches(
     let kind = *kind;
     let min_sources = *min_sources;
     let relation = *relation;
-    use crate::types::ability::{lifetime_damage_source_name, HistoryWindow, PlayerRelation};
 
     // CR 608.2i + CR 201.2a: Read the damage-time creature name and core type
     // directly so the matcher observes only fields retained in lifetime facts.
@@ -11849,7 +11823,6 @@ pub(crate) fn opponent_dealt_damage_matches(
             });
     }
 
-    let records = &state.damage_dealt_this_turn;
     let in_relation = match relation {
         PlayerRelation::All => true,
         PlayerRelation::Opponent => player != controller,
@@ -11860,34 +11833,21 @@ pub(crate) fn opponent_dealt_damage_matches(
     }
     let ctx = FilterContext::from_source_with_controller(ability_source_id, controller)
         .for_quantity_population();
-    let record_matches = |r: &crate::types::game_state::DamageRecord| {
-        damage_record_matches_kind(r, kind)
-            && matches!(r.target, TargetRef::Player(pid) if pid == player)
-            && match source {
-                None => true,
-                // The matcher delegates to `filter_inner_for_object`, which
-                // already returns `true` for `TargetFilter::Any` (CR 120.9), so
-                // no separate short-circuit is needed here.
-                Some(f) => matches_target_filter_on_damage_record_source(state, r, f, &ctx),
-            }
-    };
-    // CR 120.9: the fast, allocation-free `≥1` path for the common `min_sources
-    // == 1` case. Only "N or more <source>" clauses
-    // (min_sources > 1, Admiral Beckett Brass) need to count DISTINCT sources.
+    let mut matching = matching_damage_records(
+        state,
+        TurnWindow::ThisTurn,
+        kind,
+        DamageChannel::Total,
+        source.as_deref(),
+        &ctx,
+        |record| matches!(record.target, TargetRef::Player(pid) if pid == player),
+    );
     if min_sources <= 1 {
-        return records.iter().any(record_matches);
+        return matching.next().is_some();
     }
-    // CR 120.9 + CR 608.2i: count DISTINCT damaging sources by `source_id` (a
-    // single Pirate dealing combat damage across two combat steps is ONE source,
-    // not two), then require at least `min_sources` of them.
-    let mut distinct: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
-    for r in records.iter().filter(|r| record_matches(r)) {
-        distinct.insert(r.source_id);
-        if distinct.len() as u32 >= min_sources {
-            return true;
-        }
-    }
-    false
+    distinct_damage_sources(matching)
+        .nth((min_sources - 1) as usize)
+        .is_some()
 }
 
 /// CR 608.2c + CR 608.2h + CR 109.4: Did `player` possess a member of the most
@@ -15148,6 +15108,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
             QuantityRef::DamageDealtThisTurn {
                 source: Box::new(TargetFilter::Any),
@@ -15157,6 +15118,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
             QuantityRef::PropertyAggregate(
                 crate::types::ability::PropertyAggregate::new(
@@ -18798,70 +18760,11 @@ mod tests {
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 5);
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(1), source), 9);
-    }
-
-    #[test]
-    fn damage_source_count_filters_and_deduplicates_the_turn_ledger() {
-        let mut state = GameState::new_two_player(42);
-        let stolen = create_object(
-            &mut state,
-            CardId(1000),
-            PlayerId(0),
-            "Stolen attacker".into(),
-            Zone::Battlefield,
-        );
-        let record = |id, incarnation, controller, target, is_combat| DamageRecord {
-            source_id: id,
-            source_incarnation: Some(incarnation),
-            source_controller: controller,
-            source_controller_snapshot: controller,
-            source_core_types: vec![CoreType::Creature],
-            target,
-            amount: 2,
-            is_combat,
-            ..DamageRecord::default()
-        };
-        let you = PlayerId(0);
-        let opponent = PlayerId(1);
-        let player = TargetRef::Player(opponent);
-        // CR 608.2i + CR 400.7: two blows by one incarnation count once.
-        // A creature now under your control but controlled by P1 when it hit
-        // does not count.
-        state.damage_dealt_this_turn = im::vector![
-            record(ObjectId(10), 1, you, player.clone(), true),
-            record(ObjectId(10), 1, you, player.clone(), true),
-            record(ObjectId(10), 2, you, player.clone(), true),
-            record(stolen, 1, opponent, TargetRef::Player(you), true),
-            record(ObjectId(20), 1, you, player, false),
-            record(ObjectId(21), 1, you, TargetRef::Object(stolen), true),
-        ];
-        let count = |kind| {
-            QuantityExpr::Ref {
-            qty: serde_json::from_value(serde_json::json!({
-                "type": "DamageSourceCountThisTurn",
-                "source": {"type":"Typed", "type_filters":["Creature"], "controller":"You", "properties":[]},
-                "target": {"type": "Player"},
-                "damage_kind": kind,
-            }))
-            .unwrap(),
-        }
-        };
-        assert_eq!(
-            resolve_quantity(&state, &count("CombatOnly"), you, stolen),
-            2
-        );
-        assert_eq!(
-            resolve_quantity(&state, &count("NoncombatOnly"), you, stolen),
-            1
-        );
-        assert_eq!(
-            resolve_quantity(&state, &count("CombatOnly"), opponent, stolen),
-            1
-        );
     }
 
     #[test]
@@ -18914,6 +18817,7 @@ mod tests {
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 1);
@@ -18957,6 +18861,7 @@ mod tests {
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 1);
@@ -19013,6 +18918,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
         assert_eq!(
@@ -19054,8 +18960,6 @@ mod tests {
     /// Rig); Max picks 5. P1's lone source contributes 9.
     #[test]
     fn parameterized_damage_dealt_this_turn_max_matches_legacy_max_semantics() {
-        use crate::types::ability::DamageGroupKey;
-
         let mut state = GameState::new_two_player(42);
         let source = create_object(
             &mut state,
@@ -19137,6 +19041,7 @@ mod tests {
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
         // P0's single largest source contribution is 5 (Lightning Rig: 3+2),
@@ -19163,8 +19068,6 @@ mod tests {
     /// pass because nothing matched).
     #[test]
     fn resolve_damage_dealt_this_turn_groups_by_recipient_existentially() {
-        use crate::types::ability::DamageGroupKey;
-
         let query =
             |aggregate: AggregateFunction, group_by: Option<DamageGroupKey>| QuantityExpr::Ref {
                 qty: QuantityRef::DamageDealtThisTurn {
@@ -19175,6 +19078,7 @@ mod tests {
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Total,
                     window: TurnWindow::ThisTurn,
+                    reduction: Default::default(),
                 },
             };
 
@@ -19346,8 +19250,6 @@ mod tests {
     /// because nothing matched.
     #[test]
     fn player_damage_threshold_refuses_object_recipients() {
-        use crate::types::ability::DamageGroupKey;
-
         let mut state = GameState::new_two_player(42);
         let scoping = create_object(
             &mut state,
@@ -19397,6 +19299,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
         assert_eq!(
@@ -19418,6 +19321,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
         assert_eq!(
@@ -19452,8 +19356,6 @@ mod tests {
     /// must still credit the original controller.
     #[test]
     fn parameterized_damage_dealt_this_turn_uses_lki_controller_after_control_change() {
-        use crate::types::ability::DamageGroupKey;
-
         let mut state = GameState::new_two_player(42);
         let scoping = create_object(
             &mut state,
@@ -19498,6 +19400,7 @@ mod tests {
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
         // P0 still sees their 4 damage even though the live source is now P1's.
@@ -19553,6 +19456,7 @@ mod tests {
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
 
@@ -19616,6 +19520,7 @@ mod tests {
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
         assert_eq!(
@@ -19630,8 +19535,6 @@ mod tests {
     /// existing serialized state continues to work.
     #[test]
     fn parameterized_damage_dealt_this_turn_legacy_json_deserializes_with_defaults() {
-        use crate::types::ability::DamageGroupKey;
-
         let legacy_json = r#"{
             "type": "DamageDealtThisTurn",
             "source": { "type": "Any" },
@@ -19648,9 +19551,11 @@ mod tests {
                 damage_kind,
                 channel,
                 window,
+                reduction,
             } => {
                 assert_eq!(*source, TargetFilter::Any);
                 assert_eq!(*target, TargetFilter::SelfRef);
+                assert_eq!(reduction, DamageHistoryReduction::Amount);
                 assert_eq!(aggregate, AggregateFunction::Sum);
                 assert_eq!(group_by, None);
                 assert_eq!(damage_kind, crate::types::ability::DamageKindFilter::Any);
@@ -19674,6 +19579,7 @@ mod tests {
 
                     channel: DamageChannel::Total,
                     window: TurnWindow::ThisTurn,
+                    reduction: Default::default(),
                 };
                 let round_trip: QuantityRef =
                     serde_json::from_str(&serde_json::to_string(&new_form).unwrap()).unwrap();
@@ -19730,6 +19636,7 @@ mod tests {
                 damage_kind,
                 channel: DamageChannel::Total,
                 window,
+                reduction: Default::default(),
             },
         };
 
@@ -21411,6 +21318,7 @@ mod tests {
 
                         channel: DamageChannel::Total,
                         window: TurnWindow::ThisTurn,
+                        reduction: Default::default(),
                     },
                 },
                 PlayerId(0),

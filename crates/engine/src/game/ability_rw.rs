@@ -2466,7 +2466,6 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::LifeLost { .. }
         | QuantityRef::LifeGained { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
-        | QuantityRef::DamageSourceCountThisTurn { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -7767,8 +7766,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         // look-back damage ledger (`reads_member_bound: false`,
         // `reads_event_live: false`, `writes_event_object: false`).
         | QuantityRef::LifeGained { basis: LifeGainBasis::ThisTurn(_) }
-        | QuantityRef::DamageDealtThisTurn { .. }
-        | QuantityRef::DamageSourceCountThisTurn { .. } => reads_player_of(StateKind::JournalLife),
+        | QuantityRef::DamageDealtThisTurn { .. } => reads_player_of(StateKind::JournalLife),
         QuantityRef::CardsDrawnThisTurn { player: _ }
         | QuantityRef::CardsDrawnLastTurn { player: _ }
         | QuantityRef::CardsDiscardedThisTurn { .. } => reads_player_of(StateKind::JournalCards),
@@ -8783,20 +8781,6 @@ mod tests {
     use crate::types::phase::Phase;
 
     use crate::game::test_fixtures::mana_fixture_roles;
-
-    #[test]
-    fn damage_source_count_reads_the_damage_journal() {
-        let count = serde_json::from_value(serde_json::json!({
-            "type": "DamageSourceCountThisTurn",
-            "source": {"type": "Any"},
-            "target": {"type": "Player"},
-        }))
-        .unwrap();
-        assert_eq!(
-            rw_quantity_ref(&count),
-            reads_player_of(StateKind::JournalLife)
-        );
-    }
 
     /// A unary arithmetic quality reads exactly its quantity — the same profile
     /// as a `QuantityComparison` of that quantity against a constant (whose
