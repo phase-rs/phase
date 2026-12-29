@@ -101,7 +101,7 @@ fn mid_resolution_entry_pauses_sba(state: &GameState) -> bool {
     // reruns on the ordinary priority-gated pass once the resolution completes;
     // commander eligibility is state-derived, so the owner is still offered the
     // choice then. A carrier inside a Priority window is NOT paused: the
-    // CR 724.1c / CR 724.2c checks run by `end_the_turn` and
+    // CR 725.1c / CR 725.2c checks run by `end_the_turn` and
     // `end_combat_phase` keep their full SBA pass when the effect resolves
     // from the stack. The same effects resolved from an accepted optional
     // prompt (`resolve_optional_effect_decision` runs before the handler
@@ -509,7 +509,7 @@ fn run_state_based_action_iterations(
                 return (DepartureResume::Settled, performed || any_performed);
             }
 
-            // CR 704.5s + CR 714.4: If a Saga has lore counters >= its final chapter number,
+            // CR 704.5s + CR 715.4: If a Saga has lore counters >= its final chapter number,
             // and no chapter ability has triggered but not yet left the stack, sacrifice it.
             check_saga_sacrifice(
                 state,
@@ -2564,7 +2564,7 @@ fn check_zero_defense(
             }
             // CR 704.5v: a Siege is spared while one of its own abilities has
             // triggered but not yet left the stack (on the stack or in the
-            // caller's waiting batch; mirrors the CR 714.4 Saga deferral), so
+            // caller's waiting batch; mirrors the CR 715.4 Saga deferral), so
             // its CR 310.12b victory trigger can resolve.
             !is_source_of_ability_not_yet_left_stack(state, waiting, *id)
         })
@@ -2693,7 +2693,7 @@ fn check_illegal_attachment_unattach(
         //
         // Deliberately hand-mutates rather than routing through
         // `effects::attach::unattach`: that helper flushes layers per object and
-        // records a CR 733 journal command, and neither existing SBA unattach
+        // records a CR 734 journal command, and neither existing SBA unattach
         // path journals or flushes. (The counter and cease SBAs, by contrast, do
         // journal through their own removal paths.)
         if let Some(old_target) = old_target
@@ -2845,7 +2845,7 @@ fn check_battle_protector(
     }
 }
 
-/// CR 704.5s + CR 714.4: Sacrifice Sagas that have reached their final chapter,
+/// CR 704.5s + CR 715.4: Sacrifice Sagas that have reached their final chapter,
 /// unless an ability of this Saga has triggered but not yet left the stack, or a
 /// lore counter was just added (its chapter trigger is not collected yet).
 fn check_saga_sacrifice(
@@ -2876,13 +2876,13 @@ fn check_saga_sacrifice(
                 return false;
             }
 
-            // CR 714.4: not while an ability of this Saga has triggered but not
+            // CR 715.4: not while an ability of this Saga has triggered but not
             // yet left the stack.
             if is_source_of_ability_not_yet_left_stack(state, waiting, *id) {
                 return false;
             }
 
-            // CR 714.4 deferral: A lore counter was just added in this SBA batch —
+            // CR 715.4 deferral: A lore counter was just added in this SBA batch —
             // process_triggers hasn't run yet, so defer sacrifice for one pass.
             let pending_lore_event = events.iter().any(|e| {
                 matches!(
@@ -2987,7 +2987,7 @@ fn check_counter_cancellation(
 /// non-card objects swept by the same removal loop. The stack is excluded for both
 /// so spell copies (and copies of cards resolving as spells) finish resolving
 /// before the next SBA check; the battlefield is legal for a copy of a card
-/// (CR 707.10f) but not for a token off-battlefield. CR 722.3c exempts the linked
+/// (CR 707.10f) but not for a token off-battlefield. CR 723.3c exempts the linked
 /// prepare-spell copy in exile while its prepared permanent remains on the
 /// battlefield; that exemption lives in the shared copy predicate.
 fn check_token_cease_to_exist(state: &mut GameState, any_performed: &mut bool) {
@@ -6019,7 +6019,7 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Enchantment);
         obj.card_types.subtypes.push("Saga".to_string());
         obj.entered_battlefield_turn = Some(state.turn_number);
-        // CR 714.2: add chapter triggers so final_chapter_number() works. The
+        // CR 715.2: add chapter triggers so final_chapter_number() works. The
         // `saga_chapter` provenance is what marks these as chapter abilities —
         // a bare lore threshold is not one (see `saga_chapter_numbers`).
         for ch in 1..=final_chapter {
@@ -6117,7 +6117,7 @@ mod tests {
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
-        // CR 714.4: Saga survives while chapter trigger is on the stack
+        // CR 715.4: Saga survives while chapter trigger is on the stack
         assert!(state.battlefield.contains(&id));
     }
 
@@ -6145,11 +6145,11 @@ mod tests {
 
         check_state_based_actions(&mut state, &mut events);
 
-        // CR 714.4 deferral: triggers haven't been placed yet
+        // CR 715.4 deferral: triggers haven't been placed yet
         assert!(state.battlefield.contains(&id));
     }
 
-    /// CR 704.5s + CR 714.4: a chapter ability parked in the deferred queue has
+    /// CR 704.5s + CR 715.4: a chapter ability parked in the deferred queue has
     /// triggered but not yet left the stack, so its Saga is not sacrificed.
     #[test]
     fn saga_not_sacrificed_with_queued_chapter_trigger() {

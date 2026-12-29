@@ -2,10 +2,10 @@
 //! "When this creature dies, each opponent gets a number of rad counters equal
 //! to its power."
 //!
-//! CR 728.1 is the AUTHORIZING rule for rad counters: "Rad counters are a kind
+//! CR 729.1 is the AUTHORIZING rule for rad counters: "Rad counters are a kind
 //! of counter a player can have (see rule 122, 'Counters')." CR 122.1: a
 //! counter is a marker placed on an object *or player*. CR 122.1i points from
-//! the counter chapter into rule 728.
+//! the counter chapter into rule 729.
 //!
 //! CR 608.2h is the AUTHORIZING rule for the value read: an effect needing
 //! information from a specific object "uses the current information of that

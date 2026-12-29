@@ -4333,7 +4333,7 @@ mod finite_allocation {
         assert!(project_amount_assignment_controls(&[(1, 1), (1, 0)], 0, Some(2)).confirmable);
     }
 
-    // CR 723.5. P1's turn is controlled by P2. P1 still controls the shield.
+    // CR 724.5. P1's turn is controlled by P2. P1 still controls the shield.
     #[test]
     fn controlled_turn_submits_the_protected_seats_occurrence_choice() {
         let mut s = board(3);

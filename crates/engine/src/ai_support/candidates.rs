@@ -82,7 +82,7 @@ pub struct CandidateAction {
     pub metadata: ActionMetadata,
 }
 
-const SELECTION_POOL_CAP: usize = 12;
+pub(super) const SELECTION_POOL_CAP: usize = 12;
 const SELECTION_CANDIDATE_CAP: usize = 64;
 /// With up to 15 name representatives, every legal representative singleton
 /// and pair fits (1 + 15 + 105 = 121, including the empty choice). Larger
@@ -1110,7 +1110,7 @@ pub fn candidate_actions_broad_with_probe(
             player,
             convoke_mode,
         } => mana_payment_actions(state, *player, *convoke_mode),
-        // CR 605.3a + CR 733.1: activate a mana ability toward the pending one's
+        // CR 605.3a + CR 734.1: activate a mana ability toward the pending one's
         // mana cost, or withdraw the pending activation.
         WaitingFor::ManaAbilityManaPayment {
             player,
@@ -2664,8 +2664,8 @@ pub fn candidate_actions_broad_with_probe(
         // subsets (mirroring crew/saddle) so the AI/MP legal-action set offers
         // them; measure each creature via the same current-power authority, and
         // evaluate acceptance through the same `satisfied_by` the payment
-        // validator uses, so all three seams agree. The `Fixed`/`VariableX`
-        // forms are handled by the range arm immediately below.
+        // validator uses, so all three seams agree. The `Fixed`/`VariableX`/
+        // `AnyNumber` forms are handled by the range arm immediately below.
         WaitingFor::PayCost {
             player,
             kind:
@@ -2684,7 +2684,7 @@ pub fn candidate_actions_broad_with_probe(
             |cards| GameAction::SelectCards { cards },
         ),
         // CR 107.3a + CR 118.3: mirror the Sacrifice/ExileFromZone arm above — the
-        // Fixed/VariableX tap-creatures forms select any count in [min_count, count]
+        // Fixed/VariableX/AnyNumber tap-creatures forms select any count in [min_count, count]
         // (a fixed requirement has min_count == count, degenerating to the single
         // exact-count candidate unchanged). Without this arm the AI can only ever
         // consider tapping every eligible creature for an X-sentinel cost, never a
@@ -2693,7 +2693,10 @@ pub fn candidate_actions_broad_with_probe(
             player,
             kind:
                 PayCostKind::TapCreatures {
-                    mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                    mode:
+                        TapCreaturesSelectionMode::Fixed
+                        | TapCreaturesSelectionMode::VariableX
+                        | TapCreaturesSelectionMode::AnyNumber,
                     ..
                 },
             choices,
@@ -2711,7 +2714,14 @@ pub fn candidate_actions_broad_with_probe(
                         || !crate::game::restrictions::payment_tap_reserved(state, id)
                 })
                 .collect();
-            bounded_select_card_candidates(*player, &choices, *min_count..=*count)
+            // CR 107.1c: every legal number of creatures shares the candidate cap,
+            // the largest first, so a wide board can't crowd out the large payments.
+            let largest = (*count).min(choices.len());
+            let sizes = (largest >= *min_count)
+                .then_some(largest)
+                .into_iter()
+                .chain(*min_count..largest);
+            filtered_select_card_candidates(*player, &choices, sizes, |_| true)
         }
         // CR 117.1 + CR 601.2b: Aggregate-threshold "exile any number" cost
         // (Baron Helmut Zemo's Boast). The threshold is satisfied by ANY chosen
@@ -3031,7 +3041,7 @@ pub fn candidate_actions_broad_with_probe(
             kind: CastOfferKind::Adventure { object_id, .. },
         } => [true, false]
             .into_iter()
-            // CR 715.3a: A cast offer may expose only faces whose own
+            // CR 716.3a: A cast offer may expose only faces whose own
             // characteristics make them castable. This matters for land-front
             // Adventure cards, whose normal face cannot be cast as a spell.
             .filter(|&creature| {
@@ -3045,12 +3055,12 @@ pub fn candidate_actions_broad_with_probe(
                 )
             })
             .collect(),
-        // CR 712.11b-c / CR 709.3-3a: a face election exposes only faces whose
+        // CR 712.8b-c / CR 709.3-3a: a face election exposes only faces whose
         // own characteristics can be cast. Ordinary MDFC land/spell prompts
         // retain both actions. A resolution-owned prompt, however, exposes
         // only faces the exact temporary permission can still cast — plus,
         // under a Play election, the land face when it can be played now
-        // (CR 701.18b + CR 712.12); the handler independently enforces the
+        // (CR 701.18b + CR 712.9); the handler independently enforces the
         // same policy for forged direct submissions.
         WaitingFor::ModalFaceChoice {
             player,
@@ -3137,7 +3147,7 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             ),
         ],
-        // CR 702.140c + CR 730.2a: Mutate merge — the controller chooses whether
+        // CR 702.140c + CR 731.2a: Mutate merge — the controller chooses whether
         // the mutating spell goes on top of or under the target creature. Both
         // sides are always legal options.
         WaitingFor::MutateMergeChoice { player, .. } => vec![
@@ -4208,7 +4218,7 @@ pub fn candidate_actions_broad_with_probe(
             ));
             v
         }
-        // CR 732.2a: proposing a shortcut is optional. Offer both legal actions so the
+        // CR 733.2a: proposing a shortcut is optional. Offer both legal actions so the
         // policy/search layer, rather than the candidate generator, decides whether an AI
         // proposer declares or returns to ordinary priority.
         // (Scored by `phase_ai::policies::loop_shortcut::LoopShortcutPolicy`.)
@@ -4227,7 +4237,7 @@ pub fn candidate_actions_broad_with_probe(
             // neither applies, `DeclineShortcut` really is the only legal answer at the node,
             // and representing that honestly is the point.
             let mut v = Vec::new();
-            // CR 732.2a: an offer to repeat without end is declared as one.
+            // CR 733.2a: an offer to repeat without end is declared as one.
             let unbounded = match schema.iteration_count {
                 crate::analysis::decision_template::IterationCount::WithoutEnd => {
                     Some(crate::analysis::decision_template::IterationCount::WithoutEnd)
@@ -4244,7 +4254,7 @@ pub fn candidate_actions_broad_with_probe(
                     Some(*proposer),
                 ));
             }
-            // CR 732.2a: every offer with a `Fixed` suggestion is shown at one count, the one
+            // CR 733.2a: every offer with a `Fixed` suggestion is shown at one count, the one
             // `ai_support::proposer_count` reads; the AI never constructs a count.
             //
             // The three admissible pin states, and nothing else: an EMPTY published point set
@@ -4258,12 +4268,12 @@ pub fn candidate_actions_broad_with_probe(
             // published points and NO declaration (a seat that never answered, or a `Conflicted`
             // latch) still fail-closes: the conjunct below is false, and `DeclineShortcut`
             // remains the only candidate.
-            // CR 732.2a: THE SUGGESTION, not the capacity — and the two are no longer one number.
+            // CR 733.2a: THE SUGGESTION, not the capacity — and the two are no longer one number.
             // The capacity is the widest count SOME legal declaration may specify; the suggestion
             // is the count the offer's suggested declaration drives (see
             // `ShortcutDecisionSchema::suggested_declaration`), which is the declaration this
             // candidate carries (and which `template: None` would resolve to anyway). A
-            // candidate at the capacity opens the CR 732.2b window and is then refused by the
+            // candidate at the capacity opens the CR 733.2b window and is then refused by the
             // consumption seam's drivability gate, committing zero cycles — the engine refusing
             // its own candidate. `proposer_count` reads `iteration_count` and only lowers it, so
             // no count shown exceeds the producer's; a `WithoutEnd` suggestion names none.
@@ -4287,7 +4297,7 @@ pub fn candidate_actions_broad_with_probe(
             ));
             v
         }
-        // CR 732.2b: "Each other player ... may either accept the proposed sequence, or shorten
+        // CR 733.2b: "Each other player ... may either accept the proposed sequence, or shorten
         // it"; the legality filter keeps the answers the proposal admits, and `apply()` still
         // refuses a `Shorten` whose place names no different choice. Place 0, before any
         // repetition, is offered whenever the proposal admits it.
@@ -4341,7 +4351,7 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*proposer),
             ),
         ],
-        // CR 732.2b: the pre-cast route is accepted or shortened at an issued breakpoint.
+        // CR 733.2b: the pre-cast route is accepted or shortened at an issued breakpoint.
         // Every issued breakpoint is a candidate here. The filter asks the live
         // admission gate whether the responder has a different game choice.
         WaitingFor::RespondToPrecastCopyShortcut {
@@ -4882,7 +4892,7 @@ fn priority_actions_with_probe_inner(
     probe: Option<&casting::PriorityCastProbe>,
 ) -> Vec<CandidateAction> {
     let mut actions = Vec::new();
-    // CR 732.2c + CR 723.5: the pass is issued only where the reducer's own pass guard admits it.
+    // CR 733.2c + CR 724.5: the pass is issued only where the reducer's own pass guard admits it.
     if crate::game::priority::pass_priority_legality(state, player).is_ok() {
         actions.push(candidate(
             GameAction::PassPriority,
@@ -4931,7 +4941,7 @@ fn priority_actions_with_probe_inner(
     {
         for &obj_id in &p.hand {
             if let Some(obj) = state.objects.get(&obj_id) {
-                // CR 712.12: Also detect MDFCs where the back face is a land
+                // CR 712.9: Also detect MDFCs where the back face is a land
                 let is_playable_land = obj.card_types.core_types.contains(&CoreType::Land)
                     || obj.back_face.as_ref().is_some_and(|bf| {
                         bf.layout_kind == Some(LayoutKind::Modal)
@@ -9329,7 +9339,7 @@ mod tests {
         )));
     }
 
-    /// CR 732.2a: an AI-controlled priority holder may decline the offered shortcut.
+    /// CR 733.2a: an AI-controlled priority holder may decline the offered shortcut.
     /// The `legal_actions` assertion reaches the simulation-filtered surface used by AI search;
     /// reverting the DeclineShortcut candidate leaves that surface without it.
     #[test]
@@ -10839,6 +10849,61 @@ mod tests {
             sizes.contains(&0) && sizes.contains(&1) && sizes.contains(&2),
             "CR 107.3a: X=0, X=1 and X=2 must all be offered as candidates, got sizes {sizes:?}"
         );
+    }
+
+    /// CR 107.1c + CR 107.3a: variable-count tap costs (`AnyNumber` and `VariableX`)
+    /// distribute the candidate cap across legal sizes and reserve both empty and
+    /// maximal selections even when the board exceeds the candidate cap.
+    #[test]
+    fn candidate_actions_broad_preserves_extremes_and_all_sizes_for_variable_tap_costs() {
+        for mode in [
+            TapCreaturesSelectionMode::AnyNumber,
+            TapCreaturesSelectionMode::VariableX,
+        ] {
+            for board_size in [7usize, 14, SELECTION_CANDIDATE_CAP + 6] {
+                let mut state = GameState::new_two_player(42);
+                let choices: Vec<ObjectId> = (1..=board_size as u64).map(ObjectId).collect();
+                state.waiting_for = WaitingFor::PayCost {
+                    player: PlayerId(0),
+                    kind: PayCostKind::TapCreatures {
+                        mode,
+                        direction: crate::types::ability::TapStateChange::Tap,
+                    },
+                    choices,
+                    count: board_size,
+                    min_count: 0,
+                    resume: CostResume::Resolution,
+                };
+
+                let offered: Vec<Vec<ObjectId>> = candidate_actions_broad(&state)
+                    .into_iter()
+                    .filter_map(|candidate| match candidate.action {
+                        GameAction::SelectCards { cards } => Some(cards),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    offered.len() <= SELECTION_CANDIDATE_CAP,
+                    "{mode:?} board={board_size}: exceeded cap ({} > {})",
+                    offered.len(),
+                    SELECTION_CANDIDATE_CAP
+                );
+                let sizes: std::collections::BTreeSet<usize> =
+                    offered.iter().map(Vec::len).collect();
+                assert!(
+                    sizes.contains(&0) && sizes.contains(&board_size),
+                    "{mode:?} board={board_size}: must reserve empty and maximal selections, got {sizes:?}"
+                );
+                if board_size < SELECTION_CANDIDATE_CAP {
+                    for expected in 0..=board_size {
+                        assert!(
+                            sizes.contains(&expected),
+                            "{mode:?} board={board_size}: missing size {expected} in {sizes:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Non-regression pin: a FIXED tap-creatures requirement has
@@ -12752,7 +12817,7 @@ mod tests {
     /// **Row D6-n — a bounded offer with published points and NO declaration enumerates only
     /// `DeclineShortcut`.**
     ///
-    /// CR 732.2a. The declare candidate carries the ENGINE's own published declaration, so an
+    /// CR 733.2a. The declare candidate carries the ENGINE's own published declaration, so an
     /// offer that has none (a point with no recorded answer) must
     /// fail closed rather than hand the search layer a fabricated pin set — which
     /// `handle_declare_shortcut` would then refuse, i.e. an action that looks legal and is not.
@@ -12795,7 +12860,7 @@ mod tests {
         assert_eq!(
             crate::ai_support::legal_actions(&bare),
             vec![GameAction::DeclineShortcut],
-            "CR 732.2a: with points published and no declaration to state, declining is the only \
+            "CR 733.2a: with points published and no declaration to state, declining is the only \
              honest candidate"
         );
 
@@ -13175,7 +13240,7 @@ mod tests {
         }
     }
 
-    /// CR 202.3d + CR 709.3a + CR 715.2b: `constrained_select_card_candidates`
+    /// CR 202.3d + CR 709.3a + CR 716.2b: `constrained_select_card_candidates`
     /// precomputes `resolution_spell_face_mana_values` once per pool card (`O(n)`,
     /// `0` reads for a `0`-only prompt) rather than exponentially (`O(n * 2^n)`),
     /// matching live `selection_satisfies_constraint_with_mv_reading` on every

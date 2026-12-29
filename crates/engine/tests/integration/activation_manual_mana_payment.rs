@@ -2,7 +2,7 @@
 //! The player activates mana abilities while paying, so an activation in
 //! `CastPaymentMode::Manual` stops in `ManaPayment` once its X and targets
 //! are announced, exactly as a manual cast does, and nothing is tapped for the
-//! player. Cancelling there reverses the whole activation (CR 733.1).
+//! player. Cancelling there reverses the whole activation (CR 734.1).
 //!
 //! https://github.com/phase-rs/phase/issues/6016
 
@@ -270,11 +270,11 @@ fn a_manual_x_activation_is_paid_with_the_mana_abilities_the_player_chooses() {
     assert!(tapped(&runner, candelabra), "{{T}} was paid");
 }
 
-/// CR 733.1 + CR 733.2: cancelling an activation during its manual payment
+/// CR 734.1 + CR 734.2: cancelling an activation during its manual payment
 /// reverses the whole activation, exactly as cancelling a manual cast does:
 /// nothing is on the stack, nothing is attached and the activation is not
 /// counted. The mana ability activated while paying is the player's to keep
-/// (CR 733.1 lets them reverse it, it does not make them), so its mana floats
+/// (CR 734.1 lets them reverse it, it does not make them), so its mana floats
 /// and pays for the activation when the player redoes it.
 #[test]
 fn cancelling_a_manual_activation_during_payment_reverses_it() {
@@ -300,7 +300,7 @@ fn cancelling_a_manual_activation_during_payment_reverses_it() {
         .waiting_for;
     assert!(
         matches!(waiting_for, WaitingFor::Priority { player } if player == P0),
-        "CR 733.2: the player who had priority retains it, got {waiting_for:?}"
+        "CR 734.2: the player who had priority retains it, got {waiting_for:?}"
     );
     assert!(runner.state().stack.is_empty(), "the activation is gone");
     assert!(runner.state().pending_cast.is_none());
@@ -323,7 +323,7 @@ fn cancelling_a_manual_activation_during_payment_reverses_it() {
         "the Mountain's mana floats, as after a cancelled manual cast"
     );
 
-    // CR 733.2: the player may redo the reversed action legally; the floating
+    // CR 734.2: the player may redo the reversed action legally; the floating
     // mana pays for it.
     activate(&mut runner, bonesplitter, CastPaymentMode::Manual);
     choose_targets(&mut runner, &[bears]);
@@ -389,7 +389,7 @@ fn a_targeting_trigger_survives_the_manual_payment_window() {
         .contains(&bonesplitter));
 }
 
-/// CR 733.1: no abilities trigger as a result of an undone action, so a
+/// CR 734.1: no abilities trigger as a result of an undone action, so a
 /// cancelled manual activation leaves its targeting trigger behind with it.
 #[test]
 fn a_cancelled_manual_activation_triggers_nothing() {
@@ -708,7 +708,7 @@ fn taxed_jace_board() -> (GameRunner, ObjectId, ObjectId) {
     (runner, jace, island)
 }
 
-/// CR 601.2f + CR 601.2g + CR 733.1: the untargeted +2 asks for the tax first;
+/// CR 601.2f + CR 601.2g + CR 734.1: the untargeted +2 asks for the tax first;
 /// cancelling there leaves the loyalty where it was.
 #[test]
 fn a_manual_taxed_untargeted_loyalty_activation_waits_for_the_tax() {
@@ -2788,7 +2788,7 @@ fn typed_manual_only_activation_raises_its_cost_election() {
     }
 }
 
-/// CR 733.1: the announcement prompt can be cancelled — nothing was paid — and
+/// CR 734.1: the announcement prompt can be cancelled — nothing was paid — and
 /// so can the window after it; the redo pays once.
 #[test]
 fn manual_hex_parasite_cancels_from_the_announcement_and_from_the_window() {
@@ -4686,7 +4686,7 @@ fn a_manual_signet_during_an_unless_payment_opens_its_own_window_and_returns() {
 }
 
 /// The automatic sibling at the same prompt pays itself without a window, and
-/// withdrawing the manual window (CR 733.1) returns to the unless prompt with
+/// withdrawing the manual window (CR 734.1) returns to the unless prompt with
 /// the Signet untapped and the pool as it was.
 #[test]
 fn an_auto_or_withdrawn_signet_during_an_unless_payment_returns_to_the_prompt() {
@@ -4778,7 +4778,7 @@ fn confirming_an_unpayable_manual_signet_is_refused_and_the_window_stays() {
     assert!(!tapped(&runner, signet) && !tapped(&runner, mountain));
 }
 
-/// CR 733.1: withdrawing a manual Signet at its window reverses the
+/// CR 734.1: withdrawing a manual Signet at its window reverses the
 /// activation: the Signet is untapped, the pool is as it was, and its pins are
 /// gone with it.
 #[test]
@@ -5156,7 +5156,7 @@ fn a_mana_ability_with_mana_in_its_cost_has_a_manual_sibling_and_window_moves() 
     assert!(!offered_surfaces(&runner, &GameAction::SpendPoolMana { pip_id: red }).is_empty());
 }
 
-/// CR 602.2b + CR 733.1: Prodigal Pyromancer ("{T}: This creature deals 1
+/// CR 602.2b + CR 734.1: Prodigal Pyromancer ("{T}: This creature deals 1
 /// damage to any target.") cancelled at target choice emits no
 /// `SpellCastCancelled`, because an ability has no card to return. Cancelling a
 /// Lightning Bolt cast in the same game does emit one, so the silence is a

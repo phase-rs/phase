@@ -114,7 +114,7 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
     resolved
 }
 
-/// CR 113.7a + CR 400.7: inherit only the source identity of a dice/coin result
+/// CR 113.7a + CR 400.7: inherit only the source identity of a dice, coin, or vote result
 /// branch (newly materialized, or announced at cast and bound to its coin), never
 /// its actor, targets, pins, or other context. A projection the branch already
 /// carries that names the same source incarnation is kept, so a choice published
@@ -130,7 +130,7 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
 /// `ExactLive` reads current characteristics when incarnation and expected zone
 /// match; a departed source reads its captured LKI, not a later same-ID object.
 ///
-/// The carrier is a proxy for the flipping/rolling node, not proof of syntactic
+/// The carrier is a proxy for the node producing the result, not proof of syntactic
 /// ancestry: a same-source replacement flip inherits the activation's stamp.
 /// Resolution-segment provenance updates do not update this carrier, and
 /// off-stack mana abilities read whatever carrier is installed.
@@ -143,9 +143,6 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
 /// retain their owning scope, including explicit emptiness; legacy missing scope
 /// is not reconstructed. Continuation die-result handoff follows
 /// [`crate::game::effects::drain_pending_continuation`].
-///
-/// This policy is dice/coin-only. Sibling branch builders in `vote.rs`,
-/// `reveal_from_hand.rs`, and `exile_top_card_contest.rs` are untouched.
 pub(crate) fn inherit_result_branch_source_identity(
     state: &GameState,
     branch: &mut ResolvedAbility,
@@ -2000,7 +1997,7 @@ pub(crate) fn emit_face_dilemma_event(
     });
 }
 
-/// CR 601.2i + CR 602.2b + CR 733.1: record the dilemma in the per-turn history
+/// CR 601.2i + CR 602.2b + CR 734.1: record the dilemma in the per-turn history
 /// once the announcement reaches the stack, so an undone announcement records nothing.
 ///
 /// The same placement publishes `GameEvent::FaceDilemmaPlaced`, the log-only
@@ -2021,7 +2018,7 @@ pub(crate) fn record_face_dilemma_after_stack_placement(
 /// per-turn history entry of a dilemma `chooser` already faced. The entry is
 /// committed once the announcement that faced it ends: when it reaches the
 /// stack ([`record_face_dilemma_after_stack_placement`]) or when its
-/// controller departs mid-announcement, which is not an undone action (CR 733.1)
+/// controller departs mid-announcement, which is not an undone action (CR 734.1)
 /// so the choice the surviving chooser made still occurred. Narration
 /// (`FaceDilemmaPlaced`) stays placement-only.
 pub(crate) fn record_face_dilemma_history(state: &mut GameState, chooser: PlayerId) {
@@ -7953,6 +7950,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -8035,6 +8033,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -15492,6 +15491,26 @@ pub(crate) fn reseat_changed_fanout_targets<'a>(
 /// position it holds.
 struct DeclaredPositions(Vec<(Vec<ChainStep>, Vec<usize>)>);
 
+/// CR 707.10e: A specified destination must cover every declared position once.
+pub(crate) fn covers_declared_positions(
+    ability: &ResolvedAbility,
+    slots: &[RetargetSlotAddress],
+) -> bool {
+    let mut remaining = slots.to_vec();
+    for (path, positions) in DeclaredPositions::of(ability).0 {
+        for slot in positions {
+            let Some(index) = remaining
+                .iter()
+                .position(|address| address.path == path && address.slot == slot)
+            else {
+                return false;
+            };
+            remaining.swap_remove(index);
+        }
+    }
+    !slots.is_empty() && remaining.is_empty()
+}
+
 impl DeclaredPositions {
     fn of(root: &ResolvedAbility) -> Self {
         let mut nodes = Vec::new();
@@ -15742,6 +15761,40 @@ pub(crate) fn live_target_pin(
         TargetRef::Object(id) => state.objects.get(id).map(ObjectIncarnationRef::from_object),
         TargetRef::Player(_) => None,
     }
+}
+
+/// CR 115.7f: the announced division can't be changed, so a share stays with
+/// its position when that position's target changes. `moved` lists each changed
+/// position as its address, old target and new target. A division belongs to
+/// its own node's targets (`distribution_targets`), so only changes written at
+/// that node move its shares; another instruction's target that names the same
+/// object (CR 115.3) leaves them alone. All of a node's changes apply at once.
+pub(crate) fn move_distribution_shares(
+    ability: &mut ResolvedAbility,
+    moved: &[(RetargetSlotAddress, TargetRef, TargetRef)],
+) {
+    fn walk(
+        node: &mut ResolvedAbility,
+        path: &mut Vec<ChainStep>,
+        moved: &[(RetargetSlotAddress, TargetRef, TargetRef)],
+    ) {
+        if let Some(distribution) = node.distribution.as_mut() {
+            for (target, _) in distribution.iter_mut() {
+                if let Some((_, _, new)) = moved
+                    .iter()
+                    .find(|(address, old, _)| address.path == *path && old == target)
+                {
+                    *target = new.clone();
+                }
+            }
+        }
+        for (step, child) in node.child_links_mut() {
+            path.push(step);
+            walk(child, path, moved);
+            path.pop();
+        }
+    }
+    walk(ability, &mut Vec::new(), moved);
 }
 
 /// CR 115.7d + CR 115.7e + CR 400.7: for each written address (`addresses`,
@@ -26239,6 +26292,55 @@ mod tests {
         );
     }
 
+    /// CR 115.1 + CR 607.2a: "choose target creature card exiled with ~" declares
+    /// a target over the linked cards in exile, unlike the untargeted
+    /// linked-exile readers above. The resolution-timed form declares none.
+    #[test]
+    fn build_target_slots_surfaces_targeted_linked_exile_choice() {
+        let mut state = GameState::new_two_player(42);
+        let mut create = |card: u64, name: &str, zone, core| {
+            let id = create_object(&mut state, CardId(card), PlayerId(1), name.into(), zone);
+            let object = state.objects.get_mut(&id).unwrap();
+            object.card_types.core_types.push(core);
+            object.base_card_types = object.card_types.clone();
+            id
+        };
+        let source = create(1, "Source", Zone::Battlefield, CoreType::Artifact);
+        let linked = create(2, "Linked Creature", Zone::Exile, CoreType::Creature);
+        let linked_land = create(3, "Linked Land", Zone::Exile, CoreType::Land);
+        create(4, "Unlinked Creature", Zone::Exile, CoreType::Creature);
+        create(5, "Bystander", Zone::Battlefield, CoreType::Creature);
+        for exiled in [linked, linked_land] {
+            crate::game::exile_links::push_tracked_by_source(&mut state, exiled, source);
+        }
+        let choose = |exile_zone: Vec<FilterProp>, timing| {
+            let mut ability = ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::And {
+                        filters: vec![
+                            TargetFilter::Typed(TypedFilter::creature().properties(exile_zone)),
+                            TargetFilter::ExiledBySource,
+                        ],
+                    },
+                },
+                Vec::new(),
+                source,
+                PlayerId(0),
+            );
+            ability.target_choice_timing = timing;
+            build_target_slots(&state, &ability).expect("target slots should build")
+        };
+
+        // Naming exile twice (written and by the link) still offers a card once.
+        let in_exile = vec![FilterProp::InZone { zone: Zone::Exile }];
+        for zones in [vec![], in_exile] {
+            let slots = choose(zones, TargetChoiceTiming::Stack);
+            assert_eq!(slots.len(), 1);
+            assert_eq!(slots[0].legal_targets, vec![TargetRef::Object(linked)]);
+        }
+        assert!(choose(vec![], TargetChoiceTiming::Resolution).is_empty());
+    }
+
     #[test]
     fn build_target_slots_skips_cast_from_hand_permission() {
         let state = GameState::new_two_player(42);
@@ -28832,6 +28934,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// CR 115.7f + CR 115.3: a share moves with a change at its own node,
+    /// all at once, and ignores a change at another instruction's target.
+    #[test]
+    fn distribution_shares_follow_their_own_node() {
+        let object = |id| TargetRef::Object(ObjectId(id));
+        let at = |path: &[ChainStep], slot| RetargetSlotAddress {
+            path: path.to_vec(),
+            slot,
+        };
+        let mut ability = ResolvedAbility::new(
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 4 },
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                damage_source: None,
+                excess: None,
+            },
+            vec![object(1), object(2), object(3)],
+            ObjectId(900),
+            PlayerId(0),
+        );
+        ability.distribution = Some(vec![(object(2), 1), (object(1), 3), (object(3), 0)]);
+        ability = ability.sub_ability(ResolvedAbility::new(
+            Effect::SetTapState {
+                target: TargetFilter::Typed(TypedFilter::permanent()),
+                scope: EffectScope::Single,
+                state: TapStateChange::Tap,
+            },
+            vec![object(3), object(4)],
+            ObjectId(900),
+            PlayerId(0),
+        ));
+
+        // Slots 0 and 1 swap; slot 2 is kept. The tap instruction's own target
+        // 3 changes to 5, which is no change to the damage's target 3.
+        move_distribution_shares(
+            &mut ability,
+            &[
+                (at(&[], 0), object(1), object(2)),
+                (at(&[], 1), object(2), object(1)),
+                (at(&[ChainStep::SubAbility], 0), object(3), object(5)),
+            ],
+        );
+        assert_eq!(
+            ability.distribution,
+            Some(vec![(object(1), 1), (object(2), 3), (object(3), 0)])
+        );
     }
 
     /// CR 601.2d building-block (AST-shape) test: a division is announced only

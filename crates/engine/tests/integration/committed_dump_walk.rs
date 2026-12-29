@@ -1,4 +1,4 @@
-//! CR 732.2a: every committed dump, restored through the production decoder and driven to its
+//! CR 733.2a: every committed dump, restored through the production decoder and driven to its
 //! first loop-shortcut offer, game over, or the beat budget, with what the classification
 //! accessors answer there.
 //!
