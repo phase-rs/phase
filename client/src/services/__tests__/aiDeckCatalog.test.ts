@@ -16,7 +16,7 @@ import {
   type AiDeckCandidate,
   type UseAiDeckCatalogResult,
 } from "../aiDeckCatalog";
-import { buildDeckCatalog, offeredPreconCatalogId } from "../deckCatalog";
+import { buildDeckCatalog } from "../deckCatalog";
 import { getCachedFeed, getDeckFeedOrigin, listSubscriptions } from "../feedService";
 import { estimateDeckBracket, type BracketEstimateOutcome } from "../bracketEstimate";
 import { loadPreconDeckMap } from "../../hooks/useDecks";
@@ -466,25 +466,27 @@ describe("buildLegalAiDeckCatalog", () => {
     expect(commander.candidates.map((candidate) => candidate.id)).not.toContain("precon:Elves_DD1");
   });
 
-  it("names the id a precon is listed under, whether or not a saved copy has taken its place", async () => {
-    const elves = {
-      code: "DD1",
-      name: "Elves",
-      type: "Duel Deck",
-      coveragePct: 100,
-      mainBoard: deck("Llanowar Elves").main,
-    };
-    vi.mocked(loadPreconDeckMap).mockResolvedValue({ Elves_DD1: elves });
-    const listedIds = async () => (await buildDeckCatalog()).map((candidate) => candidate.id);
+  it("keeps a published Duel Deck listed beside a saved copy tagged for another format", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      Goblins_DD1: {
+        code: "DD1",
+        name: "Goblins",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: deck("Goblin Cohort").main,
+      },
+    });
+    localStorage.setItem(
+      STORAGE_KEY_PREFIX + "Goblins (DD1)",
+      JSON.stringify({ ...deck("Skirk Prospector"), format: "Standard" }),
+    );
 
-    expect(offeredPreconCatalogId("Elves_DD1", elves)).toBe("precon:Elves_DD1");
-    expect(await listedIds()).toContain("precon:Elves_DD1");
+    const { candidates } = await buildLegalAiDeckCatalog({ selectedFormat: "Freeform", selectedMatchType: "Bo1" });
 
-    saveDeck("Elves (DD1)", deck("Llanowar Elves"));
-
-    expect(offeredPreconCatalogId("Elves_DD1", elves)).toBe("saved:Elves (DD1)");
-    expect(await listedIds()).toContain("saved:Elves (DD1)");
-    expect(await listedIds()).not.toContain("precon:Elves_DD1");
+    expect(candidates.find((candidate) => candidate.id === "precon:Goblins_DD1")?.deck.main)
+      .toEqual(deck("Goblin Cohort").main);
+    // The saved copy the pinned seat used to resolve to is not a Freeform deck at all.
+    expect(candidates.map((candidate) => candidate.id)).not.toContain("saved:Goblins (DD1)");
   });
 
   it("filters out precons that contain banned/illegal cards", async () => {

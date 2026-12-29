@@ -972,7 +972,12 @@ export function MyDecks({
 
   const deckCandidatesByName = useMemo(() => {
     const decks = new Map<string, DeckCatalogCandidate>();
-    for (const candidate of catalogCandidates) decks.set(candidate.name, candidate);
+    for (const candidate of catalogCandidates) {
+      // A Duel Deck stays in the catalog beside a saved copy of the same name; the
+      // name belongs to the saved deck.
+      if (candidate.source.type === "precon" && decks.has(candidate.name)) continue;
+      decks.set(candidate.name, candidate);
+    }
     return decks;
   }, [catalogCandidates]);
   const deckBracketTagsByName = useMemo(() => {

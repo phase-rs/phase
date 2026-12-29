@@ -805,6 +805,28 @@ describe("MyDecks", () => {
     expect(screen.queryByText("Secrets of Strixhaven (SOS)")).not.toBeInTheDocument();
   });
 
+  it("reads a saved copy of a Duel Deck from the library, not from the published list", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      Elves_DD1: {
+        code: "DD1",
+        name: "Elves",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Forest", count: 60 }],
+      },
+    });
+    vi.mocked(evaluateDeckCompatibilityBatch).mockResolvedValue({});
+    saveDeck("Elves (DD1)", { main: [{ name: "Island", count: 60 }], sideboard: [] });
+    render(<MyDecks mode="select" selectedFormat="Freeform" activeDeckName={null} onSelectDeck={vi.fn()} />);
+
+    await waitFor(() => expect(vi.mocked(evaluateDeckCompatibilityBatch).mock.calls.flatMap(([batch]) => batch))
+      .toContainEqual({
+        name: "Elves (DD1)",
+        deck: expect.objectContaining({ main: [expect.objectContaining({ name: "Island", count: 60 })] }),
+      }));
+    expect(screen.getAllByText("Elves (DD1)")).toHaveLength(1);
+  });
+
   it("lists a deck its caller saved and selected while the format stayed the same", async () => {
     vi.mocked(loadPreconDeckMap).mockResolvedValue({});
     vi.mocked(evaluateDeckCompatibilityBatch).mockResolvedValue({});

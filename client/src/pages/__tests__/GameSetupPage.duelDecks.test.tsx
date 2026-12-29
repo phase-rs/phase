@@ -72,7 +72,7 @@ function LocationProbe() {
 }
 
 function renderSetup() {
-  render(
+  return render(
     <MemoryRouter initialEntries={["/setup"]}>
       <Routes>
         <Route path="/setup" element={<GameSetupPage />} />
@@ -143,15 +143,15 @@ describe("GameSetupPage Duel Decks", () => {
     expect(usePreferencesStore.getState().aiSeats[0].deckId).toBe("precon:Elves_DD1");
   });
 
-  it("pins the AI to the imported copy when one has taken the precon's place in the catalog", async () => {
+  it("pins the AI to the published list even when the player holds a copy of that half", async () => {
     localStorage.setItem(
       `${STORAGE_KEY_PREFIX}Goblins (DD1)`,
-      JSON.stringify({ main: [{ name: "Mountain", count: 60 }], sideboard: [] }),
+      JSON.stringify({ main: [{ name: "Island", count: 60 }], sideboard: [], format: "Standard" }),
     );
     renderSetup();
     await pick("Elves");
 
-    await waitFor(() => expect(usePreferencesStore.getState().aiSeats[0].deckId).toBe("saved:Goblins (DD1)"));
+    await waitFor(() => expect(usePreferencesStore.getState().aiSeats[0].deckId).toBe("precon:Goblins_DD1"));
   });
 
   it("keeps the player's own edits to a deck picked before", async () => {
@@ -165,15 +165,18 @@ describe("GameSetupPage Duel Decks", () => {
     expect(localStorage.getItem(key)).toBe(edited);
   });
 
-  it("drops a pick whose save finishes after the picker was closed", async () => {
-    renderSetup();
+  it.each([
+    ["the picker was closed", async () => { await user.keyboard("{Escape}"); }],
+    ["the page was left", async (unmount: () => void) => { unmount(); }],
+  ])("drops a pick whose save finishes after %s", async (_when, leave) => {
+    const { unmount } = renderSetup();
     let release = () => {};
     const holder = withSavedDeckLibrary(() => new Promise<void>((resolve) => { release = resolve; }));
     await vi.waitFor(async () => expect((await navigator.locks.query()).held).toHaveLength(1));
 
     await pick("Elves");
     await vi.waitFor(async () => expect((await navigator.locks.query()).pending).toHaveLength(1));
-    await user.keyboard("{Escape}");
+    await leave(unmount);
     release();
     await holder;
 
@@ -181,7 +184,9 @@ describe("GameSetupPage Duel Decks", () => {
     await waitFor(() =>
       expect(localStorage.getItem(`${STORAGE_KEY_PREFIX}[Pre-built] Elves (DD1)`)).not.toBeNull());
     await vi.waitFor(async () => expect((await navigator.locks.query()).held).toHaveLength(0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBeNull();
     expect(usePreferencesStore.getState().aiSeats[0].deckId).toBe(AI_DECK_RANDOM);
+    expect(usePreferencesStore.getState().lastFormat).toBe("Commander");
   });
 });

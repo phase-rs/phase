@@ -275,7 +275,7 @@
       "deck_library": "Biblioteca de mazos",
       "curatedNote": "Una imagen por carta, elegida por tus Preferencias de ilustración de cartas en la pestaña Visual. Si las cambias allí, esta selección las sigue.",
       "curatedDefaultNote": "Una imagen por carta. No tienes reglas de ilustración, así que se descarga la ilustración predeterminada de cada carta: añade reglas en Preferencias de ilustración de cartas, en la pestaña Visual, para elegir otras ediciones.",
-      "deckLibraryNote": "Una imagen por cada carta usada en la biblioteca compartida de mazos, incluidos los preconstruidos de Commander para IA. Sigue las Preferencias de ilustración de cartas. Tras instalarse, la aplicación descarga las incorporaciones y elimina las imágenes que ya no se necesitan mientras está en ejecución; quitar este paquete detiene esa sincronización.",
+      "deckLibraryNote": "Una imagen por cada carta usada en la biblioteca compartida de mazos, incluidos los preconstruidos de Commander para IA y los Duel Decks. Sigue las Preferencias de ilustración de cartas. Tras instalarse, la aplicación descarga las incorporaciones y elimina las imágenes que ya no se necesitan mientras está en ejecución; quitar este paquete detiene esa sincronización.",
       "driftNone": "Tus imágenes instaladas ya coinciden con estos ajustes.",
       "driftSummary": "Tus imágenes instaladas están desactualizadas: {{add}} por añadir, {{remove}} por quitar, {{refresh}} por actualizar.",
       "setCode": "Código de colección",

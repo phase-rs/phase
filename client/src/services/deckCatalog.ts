@@ -22,6 +22,7 @@ import { BUNDLED_CEDH_DECKS } from "../data/cedhDecks";
 import { CEDH_BRACKET } from "./cedhLock";
 import type { Feed, FeedDeck } from "../types/feed";
 import {
+  isDuelDeck,
   loadPreconDeckMap,
   preconFormat,
   type DeckEntry as PreconDeckEntry,
@@ -82,16 +83,6 @@ export function preconDeckCatalogId(deckId: string): string {
   return `precon:${deckId}`;
 }
 
-/**
- * The id `buildDeckCatalog` lists a precon under right now. A saved deck with the
- * precon's own display name takes its place in the catalog, so a seat pinned to
- * the `precon:` id would not be found and would draw a random deck instead.
- */
-export function offeredPreconCatalogId(deckId: string, deck: PreconDeckEntry): string {
-  const name = preconDisplayName(deck);
-  return loadSavedDeck(name) ? savedDeckCatalogId(name) : preconDeckCatalogId(deckId);
-}
-
 export function knownFormatForSavedDeck(
   deckName: string,
   feedCache?: Record<string, Feed>,
@@ -117,7 +108,9 @@ function cachedFeed(feedId: string, feedCache?: Record<string, Feed>): Feed | nu
  * Mutates `candidates` and `savedDisplayNames` in place — they are the
  * loop accumulators owned by `buildDeckCatalog`. Skips product lines the
  * client does not offer (`preconFormat`) and decks whose display name
- * collides with an already-emitted candidate.
+ * collides with an already-emitted candidate. A Duel Deck is listed even then:
+ * its other half's opponent seat is pinned to the published list, which a saved
+ * copy (editable, and possibly tagged for another format) cannot stand in for.
  */
 function pushPreconCandidate(
   candidates: DeckCatalogCandidate[],
@@ -129,7 +122,7 @@ function pushPreconCandidate(
   const knownFormat = preconFormat(deck);
   if (!knownFormat) return;
   const name = preconDisplayName(deck);
-  if (savedDisplayNames.has(name)) return;
+  if (savedDisplayNames.has(name) && !isDuelDeck(deck)) return;
   savedDisplayNames.add(name);
   candidates.push({
     id: preconDeckCatalogId(deckId),

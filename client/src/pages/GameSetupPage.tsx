@@ -56,7 +56,7 @@ import { FORMAT_DEFAULTS } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useCardDataStore } from "../stores/cardDataStore";
 import { launchAiGame } from "../services/aiGameLaunch";
-import { offeredPreconCatalogId } from "../services/deckCatalog";
+import { preconDeckCatalogId } from "../services/deckCatalog";
 import type { DuelDeckHalf } from "../services/duelDecks";
 import { PRECON_DECK_PREFIX, preconDisplayName, savePreconDeck } from "../services/preconDecks";
 import { attemptSavedDeckWrite } from "../services/savedDeckWriteFailure";
@@ -107,9 +107,14 @@ export function GameSetupPage() {
   const [formatPickerOpen, setFormatPickerOpen] = useState(false);
   const formatPickerTriggerRef = useRef<HTMLButtonElement>(null);
   const [duelDecksOpen, setDuelDecksOpen] = useState(false);
-  // Bumped by every matchup pick and by closing the picker, so a pick whose save
-  // finishes after either no longer applies.
+  // Bumped by every matchup pick, by closing the picker and by leaving the page, so a
+  // pick whose save finishes after any of them no longer applies.
   const duelDeckRequest = useRef(0);
+  useEffect(() => {
+    return () => {
+      duelDeckRequest.current += 1;
+    };
+  }, []);
 
   // Format & config state
   const [selectedFormat, setSelectedFormat] = useState<GameFormat | null>(null);
@@ -285,7 +290,7 @@ export function GameSetupPage() {
     if (!saved.ok || request !== duelDeckRequest.current) return;
     handleSelectDeck(deckName);
     applyFormat(format);
-    usePreferencesStore.getState().setAiSeatDeckId(0, offeredPreconCatalogId(opposing.deckId, opposing.deck));
+    usePreferencesStore.getState().setAiSeatDeckId(0, preconDeckCatalogId(opposing.deckId));
     closeDuelDecks();
   }
 
