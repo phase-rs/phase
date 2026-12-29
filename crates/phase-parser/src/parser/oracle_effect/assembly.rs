@@ -5975,8 +5975,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     if let Some(ref continuation) = ir.repeat_until {
         result.repeat_until = Some(continuation.clone());
     }
-    // CR 608.2c: "If C, do A and repeat this process" — loop the chain while
-    // the repeat directive (a tail child of A's gated clause) is reached.
+    // CR 608.2c: "If C, do A and repeat this process" / "you may A. If you do,
+    // repeat this process" — loop the chain while the repeat directive is reached.
     if bind_repeat_directives(&mut result) && result.repeat_until.is_none() {
         result.repeat_until = Some(RepeatContinuation::WhileCondition {
             condition: Box::new(AbilityCondition::EffectOutcome {
@@ -6080,10 +6080,13 @@ fn bind_chosen_object_return(def: &mut AbilityDefinition) {
 /// assembled chain and report whether one survives (the root then loops on
 /// `EffectOutcomeSignal::RepeatDirectiveReached`).
 ///
-/// A directive is meaningful only as the TAIL child of a GATED clause: the gate
-/// is what decides whether the process repeats, and a gated sub is skipped
-/// together with its continuation children. An ungated parent or a directive
-/// with successors cannot express that, so the directive is replaced by an
+/// A directive is meaningful only as a TAIL child reached through a gate: either
+/// its parent clause is GATED (a gated sub is skipped together with its
+/// continuation children), or the directive itself carries the "if you do" of an
+/// OPTIONAL parent ("you may <A>. If you do, repeat this process."). The gate is
+/// what decides whether the process repeats. An ungated directive under an ungated
+/// parent, an "if you do" directive under an ungated mandatory parent, or a directive with
+/// successors cannot express that, so the directive is replaced by an
 /// `Effect::unimplemented` gap (fail closed: no loop is stamped, and coverage
 /// stays honest) rather than left to loop until a zone runs dry. Validation lives
 /// at assembly because an outer "if" scope is applied after the nested body parse.
@@ -6093,7 +6096,13 @@ pub(super) fn bind_repeat_directives(root: &mut AbilityDefinition) -> bool {
     loop {
         let gated = node.condition.is_some();
         let invalid = node.sub_ability.as_ref().is_some_and(|sub| {
-            sub.effect.is_repeat_directive() && (!gated || sub.sub_ability.is_some())
+            let self_gated = node.optional
+                && sub
+                    .condition
+                    .as_ref()
+                    .is_some_and(AbilityCondition::is_optional_effect_performed);
+            sub.effect.is_repeat_directive()
+                && (!(gated || self_gated) || sub.sub_ability.is_some())
         });
         if invalid {
             // Replace the invalid directive in place with an honest gap, keeping

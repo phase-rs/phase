@@ -77,6 +77,7 @@ fn mass_phase_out_leaves_equipment_indirect_when_host_in_set() {
     let ability = ResolvedAbility::new(
         Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You)),
+            scope: engine::types::ability::EffectScope::All,
         },
         vec![],
         source,
@@ -139,6 +140,7 @@ fn indirect_equipment_phases_in_with_host_on_untap() {
     let ability = ResolvedAbility::new(
         Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You)),
+            scope: engine::types::ability::EffectScope::All,
         },
         vec![],
         source,

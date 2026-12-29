@@ -6969,7 +6969,7 @@ fn visible_zone_change_object_name(
     "An object".to_string()
 }
 
-fn zone_label(zone: Option<Zone>) -> &'static str {
+pub(crate) fn zone_label(zone: Option<Zone>) -> &'static str {
     match zone {
         Some(Zone::Battlefield) => "battlefield",
         Some(Zone::Hand) => "hand",

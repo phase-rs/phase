@@ -6074,9 +6074,10 @@ pub(super) fn filter_tree_has_chosen_card(filter: &TargetFilter) -> bool {
 /// family — `PumpAll` (the Zenos witness), `PutCounterAll`, `ChangeZoneAll`,
 /// `DestroyAll`, `BounceAll`, `CounterAll`, `GainControlAll`, `GoadAll`,
 /// `DamageAll`, `DoublePTAll`, `ExploreAll`, `FreeCastFromZones`,
-/// `SeparateIntoPiles` — so those carry explicit arms here, mirroring
-/// `patch_population_head_tap_anaphor::is_population_publisher`. A missed
-/// reader is fail-closed: Gate B keeps today's parse rather than splicing.
+/// `SeparateIntoPiles`, scope-`All` `PhaseOut`/`PhaseIn` — so the macro-covered
+/// population filters go through the shared `mass_population_filter` and the
+/// explicit arms below cover the non-macro shapes. A missed reader is
+/// fail-closed: Gate B keeps today's parse rather than splicing.
 fn effect_mentions_chosen_card(effect: &Effect) -> bool {
     if effect
         .target_filter()
@@ -6084,17 +6085,13 @@ fn effect_mentions_chosen_card(effect: &Effect) -> bool {
     {
         return true;
     }
+    if super::mass_population_filter(effect).is_some_and(filter_tree_has_chosen_card) {
+        return true;
+    }
     match effect {
-        Effect::PumpAll { target, .. }
-        | Effect::PutCounterAll { target, .. }
-        | Effect::ChangeZoneAll { target, .. }
-        | Effect::DestroyAll { target, .. }
-        | Effect::BounceAll { target, .. }
-        | Effect::CounterAll { target, .. }
-        | Effect::GainControlAll { target, .. }
-        | Effect::GoadAll { target, .. }
-        | Effect::DamageAll { target, .. }
-        | Effect::DoublePTAll { target, .. } => filter_tree_has_chosen_card(target),
+        Effect::ChangeZoneAll { target, .. } | Effect::GoadAll { target } => {
+            filter_tree_has_chosen_card(target)
+        }
         Effect::ExploreAll { filter } => filter_tree_has_chosen_card(filter),
         Effect::FreeCastFromZones { filter, .. } => filter_tree_has_chosen_card(filter),
         Effect::SeparateIntoPiles { object_filter, .. } => {

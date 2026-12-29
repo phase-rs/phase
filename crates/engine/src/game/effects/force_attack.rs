@@ -189,9 +189,12 @@ fn lower_dynamic_affected(
     SubjectLowering::Population(TargetFilter::Typed(typed))
 }
 
-/// CR 611.2 + CR 514.2 + CR 502.3: Lower a target-scoped duration to a resolution-time
-/// snapshot, so the installed continuous effect's expiry still names a concrete
-/// player after the resolving ability (and its `targets`) is gone.
+/// CR 611.2 + CR 514.2 + CR 502.3 + CR 611.2a: Lower a target-scoped duration
+/// to a resolution-time snapshot, so the installed continuous effect's expiry
+/// still names a concrete player after the resolving ability (and its
+/// `targets`) is gone. `UntilNextTurnOf { Target }` ("until that player's next
+/// turn") snapshots to `SpecificPlayer { id }` exactly like the sibling
+/// end-of-next-turn arm (CR 109.4 + CR 608.2h).
 ///
 /// `PlayerScope::Target` is the only scope needing this: `Controller` is already
 /// carried by the continuous effect's own `controller` field, which
@@ -208,6 +211,14 @@ pub(crate) fn lower_target_scoped_duration(
         Duration::UntilEndOfNextTurnOf {
             player: PlayerScope::Target,
         } => target().map_or(duration, |id| Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::SpecificPlayer { id },
+        }),
+        // CR 611.2a + CR 109.4 + CR 608.2h: "Until that player's next turn"
+        // names the player targeted when the ability resolved; snapshot it
+        // while `ability.targets` still exists.
+        Duration::UntilNextTurnOf {
+            player: PlayerScope::Target,
+        } => target().map_or(duration, |id| Duration::UntilNextTurnOf {
             player: PlayerScope::SpecificPlayer { id },
         }),
         Duration::UntilNextStepOf {
@@ -541,6 +552,128 @@ mod tests {
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
+
+    /// CR 611.2a + CR 109.4 + CR 608.2h: a target-scoped `UntilNextTurnOf`
+    /// duration snapshots the resolved player when the transient effect is
+    /// installed, while the sibling end-of-next-turn arm and non-`Target`
+    /// scopes keep their existing behavior; an unresolved target passes through
+    /// untouched rather than guessing a player.
+    #[test]
+    fn lower_target_scoped_duration_snapshots_until_next_turn_of_target() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Deadline Source".to_string(),
+            Zone::Battlefield,
+        );
+        let targeted = ResolvedAbility::new(
+            Effect::NoOp,
+            vec![TargetRef::Player(PlayerId(1))],
+            source,
+            PlayerId(0),
+        );
+        let until_next_turn_target = Duration::UntilNextTurnOf {
+            player: PlayerScope::Target,
+        };
+        assert_eq!(
+            lower_target_scoped_duration(&state, &targeted, until_next_turn_target.clone()),
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::SpecificPlayer { id: PlayerId(1) }
+            },
+            "UntilNextTurnOf {{ Target }} must snapshot the resolved player target"
+        );
+        // Positive reach guard: the sibling end-of-next-turn arm snapshots the
+        // same resolved target, so the new arm is not passing by accident.
+        assert_eq!(
+            lower_target_scoped_duration(
+                &state,
+                &targeted,
+                Duration::UntilEndOfNextTurnOf {
+                    player: PlayerScope::Target,
+                }
+            ),
+            Duration::UntilEndOfNextTurnOf {
+                player: PlayerScope::SpecificPlayer { id: PlayerId(1) }
+            },
+            "UntilEndOfNextTurnOf {{ Target }} still snapshots its target"
+        );
+        assert_eq!(
+            lower_target_scoped_duration(
+                &state,
+                &targeted,
+                Duration::UntilNextTurnOf {
+                    player: PlayerScope::Controller,
+                }
+            ),
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::Controller,
+            },
+            "a Controller duration passes through unchanged"
+        );
+        assert_eq!(
+            lower_target_scoped_duration(
+                &state,
+                &targeted,
+                Duration::UntilNextTurnOf {
+                    player: PlayerScope::SpecificPlayer { id: PlayerId(1) },
+                }
+            ),
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::SpecificPlayer { id: PlayerId(1) },
+            },
+            "an already-snapshotted SpecificPlayer duration passes through unchanged"
+        );
+
+        // Hostile negatives: no player target (empty or object-only) leaves the
+        // Target duration untouched — no guessed player.
+        let unresolved_empty = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
+        assert_eq!(
+            lower_target_scoped_duration(&state, &unresolved_empty, until_next_turn_target.clone()),
+            until_next_turn_target,
+            "an ability with no targets must leave UntilNextTurnOf {{ Target }} untouched"
+        );
+        let unresolved_object = ResolvedAbility::new(
+            Effect::NoOp,
+            vec![TargetRef::Object(source)],
+            source,
+            PlayerId(0),
+        );
+        assert_eq!(
+            lower_target_scoped_duration(
+                &state,
+                &unresolved_object,
+                until_next_turn_target.clone()
+            ),
+            until_next_turn_target,
+            "an object-only target must leave UntilNextTurnOf {{ Target }} untouched"
+        );
+
+        // 3-player state: a target of P1 never snapshots to P0 or P2.
+        let mut three_player =
+            GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+        let source3 = create_object(
+            &mut three_player,
+            CardId(1),
+            PlayerId(0),
+            "Deadline Source".to_string(),
+            Zone::Battlefield,
+        );
+        let targeted_p1 = ResolvedAbility::new(
+            Effect::NoOp,
+            vec![TargetRef::Player(PlayerId(1))],
+            source3,
+            PlayerId(0),
+        );
+        assert_eq!(
+            lower_target_scoped_duration(&three_player, &targeted_p1, until_next_turn_target),
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::SpecificPlayer { id: PlayerId(1) }
+            },
+            "3-player target P1 must snapshot to P1, not the controller or third player"
+        );
+    }
 
     fn make_force_attack_ability(
         source: ObjectId,

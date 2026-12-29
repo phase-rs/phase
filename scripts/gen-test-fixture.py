@@ -115,6 +115,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "sphinx of foresight",
     "spoils of the vault",
     "storm of memories",
+    "teferi's reproach",
     "the dawning archaic",
     "tracker's instincts",
     "victor timely, wily tycoon",

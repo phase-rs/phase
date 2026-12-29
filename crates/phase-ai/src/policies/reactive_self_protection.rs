@@ -826,6 +826,7 @@ mod tests {
     fn classifier_recognises_self_phaseout() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+            scope: engine::types::ability::EffectScope::Single,
         };
         assert!(is_self_protection_effect(&effect));
     }
