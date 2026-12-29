@@ -9,7 +9,7 @@ import {
 } from "../../../adapter/types.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction/index.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
-import { capturePositionSnapshot } from "../cardVfx/cardAnchors.ts";
+import { arrivalSummarySurface, capturePositionSnapshot } from "../cardVfx/cardAnchors.ts";
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { discardPresentationTail } from "../../../animation/presentationTail.ts";
 import { isAutomaticPassHeld } from "../../../game/automaticPassHold.ts";
@@ -1451,12 +1451,24 @@ describe("commit-owned cast and arrival", () => {
 
   describe.each(["classic", "webgl"] as const)("pile arrivals at a joined or folded pile (%s)", (style) => {
     it.each([
-      { label: "a tapped Forest visible", covered: false, clipped: false },
-      { label: "a tapped Forest clipped", covered: false, clipped: true },
-      { label: "a fifth tapped Forest covered by its pile", covered: true, clipped: false },
-    ])("$label inside an open battlefield drawer", ({ covered, clipped }) => {
+      { label: "a tapped Forest visible", covered: false, clipped: false, mode: "motion" },
+      { label: "a tapped Forest clipped", covered: false, clipped: true, mode: "motion" },
+      ...["motion", "minimal", "reduced motion"].flatMap((mode) => [
+        { label: "a fifth tapped Forest covered by its visible pile", covered: true, clipped: false, mode },
+        { label: "a fifth tapped Forest covered by its clipped pile", covered: true, clipped: true, mode },
+      ]),
+    ])("$label inside an open battlefield drawer ($mode)", ({ covered, clipped, mode }) => {
       vi.useFakeTimers();
       layer.supported = true;
+      if (mode === "minimal") usePreferencesStore.setState({ vfxQuality: "minimal" });
+      if (mode === "reduced motion") {
+        motion.reduced = true;
+        vi.stubGlobal("matchMedia", (query: string) => ({
+          matches: query === "(prefers-reduced-motion: reduce)",
+          addEventListener() {},
+          removeEventListener() {},
+        }));
+      }
       const { collapseLands } = usePreferencesStore.getState();
       usePreferencesStore.setState({ cardAnimationStyle: style, collapseLands: "on" });
       // Evolving Wilds fetches a tapped Forest. Only matching tapped lands cover it.
@@ -1482,8 +1494,8 @@ describe("commit-owned cast and arrival", () => {
         if (this.matches("[data-zone-summary] > button")) return new DOMRect(300, 200, 40, 56);
         if (this.matches("[data-card-swing-clip]")) return new DOMRect(480, 80, 160, 120);
         if (this.matches("[data-permanent-card]")) {
-          return this.dataset.permanentCard === String(after.id)
-            ? new DOMRect(560, clipped ? 300 : 100, 40, 56) : new DOMRect(500, 100, 40, 56);
+          const own = this.dataset.permanentCard === String(after.id);
+          return new DOMRect(own ? 560 : 500, clipped && (own || covered) ? 300 : 100, 40, 56);
         }
         return getRect.call(this);
       });
@@ -1494,7 +1506,8 @@ describe("commit-owned cast and arrival", () => {
         useGameStore.setState({ gameState: pre });
         const { container } = render(<OpponentLands />);
         const source = mountAnchor(container, "data-library-pile", 1, 10, 20);
-        fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
+        const launcher = screen.getByRole("button", { name: /open lands drawer/i });
+        fireEvent.click(launcher);
         const drawer = screen.getByRole("dialog");
         currentSnapshot.set(after.id, source.getBoundingClientRect());
         useAnimationStore.getState().setAnimationNewState(post);
@@ -1508,17 +1521,27 @@ describe("commit-owned cast and arrival", () => {
         const tile = covered ? drawer.querySelector(`[data-permanent-card][data-grouped-ids~="${after.id}"]`) : ownTile;
         if (covered) expect(ownTile).toBeNull();
         expect(tile).toHaveAttribute("data-object-incarnation", covered ? "1" : "2");
+        if (clipped) {
+          expect(launcher).toBeVisible();
+          expect(arrivalSummarySurface(after.id)).toBe(launcher);
+          const clip = tile!.closest("[data-card-swing-clip]")!;
+          expect(tile!.getBoundingClientRect().top).toBeGreaterThan(clip.getBoundingClientRect().bottom);
+        }
+        const classicBurst = mode === "motion" && style === "classic";
         const expectCue = (due: boolean) => {
-          const rings = due && style === "webgl" && !clipped ? 1 : 0;
+          const rings = due && !classicBurst && !clipped ? 1 : 0;
           expect(tile!.querySelectorAll("[data-arrival-flash]")).toHaveLength(rings);
+          expect(launcher.querySelector("[data-arrival-flash]")).toBeNull();
           expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(rings);
           expect(particles.summonBurst.mock.calls.map(([x, y]) => [x, y]))
-            .toEqual(due && style === "classic" ? [[320, 228]] : []);
+            .toEqual(due && classicBurst ? [[320, 228]] : []);
           expect(castArcs()).toEqual([]);
           expect(layer.present).not.toHaveBeenCalled();
         };
         expectCue(!covered);
-        act(() => { vi.advanceTimersByTime(161); });
+        act(() => { vi.advanceTimersByTime(159); });
+        expectCue(!covered);
+        act(() => { vi.advanceTimersByTime(1); });
         expectCue(true);
       } finally {
         cleanup();
