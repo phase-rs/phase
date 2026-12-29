@@ -595,6 +595,7 @@ fn count_gate_rebind_reaches_token_entry_counters_but_not_granted_statics() {
     let mut execute = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Token {
+            attack_requirement: None,
             attack_destination: crate::types::ability::TokenAttackDestination::ControllerChooses,
             enters_blocking: None,
             name: "Fractal".to_string(),
@@ -1675,7 +1676,7 @@ fn becomes_target_event_object_binds_immediate_card_bodies() {
             execute.effect
         );
         let target = match execute.effect.as_ref() {
-            Effect::PhaseOut { target }
+            Effect::PhaseOut { target, .. }
             | Effect::Pump { target, .. }
             | Effect::PumpAll { target, .. }
             | Effect::PutCounter { target, .. } => target,
@@ -1946,6 +1947,75 @@ fn becomes_target_nonreferential_delayed_payload_is_preserved() {
     assert!(matches!(effect.effect.as_ref(), Effect::Draw { .. }));
 }
 
+/// CR 115.10a + CR 702.26a + CR 603.7c: the trigger mass walkers delegate to
+/// the shared `mass_population_filter` authority, so a scope-All PhaseOut's
+/// population filter is rebound/detected exactly like the other mass families,
+/// while a plain All population is not mistaken for an event reference.
+#[test]
+fn phase_out_scope_all_participates_in_trigger_mass_walkers() {
+    // rebind_parent_target_to_event_target_in_effect
+    let mut all_parent = Effect::PhaseOut {
+        target: TargetFilter::ParentTarget,
+        scope: EffectScope::All,
+    };
+    rebind_parent_target_to_event_target_in_effect(&mut all_parent);
+    assert_eq!(
+        all_parent,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTarget,
+            scope: EffectScope::All,
+        }
+    );
+    let mut single_parent = Effect::PhaseOut {
+        target: TargetFilter::ParentTarget,
+        scope: EffectScope::Single,
+    };
+    rebind_parent_target_to_event_target_in_effect(&mut single_parent);
+    assert_eq!(
+        single_parent,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTarget,
+            scope: EffectScope::Single,
+        },
+        "Single PhaseOut is still visited through each_target_filter_mut"
+    );
+    let mut all_plain = Effect::PhaseOut {
+        target: TargetFilter::Typed(TypedFilter::creature()),
+        scope: EffectScope::All,
+    };
+    let before = all_plain.clone();
+    rebind_parent_target_to_event_target_in_effect(&mut all_plain);
+    assert_eq!(all_plain, before);
+
+    // rebind_parent_target_controller_in_effect
+    let mut all_controller = Effect::PhaseOut {
+        target: TargetFilter::ParentTargetController,
+        scope: EffectScope::All,
+    };
+    rebind_parent_target_controller_in_effect(&mut all_controller);
+    assert_eq!(
+        all_controller,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTargetController,
+            scope: EffectScope::All,
+        }
+    );
+
+    // effect_contains_event_target
+    assert!(effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::EventTarget,
+        scope: EffectScope::All,
+    }));
+    assert!(effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::EventTarget,
+        scope: EffectScope::Single,
+    }));
+    assert!(!effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::Typed(TypedFilter::creature()),
+        scope: EffectScope::All,
+    }));
+}
+
 #[test]
 fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
     let parsed = parse_oracle_text(
@@ -1963,7 +2033,8 @@ fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
     assert!(matches!(
         effect.effect.as_ref(),
         Effect::PhaseOut {
-            target: TargetFilter::TriggeringSource
+            target: TargetFilter::TriggeringSource,
+            scope: EffectScope::Single,
         }
     ));
 }
@@ -47822,8 +47893,8 @@ fn per_opponent_token_clauses_name_each_opponent_as_the_destination() {
         let def = only_token_definition(line, card);
         let (_, enters_attacking, destination) = token_attack_fields(&def);
         assert!(enters_attacking, "{card}: reach guard");
-        let Effect::Token { count, .. } = &*def.effect else {
-            panic!("{card}: expected a Token effect");
+        let Effect::Token { count, attack_requirement: None, .. } = &*def.effect else {
+            panic!("{card}: expected a Token effect without a requirement");
         };
         assert_eq!(*count, opponent_count(), "{card}: reach guard");
         assert!(
@@ -56631,6 +56702,47 @@ fn leading_shares_quality_guard_with_unread_reference_declines() {
     assert!(format!("{:?}", def.execute).contains("Unimplemented"));
 }
 
+/// CR 108.3 + CR 102.2 + CR 102.3: Jon Irenicus, Shattered One, second ability,
+/// verbatim. "a creature you own but don't control" is ownership without
+/// control: the attacker must be owned by Jon's controller and NOT controlled
+/// by Jon's controller. The control leg is a negated `ControllerMatches`
+/// property rather than `Opponent` so a teammate's control of the creature
+/// still counts (the opponent relation is team-aware and would reject
+/// teammates).
+#[test]
+fn jon_attack_draw_owned_but_uncontrolled() {
+    let def = parse_trigger_line(
+        "Whenever a creature you own but don't control attacks, you draw a card.",
+        "Jon Irenicus, Shattered One",
+    );
+    assert_eq!(def.mode, TriggerMode::Attacks, "got {:?}", def.mode);
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(TypedFilter::creature().properties(
+            vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::You
+                },
+                FilterProp::Not {
+                    prop: Box::new(FilterProp::ControllerMatches {
+                        player: Box::new(PlayerFilter::Controller),
+                    }),
+                },
+            ]
+        ))),
+        "got {:?}",
+        def.valid_card
+    );
+    let exec = def.execute.as_ref().expect("execute must be Some");
+    match &*exec.effect {
+        Effect::Draw { count, target } => {
+            assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
+            assert_eq!(*target, TargetFilter::Controller);
+        }
+        other => panic!("expected Effect::Draw, got {other:?}"),
+    }
+}
+
 /// CR 608.2c: an "if it shares" that follows an instruction stays on the effect.
 #[test]
 fn trailing_shares_quality_condition_is_not_hoisted() {
@@ -57034,4 +57146,319 @@ fn other_group_and_singular_trigger_bodies_are_not_event_batch_picks() {
             assert!(event_batch_pick(def).is_none(), "{name}");
         }
     }
+}
+
+/// Issue #9620 — Magnanimous Magistrate: verbatim Oracle text must parse:
+///   1. intervening-if `if its mana value was 1 or greater` as
+///      `ZoneChangeObjectMatchesFilter { origin: Some(Battlefield), destination: Graveyard, Cmc >= 1 }` (CR 603.4 + CR 603.10a + CR 202.3),
+///   2. `you may remove that many reprieve counters from this creature` with
+///      `count` bound to `ObjectManaValue { EventSource }` (not unbound `EventContextAmount`), and
+///   3. `If you do, return that card to the battlefield under its owner's control`
+///      targeting `TargetFilter::TriggeringSource` (the dead creature, not `SelfRef`),
+///      with zero `Effect::Unimplemented` nodes.
+#[test]
+fn magnanimous_magistrate_parses_intervening_if_mv_count_and_triggering_source_return() {
+    let oracle = "This creature enters with five reprieve counters on it.\n\
+Whenever another nontoken creature you control dies, if its mana value was 1 or greater, you may remove that many reprieve counters from this creature. If you do, return that card to the battlefield under its owner's control.";
+    let parsed = parse_oracle_text(
+        oracle,
+        "Magnanimous Magistrate",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    assert!(
+        parsed.abilities.is_empty(),
+        "Magnanimous Magistrate has no standalone/unimplemented abilities: {parsed:#?}"
+    );
+    assert_eq!(parsed.triggers.len(), 1);
+    let trigger = &parsed.triggers[0];
+    assert_eq!(trigger.mode, TriggerMode::ChangesZone);
+    assert_eq!(trigger.origin, Some(Zone::Battlefield));
+    assert_eq!(trigger.destination, Some(Zone::Graveyard));
+
+    // CR 603.4 + CR 603.10a + CR 202.3: intervening-if checks dying object's MV >= 1.
+    let expected_cond = TriggerCondition::ZoneChangeObjectMatchesFilter {
+        origin: Some(Zone::Battlefield),
+        destination: Zone::Graveyard,
+        filter: TargetFilter::Typed(TypedFilter::permanent().properties(vec![FilterProp::Cmc {
+            comparator: Comparator::GE,
+            value: QuantityExpr::Fixed { value: 1 },
+        }])),
+    };
+    assert_eq!(trigger.condition.as_ref(), Some(&expected_cond));
+
+    // CR 122.1 + CR 608.2h: "that many" binds to the dying object's mana value.
+    let execute = trigger
+        .execute
+        .as_deref()
+        .expect("trigger must have execute");
+    assert!(
+        !chain_has_unimplemented(execute),
+        "Magnanimous Magistrate trigger must parse with zero Effect::Unimplemented: {execute:#?}"
+    );
+    assert!(execute.optional);
+    assert_eq!(
+        *execute.effect,
+        Effect::RemoveCounter {
+            counter_type: Some(CounterType::Generic("reprieve".to_string())),
+            count: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::EventSource,
+                },
+            },
+            target: TargetFilter::SelfRef,
+            scope: crate::types::ability::CounterRemovalScope::Single,
+        }
+    );
+
+    // CR 608.2k + CR 110.2: "that card" returns the dying creature (TriggeringSource),
+    // never Magnanimous Magistrate (SelfRef), under its owner's control (enters_under: None).
+    let sub = execute
+        .sub_ability
+        .as_deref()
+        .expect("trigger must have If-you-do return sub_ability");
+    assert!(
+        sub.condition
+            .as_ref()
+            .is_some_and(AbilityCondition::is_optional_effect_performed),
+        "return sub_ability must be gated on OptionalEffectPerformed: {:?}",
+        sub.condition
+    );
+    match sub.effect.as_ref() {
+        Effect::ChangeZone {
+            destination,
+            target,
+            enters_under,
+            ..
+        } => {
+            assert_eq!(*destination, Zone::Battlefield);
+            assert_eq!(
+                *target,
+                TargetFilter::TriggeringSource,
+                "return that card must target TriggeringSource, not SelfRef"
+            );
+            assert_eq!(
+                *enters_under, None,
+                "under its owner's control uses owner default (None)"
+            );
+        }
+        other => panic!("expected ChangeZone return sub_ability, got {other:?}"),
+    }
+}
+
+/// CR 608.2c + CR 608.2k: Class-level test — a demonstrative anaphor ("that card")
+/// following a SelfRef action ("sacrifice this enchantment") in a typed-subject
+/// dies trigger binds to the dying creature (`TriggeringSource`), not `SelfRef`.
+#[test]
+fn angelic_renewal_demonstrative_after_self_sacrifice_targets_triggering_source() {
+    let oracle = "Whenever a creature is put into your graveyard from the battlefield, you may sacrifice this enchantment. If you do, return that card to the battlefield.";
+    let parsed = parse_oracle_text(
+        oracle,
+        "Angelic Renewal",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    assert!(
+        parsed.abilities.is_empty(),
+        "Angelic Renewal has no standalone/unimplemented abilities: {parsed:#?}"
+    );
+    assert_eq!(parsed.triggers.len(), 1);
+    let execute = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Angelic Renewal trigger must have execute");
+    assert!(
+        !chain_has_unimplemented(execute),
+        "Angelic Renewal trigger must parse with zero Effect::Unimplemented: {execute:#?}"
+    );
+    assert!(matches!(
+        execute.effect.as_ref(),
+        Effect::Sacrifice {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+    let sub = execute
+        .sub_ability
+        .as_deref()
+        .expect("Angelic Renewal must have If-you-do return sub_ability");
+    match sub.effect.as_ref() {
+        Effect::ChangeZone {
+            destination,
+            target,
+            ..
+        } => {
+            assert_eq!(*destination, Zone::Battlefield);
+            assert_eq!(
+                *target,
+                TargetFilter::TriggeringSource,
+                "Angelic Renewal must return the dead creature (TriggeringSource), not itself"
+            );
+        }
+        other => panic!("expected ChangeZone return sub_ability, got {other:?}"),
+    }
+}
+
+/// CR 603.4 + CR 603.10a + CR 202.3: Building-block test for dying-object
+/// mana-value intervening-if comparisons across comparators, possessive subjects,
+/// and positive vs non-positive `EventContextAmount` rebinding.
+#[test]
+fn dying_object_mana_value_intervening_if_building_block() {
+    for (clause, expected_cmp, expected_val, expects_rebind) in [
+        (
+            "if its mana value was 1 or greater",
+            Comparator::GE,
+            1,
+            true,
+        ),
+        ("if its mana value was 3 or less", Comparator::LE, 3, false),
+        (
+            "if that creature's mana value was less than 4",
+            Comparator::LT,
+            4,
+            false,
+        ),
+        (
+            "if that permanent's mana value was greater than 2",
+            Comparator::GT,
+            2,
+            true,
+        ),
+        ("if its mana value was 0", Comparator::EQ, 0, false),
+    ] {
+        let line = format!(
+            "Whenever another creature you control dies, {clause}, you may remove that many charge counters from this creature."
+        );
+        let defs = parse_trigger_lines(&line, "Test Watcher");
+        assert_eq!(defs.len(), 1, "line: {line}");
+        let def = &defs[0];
+        let expected_cond = TriggerCondition::ZoneChangeObjectMatchesFilter {
+            origin: Some(Zone::Battlefield),
+            destination: Zone::Graveyard,
+            filter: TargetFilter::Typed(TypedFilter::permanent().properties(vec![
+                FilterProp::Cmc {
+                    comparator: expected_cmp,
+                    value: QuantityExpr::Fixed {
+                        value: expected_val,
+                    },
+                },
+            ])),
+        };
+        assert_eq!(
+            def.condition.as_ref(),
+            Some(&expected_cond),
+            "condition mismatch for clause: {clause}"
+        );
+        let execute = def.execute.as_deref().expect("execute present");
+        let Effect::RemoveCounter { count, .. } = execute.effect.as_ref() else {
+            panic!(
+                "expected RemoveCounter for clause {clause}, got {:?}",
+                execute.effect
+            );
+        };
+        if expects_rebind {
+            assert_eq!(
+                *count,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectManaValue {
+                        scope: ObjectScope::EventSource,
+                    },
+                },
+                "positive gate must rebind EventContextAmount: {clause}"
+            );
+        } else {
+            assert_eq!(
+                *count,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                "non-positive gate must not rebind EventContextAmount: {clause}"
+            );
+        }
+    }
+}
+
+/// CR 603.4 + CR 603.10a + CR 700.4: Non-dies trigger heads (exile, mill,
+/// discard, LTB) must NOT emit a hardcoded `Battlefield -> Graveyard` condition
+/// from `"if its / that card's mana value was ..."`.
+#[test]
+fn dying_object_mana_value_condition_rejects_non_dies_trigger_heads() {
+    for line in [
+        "Whenever a creature card is exiled, if its mana value was 1 or greater, draw a card.",
+        "Whenever a player discards a card, if that card's mana value was 2 or greater, draw a card.",
+    ] {
+        let defs = parse_trigger_lines(line, "Non-Dies Watcher");
+        assert_eq!(defs.len(), 1, "line: {line}");
+        assert!(
+            !matches!(
+                defs[0].condition,
+                Some(TriggerCondition::ZoneChangeObjectMatchesFilter {
+                    origin: Some(Zone::Battlefield),
+                    destination: Zone::Graveyard,
+                    ..
+                })
+            ),
+            "non-dies head must not emit Battlefield->Graveyard look-back: {line} -> {:?}",
+            defs[0].condition
+        );
+    }
+}
+
+/// CR 603.4 + CR 603.10a + CR 202.3: Self-death mana-value intervening-if
+/// ("When this creature dies, if its mana value was 4 or greater, ...") builds
+/// the `ZoneChangeObjectMatchesFilter` `Cmc >= 4` condition instead of dropping
+/// when `parse_inner_condition` declines `mana value`.
+#[test]
+fn dying_object_mana_value_self_death_parses_condition() {
+    let line = "When this creature dies, if its mana value was 4 or greater, draw a card.";
+    let defs = parse_trigger_lines(line, "Self Death Watcher");
+    assert_eq!(defs.len(), 1);
+    assert_eq!(
+        defs[0].condition,
+        Some(TriggerCondition::ZoneChangeObjectMatchesFilter {
+            origin: Some(Zone::Battlefield),
+            destination: Zone::Graveyard,
+            filter: TargetFilter::Typed(TypedFilter::permanent().properties(vec![
+                FilterProp::Cmc {
+                    comparator: Comparator::GE,
+                    value: QuantityExpr::Fixed { value: 4 },
+                }
+            ])),
+        })
+    );
+}
+
+/// CR 107.1b + CR 202.3 + CR 208.1: `Comparator::NE` against 0 entails a
+/// positive count ONLY for non-negative characteristics (`Cmc`), never for
+/// signed P/T stats (`Power`/`Toughness`), which can be negative.
+#[test]
+fn dying_object_mana_value_positive_gate_ne_zero_respects_signedness() {
+    let cmc_ne_zero =
+        TargetFilter::Typed(TypedFilter::permanent().properties(vec![FilterProp::Cmc {
+            comparator: Comparator::NE,
+            value: QuantityExpr::Fixed { value: 0 },
+        }]));
+    assert_eq!(
+        positive_zone_change_filter_gate_qty(&cmc_ne_zero),
+        Some(QuantityRef::ObjectManaValue {
+            scope: ObjectScope::EventSource,
+        })
+    );
+
+    let power_ne_zero =
+        TargetFilter::Typed(
+            TypedFilter::creature().properties(vec![FilterProp::PtComparison {
+                stat: PtStat::Power,
+                scope: PtValueScope::Current,
+                comparator: Comparator::NE,
+                value: QuantityExpr::Fixed { value: 0 },
+            }]),
+        );
+    assert_eq!(
+        positive_zone_change_filter_gate_qty(&power_ne_zero),
+        None,
+        "signed power != 0 can be negative and must not bind EventContextAmount"
+    );
 }

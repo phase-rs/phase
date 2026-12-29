@@ -77,6 +77,7 @@ pub(crate) fn propose_outside_game_card_entry(
     state.liminal_entries.insert(
         entry_ref,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             name: card.name.clone(),
             object: LiminalEntrant::Card(card),
@@ -3371,6 +3372,15 @@ fn sync_staged_requests(owner: &mut PendingBatchDeliveries) {
     };
     owner.requests = requests;
     owner.remaining = remaining;
+}
+
+/// CR 400.6: inspect the proposed move before any replacements apply.
+pub(super) fn single_move_proposal(
+    state: &GameState,
+    request: &ZoneMoveRequest,
+) -> Option<ProposedEvent> {
+    let member = ObjectIncarnationRef::from_object(state.objects.get(&request.object_id)?);
+    prepared_batch_member_event(state, request, &[member]).map(|event| event.proposed)
 }
 
 /// The exact proposal one admitted member is consulted with. Placement-origin
@@ -9419,6 +9429,18 @@ pub(crate) fn deliver_resumed_zone_change(
     }
 }
 
+/// CR 614.1d: the functioning statics that add counters to permanents as they enter.
+pub(crate) fn entry_counter_statics(
+    state: &GameState,
+) -> impl Iterator<Item = (&GameObject, &StaticDefinition)> {
+    crate::game::functioning_abilities::game_active_statics(state).filter(|(_, def)| {
+        matches!(
+            def.mode,
+            crate::types::statics::StaticMode::EntersWithAdditionalCounters { .. }
+        )
+    })
+}
+
 /// CR 614.1c + CR 122.1: Collect the additional ETB counters that active
 /// "[scope] creatures you control enter with an additional [counter] counter on
 /// them" statics contribute to the object that just entered the battlefield.
@@ -10469,7 +10491,7 @@ pub(crate) fn consult_aura_host_post_replace(
 /// so the offer and the entry can't disagree. An entrant that isn't an Aura as
 /// it would enter (including one entering face down, CR 708.2a) never answers
 /// `true`. Replacement effects that would alter the entry are not simulated.
-pub(crate) fn aura_entry_lacks_legal_host(state: &GameState, mut event: ProposedEvent) -> bool {
+fn aura_entry_lacks_legal_host(state: &GameState, mut event: ProposedEvent) -> bool {
     matches!(
         consult_aura_host_post_replace(state, &mut event, None),
         AuraHostPostReplaceOutcome::Remained | AuraHostPostReplaceOutcome::UnhostedOwnersGraveyard
@@ -13319,12 +13341,9 @@ fn deliver_replaced_batch_member(
         // and skip a member delivered earlier in this same event (Deanna Troi returned with the
         // entrant by one Ever After).
         let enters_with_additional_counter_statics: Vec<_> = if to == Zone::Battlefield {
-            crate::game::functioning_abilities::game_active_statics(state)
-                .filter(|(source_obj, def)| {
-                    matches!(
-                        def.mode,
-                        crate::types::statics::StaticMode::EntersWithAdditionalCounters { .. }
-                    ) && !co_entrants
+            entry_counter_statics(state)
+                .filter(|(source_obj, _)| {
+                    !co_entrants
                         .as_deref()
                         .is_some_and(|co_entrants| co_entrants.entered_earlier(source_obj))
                 })
@@ -15976,6 +15995,7 @@ mod w3_library_placement_tests {
                 target_player: None,
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
             },
             vec![],
@@ -24700,6 +24720,7 @@ mod simultaneous_entry_tests {
             state.liminal_entries.insert(
                 b,
                 LiminalEntry {
+                    required_attack: None,
                     blocking_attacker: None,
                     copy_settlement: None,
                     object,

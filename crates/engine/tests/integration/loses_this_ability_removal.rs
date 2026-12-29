@@ -1077,6 +1077,46 @@ fn a_lithoform_copy_counts_toward_ashlings_resolutions() {
     );
 }
 
+/// CR 613.1f: these Licids lose the ability that turned them into Auras, so their
+/// lines in the card fixture must carry that removal.
+#[test]
+fn the_card_fixture_licids_lose_their_own_ability() {
+    let db = shared_card_db().expect("integration card fixture");
+    for name in [
+        "Calming Licid",
+        "Convulsing Licid",
+        "Corrupting Licid",
+        "Dominating Licid",
+        "Enraging Licid",
+        "Gliding Licid",
+        "Leeching Licid",
+        "Nurturing Licid",
+        "Quickening Licid",
+        "Stinging Licid",
+        "Tempting Licid",
+        "Transmogrifying Licid",
+    ] {
+        let face = db
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} is in the fixture"));
+        let own_ability_goes = face.abilities.iter().any(|ability| {
+            matches!(
+                ability.effect.as_ref(),
+                Effect::GenericEffect { static_abilities, .. }
+                    if static_abilities.iter().any(|granted| {
+                        granted.modifications.contains(
+                            &ContinuousModification::RemoveSourceAbility {
+                                ability_index: Some(0),
+                                ability: None,
+                            },
+                        )
+                    })
+            )
+        });
+        assert!(own_ability_goes, "{name}");
+    }
+}
+
 /// Calming Licid as printed: a 2/2 Licid from its verbatim Oracle text.
 fn calming_licid(scenario: &mut GameScenario, owner: PlayerId, zone: Zone) -> ObjectId {
     let mut builder = match zone {

@@ -5,9 +5,8 @@ use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
     CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind, IllegalTargetsDisposition,
-    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ReplacementPurpose,
-    ResolvedAbility, SiblingCondition, SpellContext, SpellStackToGraveyardReplacement,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
+    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ResolvedAbility, SiblingCondition,
+    SpellContext, SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
     TargetSelectionMode, TriggerCondition, TriggerDefinitionRef,
 };
 use crate::types::card_type::CoreType;
@@ -21,7 +20,6 @@ use crate::types::game_state::{
     StackPaidSnapshot, TargetSelectionSlot, TriggerSourceContext, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TriggerFiring};
-use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::resolution::ResolutionFrame;
 use crate::types::resolved_commands::{
@@ -238,6 +236,15 @@ pub(super) fn abandon_active_resolution_carrier(
             state.liminal_entries.clear();
             state.pending_liminal_entry_resume = None;
         }
+    }
+    // CR 800.4a: so does the rest of the token event those tokens belong to, with the
+    // projection of the token that asked, which has not entered (CR 614.12a).
+    if super::effects::counters::parked_token_event_delivery_is_ready(state) {
+        let _ = state
+            .take_active_counter_additions()
+            .expect("the checked token event delivery is the active frame");
+        state.liminal_entries.clear();
+        state.pending_liminal_entry_resume = None;
     }
     // CR 800.4a: so does the copy-token instruction whose token asked the abandoned
     // as-enters question (CR 614.12a).
@@ -1402,7 +1409,6 @@ fn deliver_resolved_spell_off_stack(
     spell_id: ObjectId,
     spell_controller: PlayerId,
     dest: Zone,
-    ability: Option<&ResolvedAbility>,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     let stack_exile_link_source = stack_exile_linked_source(state, spell_id);
@@ -1414,25 +1420,6 @@ fn deliver_resolved_spell_off_stack(
         .objects
         .get(&spell_id)
         .and_then(|o| o.exile_from_stack_rider.clone());
-    // CR 702.27a + CR 616.1: paid buyback applies to the final move of a
-    // resolving spell and competes with other redirects of that move.
-    if dest == Zone::Graveyard && ability.is_some_and(|a| a.context.additional_cost_paid) {
-        if let Some(spell) = state.objects.get_mut(&spell_id).filter(|spell| {
-            // allow-raw-authority: Buyback has no KeywordKind. Read the resolving spell's keywords.
-            spell
-                .keywords
-                .iter()
-                .any(|keyword| matches!(keyword, Keyword::Buyback(_)))
-        }) {
-            let mut buyback = super::casting_costs::spell_graveyard_replacement_def(
-                SpellStackToGraveyardReplacement::Hand,
-            );
-            buyback.source_object = Some(spell_id);
-            buyback.purpose = Some(ReplacementPurpose::PaidBuyback);
-            buyback.description = Some("Buyback: return it to its owner's hand instead".into());
-            spell.install_resolution_replacement(buyback);
-        }
-    }
     let req = ZoneMoveRequest::spell_resolution_default(spell_id, dest);
     let result = zone_pipeline::move_object_with_terminal(state, req, &[], events);
     if matches!(
@@ -2548,6 +2535,7 @@ pub(crate) fn stack_exit_exile_applies(state: &GameState, object_id: ObjectId, t
 fn resolved_spell_destination(
     state: &GameState,
     entry_id: ObjectId,
+    ability: Option<&ResolvedAbility>,
     casting_variant: CastingVariant,
     arming: OnResolutionArming,
 ) -> Zone {
@@ -2577,6 +2565,21 @@ fn resolved_spell_destination(
     } else if is_permanent_spell(state, entry_id) {
         // CR 608.3: Permanent spells enter the battlefield.
         Zone::Battlefield
+    } else if ability.is_some_and(|ability| ability.context.additional_cost_paid)
+        && state.objects.get(&entry_id).is_some_and(|object| {
+            // allow-raw-authority: buyback keeps reading the announced spell's keyword list.
+            object
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, crate::types::keywords::Keyword::Buyback(_)))
+        })
+        && !casting_variant.replaces_stack_to_graveyard_with_exile()
+        && !super::casting::aftermath_spell_cast_from_graveyard(state, entry_id)
+    {
+        // CR 702.27a + CR 614.1a: preserve buyback's resolution destination.
+        // Casts that already take precedence over buyback propose a graveyard
+        // move so the exile replacement can apply.
+        Zone::Hand
     } else {
         // CR 608.2n: Non-permanent spells are put into owner's graveyard.
         Zone::Graveyard
@@ -2854,18 +2857,12 @@ pub(super) fn finish_deferred_spell_resolution(
         state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: owed.spell });
         return DeferredFinalPart::Parked;
     };
-    let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
+    let dest =
+        resolved_spell_destination(state, entry.id, ability.as_ref(), casting_variant, arming);
     // `spell_awaiting_final_part` admits only a spell still on the stack, so
     // the inline path's stack-residency guard holds here by construction.
     let start = events.len();
-    match deliver_resolved_spell_off_stack(
-        state,
-        entry.id,
-        entry.controller,
-        dest,
-        ability.as_ref(),
-        events,
-    ) {
+    match deliver_resolved_spell_off_stack(state, entry.id, entry.controller, dest, events) {
         ZoneMoveTerminalResult::Completed(_) => {
             finish_spell_stack_exit(state, entry.id, casting_variant, events);
             let owed = take_final_part(state, entry.id);
@@ -3643,7 +3640,13 @@ fn finish_stack_resolution(
             }
         )
     {
-        let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
+        let dest = resolved_spell_destination(
+            state,
+            entry.id,
+            ability.as_deref(),
+            casting_variant,
+            arming,
+        );
         if dest == Zone::Battlefield {
             // CR 707.10f + CR 608.3f: A copy of a permanent spell becomes a token
             // permanent AS it resolves onto the battlefield — BEFORE the ETB
@@ -4184,7 +4187,6 @@ fn finish_stack_resolution(
                     entry.id,
                     entry.controller,
                     dest,
-                    ability.as_deref(),
                     events,
                 ) {
                     ZoneMoveTerminalResult::Completed(_) => {}
@@ -6085,6 +6087,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index,
         may_trigger_origin,
         target_selection_mode,
@@ -6184,6 +6187,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && ability_index.is_none()
         && may_trigger_origin.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
@@ -6359,6 +6363,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode,
@@ -6437,6 +6442,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
         && target_chooser.is_none()
         && chosen_players.is_empty()
@@ -6612,6 +6618,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode,
@@ -6695,6 +6702,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
         && target_chooser.is_none()
         && chosen_players.is_empty()
@@ -7100,6 +7108,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         cost_paid_objects: a_cost_paid_objects,
         effect_context_object: a_effect_context_object,
         amassed_army_object: a_amassed_army_object,
+        sacrificed_object: a_sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: a_target_selection_mode,
@@ -7203,6 +7212,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         cost_paid_objects: b_cost_paid_objects,
         effect_context_object: b_effect_context_object,
         amassed_army_object: b_amassed_army_object,
+        sacrificed_object: b_sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: b_target_selection_mode,
@@ -7339,6 +7349,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && cost_paid_object_snapshot_ids_eq(a_cost_paid_objects, b_cost_paid_objects)
         && a_effect_context_object == b_effect_context_object
         && a_amassed_army_object == b_amassed_army_object
+        && a_sacrificed_object == b_sacrificed_object
         && a_target_selection_mode == b_target_selection_mode
         && a_target_chooser == b_target_chooser
         && a_chosen_players == b_chosen_players
@@ -7479,7 +7490,7 @@ fn execute_effect(
     ) {
         return;
     }
-    // Use resolve_ability_chain to support SubAbility/Execute chaining
+    let _fresh_damage = super::game_record::FreshStackDamage::enter(state, ability.source_id);
     let _ = effects::resolve_ability_chain(state, ability, events, 0);
 }
 
@@ -7883,7 +7894,7 @@ mod tests {
         PendingCast, StackPaidSnapshot, WaitingFor,
     };
     use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TriggerFiring};
-    use crate::types::keywords::Keyword;
+    use crate::types::keywords::{BuybackCost, Keyword};
     use crate::types::mana::ManaCost;
     use crate::types::phase::Phase;
     use crate::types::player::PlayerId;
@@ -11915,8 +11926,6 @@ mod tests {
     /// a `Keyword::Buyback` on the game object. `buyback_paid` controls
     /// `ability.context.additional_cost_paid`. Returns the spell's object id.
     fn push_buyback_spell(state: &mut GameState, buyback_paid: bool) -> ObjectId {
-        use crate::types::keywords::{BuybackCost, Keyword};
-        use crate::types::mana::ManaCost;
         let spell_id = create_object(
             state,
             CardId(300),
@@ -12328,6 +12337,7 @@ mod tests {
         /// A bare Insect Token effect: 1/1 green Insect, Fixed count.
         fn insect_token_effect() -> Effect {
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Insect".to_string(),
                 power: PtValue::Fixed(1),
@@ -14688,6 +14698,7 @@ mod tests {
         #[test]
         fn spec_emits_only_etb_pair_field_exclusions() {
             let base = TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),

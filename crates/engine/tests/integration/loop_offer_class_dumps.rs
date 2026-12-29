@@ -191,7 +191,7 @@ fn mana_class_is_offered_on_the_basalt_dump() {
         basalt_play,
     );
     assert!(
-        axes.contains(&ResourceAxis::Mana(ManaType::Colorless)),
+        axes.contains(&ResourceAxis::Mana(P0, ManaType::Colorless)),
         "{axes:?}"
     );
 }

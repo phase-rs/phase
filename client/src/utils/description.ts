@@ -12,7 +12,7 @@
  * as a self-reference, and one description can carry several ("{T}, Sacrifice
  * ~: ~ deals 1 damage"). Callers relying on that include costLabel.ts,
  * CardPreview, PermanentCard, StackEntry, TargetingOverlay, TriggerOrderModal,
- * GamePage, and the optional-effect and replacement prompts.
+ * GamePage, and the replacement prompt.
  */
 export function renderDescription(description: string, sourceName: string): string {
   return description.replace(/~/g, sourceName);

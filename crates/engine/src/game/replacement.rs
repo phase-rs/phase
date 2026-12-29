@@ -10,15 +10,15 @@ use crate::game::functioning_abilities::{game_active_statics, static_kind_presen
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastingPermission, ChoiceType, ChosenAttribute, CoinFlipRun,
-    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageInstructionResult,
-    DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
-    DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
-    EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
+    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageBatchSplit,
+    DamageInstructionResult, DamageModification, DamagePortionGate, DamageRedirectTarget,
+    DamageTargetFilter, DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect,
+    EffectScope, EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
     PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
     PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
     RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, ReplacementPurpose, ResolvedAbility, RoundingMode, SacrificeSelection,
-    ShieldKind, SplitDamagePortion, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
+    ReplacementMode, ResolvedAbility, RoundingMode, SacrificeSelection, ShieldKind,
+    SplitDamagePortion, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -71,6 +71,7 @@ use crate::types::proposed_event::{
     SearchFoundDisposition, TokenAttackRequest, TokenBatch, TokenBlockingChoice, TokenSpec,
 };
 use crate::types::replacements::ReplacementEvent;
+use crate::types::token_spec::RequiredTokenAttack;
 use crate::types::zones::Zone;
 
 use super::ability_utils::{build_resolved_from_def, build_resolved_from_def_with_targets};
@@ -371,12 +372,11 @@ pub(super) fn is_stack_exit_exile_replacement(rid: ReplacementId) -> bool {
 
 pub(super) fn pending_has_stack_exit_replacement(state: &GameState) -> bool {
     let has_stack_exit_replacement = |pending: &PendingReplacement| {
-        pending.candidates.iter().copied().any(|rid| {
-            is_stack_exit_exile_replacement(rid)
-                || replacement_definition_for_id(state, rid).is_some_and(|definition| {
-                    definition.purpose == Some(ReplacementPurpose::PaidBuyback)
-                })
-        })
+        pending
+            .candidates
+            .iter()
+            .copied()
+            .any(is_stack_exit_exile_replacement)
     };
     matches!(
         state.waiting_for,
@@ -475,6 +475,8 @@ enum GrantedEtbKeyword {
 }
 
 impl GrantedEtbKeyword {
+    const ALL: [Self; 2] = [Self::Sunburst, Self::Bloodthirst];
+
     fn from_index(index: u64) -> Option<Self> {
         match index {
             GRANTED_SUNBURST_INDEX => Some(Self::Sunburst),
@@ -4476,6 +4478,13 @@ fn redirect_damage_event(
             let share = damage_amount.min(n);
             let child = split_redirect(&mut original, destination, share);
             debit_redirect(state, rid, recipient, lifetime, n, share);
+            // CR 614.9: moving the whole hit changes only its recipient.
+            // Record a residual now, even if a later shield prevents it.
+            if share < damage_amount {
+                if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                    ledger.damage_partition = DamageBatchSplit::Split;
+                }
+            }
             if let Some(portions) = state
                 .damage_batch_ledger
                 .as_mut()
@@ -5350,6 +5359,7 @@ fn with_settled_damage_guards<T>(
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
     let result = body(state);
@@ -7838,7 +7848,23 @@ fn create_token_applier(
     apply_create_token_replacement(event, rid, state, None)
 }
 
+pub(super) fn batch_required_attack<'a>(
+    spec: &'a TokenSpec,
+    copy: Option<&'a CopyTokenSpec>,
+) -> Option<&'a RequiredTokenAttack> {
+    copy.and_then(|c| c.required_attack.as_ref())
+        .or(spec.required_attack.as_ref())
+}
+
+fn view_required_attack(view: &ProposedEvent) -> Option<&RequiredTokenAttack> {
+    let ProposedEvent::CreateToken { spec, copy, .. } = view else {
+        return None;
+    };
+    batch_required_attack(spec, copy.as_deref())
+}
+
 struct CompoundTokenAdjustment {
+    appended_attack: Option<RequiredTokenAttack>,
     append_count: Option<u32>,
     reduced_count: Option<u32>,
     appended_blocking: Option<AppendedTokenBlocking>,
@@ -8042,6 +8068,10 @@ fn apply_create_token_replacement(
             // rulings) — and a later ETB-tap replacement that matches it still
             // applies to it as part of the event.
             extra.tapped |= spec.tapped;
+            extra.required_attack = compound_adjustment.as_ref().map_or_else(
+                || batch_required_attack(&spec, copy.as_deref()).cloned(),
+                |adjustment| adjustment.appended_attack.clone(),
+            );
             // CR 614.6 + CR 508.4: the creating instruction still governs
             // whether it enters attacking and any destination named for the
             // whole batch. Per-entrant destinations only seat the original tokens.
@@ -8223,6 +8253,7 @@ fn create_entry_copy_spec_for_replacement(
         )
     };
     Some(CopyTokenSpec {
+        required_attack: None,
         blocking_attacker: None,
         blocking_choice: Default::default(),
         values: Box::new(values),
@@ -10399,6 +10430,12 @@ fn commit_redirect_with_credit(
     for (index, share, applied, depth) in residuals {
         let residual = &mut legs[index];
         residual.amount -= share;
+        // CR 614.9: a single whole transfer keeps one unambiguous origin.
+        if residual.amount > 0 || lineage.len() > 1 {
+            if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                ledger.damage_partition = DamageBatchSplit::Split;
+            }
+        }
         residual.applied = applied;
         residual.depth = depth;
         residual.candidates.clear();
@@ -12901,40 +12938,10 @@ fn replacement_valid_card_matches(
     repl_def: &ReplacementDefinition,
     event: &ProposedEvent,
     state: &GameState,
+    filter: &TargetFilter,
     source_id: ObjectId,
     controller: Option<PlayerId>,
 ) -> bool {
-    let filter = repl_def.valid_card.as_ref();
-    // CR 108.2 + CR 111.1 + CR 707.10: on departure, a spell copy is a
-    // spell, so only an explicitly stack-scoped clause or its own text can
-    // match it. A resolving permanent copy becomes a token (CR 707.10f).
-    if let ProposedEvent::ZoneChange {
-        object_id,
-        from: Zone::Stack,
-        to,
-        ..
-    } = event
-    {
-        if repl_def.event == ReplacementEvent::Moved
-            && *object_id != source_id
-            && *to != Zone::Battlefield
-            && state
-                .objects
-                .get(object_id)
-                .is_some_and(|object| !object.is_represented_by_a_card())
-        {
-            let ctx = repl_def.valid_card_context(state, source_id, controller);
-            return filter.is_some_and(|filter| {
-                filter
-                    .clauses_naming_zone(Zone::Stack)
-                    .iter()
-                    .any(|clause| matches_target_filter(state, *object_id, clause, &ctx))
-            });
-        }
-    }
-    let Some(filter) = filter else {
-        return true;
-    };
     // CR 400.7 + CR 614.1c: a cast-triggered rider modifies only its pinned
     // spell's entry. Check the pre-move object, not a future incarnation or a
     // stack entry that resolution may already have removed. Never refresh a
@@ -13860,8 +13867,18 @@ fn apply_state_level_gates(
     state: &GameState,
 ) -> bool {
     // CR 614.1: valid_card filter — the event's affected object must match.
-    if !replacement_valid_card_matches(repl_def, event, state, source, Some(source_controller)) {
-        return false;
+    if let Some(ref filter) = repl_def.valid_card {
+        let matches = replacement_valid_card_matches(
+            repl_def,
+            event,
+            state,
+            filter,
+            source,
+            Some(source_controller),
+        );
+        if !matches {
+            return false;
+        }
     }
     // CR 614.6: Zone-change replacements may be scoped to a specific destination.
     if let Some(ref dest_zone) = repl_def.destination_zone {
@@ -14083,6 +14100,55 @@ pub(crate) fn draw_instruction_may_be_replaced(state: &GameState) -> bool {
             .pending_damage_replacements
             .iter()
             .any(admits_instruction)
+}
+
+/// CR 614.12: entry filters depend on prospective characteristics. Without
+/// projecting the entrant, rule out every watcher of the move before filtering.
+/// An effect on a permanent's own entry affects only that permanent, so those
+/// count only on the entrant.
+pub(crate) fn graveyard_return_may_be_replaced(
+    state: &GameState,
+    proposal: &ProposedEvent,
+) -> bool {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        to: Zone::Battlefield,
+        ..
+    } = proposal
+    else {
+        return !find_applicable_replacements(state, proposal, replacement_registry()).is_empty();
+    };
+    let watches_entry = |def: &ReplacementDefinition| {
+        matches!(
+            def.event,
+            ReplacementEvent::ChangeZone | ReplacementEvent::Moved
+        ) && def
+            .destination_zone
+            .is_none_or(|zone| zone == Zone::Battlefield)
+    };
+    if super::functioning_abilities::active_replacements(state).any(|(_, source, def)| {
+        watches_entry(def)
+            && def.valid_card != Some(TargetFilter::SelfRef)
+            && super::functioning_abilities::replacement_functions_in_zone(source, def)
+    }) || state.pending_damage_replacements.iter().any(watches_entry)
+        || super::zone_pipeline::entry_counter_statics(state)
+            .next()
+            .is_some()
+        || state.objects.get(object_id).is_some_and(|entrant| {
+            entrant
+                .replacement_definitions
+                .iter_all()
+                .chain(entrant.base_replacement_definitions.iter())
+                .any(watches_entry)
+        })
+    {
+        return true;
+    }
+    // Granted keywords add entry replacements that no definition records.
+    let live = super::off_zone_characteristics::effective_off_zone_keywords(state, *object_id);
+    GrantedEtbKeyword::ALL
+        .into_iter()
+        .any(|kw| !granted_etb_replacement_definitions(state, *object_id, kw, &live).is_empty())
 }
 
 /// CR 614.1c + CR 614.12: whether `def` is an object's own "As [this] enters,
@@ -14417,8 +14483,18 @@ fn object_replacement_candidate_applies_on_entry_board(
         }
     }
 
-    if !replacement_valid_card_matches(repl_def, event, state, obj.id, Some(replacement_player)) {
-        return false;
+    if let Some(ref filter) = repl_def.valid_card {
+        let matches = replacement_valid_card_matches(
+            repl_def,
+            event,
+            state,
+            filter,
+            obj.id,
+            Some(replacement_player),
+        );
+        if !matches {
+            return false;
+        }
     }
     if let Some(ref dest_zone) = repl_def.destination_zone {
         // CR 614.6: only zone-change-style events can match a destination scope.
@@ -15063,6 +15139,7 @@ fn stage_transformed_entry_projection(
     state.liminal_entries.insert(
         entrant,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Card(projected),
@@ -16001,7 +16078,7 @@ fn find_applicable_replacements_for_batch(
             // computed at most ONCE (lazily, so an all-applied event pays nothing),
             // then shared by every family instead of being re-swept per family.
             let mut live_keywords: Option<Vec<crate::types::keywords::Keyword>> = None;
-            for kw in [GrantedEtbKeyword::Sunburst, GrantedEtbKeyword::Bloodthirst] {
+            for kw in GrantedEtbKeyword::ALL {
                 let rid = granted_etb_keyword_replacement_id(*object_id, kw);
                 if event.already_applied(&rid) {
                     continue;
@@ -16371,14 +16448,17 @@ fn find_applicable_replacements_for_batch(
                     // damage dealt to players. Delegating to the one authority removes the
                     // divergence in both directions and inherits its Connive / ChangeZone /
                     // TokenEntry handling.
-                    if !replacement_valid_card_matches(
-                        repl_def,
-                        event,
-                        state,
-                        source_host,
-                        repl_def.source_controller,
-                    ) {
-                        continue;
+                    if let Some(ref vc) = repl_def.valid_card {
+                        if !replacement_valid_card_matches(
+                            repl_def,
+                            event,
+                            state,
+                            vc,
+                            source_host,
+                            repl_def.source_controller,
+                        ) {
+                            continue;
+                        }
                     }
                     if prevention_leaves_damage_unchanged(state, event, repl_def, damage_statics)
                         && !has_unpreventable_prevention_rider(state, event, rid, repl_def)
@@ -19343,10 +19423,10 @@ fn apply_replacement_with(
                         _ => {}
                     }
                 }
-                if let (Some(copy_spec), ProposedEvent::CreateToken { copy, .. }) =
+                if let (Some(copy_spec), ProposedEvent::CreateToken { spec, copy, .. }) =
                     (entry_copy.clone(), &mut new_event)
                 {
-                    *copy = Some(Box::new(copy_spec));
+                    enter_token_batch_as_copy(spec, copy, copy_spec);
                 }
                 if let (
                     Some(copy_spec),
@@ -20027,6 +20107,7 @@ fn apply_replacement_to_token_batches(
     // admitted batch its own share so each appended batch inherits its
     // originating batch's creating-instruction riders; every other count gives
     // the whole total to the first admitted batch as before.
+    let mut append_attack = vec![None; views.len()];
     let mut append_blocking: Vec<Option<AppendedTokenBlocking>> = vec![None; views.len()];
     let append_counts = token_append_definition(state, rid).map(|(definition, controller)| {
         let admitted_counts: Vec<Option<u32>> = views
@@ -20060,15 +20141,25 @@ fn apply_replacement_to_token_batches(
             .collect();
         if proportional {
             for (slot, &(view_index, _)) in admitted_blocking.iter().enumerate() {
+                append_attack[view_index] = view_required_attack(&views[view_index]).cloned();
                 append_blocking[view_index] = Some(AppendedTokenBlocking::for_appended_token(
                     &requests,
                     Some(slot),
                 ));
             }
         } else {
+            // CR 614.6: a fixed addition belongs to the entire modified event.
+            // Its batches can name several players and no rule says which one the
+            // added token gets, so its controller chooses among them.
+            let inherited = RequiredTokenAttack::for_added_token(
+                admitted_blocking
+                    .iter()
+                    .filter_map(|(index, _)| view_required_attack(&views[*index])),
+            );
             let whole = AppendedTokenBlocking::for_appended_token(&requests, None);
             for (index, admitted) in admits.iter().enumerate() {
                 if *admitted {
+                    append_attack[index] = inherited.clone();
                     append_blocking[index] = Some(whole);
                 }
             }
@@ -20091,6 +20182,7 @@ fn apply_replacement_to_token_batches(
         let appended_blocking = append_blocking.get(index).copied().flatten();
         let adjustment = (append_count.is_some() || reduced_count.is_some()).then_some(
             CompoundTokenAdjustment {
+                appended_attack: append_attack[index].take(),
                 append_count,
                 reduced_count,
                 appended_blocking,
@@ -20223,6 +20315,7 @@ trait SubstituteEntryTarget {
     fn set_attack_request(&mut self, request: TokenAttackRequest);
     fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef);
     fn set_blocking_choice(&mut self, choice: TokenBlockingChoice);
+    fn set_required_attack(&mut self, requirement: RequiredTokenAttack);
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>);
     fn extend_enter_with_counters(&mut self, counters: &[(CounterType, u32)]);
 }
@@ -20255,6 +20348,10 @@ impl SubstituteEntryTarget for TokenSpec {
             self.blocking_attacker = None;
             self.blocking_attacker_incarnation = None;
         }
+    }
+
+    fn set_required_attack(&mut self, requirement: RequiredTokenAttack) {
+        self.required_attack = Some(requirement);
     }
 
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
@@ -20293,6 +20390,10 @@ impl SubstituteEntryTarget for CopyTokenSpec {
         if matches!(choice, TokenBlockingChoice::ControllerChooses) {
             self.blocking_attacker = None;
         }
+    }
+
+    fn set_required_attack(&mut self, requirement: RequiredTokenAttack) {
+        self.required_attack = Some(requirement);
     }
 
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
@@ -20351,7 +20452,8 @@ fn creating_instruction_entry_counters(
 /// "Anything else specified in the effect creating the tokens ... still
 /// applies"): single CR 614.6 creating-instruction entry-rider authority
 /// shared by all three token-substitution paths (`substitute`, `ensure_specs`,
-/// and `substitute_token_batch`).
+/// and `substitute_token_batch`) and by the entry-copy rewrite
+/// (`enter_token_batch_as_copy`).
 fn keep_creating_instruction_entry(
     orig_spec: &TokenSpec,
     orig_copy: Option<&CopyTokenSpec>,
@@ -20370,6 +20472,9 @@ fn keep_creating_instruction_entry(
         .and_then(|c| c.sacrifice_at.as_ref())
         .or(orig_spec.sacrifice_at.as_ref());
 
+    if let Some(requirement) = batch_required_attack(orig_spec, orig_copy) {
+        sub.set_required_attack(requirement.clone());
+    }
     sub.set_tapped(sub.tapped() | tapped);
     sub.set_enters_attacking(sub.enters_attacking() | enters_attacking);
     if !attack_request.is_unspecified() {
@@ -20396,6 +20501,34 @@ fn keep_creating_instruction_entry(
     if !entry_counters.is_empty() {
         sub.extend_enter_with_counters(&entry_counters);
     }
+}
+
+/// CR 614.6 + CR 614.12 + CR 509.4 + CR 508.4: an "enter as a copy" replacement
+/// (Mystic Reflection) changes what this batch's tokens enter as. Everything else
+/// the creating instruction specified still governs the entry: who blocks or
+/// attacks whom, tapped, entry counters, and whose effect it is, so a choice left
+/// to the entrant's controller is not asked of the replacement's controller.
+fn enter_token_batch_as_copy(
+    spec: &mut TokenSpec,
+    copy: &mut Option<Box<CopyTokenSpec>>,
+    mut entry_copy: CopyTokenSpec,
+) {
+    entry_copy.source_id = spec.source_id;
+    entry_copy.controller = spec.controller;
+    keep_creating_instruction_entry(
+        spec,
+        copy.as_deref(),
+        AdmittedBlocking::of_spec(spec, copy.as_deref()).into_request(),
+        ReplacedTokenBatchRole::Primary,
+        &mut entry_copy,
+    );
+    // CR 122.6a: a copy batch's entry counters ride the wrapper spec; the replaced
+    // copy's own ("except it enters with an additional +1/+1 counter on it", Littjara
+    // Mirrorlake) move there. CR 707.9e drops such an exception only when a replacement
+    // effect generated the copy; here the creating instruction did.
+    spec.enter_with_counters =
+        creating_instruction_entry_counters(spec, copy.as_deref(), entry_copy.core_types());
+    *copy = Some(Box::new(entry_copy));
 }
 
 /// CR 614.6: rewrite one covered `CreateToken` view of the event with an
@@ -20461,6 +20594,7 @@ fn substitute_token_batch(
                 copy.sacrifice_at.clone(),
                 &copy.values,
             );
+            spec.required_attack = copy.required_attack.clone();
             spec.tapped = copy.tapped;
             spec.enters_attacking = copy.enters_attacking;
             spec.attack_request = copy.attack_request.clone();
@@ -21192,6 +21326,9 @@ fn token_batch_outcomes_equal(
                 || batch.spec.enters_attacking != other.spec.enters_attacking
                 || batch.spec.attack_request != other.spec.attack_request
                 || batch.spec.attach_to != other.spec.attach_to
+                || batch.spec.required_attack != other.spec.required_attack
+                || batch.copy.as_ref().and_then(|c| c.required_attack.as_ref())
+                    != other.copy.as_ref().and_then(|c| c.required_attack.as_ref())
                 || batch.spec.sacrifice_at != other.spec.sacrifice_at
                 || !same_token_kind(
                     state,
@@ -24501,6 +24638,7 @@ fn run_combat_damage_pass(
             combat_may_coalesce_prevention_riders,
             damage_instruction_result: None,
             split_portions: Some(Vec::new()),
+            damage_partition: pass.split,
             joined_damage_run: None,
         }));
     // AppliedReplacementKey is registry-index based, exactly as combat_prevention_tally's keys are.
@@ -24951,6 +25089,7 @@ fn run_combat_damage_pass(
     pass.tally = state.combat_prevention_tally.take().unwrap_or_default();
     state.combat_prevention_tally = restore_tally;
     if let Some(ledger) = state.damage_batch_ledger.take() {
+        pass.split = ledger.damage_partition;
         pass.one_shot_applications = ledger.applications;
         pass.settled_guards = ledger.settled_guards;
         pass.unpreventable_damage_riders = ledger.unpreventable_combat_riders.unwrap_or_default();
@@ -25510,6 +25649,8 @@ fn repropose_combat_damage_leg(
 #[derive(Debug, Default)]
 pub(crate) struct CombatDamageReplacementPass {
     pub(crate) redirect: Option<Box<DamageConsult>>,
+    /// Delivery can't name individual portions from an allocation.
+    pub(crate) split: DamageBatchSplit,
     pub(crate) entries: Vec<crate::types::game_state::PendingCombatDamageEntry>,
     pub(crate) resolved: Vec<PendingCombatLegProgress>,
     pub(crate) tally: CombatPreventionTally,
@@ -27868,6 +28009,7 @@ mod tests {
         walker.base_card_types.core_types = vec![CoreType::Planeswalker];
         walker.base_loyalty = Some(3);
         let spec = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -28041,9 +28183,12 @@ mod tests {
                 },
             ),
         ];
-        let CombatDamageBatch::Complete(events) =
-            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
-        else {
+        let CombatDamageBatch::Complete(events) = apply_combat_damage(
+            &mut state,
+            &assignments,
+            CombatDamageSubStep::Regular,
+            crate::game::game_record::DamageAttribution::Unnamed,
+        ) else {
             panic!("the simultaneous damage batch must complete");
         };
         assert_eq!(state.objects[&shielded].damage_marked(Reader::Outside), 0);
@@ -29326,6 +29471,7 @@ mod tests {
         state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -32657,6 +32803,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
 
@@ -32732,6 +32879,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
         assert!(consumed_replacement_applies_in_combat_batch(
@@ -33549,6 +33697,7 @@ mod tests {
             state.command_zone.push_back(host);
 
             let spec = TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -35735,6 +35884,7 @@ mod tests {
     ) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -38444,6 +38594,7 @@ mod tests {
         liminal_state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
                     crate::types::game_state::TokenProjection::materialize(liminal),
@@ -41213,6 +41364,7 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let chatterfang = ObjectId(500);
         let squirrel_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -41249,6 +41401,7 @@ mod tests {
         let mut events = Vec::new();
 
         let plant_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -41329,6 +41482,7 @@ mod tests {
         fn artifact_spec(name: &str) -> TokenSpec {
             use crate::types::proposed_event::TokenCharacteristics;
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -41436,6 +41590,7 @@ mod tests {
 
         fn canonical_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -41509,6 +41664,7 @@ mod tests {
 
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
         let copy_payload = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: Some(attacker_pin),
             blocking_choice: TokenBlockingChoice::Pinned,
             values: Box::new(values),
@@ -41625,6 +41781,7 @@ mod tests {
 
         fn canonical_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -41725,6 +41882,7 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let creature = core == CoreType::Creature;
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -41960,6 +42118,7 @@ mod tests {
         state.battlefield.push_back(primal_vigor);
 
         let food_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -42179,6 +42338,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(power),
@@ -42389,6 +42549,7 @@ mod tests {
         // Copy arm: carried onto the copy payload and the probe spec alike.
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
         let copy = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(values),
@@ -42508,6 +42669,7 @@ mod tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Beast".to_string(),
                     power: PtValue::Fixed(3),
@@ -42581,6 +42743,7 @@ mod tests {
     fn token_spec_of(name: &str, core: CoreType, subtype: &str) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -42842,6 +43005,7 @@ mod tests {
         state.battlefield.push_back(halving_season);
 
         let soldier_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -43391,6 +43555,7 @@ mod tests {
 
         fn artifact_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -43517,6 +43682,7 @@ mod tests {
 
         fn artifact_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -43706,6 +43872,7 @@ mod tests {
             redirected_to: None,
             owner: PlayerId(0),
             spec: Box::new(TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -44600,6 +44767,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(2),

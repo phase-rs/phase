@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Peers must agree on stack-exit replacement candidates and resume choices involving exile and paid buyback"
+  "reason": "Peers must agree on stack-exit replacement candidates and resume choices involving exile"
 }

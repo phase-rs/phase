@@ -31,10 +31,10 @@ use crate::types::game_state::{
     CollectedTriggerContextBatch, DamageRecord, DelayedTrigger, DepartingOwnerAfterAuthority,
     DistributionUnit, GameState, LatchedBatchedTrigger, LatchedSuppressTrigger,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MayTriggerAutoChoiceKey,
-    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, StackEntry, StackEntryKind,
-    StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance, TapsForManaOccurrence,
-    TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime, TriggerSourceContext,
-    TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
+    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, SolvedTriggerRules, StackEntry,
+    StackEntryKind, StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance,
+    TapsForManaOccurrence, TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime,
+    TriggerSourceContext, TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken,
@@ -6947,6 +6947,12 @@ pub(super) fn resolve_tap_mana_triggers_inline(
     events: &mut Vec<GameEvent>,
     events_before: usize,
 ) {
+    // CR 605.4a: a triggered mana ability resolves immediately after the mana ability that
+    // triggered it. While that one still waits in a later instruction, the tap keeps its
+    // unresolved marker, and the activation settles it when it finishes.
+    if state.has_produced_mana_root() {
+        return;
+    }
     // CR 603.2: Resolve against the post-layer live trigger surface,
     // then restore the serde-skipped index if this is the first post-deserialize
     // consult. Layer evaluation remains the authority for granted definitions.
@@ -7021,6 +7027,27 @@ pub(super) fn resolve_tap_mana_triggers_inline(
             );
         }
         for (definition, ability) in coupled {
+            // CR 605.1b + CR 106.4: this trigger fires for the tap, so its mana
+            // would also go with an undo of another recorded tap that drains its
+            // source (Mana Flare for a second Forest).
+            if let GameEvent::TappedForMana {
+                player_id,
+                source_id,
+                ..
+            }
+            | GameEvent::ManaAbilityProduced {
+                player_id,
+                source_id,
+                ..
+            } = &tap_event
+            {
+                super::mana_sources::revoke_undo_for_triggered_mana(
+                    state,
+                    *player_id,
+                    *source_id,
+                    definition.source.object_id,
+                );
+            }
             // CR 901.7 + CR 605.4a: an undo of the tap wouldn't return a plane's mana. A tap
             // that asked for a color (Birds of Paradise) was recorded before it produced any.
             if state.command_zone.contains(&definition.source.object_id) {
@@ -18436,9 +18463,10 @@ fn is_accepted_triggered_mana_pause(waiting_for: &WaitingFor) -> bool {
 /// `before` to `after` left an interaction unanswered: a whitelisted wait the
 /// frame raised, or an open replacement question. It reads the frame, not who
 /// raised it, so it covers a triggered mana ability (Overabundance's damage
-/// under Furnace of Rath and Torbran) and an activated mana ability's own
-/// effect (Battlefield Forge's damage under Urza's Armor and Furnace of Rath)
-/// alike. A payment with no resume root can carry neither (tracker #11908).
+/// under Furnace of Rath and Torbran) and an activated mana ability alike,
+/// although automatic payment leaves out one that would ask after its mana
+/// (`mana_abilities::automatic_activation_would_ask`). A payment with no
+/// resume root can carry neither (tracker #11908).
 pub(crate) fn mana_frame_left_interaction_unanswered(
     before: &GameState,
     after: &GameState,
@@ -18699,10 +18727,15 @@ fn settle_collected_mana_action_triggers(
 /// The collected state records what observing bound (`ActivationObservers`):
 /// any admitted trigger, counted at match time — before an auto-inert context
 /// (a remembered accept with no legal target) is pruned, since admission alone
-/// may have spent a "triggers only once each turn" limit. A bound observation revokes any undo
-/// already recorded for this source (CR 605.3b; a replacement-paused
-/// activation reaches this boundary only on resume), and
-/// `mana_sources::record_undoable_mana_tap` never records one for it.
+/// may have spent a "triggers only once each turn" limit. Every activation withdraws any undo
+/// already recorded whose drained objects include this activation's source:
+/// the source itself, or an object whose tap has it as a coupled trigger source
+/// (`mana_sources::revoke_undo_for_new_activation`, CR 605.3b; a
+/// replacement-paused activation reaches this boundary only on resume): that
+/// undo would also remove this activation's mana. A record that meets this
+/// tap only at one of the tap's coupled trigger sources is withdrawn when that
+/// trigger fires for the tap (`resolve_tap_mana_triggers_inline`).
+/// `mana_sources::record_undoable_mana_tap` never records a bound activation.
 pub(crate) fn collect_activation_event_at_boundary(
     state: &mut GameState,
     events: &mut [GameEvent],
@@ -18758,9 +18791,7 @@ pub(crate) fn collect_activation_event_at_boundary(
         *trigger_state =
             crate::types::events::ActivationTriggerState::CollectedAtActivation { observers };
     }
-    if observers == crate::types::events::ActivationObservers::Bound {
-        super::mana_sources::revoke_undoable_mana_tap(state, player, source);
-    }
+    super::mana_sources::revoke_undo_for_new_activation(state, player, source);
     resolve_and_apply_trigger_collection(
         state,
         crate::types::resolved_commands::ResolvedTriggerCollection::DeferPending {
@@ -19003,7 +19034,15 @@ pub(crate) fn finish_accepted_triggered_mana_action(
         state.active_accepted_triggered_mana_node.is_none(),
         "readiness must run outside the resumed occurrence's own scope"
     );
-    let emitted: Vec<GameEvent> = events[event_start.min(events.len())..].to_vec();
+    // CR 603.2c: one answer can finish a mana ability, go on with the one it pays for and
+    // pause at that one's trigger. What the first already collected isn't collected again.
+    let emitted = unclaimed_trigger_events_from(
+        events,
+        event_start,
+        TriggerCollectionRequester::Delayed,
+        &state.consumed_before_priority_trigger_events,
+    )
+    .events;
     let exclude = state
         .pending_triggered_mana_resume
         .as_ref()
@@ -26649,6 +26688,15 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::SourceIsHarnessed => {
             source_context.is_some_and(|source| source.source_read(state).harnessed())
         }
+        // CR 702.169c + CR 720.3b: a Case's Solved triggered ability triggers
+        // only while the Case has the solved designation. An older recording
+        // was played without that condition and replays without it.
+        TriggerCondition::SourceIsSolved => match state.solved_trigger_rules {
+            SolvedTriggerRules::OnlyWhileSolved => {
+                source_context.is_some_and(|source| source.source_read(state).case_is_solved())
+            }
+            SolvedTriggerRules::AlsoWhileUnsolved => true,
+        },
         TriggerCondition::AttractionVisitRoll { min, max } => trigger_event
             .and_then(|e| match e {
                 GameEvent::AttractionVisited { roll, .. } => Some(*roll),
@@ -28627,13 +28675,17 @@ pub(crate) fn indicated_action_limit(
 ) -> Option<Cow<'_, TriggerDefinitionRef>> {
     let key = ability.trigger_definition_ref.as_ref()?;
     let definition = ability.triggered_definition()?;
+    has_indicated_action_limit(definition).then(|| key.limit_ledger_ref(definition))
+}
+
+/// CR 603.2h: "Do this only once each turn" limits taking the indicated action.
+pub(super) fn has_indicated_action_limit(definition: &TriggerDefinition) -> bool {
     matches!(
         definition.constraint,
         Some(TriggerConstraint::OncePerTurn {
             spent_by: TriggerLimitSpend::IndicatedAction
         })
     )
-    .then(|| key.limit_ledger_ref(definition))
 }
 
 /// CR 603.2h + CR 608.2d: has this instance's controller already taken the indicated
@@ -46806,6 +46858,7 @@ pub mod tests {
                         AbilityDefinition::new(
                             AbilityKind::Database,
                             Effect::Token {
+                                attack_requirement: None,
                                 enters_blocking: None,
                                 name: "Illusion".to_string(),
                                 power: crate::types::ability::PtValue::Quantity(
@@ -51413,6 +51466,7 @@ pub mod tests {
     fn extract_target_skips_mass_phase_out_permanents_you_control() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You)),
+            scope: crate::types::ability::EffectScope::All,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -51433,6 +51487,7 @@ pub mod tests {
         ] {
             let effect = Effect::PhaseOut {
                 target: TargetFilter::Typed(TypedFilter::creature().controller(controller)),
+                scope: crate::types::ability::EffectScope::All,
             };
             assert!(
                 extract_target_filter_from_effect(&effect).is_none(),
@@ -51446,6 +51501,7 @@ pub mod tests {
     fn extract_target_keeps_targeted_phase_out_creature() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -51463,6 +51519,7 @@ pub mod tests {
                     .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
                     .controller(ControllerRef::You),
             ),
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -62251,6 +62308,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));
@@ -62352,6 +62410,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));

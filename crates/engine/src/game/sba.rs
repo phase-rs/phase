@@ -393,6 +393,9 @@ fn run_state_based_action_iterations(
             return (DepartureResume::Settled, performed || any_performed);
         }
 
+        // Not before the guard above: a resolution paused there is one event still under way.
+        super::game_record::forget_loss_notes(state);
+
         // CR 903.9a: A commander in graveyard or exile (since last SBA check) may
         // be put into the command zone by its owner. This pauses the SBA loop to
         // ask the player, similar to the legend rule.
@@ -984,7 +987,10 @@ fn collect_life_losers(state: &GameState) -> Vec<PlayerId> {
         // is never a CR 704.5a "0 or less life" loser. Belt-and-suspenders with
         // the life-loss→mill redirect (its life never drops), but this makes
         // "no life total" a hard guarantee independent of the redirect.
-        .filter(|p| super::players::LossPool::life(state, p.id).is_some_and(|pool| pool.reached()))
+        .filter(|p| {
+            super::players::has_life_loss_total(state, p.id)
+                && super::players::LossPool::life_reached(state, p.id)
+        })
         .filter(|p| !player_survives_zero_life(state, p.id))
         .map(|p| p.id)
         .collect()

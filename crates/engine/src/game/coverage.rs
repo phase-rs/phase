@@ -1642,6 +1642,7 @@ fn fmt_duration(d: &Duration) -> String {
         Duration::UntilEndOfNextTurnOf { player } => {
             format!("until end of next turn ({})", fmt_player_scope(player))
         }
+        Duration::UntilEndOfAddedCombat { .. } => "until end of added combat".to_string(),
         Duration::UntilEndOfGrantedTurn { .. } => "until end of granted turn".to_string(),
         Duration::UntilHostLeavesPlay => "while on battlefield".to_string(),
         Duration::WhileHostOnBattlefield => "while it remains on the battlefield".to_string(),
@@ -3423,8 +3424,16 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::Suspect { target, .. }
         | Effect::Unsuspect { target, .. }
         | Effect::Connive { target, .. }
-        | Effect::PhaseOut { target }
-        | Effect::PhaseIn { target }
+        // CR 115.10a + CR 702.26a: only Single-scope phase-out/phase-in reports
+        // a `target`; mass All reports a `filter` below.
+        | Effect::PhaseOut {
+            scope: EffectScope::Single,
+            target,
+        }
+        | Effect::PhaseIn {
+            scope: EffectScope::Single,
+            target,
+        }
         // CR 701.27a: single-scope Transform reports its `target` like other
         // single-target effects; mass Transform (scope:All) reports a `filter` below.
         | Effect::Transform {
@@ -3512,6 +3521,16 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             ..
         }
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
+        // CR 115.10a + CR 702.26a: mass phase-out/phase-in reports its
+        // non-targeting population under `filter`.
+        | Effect::PhaseOut {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::PhaseIn {
             scope: EffectScope::All,
             target,
         }
@@ -3621,13 +3640,25 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             count,
             tapped,
             attack_destination,
+            attack_requirement,
             attach_to,
             enters_blocking,
             additional_members,
             ..
         } => {
             let mut desc = String::new();
-            if !matches!(count, QuantityExpr::Fixed { value: 1 }) {
+            if let Some(req) = attack_requirement {
+                desc.push_str(&format!(
+                    "{} for {} — ",
+                    fmt_quantity(count),
+                    fmt_player_filter(&req.defenders)
+                ));
+                let window = match &req.duration {
+                    Duration::Permanent => "each combat".to_owned(),
+                    other => fmt_duration(other),
+                };
+                d.push(("must attack".into(), format!("that player if able ({window})")));
+            } else if !matches!(count, QuantityExpr::Fixed { value: 1 }) {
                 desc.push_str(&format!("{}× ", fmt_quantity(count)));
             }
             // CR 208.1: only creature tokens have power/toughness; suppress the
@@ -5693,6 +5724,7 @@ fn fmt_trigger_condition(
         TC::SolveConditionMet => "solve condition met".into(),
         TC::ClassLevelGE { level } => format!("class level ≥ {level}"),
         TC::SourceIsHarnessed => "source is harnessed".into(),
+        TC::SourceIsSolved => "source is solved".into(),
         TC::AttractionVisitRoll { min, max } => format!("attraction roll {min}-{max}"),
         TC::WasCast { zone, .. } => match zone {
             Some(z) => format!("cast from {}", fmt_zone(z)),
@@ -12656,6 +12688,7 @@ fn extract_trigger_condition_features(
         | TriggerCondition::SolveConditionMet
         | TriggerCondition::ClassLevelGE { .. }
         | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::AttractionVisitRoll { .. }
         | TriggerCondition::WasCast { .. }
         | TriggerCondition::WasPlayed
@@ -12927,7 +12960,16 @@ fn extract_effect_quantity_features(
         Effect::ChangeSpeed { amount, .. } => extract_quantity_features(amount, features),
         Effect::PutCounter { count, .. } => extract_quantity_features(count, features),
         Effect::PutCounterAll { count, .. } => extract_quantity_features(count, features),
-        Effect::Token { count, .. } => extract_quantity_features(count, features),
+        Effect::Token {
+            count,
+            attack_requirement,
+            ..
+        } => {
+            extract_quantity_features(count, features);
+            if let Some(req) = attack_requirement {
+                extract_quantity_features(&req.player_count(), features);
+            }
+        }
         Effect::Pump {
             power, toughness, ..
         } => {
@@ -13839,10 +13881,18 @@ fn ability_places_counter(def: &AbilityDefinition, counter_type: &CounterType) -
 /// keyword grant instead: the mana ability itself has no duration, and casting
 /// applies the grant's duration when the mana is spent. A `Permanent` grant
 /// (Hall of the Bandit Lord) expresses no duration, so it never satisfies
-/// duration text on the line.
+/// duration text on the line. A token's "attacks that player this turn if able"
+/// requirement carries its own duration under the same rule.
 fn ability_carries_duration(def: &AbilityDefinition) -> bool {
     if def.duration.is_some() {
         return true;
+    }
+    if let Effect::Token {
+        attack_requirement: Some(requirement),
+        ..
+    } = &*def.effect
+    {
+        return requirement.duration != Duration::Permanent;
     }
     let Effect::Mana { grants, .. } = &*def.effect else {
         return false;
@@ -17048,6 +17098,46 @@ mod tests {
         );
     }
 
+    /// CR 115.10a + CR 702.26a: `effect_details` reports Single-scope
+    /// phase-out/phase-in under `target` and All-scope under `filter`.
+    #[test]
+    fn effect_details_phase_out_scope_target_vs_filter() {
+        use crate::types::ability::{EffectScope, TargetFilter, TypedFilter};
+
+        let filter = TargetFilter::Typed(TypedFilter::creature());
+        assert_eq!(
+            effect_details(&Effect::PhaseOut {
+                target: filter.clone(),
+                scope: EffectScope::Single,
+            }),
+            vec![("target".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseOut {
+                target: filter.clone(),
+                scope: EffectScope::All,
+            }),
+            vec![("filter".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseIn {
+                target: filter.clone(),
+                scope: EffectScope::Single,
+            }),
+            vec![("target".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseIn {
+                target: filter,
+                scope: EffectScope::All,
+            }),
+            vec![(
+                "filter".to_string(),
+                fmt_target(&TargetFilter::Typed(TypedFilter::creature()))
+            )]
+        );
+    }
+
     #[test]
     fn sacrifice_details_report_entire_referent_only() {
         use crate::types::ability::SacrificeSelection;
@@ -20022,6 +20112,7 @@ mod tests {
         };
 
         let spec = |attack_request: TokenAttackRequest| TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -20109,6 +20200,7 @@ mod tests {
         use crate::types::ability::{NamedDefenderScope, TokenAttackDestination};
 
         let token = |attack_destination| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Glimmer".to_string(),
             power: PtValue::Fixed(1),
@@ -20154,6 +20246,7 @@ mod tests {
         use crate::types::ability::{TokenAttackDestination, TokenCreationMember};
 
         let token = |name: &str| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: name.to_string(),
             power: PtValue::Fixed(1),
@@ -23347,6 +23440,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Coverage Token".to_string(),
                 power: PtValue::Fixed(1),
@@ -29140,6 +29234,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Rat".to_string(),
                     power: PtValue::Fixed(1),
@@ -29185,6 +29280,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Fractal".to_string(),
                     power: PtValue::Fixed(0),

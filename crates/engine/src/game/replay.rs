@@ -26,10 +26,13 @@ use crate::types::ability::{
     PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
-use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
+use crate::types::events::{
+    CoinFlipReading, EventObjectSnapshot, GameEvent, StackResolutionOutcome,
+};
 use crate::types::game_state::{
     ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
-    PendingCounterPostAction, PriorityPassingMode, StoredFaceCleanupRules, WaitingFor,
+    PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StoredFaceCleanupRules,
+    WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
@@ -44,9 +47,9 @@ use crate::types::replay::{
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
     OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
-    STACK_EXIT_EXILE_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
-    STORED_FACE_CLEANUP_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
-    TARGET_LIFE_CHECK_FORMAT_VERSION,
+    SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
+    STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
+    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -160,6 +163,9 @@ fn reconstruct_initial_state_for_version(
     }
     if format_version < STORED_FACE_CLEANUP_FORMAT_VERSION {
         state.stored_face_cleanup_rules = StoredFaceCleanupRules::StaysInStoredFace;
+    }
+    if format_version < SOLVED_TRIGGER_FORMAT_VERSION {
+        state.solved_trigger_rules = SolvedTriggerRules::AlsoWhileUnsolved;
     }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
@@ -1243,7 +1249,19 @@ fn reject_pre_stack_exit_exile_recording(
                 to,
                 record,
             } if record.cast_from_zone == Some(Zone::Graveyard) => {
-                let changed_destination = matches!(to, Zone::Hand | Zone::Library)
+                // CR 702.27a: a resolving buyback spell could already return
+                // to hand. Read the departure and resolution from this step,
+                // which can have cast the spell as well.
+                let buyback_return = *to == Zone::Hand
+                    // allow-raw-authority: replay reads the keyword snapshot at stack exit.
+                    && record.keywords.iter().any(|keyword| matches!(keyword, Keyword::Buyback(_)))
+                    && events.iter().any(|event| matches!(
+                        event,
+                        GameEvent::StackResolved { object_id: resolved, outcome: StackResolutionOutcome::Resolved }
+                            if resolved == object_id
+                    ));
+                let changed_destination = (matches!(to, Zone::Hand | Zone::Library)
+                    && !buyback_return)
                     || (*to == Zone::Exile
                         && (record.keywords.contains(&Keyword::Cipher) // allow-raw-authority: replay reads the keyword snapshot at stack exit.
                             || state.objects.get(object_id).is_some_and(|object| {

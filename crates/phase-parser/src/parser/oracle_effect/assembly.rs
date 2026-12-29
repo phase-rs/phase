@@ -2515,6 +2515,47 @@ fn is_delayed_source_zone_condition(condition: &StaticCondition) -> bool {
     }
 }
 
+/// CR 608.2c: true when a later instruction names every token just created as one
+/// group ("They gain haste", "Sacrifice them"), so it reads the same whether the
+/// tokens came from one batch or from one batch per player.
+fn collective_token_rider(def: &AbilityDefinition) -> bool {
+    if def.sub_ability.is_some()
+        || def.else_ability.is_some()
+        || def.repeat_for.is_some()
+        || def.repeat_until.is_some()
+        || def.player_scope.is_some()
+        || def.modal.is_some()
+        || !def.mode_abilities.is_empty()
+        || def.condition.is_some()
+        || def.unless_pay.is_some()
+        || def.optional
+        || !super::lower::effect_targets_last_created(&def.effect)
+    {
+        return false;
+    }
+    match def.effect.as_ref() {
+        Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } => {
+            target
+                .as_ref()
+                .is_none_or(|t| *t == TargetFilter::LastCreated)
+                && !static_abilities.is_empty()
+                && static_abilities.iter().all(|s| {
+                    s.affected.as_ref().or(target.as_ref()) == Some(&TargetFilter::LastCreated)
+                })
+        }
+        Effect::CreateDelayedTrigger { effect, .. } => collective_token_rider(effect),
+        Effect::Sacrifice {
+            count: crate::types::ability::SacrificeSelection::EntireReferent,
+            ..
+        } => true,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn assemble_effect_chain(ir: &EffectChainIr) -> AbilityDefinition {
     assemble_effect_chain_with_provenance(ir).value
@@ -4261,7 +4302,21 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // here would land in `card-data.json` and break V7's acceptance diff.
             def.optional_player = None;
         }
-        if let Some(ref qty) = clause_ir.repeat_for {
+        if let Effect::Token {
+            attack_requirement: Some(requirement),
+            ..
+        } = def.effect.as_ref()
+        {
+            // CR 701.7a: one creation instruction with a batch per player.
+            if clause_ir.repeat_for.as_ref() != Some(&requirement.player_count())
+                || clause_ir.parsed.sub_ability.is_some()
+            {
+                *def.effect = Effect::unimplemented(
+                    "token_attack_iteration",
+                    clause_ir.source.fragment().unwrap_or_default(),
+                );
+            }
+        } else if let Some(ref qty) = clause_ir.repeat_for {
             let has_delayed_copy_cleanup =
                 matches!(def.effect.as_ref(), Effect::CopyTokenOf { .. })
                     && matches!(ir.clauses.as_slice(), [_, cleanup]
@@ -5485,6 +5540,25 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // creation for the Sacrifice case — CR 603.7c).
     resolve_populated_token_anaphors(&mut defs);
 
+    // The plural grant's recipient is only known after anaphor binding.
+    if let Some(index) = defs.iter().position(|def| {
+        matches!(
+            *def.effect,
+            Effect::Token {
+                attack_requirement: Some(_),
+                ..
+            }
+        )
+    }) {
+        if !defs[index + 1..].iter().all(collective_token_rider) {
+            let def = &mut defs[index];
+            *def.effect = Effect::unimplemented(
+                "token_attack_continuation",
+                def.description.clone().unwrap_or_default(),
+            );
+        }
+    }
+
     // The arena still mirrors these slots here. A later fold can consume a
     // slot, so bind its finished operands before folding the instruction line.
     for index in 0..defs.len() {
@@ -5900,8 +5974,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     if let Some(ref continuation) = ir.repeat_until {
         result.repeat_until = Some(continuation.clone());
     }
-    // CR 608.2c: "If C, do A and repeat this process" — loop the chain while
-    // the repeat directive (a tail child of A's gated clause) is reached.
+    // CR 608.2c: "If C, do A and repeat this process" / "you may A. If you do,
+    // repeat this process" — loop the chain while the repeat directive is reached.
     if bind_repeat_directives(&mut result) && result.repeat_until.is_none() {
         result.repeat_until = Some(RepeatContinuation::WhileCondition {
             condition: Box::new(AbilityCondition::EffectOutcome {
@@ -6005,10 +6079,13 @@ fn bind_chosen_object_return(def: &mut AbilityDefinition) {
 /// assembled chain and report whether one survives (the root then loops on
 /// `EffectOutcomeSignal::RepeatDirectiveReached`).
 ///
-/// A directive is meaningful only as the TAIL child of a GATED clause: the gate
-/// is what decides whether the process repeats, and a gated sub is skipped
-/// together with its continuation children. An ungated parent or a directive
-/// with successors cannot express that, so the directive is replaced by an
+/// A directive is meaningful only as a TAIL child reached through a gate: either
+/// its parent clause is GATED (a gated sub is skipped together with its
+/// continuation children), or the directive itself carries the "if you do" of an
+/// OPTIONAL parent ("you may <A>. If you do, repeat this process."). The gate is
+/// what decides whether the process repeats. An ungated directive under an ungated
+/// parent, an "if you do" directive under an ungated mandatory parent, or a directive with
+/// successors cannot express that, so the directive is replaced by an
 /// `Effect::unimplemented` gap (fail closed: no loop is stamped, and coverage
 /// stays honest) rather than left to loop until a zone runs dry. Validation lives
 /// at assembly because an outer "if" scope is applied after the nested body parse.
@@ -6018,7 +6095,13 @@ pub(super) fn bind_repeat_directives(root: &mut AbilityDefinition) -> bool {
     loop {
         let gated = node.condition.is_some();
         let invalid = node.sub_ability.as_ref().is_some_and(|sub| {
-            sub.effect.is_repeat_directive() && (!gated || sub.sub_ability.is_some())
+            let self_gated = node.optional
+                && sub
+                    .condition
+                    .as_ref()
+                    .is_some_and(AbilityCondition::is_optional_effect_performed);
+            sub.effect.is_repeat_directive()
+                && (!(gated || self_gated) || sub.sub_ability.is_some())
         });
         if invalid {
             // Replace the invalid directive in place with an honest gap, keeping

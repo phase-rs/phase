@@ -3086,17 +3086,12 @@ impl GameObject {
     pub(crate) fn install_resolution_replacement(&mut self, mut def: ReplacementDefinition) {
         // CR 614.3 / CR 615.3: a `Resolution`-origin def is carried across every CR 613.1
         // reset. Only carry effects with a scheduled end: an explicit expiry
-        // or a stack-bound graveyard redirect. CR 400.7h: stack-exit cleanup retires
+        // or a stack-bound cast redirect. CR 400.7h: stack-exit cleanup retires
         // the redirect by purpose when its host leaves the stack. Effects
         // without either lifetime stay live-only and fall away at reseed.
         let expires_on_stack_exit = self.zone == Zone::Stack
-            && matches!(
-                def.purpose,
-                Some(
-                    crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect
-                        | crate::types::ability::ReplacementPurpose::PaidBuyback
-                )
-            )
+            && def.purpose
+                == Some(crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect)
             && def.active_zones.as_slice() == [Zone::Stack];
         if def.expiry.is_none() && !expires_on_stack_exit {
             self.replacement_definitions.push(def);
@@ -6134,7 +6129,7 @@ fn is_initial_next_trigger_base_set_instance(value: &u64) -> bool {
     *value == GameObject::initial_next_trigger_base_set_instance()
 }
 
-pub(crate) const LEGACY_SADDLER_ERROR: &str = "this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
+pub(crate) const LEGACY_SADDLER_ERROR: &str = "RESTORE_INCOMPATIBLE_SADDLED_BY: this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
 
 /// CR 400.7: a bare payer id cannot name the incarnation that saddled, so a save holding one
 /// is refused.

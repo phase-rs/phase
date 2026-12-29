@@ -34,7 +34,7 @@ use super::{
 use crate::parser::oracle_cost::parse_fixed_blight;
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
-    bind_controller_phrase, DemonstrativeObjectPin, RelativeOpponent,
+    bind_controller_phrase, BlockItSubject, DemonstrativeObjectPin, RelativeOpponent,
 };
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::ChosenReturnSpec;
@@ -72,9 +72,10 @@ use crate::types::ability::{
     ObjectSelectionEligibility, OutsideGameSourcePool, PerPlayerScope, PlayerFilter,
     PlayerRelation, PlayerScope, PossessionAxis, PreventionAmount, PreventionScope, PtStat,
     PtValue, QuantityExpr, QuantityRef, ReassembleControlMode, ReturnResultReadSpec,
-    SearchSelectionConstraint, StaticDefinition, StickerTicketCostPayment, TapCreaturesRequirement,
-    TapStateChange, TargetChoiceTiming, TargetFilter, TargetSelectionMode, ThisWayCause,
-    TokenAttackDestination, TypeFilter, TypedFilter, ZoneChoiceCandidateSource, ZoneOwner, ZoneRef,
+    SearchSelectionConstraint, SearchZoneSelection, StaticDefinition, StickerTicketCostPayment,
+    TapCreaturesRequirement, TapStateChange, TargetChoiceTiming, TargetFilter, TargetSelectionMode,
+    ThisWayCause, TokenAttackDestination, TypeFilter, TypedFilter, ZoneChoiceCandidateSource,
+    ZoneOwner, ZoneRef,
 };
 use crate::types::ability::{ChoiceRepetition, DistributedZoneChoice};
 use crate::types::card_type::CoreType;
@@ -2673,7 +2674,16 @@ pub(super) fn parse_targeted_action_ast(
         let (mut target, rem) = if target_text.trim().is_empty() {
             (TargetFilter::Any, "")
         } else if ctx.subject.is_some() && is_bare_object_pronoun(target_text.trim()) {
-            (resolve_it_pronoun(ctx), "")
+            // CR 109.5 + CR 701.21a: with no player named, "you" sacrifice the blocked
+            // attacker; `ParentTarget` would let its current controller do it.
+            let pronoun = if ctx.clause_subject_chooser.is_none()
+                && ctx.blocking_it_subject() == BlockItSubject::EventSubject
+            {
+                TargetFilter::TriggeringSource
+            } else {
+                resolve_it_pronoun(ctx)
+            };
+            (pronoun, "")
         } else {
             let (target, rem) = parse_target_with_ctx(&target_text, ctx);
             #[cfg(debug_assertions)]
@@ -4284,6 +4294,28 @@ type MultiZonePlayerExileParse<'a> = (&'a str, (Vec<TypeFilter>, ControllerRef, 
 type DefenderBoundAttackParse<'a> =
     Result<(&'a str, (TargetFilter, Option<Duration>)), nom::Err<OracleError<'a>>>;
 
+/// CR 508.1d + CR 611.2a: the window of an "attack ... if able" requirement.
+///
+/// Unbounded "each combat" is not "this combat": a resolution-installed
+/// requirement with no end ("Each of those creatures attacks its owner each
+/// combat if able", The Dead Shall Serve) persists every future combat. An
+/// enclosing span ("until the end of your next turn", Silver Surfer) wins over
+/// it at resolution through `ability.duration`.
+pub(super) fn attack_requirement_window(input: &str) -> OracleResult<'_, Duration> {
+    terminated(
+        alt((
+            value(Duration::UntilEndOfTurn, tag("this turn")),
+            value(
+                Duration::UntilEndOfCombat,
+                alt((tag("this combat"), tag("that combat"))),
+            ),
+            value(Duration::Permanent, tag("each combat")),
+        )),
+        tag(" if able"),
+    )
+    .parse(input)
+}
+
 /// CR 400.1 + CR 608.2c: true when a mass-exile operand names an anaphoric
 /// player's zone as its source ("… from that player's hand", "… from that
 /// opponent's graveyard") but the parsed `target` binds no player on any leg —
@@ -4935,9 +4967,9 @@ pub(super) fn parse_search_and_creation_ast(
         .is_some()
     {
         let details = super::parse_search_library_details(lower, ctx);
-        let source_zones = match details.source_zones {
-            SearchZoneList::Unlisted => vec![Zone::Library],
-            SearchZoneList::Zones(zones) => zones,
+        let (source_zones, zone_selection) = match details.source_zones {
+            SearchZoneList::Unlisted => (vec![Zone::Library], SearchZoneSelection::EveryListed),
+            SearchZoneList::Zones { zones, selection } => (zones, selection),
             // CR 701.23a: a zone list naming a zone the engine can't search
             // ("search your library, graveyard, and/or outside the game" —
             // Invasion of Arcavios). Searching only the readable zones would
@@ -4962,6 +4994,7 @@ pub(super) fn parse_search_and_creation_ast(
             multi_enter_tapped: details.multi_enter_tapped,
             split: details.split,
             source_zones,
+            zone_selection,
         });
     }
     // CR 701.20e + CR 701.20a: "look at the top N" (private) and "reveal the top N" (public)
@@ -5159,9 +5192,11 @@ pub(super) fn parse_search_and_creation_ast(
                 enters_attacking,
                 attack_destination,
                 enters_blocking,
+                attack_requirement,
                 ..
             }) => Some(SearchCreationImperativeAst::Token {
                 token: Box::new(TokenDescription {
+                    attack_requirement,
                     name,
                     power: Some(power),
                     toughness: Some(toughness),
@@ -5399,6 +5434,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             multi_enter_tapped: _,
             split,
             source_zones,
+            zone_selection,
         } => Effect::SearchLibrary {
             filter,
             // CR 107.1c + CR 701.23d: Lower the AST `up_to: bool` into the
@@ -5413,6 +5449,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             selection_constraint,
             split,
             source_zones,
+            zone_selection,
         },
         SearchCreationImperativeAst::SearchOutsideGame {
             filter,
@@ -5491,6 +5528,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             additional_modifications,
         },
         SearchCreationImperativeAst::Token { token } => Effect::Token {
+            attack_requirement: token.attack_requirement,
             name: token.name,
             power: token.power.unwrap_or(PtValue::Fixed(0)),
             toughness: token.toughness.unwrap_or(PtValue::Fixed(0)),
@@ -5578,6 +5616,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             };
             Effect::SearchLibrary {
                 source_zones: vec![Zone::Graveyard, Zone::Hand, Zone::Library],
+                zone_selection: SearchZoneSelection::EveryListed,
                 filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
                     crate::types::ability::FilterProp::SameNameAsParentTarget,
                 ])),
@@ -11883,6 +11922,23 @@ pub(super) fn parse_put_ast(
     ctx: &mut ParseContext,
 ) -> Option<PutImperativeAst> {
     let (after_put, _) = tag::<_, _, OracleError<'_>>("put ").parse(lower).ok()?;
+    // CR 614.1a: parse the primary destination and keep the full clause for
+    // the gap when that destination is unsupported.
+    let displaced = nom_primitives::scan_at_word_boundaries_with_offset(after_put, |input| {
+        terminated(tag("instead of"), alt((space1, eof))).parse(input)
+    });
+    let original = text;
+    let (text, lower, after_put) = if let Some((offset, _, _)) = displaced {
+        let primary_end = lower.len() - after_put.len() + offset;
+        let (primary, _) = TextPair::new(text, lower).split_at(primary_end);
+        (
+            primary.original.trim_end(),
+            primary.lower.trim_end(),
+            after_put[..offset].trim_end(),
+        )
+    } else {
+        (text, lower, after_put)
+    };
 
     // CR 100.7 + CR 608.2c: refuse "… onto the battlefield combined into one
     // creature …" before any specialized put interpretation or the generic
@@ -12272,14 +12328,10 @@ pub(super) fn parse_put_ast(
         };
     }
 
-    // CR 614.1a: Keep an unsupported replacement destination from
-    // falling through to a move that applies the displaced instruction.
-    if nom_primitives::scan_at_word_boundaries(lower, tag::<_, _, OracleError<'_>>("instead of "))
-        .is_some()
-    {
+    if displaced.is_some() {
         return Some(PutImperativeAst::Unimplemented {
             gap: "put_destination_instead_of",
-            fragment: text.to_string(),
+            fragment: original.to_string(),
         });
     }
 
@@ -13652,6 +13704,7 @@ pub(super) fn lower_multi_filter_search_library(
             target_player,
             selection_constraint: SearchSelectionConstraint::MatchEachFilter { filters },
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![crate::types::zones::Zone::Library],
         });
     }
@@ -13699,6 +13752,7 @@ pub(super) fn lower_multi_filter_search_library(
                 target_player: target_player.clone(),
                 selection_constraint: selection_constraint.clone(),
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![crate::types::zones::Zone::Library],
             },
         );
@@ -13718,6 +13772,7 @@ pub(super) fn lower_multi_filter_search_library(
         target_player,
         selection_constraint,
         split: None,
+        zone_selection: Default::default(),
         source_zones: vec![crate::types::zones::Zone::Library],
     });
     clause.sub_ability = tail;
@@ -13784,6 +13839,7 @@ fn lower_target_referenced_search_library(
             target_player,
             selection_constraint,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![crate::types::zones::Zone::Library],
         })
     } else {
@@ -19204,9 +19260,21 @@ pub(super) fn parse_imperative_family_ast(
                     let (t, _) = ctx.with_player_antecedents(|scoped| parse_target_with_ctx(tail, scoped));
                     t
                 };
+                // CR 115.10a + CR 702.26a: a leading "all "/"each " quantifier
+                // names an untargeted population; otherwise the clause is a
+                // single/targeted phase-out/phase-in.
+                let scope = if super::subject::population_quantifier(tail).is_ok() {
+                    EffectScope::All
+                } else {
+                    EffectScope::Single
+                };
                 match dir {
-                    PhaseDir::Out => ImperativeFamilyAst::GainKeyword(Effect::PhaseOut { target }),
-                    PhaseDir::In => ImperativeFamilyAst::GainKeyword(Effect::PhaseIn { target }),
+                    PhaseDir::Out => {
+                        ImperativeFamilyAst::GainKeyword(Effect::PhaseOut { target, scope })
+                    }
+                    PhaseDir::In => {
+                        ImperativeFamilyAst::GainKeyword(Effect::PhaseIn { target, scope })
+                    }
                 }
             })
         }
@@ -20619,6 +20687,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             let token = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     name: "Human Soldier".to_string(),
                     power: PtValue::Fixed(1),
                     toughness: PtValue::Fixed(1),
@@ -21149,6 +21218,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 split: _,
                 // Reference-target searches are library-only (default).
                 source_zones: _,
+                zone_selection: _,
             },
         )) => lower_target_referenced_search_library(
             reference_target,
@@ -21183,6 +21253,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 split: _,
                 // Multi-filter searches are library-only (default).
                 source_zones: _,
+                zone_selection: _,
             },
         )) if !extra_filters.is_empty() => lower_multi_filter_search_library(
             filter,
@@ -23023,22 +23094,7 @@ pub(super) fn try_parse_attack_if_able(
         preceded(
             tag(" "),
             alt((
-                value(Some(Duration::UntilEndOfTurn), tag("this turn if able")),
-                value(
-                    Some(Duration::UntilEndOfCombat),
-                    alt((tag("this combat if able"), tag("that combat if able"))),
-                ),
-                // CR 508.1d + CR 611.2a: unbounded "each combat" is not "this
-                // combat" — a resolution-installed requirement with no end
-                // ("Each of those creatures attacks its owner each combat if
-                // able", The Dead Shall Serve) persists every future combat,
-                // like an intrinsic token grant. The only prior consumer of
-                // this arm (Silver Surfer's "attacks that player each combat",
-                // whose enclosing "until the end of your next turn" wins over
-                // the field at resolve via `ability.duration` precedence) is
-                // behaviorally unchanged — pinned by
-                // `silver_surfer_effective_duration_uses_enclosing_span`.
-                value(Some(Duration::Permanent), tag("each combat if able")),
+                attack_requirement_window.map(Some),
                 value(None, tag("if able")),
             )),
         ),

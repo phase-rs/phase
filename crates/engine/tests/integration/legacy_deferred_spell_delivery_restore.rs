@@ -58,7 +58,7 @@ const PREORDAIN: &str = "Scry 2, then draw a card. (To scry 2, look at the top t
 const IMPULSE: &str = "Look at the top four cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order.";
 
 /// Stable prefix of `LEGACY_DEFERRED_SPELL_DELIVERY_ERROR`.
-const LEGACY_ERROR: &str = "legacy deferred_spell_delivery snapshot cannot prove";
+const LEGACY_ERROR: &str = "RESTORE_INCOMPATIBLE_DEFERRED_SPELL_DELIVERY: legacy deferred_spell_delivery snapshot cannot prove";
 
 // Fixtures are stored gzip-compressed; inflate at first use.
 fn gunzip_fixture(gz: &[u8]) -> Value {

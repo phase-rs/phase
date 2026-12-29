@@ -2086,6 +2086,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::SourceAttackedThisCombat
         | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
         | TriggerCondition::SourceIsFaceDown
@@ -2337,6 +2338,7 @@ fn legacy_duration(x: &Duration) -> bool {
         | Duration::Permanent
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilNextStepOf { .. } => false,
     }
@@ -3396,8 +3398,8 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::TargetOnly { target }
         | Effect::Suspect { target, .. }
         | Effect::Unsuspect { target, .. }
-        | Effect::PhaseOut { target }
-        | Effect::PhaseIn { target }
+        | Effect::PhaseOut { target, .. }
+        | Effect::PhaseIn { target, .. }
         // Both scopes' `target` (announced or population filter) can carry a tag;
         // `scope` itself is a tag-free enum.
         | Effect::BecomePrepared { target, .. }
@@ -3933,6 +3935,7 @@ fn legacy_effect(x: &Effect) -> bool {
 
         // ---- Token creation / counters with enter-with-counters ----
         Effect::Token {
+            attack_requirement,
             count,
             power,
             toughness,
@@ -3944,6 +3947,9 @@ fn legacy_effect(x: &Effect) -> bool {
             ..
         } => {
             legacy_quantity_expr(count)
+                || attack_requirement.as_ref().is_some_and(|req| {
+                    legacy_player_filter(&req.defenders) || legacy_duration(&req.duration)
+                })
                 || pt(power)
                 || pt(toughness)
                 || legacy_target_filter(owner)
@@ -4966,6 +4972,7 @@ fn walk_ability(
         cost_paid_objects: _,  // concrete cost-paid membership records
         effect_context_object: _,
         amassed_army_object: _,
+        sacrificed_object: _,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: _,
@@ -5295,9 +5302,10 @@ fn rw_duration(x: &Duration) -> RwProfile {
         // module has no read/write walker for (delayed-trigger conditions are
         // not walked either).
         | Duration::UntilEvent { .. }
-        // CR 611.2a + CR 500.7: a turn identity, not player scope or
-        // condition — reads the global `current_extra_turn`, neither
-        // member-bound nor event-live.
+        // CR 611.2a + CR 500.7 + CR 500.8: a turn or combat identity, not
+        // player scope or condition — reads the global `current_extra_turn`
+        // or `current_added_combat`, neither member-bound nor event-live.
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::Permanent => RwProfile::empty(),
         Duration::UntilNextTurnOf { player, .. }
@@ -6171,6 +6179,7 @@ fn rw_effect(
             (p, None)
         }
         Effect::SearchLibrary {
+            zone_selection: _,
             source_zones: _,
             filter: _,
             count,
@@ -6372,7 +6381,7 @@ fn rw_effect(
             p.merge(rw_target_filter(partner_filter));
             (p, None)
         }
-        Effect::PhaseOut { target } => obj_membership_scope(target, chain_root),
+        Effect::PhaseOut { target, scope: _ } => obj_membership_scope(target, chain_root),
         Effect::MadnessCast { cost: _ } => {
             let mut p = ext_write(StateKind::SetMembership);
             p.writes_external.set(StateKind::StackShape);
@@ -6383,6 +6392,7 @@ fn rw_effect(
 
         // ---- Creation (SetMembership, fresh ids) ----
         Effect::Token {
+            attack_requirement,
             name: _,
             power,
             toughness,
@@ -6422,6 +6432,10 @@ fn rw_effect(
             }
             p.merge(rw_pt_value(power));
             p.merge(rw_pt_value(toughness));
+            if let Some(req) = attack_requirement {
+                p.merge(rw_player_filter(&req.defenders));
+                p.merge(rw_duration(&req.duration));
+            }
             p.merge(rw_token_attack_destination(attack_destination));
             // CR 509.1h: the blocking rider assigns a blocker in combat — a
             // turn-structure write on the resolved attacker, like
@@ -8183,6 +8197,9 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         TriggerCondition::Not { condition } => rw_trigger_condition(condition),
         TriggerCondition::EventTime { condition } => rw_trigger_condition(condition),
         TriggerCondition::AttackersDeclaredCount { .. } => RwProfile::empty(),
+        // CR 720.3b: a solved permanent stays solved until it leaves the
+        // battlefield, so no sibling's resolution can change this read.
+        TriggerCondition::SourceIsSolved => RwProfile::empty(),
         TriggerCondition::Descended
         | TriggerCondition::EchoDue
         | TriggerCondition::MinCoAttackers { .. }
@@ -9358,6 +9375,15 @@ mod tests {
             format!("{:?}", ability_rw_profile(&divided))
         );
     }
+    /// CR 603.3b + CR 720.3b: the solved gate of a Case's Solved triggered
+    /// ability must not make two copies' triggers order-dependent.
+    #[test]
+    fn solved_trigger_gate_is_order_inert() {
+        let gate = TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::SourceIsSolved),
+        };
+        assert!(trigger_condition_rw_profile(&gate).source_independent());
+    }
     fn cond(mut a: ResolvedAbility, c: AbilityCondition) -> ResolvedAbility {
         a.condition = Some(c);
         a
@@ -9441,6 +9467,7 @@ mod tests {
     }
     fn token(types: &[&str], count: QuantityExpr) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "t".into(),
             power: PtValue::Fixed(1),
@@ -11868,6 +11895,7 @@ mod tests {
     }
     fn search_own() -> Effect {
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: creature(),
             count: qfix(1),

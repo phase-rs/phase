@@ -9672,13 +9672,14 @@ fn filter_inner_for_object(
         // CR 608.2k: "the sacrificed/exiled/discarded <noun>" — the specific
         // untargeted object previously referred to by this ability. Resolve
         // through the documented `cost_paid_object → effect_context_object`
-        // ladder (mirroring `ObjectScope::CostPaidObject`'s P/T and mana-value
-        // arms in `game/quantity.rs`): slot 1 is the canonical cost-paid
-        // referent (activated/cast sacrifice-as-cost); slot 2 is an object a
-        // *Sacrifice effect* moved earlier in the SAME resolution (Descendants'
-        // Fury — "you may sacrifice one of them … shares a creature type with
-        // the sacrificed creature"), captured into `effect_context_object` by
-        // the chain resolver, never into `cost_paid_object`. Without the slot-2
+        // ladder (unlike `ObjectScope::CostPaidObject`'s P/T and mana-value arms
+        // in `game/quantity.rs`, it does not read `sacrificed_object`): slot 1 is
+        // the canonical cost-paid referent (activated/cast sacrifice-as-cost);
+        // slot 2 is an object a *Sacrifice effect* moved earlier in the SAME
+        // resolution (Descendants' Fury — "you may sacrifice one of them …
+        // shares a creature type with the sacrificed creature"), captured into
+        // `effect_context_object` by the chain resolver, never into
+        // `cost_paid_object`. Without the slot-2
         // fallback the `SharesQuality { reference: CostPaidObject }` reference
         // matched nothing and the reveal dug past the shared-type card.
         //
@@ -12839,12 +12840,18 @@ fn combat_relation_source_ref(
 /// triggered source is named by the identity its trigger captured — for a
 /// leaves-the-battlefield trigger, the incarnation that left (CR 603.10a). An
 /// activated ability carries no trigger identity, so it falls to the
-/// incarnation stamped onto it when it reached the stack
-/// (CR 113.7a's "last known information" for a source that has since left the
-/// zone it was expected to be in). Only when neither is available does this
-/// fall to the live object at the referenced id; an object that left and
-/// returned is a new object (CR 400.7) and finds nothing its predecessor
-/// recorded.
+/// incarnation captured at its announcement (CR 602.2a), before any cost that
+/// moves the source was paid (CR 601.2h): a source sacrificed to pay is still
+/// the object the ability names, read through its last known information
+/// (CR 608.2h + CR 113.7a). An ability with no announcement capture falls to
+/// the incarnation stamped onto it when it reached the stack. Only when none of
+/// these is available does this fall to the live object at the referenced id;
+/// an object that left and returned is a new object (CR 400.7) and finds
+/// nothing its predecessor recorded.
+///
+/// The announced-before-stamped precedence is the one
+/// `GameState::transient_effect_begins`, `GameState::transient_display_source`
+/// and `quantity::ability_source_incarnation_counters` use.
 pub(crate) fn ability_source_incarnation(
     state: &GameState,
     trigger_source: Option<&TriggerSourceContext>,
@@ -12858,7 +12865,10 @@ pub(crate) fn ability_source_incarnation(
         .or_else(|| {
             ability
                 .filter(|ability| ability.source_id == id)
-                .and_then(|ability| ability.source_ref(state))
+                .and_then(|ability| match ability.announced_source_incarnation {
+                    Some(incarnation) => Some(ObjectIncarnationRef::of(id, incarnation)),
+                    None => ability.source_ref(state),
+                })
         })
         .or_else(|| live_incarnation(state, id))
 }
@@ -12892,9 +12902,9 @@ fn announced_target_incarnation(
 /// incarnation pinned when it was chosen, so a member that left and returned is
 /// a new object whose blocks do not count (CR 400.7). `EventParentTarget`
 /// names the object the current trigger event binds to the `ParentTarget`
-/// anaphor (the narrowed blocked attacker), pinned to its live battlefield
-/// incarnation — a departed subject yields nothing (its sibling effect target
-/// is gone with it, so the count is moot).
+/// anaphor (the narrowed blocked attacker), pinned to the incarnation the event
+/// stamped, so a departed subject still answers from its last known pairings
+/// (CR 608.2h). An event with no stamp pins the live battlefield incarnation.
 /// CR 608.2c + CR 400.7: the seeded blocked-attacker binding for an
 /// `EventParentTarget` count, when the resolving ability carries one: the
 /// first object target plus its firing pin, validated against the live
@@ -12996,14 +13006,22 @@ fn combat_relation_subject_refs(
                 .current_trigger_event
                 .as_ref()
                 .and_then(|event| {
-                    crate::game::targeting::blocked_attacker_from_event(event, source.id)
-                })
-                .and_then(|id| {
-                    live_incarnation(state, id).filter(|_| {
-                        state
-                            .objects
-                            .get(&id)
-                            .is_some_and(|object| object.zone == Zone::Battlefield)
+                    let id = crate::game::targeting::blocked_attacker_from_event(event, source.id)?;
+                    // CR 608.2h + CR 400.7: the occurrence the event stamped, also
+                    // after it left; `current_block_pair_holds` then answers from
+                    // its last known pairings.
+                    crate::game::targeting::event_context_incarnation(
+                        &TargetFilter::TriggeringSource,
+                        event,
+                        id,
+                    )
+                    .or_else(|| {
+                        live_incarnation(state, id).filter(|_| {
+                            state
+                                .objects
+                                .get(&id)
+                                .is_some_and(|object| object.zone == Zone::Battlefield)
+                        })
                     })
                 })
                 .into_iter()
@@ -13109,8 +13127,9 @@ fn current_block_pair_holds(
 /// `candidate` incarnation with the filter source's incarnation in the
 /// direction `relation` names? The source resolves through the same authority
 /// as a combat-relation `Source` subject (trigger capture, then the ability's
-/// stamped source incarnation, then the live object), so a source that left and
-/// returned is a new object and finds nothing its predecessor crewed.
+/// announced source incarnation, then its stack-stamped one, then the live
+/// object), so a source that left and returned is a new object and finds
+/// nothing its predecessor crewed.
 fn matches_crew_relation(
     state: &GameState,
     candidate: ObjectIncarnationRef,
@@ -18540,6 +18559,7 @@ mod tests {
         );
         if let ProposedEvent::ZoneChange { enter_as_copy, .. } = &mut event {
             *enter_as_copy = Some(Box::new(crate::types::proposed_event::CopyTokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 values: Box::new(values),
@@ -24679,6 +24699,7 @@ mod tests {
                 target_player: None,
                 selection_constraint: crate::types::ability::SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![crate::types::zones::Zone::Library],
             },
             vec![TargetRef::Object(entered)],
@@ -29526,6 +29547,7 @@ mod tests {
             target_player: None,
             selection_constraint: crate::types::ability::SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![crate::types::zones::Zone::Library],
         };
         let json = serde_json::to_string(&search).unwrap();
@@ -32819,6 +32841,7 @@ mod tests {
         } = &mut event
         {
             *enter_as_copy = Some(Box::new(CopyTokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 values: Box::new(values),
@@ -35143,6 +35166,7 @@ mod entry_projection_tests {
                     Entrant::Printed => humans,
                     Entrant::Copy => {
                         *enter_as_copy = Some(Box::new(CopyTokenSpec {
+                            required_attack: None,
                             blocking_attacker: None,
                             blocking_choice: Default::default(),
                             values: Box::new(intrinsic_copiable_values(&state.objects[&copied])),

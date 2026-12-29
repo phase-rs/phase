@@ -1532,6 +1532,12 @@ pub(crate) fn parse_enchant_player_base(input: &str) -> OracleResult<'_, TargetF
 
 // --- from parser/oracle_keyword.rs ---
 
+/// Parse the dash between a keyword's count and its cost ("Awaken 3—{5}{W}"),
+/// typed as an em dash or in ASCII, with any spaces around it.
+pub fn parse_dash_separator(input: &str) -> OracleResult<'_, ()> {
+    value((), (space0, alt((tag("—"), tag("--"), tag("-"))), space0)).parse(input)
+}
+
 /// CR 702.167b: Build the typed materials filter for a Craft ability. A bare
 /// type/subtype in the materials clause matches *either* a permanent on the
 /// battlefield you control *or* a card in your graveyard you own (an exception
