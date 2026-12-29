@@ -10,35 +10,43 @@
 //!
 //! CR 122.1c: a shield counter replaces destruction "as the result of an effect",
 //! so the state-based destructions of CR 704.5g and CR 704.5h ignore it.
+//!
+//! Shield Broker stays on the confirmed-misparse list: "you don't control" lowers to
+//! opponents' creatures, so in team games a teammate's creature is not offered
+//! (CR 102.3, issue #12141). Every game here has two players.
 
-use crate::support::shared_card_db;
+use crate::support::{assert_complete, shared_card_db};
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::effects::deal_damage::DivisionDamage;
 use engine::game::engine::EngineError;
+use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
+use engine::game::printed_cards::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
+use engine::types::ability::{EffectKind, TargetRef};
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, TargetSelectionSlot, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, CastingVariant, TargetSelectionSlot, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+const SHIELD_BROKER: &str = "When this creature enters, put a shield counter on target noncommander creature you don't control. You gain control of that creature for as long as it has a shield counter on it. (If it would be dealt damage or destroyed, remove a shield counter from it instead.)";
+const BECOME_THE_PILOT: &str = "Enchant noncommander creature\nYou control enchanted creature.\nEnchanted creature gets +2/+2 and can't be blocked unless it's attacking its owner or a permanent its owner controls.";
 
 fn db() -> &'static CardDatabase {
     shared_card_db().expect("integration fixture")
 }
 
-/// P0's precombat main phase with mana for every spell a row casts in it.
-fn main_phase() -> GameScenario {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let mana = [
+/// Twelve mana of each color.
+fn plenty_of_mana() -> Vec<ManaUnit> {
+    [
         ManaType::White,
         ManaType::Blue,
         ManaType::Black,
@@ -48,8 +56,14 @@ fn main_phase() -> GameScenario {
     .into_iter()
     .flat_map(|color| std::iter::repeat_n(color, 12))
     .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
-    .collect();
-    scenario.with_mana_pool(P0, mana);
+    .collect()
+}
+
+/// P0's precombat main phase with mana for every spell a row casts in it.
+fn main_phase() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, plenty_of_mana());
     scenario
 }
 
@@ -75,19 +89,6 @@ fn designate_commander(runner: &mut GameRunner, id: ObjectId) {
         .is_commander = true;
 }
 
-fn assert_settled(runner: &GameRunner) {
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "expected priority, got {:?}",
-        runner.state().waiting_for
-    );
-    assert!(
-        runner.state().stack.is_empty(),
-        "expected an empty stack, got {:?}",
-        runner.stack_names()
-    );
-}
-
 /// Cast `spell` and resolve it with everything it triggers. A target prompt that
 /// `targets` cannot answer panics, so an empty slice also asserts "no prompt".
 fn cast(runner: &mut GameRunner, spell: ObjectId, targets: &[ObjectId]) -> Vec<GameEvent> {
@@ -97,7 +98,7 @@ fn cast(runner: &mut GameRunner, spell: ObjectId, targets: &[ObjectId]) -> Vec<G
         .resolve()
         .events()
         .to_vec();
-    assert_settled(runner);
+    assert_complete(runner.state());
     events
 }
 
@@ -234,34 +235,147 @@ fn objects(ids: &[ObjectId]) -> Vec<TargetRef> {
     sorted(ids.iter().copied().map(TargetRef::Object).collect())
 }
 
-/// Attack P1 with `attacker` alone and stop at the declare-attackers priority.
-fn attack(runner: &mut GameRunner, attacker: ObjectId) {
+/// Attack `defender` with `attacker` alone and stop at the declare-attackers priority.
+fn attack(runner: &mut GameRunner, attacker: ObjectId, defender: PlayerId) {
     runner.advance_to_combat();
     runner
-        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
-        .expect("the haste creature can attack");
-    assert_settled(runner);
+        .declare_attackers(&[(attacker, AttackTarget::Player(defender))])
+        .expect("the creature can attack");
+    assert_complete(runner.state());
     assert_eq!(runner.state().phase, Phase::DeclareAttackers);
     assert!(in_combat(runner, attacker), "reach: the creature attacks");
 }
 
-/// Pass from declare attackers to P1's block of `attacker` with `blocker`.
-fn block(runner: &mut GameRunner, blocker: ObjectId, attacker: ObjectId) {
+/// Pass from declare attackers to `defender`'s block of `attacker` with `blocker`.
+fn block(runner: &mut GameRunner, blocker: ObjectId, attacker: ObjectId, defender: PlayerId) {
     pass(runner);
     pass(runner);
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::DeclareBlockers { player: P1, .. }
+            WaitingFor::DeclareBlockers { player, .. } if player == defender
         ),
-        "expected P1's block declaration, got {:?}",
+        "expected {defender:?}'s block declaration, got {:?}",
         runner.state().waiting_for
     );
     runner
         .declare_blockers(&[(blocker, attacker)])
         .expect("the block is legal");
-    assert_settled(runner);
+    assert_complete(runner.state());
     assert!(in_combat(runner, blocker), "reach: the creature blocks");
+}
+
+/// Advance to `phase`, declaring no attackers on the way.
+fn advance_without_attacks(runner: &mut GameRunner, phase: Phase) {
+    runner.advance_to_phase(phase);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { .. }
+    ) {
+        runner
+            .declare_attackers(&[])
+            .expect("attacking is optional");
+        runner.advance_to_phase(phase);
+    }
+    assert_eq!(runner.state().phase, phase);
+}
+
+/// Advance from P0's turn to P1's precombat main phase and fund P1.
+fn advance_to_p1_main_phase(runner: &mut GameRunner) {
+    advance_without_attacks(runner, Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P1);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    assert_complete(runner.state());
+    for unit in plenty_of_mana() {
+        runner.state_mut().players[1].mana_pool.add(unit);
+    }
+}
+
+/// Cast Shield Broker, resolve it, and return the legal targets of the prompt its
+/// enters trigger gives `caster`.
+fn etb_prompt_targets(
+    runner: &mut GameRunner,
+    broker: ObjectId,
+    caster: PlayerId,
+) -> Vec<TargetRef> {
+    runner.cast(broker).commit();
+    pass(runner);
+    pass(runner);
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the enters trigger's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, caster);
+    sole_slot_targets(target_slots)
+}
+
+/// Start casting P0's Aura and return the legal targets of its prompt.
+fn aura_prompt_targets(runner: &mut GameRunner, aura: ObjectId) -> Vec<TargetRef> {
+    let action = cast_action(runner, aura);
+    runner.act(action).expect("the Aura can be cast");
+    let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the Aura's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    sole_slot_targets(target_slots)
+}
+
+/// Answer the open target prompt with `target` and resolve the stack.
+fn choose(runner: &mut GameRunner, target: ObjectId) {
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .unwrap();
+    runner.advance_until_stack_empty();
+    assert_complete(runner.state());
+}
+
+/// CR 702.140c: cast `spell` for its mutate cost and merge it with `host`, which
+/// stays the same object and lists both components, topmost first.
+fn mutate(runner: &mut GameRunner, spell: ObjectId, host: ObjectId, side: MergeSide) {
+    runner
+        .cast(spell)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(host)
+        .commit();
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::MutateMergeChoice { player: P0, .. }
+        ),
+        "expected the over-or-under choice, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseMutateMergeSide { side })
+        .unwrap();
+    runner.advance_until_stack_empty();
+    assert_complete(runner.state());
+    let components = match side {
+        MergeSide::Top => [spell, host],
+        MergeSide::Bottom => [host, spell],
+    };
+    assert_eq!(runner.state().objects[&host].merged_components, components);
 }
 
 /// "Broker ETB" onto P1's only creature: cast Shield Broker, resolve its trigger.
@@ -290,30 +404,11 @@ fn etb_offers_only_noncommander_creatures_you_dont_control() {
     let mut runner = s.build();
     designate_commander(&mut runner, caelorna);
 
-    let mut commit = runner.cast(broker).commit();
-    commit.act(GameAction::PassPriority).unwrap();
-    commit.act(GameAction::PassPriority).unwrap();
-    let WaitingFor::TriggerTargetSelection {
-        player,
-        target_slots,
-        ..
-    } = &runner.state().waiting_for
-    else {
-        panic!(
-            "expected the enters trigger's target prompt, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(*player, P0);
-    assert_eq!(sole_slot_targets(target_slots), objects(&[cub, grizzly]));
-
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(cub)),
-        })
-        .unwrap();
-    runner.advance_until_stack_empty();
-    assert_settled(&runner);
+    assert_eq!(
+        etb_prompt_targets(&mut runner, broker, P0),
+        objects(&[cub, grizzly])
+    );
+    choose(&mut runner, cub);
     assert_held(&runner, cub, 1, P0);
     for bystander in [grizzly, caelorna, amulet] {
         assert_held(&runner, bystander, 0, P1);
@@ -321,6 +416,28 @@ fn etb_offers_only_noncommander_creatures_you_dont_control() {
     for own in [cadet, broker] {
         assert_held(&runner, own, 0, P0);
     }
+}
+
+/// T1b. The target restriction as parsed from the printed text, not from the card
+/// fixture: Caelorna violates only "noncommander", Eager Cadet only "you don't control".
+#[test]
+fn etb_target_restriction_parses_from_oracle_text() {
+    let mut s = main_phase();
+    let cub = permanent(&mut s, P1, "Bear Cub");
+    let grizzly = permanent(&mut s, P1, "Alpine Grizzly");
+    let caelorna = permanent(&mut s, P1, "Caelorna, Coral Tyrant");
+    permanent(&mut s, P0, "Eager Cadet");
+    let broker = s
+        .add_creature_to_hand_from_oracle(P0, "Shield Broker", 3, 4, SHIELD_BROKER)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{U}{U}"))
+        .id();
+    let mut runner = s.build();
+    designate_commander(&mut runner, caelorna);
+
+    assert_eq!(
+        etb_prompt_targets(&mut runner, broker, P0),
+        objects(&[cub, grizzly])
+    );
 }
 
 /// T2. One legal creature beside an opposing commander: it is targeted without a
@@ -420,7 +537,7 @@ fn target_made_illegal_before_resolution_is_unaffected() {
 
     pass(&mut runner);
     pass(&mut runner);
-    assert_settled(&runner);
+    assert_complete(runner.state());
     assert!(runner.state().objects[&beast].has_keyword(&Keyword::Hexproof));
     assert_held(&runner, beast, 0, P1);
     assert_held(&runner, broker, 0, P0);
@@ -610,7 +727,7 @@ fn a_shielded_creature_can_be_sacrificed() {
     runner
         .act(GameAction::SelectCards { cards: vec![] })
         .unwrap();
-    assert_settled(&runner);
+    assert_complete(runner.state());
     assert_eq!(runner.state().players[0].library.len(), 2);
     assert_eq!(runner.state().players[0].library[1], top);
     assert_held(&runner, seer, 0, P0);
@@ -726,8 +843,8 @@ fn first_strike_damage_removes_the_stolen_attacker_from_combat() {
     assert_held(&runner, bugbear, 1, P0);
     assert_held(&runner, zealot, 0, P1);
 
-    attack(&mut runner, bugbear);
-    block(&mut runner, zealot, bugbear);
+    attack(&mut runner, bugbear, P1);
+    block(&mut runner, zealot, bugbear, P1);
     let mut events = pass(&mut runner);
     events.extend(pass(&mut runner));
     assert_eq!(shield_removals(&events, bugbear), vec![1]);
@@ -755,11 +872,11 @@ fn removing_the_shield_in_declare_attackers_stops_the_attack() {
         let broker = in_hand(&mut s, P0, "Shield Broker");
         let mut runner = s.build();
         steal(&mut runner, broker, bugbear);
-        attack(&mut runner, bugbear);
+        attack(&mut runner, bugbear, P1);
 
         if hexmage_acts {
             runner.activate(hexmage, 0).target_object(bugbear).resolve();
-            assert_settled(&runner);
+            assert_complete(runner.state());
             assert!(in_graveyard_of(&runner, hexmage, P0));
             assert_eq!(runner.state().phase, Phase::DeclareAttackers);
             assert_held(&runner, bugbear, 0, P1);
@@ -782,6 +899,47 @@ fn removing_the_shield_in_declare_attackers_stops_the_attack() {
     }
 }
 
+/// T6c. CR 506.4 + CR 510.1c: the same ruling for a stolen blocker. Fencing Ace's
+/// first-strike damage spends the shield, so the Beast leaves combat before it would
+/// deal its 3 damage. The Ace stays blocked (CR 509.1h), so its regular damage hits
+/// nobody.
+#[test]
+fn first_strike_damage_removes_the_stolen_blocker_from_combat() {
+    let mut s = main_phase();
+    let beast = permanent(&mut s, P1, "Axebane Beast");
+    let ace = permanent(&mut s, P1, "Fencing Ace");
+    in_library(&mut s, P1, "Bear Cub");
+    let broker = in_hand(&mut s, P0, "Shield Broker");
+    let mut runner = s.build();
+    cast(&mut runner, broker, &[beast]);
+    assert_held(&runner, beast, 1, P0);
+    assert_eq!(power_toughness(&runner, beast), (3, 4));
+
+    advance_to_p1_main_phase(&mut runner);
+    attack(&mut runner, ace, P0);
+    block(&mut runner, beast, ace, P0);
+    let mut events = pass(&mut runner);
+    events.extend(pass(&mut runner));
+    assert_eq!(shield_removals(&events, beast), vec![1]);
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
+    assert_held(&runner, beast, 0, P1);
+    assert!(!in_combat(&runner, beast));
+    assert!(in_combat(&runner, ace));
+    let combat = runner.state().combat.as_ref().unwrap();
+    assert!(combat.attackers[0].blocked, "the Ace stays blocked");
+
+    let end = runner.combat_damage();
+    assert!(matches!(
+        runner.state().phase,
+        Phase::EndCombat | Phase::PostCombatMain
+    ));
+    assert_eq!(end.life_delta(P0), 0);
+    assert_held(&runner, ace, 0, P1);
+    assert_eq!(damage(&runner, ace), 0);
+    assert_held(&runner, beast, 0, P1);
+    assert_eq!(damage(&runner, beast), 0);
+}
+
 /// T7. CR 510.2: with no first strike the damage is simultaneous, so the stolen
 /// attacker's damage is dealt although its shield is spent in the same event.
 #[test]
@@ -794,8 +952,8 @@ fn simultaneous_combat_damage_is_still_dealt() {
     cast(&mut runner, broker, &[bugbear]);
     assert_held(&runner, bugbear, 1, P0);
 
-    attack(&mut runner, bugbear);
-    block(&mut runner, cadet, bugbear);
+    attack(&mut runner, bugbear, P1);
+    block(&mut runner, cadet, bugbear, P1);
     let events = runner.combat_damage().events().to_vec();
     assert_eq!(shield_removals(&events, bugbear), vec![1]);
     assert!(in_graveyard_of(&runner, cadet, P1));
@@ -836,7 +994,7 @@ fn lethal_marked_damage_destroys_a_shielded_creature_at_once() {
             "Grim Haruspex sees the Beast die (stolen: {stolen})"
         );
         assert_eq!(shield_removals(outcome.events(), beast), Vec::<u32>::new());
-        assert_settled(&runner);
+        assert_complete(runner.state());
         assert!(runner.state().players[0].hand.contains(&drawn));
         assert!(in_graveyard_of(&runner, beast, owner));
         assert!(in_graveyard_of(&runner, haruspex, P0));
@@ -895,6 +1053,37 @@ fn unpreventable_lethal_damage_spends_one_shield_and_kills() {
     assert_held(&runner, broker, 0, P0);
 }
 
+/// T11d. CR 122.1c + CR 704.5g: the damage forecast agrees with the game. Shock's 2
+/// damage is a lethal share for a shielded Bear Cub only under Leyline of Punishment.
+#[test]
+fn damage_forecast_reads_a_shielded_creature_as_the_game_does() {
+    for unpreventable in [true, false] {
+        let mut s = main_phase();
+        if unpreventable {
+            permanent(&mut s, P0, "Leyline of Punishment");
+        }
+        let cub = permanent(&mut s, P1, "Bear Cub");
+        let broker = in_hand(&mut s, P0, "Shield Broker");
+        let shock = in_hand(&mut s, P0, "Shock");
+        let mut runner = s.build();
+        steal(&mut runner, broker, cub);
+
+        assert_eq!(
+            DivisionDamage::from_source(runner.state(), shock)
+                .lethal_share(&TargetRef::Object(cub), 2),
+            unpreventable.then_some(2)
+        );
+
+        let events = cast(&mut runner, shock, &[cub]);
+        assert_eq!(shield_removals(&events, cub), vec![1]);
+        if unpreventable {
+            assert!(in_graveyard_of(&runner, cub, P1));
+        } else {
+            assert_held(&runner, cub, 0, P1);
+        }
+    }
+}
+
 /// T12. CR 704.5h: one unpreventable deathtouch damage destroys the toughness-3
 /// Bugbear through its second shield counter.
 #[test]
@@ -912,8 +1101,8 @@ fn unpreventable_deathtouch_damage_kills_through_a_second_shield() {
     assert_held(&runner, bugbear, 2, P0);
     assert_held(&runner, rats, 0, P1);
 
-    attack(&mut runner, bugbear);
-    block(&mut runner, rats, bugbear);
+    attack(&mut runner, bugbear, P1);
+    block(&mut runner, rats, bugbear, P1);
     let events = runner.combat_damage().events().to_vec();
     assert_eq!(shield_removals(&events, bugbear), vec![1]);
     assert!(in_graveyard_of(&runner, bugbear, P1));
@@ -1021,32 +1210,11 @@ fn become_the_pilot_offers_only_noncommander_creatures() {
     let mut runner = s.build();
     designate_commander(&mut runner, caelorna);
 
-    let action = cast_action(&runner, pilot);
-    runner.act(action).expect("Become the Pilot can be cast");
-    let WaitingFor::TargetSelection {
-        player,
-        target_slots,
-        ..
-    } = &runner.state().waiting_for
-    else {
-        panic!(
-            "expected the Aura's target prompt, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(*player, P0);
     assert_eq!(
-        sole_slot_targets(target_slots),
+        aura_prompt_targets(&mut runner, pilot),
         objects(&[cub, grizzly, cadet])
     );
-
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(cub)),
-        })
-        .unwrap();
-    runner.advance_until_stack_empty();
-    assert_settled(&runner);
+    choose(&mut runner, cub);
     assert_held(&runner, pilot, 0, P0);
     assert_eq!(attached_to(&runner, pilot), Some(cub));
     assert_held(&runner, cub, 0, P0);
@@ -1087,6 +1255,306 @@ fn become_the_pilot_needs_a_noncommander_creature() {
     );
     assert!(runner.state().players[0].hand.contains(&pilot));
     assert_eq!(runner.state().players[0].mana_pool, pool);
-    assert_settled(&runner);
+    assert_complete(runner.state());
     assert_held(&runner, caelorna, 0, P1);
+}
+
+/// T9b. Become the Pilot's "Enchant noncommander creature" as parsed from the printed
+/// text, not from the card fixture.
+#[test]
+fn become_the_pilot_enchant_restriction_parses_from_oracle_text() {
+    let mut s = main_phase();
+    let cub = permanent(&mut s, P1, "Bear Cub");
+    let caelorna = permanent(&mut s, P1, "Caelorna, Coral Tyrant");
+    let cadet = permanent(&mut s, P0, "Eager Cadet");
+    let pilot = s
+        .add_spell_to_hand(P0, "Become the Pilot", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{U}{U}"))
+        .from_oracle_text_with_keywords(&["Enchant"], BECOME_THE_PILOT)
+        .id();
+    let mut runner = s.build();
+    designate_commander(&mut runner, caelorna);
+
+    assert_eq!(
+        aura_prompt_targets(&mut runner, pilot),
+        objects(&[cub, cadet])
+    );
+}
+
+/// T10b. CR 608.3b + CR 702.11b: the enchant target gains hexproof with Become the Pilot
+/// on the stack, so the Aura goes to its owner's graveyard and control does not change.
+/// Reach: the Aura spell targets the Beast before the response.
+#[test]
+fn become_the_pilot_with_an_illegal_target_goes_to_the_graveyard() {
+    let mut s = main_phase();
+    s.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])],
+    );
+    let beast = permanent(&mut s, P1, "Axebane Beast");
+    let pilot = in_hand(&mut s, P0, "Become the Pilot");
+    let defense = in_hand(&mut s, P1, "Blossoming Defense");
+    let mut runner = s.build();
+
+    runner.cast(pilot).commit();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(
+        runner.state().stack[0]
+            .ability()
+            .expect("the Aura spell")
+            .targets,
+        vec![TargetRef::Object(beast)]
+    );
+    pass(&mut runner);
+    runner.cast(defense).target_object(beast).commit();
+    assert_eq!(runner.state().stack.len(), 2);
+    pass(&mut runner);
+    pass(&mut runner);
+    assert_eq!(runner.state().stack.len(), 1, "the Aura is still waiting");
+    assert!(runner.state().objects[&beast].has_keyword(&Keyword::Hexproof));
+
+    pass(&mut runner);
+    pass(&mut runner);
+    assert_complete(runner.state());
+    assert!(in_graveyard_of(&runner, pilot, P0));
+    assert_eq!(attached_to(&runner, pilot), None);
+    assert_held(&runner, beast, 0, P1);
+    // Blossoming Defense's +2/+2 without Become the Pilot's.
+    assert_eq!(power_toughness(&runner, beast), (5, 6));
+}
+
+// ---------------------------------------------------------------------------
+// A merged or melded permanent with a commander component is a commander
+// ---------------------------------------------------------------------------
+
+/// T24. CR 903.3c: P0's merged permanent is a commander whichever component is the
+/// commander card and whichever is on top, so P1's Shield Broker can't target it. The
+/// arms without a commander are the same boards and can: Shield Broker takes it.
+#[test]
+fn a_permanent_merged_with_a_commander_is_not_a_noncommander_creature() {
+    const OTRIMI: &str = "Otrimi, the Ever-Playful";
+    for (host, spell, side, commander) in [
+        ("Bear Cub", OTRIMI, MergeSide::Top, Some(OTRIMI)),
+        ("Bear Cub", OTRIMI, MergeSide::Bottom, Some(OTRIMI)),
+        ("Bear Cub", OTRIMI, MergeSide::Top, None),
+        (OTRIMI, "Gemrazer", MergeSide::Top, Some(OTRIMI)),
+        (OTRIMI, "Gemrazer", MergeSide::Top, None),
+    ] {
+        let mut s = main_phase();
+        let pile = permanent(&mut s, P0, host);
+        let cadet = permanent(&mut s, P0, "Eager Cadet");
+        let grizzly = permanent(&mut s, P0, "Alpine Grizzly");
+        let merging = in_hand(&mut s, P0, spell);
+        in_library(&mut s, P1, "Bear Cub");
+        let broker = in_hand(&mut s, P1, "Shield Broker");
+        let mut runner = s.build();
+        if let Some(commander) = commander {
+            let card = if commander == host { pile } else { merging };
+            designate_commander(&mut runner, card);
+        }
+        mutate(&mut runner, merging, pile, side);
+
+        advance_to_p1_main_phase(&mut runner);
+        let mut legal = vec![cadet, grizzly];
+        if commander.is_none() {
+            legal.push(pile);
+        }
+        assert_eq!(
+            etb_prompt_targets(&mut runner, broker, P1),
+            objects(&legal),
+            "{spell} {side:?} on {host}, commander: {commander:?}"
+        );
+        if commander.is_none() {
+            choose(&mut runner, pile);
+            assert_held(&runner, pile, 1, P1);
+        } else {
+            choose(&mut runner, cadet);
+            assert_held(&runner, cadet, 1, P1);
+            assert_held(&runner, pile, 0, P0);
+        }
+    }
+}
+
+/// T25. CR 704.5m + CR 903.3c: when a commander mutates onto the creature Become the
+/// Pilot enchants, the Aura is attached to an illegal object and goes to the graveyard.
+/// The arm without a commander keeps the Aura.
+#[test]
+fn become_the_pilot_falls_off_when_a_commander_merges_with_its_host() {
+    for is_commander in [true, false] {
+        let mut s = main_phase();
+        let cub = permanent(&mut s, P0, "Bear Cub");
+        let pilot = in_hand(&mut s, P0, "Become the Pilot");
+        let otrimi = in_hand(&mut s, P0, "Otrimi, the Ever-Playful");
+        let mut runner = s.build();
+        if is_commander {
+            designate_commander(&mut runner, otrimi);
+        }
+        cast(&mut runner, pilot, &[]);
+        assert_eq!(attached_to(&runner, pilot), Some(cub));
+        assert_eq!(power_toughness(&runner, cub), (4, 4));
+
+        mutate(&mut runner, otrimi, cub, MergeSide::Top);
+        if is_commander {
+            assert!(in_graveyard_of(&runner, pilot, P0));
+            assert_eq!(attached_to(&runner, pilot), None);
+            assert_eq!(power_toughness(&runner, cub), (6, 6));
+        } else {
+            assert_held(&runner, pilot, 0, P0);
+            assert_eq!(attached_to(&runner, pilot), Some(cub));
+            assert_eq!(power_toughness(&runner, cub), (8, 8));
+        }
+        assert_held(&runner, cub, 0, P0);
+    }
+}
+
+/// T26. CR 903.3b: Brisela is a commander when either card of the meld pair is, although
+/// Gisela's object represents the melded permanent. The arm without a commander is the
+/// same board, and Shield Broker takes Brisela.
+#[test]
+fn a_permanent_melded_with_a_commander_is_not_a_noncommander_creature() {
+    const GISELA: &str = "Gisela, the Broken Blade";
+    const BRUNA: &str = "Bruna, the Fading Light";
+    for commander in [Some(BRUNA), Some(GISELA), None] {
+        let mut s = main_phase();
+        let gisela = permanent(&mut s, P0, GISELA);
+        let bruna = permanent(&mut s, P0, BRUNA);
+        let cadet = permanent(&mut s, P0, "Eager Cadet");
+        let grizzly = permanent(&mut s, P0, "Alpine Grizzly");
+        in_library(&mut s, P1, "Bear Cub");
+        let broker = in_hand(&mut s, P1, "Shield Broker");
+        let mut runner = s.build();
+        rehydrate_game_from_card_db(runner.state_mut(), db());
+        if let Some(commander) = commander {
+            let card = if commander == BRUNA { bruna } else { gisela };
+            designate_commander(&mut runner, card);
+        }
+
+        advance_without_attacks(&mut runner, Phase::End);
+        runner.advance_until_stack_empty();
+        assert_complete(runner.state());
+        let brisela = &runner.state().objects[&gisela];
+        assert_eq!(brisela.name, "Brisela, Voice of Nightmares");
+        assert_eq!(brisela.merged_components, [gisela, bruna]);
+
+        advance_to_p1_main_phase(&mut runner);
+        let mut legal = vec![cadet, grizzly];
+        if commander.is_none() {
+            legal.push(gisela);
+        }
+        assert_eq!(
+            etb_prompt_targets(&mut runner, broker, P1),
+            objects(&legal),
+            "commander: {commander:?}"
+        );
+        if commander.is_none() {
+            choose(&mut runner, gisela);
+            assert_held(&runner, gisela, 1, P1);
+        } else {
+            choose(&mut runner, cadet);
+            assert_held(&runner, cadet, 1, P1);
+            assert_held(&runner, gisela, 0, P0);
+        }
+    }
+}
+
+/// T27. CR 508.1a + CR 903.3c: the attack declaration remembers that a merged permanent
+/// is a commander. Neriv, Crackling Vanguard: "During any turn you attacked with a
+/// commander, you may play those cards." Neriv itself is no commander here; the arm
+/// where Otrimi is none exiles the same card and can't cast it.
+#[test]
+fn attacking_with_a_permanent_merged_with_a_commander_counts_as_a_commander() {
+    for is_commander in [true, false] {
+        let mut s = main_phase();
+        let neriv = permanent(&mut s, P0, "Neriv, Crackling Vanguard");
+        let cub = permanent(&mut s, P0, "Bear Cub");
+        let mountain = s.add_basic_land(P0, ManaColor::Red);
+        let otrimi = in_hand(&mut s, P0, "Otrimi, the Ever-Playful");
+        let alarm = in_hand(&mut s, P0, "Raise the Alarm");
+        let shock = in_library(&mut s, P0, "Shock");
+        let mut runner = s.build();
+        if is_commander {
+            designate_commander(&mut runner, otrimi);
+        }
+        cast(&mut runner, alarm, &[]);
+        mutate(&mut runner, otrimi, cub, MergeSide::Top);
+
+        runner.advance_to_combat();
+        let at_p1 = AttackTarget::Player(P1);
+        runner
+            .declare_attackers(&[(neriv, at_p1), (cub, at_p1)])
+            .expect("both creatures can attack");
+        runner.advance_until_stack_empty();
+        assert_complete(runner.state());
+        assert_eq!(zone(&runner, shock), Zone::Exile, "one token name");
+        assert_eq!(
+            runner.state().objects[&shock].casting_permissions.len(),
+            1,
+            "reach: the exiled card carries Neriv's permission"
+        );
+        assert!(!runner.state().objects[&mountain].tapped);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+
+        if is_commander {
+            let outcome = runner.cast(shock).target_player(P1).resolve();
+            assert_eq!(outcome.life_delta(P1), -2);
+            assert_complete(runner.state());
+            assert!(in_graveyard_of(&runner, shock, P0));
+        } else {
+            let action = cast_action(&runner, shock);
+            let result = runner.act(action);
+            assert!(
+                matches!(&result, Err(EngineError::InvalidAction(reason))
+                    if reason == "Card is not in a castable zone"),
+                "got {result:?}"
+            );
+            assert_eq!(zone(&runner, shock), Zone::Exile);
+        }
+    }
+}
+
+/// T28. CR 701.50a + CR 903.3c: the snapshot of a conniving merged permanent records that
+/// it is a commander. No printed card asks for it, so this reads the event itself.
+#[test]
+fn the_connive_snapshot_of_a_merged_commander_is_a_commander() {
+    for is_commander in [true, false] {
+        let mut s = main_phase();
+        s.add_basic_land(P0, ManaColor::Black);
+        let vault = permanent(&mut s, P0, "Spymaster's Vault");
+        let cub = permanent(&mut s, P0, "Bear Cub");
+        let cadet = permanent(&mut s, P0, "Eager Cadet");
+        let otrimi = in_hand(&mut s, P0, "Otrimi, the Ever-Playful");
+        let shock = in_hand(&mut s, P0, "Shock");
+        let drawn = in_library(&mut s, P0, "Alpine Grizzly");
+        let mut runner = s.build();
+        if is_commander {
+            designate_commander(&mut runner, otrimi);
+        }
+        mutate(&mut runner, otrimi, cub, MergeSide::Top);
+        // One creature died this turn, so the merged permanent connives 1.
+        cast(&mut runner, shock, &[cadet]);
+        assert!(in_graveyard_of(&runner, cadet, P0));
+
+        let outcome = runner.activate(vault, 1).target_object(cub).resolve();
+        let recorded: Vec<bool> = outcome
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::EffectResolved {
+                    kind: EffectKind::Connive,
+                    subject: Some(subject),
+                    ..
+                } if subject.identity.object_id == cub => Some(subject.is_commander),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(recorded, [is_commander]);
+        assert_complete(runner.state());
+        assert!(in_graveyard_of(&runner, drawn, P0));
+        assert_eq!(power_toughness(&runner, cub), (7, 7));
+    }
 }

@@ -51732,7 +51732,7 @@ impl GameState {
                 mana_value: object.effective_mana_value(),
                 counters: (object.counters(Reader::Bookkeeping).clone()).into(),
                 is_token: object.is_token,
-                is_commander: object.is_commander,
+                is_commander: object.is_commander_with_components(&self.objects),
                 tapped: object.tapped,
                 face_down: object.face_down,
                 // CR 701.27h: whether the subject was a transformed permanent when observed

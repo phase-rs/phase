@@ -31,6 +31,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::{CardId, ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, PartnerType};
 use crate::types::mana::{ColoredManaCount, ManaColor, ManaCost, ManaPip, ManaType};
+use crate::types::object_map::ObjectMap;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CopiedFaceUp;
 use crate::types::stickers::AppliedSticker;
@@ -3765,6 +3766,18 @@ impl GameObject {
         self.signature_spell = Some(SignatureSpellState {});
     }
 
+    /// CR 903.3: whether this object is a commander. The designation belongs to a card, so
+    /// a melded permanent (CR 903.3b) or merged permanent (CR 903.3c) is one when any
+    /// component is. `is_commander` holds only this object's own card's designation.
+    pub(crate) fn is_commander_with_components(&self, objects: &ObjectMap) -> bool {
+        self.is_commander
+            || self.merged_components.iter().any(|id| {
+                objects
+                    .get(id)
+                    .is_some_and(|component| component.is_commander)
+            })
+    }
+
     /// CR 903 + Oathbreaker RC: command-zone cards that use commander tax and
     /// zone-return handling.
     pub fn uses_command_zone_rules(&self) -> bool {
@@ -4647,6 +4660,9 @@ impl GameObject {
     /// CR 508.1a: Capture the public characteristics of a creature when it is
     /// declared as an attacker, so later "attacked with <quality> this turn"
     /// queries do not depend on the attacker still existing.
+    ///
+    /// `is_commander` is this object's own designation; the declaration in `combat`
+    /// widens it with [`Self::is_commander_with_components`].
     pub fn snapshot_for_attack_declaration(&self, object_id: ObjectId) -> AttackDeclarationRecord {
         AttackDeclarationRecord {
             object_id,

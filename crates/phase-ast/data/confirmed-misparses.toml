@@ -1525,6 +1525,8 @@ face = [
   { key = "shay cormac", class = "missing_effect", clauses = ["{1}: Permanents your opponents control lose hexproof, indestructible, protection, shroud, and ward until end of turn."] },
   { key = "shellshock", class = "wrong_player", clauses = ["For each opponent, choose up to one target creature that player controls."] },
   { key = "sheoldred's terror", class = "dropped_qualifier", clauses = ["Destroy target creature not originally printed in an Argentum expansion."] },
+  # The "noncommander" clause parses and works; the hold is only for "you don't control", which lowers to opponents' creatures, so in team games a teammate's creature is not offered (CR 102.3, issue #12141).
+  { key = "shield broker", class = "target_wrong", clauses = ["When this creature enters, put a shield counter on target noncommander creature you don't control."] },
   { key = "shield of kaldra", class = "wrong_object", clauses = ["Equipment named Sword of Kaldra, Shield of Kaldra, and Helm of Kaldra have indestructible."] },
   { key = "shieldmage advocate", class = "dropped_qualifier", clauses = ["Prevent all damage that would be dealt to any target this turn by a source of your choice."] },
   { key = "shields of velis vel", class = "extra_effect", clauses = ["Creatures target player controls get +0/+1 and gain all creature types until end of turn."] },
