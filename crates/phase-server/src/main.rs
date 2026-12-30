@@ -42337,7 +42337,7 @@ mod issue_4548_full_create_tests {
     const UNLAPSING_FULL_GRACE: Duration = Duration::from_secs(600);
 
     /// Makes the seat due for Full expiry without waiting out the margin.
-    async fn lapse_full_seat(app: &AppState, game: &str, player: PlayerId) {
+    pub(super) async fn lapse_full_seat(app: &AppState, game: &str, player: PlayerId) {
         app.sessions.lock().await.reconnect.record_disconnect(
             game,
             player,
@@ -42993,17 +42993,49 @@ mod issue_4548_full_create_tests {
             let present = seat_index(&pod, forfeit.players[1]);
             attach_match(&mut pod, present).await;
             lapse_full_seat(&app, &forfeit_game, PlayerId(0)).await;
-            lapse_full_seat(&app, &absent_game, PlayerId(0)).await;
             let pending = saved_pairing_json(&app, &code, &absent.match_id);
-            let as_of = Instant::now();
-            let deadline = as_of - Duration::from_secs(1);
-            app.sessions.lock().await.reconnect.record_unattached(
-                &absent_game,
-                PlayerId(1),
-                Duration::ZERO,
-                deadline,
-            );
-            full_grace_sweep_with_clock(&app, || as_of).await;
+            let deadline = Instant::now() - Duration::from_secs(1);
+            let before = deadline - Duration::from_secs(1);
+            let clock = std::cell::Cell::new(before);
+            {
+                let mut games = app.sessions.lock().await;
+                for (seat, lapses_at) in [
+                    (
+                        PlayerId(0),
+                        before - FULL_EXPIRY_MARGIN - Duration::from_secs(1),
+                    ),
+                    (PlayerId(1), deadline),
+                ] {
+                    games.reconnect.record_unattached(
+                        &absent_game,
+                        seat,
+                        Duration::ZERO,
+                        lapses_at,
+                    );
+                }
+            }
+
+            // Let the tick observe the absences, then park its decision on
+            // the registry while seat 1 crosses into its dispatch margin.
+            let draft = app.draft_sessions.lock().await;
+            let sweep = full_grace_sweep_with_clock(&app, || clock.get());
+            let mut tick = std::pin::pin!(tokio::task::unconstrained(sweep));
+            let first =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(tick.as_mut().poll(cx))).await;
+            assert!(first.is_pending(), "the tick is waiting for draft rules");
+            let registry = app
+                .sessions
+                .try_lock()
+                .expect("observation released the registry");
+            drop(draft);
+            let second =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(tick.as_mut().poll(cx))).await;
+            assert!(second.is_pending(), "the tick is waiting for the registry");
+            assert!(app.draft_sessions.try_lock().is_ok(), "the rules were read");
+            clock.set(deadline + Duration::from_secs(1));
+            drop(registry);
+            tick.await;
+
             assert_eq!(saved_pairing_json(&app, &code, &absent.match_id), pending);
             assert!(app
                 .game_db
@@ -43041,6 +43073,9 @@ mod issue_4548_full_create_tests {
                 pod_status(&app, &code).await,
                 draft_core::types::DraftStatus::RoundComplete
             );
+            let settled = saved_row(&app, &code);
+            full_grace_sweep_with_clock(&app, || deadline + FULL_EXPIRY_MARGIN).await;
+            assert_eq!(saved_row(&app, &code), settled, "settled once");
         })
         .await;
     }
@@ -47423,8 +47458,9 @@ mod issue_4548_full_create_tests {
 #[cfg(test)]
 mod game_submission_tests {
     use super::issue_4548_full_create_tests::{
-        recv_server_message, send_test_message, spawn_fenced_full_mode_server_with_db,
-        spawn_full_mode_server, spawn_full_mode_server_with_db, test_client_hello,
+        lapse_full_seat, recv_server_message, send_test_message,
+        spawn_fenced_full_mode_server_with_db, spawn_full_mode_server,
+        spawn_full_mode_server_with_db, test_client_hello,
     };
     use super::*;
     use engine::game::interaction::MAX_INTERACTION_STRING_LEN;
@@ -52735,16 +52771,6 @@ mod game_submission_tests {
         }
     }
 
-    /// Lapses game player 1's Full grace in `game` now.
-    async fn lapse_second_seat(app: &AppState, game: &str) {
-        app.sessions.lock().await.reconnect.record_disconnect(
-            game,
-            PlayerId(1),
-            Duration::ZERO,
-            Instant::now() - Duration::from_secs(1),
-        );
-    }
-
     /// A hosted tournament match conceded whose terminal commits but whose
     /// delivery read-back then fails is reported to the tournament with the
     /// conceded result, its binding released, and the game leaves the
@@ -52945,7 +52971,7 @@ mod game_submission_tests {
                 "reach: nothing handed over"
             );
             assert_eq!(outcome, None);
-            lapse_second_seat(&app, &game).await;
+            lapse_full_seat(&app, &game, PlayerId(1)).await;
             hosted_grace_sweep(&app).await;
 
             // Reach: the store still holds the earlier attempt's terminal, so
@@ -53096,7 +53122,7 @@ mod game_submission_tests {
                 }
             }
             InactiveLifetimeRoute::GraceSweep => {
-                lapse_second_seat(app, game).await;
+                lapse_full_seat(app, game, PlayerId(1)).await;
                 hosted_grace_sweep(app).await;
                 return None;
             }
@@ -53509,7 +53535,7 @@ mod game_submission_tests {
             let (mut socket, pairing_id, game, key) =
                 hosted_game_with_its_first_seat(&url, &app, code, &deck).await;
             leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Retired);
-            lapse_second_seat(&app, &game).await;
+            lapse_full_seat(&app, &game, PlayerId(1)).await;
 
             send_test_message(&mut socket, &ClientMessage::ConcedeMatch, false).await;
             let frames = frames_until_error(&mut socket).await;
@@ -53550,7 +53576,7 @@ mod game_submission_tests {
                 hosted_game_with_its_first_seat(&url, &app, code, &deck).await;
             no_save_pending(&app).await;
             leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Deleted);
-            lapse_second_seat(&app, &game).await;
+            lapse_full_seat(&app, &game, PlayerId(1)).await;
 
             let held = lock_session(&app.sessions, &game).await.unwrap();
             hosted_grace_sweep(&app).await;
@@ -53625,7 +53651,7 @@ mod game_submission_tests {
                 "reach: a save waits on I/O admission"
             );
             leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Deleted);
-            lapse_second_seat(&app, &game).await;
+            lapse_full_seat(&app, &game, PlayerId(1)).await;
             hosted_grace_sweeps_until_retired(&app, &game).await;
             assert!(!app.sessions.lock().await.contains_game(&game));
             assert_eq!(
@@ -53682,7 +53708,7 @@ mod game_submission_tests {
                 .await
                 .expect("reach: the save is in serialization before the sweep");
 
-            lapse_second_seat(&app, &game).await;
+            lapse_full_seat(&app, &game, PlayerId(1)).await;
             hosted_grace_sweep(&app).await;
             assert!(!app.sessions.lock().await.contains_game(&game));
             let rehosted = (None, vec![code.to_string()], None);
@@ -57583,12 +57609,11 @@ mod issue_4548_deadlock_tests {
             mgr.reconnect.record_disconnect(
                 &code,
                 PlayerId(0),
-                Duration::from_millis(0),
-                std::time::Instant::now(),
+                Duration::ZERO,
+                Instant::now() - FULL_EXPIRY_MARGIN,
             );
             code
         };
-        tokio::time::sleep(Duration::from_millis(2)).await;
 
         // Keyed on an unrelated game, so the guard below reads this code's own
         // absence rather than an empty map.
@@ -57649,21 +57674,13 @@ mod issue_4548_deadlock_tests {
             // Production prepares a terminal only for a started game, and an
             // unprepared started game is precisely the arm that defers.
             mgr.try_session(&code).expect("session").game_started = true;
-            mgr.reconnect.record_disconnect(
-                &code,
-                PlayerId(0),
-                Duration::from_millis(0),
-                std::time::Instant::now(),
-            );
-            mgr.reconnect.record_disconnect(
-                "GONE02",
-                PlayerId(0),
-                Duration::from_millis(0),
-                std::time::Instant::now(),
-            );
+            let left_at = Instant::now() - FULL_EXPIRY_MARGIN;
+            mgr.reconnect
+                .record_disconnect(&code, PlayerId(0), Duration::ZERO, left_at);
+            mgr.reconnect
+                .record_disconnect("GONE02", PlayerId(0), Duration::ZERO, left_at);
             code
         };
-        tokio::time::sleep(Duration::from_millis(2)).await;
 
         let prepared = HashMap::from([
             (
@@ -63561,10 +63578,12 @@ mod eliminated_seat_grace_tests {
                 move || as_of,
             )
         };
-        assert!(prepare(deadline + Duration::from_secs(1))
-            .await
-            .prepared
-            .is_empty());
+        assert!(
+            prepare(deadline + Duration::from_secs(5) - Duration::from_nanos(1))
+                .await
+                .prepared
+                .is_empty()
+        );
         decode.release.notify_one();
         loop {
             match recv_server_message(&mut returning).await {
@@ -63589,7 +63608,7 @@ mod eliminated_seat_grace_tests {
             .absence(&t.code, player)
             .expect("second departure")
             .lapses_at;
-        assert!(prepare(deadline + FULL_EXPIRY_MARGIN)
+        assert!(prepare(deadline + Duration::from_secs(5))
             .await
             .prepared
             .contains_key(&t.code));
