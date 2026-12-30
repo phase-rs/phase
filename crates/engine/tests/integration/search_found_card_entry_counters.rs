@@ -76,22 +76,6 @@ fn begin_activation(source: ObjectId) -> GameAction {
     }
 }
 
-/// Activate `source`'s ability, paying its object cost with `paid`.
-fn activate(runner: &mut GameRunner, source: ObjectId, paid: &[ObjectId]) {
-    runner.act(begin_activation(source)).expect("activation");
-    for _ in 0..8 {
-        let action = match runner.state().waiting_for {
-            WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
-            WaitingFor::PayCost { .. } => GameAction::SelectCards {
-                cards: paid.to_vec(),
-            },
-            _ => break,
-        };
-        runner.act(action).expect("cost payment");
-    }
-    assert_eq!(runner.state().stack.len(), 1, "the ability is on the stack");
-}
-
 /// Resolve the search. P0 is offered exactly `offered`, takes `pick`, and shuffles once.
 fn finish_search(runner: &mut GameRunner, offered: ObjectId, pick: Option<ObjectId>) {
     pass_until_prompt(runner);
@@ -253,7 +237,7 @@ fn picard_counters_meet_the_found_spacecrafts_own_threshold() {
         }
         let broodship = card(&mut scenario, "Exploration Broodship", Zone::Library);
         let mut runner = scenario.build();
-        activate(&mut runner, picard, &officers);
+        runner.activate(picard, 0).pay_with(&officers).resolve();
         finish_search(&mut runner, broodship, Some(broodship));
         assert_eq!(zone(&runner, broodship), Zone::Battlefield);
         assert_eq!(counters(&runner, broodship), charge(expected));
@@ -284,7 +268,7 @@ fn picard_needs_seven_untapped_officers_and_may_find_nothing() {
     set_tapped(&mut runner, true);
     assert!(runner.act(begin_activation(picard)).is_err());
     set_tapped(&mut runner, false);
-    activate(&mut runner, picard, &officers);
+    runner.activate(picard, 0).pay_with(&officers).resolve();
 
     let before = runner.state().battlefield.len();
     finish_search(&mut runner, seedship, None);
@@ -419,7 +403,7 @@ fn yisan_adds_no_counter() {
     card(&mut scenario, "Grizzly Bears", Zone::Library);
     let mut runner = scenario.build();
     fund(&mut runner, &[ManaType::Green; 3]);
-    activate(&mut runner, yisan, &[]);
+    runner.activate(yisan, 0).resolve();
     finish_search(&mut runner, elves, Some(elves));
     assert_eq!(zone(&runner, elves), Zone::Battlefield);
     assert_eq!(counters(&runner, elves), HashMap::new());
