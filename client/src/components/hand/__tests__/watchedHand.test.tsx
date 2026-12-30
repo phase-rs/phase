@@ -345,7 +345,8 @@ describe("the hand of a player who is being watched", () => {
     useUiStore.getState().setMobileHandOpen(true);
     render(<MobileHandDrawer />);
 
-    // CR 601.2c: one spell can have targets chosen by its caster and by an opponent.
+    // CR 601.2c covers announcing targets. CR 601.7 and 601.7b cover choices
+    // made by an opponent in the caster's place and the order of those choices.
     deliverPrompt("TargetSelection", 1);
     expect(useUiStore.getState().mobileHandOpen).toBe(true);
     deliverPrompt("TargetSelection", 0);
