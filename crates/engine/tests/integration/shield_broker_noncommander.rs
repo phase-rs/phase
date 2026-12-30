@@ -30,8 +30,8 @@ use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, PersistedGameState, PersistedRestoreFinalization,
-    TargetSelectionSlot, WaitingFor,
+    CastPaymentMode, CastingVariant, PersistedGameState, PersistedRestoreError,
+    PersistedRestoreFinalization, TargetSelectionSlot, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -1819,4 +1819,60 @@ fn an_older_save_on_the_ordering_prompt_keeps_the_shield_at_a_state_based_destru
             }
         }
     }
+}
+
+/// Saves written by the released v0.153.0 engine, which read a merged commander as
+/// a noncommander creature. Three players; each opponent has a commander merged under
+/// a creature, and Shield Broker's trigger is parked on its target. The second save
+/// also has an Alpine Grizzly. See `../fixtures/v0_153_0_shield_sba_prompt.provenance`.
+const V0_153_0_ONLY_MERGED_COMMANDERS: &str =
+    include_str!("../fixtures/v0_153_0_broker_only_merged_commanders.json");
+const V0_153_0_WITH_PLAIN_CREATURE: &str =
+    include_str!("../fixtures/v0_153_0_broker_with_plain_creature.json");
+
+/// CR 903.3c: a prompt that offers only merged commanders has no legal answer, so
+/// the save is refused. With a noncommander creature also offered it restores, and
+/// only that creature can be chosen.
+#[test]
+fn an_older_target_prompt_offering_only_merged_commanders_is_refused() {
+    let load = |saved: &str| {
+        serde_json::from_str::<PersistedGameState>(saved)
+            .expect("the old save decodes")
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .and_then(|prepared| {
+                prepared.finalize_after_rehydration(|state| {
+                    rehydrate_game_from_card_db(state, db());
+                    Ok(())
+                })
+            })
+    };
+    let refused = load(V0_153_0_ONLY_MERGED_COMMANDERS);
+    assert!(
+        matches!(
+            &refused,
+            Err(PersistedRestoreError::RehydrationFailed(reason))
+                if reason.contains("only merged commanders")
+        ),
+        "got {:?}",
+        refused.err()
+    );
+
+    let mut runner = GameRunner::from_state(
+        load(V0_153_0_WITH_PLAIN_CREATURE).expect("an answerable prompt restores"),
+    );
+    let grizzly = named(&runner, "Alpine Grizzly");
+    let merged = named(&runner, "Bear Cub");
+    let answer = |id| GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(id)),
+    };
+    let rejected = runner.act(answer(merged));
+    assert!(
+        matches!(rejected, Err(EngineError::InvalidAction(_))),
+        "got {rejected:?}"
+    );
+    runner
+        .act(answer(grizzly))
+        .expect("the noncommander creature is legal");
+    runner.advance_until_stack_empty();
+    assert_held(&runner, grizzly, 1, P0);
 }

@@ -3072,6 +3072,7 @@ fn restore_engine_derived_retarget_prompts(
     state: &mut GameState,
 ) -> Result<(), PersistedRestoreError> {
     restore_ordinary_target_repair(state)?;
+    refuse_unanswerable_merged_commander_prompt(state)?;
     effects::copy_choice::restore_copy_target_walk(state)?;
     if let WaitingFor::RetargetChoice {
         player,
@@ -3122,6 +3123,57 @@ fn restore_engine_derived_retarget_prompts(
         }
     }
     Ok(())
+}
+
+/// CR 903.3c: an older save can park a trigger on a required target whose every
+/// offered choice is a permanent that is a commander only through a merged
+/// component, which a "noncommander" filter no longer accepts. No answer to that
+/// prompt is legal, so the save is refused.
+fn refuse_unanswerable_merged_commander_prompt(
+    state: &GameState,
+) -> Result<(), PersistedRestoreError> {
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(());
+    };
+    let (Some(trigger), Some(slot)) = (
+        state.pending_trigger.as_ref(),
+        target_slots.get(selection.current_slot),
+    ) else {
+        return Ok(());
+    };
+    let merged_commander = |target: &TargetRef| match target {
+        TargetRef::Object(id) => state.objects.get(id).is_some_and(|object| {
+            !object.is_commander && object.is_commander_with_components(&state.objects)
+        }),
+        TargetRef::Player(_) => false,
+    };
+    if slot.optional
+        || slot.legal_targets.is_empty()
+        || !slot.legal_targets.iter().all(merged_commander)
+    {
+        return Ok(());
+    }
+    // Another filter can still accept them, so ask the live one.
+    let still_offered = ability_utils::build_target_slots(state, &trigger.ability)
+        .ok()
+        .and_then(|slots| slots.into_iter().nth(selection.current_slot))
+        .is_some_and(|live| {
+            live.legal_targets
+                .iter()
+                .any(|target| slot.legal_targets.contains(target))
+        });
+    if still_offered {
+        Ok(())
+    } else {
+        Err(PersistedRestoreError::RehydrationFailed(
+            "a target prompt offers only merged commanders its filter no longer accepts".into(),
+        ))
+    }
 }
 
 fn restore_ordinary_target_repair(state: &mut GameState) -> Result<(), PersistedRestoreError> {

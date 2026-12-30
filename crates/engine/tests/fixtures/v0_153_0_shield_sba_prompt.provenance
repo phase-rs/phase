@@ -120,3 +120,74 @@ fn main() {
     generate(false, &format!("{dir}/v0_153_0_shield_regeneration_sba_prompt.json"));
     generate(true, &format!("{dir}/v0_153_0_shield_umbra_sba_prompt.json"));
 }
+
+
+Target-prompt saves (v0_153_0_broker_only_merged_commanders.json, v0_153_0_broker_with_plain_creature.json):
+same tag and serializer, --example gen_f4. Observed:
+
+  GEN plain=false pairs=[(ObjectId(1), ObjectId(2)), (ObjectId(3), ObjectId(4))] plain_id=None offered=[Object(ObjectId(1)), Object(ObjectId(3))]
+  GEN plain=false release answers the merged commander: ok=true
+  GEN plain=true pairs=[(ObjectId(1), ObjectId(2)), (ObjectId(3), ObjectId(4))] plain_id=Some(ObjectId(5)) offered=[Object(ObjectId(1)), Object(ObjectId(3)), Object(ObjectId(5))]
+  GEN plain=true release answers the merged commander: ok=true
+
+Generator source:
+
+//! Scratch generator for PR 13128's predecessor-writer target prompt. Not for commit.
+use engine::game::merge::{merge_object_onto, MergeSide};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::actions::GameAction;
+use engine::types::ability::TargetRef;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{PersistedGameState, WaitingFor};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+
+const BROKER: &str = "When this creature enters, put a shield counter on target noncommander creature you don't control. You gain control of that creature for as long as it has a shield counter on it. (If it would be dealt damage or destroyed, remove a shield counter from it instead.)";
+
+fn generate(plain_creature: bool, out: &str) {
+    let p2 = PlayerId(2);
+    let mut s = GameScenario::new_with_format(FormatConfig::commander(), 3, 42);
+    let mut pairs = Vec::new();
+    for (player, host, rider) in [(P1, "Bear Cub", "Snapdax, Apex of the Hunt"), (p2, "Eager Cadet", "Otrimi, the Ever-Playful")] {
+        let host = s.add_creature(player, host, 2, 2).id();
+        let rider = s.add_creature(player, rider, 3, 5).commander().id();
+        pairs.push((host, rider));
+    }
+    let plain = plain_creature.then(|| s.add_creature(P1, "Alpine Grizzly", 4, 2).id());
+    let broker = s
+        .add_creature_to_hand_from_oracle(P0, "Shield Broker", 3, 4, BROKER)
+        .id();
+    s.at_phase(Phase::PreCombatMain);
+    let mut runner = s.build();
+    for (host, rider) in &pairs {
+        merge_object_onto(runner.state_mut(), *rider, *host, MergeSide::Bottom, &mut Vec::new());
+    }
+    runner.cast(broker).commit();
+    for _ in 0..3 {
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    let WaitingFor::TriggerTargetSelection { target_slots, .. } = runner.state().waiting_for.clone() else {
+        panic!("expected the trigger target prompt: {:?}", runner.state().waiting_for);
+    };
+    let targets = target_slots[0].legal_targets.clone();
+    println!("GEN plain={plain_creature} pairs={pairs:?} plain_id={plain:?} offered={targets:?}");
+    let state = runner.state_mut();
+    state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(state.clone())).expect("serializes");
+    std::fs::write(out, format!("{json}\n")).expect("written");
+    let restored = serde_json::from_str::<PersistedGameState>(&json)
+        .expect("decodes")
+        .into_game_state()
+        .expect("restores");
+    let mut next = GameRunner::from_state(restored);
+    let answer = next.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(pairs[0].0)),
+    });
+    println!("GEN plain={plain_creature} release answers the merged commander: ok={}", answer.is_ok());
+}
+
+fn main() {
+    let dir = std::env::var("FIXTURE_DIR").expect("FIXTURE_DIR");
+    generate(false, &format!("{dir}/v0_153_0_broker_only_merged_commanders.json"));
+    generate(true, &format!("{dir}/v0_153_0_broker_with_plain_creature.json"));
+}
