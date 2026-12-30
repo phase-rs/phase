@@ -1747,8 +1747,8 @@ mod timing {
                 add(&mut s, P1, MINER, Battlefield);
             }
             let mut r = ready(s, &h[..2], &h[2..]);
-            // With two lands a cast alone cannot establish a hold. The private
-            // ranking test checks publication and the ordinary preference.
+            // This checks chooser agreement and submission with two lands. A
+            // cast alone does not establish whether Chamber was held.
             let st = r.state();
             let ordinary = first(st);
             let (expected, bytes) = diagnostic(st, &issued(st));
