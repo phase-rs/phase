@@ -42,9 +42,10 @@ for (const { failure, result } of [
   { failure: "storage", result: "retries after a read failure" },
   { failure: "missing", result: "does not start a match when the save disappears" },
   { failure: "card-data", result: "localizes a cold card-data failure" },
+  { failure: "leave", result: "lets Home leave a pending retry without changing the save" },
 ] as const) {
   test(`local resume keeps its address and ${result}`, async ({ page }) => {
-    if (failure === "engine") await page.setViewportSize({ width: 320, height: 256 });
+    if (failure === "engine") await page.setViewportSize({ width: 320, height: 180 });
     let servedCardDatabase = false;
     await page.route("**/card-data.json", (route) => {
       if (failure === "card-data" && servedCardDatabase) return route.fulfill({ status: 503 });
@@ -82,10 +83,13 @@ for (const { failure, result } of [
       await expect(dialog).toBeVisible();
 
       const reason = dialog.locator("p");
-      await reason.hover();
+      await dialog.evaluate((el) => { el.scrollTop = 0; });
+      await expect(reason).toBeInViewport();
+      await dialog.hover();
       await page.mouse.wheel(0, 1000);
-      await expect.poll(() => reason.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1);
-      await expect.poll(() => reason.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      await expect.poll(() => dialog.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1);
+      await expect.poll(() => dialog.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      await expect(reason).toBeInViewport();
       await expect(retry).toBeInViewport({ ratio: 1 });
       await expect(home).toBeInViewport({ ratio: 1 });
       await home.click();
@@ -97,21 +101,39 @@ for (const { failure, result } of [
       await expect(dialog).toHaveAccessibleDescription("The saved game could not be read.");
     }
 
-    const pointer = { id: "other-active-game", mode: "local", difficulty: "Medium" };
-    expect(await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").recover())).toEqual({
-      save: true, checkpoints: true, otherSave: true, pointer, newGames: 0, installedGame: null,
-    });
+    if (failure === "storage") {
+      await retry.click();
+      await expect(retry).toBeEnabled();
+      await expect(dialog).toHaveAccessibleDescription("The saved game could not be read.");
+    }
+
+    const preserved = { save: true, checkpoints: true, otherSave: true, newGames: 0, installedGame: null };
+    expect(await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").recover())).toEqual(preserved);
     await retry.click();
+    if (failure === "leave") {
+      await expect(retry).toBeDisabled();
+      await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").heldReply);
+      await expect(page).toHaveURL(gameUrl);
+      await expect(dialog).toBeVisible();
+      await expect(page.getByRole("button", { name: "Game menu", includeHidden: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /concede/i, includeHidden: true })).toHaveCount(0);
+      await dialog.getByRole("button", { name: "Home" }).click();
+      await expect(page).toHaveURL("http://127.0.0.1:4174/");
+      expect(await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").release())).toEqual(preserved);
+      await expect(page).toHaveURL("http://127.0.0.1:4174/");
+      await expect(dialog).not.toBeVisible();
+      return;
+    }
     if (failure === "missing") {
       await expect(dialog).toHaveAccessibleDescription("This saved game is no longer available.");
       await expect(page).toHaveURL(gameUrl);
       expect(await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").installed())).toMatchObject({
-        gameId: null, newGames: 0, pointer,
+        gameId: null, newGames: 0,
       });
       return;
     }
     await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, "localResumeProof").installed())).toEqual({
-      gameId: "settlement-local-save", life: 17, newGames: 0, pointer,
+      gameId: "settlement-local-save", life: 17, newGames: 0,
     });
     await expect(page).toHaveURL(gameUrl);
     await expect(dialog).not.toBeVisible();

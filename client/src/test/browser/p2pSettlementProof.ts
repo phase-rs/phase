@@ -26,7 +26,7 @@ import { GamePage } from "../../pages/GamePage";
 import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 import { GameProvider } from "../../providers/GameProvider";
 import {
-  clearGameStrict, loadActiveGame, loadCheckpoints, loadGame, loadGameStrict, saveActiveGame, saveCheckpoints, saveResumableGameStrict,
+  clearGameStrict, loadCheckpoints, loadGame, loadGameStrict, saveCheckpoints, saveResumableGameStrict,
 } from "../../services/gamePersistence";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -214,12 +214,12 @@ type HostExitPoint = "completion-ack-host-exit" | "completion-ack-host-exit-befo
   | "completion-ack-host-terminate-timeout" | "completion-ack-host-exit-local-restore" | "completion-ack-host-exit-local-busy";
 
 Reflect.set(globalThis, "openLocalResumeProof", async (
-  failure: "engine" | "storage" | "missing" | "card-data",
+  failure: "engine" | "storage" | "missing" | "card-data" | "leave",
   invalidAbilityKey: string,
 ) => {
   let wasm = getSharedAdapter();
   const gameId = localSaveGameId;
-  const { saved, checkpoints } = await seedLocalSave(wasm);
+  const { saved, checkpoints, worker } = await seedLocalSave(wasm);
   if (failure === "card-data") {
     wasm.dispose();
     wasm = getSharedAdapter();
@@ -233,10 +233,30 @@ Reflect.set(globalThis, "openLocalResumeProof", async (
     localStorage.setItem(ACTIVE_DECK_KEY, name);
     requirePremise(loadActiveDeck()?.main[0]?.count === 60, "a new match has a selected deck");
   }
-  const otherGame = { id: "other-active-game", mode: "local", difficulty: "Medium" } as const;
-  await saveResumableGameStrict(otherGame.id, checkpoints[0]);
-  saveActiveGame(otherGame);
+  const otherGameId = "other-local-save";
+  await saveResumableGameStrict(otherGameId, checkpoints[0]);
   usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+
+  const heldReply = gate();
+  const releaseReply = gate();
+  const finishedResume = gate();
+  if (failure === "leave") {
+    const request = worker.resumeLocalGame.bind(worker);
+    worker.resumeLocalGame = async (...args) => {
+      const reply = await request(...args);
+      heldReply.resolve();
+      await releaseReply.promise;
+      return reply;
+    };
+    const resume = wasm.resumeLocalGame.bind(wasm);
+    wasm.resumeLocalGame = async (...args) => {
+      try {
+        return await resume(...args);
+      } finally {
+        finishedResume.resolve();
+      }
+    };
+  }
 
   let expectedSave = saved;
   const read = IDBObjectStore.prototype.get;
@@ -271,24 +291,31 @@ Reflect.set(globalThis, "openLocalResumeProof", async (
     ),
   ));
 
+  const retained = async () => ({
+    save: JSON.stringify(await loadGameStrict(gameId)) === JSON.stringify(expectedSave),
+    checkpoints: JSON.stringify(await loadCheckpoints(gameId)) === JSON.stringify(checkpoints),
+    otherSave: JSON.stringify(await loadGameStrict(otherGameId)) === JSON.stringify(checkpoints[0]),
+    newGames,
+    installedGame: useGameStore.getState().gameId,
+  });
   Reflect.set(globalThis, "localResumeProof", {
     recover: async () => {
       IDBObjectStore.prototype.get = read;
-      const preserved = {
-        save: JSON.stringify(await loadGameStrict(gameId)) === JSON.stringify(expectedSave),
-        checkpoints: JSON.stringify(await loadCheckpoints(gameId)) === JSON.stringify(checkpoints),
-        otherSave: JSON.stringify(await loadGameStrict(otherGame.id)) === JSON.stringify(checkpoints[0]),
-        pointer: loadActiveGame(),
-        newGames,
-        installedGame: useGameStore.getState().gameId,
-      };
+      const preserved = await retained();
       if (failure === "engine") await saveResumableGameStrict(gameId, saved);
       if (failure === "missing") await clearGameStrict(gameId);
       return preserved;
     },
+    heldReply: heldReply.promise,
+    release: async () => {
+      releaseReply.resolve();
+      await finishedResume.promise;
+      await nextTurn();
+      return retained();
+    },
     installed: () => {
       const state = useGameStore.getState();
-      return { gameId: state.gameId, life: state.gameState?.players[0].life, newGames, pointer: loadActiveGame() };
+      return { gameId: state.gameId, life: state.gameState?.players[0].life, newGames };
     },
   });
 });

@@ -462,11 +462,10 @@ export function GamePage() {
   const isOnlineMode = mode === "online" || mode === "spectate";
 
   const [showCardDataMissing, setShowCardDataMissing] = useState(false);
-  const [resumeAttempt, setResumeAttempt] = useState<{
-    routeKey: string;
-    retry: boolean;
-    error: string | null;
-  } | null>(null);
+  const [resumeAttempt, setResumeAttempt] = useState<({ routeKey: string } & (
+    | { status: "failed" | "retrying"; error: string }
+    | { status: "installed" }
+  )) | null>(null);
   const currentResume = resumeAttempt?.routeKey === location.key ? resumeAttempt : null;
 
   // cEDH bracket-violation blocking modal: set when the engine rejects a game
@@ -946,24 +945,11 @@ export function GamePage() {
 
   if (!gameId) return null;
 
-  if (currentResume?.error != null) {
-    return (
-      <ConfirmDialog
-        open
-        title={t("common:errorBoundary.heading")}
-        message={currentResume.error}
-        confirmLabel={t("multiplayer:connectionToast.retry")}
-        onConfirm={() => setResumeAttempt({ routeKey: location.key, retry: true, error: null })}
-        cancelLabel={t("menu:nav.home")}
-        onCancel={() => navigate("/")}
-        dismissible={false}
-        tone="primary"
-      />
-    );
-  }
-
-  const retryLocalResume = currentResume?.retry ?? false;
-  return (
+  const recovery = currentResume?.status === "installed" ? null : currentResume;
+  const retryLocalResume = currentResume !== null;
+  // Keep the provider alive after a successful retry, but do not mount the
+  // game controls until it reports that the save is installed.
+  const game = recovery?.status === "failed" ? null : (
     <GameProvider
       gameId={gameId}
       mode={mode}
@@ -985,20 +971,20 @@ export function GamePage() {
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
       onWatchFailed={() => navigate("/multiplayer", { replace: true })}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
-      onReady={
-        mode === "online" || mode === "spectate" || mode === "p2p-host" || mode === "p2p-join"
+      onReady={retryLocalResume
+        ? () => setResumeAttempt({ routeKey: location.key, status: "installed" })
+        : mode === "online" || mode === "spectate" || mode === "p2p-host" || mode === "p2p-join"
           ? handleReady
-          : undefined
-      }
+          : undefined}
       onCardDataMissing={handleCardDataMissing}
       onNoDeck={handleNoDeck}
       retryLocalResume={retryLocalResume}
-      onLocalResumeFailed={(error) => setResumeAttempt({ routeKey: location.key, retry: retryLocalResume, error })}
+      onLocalResumeFailed={(error) => setResumeAttempt({ routeKey: location.key, status: "failed", error })}
       onDraftMatchReturn={({ cleanup, destinationVisit }) => navigate(DRAFT_POD_PATH, {
         state: { draftRoomCleanup: cleanup, draftDestinationVisit: destinationVisit },
       })}
     >
-      <GamePageContent
+      {!recovery && <GamePageContent
         gameId={gameId}
         mode={rawMode}
         seatMode={mode}
@@ -1029,8 +1015,28 @@ export function GamePage() {
           setBracketViolationError(null);
           navigate("/setup");
         }}
-      />
+      />}
     </GameProvider>
+  );
+
+  return (
+    <>
+      {game}
+      {recovery && (
+        <ConfirmDialog
+          open
+          title={t("common:errorBoundary.heading")}
+          message={recovery.error}
+          confirmLabel={t("multiplayer:connectionToast.retry")}
+          confirmBusy={recovery.status === "retrying"}
+          onConfirm={() => setResumeAttempt({ ...recovery, status: "retrying" })}
+          cancelLabel={t("menu:nav.home")}
+          onCancel={() => navigate("/")}
+          dismissible={false}
+          tone="primary"
+        />
+      )}
+    </>
   );
 }
 

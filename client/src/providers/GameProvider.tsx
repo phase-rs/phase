@@ -2253,6 +2253,7 @@ export function GameProvider({
           });
           controller.start();
           audioManager.setContext("battlefield");
+          if (retryLocalResume) onReadyRef.current?.();
         } catch (error) {
           if (cancelled) return;
           console.warn("Failed to resume saved game:", error);

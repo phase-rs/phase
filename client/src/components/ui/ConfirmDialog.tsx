@@ -11,6 +11,7 @@ interface ConfirmDialogProps {
   message: string;
   confirmLabel: string;
   onConfirm: () => void;
+  confirmBusy?: boolean;
   onCancel: () => void;
   cancelLabel?: string;
   dismissible?: boolean;
@@ -41,6 +42,7 @@ export function ConfirmDialog({
   message,
   confirmLabel,
   onConfirm,
+  confirmBusy = false,
   onCancel,
   cancelLabel,
   dismissible = true,
@@ -95,7 +97,7 @@ export function ConfirmDialog({
                   aria-labelledby={titleId}
                   aria-describedby={messageId}
                   tabIndex={-1}
-                  className="relative z-10 flex max-h-full w-full max-w-md flex-col overflow-y-auto rounded-[10px] border border-white/10 bg-[#0b1020] p-6 shadow-[0_18px_48px_rgba(0,0,0,0.48)]"
+                  className={`relative z-10 w-full max-w-md rounded-[10px] border border-white/10 bg-[#0b1020] p-6 shadow-[0_18px_48px_rgba(0,0,0,0.48)] ${dismissible ? "overflow-hidden" : "max-h-full overflow-y-auto [overflow-wrap:anywhere]"}`}
                   initial={{ scale: 0.97, opacity: 0, y: 10 }}
                   animate={{ scale: 1, opacity: 1, y: 0 }}
                   exit={{ scale: 0.97, opacity: 0, y: 10 }}
@@ -108,7 +110,7 @@ export function ConfirmDialog({
                   <p
                     id={messageId}
                     tabIndex={dismissible ? undefined : 0}
-                    className="mt-2 min-h-0 overflow-y-auto text-sm leading-relaxed text-slate-400 [overflow-wrap:anywhere]"
+                    className="mt-2 text-sm leading-relaxed text-slate-400"
                   >
                     {message}
                   </p>
@@ -133,7 +135,9 @@ export function ConfirmDialog({
                     <button
                       type="button"
                       onClick={onConfirm}
-                      className={`rounded-[8px] border px-4 py-2 text-sm font-medium transition ${CONFIRM_TONE_CLASS[tone]}`}
+                      disabled={confirmBusy}
+                      aria-busy={confirmBusy || undefined}
+                      className={`rounded-[8px] border px-4 py-2 text-sm font-medium transition disabled:opacity-50 ${CONFIRM_TONE_CLASS[tone]}`}
                     >
                       {confirmLabel}
                     </button>
