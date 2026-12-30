@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 
@@ -45,6 +45,7 @@ import {
   isRandomDeckSelection,
   loadSavedDeckBracket,
   touchDeckPlayed,
+  type SavedDeckSnapshot,
 } from "../constants/storage";
 import { withSavedDeckLibraryOrSkip } from "../services/savedDeckTransaction";
 import { useCardImage } from "../hooks/useCardImage";
@@ -58,7 +59,7 @@ import { useCardDataStore } from "../stores/cardDataStore";
 import { launchAiGame } from "../services/aiGameLaunch";
 import { preconDeckCatalogId } from "../services/deckCatalog";
 import type { DuelDeckHalf } from "../services/duelDecks";
-import { preconCopyName, savePreconDeck } from "../services/preconDecks";
+import { savePreconDeck } from "../services/preconDecks";
 import { attemptSavedDeckWrite } from "../services/savedDeckWriteFailure";
 import type { DeckCompatibilityResult } from "../services/deckCompatibility";
 import { DEFAULT_PILE_CHOICE, pileSourceParam, type PileChoice } from "../services/pileSource";
@@ -107,6 +108,8 @@ export function GameSetupPage() {
   const [formatPickerOpen, setFormatPickerOpen] = useState(false);
   const formatPickerTriggerRef = useRef<HTMLButtonElement>(null);
   const [duelDecksOpen, setDuelDecksOpen] = useState(false);
+  // The picker reads the saved copies as it renders.
+  const [, refreshShownCopies] = useReducer((count: number) => count + 1, 0);
   // Bumped by every matchup pick, by closing the picker and by leaving the page, so a
   // pick whose save finishes after any of them no longer applies.
   const duelDeckRequest = useRef(0);
@@ -278,18 +281,30 @@ export function GameSetupPage() {
   }
 
   /** Set the table up as a Duel Decks match: the picked half for the player, the other for the AI. */
-  async function handleDuelDeckPick(chosen: DuelDeckHalf, opposing: DuelDeckHalf) {
+  async function handleDuelDeckPick(
+    chosen: DuelDeckHalf,
+    opposing: DuelDeckHalf,
+    shownCopy: SavedDeckSnapshot,
+  ) {
     const format = preconFormat(chosen.deck);
     if (!format) return;
     const request = ++duelDeckRequest.current;
-    const deckName = preconCopyName(chosen.deck);
-    // "keep": a copy the player already has may carry their own edits. The picker says it is used.
+    // "keep": a copy the player already has may carry their own edits. The picker says it is
+    // used, so the pick only goes through if the library still holds the copy it spoke of.
     const saved = await attemptSavedDeckWrite("save", () =>
-      savePreconDeck(deckName, chosen.deck, { type: "keep" }),
+      savePreconDeck(shownCopy.name, chosen.deck, { type: "keep", expected: shownCopy }),
     );
-    if (!saved.ok || request !== duelDeckRequest.current) return;
-    handleSelectDeck(deckName);
+    if (request !== duelDeckRequest.current) return;
+    if (!saved.ok) {
+      // The library may have changed while the pick waited: show the copies it holds now.
+      refreshShownCopies();
+      return;
+    }
+    handleSelectDeck(shownCopy.name);
     applyFormat(format);
+    // The published lists have no sideboard, which the engine requires for best of three.
+    setMatchType("Bo1");
+    setLastMatchType("Bo1");
     usePreferencesStore.getState().setAiSeatDeckId(0, preconDeckCatalogId(opposing.deckId));
     closeDuelDecks();
   }
@@ -915,7 +930,7 @@ export function GameSetupPage() {
         open={duelDecksOpen}
         eyebrow={t("gameSetup.eyebrow")}
         onClose={closeDuelDecks}
-        onPick={(chosen, opposing) => void handleDuelDeckPick(chosen, opposing)}
+        onPick={(chosen, opposing, shownCopy) => void handleDuelDeckPick(chosen, opposing, shownCopy)}
         returnFocusRef={formatPickerTriggerRef}
       />
     </div>

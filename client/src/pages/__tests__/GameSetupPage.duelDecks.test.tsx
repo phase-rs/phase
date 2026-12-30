@@ -170,6 +170,36 @@ describe("GameSetupPage Duel Decks", () => {
     expect(localStorage.getItem(key)).toBe(edited);
   });
 
+  it("shows a copy saved while the pick waited, and plays it only once picked again", async () => {
+    const name = "[Pre-built] Elves vs. Goblins - Elves (DD1)";
+    const other = JSON.stringify({ main: [{ name: "Island", count: 60 }], sideboard: [] });
+    renderSetup();
+    let release = () => {};
+    const holder = withSavedDeckLibrary(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      // What a second tab's import under this name writes while it holds the library.
+      localStorage.setItem(STORAGE_KEY_PREFIX + name, other);
+    });
+    await vi.waitFor(async () => expect((await navigator.locks.query()).held).toHaveLength(1));
+
+    await openDuelDecks();
+    const play = screen.getByRole("button", { name: /^Play Elves/ });
+    expect(play).toHaveAccessibleDescription("Elves vs. Goblins");
+    await user.click(play);
+    await vi.waitFor(async () => expect((await navigator.locks.query()).pending).toHaveLength(1));
+    release();
+    await holder;
+
+    await waitFor(() => expect(play).toHaveAccessibleDescription(/Uses the copy saved in your decks/));
+    expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBeNull();
+    expect(usePreferencesStore.getState().aiSeats[0].deckId).toBe(AI_DECK_RANDOM);
+    expect(usePreferencesStore.getState().lastFormat).toBe("Commander");
+
+    await user.click(play);
+    await waitFor(() => expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBe(name));
+    expect(localStorage.getItem(STORAGE_KEY_PREFIX + name)).toBe(other);
+  });
+
   it.each([
     ["the picker was closed", async () => { await user.keyboard("{Escape}"); }],
     ["the page was left", async (unmount: () => void) => { unmount(); }],

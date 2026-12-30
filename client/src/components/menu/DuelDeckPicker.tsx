@@ -1,10 +1,11 @@
 import { useId, useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
+import { captureSavedDeck, type SavedDeckSnapshot } from "../../constants/storage";
 import { useDecks, type DeckEntry } from "../../hooks/useDecks";
 import { deduplicateEntries } from "../../services/deckParser";
 import { duelDeckMatchups, type DuelDeckHalf, type DuelDeckMatchup } from "../../services/duelDecks";
-import { preconCopyName, preconExists } from "../../services/preconDecks";
+import { preconCopyName } from "../../services/preconDecks";
 import { ModalPanelShell } from "../ui/ModalPanelShell";
 import { menuButtonClass } from "./buttonStyles";
 import { coverageTone, mainBoardCount } from "./deckHelpers";
@@ -14,8 +15,11 @@ interface DuelDeckPickerProps {
   /** Names the surface that opened the picker, above its title. */
   eyebrow: string;
   onClose: () => void;
-  /** The half the player takes, then the half left for the opponent. */
-  onPick: (chosen: DuelDeckHalf, opposing: DuelDeckHalf) => void;
+  /**
+   * The half the player takes, the half left for the opponent, and the saved copy of the
+   * player's half (or its absence) that the picked button described.
+   */
+  onPick: (chosen: DuelDeckHalf, opposing: DuelDeckHalf, shownCopy: SavedDeckSnapshot) => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
@@ -103,7 +107,7 @@ function MatchupRow({
             key={chosen.deckId}
             half={chosen}
             headingId={headingId}
-            onPick={() => onPick(chosen, opposing)}
+            onPick={(shownCopy) => onPick(chosen, opposing, shownCopy)}
           />
         ))}
       </div>
@@ -128,20 +132,21 @@ function PlayHalfButton({
 }: {
   half: DuelDeckHalf;
   headingId: string;
-  onPick: () => void;
+  onPick: (shownCopy: SavedDeckSnapshot) => void;
 }) {
   const { t } = useTranslation("menu");
   const savedCopyId = useId();
   // Picking a half never overwrites a copy the player already has, so the match uses that
-  // copy and not the list shown here.
-  const hasSavedCopy = preconExists(preconCopyName(deck));
+  // copy and not the list shown here. The click hands over the copy this render describes.
+  const shownCopy = captureSavedDeck(preconCopyName(deck));
+  const hasSavedCopy = shownCopy.raw !== null;
 
   return (
     <div className="flex flex-col gap-1">
       <button
         type="button"
         aria-describedby={hasSavedCopy ? `${headingId} ${savedCopyId}` : headingId}
-        onClick={onPick}
+        onClick={() => onPick(shownCopy)}
         className={menuButtonClass({ tone: "neutral", size: "sm" })}
       >
         <span className="flex w-full min-w-0 items-baseline justify-between gap-3">

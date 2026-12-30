@@ -56,6 +56,7 @@ describe("DuelDeckPicker", () => {
     expect(onPick).toHaveBeenCalledExactlyOnceWith(
       { deckId: "Goblins_DD1", deck: decks.Goblins_DD1 },
       { deckId: "Elves_DD1", deck: decks.Elves_DD1 },
+      { name: "[Pre-built] Goblins (DD1)", raw: null },
     );
   });
 
