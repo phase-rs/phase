@@ -34712,24 +34712,47 @@ pub(crate) fn is_held_by_payment_probe(state: &GameState, object_id: ObjectId) -
 
 /// CR 118.3 + CR 601.2g-h + CR 605.3b: Whether using this mana ability would
 /// sacrifice its own source as it resolves (Gemstone Mine's last mining counter)
-/// while a payment probe holds that source for another leg of the cost. Judged by
-/// using the ability on a copy; one that can't finish there counts as sacrificing.
+/// while a payment probe holds that source for another leg of the cost. The
+/// sacrifice's own condition is judged once the ability's counters are removed.
 pub(super) fn mana_ability_would_sacrifice_held_source(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
-    ability_index: usize,
     ability: &AbilityDefinition,
 ) -> bool {
-    if !is_held_by_payment_probe(state, source_id)
-        || !super::mana_sources::may_sacrifice_source_on_resolution(ability)
-    {
+    if !is_held_by_payment_probe(state, source_id) {
         return false;
     }
+    let Some(sacrifice) = super::mana_sources::source_sacrifice_on_resolution(ability) else {
+        return false;
+    };
+    let Some(condition) = &sacrifice.condition else {
+        return true;
+    };
     crate::game::perf_counters::record_state_clone_for_legality();
-    let (mut copy, cost) = (state.clone(), ManaCost::NoCost);
-    !activate_mana_ability_in_place(&mut copy, player, source_id, ability_index, ability, &cost)
-        || !copy.battlefield.contains(&source_id)
+    let mut paid = state.clone();
+    if let Some(cost) = &ability.cost {
+        cost.for_each_cost_node(&mut |node| {
+            if let AbilityCost::RemoveCounter {
+                count,
+                counter_type,
+                target: None,
+                ..
+            } = node
+            {
+                let removals = super::mana_abilities::plan_counter_removals_for_mana_cost(
+                    &paid,
+                    source_id,
+                    counter_type,
+                    *count,
+                );
+                let events = &mut Vec::new();
+                super::costs::pay_counter_cost_removals(&mut paid, removals, None, None, events);
+            }
+        });
+    }
+    let sacrifice = build_resolved_from_def(sacrifice, source_id, player);
+    super::effects::evaluate_condition(condition, &paid, &sacrifice)
 }
 
 /// Shared eligibility helper for hand-card cost payments — returns every card
@@ -39152,7 +39175,7 @@ pub(super) fn sacrifice_remaining_payers(
         );
         if !search.payers.contains(&id)
             || !(super::mana_sources::has_unambiguous_self_sacrifice_component(&ability.cost)
-                || super::mana_sources::may_sacrifice_source_on_resolution(&ability))
+                || super::mana_sources::source_sacrifice_on_resolution(&ability).is_some())
             || !super::mana_abilities::mana_ability_ready_without_simulation_gated(
                 board,
                 player,

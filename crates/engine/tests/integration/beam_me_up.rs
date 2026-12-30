@@ -1629,6 +1629,39 @@ fn gemstone_mine_on_its_last_counter_pays_when_another_creature_returns() {
     assert_eq!(zone(&board.runner, board.land), Zone::Graveyard);
 }
 
+/// Overabundance adds the second mana of {1}{G} and deals P0 1 damage, and P0
+/// orders Furnace of Rath and Urza's Armor over it. That question doesn't change
+/// whether the Mine sacrifices itself (CR 118.3 + CR 601.2g-h + CR 605.3b).
+#[test]
+fn gemstone_mine_whose_tap_asks_for_an_order_is_judged_by_its_own_counters() {
+    let others = &["Overabundance", "Furnace of Rath", "Urza's Armor"];
+    let frontier = ("Final Frontier", Zone::Graveyard);
+    let mut board = CounterLandBoard::new(MINE, 2, 0, others, frontier);
+    assert!(board.offered(), "the Mine stays with a counter left");
+    board.cast();
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &board.runner.state().waiting_for
+    else {
+        panic!("P0 orders the two: {:?}", board.runner.state().waiting_for);
+    };
+    assert_eq!(*player, P0);
+    let index = (candidates.iter())
+        .position(|candidate| candidate.source_id == board.others[2])
+        .expect("Urza's Armor is offered");
+    (board.runner)
+        .act(GameAction::ChooseReplacement { index })
+        .expect("Urza's Armor prevents the 1 damage first");
+    assert_eq!(board.runner.life(P0), 20);
+    board.assert_land(1, true);
+    board.return_land();
+    resolve_all(&mut board.runner);
+    assert_eq!(zone(&board.runner, board.spell), Zone::Exile);
+
+    let board = CounterLandBoard::new(MINE, 1, 0, others, frontier);
+    assert!(!board.offered(), "the Mine would pay twice");
+}
+
 /// Elder Deep-Fiend's emerge cost stays {5}{U}{U} beside the sacrifice of a land.
 #[test]
 fn gemstone_mine_on_its_last_counter_is_not_both_mana_and_the_emerge_sacrifice() {

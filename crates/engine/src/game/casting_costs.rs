@@ -3383,7 +3383,7 @@ fn graveyard_exile_supply(
             },
         );
         // CR 605.3b: the ability resolves at once, still before costs are paid.
-        if mana_sources::may_sacrifice_source_on_resolution(&ability) {
+        if mana_sources::source_sacrifice_on_resolution(&ability).is_some() {
             reachable.push(id);
         }
     }
