@@ -7745,6 +7745,26 @@ fn parse_offered_card_mana_value_comparison(input: &str) -> OracleResult<'_, Sta
     ))
 }
 
+/// CR 107.3a + CR 107.3i: "X is/was N or more/greater/less/fewer", asked about the
+/// value announced for the object's own X. "Was" (Delve too Deep) asks the same
+/// question as "is": X keeps its announced value while the spell is on the stack.
+///
+/// Deliberately not an arm of `parse_inner_condition`: whether X is the X of the
+/// object's own cost depends on the ability it is printed in (CR 107.3f), so each
+/// caller that knows it is opts in.
+pub(crate) fn parse_announced_x_threshold(input: &str) -> OracleResult<'_, (Comparator, u32)> {
+    let (rest, _) = alt((tag("x is "), tag("x was "))).parse(input)?;
+    let (rest, amount) = parse_number(rest)?;
+    let (rest, comparator) = alt((
+        value(Comparator::GE, tag(" or more")),
+        value(Comparator::LE, tag(" or less")),
+        value(Comparator::GE, tag(" or greater")),
+        value(Comparator::LE, tag(" or fewer")),
+    ))
+    .parse(rest)?;
+    Ok((rest, (comparator, amount)))
+}
+
 fn parse_quantity_quantity_comparison(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = tag("x").parse(input)?;
     // Require word-boundary after 'x' so we don't consume the leading 'x' in
