@@ -43020,16 +43020,20 @@ mod issue_4548_full_create_tests {
             let draft = app.draft_sessions.lock().await;
             let sweep = full_grace_sweep_with_clock(&app, || clock.get());
             let mut tick = std::pin::pin!(tokio::task::unconstrained(sweep));
-            let first =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(tick.as_mut().poll(cx))).await;
+            let first = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::future::Future::poll(tick.as_mut(), cx))
+            })
+            .await;
             assert!(first.is_pending(), "the tick is waiting for draft rules");
             let registry = app
                 .sessions
                 .try_lock()
                 .expect("observation released the registry");
             drop(draft);
-            let second =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(tick.as_mut().poll(cx))).await;
+            let second = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::future::Future::poll(tick.as_mut(), cx))
+            })
+            .await;
             assert!(second.is_pending(), "the tick is waiting for the registry");
             assert!(app.draft_sessions.try_lock().is_ok(), "the rules were read");
             clock.set(deadline + Duration::from_secs(1));
@@ -44175,8 +44179,10 @@ mod issue_4548_full_create_tests {
                 // releasing it, so the sweep finds the lease held.
                 let draft_guard = app.draft_sessions.clone().lock_owned().await;
                 let mut tick = std::pin::pin!(tokio::task::unconstrained(full_grace_sweep(&app)));
-                let first =
-                    std::future::poll_fn(|cx| std::task::Poll::Ready(tick.as_mut().poll(cx))).await;
+                let first = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(std::future::Future::poll(tick.as_mut(), cx))
+                })
+                .await;
                 assert!(first.is_pending(), "reach: the tick is parked");
                 assert!(
                     app.sessions.try_lock().is_ok(),
