@@ -151,7 +151,29 @@ fn assert_death_wish_finished(runner: &GameRunner, spell: ObjectId) {
 fn death_wish_puts_the_card_into_hand_then_loses_half_and_exiles() {
     let (mut runner, spell) = cast_death_wish(&[TENDRILS, GAINS]);
     assert_eq!(offer(runner.state()), (vec![TENDRILS, GAINS], 1, true));
-    choose(&mut runner, &[1]).unwrap();
+    assert_eq!(runner.life(P0), 7);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+
+    // CR 608.2c: the instructions are followed in the order written.
+    let events = choose(&mut runner, &[1]).unwrap().events;
+    let life_lost = events.iter().position(|event| {
+        matches!(
+            event,
+            GameEvent::LifeChanged {
+                player_id: P0,
+                amount: -4,
+                ..
+            }
+        )
+    });
+    let exiled = events.iter().position(|event| {
+        matches!(event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. }
+            if *object_id == spell)
+    });
+    assert!(
+        life_lost.expect("P0 loses 4 life") < exiled.expect("Death Wish is exiled"),
+        "{events:?}"
+    );
     assert_eq!(hand_names(runner.state()), [GAINS]);
     assert_death_wish_finished(&runner, spell);
 }
