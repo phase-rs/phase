@@ -228,19 +228,25 @@ it("keeps a spoken line in its original language when the UI language changes", 
   }
 });
 
-it("keeps a background holder change in the live region on return after ten seconds", () => {
+it("keeps a background holder change in the live region on return after ten seconds", async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   try {
     commit(board.build());
     const status = renderNews();
-    commit(board.build({ monarch: 1 }));
+    await act(async () => {
+      await processRemoteUpdate(snapshot(board.build({ monarch: 1 })), []);
+    });
+    // The remote delivery committed and announced while the tab was still hidden.
+    const line = spoken(status, "Ada (Seat 2) is now the monarch.");
+    expect(Array.from(status.children)).toEqual([line]);
     act(() => {
       vi.advanceTimersByTime(10_000);
       hidden.mockReturnValue(false);
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    expect(status).toHaveTextContent(/^Ada \(Seat 2\) is now the monarch\.$/);
+    expect(spoken(status, "Ada (Seat 2) is now the monarch.")).toBe(line);
+    expect(Array.from(status.children)).toEqual([line]);
   } finally {
     hidden.mockRestore();
     vi.useRealTimers();
@@ -310,15 +316,30 @@ it("clears a designation that no one holds without announcing anything new", () 
 it("announces an eventless board that overtakes the live designation frame", async () => {
   commit(board.build());
   const status = renderNews();
-  const changed = board.onTurn(2).build({ initiative: 1 });
-  const liveFrame = snapshot(changed);
+  const liveFrame = snapshot(board.onTurn(2).build({ initiative: 2 }));
+  const newer = board.onTurn(2).build({ initiative: 1 });
   expect(status).toBeEmptyDOMElement();
 
-  // The newer preference reply commits the holder before the event frame can publish.
-  commit(changed);
+  // The newer preference reply commits Ada before the older Lin frame can publish.
+  commit(newer);
+  expect(liveFrame.seq).toBeLessThan(useGameStore.getState().lastCommittedSeq);
   const line = spoken(status, "Ada (Seat 2) has the initiative.");
-  await act(async () => {
-    await processRemoteUpdate(liveFrame, [{ type: "InitiativeTaken", data: { player_id: 1 } }]);
-  });
+
+  const mutations: MutationRecord[] = [];
+  const observer = new MutationObserver((records) => mutations.push(...records));
+  observer.observe(status, { childList: true, subtree: true, characterData: true });
+  try {
+    await act(async () => {
+      await processRemoteUpdate(liveFrame, [{ type: "InitiativeTaken", data: { player_id: 2 } }]);
+    });
+    mutations.push(...observer.takeRecords());
+  } finally {
+    observer.disconnect();
+  }
+
+  expect(useGameStore.getState().gameState).toBe(newer);
   expect(spoken(status, "Ada (Seat 2) has the initiative.")).toBe(line);
+  expect(Array.from(status.children)).toEqual([line]);
+  expect(within(status).queryByText(/Lin/)).toBeNull();
+  expect(mutations).toEqual([]);
 });
