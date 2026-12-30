@@ -1047,8 +1047,8 @@ fn apply_choice_attributes(
     //     reads it.
     //
     // CR 400.7 covers why the list can hold more than one entry at all: a spell
-    // recast after returning from the graveyard (Wash Out via Regrowth,
-    // Prismatic Strands via flashback) is a NEW object, and `chosen_attributes`
+    // recast after returning from the graveyard (Wash Out via Regrowth)
+    // is a NEW object, and `chosen_attributes`
     // is cleared only by `reset_for_battlefield_entry` (game/game_object.rs),
     // which a spell never reaches — so a second `Choose a color.` on the same
     // permanent (Mother of Runes or Knight of Dawn re-activating) and a second

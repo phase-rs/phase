@@ -52307,7 +52307,7 @@ fn choose_on_activation_as_any_one_color(effect: &mut Effect) {
 /// injectors — the keyword-grant one (`inject_chosen_color_choice_grant`) and
 /// the printed object-filter one (`inject_printed_color_choice_filter`) — call
 /// this rather than each spelling the `Effect::Choose` literal, so the two can
-/// never drift on the load-bearing `persist: true`.
+/// never drift on what `persist` depends on.
 ///
 /// Moves `def`'s current effect under a freshly injected colour choice. Any
 /// existing `sub_ability` chain rides along beneath the displaced effect so
@@ -52352,12 +52352,17 @@ fn choose_on_activation_as_any_one_color(effect: &mut Effect) {
 /// head onto the carrying clause's OWN node, which removes the decorated-head
 /// case rather than patching around it.
 fn wrap_in_color_choice(def: &mut AbilityDefinition) {
+    // CR 607.5a: a prevention shield reads this resolution's answer once, as it is
+    // created (`prevent_damage::resolve_source_filter`). Stored on the source (Avacyn,
+    // Guardian Angel), the answer would become the linked choice of whatever that
+    // permanent copies next.
+    let persist = !matches!(&*def.effect, Effect::PreventDamage { .. });
     let displaced_effect = std::mem::replace(
         &mut def.effect,
         Box::new(Effect::Choose {
             chooser: crate::types::ability::ControllerRef::You,
             choice_type: ChoiceType::color(),
-            // CR 607.2d + CR 613.1: `persist: true` so the choice resolver
+            // CR 607.2d + CR 613.1: when it persists, the choice resolver
             // carries exact source authority into `WaitingFor::NamedChoice`;
             // answering it then routes through `bind_named_choice`, which writes
             // `ChosenAttribute::Color` onto the granting source and re-runs
@@ -52366,7 +52371,7 @@ fn wrap_in_color_choice(def: &mut AbilityDefinition) {
             // persistence. An object filter's `FilterProp::IsChosenColor` does:
             // it is a fail-closed read of the source's `ChosenAttribute::Color`,
             // so without `persist: true` it matches nothing.
-            persist: true,
+            persist,
             selection: crate::types::ability::TargetSelectionMode::Chosen,
         }),
     );

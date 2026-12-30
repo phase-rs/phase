@@ -5749,7 +5749,7 @@ impl GameObject {
     /// historical (CR 607.2d) one `chosen_color` returns.
     /// `ChosenColorBy::SourceLinked` reads neither: its color is
     /// [`GameObject::linked_color`]. Drift guard: if this object can hold more
-    /// than one `ChosenAttribute::Color` (Wash Out / Prismatic Strands
+    /// than one `ChosenAttribute::Color` (Wash Out
     /// recast, or a re-activated persisting chooser), `chosen_color` and
     /// `current_chosen_color` can disagree — that disagreement is the whole
     /// point of the split, not a bug.

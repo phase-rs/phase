@@ -13,8 +13,9 @@ use std::collections::HashSet;
 use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    ChoiceType, ChosenAttribute, PreventionAmount, ShieldKind, TargetRef,
+    ChoiceType, ChosenAttribute, Effect, PreventionAmount, ShieldKind, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -29,6 +30,8 @@ use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
 
@@ -1910,6 +1913,51 @@ fn avacyn_gone_in_response_still_stops_only_the_chosen_color() {
         pestilence_hit(&mut runner, black);
         assert_eq!(damage_on(&runner, giant), 1, "token: {is_token}");
     }
+}
+
+/// CR 607.5a: the color chosen for Avacyn's ability is not a linked choice of the card the
+/// same permanent copies next. Lazav never entered as Voice of All, so its "chosen color" is
+/// undefined and protects it from nothing.
+#[test]
+fn avacyn_choice_is_not_a_later_copys_linked_choice() {
+    let db = shared_card_db().expect("the committed card fixture");
+    let mut scenario = board();
+    let lazav = scenario.add_real_card(P0, "Lazav, the Multifarious", Zone::Battlefield, db);
+    let avacyn = scenario.add_real_card(P0, "Avacyn, Guardian Angel", Zone::Graveyard, db);
+    let voice = scenario.add_real_card(P0, "Voice of All", Zone::Graveyard, db);
+    let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    scenario.add_creature(P1, "Hill Giant", 3, 3);
+    let red = pyrohemia(&mut scenario, P1);
+    let mut runner = scenario.build();
+    let become_copy = |runner: &mut GameRunner, card: ObjectId, mana_value: u32| {
+        add_mana(runner, P0, ManaType::Colorless, mana_value as usize);
+        give_priority(runner, P0);
+        let ability = runner.state().objects[&lazav]
+            .abilities
+            .iter()
+            .position(|ability| matches!(*ability.effect, Effect::BecomeCopy { .. }))
+            .expect("Lazav keeps its copy ability");
+        runner
+            .activate(lazav, ability)
+            .x(mana_value)
+            .target_object(card)
+            .resolve();
+    };
+
+    become_copy(&mut runner, avacyn, 5);
+    activate_avacyn(&mut runner, lazav, 0, TargetRef::Object(giant));
+    resolve_top(&mut runner);
+    choose_color(&mut runner, "Red");
+    assert_quiet(&runner);
+
+    become_copy(&mut runner, voice, 4);
+    assert_eq!(
+        runner.state().objects[&lazav].card_types.subtypes,
+        ["Angel"]
+    );
+    pyrohemia_hit(&mut runner, red);
+    assert_eq!(damage_on(&runner, giant), 0, "the shield still names red");
+    assert_eq!(damage_on(&runner, lazav), 1);
 }
 
 /// CR 609.7: Surge of Salvation stops black and red sources for its controller's creatures;

@@ -952,8 +952,8 @@ fn prismatic_strands_recast_on_the_same_object_prevents_its_own_color() {
     assert_eq!(answered_1, 1, "cast 1 must raise exactly ONE colour prompt");
     assert_eq!(
         chosen_colors(&runner, strands),
-        vec![ManaColor::Red],
-        "cast 1 records its own answer"
+        vec![],
+        "the shield holds the answer, and the card does not"
     );
     assert_eq!(
         runner.state().pending_damage_replacements.len(),
@@ -969,15 +969,18 @@ fn prismatic_strands_recast_on_the_same_object_prevents_its_own_color() {
     );
     assert_eq!(runner.state().objects[&strands].zone, Zone::Graveyard);
 
-    // CR 400.7: the move to hand must not clear the prior answer.
+    // HOSTILE FIXTURE: an earlier colour stored on the same object, which the second
+    // shield must not read.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&strands)
+        .expect("strands")
+        .chosen_attributes
+        .push(ChosenAttribute::Color(ManaColor::Red));
     let mut events = Vec::new();
     move_to_zone(runner.state_mut(), strands, Zone::Hand, &mut events);
     assert_eq!(runner.state().objects[&strands].zone, Zone::Hand);
-    assert_eq!(
-        chosen_colors(&runner, strands),
-        vec![ManaColor::Red],
-        "the move to hand must not clear the prior answer"
-    );
 
     // CAST 2 — Blue.
     runner.cast(strands).resolve();
@@ -993,8 +996,8 @@ fn prismatic_strands_recast_on_the_same_object_prevents_its_own_color() {
     assert_eq!(answered_2, 1, "cast 2 must raise exactly ONE colour prompt");
     assert_eq!(
         chosen_colors(&runner, strands),
-        vec![ManaColor::Red, ManaColor::Blue],
-        "the answers accumulate on the storage object (CR 400.7)"
+        vec![ManaColor::Red],
+        "reach-guard: the stored colour is still the earlier one"
     );
     assert_eq!(
         runner.state().pending_damage_replacements.len(),
