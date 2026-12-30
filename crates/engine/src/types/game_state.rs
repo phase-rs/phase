@@ -30242,6 +30242,10 @@ pub struct PreparedPersistedGameState {
     /// (`triggers::settle_unattributed_legacy_tap_counts`).
     unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
     checkpoint_unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
+    /// The grant identities each board was saved with, read by
+    /// `restrictions::migrate_legacy_activation_budgets` after the layer pass.
+    saved_grant_stamps: crate::game::restrictions::SavedGrantStamps,
+    checkpoint_saved_grant_stamps: crate::game::restrictions::SavedGrantStamps,
 }
 
 /// CR 601.2i + CR 707.10: What a legacy record proves about whether live play
@@ -30873,12 +30877,19 @@ impl PreparedPersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
             crate::game::layers::flush_layers(&mut checkpoint.state);
-            crate::game::restrictions::migrate_legacy_activation_budgets(&mut checkpoint.state)?;
+            crate::game::restrictions::migrate_legacy_activation_budgets(
+                &mut checkpoint.state,
+                &self.checkpoint_saved_grant_stamps,
+            )?;
         }
         state
             .validate_recovered_prompt_answerable()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
-        crate::game::engine::finalize_persisted_restore(&mut state, self.recovered_terminal_rest)?;
+        crate::game::engine::finalize_persisted_restore(
+            &mut state,
+            self.recovered_terminal_rest,
+            &self.saved_grant_stamps,
+        )?;
         state.validate_restored_optional_payment_choice()?;
         // CR 601.2h + CR 107.3a: both boards have their layers applied (the
         // live one by `finalize_persisted_restore`, the checkpoint above).
@@ -31194,6 +31205,15 @@ impl PersistedGameState {
             Self::Trusted(envelope) => envelope.state.refuse_exhausted_rules_journal()?,
         }
         let mut state = self.into_game_state_unchecked();
+        let saved_grant_stamps = crate::game::restrictions::SavedGrantStamps::capture(&state);
+        let checkpoint_saved_grant_stamps = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+            .map(|checkpoint| {
+                crate::game::restrictions::SavedGrantStamps::capture(&checkpoint.state)
+            })
+            .unwrap_or_default();
         crate::game::costs::refuse_legacy_graveyard_cost_choice(&state)?;
         state.validate_persisted_staged_copy_ids()?;
         if let Some(checkpoint) = state
@@ -31372,6 +31392,8 @@ impl PersistedGameState {
             recovered_terminal_rest,
             unattributed_tap_counts,
             checkpoint_unattributed_tap_counts,
+            saved_grant_stamps,
+            checkpoint_saved_grant_stamps,
         })
     }
 

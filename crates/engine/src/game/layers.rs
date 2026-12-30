@@ -20323,8 +20323,12 @@ mod tests {
         );
         relayer(&mut state);
         assert_eq!(
-            state.objects[&ooze].abilities.as_slice(),
-            &[draw_ability(5)],
+            state.objects[&ooze]
+                .abilities
+                .iter()
+                .map(AbilityDefinition::without_grant_identity)
+                .collect::<Vec<_>>(),
+            vec![draw_ability(5)],
             "reach: the grant is the object's only ability"
         );
         install_until_end_of_turn(&mut state, ooze, removal_of(draw_ability(5)));

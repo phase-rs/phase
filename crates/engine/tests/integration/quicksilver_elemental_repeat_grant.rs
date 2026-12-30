@@ -9,7 +9,9 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, PersistedGameState, PersistedRestoreError};
+use engine::types::game_state::{
+    CastPaymentMode, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -94,13 +96,15 @@ fn same_creature_gained_twice_gives_two_once_each_turn_instances() {
     assert_eq!(wall_counters(&runner, elemental), 2);
 }
 
-/// Strip `@<transient_id>:<mod_index>` from the fingerprint segment (segment 3
-/// of the 6-part `#`-delimited key) of every entry in
-/// `activated_abilities_this_turn`, producing the exact v0.151.0 wire shape.
+/// Produce the v0.151.0 wire shape of a concessionless grant: strip
+/// `@<transient_id>:<mod_index>` from the fingerprint segment (segment 3 of the
+/// 6-part `#`-delimited key) of every entry in `activated_abilities_this_turn`,
+/// and the grant identity from every saved ability.
 fn strip_grant_identity_from_usage_keys(json: &mut serde_json::Value) -> usize {
     fn visit(value: &mut serde_json::Value) -> usize {
         let mut rewritten = 0;
         if let Some(obj) = value.as_object_mut() {
+            obj.remove("activated_ability_grant");
             if let Some(serde_json::Value::Object(map)) =
                 obj.get_mut("activated_abilities_this_turn")
             {
@@ -211,4 +215,65 @@ fn legacy_save_refused_when_two_live_grants_share_legacy_budget() {
             object_id: elemental,
         }
     );
+}
+
+const ONCE_EACH_TURN_GRANTER: &str =
+    "{U}: This creature gains all activated abilities of target creature until end of turn.\n\
+Put a -0/-1 counter on this creature: Add {G}. Activate only once each turn.";
+
+/// CR 602.5c + CR 113.2c: a save written by this engine keys a printed
+/// ability's count without a grant identity. A resolved grant of the same
+/// ability beside it must not make that save look like an older one.
+#[test]
+fn current_save_with_used_printed_ability_beside_identical_grant_restores() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let recipient = scenario
+        .add_creature_from_oracle(P0, "Recipient", 0, 5, ONCE_EACH_TURN_GRANTER)
+        .id();
+    let donor = scenario
+        .add_creature_from_oracle(P0, "Donor", 0, 5, ONCE_EACH_TURN_GRANTER)
+        .id();
+    let mut runner = scenario.build();
+
+    let printed = wall_instances(&runner, recipient);
+    assert_eq!(printed.len(), 1);
+    assert!(activate(&mut runner, recipient, printed[0]));
+    gain_abilities_of(&mut runner, recipient, donor);
+    assert_eq!(wall_instances(&runner, recipient).len(), 2);
+
+    let persisted = PersistedGameState::capture(runner.state().clone());
+    let json = serde_json::to_value(&persisted).expect("persisted state serializes");
+
+    // With and without a card-data rehydration step, which resets live
+    // abilities to their printed faces before the layers re-apply the grant.
+    for rehydrate in [false, true] {
+        let decoded: PersistedGameState =
+            serde_json::from_value(json.clone()).expect("save decodes");
+        let state = if rehydrate {
+            decoded
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .expect("save prepares")
+                .finalize_after_rehydration(|state| {
+                    for (_, object) in state.objects.iter_mut() {
+                        object.abilities = object.base_abilities.clone();
+                    }
+                    Ok(())
+                })
+        } else {
+            decoded.into_game_state()
+        }
+        .expect("a current-format save restores");
+        let mut restored = GameRunner::from_state(state);
+        let instances = wall_instances(&restored, recipient);
+        assert_eq!(instances.len(), 2);
+        assert!(
+            !activate(&mut restored, recipient, instances[0]),
+            "rehydrate={rehydrate}: the printed ability stays spent"
+        );
+        assert!(
+            activate(&mut restored, recipient, instances[1]),
+            "rehydrate={rehydrate}: the grant is unused"
+        );
+    }
 }

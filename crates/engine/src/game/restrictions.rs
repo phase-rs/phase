@@ -1421,6 +1421,44 @@ fn has_grant_identity_suffix(fingerprint: &str) -> bool {
         && mod_index.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// The grant instances a decoded save had already stamped on its permanents.
+/// Their tallies were written with the grant identity, so they own no
+/// identity-less key. Captured at decode, before rehydration and the layer pass
+/// rewrite the saved abilities.
+#[derive(Debug, Default)]
+pub(crate) struct SavedGrantStamps(std::collections::HashSet<(ObjectId, u64, usize)>);
+
+impl SavedGrantStamps {
+    pub(crate) fn capture(state: &crate::types::game_state::GameState) -> Self {
+        Self(
+            state
+                .objects
+                .iter()
+                .flat_map(|(&id, obj)| {
+                    obj.abilities
+                        .iter()
+                        .filter_map(move |def| def.activated_ability_grant)
+                        .map(move |grant| (id, grant.transient_id, grant.mod_index))
+                })
+                .collect(),
+        )
+    }
+
+    fn contains(&self, id: ObjectId, grant: crate::types::ability::ActivatedAbilityGrant) -> bool {
+        self.0.contains(&(id, grant.transient_id, grant.mod_index))
+    }
+}
+
+/// CR 602.5b: the restrictions that are checked against an activation tally.
+fn reads_activation_tally(restriction: &ActivationRestriction) -> bool {
+    matches!(
+        restriction,
+        ActivationRestriction::OnlyOnceEachTurn
+            | ActivationRestriction::OnlyOnce
+            | ActivationRestriction::MaxTimesEachTurn { .. }
+    )
+}
+
 #[derive(Default)]
 struct LegacyGrantCandidates {
     grant_keys: Vec<AbilityUsageKey>,
@@ -1431,16 +1469,21 @@ struct LegacyGrantCandidates {
 /// fingerprint (pre-grant-identity, no `@transient_id:mod_index` suffix) onto
 /// the live grant instances stamped by the layer pass.
 ///
+/// Only a grant the save held without an identity can own a legacy key. A save
+/// that stamped its grants writes identity-less keys for printed and static
+/// abilities alone, and those are left as they are.
+///
 /// - A key already carrying `@transient_id:mod_index` is left unchanged.
-/// - A legacy key matching zero live resolved grants (e.g. a printed ability, a
-///   static grant, or an expired grant) is left unchanged.
-/// - A legacy key matching exactly one live resolved grant and zero non-grant
-///   abilities on that permanent moves onto that live grant's key.
-/// - A legacy key matching multiple live abilities when at least one is a
-///   resolved grant (or colliding with an existing new-format entry) is
-///   ambiguous and refuses the save.
+/// - A key whose ability has no restriction that reads a tally is left unchanged.
+/// - A legacy key matching no newly stamped grant is left unchanged.
+/// - A legacy key matching exactly one newly stamped grant and no unstamped
+///   ability on that permanent moves onto that grant's key.
+/// - A legacy key matching several of these, at least one a newly stamped grant
+///   (or colliding with an existing new-format entry), is ambiguous and refuses
+///   the save.
 pub(crate) fn migrate_legacy_activation_budgets(
     state: &mut crate::types::game_state::GameState,
+    saved_stamps: &SavedGrantStamps,
 ) -> Result<(), crate::types::game_state::PersistedRestoreError> {
     use crate::types::game_state::PersistedRestoreError;
 
@@ -1448,6 +1491,16 @@ pub(crate) fn migrate_legacy_activation_budgets(
         std::collections::HashMap::new();
     for (&id, obj) in state.objects.iter() {
         for def in obj.abilities.iter() {
+            if !def
+                .activation_restrictions
+                .iter()
+                .any(reads_activation_tally)
+                || def
+                    .activated_ability_grant
+                    .is_some_and(|grant| saved_stamps.contains(id, grant))
+            {
+                continue;
+            }
             let legacy_key = AbilityUsageKey {
                 source: id,
                 provenance: def.granting_object,
@@ -6873,6 +6926,7 @@ mod migrate_legacy_activation_budgets_tests {
             },
         );
         def.cost = Some(AbilityCost::Tap);
+        def.activation_restrictions = vec![ActivationRestriction::OnlyOnceEachTurn];
         def.description = Some("Draw a card.".to_string());
         def.activated_ability_grant = Some(ActivatedAbilityGrant {
             transient_id: 9,
@@ -6903,7 +6957,8 @@ mod migrate_legacy_activation_budgets_tests {
             .activated_abilities_this_turn
             .insert(legacy_key.clone(), 1);
 
-        migrate_legacy_activation_budgets(&mut state).expect("legacy budget migrates");
+        migrate_legacy_activation_budgets(&mut state, &SavedGrantStamps::default())
+            .expect("legacy budget migrates");
 
         let live_key = ability_usage_key_for_definition(source, &def);
         assert_eq!(
@@ -6917,6 +6972,45 @@ mod migrate_legacy_activation_budgets_tests {
                 .contains_key(&legacy_key),
             "the legacy key is replaced"
         );
+    }
+
+    /// An ability with no activation limit has nothing to preserve, so a
+    /// shared identity-less tally never refuses the save (Birds of Paradise
+    /// under Song of Freyalise).
+    #[test]
+    fn unrestricted_shared_tally_is_left_unchanged() {
+        let mut state = GameState::new_two_player(42);
+        let source = ObjectId(3);
+        let player = PlayerId(0);
+        let printed = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        );
+        let mut granted = printed.clone();
+        granted.activated_ability_grant = Some(ActivatedAbilityGrant {
+            transient_id: 9,
+            mod_index: 0,
+            recipient: ObjectIncarnationRef::of(source, 0),
+            beneficiary: player,
+        });
+        let mut obj = GameObject::new(
+            source,
+            CardId(0),
+            player,
+            "Test Bear".to_string(),
+            Zone::Battlefield,
+        );
+        obj.abilities = Arc::new(vec![printed.clone(), granted]);
+        state.objects.insert(source, obj);
+        let key = ability_usage_key_for_definition(source, &printed);
+        state.activated_abilities_this_turn.insert(key.clone(), 1);
+
+        migrate_legacy_activation_budgets(&mut state, &SavedGrantStamps::default())
+            .expect("an unrestricted tally never refuses the save");
+        assert_eq!(state.activated_abilities_this_turn.get(&key), Some(&1));
     }
 
     /// A legacy budget whose body names no live grant (a printed ability, or a
@@ -6934,6 +7028,7 @@ mod migrate_legacy_activation_budgets_tests {
             },
         );
         printed.cost = Some(AbilityCost::Tap);
+        printed.activation_restrictions = vec![ActivationRestriction::OnlyOnceEachTurn];
         printed.description = Some("Draw a card.".to_string());
         let mut obj = GameObject::new(
             source,
@@ -6950,7 +7045,8 @@ mod migrate_legacy_activation_budgets_tests {
             .activated_abilities_this_turn
             .insert(legacy_key.clone(), 2);
 
-        migrate_legacy_activation_budgets(&mut state).expect("no-op migrates cleanly");
+        migrate_legacy_activation_budgets(&mut state, &SavedGrantStamps::default())
+            .expect("no-op migrates cleanly");
 
         assert_eq!(
             state.activated_abilities_this_turn.get(&legacy_key),
@@ -6978,6 +7074,7 @@ mod migrate_legacy_activation_budgets_tests {
                 },
             );
             def.cost = Some(AbilityCost::Tap);
+            def.activation_restrictions = vec![ActivationRestriction::OnlyOnceEachTurn];
             def.description = Some("Draw a card.".to_string());
             def.activated_ability_grant = Some(ActivatedAbilityGrant {
                 transient_id,
@@ -7009,7 +7106,7 @@ mod migrate_legacy_activation_budgets_tests {
         };
         state.activated_abilities_this_turn.insert(legacy_key, 1);
 
-        let err = migrate_legacy_activation_budgets(&mut state)
+        let err = migrate_legacy_activation_budgets(&mut state, &SavedGrantStamps::default())
             .expect_err("ambiguous dual-grant legacy budget must be refused");
         assert_eq!(
             err,
@@ -7037,6 +7134,7 @@ mod migrate_legacy_activation_budgets_tests {
             },
         );
         printed.cost = Some(AbilityCost::Tap);
+        printed.activation_restrictions = vec![ActivationRestriction::OnlyOnceEachTurn];
         printed.description = Some("Draw a card.".to_string());
 
         let mut granted = printed.clone();
@@ -7060,7 +7158,7 @@ mod migrate_legacy_activation_budgets_tests {
         let legacy_key = ability_usage_key_for_definition(source, &printed);
         state.activated_abilities_this_turn.insert(legacy_key, 1);
 
-        let err = migrate_legacy_activation_budgets(&mut state)
+        let err = migrate_legacy_activation_budgets(&mut state, &SavedGrantStamps::default())
             .expect_err("printed + grant sharing one legacy key must be refused");
         assert_eq!(
             err,
