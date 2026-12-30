@@ -150,9 +150,23 @@ fn mana_spent(runner: &GameRunner) -> usize {
     MANA - runner.state().players[0].mana_pool.total()
 }
 
+/// Resolves the stack, with no prompt on the way and nothing left to do.
+fn resolve_all(runner: &mut GameRunner) {
+    runner.advance_until_stack_empty();
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "the spells resolve without a prompt, got {:?}",
+        state.waiting_for
+    );
+    assert!(state.stack.is_empty());
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty());
+}
+
 /// Resolves the stack and returns the damage marked on each creature.
 fn dealt(board: &mut Board) -> Vec<u32> {
-    board.runner.advance_until_stack_empty();
+    resolve_all(&mut board.runner);
     board
         .creatures
         .iter()
@@ -356,7 +370,7 @@ fn a_fireball_save_made_while_targets_are_chosen_offers_them_all_or_is_refused()
         ];
         choose_targets(&mut runner, &targets);
         assert_eq!(mana_spent(&runner), 2 + 1 + 2);
-        runner.advance_until_stack_empty();
+        resolve_all(&mut runner);
         assert_eq!(runner.life(P1), 20, "three targets share 2 damage");
     };
 
@@ -413,7 +427,10 @@ fn a_dwarven_catapult_aimed_at_one_creature_is_refused_until_it_has_resolved() {
             serde_json::Value::Array(values) => {
                 values.iter_mut().map(|value| misread(value, targets)).sum()
             }
-            _ => 0,
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => 0,
         }
     }
     let mut board = dwarven_catapult(7);
