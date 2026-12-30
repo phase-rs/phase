@@ -2,6 +2,9 @@
 //! damage" covers one damage event from that source, for every recipient it protects, and is
 //! then used up. Damage from the source after that is dealt normally.
 //!
+//! CR 609.7: "prevent all damage a source of your choice would deal this turn" and "... by
+//! sources of the color of your choice" are not used up, but stop only the sources they name.
+//!
 //! P0 is protected, P1 controls the source and P2 only takes damage. Oracle texts are verbatim
 //! from MTGJSON.
 
@@ -43,6 +46,19 @@ const AWE_STRIKE: &str = "The next time target creature would deal damage this t
 const DESPERATE_GAMBIT: &str = "Choose a source you control and flip a coin. If you win the flip, the next time that source would deal damage this turn, it deals double that damage instead. If you lose the flip, the next time it would deal damage this turn, prevent that damage.";
 const HEALING_GRACE: &str = "Prevent the next 3 damage that would be dealt to any target this turn by a source of your choice. You gain 3 life.";
 const PAY_NO_HEED: &str = "Prevent all damage a source of your choice would deal this turn.";
+
+const AVACYN: &str = "Flying, vigilance\n{1}{W}: Prevent all damage that would be dealt to another target creature this turn by sources of the color of your choice.\n{5}{W}{W}: Prevent all damage that would be dealt to target player or planeswalker this turn by sources of the color of your choice.";
+const BURRENTON_FORGE_TENDER: &str = "Protection from red\nSacrifice this creature: Prevent all damage a red source of your choice would deal this turn.";
+const AURIOK_REPLICA: &str = "{W}, Sacrifice this creature: Prevent all damage a source of your choice would deal to you this turn.";
+const SHIELDMAGE_ADVOCATE: &str = "{T}: Return target card from an opponent's graveyard to their hand. Prevent all damage that would be dealt to any target this turn by a source of your choice.";
+const RITHS_CHARM: &str = "Choose one —\n• Destroy target nonbasic land.\n• Create three 1/1 green Saproling creature tokens.\n• Prevent all damage a source of your choice would deal this turn.";
+const SURGE_OF_SALVATION: &str = "You and permanents you control gain hexproof until end of turn. Prevent all damage that black and/or red sources would deal to creatures you control this turn.";
+const RADIANT_KAVU: &str =
+    "{R}{G}{W}: Prevent all combat damage blue creatures and black creatures would deal this turn.";
+const ZEALOT_IL_VEC: &str = "Shadow (This creature can block or be blocked by only creatures with shadow.)\nWhenever this creature attacks and isn't blocked, you may have it deal 1 damage to target creature. If you do, prevent all combat damage this creature would deal this turn.";
+const LOAFING_GIANT: &str = "Whenever this creature attacks or blocks, mill a card. If a land card was milled this way, prevent all combat damage this creature would deal this turn.";
+const LUMINESCE: &str =
+    "Prevent all damage that black sources and red sources would deal this turn.";
 
 const MARTYRS_CAUSE: &str = "Sacrifice a creature: The next time a source of your choice would deal damage to any target this turn, prevent that damage.";
 const SANCTUM_GUARDIAN: &str = "Sacrifice this creature: The next time a source of your choice would deal damage to any target this turn, prevent that damage.";
@@ -268,6 +284,12 @@ fn pyrohemia_hit(runner: &mut GameRunner, source: ObjectId) {
     assert_quiet(runner);
 }
 
+/// One whole Pestilence activation by P1.
+fn pestilence_hit(runner: &mut GameRunner, source: ObjectId) {
+    sweep(runner, P1, source, ManaType::Black);
+    assert_quiet(runner);
+}
+
 /// The attackers attack P0 and deal their combat damage. Stops at an unexpected choice, which
 /// the caller must answer or assert away.
 fn attack_p0(
@@ -319,6 +341,16 @@ fn attack_p0(
 
 fn lives(runner: &GameRunner) -> [i32; 3] {
     [P0, P1, P2].map(|player| runner.life(player))
+}
+
+/// Make `object` a token, which stops existing once it leaves the battlefield (CR 111.7).
+fn set_token(runner: &mut GameRunner, object: ObjectId, is_token: bool) {
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&object)
+        .expect("a live object")
+        .is_token = is_token;
 }
 
 /// The kinds of the shields that are not used up, oldest first.
@@ -487,7 +519,8 @@ fn damage_from_another_source_leaves_the_shield() {
     assert_eq!(lives(&runner), [17, 18, 18]);
 }
 
-/// CR 611.2a: "all damage ... this turn" is not used up.
+/// CR 609.7a + CR 611.2a: "all damage a source of your choice would deal this turn" is not used
+/// up, targets nothing, and stops only the chosen source.
 #[test]
 fn pay_no_heed_prevents_every_hit() {
     let mut scenario = board();
@@ -495,14 +528,17 @@ fn pay_no_heed_prevents_every_hit() {
         .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
         .id();
     let source = pyrohemia(&mut scenario, P1);
+    let other = pestilence(&mut scenario);
     let mut runner = scenario.build();
     runner.cast(spell).commit();
+    assert!(announced_targets(&runner).is_empty());
     resolve_top(&mut runner);
+    choose_source(&mut runner, source);
     assert_quiet(&runner);
 
     for _ in 0..2 {
         pyrohemia_hit(&mut runner, source);
-        assert_eq!(runner.life(P0), 20);
+        assert_eq!(lives(&runner), [20, 20, 20]);
         assert_eq!(
             unspent(&runner),
             [ShieldKind::Prevention {
@@ -510,6 +546,8 @@ fn pay_no_heed_prevents_every_hit() {
             }]
         );
     }
+    pestilence_hit(&mut runner, other);
+    assert_eq!(lives(&runner), [19, 19, 19]);
 }
 
 /// CR 615.7 + CR 616.1: with an amount shield and a "next time" shield on one Bolt, only the
@@ -530,6 +568,7 @@ fn only_the_chosen_of_two_different_shields_is_spent() {
         give_priority(&mut runner, P0);
         runner.cast(grace).target_player(P0).commit();
         resolve_top(&mut runner);
+        choose_source(&mut runner, bolt);
         assert_eq!(runner.life(P0), 23);
         shield_against(&mut runner, circle, 1, bolt);
         assert_eq!(runner.state().stack.len(), 1, "Lightning Bolt is waiting");
@@ -1367,40 +1406,44 @@ fn chosen_color_circles_offer_sources_of_that_color() {
     }
 }
 
-/// CR 113.7a + CR 608.2h: the color chosen for Story Circle is still known after it is destroyed.
+/// CR 113.7a + CR 608.2h: the color chosen for Story Circle is still known after it is destroyed,
+/// also when it was a token copy that no longer exists.
 #[test]
 fn story_circle_destroyed_in_response_keeps_its_color() {
-    let mut scenario = board();
-    let circle = scenario
-        .add_enchantment_to_hand_from_oracle(P0, "Story Circle", STORY_CIRCLE)
-        .with_color(vec![ManaColor::White])
-        .id();
-    let disenchant = scenario
-        .add_spell_to_hand_from_oracle(P2, "Disenchant", true, DISENCHANT)
-        .id();
-    let red = pyrohemia(&mut scenario, P1);
-    scenario
-        .add_creature(P1, "Coral Merfolk", 2, 1)
-        .with_color(vec![ManaColor::Blue]);
-    let mut runner = scenario.build();
-    cast_circle(&mut runner, circle, "Red");
+    for is_token in [false, true] {
+        let mut scenario = board();
+        let circle = scenario
+            .add_enchantment_to_hand_from_oracle(P0, "Story Circle", STORY_CIRCLE)
+            .with_color(vec![ManaColor::White])
+            .id();
+        let disenchant = scenario
+            .add_spell_to_hand_from_oracle(P2, "Disenchant", true, DISENCHANT)
+            .id();
+        let red = pyrohemia(&mut scenario, P1);
+        scenario
+            .add_creature(P1, "Coral Merfolk", 2, 1)
+            .with_color(vec![ManaColor::Blue]);
+        let mut runner = scenario.build();
+        cast_circle(&mut runner, circle, "Red");
+        set_token(&mut runner, circle, is_token);
 
-    add_mana(&mut runner, P0, ManaType::White, 1);
-    announce(&mut runner, P0, circle);
-    give_priority(&mut runner, P2);
-    runner.cast(disenchant).target_object(circle).commit();
-    resolve_top(&mut runner);
-    assert_eq!(zone_of(&runner, circle), Zone::Graveyard);
-    assert_eq!(runner.state().stack.len(), 1);
+        add_mana(&mut runner, P0, ManaType::White, 1);
+        announce(&mut runner, P0, circle);
+        give_priority(&mut runner, P2);
+        runner.cast(disenchant).target_object(circle).commit();
+        resolve_top(&mut runner);
+        assert_eq!(runner.state().objects.contains_key(&circle), !is_token);
+        assert_eq!(runner.state().stack.len(), 1);
 
-    resolve_top(&mut runner);
-    assert_eq!(offered_sources(&runner), HashSet::from([red]));
-    choose_source(&mut runner, red);
-    assert_quiet(&runner);
-    pyrohemia_hit(&mut runner, red);
-    assert_eq!(lives(&runner), [20, 19, 19]);
-    pyrohemia_hit(&mut runner, red);
-    assert_eq!(lives(&runner), [19, 18, 18]);
+        resolve_top(&mut runner);
+        assert_eq!(offered_sources(&runner), HashSet::from([red]));
+        choose_source(&mut runner, red);
+        assert_quiet(&runner);
+        pyrohemia_hit(&mut runner, red);
+        assert_eq!(lives(&runner), [20, 19, 19]);
+        pyrohemia_hit(&mut runner, red);
+        assert_eq!(lives(&runner), [19, 18, 18]);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1524,4 +1567,503 @@ fn a_save_without_a_lifetime_keeps_preventing_all_turn() {
     assert_eq!(lives(&runner), [20, 19, 19]);
     pyrohemia_hit(&mut runner, source);
     assert_eq!(lives(&runner), [20, 18, 18]);
+}
+
+// ---------------------------------------------------------------------------
+// All damage this turn from a chosen source
+// ---------------------------------------------------------------------------
+
+/// CR 115.4 + CR 609.7a + CR 615.7: Healing Grace's recipient is a target announced on casting
+/// and its source is chosen on resolution, before the life is gained. Only that source spends
+/// the shield.
+#[test]
+fn healing_grace_counts_only_the_chosen_source() {
+    let mut scenario = board();
+    let grace = scenario
+        .add_spell_to_hand_from_oracle(P0, "Healing Grace", true, HEALING_GRACE)
+        .id();
+    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let source = pyrohemia(&mut scenario, P1);
+    let other = pestilence(&mut scenario);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&grace].card_id;
+    act(
+        &mut runner,
+        GameAction::CastSpell {
+            object_id: grace,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    let offered = choose_target(&mut runner, TargetRef::Player(P0));
+    assert_eq!(
+        offered,
+        HashSet::from([
+            TargetRef::Player(P0),
+            TargetRef::Player(P1),
+            TargetRef::Player(P2),
+            TargetRef::Object(giant),
+        ])
+    );
+    assert_eq!(announced_targets(&runner), [TargetRef::Player(P0)]);
+    resolve_top(&mut runner);
+    assert_eq!(runner.life(P0), 20, "the source is chosen first");
+    choose_source(&mut runner, source);
+    assert_quiet(&runner);
+    assert_eq!(lives(&runner), [23, 20, 20]);
+
+    pestilence_hit(&mut runner, other);
+    assert_eq!(lives(&runner), [22, 19, 19]);
+    for others in [18, 17, 16] {
+        pyrohemia_hit(&mut runner, source);
+        assert_eq!(lives(&runner), [22, others, others]);
+    }
+    pyrohemia_hit(&mut runner, source);
+    assert_eq!(lives(&runner), [21, 15, 15]);
+}
+
+/// CR 400.7: a chosen creature that leaves and returns is a new object Pay No Heed does not name.
+#[test]
+fn pay_no_heed_does_not_follow_a_blinked_source() {
+    let mut scenario = board();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+        .id();
+    let source = charging_monstrosaur(&mut scenario);
+    let cloudshift = scenario
+        .add_spell_to_hand_from_oracle(P1, "Cloudshift", true, CLOUDSHIFT)
+        .id();
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+    cast_shield(&mut runner, spell, source);
+
+    give_priority(&mut runner, P1);
+    runner.cast(cloudshift).target_object(source).commit();
+    resolve_top(&mut runner);
+    assert_quiet(&runner);
+
+    let events = attack_p0(&mut runner, &[source], &[]);
+    assert_quiet(&runner);
+    assert_eq!(lives(&runner), [15, 20, 20]);
+    assert_eq!(prevented(&events), 0);
+}
+
+/// CR 609.7a: a creature spell chosen on the stack is still the source as a creature, for each
+/// of its hits.
+#[test]
+fn pay_no_heed_follows_a_creature_spell_onto_the_battlefield() {
+    let mut scenario = board();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+        .id();
+    let source = scenario
+        .add_creature_to_hand(P1, "Boros Swiftblade", 1, 2)
+        .from_oracle_text_with_keywords(&["Double strike", "Haste"], "Double strike, haste")
+        .with_color(vec![ManaColor::Red, ManaColor::White])
+        .id();
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+    runner.cast(source).commit();
+    cast_shield(&mut runner, spell, source);
+    assert_eq!(zone_of(&runner, source), Zone::Stack);
+    resolve_top(&mut runner);
+    assert_quiet(&runner);
+    assert_eq!(zone_of(&runner, source), Zone::Battlefield);
+
+    let events = attack_p0(&mut runner, &[source], &[]);
+    assert_quiet(&runner);
+    assert_eq!(lives(&runner), [20, 20, 20]);
+    assert_eq!(prevented(&events), 2, "one for each strike");
+}
+
+/// CR 609.7a + CR 609.7b: Burrenton Forge-Tender offers red sources only, and covers everyone.
+#[test]
+fn burrenton_forge_tender_stops_one_red_source() {
+    let mut scenario = board();
+    let tender = pilgrim(
+        &mut scenario,
+        "Burrenton Forge-Tender",
+        BURRENTON_FORGE_TENDER,
+    );
+    let red = pyrohemia(&mut scenario, P1);
+    let black = pestilence(&mut scenario);
+    let mut runner = scenario.build();
+
+    announce(&mut runner, P0, tender);
+    assert_eq!(zone_of(&runner, tender), Zone::Graveyard);
+    resolve_top(&mut runner);
+    assert_eq!(offered_sources(&runner), HashSet::from([red]));
+    choose_source(&mut runner, red);
+    assert_quiet(&runner);
+
+    for _ in 0..2 {
+        pyrohemia_hit(&mut runner, red);
+        assert_eq!(lives(&runner), [20, 20, 20]);
+    }
+    pestilence_hit(&mut runner, black);
+    assert_eq!(lives(&runner), [19, 19, 19]);
+}
+
+/// Auriok Replica protects its controller only.
+#[test]
+fn auriok_replica_protects_only_its_controller() {
+    let mut scenario = board();
+    let replica = scenario
+        .add_creature_from_oracle(P0, "Auriok Replica", 2, 2, AURIOK_REPLICA)
+        .id();
+    let source = pyrohemia(&mut scenario, P1);
+    let other = pestilence(&mut scenario);
+    let mut runner = scenario.build();
+
+    shield_against(&mut runner, replica, 1, source);
+    assert_quiet(&runner);
+    for others in [19, 18] {
+        pyrohemia_hit(&mut runner, source);
+        assert_eq!(lives(&runner), [20, others, others]);
+    }
+    pestilence_hit(&mut runner, other);
+    assert_eq!(lives(&runner), [19, 17, 17]);
+}
+
+/// CR 601.2c + CR 608.2c: Shieldmage Advocate announces two targets, a card and "any target".
+/// The card is returned first, and the shield covers the second target.
+#[test]
+fn shieldmage_advocate_announces_both_targets() {
+    let mut scenario = board();
+    let advocate = scenario
+        .add_creature_from_oracle(P0, "Shieldmage Advocate", 1, 3, SHIELDMAGE_ADVOCATE)
+        .id();
+    let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let card = scenario
+        .add_creature_to_graveyard(P1, "Savannah Lions", 2, 1)
+        .id();
+    let source = pyrohemia(&mut scenario, P1);
+    let other = pestilence(&mut scenario);
+    let mut runner = scenario.build();
+
+    announce(&mut runner, P0, advocate);
+    for target in [TargetRef::Object(card), TargetRef::Object(giant)] {
+        act(
+            &mut runner,
+            GameAction::ChooseTarget {
+                target: Some(target),
+            },
+        );
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    resolve_top(&mut runner);
+    assert_eq!(zone_of(&runner, card), Zone::Hand);
+    choose_source(&mut runner, source);
+    assert_quiet(&runner);
+
+    for _ in 0..2 {
+        pyrohemia_hit(&mut runner, source);
+        assert_eq!(damage_on(&runner, giant), 0);
+    }
+    assert_eq!(damage_on(&runner, advocate), 2);
+    assert_eq!(lives(&runner), [18, 18, 18]);
+    pestilence_hit(&mut runner, other);
+    assert_eq!(damage_on(&runner, giant), 1);
+}
+
+/// CR 700.2: Rith's Charm asks for a source when its third mode resolves, and targets nothing.
+#[test]
+fn riths_charm_stops_only_the_chosen_source() {
+    let mut scenario = board();
+    let charm = scenario
+        .add_spell_to_hand_from_oracle(P0, "Rith's Charm", true, RITHS_CHARM)
+        .id();
+    let source = pyrohemia(&mut scenario, P1);
+    let other = pestilence(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.cast(charm).modes(&[2]).commit();
+    assert!(announced_targets(&runner).is_empty());
+    resolve_top(&mut runner);
+    choose_source(&mut runner, source);
+    assert_quiet(&runner);
+
+    pyrohemia_hit(&mut runner, source);
+    assert_eq!(lives(&runner), [20, 20, 20]);
+    pestilence_hit(&mut runner, other);
+    assert_eq!(lives(&runner), [19, 19, 19]);
+}
+
+// ---------------------------------------------------------------------------
+// All damage this turn from sources of a color
+// ---------------------------------------------------------------------------
+
+fn avacyn(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Avacyn, Guardian Angel", 5, 4)
+        .from_oracle_text_with_keywords(&["Flying", "Vigilance"], AVACYN)
+        .with_color(vec![ManaColor::White])
+        .id()
+}
+
+/// P0 activates one of Avacyn's two abilities, targeting `target`.
+fn activate_avacyn(runner: &mut GameRunner, avacyn: ObjectId, index: usize, target: TargetRef) {
+    add_mana(runner, P0, ManaType::White, [2, 7][index]);
+    give_priority(runner, P0);
+    act(
+        runner,
+        GameAction::ActivateAbility {
+            source_id: avacyn,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    choose_target(runner, target);
+}
+
+/// P0 is asked for a color and names `color`.
+fn choose_color(runner: &mut GameRunner, color: &str) {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice {
+                player: P0,
+                choice_type: ChoiceType::Color { .. },
+                ..
+            }
+        ),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    act(
+        runner,
+        GameAction::ChooseOption {
+            choice: color.to_string(),
+        },
+    );
+}
+
+/// CR 608.2d + CR 609.7: the color is chosen on resolution. Every source of that color is
+/// stopped for the target, all turn; other colors and other recipients are not.
+#[test]
+fn avacyn_stops_only_the_chosen_color_for_her_target() {
+    let mut scenario = board();
+    let avacyn = avacyn(&mut scenario);
+    let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let other = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let red = [pyrohemia(&mut scenario, P1), pyrohemia(&mut scenario, P1)];
+    let black = pestilence(&mut scenario);
+    let mut runner = scenario.build();
+
+    activate_avacyn(&mut runner, avacyn, 0, TargetRef::Object(giant));
+    resolve_top(&mut runner);
+    choose_color(&mut runner, "Red");
+    assert_quiet(&runner);
+    for source in red {
+        pyrohemia_hit(&mut runner, source);
+    }
+    assert_eq!(damage_on(&runner, giant), 0);
+    assert_eq!(damage_on(&runner, other), 2);
+    assert_eq!(lives(&runner), [18, 18, 18]);
+    pestilence_hit(&mut runner, black);
+    assert_eq!(damage_on(&runner, giant), 1);
+
+    activate_avacyn(&mut runner, avacyn, 1, TargetRef::Player(P0));
+    resolve_top(&mut runner);
+    choose_color(&mut runner, "Black");
+    assert_quiet(&runner);
+    pestilence_hit(&mut runner, black);
+    assert_eq!(lives(&runner), [17, 16, 16]);
+    assert_eq!(damage_on(&runner, giant), 2, "the first shield names red");
+    pyrohemia_hit(&mut runner, red[0]);
+    assert_eq!(lives(&runner), [16, 15, 15]);
+    assert_eq!(damage_on(&runner, giant), 2);
+}
+
+/// CR 113.7a: the ability does not need Avacyn, or a token copy of her that no longer exists,
+/// to know the color chosen as it resolves.
+#[test]
+fn avacyn_gone_in_response_still_stops_only_the_chosen_color() {
+    for is_token in [false, true] {
+        let mut scenario = board();
+        let avacyn = avacyn(&mut scenario);
+        let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+        scenario.add_creature(P1, "Hill Giant", 3, 3);
+        let red = pyrohemia(&mut scenario, P1);
+        let black = pestilence(&mut scenario);
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(P1, "Unsummon", true, UNSUMMON)
+            .id();
+        let mut runner = scenario.build();
+        set_token(&mut runner, avacyn, is_token);
+
+        activate_avacyn(&mut runner, avacyn, 0, TargetRef::Object(giant));
+        give_priority(&mut runner, P1);
+        runner.cast(unsummon).target_object(avacyn).commit();
+        resolve_top(&mut runner);
+        assert_eq!(runner.state().objects.contains_key(&avacyn), !is_token);
+        assert_eq!(runner.state().stack.len(), 1);
+
+        resolve_top(&mut runner);
+        choose_color(&mut runner, "Red");
+        assert_quiet(&runner);
+        pyrohemia_hit(&mut runner, red);
+        assert_eq!(damage_on(&runner, giant), 0, "token: {is_token}");
+        pestilence_hit(&mut runner, black);
+        assert_eq!(damage_on(&runner, giant), 1, "token: {is_token}");
+    }
+}
+
+/// CR 609.7: Surge of Salvation stops black and red sources for its controller's creatures;
+/// Luminesce stops them for everyone. Neither asks for anything.
+#[test]
+fn printed_black_and_red_sources_are_the_only_ones_stopped() {
+    for (name, text, covers_everyone) in [
+        ("Surge of Salvation", SURGE_OF_SALVATION, false),
+        ("Luminesce", LUMINESCE, true),
+    ] {
+        let mut scenario = board();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, name, true, text)
+            .id();
+        let mine = scenario.add_creature(P0, "Giant Spider", 2, 4).id();
+        let theirs = scenario.add_creature(P2, "Giant Spider", 2, 4).id();
+        let red = pyrohemia(&mut scenario, P1);
+        let black = pestilence(&mut scenario);
+        let green = scenario
+            .add_enchantment_from_oracle(P1, "Pyrohemia", PYROHEMIA)
+            .with_color(vec![ManaColor::Green])
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(spell).commit();
+        assert!(announced_targets(&runner).is_empty(), "{name}");
+        resolve_top(&mut runner);
+        assert_quiet(&runner);
+
+        pyrohemia_hit(&mut runner, red);
+        pestilence_hit(&mut runner, black);
+        assert_eq!(damage_on(&runner, mine), 0, "{name}");
+        let dealt = if covers_everyone { 0 } else { 2 };
+        assert_eq!(damage_on(&runner, theirs), dealt, "{name}");
+        assert_eq!(lives(&runner), [20 - dealt as i32; 3], "{name}");
+
+        pyrohemia_hit(&mut runner, green);
+        assert_eq!(damage_on(&runner, mine), 1, "{name}");
+        assert_eq!(damage_on(&runner, theirs), dealt + 1, "{name}");
+        assert_eq!(lives(&runner), [19 - dealt as i32; 3], "{name}");
+    }
+}
+
+/// CR 609.7b: Radiant Kavu stops combat damage from blue creatures and from black creatures, and
+/// no other damage.
+#[test]
+fn radiant_kavu_stops_only_blue_and_black_creatures_in_combat() {
+    let mut scenario = board();
+    let kavu = scenario
+        .add_creature_from_oracle(P0, "Radiant Kavu", 3, 3, RADIANT_KAVU)
+        .id();
+    let attackers = [
+        (ManaColor::Blue, 1),
+        (ManaColor::Black, 2),
+        (ManaColor::Green, 4),
+    ]
+    .map(|(color, power)| {
+        scenario
+            .add_creature(P1, "Hill Giant", power, 3)
+            .with_color(vec![color])
+            .id()
+    });
+    let black = pestilence(&mut scenario);
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+    for color in [ManaType::Red, ManaType::Green, ManaType::White] {
+        add_mana(&mut runner, P0, color, 1);
+    }
+    announce(&mut runner, P0, kavu);
+    assert!(announced_targets(&runner).is_empty());
+    resolve_top(&mut runner);
+    assert_quiet(&runner);
+
+    pestilence_hit(&mut runner, black);
+    assert_eq!(lives(&runner), [19, 19, 19]);
+    let events = attack_p0(&mut runner, &attackers, &[]);
+    assert_quiet(&runner);
+    assert_eq!(lives(&runner), [15, 19, 19]);
+    assert_eq!(prevented(&events), 3);
+}
+
+// ---------------------------------------------------------------------------
+// All combat damage this turn from the creature itself
+// ---------------------------------------------------------------------------
+
+/// P1 attacks P0 with `attackers`, naming `target` and accepting whatever a trigger offers.
+fn attack_p0_with_triggers(
+    runner: &mut GameRunner,
+    attackers: &[ObjectId],
+    target: ObjectId,
+) -> Vec<GameEvent> {
+    let mut events = attack_p0(runner, attackers, &[]);
+    for _ in 0..24 {
+        let action = match runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            },
+            WaitingFor::OptionalEffectChoice { player: P1, .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::Priority { .. } if runner.state().phase == Phase::CombatDamage => {
+                events.extend(runner.pass_combat_damage_window());
+                return events;
+            }
+            WaitingFor::Priority { .. } if runner.state().phase > Phase::CombatDamage => {
+                return events;
+            }
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            ref other => panic!("unexpected choice in combat: {other:?}"),
+        };
+        events.extend(act(runner, action));
+    }
+    panic!("combat never reached its damage");
+}
+
+/// CR 608.2c + CR 115.10a: Zealot il-Vec's shield names the Zealot as its source. The creature
+/// its first sentence targets is not what the shield protects.
+#[test]
+fn zealot_il_vec_prevents_its_own_combat_damage() {
+    let mut scenario = board();
+    let zealot = scenario
+        .add_creature(P1, "Zealot il-Vec", 2, 1)
+        .from_oracle_text_with_keywords(&["Shadow"], ZEALOT_IL_VEC)
+        .id();
+    let other = scenario.add_creature(P1, "Savannah Lions", 3, 1).id();
+    let giant = scenario.add_creature(P2, "Hill Giant", 3, 3).id();
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+
+    let events = attack_p0_with_triggers(&mut runner, &[zealot, other], giant);
+    assert_eq!(damage_on(&runner, giant), 1);
+    assert_eq!(lives(&runner), [17, 20, 20]);
+    assert_eq!(prevented(&events), 2);
+}
+
+/// Loafing Giant holds back its own combat damage only when it milled a land.
+#[test]
+fn loafing_giant_prevents_its_own_combat_damage_after_milling_a_land() {
+    for mills_land in [true, false] {
+        let mut scenario = board();
+        let giant = scenario
+            .add_creature_from_oracle(P1, "Loafing Giant", 4, 6, LOAFING_GIANT)
+            .id();
+        let other = scenario.add_creature(P1, "Savannah Lions", 3, 1).id();
+        if mills_land {
+            scenario.add_land_to_library_top(P1, "Mountain");
+        } else {
+            scenario.add_creature_to_library_top(P1, "Hill Giant", 3, 3);
+        }
+        let mut runner = scenario.build();
+        start_main_of(&mut runner, P1);
+
+        let events = attack_p0_with_triggers(&mut runner, &[giant, other], giant);
+        let (life, stopped) = if mills_land { (17, 4) } else { (13, 0) };
+        assert_eq!(lives(&runner), [life, 20, 20], "land: {mills_land}");
+        assert_eq!(prevented(&events), stopped, "land: {mills_land}");
+    }
 }

@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4097
-- **Total card appearances across root causes:** 4124 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4086
+- **Total card appearances across root causes:** 4113 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -71,9 +71,9 @@ per-player target announcement.
 
 | # | Root cause | # cards | Fix hint (where it likely lives) |
 |---|------------|--------:|----------------------------------|
-| 1 | Relative-clause / filter restriction on target dropped | 629 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
+| 1 | Relative-clause / filter restriction on target dropped | 625 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
 | 2 | Dropped intervening-if / gating condition (condition: null) | 516 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
-| 3 | Anaphor bound to wrong referent | 349 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
+| 3 | Anaphor bound to wrong referent | 348 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
 | 4 | Conjoined / chained second effect clause dropped | 343 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
 | 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 303 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
 | 6 | Disjunctive (or-list) collapsed to first branch | 215 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
@@ -81,7 +81,7 @@ per-player target announcement.
 | 8 | Additional / alternative casting cost dropped | 202 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
 | 9 | Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed) | 168 | oracle parser ControllerRef binding — resolve scoped/defending/iterated player refs instead of defaulting to You |
 | 10 | Trigger event/mode unrecognized → Unknown | 154 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
-| 11 | Replacement / prevention / 'instead' effect mis-modeled | 143 | add-replacement-effect: route 'would … instead' into replacements[]; preserve damage_source/target filters |
+| 11 | Replacement / prevention / 'instead' effect mis-modeled | 139 | add-replacement-effect: route 'would … instead' into replacements[]; preserve damage_source/target filters |
 | 12 | Modal 'choose one/N' parsed as independent abilities | 127 | oracle.rs modal dispatch — detect 'Choose one —' header, wrap modes in Effect::ChooseOneOf |
 | 13 | State/game-state condition → StaticCondition::Unrecognized | 119 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
 | 14 | Granted/quoted ability or continuous modification dropped | 84 | oracle_static.rs continuous-modification extraction — emit all conjuncts incl. GrantAbility/GrantKeyword |
@@ -101,11 +101,11 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The first **5** root causes cover 2141 of the 4124 card bullets below (≈ 51.9%); the first 10 cover 3066 (≈ 74.3%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The first **5** root causes cover 2135 of the 4113 card bullets below (≈ 51.9%); the first 10 cover 3060 (≈ 74.4%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
-### 1. Relative-clause / filter restriction on target dropped  (629 cards)
+### 1. Relative-clause / filter restriction on target dropped  (625 cards)
 
 **Signature.** TargetFilter/affected emitted with empty or missing properties; a trailing restrictive clause (type, subtype, color, mana value, zone, combat/temporal/control predicate, exclusion) is silently dropped, over-broadening the filter.
 
@@ -185,7 +185,6 @@ per-player target announcement.
 - Bringer of the Last Gift
 - Brown Ouphe
 - Bucky Barnes, Eager Ally
-- Burrenton Forge-Tender
 - Caesar, Legion's Emperor
 - Calix, Destiny's Hand
 - Callous Giant
@@ -214,7 +213,6 @@ per-player target announcement.
 - Coils of the Medusa
 - Commencement of Festivities
 - Compound Fracture
-- Consulate Surveillance
 - Coralhelm Chronicler
 - Corrosive Ooze
 - Crimson Roc
@@ -449,7 +447,6 @@ per-player target announcement.
 - Lost in the Maze
 - Loyal Unicorn
 - Lumbering Lightshield
-- Luminesce
 - Magewright's Stone
 - Magic Designer
 - Main Event Horizon
@@ -536,7 +533,6 @@ per-player target announcement.
 - Pyromancer's Gauntlet
 - Quandrix Cultivator
 - Qutrub Forayer
-- Radiant Kavu
 - Ragefire Hellkite
 - Rakdos Augermage
 - Rally the Troops
@@ -1272,7 +1268,7 @@ per-player target announcement.
 
 </details>
 
-### 3. Anaphor bound to wrong referent  (349 cards)
+### 3. Anaphor bound to wrong referent  (348 cards)
 
 **Signature.** A pronoun/demonstrative ('it', 'that creature/player', 'them', 'they') resolves to the wrong slot (Self/Source/Controller/Any/ParentTarget) instead of the bound parent target, forwarded result, or triggering player (CR 608.2k). Includes the runtime half of the same defect class, where the referent slot is bound correctly but resolves to a STALE prior answer.
 
@@ -1464,7 +1460,6 @@ per-player target announcement.
 - Light of Judgment
 - Lightning Surge
 - Littjara
-- Loafing Giant
 - Loki, God of Lies
 - Longstalk Brawl
 - Longtusk Stalker
@@ -3282,7 +3277,7 @@ per-player target announcement.
 
 </details>
 
-### 11. Replacement / prevention / 'instead' effect mis-modeled  (143 cards)
+### 11. Replacement / prevention / 'instead' effect mis-modeled  (139 cards)
 
 **Signature.** A continuous replacement / damage-prevention / redirection clause (CR 614/615) is emitted as a one-shot Spell or unconditional sequential sibling, dropping the 'instead'/replacement semantics or the source/recipient filter.
 
@@ -3306,7 +3301,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Assault Suit
 - Autumn's Veil
 - Avacyn's Judgment
-- Avacyn, Guardian Angel
 - Awe Strike
 - Azorius Ploy
 - Beamtown Beatstick
@@ -3331,7 +3325,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Forethought Amulet
 - Forfend
 - Forgotten Cellar
-- Frontline Strategist
 - Fylgja
 - Ghosts of the Innocent
 - Gift of Growth
@@ -3342,7 +3335,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Greater Realm of Preservation
 - Harmonious Emergence
 - Harsh Judgment
-- Healing Grace
 - Heart of Light
 - Heroic Sacrifice
 - Hyperion, Supreme Hero
@@ -3413,7 +3405,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Shadow the Hedgehog
 - Shelter
 - Shield of the Realm
-- Shieldmage Advocate
 - Shimatsu the Bloodcloaked
 - Shining Shoal
 - Spider-Punk
@@ -4696,11 +4687,9 @@ which keeps a defensive `"the last chosen color"` alternative for CR 607.2d
 completeness) honest: the alternative can never fire on a grant either keyword
 mapper produces.
 (c) **Pippin, Guard of the Citadel** ("protection from the card type of your
-choice") and **Avacyn, Guardian Angel** ("sources of the color of your choice",
-measured to lower NO colour chooser at all — see the standalone entry below)
-are the same family of missing "…of your choice" aliases, on the card-type and
-prevention routes respectively rather than the protection/hexproof route this
-entry otherwise covers.
+choice") is the same family of missing "…of your choice" aliases, on the
+card-type route rather than the protection/hexproof route this entry otherwise
+covers.
 
 **F10 — CLOSED. CR 608.2h per-grant colour latching.** Two
 continuous grants created by two activations of the SAME source that are
@@ -4809,12 +4798,6 @@ whose only `affected` is `ParentTarget`, so the target gains protection from the
 chosen color and no other creature does, with no `Effect::Unimplemented`. The
 clause needs the set of creatures that share a color with the target, checked as
 the spell resolves. Filed rather than fixed.
-
-**Avacyn, Guardian Angel — `by sources of the color of your choice` is dropped.**
-Both activated abilities export `Effect::PreventDamage` with NO
-`damage_source_filter`, so they prevent all damage from every source — with no
-`Effect::Unimplemented` and no parse warning. Same seam as root cause 11
-(replacement / prevention effect mis-modeled), not the object-filter seam.
 
 ## Named follow-ups — the chosen-subtype class
 

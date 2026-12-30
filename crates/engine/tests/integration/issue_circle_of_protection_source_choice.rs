@@ -470,54 +470,83 @@ fn chosen_source_colors_are_kept() {
 }
 
 /// A prevention that is not "the next time", or whose source or recipient is not fully read,
-/// is not used up by one event (CR 611.2a), and card data does not mention a lifetime.
+/// is not used up by one event (CR 611.2a), and card data does not mention a lifetime. A chosen
+/// source is still its only source (CR 609.7a), and only "any target" is announced (CR 115.10a).
 #[test]
 fn other_preventions_keep_their_turn_long_reading() {
-    for (name, card_type, text, reads_source) in [
+    for (name, card_type, text, recipient, targets, reads_source) in [
         (
             "Pay No Heed",
             "Instant",
             "Prevent all damage a source of your choice would deal this turn.",
-            None,
+            "All",
+            false,
+            true,
+        ),
+        (
+            "Prahv, Spires of Order",
+            "Land",
+            "{T}: Add {C}.\n{4}{W}{U}, {T}: Prevent all damage a source of your choice would deal this turn.",
+            "All",
+            false,
+            true,
         ),
         (
             "Healing Grace",
             "Instant",
             "Prevent the next 3 damage that would be dealt to any target this turn by a source of your choice. You gain 3 life.",
-            None,
+            "Single",
+            true,
+            true,
+        ),
+        (
+            "Consulate Surveillance",
+            "Enchantment",
+            "When this enchantment enters, you get {E}{E}{E}{E} (four energy counters).\nPay {E}{E}: Prevent all damage that would be dealt to you this turn by a source of your choice.",
+            "Single",
+            false,
+            true,
         ),
         (
             "Kithkin Armor",
             "Enchantment",
             "Enchant creature\nEnchanted creature can't be blocked by creatures with power 3 or greater.\nSacrifice this Aura: The next time a source of your choice would deal damage to enchanted creature this turn, prevent that damage.",
-            Some(true),
+            "All",
+            false,
+            true,
         ),
         (
             "Circle of Protection: Art",
             "Enchantment",
             "As this enchantment enters, choose an artist.\n{1}{W}: The next time a source of your choice with art by the chosen artist would deal damage to you this turn, prevent that damage.\n{1}{W}: Return this enchantment to its owner's hand.",
-            Some(false),
+            "Single",
+            false,
+            false,
         ),
         (
             "Circle of Protection: Shadow",
             "Enchantment",
             "{1}: The next time a creature of your choice with shadow would deal damage to you this turn, prevent that damage.",
-            Some(false),
+            "Single",
+            false,
+            false,
         ),
     ] {
         let effect = only_prevention(name, card_type, text);
         assert!(effect.get("lifetime").is_none(), "{name}: {effect}");
-        if let Some(reads_source) = reads_source {
-            assert_eq!(
-                effect["recipient_scope"]["type"], "Single",
-                "{name}: {effect}"
-            );
-            assert_eq!(
-                effect.get("damage_source_filter").is_some(),
-                reads_source,
-                "{name}: {effect}"
-            );
-            assert!(!announces_a_target(&effect), "{name}: {effect}");
-        }
+        assert_eq!(
+            effect["recipient_scope"]["type"], recipient,
+            "{name}: {effect}"
+        );
+        let source = reads_source.then(|| {
+            serde_json::to_value(TargetFilter::ChosenDamageSource { filter: None })
+                .expect("write the filter")
+        });
+        assert_eq!(
+            effect.get("damage_source_filter"),
+            source.as_ref(),
+            "{name}: {effect}"
+        );
+        assert_eq!(announces_a_target(&effect), targets, "{name}: {effect}");
     }
 }

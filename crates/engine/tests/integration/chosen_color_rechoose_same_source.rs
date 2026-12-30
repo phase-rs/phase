@@ -53,9 +53,9 @@
 //!   (charter Rule R-3's forbidden candidate) and a second choice replaces
 //!   the first instead of accumulating behind it.
 //! * `prismatic_strands_recast_on_the_same_object_prevents_its_own_color` —
-//!   revert `prevent_damage.rs`'s `current_chosen_color()` read back to
-//!   `chosen_color()` and the second shield wrongly filters the FIRST cast's
-//!   colour.
+//!   drop the `named_color_this_resolution` read from
+//!   `choose::resolution_chosen_color` and the second shield wrongly filters
+//!   the FIRST cast's colour.
 //! * `floating_shield_sacrifice_grant_reads_the_as_enters_color` — revert the
 //!   `LinkedColorChoice` relation and the activation raises a second colour
 //!   prompt (and, with the storage split in place, the grant then reads that
@@ -909,13 +909,12 @@ fn wash_out_recast_choosing_an_absent_color_moves_nothing() {
 }
 
 // ---------------------------------------------------------------------------
-// Prismatic Strands — the only pin for U4d.
+// Prismatic Strands — a prevention shield's colour.
 // ---------------------------------------------------------------------------
 
-/// (RUNTIME) — CR 608.2d. The ONLY test that pins U4d: a prevention shield
-/// resolves its `IsChosenColor` filter into a concrete `HasColor` at CREATION
-/// time, from the source's CURRENT (newest) chosen colour — not its
-/// CR 607.2d linked (oldest) one.
+/// (RUNTIME) — CR 608.2d. A prevention shield resolves its `IsChosenColor`
+/// filter into a concrete `HasColor` at CREATION time, from the colour this
+/// resolution announced — not from the source's CR 607.2d linked (oldest) one.
 ///
 /// Built on the Wash Out recast recipe: `move_to_zone` back to hand, then a
 /// second cast driven by hand (same storage object, CR 400.7) — Prismatic
@@ -923,9 +922,9 @@ fn wash_out_recast_choosing_an_absent_color_moves_nothing() {
 /// not matter to CR 400.7's "same object, new resolution" premise.
 ///
 /// THE ASSERTION THAT FLIPS: the SECOND shield's resolved filter carries
-/// `HasColor(Blue)`. Under U4d reverted, `prevent_damage.rs` would resolve
-/// BOTH shields' filters from `chosen_color()` (oldest), so shield [1] would
-/// wrongly carry `HasColor(Red)`.
+/// `HasColor(Blue)`. Without the `named_color_this_resolution` read,
+/// `prevent_damage.rs` would resolve BOTH shields' filters from
+/// `chosen_color()` (oldest), so shield [1] would wrongly carry `HasColor(Red)`.
 #[test]
 fn prismatic_strands_recast_on_the_same_object_prevents_its_own_color() {
     let mut scenario = GameScenario::new();

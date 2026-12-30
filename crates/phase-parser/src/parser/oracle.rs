@@ -80,7 +80,8 @@ use super::oracle_cost::{parse_activation_cost, parse_single_cost, try_parse_cos
 use super::oracle_dispatch::{dispatch_line_nom, NomDispatchIr};
 use super::oracle_effect::gap_diagnosis;
 use super::oracle_effect::imperative::{
-    PREVENT_DEALT_BY_TARGET_GAP, PREVENT_RECIPIENT_TARGET_ROLE_GAP, PREVENT_UNCONSUMED_QUANTITY_GAP,
+    PREVENT_DEALT_BY_TARGET_GAP, PREVENT_RECIPIENT_TARGET_ROLE_GAP,
+    PREVENT_UNCONSUMED_QUANTITY_GAP, PREVENT_UNREAD_SOURCE_GAP,
 };
 use super::oracle_effect::sequence::try_parse_same_is_true_continuation;
 use super::oracle_effect::{
@@ -9348,50 +9349,6 @@ fn parse_normalized_oracle_ir(
             }
         }
 
-        // CR 615 + CR 105.1: "Prevent all damage that sources of the color of your choice
-        // would deal this turn." → Choose(Color) → PreventDamage chain.
-        // Must run before Priority 8 (replacement) to avoid being caught as a passive shield.
-        if is_spell
-            && scan_contains(&lower, "prevent")
-            && scan_contains(&lower, "damage")
-            && scan_contains(&lower, "color of your choice")
-        {
-            use crate::types::ability::{
-                ChoiceType, FilterProp, PreventionAmount, PreventionScope,
-            };
-            // CR 615 + CR 105.1: Build a source filter using IsChosenColor —
-            // at resolution time the resolver reads ChosenAttribute::Color from
-            // the source object and converts to a concrete HasColor filter.
-            let mut source_filter = TypedFilter::default();
-            source_filter.properties.push(FilterProp::CHOSEN_COLOR);
-            let def = AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::Choose {
-                    chooser: crate::types::ability::ControllerRef::You,
-                    choice_type: ChoiceType::color(),
-                    persist: true,
-                    selection: crate::types::ability::TargetSelectionMode::Chosen,
-                },
-            )
-            .sub_ability(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::PreventDamage {
-                    amount: PreventionAmount::All,
-                    amount_dynamic: None,
-                    target: TargetFilter::Any,
-                    recipient_scope: EffectScope::Single,
-                    scope: PreventionScope::AllDamage,
-                    damage_source_filter: Some(TargetFilter::Typed(source_filter)),
-                    prevention_duration: None,
-                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
-                },
-            ))
-            .description(line.to_string());
-            emitter.ability_at(item_line, def);
-            i += 1;
-            continue;
-        }
-
         // Instant/sorcery prevention text creates a resolving spell effect,
         // not a standing replacement definition. Let the effect-chain parser
         // preserve any preceding clauses ("You gain 1 life for each ...")
@@ -9444,14 +9401,15 @@ fn parse_normalized_oracle_ir(
             // read without it; its printed "if" is then read as the condition.
             let ir = parse_spell_line_ir(&prevention_effect_text, &mut ctx, card_spell_root);
             let lowered = lower_ability_ir(&ir);
-            // A prevention with a target role or a dynamic quantity this route
-            // cannot bind faithfully stays here as its gap: falling through would
+            // A prevention with a target role, a source or a dynamic quantity this
+            // route cannot bind faithfully stays here as its gap: falling through would
             // let Priority 8 read it as a blanket, card-wide prevention
             // replacement (with an unconsumed X read as 0).
             let is_held_prevent_gap = any_unimplemented(&lowered, &|name| {
                 name == PREVENT_DEALT_BY_TARGET_GAP
                     || name == PREVENT_RECIPIENT_TARGET_ROLE_GAP
                     || name == PREVENT_UNCONSUMED_QUANTITY_GAP
+                    || name == PREVENT_UNREAD_SOURCE_GAP
             });
             if !has_unimplemented(&lowered) || is_held_prevent_gap {
                 emitter.ability_ir_at(item_line, ir);

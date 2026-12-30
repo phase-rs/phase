@@ -20,8 +20,8 @@ use crate::types::ability::{
     Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
     ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
     ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
-    RedirectionLifetime, ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -11152,12 +11152,11 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
             (matches!(amount, PreventionAmount::Next(_)) || amount_dynamic.is_some())
                 && is_any_target_filter(target)
         }
-        // CR 115.4 + CR 615.8: "the next time a source of your choice would deal
-        // damage to any target" (Martyr's Cause).
+        // CR 115.4 + CR 609.7a: damage to "any target" from a source of your choice
+        // (Martyr's Cause, Healing Grace).
         Effect::PreventDamage {
             recipient_scope: EffectScope::Single,
             damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
-            lifetime: RedirectionLifetime::OneOpportunity,
             target,
             ..
         } => is_any_target_filter(target),

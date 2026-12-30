@@ -34,7 +34,8 @@ use super::{
 use crate::parser::oracle_cost::parse_fixed_blight;
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
-    bind_controller_phrase, BlockItSubject, DemonstrativeObjectPin, RelativeOpponent,
+    bind_controller_phrase, BlockItSubject, ChosenColorQualifierScope, DemonstrativeObjectPin,
+    RelativeOpponent,
 };
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::ChosenReturnSpec;
@@ -9796,6 +9797,7 @@ pub(super) fn parse_utility_imperative_ast(
                 // CR 608.2k + CR 120.1: preserve a condition-derived object
                 // referent for bare `it` in passive damage triggers.
                 object_pronoun_ref: ctx.object_pronoun_ref.clone(),
+                printed_color_source: bind_printed_color_source(TextPair::new(text, lower), ctx),
             }),
             // allow-noncombinator: existing arm on the verb the combinator above returned
             "regenerate" => parse_regenerate_operand(&rest.to_lowercase(), ctx)
@@ -10827,7 +10829,13 @@ pub(super) fn lower_utility_imperative_ast(ast: UtilityImperativeAst) -> Effect 
             text,
             parent_target_available,
             object_pronoun_ref,
-        } => parse_prevent_effect_with_context(&text, parent_target_available, object_pronoun_ref),
+            printed_color_source,
+        } => parse_prevent_effect_with_context(
+            &text,
+            parent_target_available,
+            object_pronoun_ref,
+            printed_color_source,
+        ),
         UtilityImperativeAst::Regenerate { target, scope } => Effect::Regenerate { target, scope },
         UtilityImperativeAst::Copy {
             target,
@@ -11101,13 +11109,14 @@ fn prevent_recipient_phrase(lower: &str) -> Option<(&str, &str)> {
 /// false the anaphor recognizer is a no-op and the target falls back to `Any`.
 #[cfg(test)]
 fn parse_prevent_effect(text: &str, parent_target_available: bool) -> Effect {
-    parse_prevent_effect_with_context(text, parent_target_available, None)
+    parse_prevent_effect_with_context(text, parent_target_available, None, None)
 }
 
 fn parse_prevent_effect_with_context(
     text: &str,
     parent_target_available: bool,
     object_pronoun_ref: Option<TargetFilter>,
+    printed_color_source: Option<TargetFilter>,
 ) -> Effect {
     let lower = text.to_lowercase();
     let rest = tag::<_, _, OracleError<'_>>("prevent ")
@@ -11232,10 +11241,25 @@ fn parse_prevent_effect_with_context(
         return Effect::unimplemented(PREVENT_RECIPIENT_TARGET_ROLE_GAP, text);
     }
 
-    // CR 615.1a + CR 615.2: "that <source> would deal [to <recipient>]"
+    // CR 615.1a + CR 615.2: "[that] <source> would deal [to <recipient>]"
     // can constrain both sides of the same damage event.
     let clause = TextPair::new(text, &lower);
-    let (active_source, active_tail) = parse_prevent_that_would_deal_source_filter(clause).unzip();
+    let printed_source = printed_prevent_source(clause);
+    let damage_source_filter = printed_color_source.or_else(|| {
+        printed_source
+            .as_ref()
+            .and_then(PrintedPreventSource::filter)
+    });
+    // CR 609.7: a printed "source" that no reader understood would otherwise leave a
+    // shield against every source.
+    if damage_source_filter.is_none()
+        && printed_source
+            .as_ref()
+            .is_some_and(PrintedPreventSource::names_a_source)
+    {
+        return Effect::unimplemented(PREVENT_UNREAD_SOURCE_GAP, text);
+    }
+    let active_tail = printed_source.and_then(|source| source.active_tail);
 
     // CR 115.1a + CR 115.10a: declared recipients are Single. In either
     // voice the shared recipient reader classifies untargeted descriptors.
@@ -11316,17 +11340,19 @@ fn parse_prevent_effect_with_context(
         TargetFilter::Any
     };
 
-    let damage_source_filter = parse_prevent_damage_source_filter(text, &lower).or(active_source);
-
     // CR 115.10a: a counted shield ("prevent the next N damage") whose recipient
     // phrase declares nothing and that has no source scope or inherited parent
-    // target is a broadcast, not an "any target" slot. Source-scoped shields
-    // (Barbed Wire) and prevent-all shields (Sewers of Estark) keep `Single` so
-    // inherited chain targets can still host them.
+    // target is a broadcast, not an "any target" slot. So is every shield against
+    // a chosen source that prints no recipient (Pay No Heed): with `Single` it
+    // would read as "to any target" (Healing Grace). Prevent-all shields with
+    // no source (Sewers of Estark) keep `Single` so inherited chain targets can still
+    // host them; one with any other source (Barbed Wire) is never hosted on them
+    // (`prevent_damage::resolve`).
     if undeclared_recipient
-        && matches!(amount, PreventionAmount::Next(_))
-        && damage_source_filter.is_none()
-        && !parent_target_available
+        && match &damage_source_filter {
+            Some(source) => matches!(source, TargetFilter::ChosenDamageSource { .. }),
+            None => matches!(amount, PreventionAmount::Next(_)) && !parent_target_available,
+        }
     {
         recipient_scope = EffectScope::All;
     }
@@ -11360,6 +11386,10 @@ pub(crate) const PREVENT_RECIPIENT_TARGET_ROLE_GAP: &str = "prevent_damage_recip
 /// (the shared count grammar left an operand such as "plus X" unconsumed). Held on the
 /// spell route so a weaker priority cannot re-read the line with X as 0.
 pub(crate) const PREVENT_UNCONSUMED_QUANTITY_GAP: &str = "prevent_damage_unconsumed_quantity";
+/// Gap for a prevention that prints a damage source no reader understands ("a source of
+/// your choice that shares a color with the exiled card", Mourner's Shield). Held on the
+/// spell route so a weaker priority cannot re-read the line without its source.
+pub(crate) const PREVENT_UNREAD_SOURCE_GAP: &str = "prevent_damage_unread_source";
 
 /// Gap for a bidirectional prevent whose "to" half names a declared "target
 /// <X>" recipient; no representation scopes both halves to the one chosen
@@ -11417,24 +11447,117 @@ fn parse_prevent_dealt_by_target_source<'a>(
     )
 }
 
-/// CR 615.2 + CR 609.7b: the descriptor between "that" and "would deal"
-/// supplies the source predicate checked when damage would happen. Only a
-/// fully parsed source exposes the remaining text for a possible recipient.
-fn parse_prevent_that_would_deal_source_filter(
-    clause: TextPair<'_>,
-) -> Option<(TargetFilter, TextPair<'_>)> {
+/// CR 609.7 + CR 615.2: the damage source a prevention clause prints.
+struct PrintedPreventSource<'a> {
+    subject: TextPair<'a>,
+    voice: PreventSourceVoice,
+    /// The text after "would deal", which may name the recipient (active voice only).
+    active_tail: Option<TextPair<'a>>,
+}
+
+#[derive(Clone, Copy)]
+enum PreventSourceVoice {
+    /// "... by <subject>" (Healing Grace).
+    Passive,
+    /// "... damage [that] <subject> would deal" (Refraction Trap, Pay No Heed).
+    Active,
+}
+
+/// Isolate the source phrase of a prevention clause, in either voice.
+fn printed_prevent_source(clause: TextPair<'_>) -> Option<PrintedPreventSource<'_>> {
+    if let Some((_, after_by)) = clause.split_around(" by ") {
+        // CR 615.3: a trailing duration window ("by this artifact this turn" —
+        // Barbed Wire) bounds the shield, not the source phrase.
+        let subject = after_by
+            .split_around(" this turn")
+            .map_or(after_by, |(source, _)| source);
+        return Some(PrintedPreventSource {
+            subject,
+            voice: PreventSourceVoice::Passive,
+            active_tail: None,
+        });
+    }
     let (before_would_deal, tail) = clause.split_around(" would deal")?;
-    let source_descriptor = before_would_deal.strip_after("that ")?;
+    let subject = before_would_deal
+        .strip_after("that ")
+        .or_else(|| before_would_deal.strip_after("damage "))?;
+    Some(PrintedPreventSource {
+        subject,
+        voice: PreventSourceVoice::Active,
+        active_tail: Some(tail),
+    })
+}
+
+impl PrintedPreventSource<'_> {
+    fn lower(&self) -> &str {
+        self.subject.lower.trim().trim_end_matches('.').trim()
+    }
+
+    /// Whether the phrase uses the word "source". One that names an object instead
+    /// ("by it and each creature it's blocking", Sewers of Estark) keeps its
+    /// existing reading.
+    fn names_a_source(&self) -> bool {
+        nom_primitives::scan_contains(self.lower(), "source")
+    }
+
+    /// CR 609.7a + CR 609.7b: the source restriction, or `None` when the phrase is
+    /// not fully read. "[A red] source of your choice" goes through the same
+    /// authority as the "the next time" prevention route.
+    fn filter(&self) -> Option<TargetFilter> {
+        use crate::parser::oracle_replacement::{
+            parse_chosen_damage_source_subject, parse_colored_damage_sources,
+            parse_damage_source_subject_filter,
+        };
+        let subject = self.lower();
+        let chosen = || parse_chosen_damage_source_subject(subject);
+        match self.voice {
+            PreventSourceVoice::Passive => {
+                chosen().or_else(|| parse_damage_source_subject_filter(subject))
+            }
+            PreventSourceVoice::Active => parse_prevent_source_descriptor(self.subject.original)
+                .or_else(chosen)
+                .or_else(|| parse_colored_damage_sources(subject)),
+        }
+    }
+}
+
+/// CR 615.2 + CR 609.7b: a source descriptor in the shared target grammar, checked
+/// when damage would happen. It must be read to its end.
+fn parse_prevent_source_descriptor(descriptor: &str) -> Option<TargetFilter> {
     let mut ctx = ParseContext::default();
-    let (filter, rem) = parse_target_with_ctx(source_descriptor.original.trim(), &mut ctx);
-    let rem = rem.trim().trim_end_matches('.');
-    if !rem.is_empty() {
+    let (filter, rem) = parse_target_with_ctx(descriptor.trim(), &mut ctx);
+    if !rem.trim().trim_end_matches('.').is_empty() {
         return None;
     }
     match filter {
         TargetFilter::Any | TargetFilter::Controller | TargetFilter::Player => None,
-        other => Some((other, tail)),
+        other => Some(other),
     }
+}
+
+/// CR 608.2d + CR 609.7: "sources of the color of your choice", in either voice
+/// (Avacyn, Guardian Angel; Prismatic Strands). The clause prints its own color
+/// choice, so it is read only where the chain can supply one
+/// ([`ChosenColorQualifierScope`]); elsewhere the source stays unread and the
+/// clause is refused.
+fn bind_printed_color_source(clause: TextPair<'_>, ctx: &mut ParseContext) -> Option<TargetFilter> {
+    if !matches!(
+        ctx.chosen_color_qualifier,
+        ChosenColorQualifierScope::ChainBound
+    ) {
+        return None;
+    }
+    let source = printed_prevent_source(clause)?;
+    let (_, color) = all_consuming(preceded(
+        tag("sources "),
+        nom_filter::parse_printed_color_choice_qualifier,
+    ))
+    .parse(source.lower())
+    .ok()?;
+    ctx.pending_printed_color_choice = Some(ChoiceType::color());
+    Some(TargetFilter::Typed(
+        TypedFilter::default().properties(vec![color]),
+    ))
 }
 
 /// CR 615 + CR 614.1a + CR 109.1: Recognize the compound damage recipient "you
@@ -11454,25 +11577,6 @@ fn parse_compound_you_and_permanents(
     let region = TextPair::new(text, lower).strip_after("to you and ")?;
     let (_, conjunct) = nom_filter::parse_controlled_permanents_conjunct(region.lower).ok()?;
     Some(conjunct)
-}
-
-/// CR 615.1 + CR 609.7b: Optional trailing "by [source-filter]" on
-/// prevent clauses. Routes the "by " remainder through the shared replacement-
-/// side source-noun grammar (`parse_damage_source_subject_filter`) so the
-/// prevent path and the "instead"/no-"instead" replacement paths share ONE
-/// source grammar. Covers typed sources (Arachnogenesis: "by non-Spider
-/// creatures") and controller-axis sources (Comeuppance: "by sources you don't
-/// control"; Channel Harm: "by sources you don't control"). The `_text` slice is
-/// unused here — the shared grammar consumes lowercase, matching the replacement
-/// side — but is retained for signature parity with the sibling extractors.
-fn parse_prevent_damage_source_filter(_text: &str, lower: &str) -> Option<TargetFilter> {
-    let (_, (_, after_by)) = nom_primitives::split_once_on(lower, " by ").ok()?;
-    let subject = after_by.trim().trim_end_matches('.').trim();
-    // CR 615.3: a trailing duration window ("by this artifact this turn" —
-    // Barbed Wire) bounds the shield, not the source phrase.
-    let subject = nom_primitives::split_once_on(subject, " this turn")
-        .map_or(subject, |(_, (source, _))| source.trim());
-    crate::parser::oracle_replacement::parse_damage_source_subject_filter(subject)
 }
 
 /// CR 609.7 + CR 615.2: Detect the source-scoped prevent form — "prevent
@@ -21498,6 +21602,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 ref text,
                 parent_target_available,
                 ref object_pronoun_ref,
+                ref printed_color_source,
             },
         )) => {
             // CR 615 + CR 608.2c (issue #1094): a bidirectional "dealt to and
@@ -21505,13 +21610,18 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             // PreventDamage nodes — tried FIRST, before the distribute path
             // (mutually exclusive markers: no card combines "distributed among"
             // with "dealt to and dealt by").
-            if let Some(clause) =
-                super::lower::try_parse_bidirectional_prevent(text, parent_target_available)
-            {
-                return clause;
-            }
-            if let Some(clause) = super::lower::try_parse_prevent_distribute(text) {
-                return clause;
+            //
+            // Neither path carries a printed color source, so both leave such a
+            // clause to the standard one.
+            if printed_color_source.is_none() {
+                if let Some(clause) =
+                    super::lower::try_parse_bidirectional_prevent(text, parent_target_available)
+                {
+                    return clause;
+                }
+                if let Some(clause) = super::lower::try_parse_prevent_distribute(text) {
+                    return clause;
+                }
             }
             // Fallback: standard prevent with no distribution.
             // lower_utility_imperative_ast is defined in THIS file (imperative.rs),
@@ -21520,6 +21630,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 text: text.clone(),
                 parent_target_available,
                 object_pronoun_ref: object_pronoun_ref.clone(),
+                printed_color_source: printed_color_source.clone(),
             });
             // CR 601.2c + CR 115.6: only a declared recipient carries an announced
             // count ("up to two target creatures" — Redeem).

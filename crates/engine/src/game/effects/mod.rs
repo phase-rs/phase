@@ -39328,6 +39328,20 @@ fn resolve_chain_body(
         {
             return Ok(progress);
         }
+        // CR 609.7a + CR 608.2c: an effect that pauses for its damage source parked
+        // itself whole, with this `sub_ability` still behind it (Healing Grace's "You
+        // gain 3 life."). It runs again once the source is chosen, then its sub does.
+        // `create_damage_replacement` parks the same way; no printed card with a source
+        // of your choice gives that one a sub-ability today.
+        if continuation_installed_by_this_effect
+            && matches!(
+                ability.effect,
+                Effect::PreventDamage { .. } | Effect::CreateDamageReplacement { .. }
+            )
+            && matches!(state.waiting_for, WaitingFor::DamageSourceChoice { .. })
+        {
+            return Ok(progress);
+        }
         // CR 616.1 + CR 701.44a: An explore doubler ("…then it explores again")
         // paused this explore, and its applier already installed the doubled
         // second explore on `pending_continuation`. This node's own `sub_ability`

@@ -2018,6 +2018,9 @@ pub(crate) enum UtilityImperativeAst {
         /// CR 608.2k + CR 120.1: object named by the trigger condition (for
         /// example, the damaged recipient). Parent targets remain nearer.
         object_pronoun_ref: Option<TargetFilter>,
+        /// CR 608.2d: the source restriction of "sources of the color of your
+        /// choice", read where the chain can supply the choice.
+        printed_color_source: Option<TargetFilter>,
     },
     Regenerate {
         target: TargetFilter,

@@ -52395,7 +52395,7 @@ fn wrap_in_color_choice(def: &mut AbilityDefinition) {
 pub(crate) enum PrintedColorCarrierScope {
     /// The carrier is the chain's ONLY surviving clause, so head == carrier by
     /// construction. Every card in the printed slice today (Wash Out, Root
-    /// Greevil, Prismatic Strands) lands here.
+    /// Greevil, Prismatic Strands, Avacyn) lands here.
     SoleClause,
     /// The carrier is the FIRST of several surviving clauses. Head-node identity
     /// is not established under the folds above, so this refuses rather than
@@ -52423,19 +52423,12 @@ pub(crate) struct PrintedColorCarrier {
 /// ("… of the color of your choice") appears on exactly 4 card faces:
 ///   * **Wash Out** and **Root Greevil** — the object-filter seam this function
 ///     serves. Both are single-clause chains, so head == carrying clause.
-///   * **Prismatic Strands** — the prevention *damage-source* seam. Already
-///     correct before this change and untouched by it: its own parser route
-///     emits `Effect::Choose { Color, persist: true }` plus a `PreventDamage`
-///     whose `damage_source_filter` carries `FilterProp::IsChosenColor`.
-///   * **Avacyn, Guardian Angel** — the SAME prevention damage-source seam, and
-///     still silently misparsed. Both of its activated abilities export
-///     `Effect::PreventDamage` with NO `damage_source_filter` at all, so they
-///     prevent all damage from every source, with no `Effect::Unimplemented`
-///     and no parse warning. That failure is at the sibling seam, not this one
-///     (`docs/parser-misparse-backlog.md` root cause 11, "Replacement /
-///     prevention / 'instead' effect mis-modeled", which lists it), so this
-///     change neither closes it nor makes it worse — it is named here so the
-///     class scope is not overstated.
+///   * **Prismatic Strands** and **Avacyn, Guardian Angel** — the prevention
+///     *damage-source* seam ("damage that sources of the color of your choice
+///     would deal", "by sources of the color of your choice"). The clause's
+///     `PreventDamage.damage_source_filter` carries `FilterProp::IsChosenColor`
+///     (`imperative.rs::bind_printed_color_source`). Each ability is a
+///     single-clause chain.
 ///
 /// CENSUS PROVENANCE — a measurement carrying a DATE, not an invariant. No
 /// correctness argument rests on it any more: a chain that prints the qualifier
@@ -52546,7 +52539,9 @@ pub(crate) struct PrintedColorCarrier {
 /// `wrap_in_color_choice` moves only `effect` and the prior `sub_ability`, so a
 /// DECORATED head would strand `condition` / `optional` / `optional_for` /
 /// `duration` on the chooser — see that function's own LIMITATION paragraph for
-/// why it is pre-existing, unreachable here, and closed by the same F6.
+/// why it is pre-existing and closed by the same F6. Only Prismatic Strands
+/// reaches it here: its chooser keeps "this turn", which a prevention shield
+/// has by default.
 ///
 /// Skipped when the parser REFUSED the clause that would have declared the
 /// provenance: a clause the parser refused must not raise a prompt for
@@ -52572,8 +52567,8 @@ pub(crate) fn inject_printed_color_choice_filter(
     fragment: &str,
 ) {
     // Arity is over COLOUR carriers only. A declared provenance that is not a
-    // `ChoiceType::Color` cannot arise today — `oracle_target.rs` stamps
-    // `ChoiceType::color()` and nothing else — and modelling some other printed
+    // `ChoiceType::Color` cannot arise today — `oracle_target.rs` and
+    // `imperative.rs` stamp `ChoiceType::color()` and nothing else — and modelling some other printed
     // choice is not this injector's job. Counting it would make two non-colour
     // qualifiers refuse a chain that needs no chooser at all, so it is filtered
     // out here rather than being allowed to reach the refusal arm below.
@@ -52625,7 +52620,7 @@ pub(crate) fn inject_printed_color_choice_filter(
                     fragment,
                 )
             }
-            // THE LIVE CASE: Wash Out, Root Greevil, Prismatic Strands.
+            // THE LIVE CASE: Wash Out, Root Greevil, Prismatic Strands, Avacyn.
             PrintedColorCarrierScope::SoleClause => wrap_in_color_choice(def),
         },
     }

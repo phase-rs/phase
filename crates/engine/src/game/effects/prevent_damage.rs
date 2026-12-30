@@ -117,15 +117,15 @@ pub(crate) fn resolve_source_filter(
             if !has_chosen_ref {
                 return filter.clone();
             }
-            // CR 608.2d: Resolve IsChosenColor -> concrete HasColor using
-            // the source's CURRENT chosen color. The shield is resolved into a
-            // concrete filter once, when it is CREATED (this function), so it
-            // must read whichever answer is current at that moment — the same
-            // "current answer" `game/filter.rs`'s two `IsChosenColor` arms read.
-            let chosen_color = state
-                .objects
-                .get(&source_id)
-                .and_then(|obj| obj.current_chosen_color());
+            // CR 608.2d + CR 607.2d: Resolve IsChosenColor -> concrete HasColor
+            // once, when the shield is CREATED (this function): the color this
+            // resolution announced (Avacyn, Guardian Angel; Prismatic Strands),
+            // else the source's linked one (Story Circle).
+            let Some(chosen_color) = super::choose::resolution_chosen_color(state, source_id)
+            else {
+                // No color is known, so no source has it.
+                return TargetFilter::None;
+            };
             let mut resolved = tf.clone();
             resolved.properties.retain(|p| {
                 !matches!(
@@ -135,9 +135,9 @@ pub(crate) fn resolve_source_filter(
                     }
                 )
             });
-            if let Some(color) = chosen_color {
-                resolved.properties.push(FilterProp::HasColor { color });
-            }
+            resolved.properties.push(FilterProp::HasColor {
+                color: chosen_color,
+            });
             TargetFilter::Typed(resolved)
         }
         // CR 608.2c + CR 615: a bare ParentTarget damage-source filter (the "by"
@@ -489,20 +489,28 @@ pub fn resolve(
     // inherited targets and wrongly hosted the shield ON the untapped
     // creature with a forced `valid_card: SelfRef` — recipient-scoping a
     // shield that was supposed to be source-scoped only.
-    let source_scoped_prevent = matches!(
-        &effect_source_filter,
-        Some(TargetFilter::And { filters })
-            if filters
-                .iter()
-                .any(|f| matches!(f, TargetFilter::ParentTargetSlot { .. }))
-    ) || matches!(
-        &effect_source_filter,
-        Some(
-            TargetFilter::ParentTarget
-                | TargetFilter::TrackedSet { .. }
-                | TargetFilter::TrackedSetFiltered { .. }
-        )
-    );
+    //
+    // CR 115.10a: likewise `Any` beside a source that declares no recipient slot is a
+    // broadcast, so a target inherited from an earlier instruction is no recipient
+    // (Zealot il-Vec: "it deal 1 damage to target creature. If you do, prevent all combat
+    // damage this creature would deal").
+    let source_scoped_prevent =
+        (target == TargetFilter::Any && effect_source_filter.is_some() && !declared_recipient)
+            || matches!(
+                &effect_source_filter,
+                Some(TargetFilter::And { filters })
+                    if filters
+                        .iter()
+                        .any(|f| matches!(f, TargetFilter::ParentTargetSlot { .. }))
+            )
+            || matches!(
+                &effect_source_filter,
+                Some(
+                    TargetFilter::ParentTarget
+                        | TargetFilter::TrackedSet { .. }
+                        | TargetFilter::TrackedSetFiltered { .. }
+                )
+            );
 
     // CR 615.7 + CR 107.3a + CR 602.2b + CR 107.3i: the shield size is the
     // announced value of X, snapshotted at effect resolution. `chosen_x` is the
@@ -669,11 +677,9 @@ pub fn resolve(
     // Filters using IsChosenColor need the chosen color resolved from the source object
     // and converted to a concrete HasColor filter for the shield.
     if let Some(src_filter) = effect_source_filter {
-        // CR 609.7a + CR 400.7: "the next time a source of your choice ..." names
-        // that one object, not whatever its card becomes after a zone change.
-        if lifetime.is_one_opportunity()
-            && matches!(src_filter, TargetFilter::ChosenDamageSource { .. })
-        {
+        // CR 609.7a + CR 400.7: "a source of your choice" names that one object,
+        // not whatever its card becomes after a zone change.
+        if matches!(src_filter, TargetFilter::ChosenDamageSource { .. }) {
             shield.chosen_damage_source = state
                 .last_chosen_damage_source
                 .as_ref()

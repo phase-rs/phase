@@ -31139,8 +31139,8 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
     // and players. When `damage_source_filter` is present (Awe Strike, Maze of Ith),
     // the target slot is carried by the source filter and `Any` is an untargeted
     // broadcast recipient that must not mint a slot. A `ChosenDamageSource` is chosen as
-    // the effect is created (CR 609.7a), not targeted, so in "the next time a source of your
-    // choice would deal damage to any target" (Martyr's Cause) the recipient is the target.
+    // the effect is created (CR 609.7a), not targeted, so beside one a `Single` recipient is
+    // the target (Martyr's Cause, Healing Grace) and a broadcast is `All` (Pay No Heed).
     // Otherwise, when `amount` is `All`
     // (Fog, Sewers of Estark), it is an untargeted mass prevention effect that must
     // not mint a slot.
@@ -31164,7 +31164,6 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
                 | Effect::PreventDamage {
                     recipient_scope: EffectScope::Single,
                     damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
-                    lifetime: RedirectionLifetime::OneOpportunity,
                     ..
                 }
         )
@@ -49879,8 +49878,8 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
-    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect or a "the
-    /// next time" prevention resolves.
+    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect or a
+    /// prevention resolves.
     /// A permanent spell also covers the permanent it becomes on resolution.
     /// Older shields have no recorded incarnation to recover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
