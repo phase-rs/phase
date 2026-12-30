@@ -135,7 +135,10 @@ describe("engine worker — requests", () => {
 
       restore.mockImplementationOnce(() => { throw message; });
       await send(id + 1000);
-      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({ type: "error", id: id + 1000, message });
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({
+        type: "error", id: id + 1000, message,
+        ...(type === "resumeLocalGame" && { restoreRefused: true }),
+      });
     });
   });
 
