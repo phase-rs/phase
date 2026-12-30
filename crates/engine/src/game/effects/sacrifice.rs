@@ -1203,7 +1203,19 @@ pub(super) fn resolve_with_occurrence(
         // each prompt states whether it is one.
         let devour_choice = match ability.context.ability_tag {
             Some(AbilityTag::Devour) => DevourChoice::Open,
-            Some(_) | None => DevourChoice::Settled,
+            Some(
+                AbilityTag::Boast
+                | AbilityTag::Evolve
+                | AbilityTag::Exhaust
+                | AbilityTag::Outlast
+                | AbilityTag::Cycling
+                | AbilityTag::Backup
+                | AbilityTag::PowerUp
+                | AbilityTag::Equip
+                | AbilityTag::Augment
+                | AbilityTag::Modular,
+            )
+            | None => DevourChoice::Settled,
         };
         if state
             .entering_or_live_object(ability.source_id)

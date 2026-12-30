@@ -2806,7 +2806,6 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // mana source that paid for it. A source now in a zone this viewer cannot see is a
     // hidden card, so its snapshot's identity is blanked (see
     // `redact_payment_source_snapshots`). Runs on the final hidden set (staged ids included).
-    // CR 702.82b: a public permanent's devour record names cards the same way.
     let paid_object_ids: Vec<ObjectId> = filtered
         .objects
         .iter()
@@ -2816,8 +2815,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     && obj
                         .mana_spent_to_activate
                         .mana_spent_source_snapshots
-                        .is_empty()
-                    && obj.devour.devoured.is_empty())
+                        .is_empty())
         })
         .map(|(id, _)| *id)
         .collect();
@@ -2832,7 +2830,20 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 &mut obj.mana_spent_to_activate.mana_spent_source_snapshots,
                 &hidden_zone_change_ids,
             );
-            redact_devoured_snapshots(&mut obj.devour.devoured, &hidden_zone_change_ids);
+        }
+    }
+    // CR 400.2 + CR 708.5: a devour record would name a devoured card that is now hidden
+    // or face down. No client consumes it, so every audience's copy drops it, here and in
+    // the latched contexts (`redact_source_context_hidden_members`).
+    let devourer_ids: Vec<ObjectId> = filtered
+        .objects
+        .iter()
+        .filter(|(_, obj)| !obj.devour.devoured.is_empty())
+        .map(|(id, _)| *id)
+        .collect();
+    for id in devourer_ids {
+        if let Some(obj) = filtered.objects.get_mut(&id) {
+            obj.devour.devoured.clear();
         }
     }
     // CR 400.2 + CR 402.3: stack trigger events retain independent LKI records.
@@ -6627,8 +6638,8 @@ fn redact_ability_triggered_causes(event: &mut GameEvent, hidden_ids: &HashSet<O
 /// `PendingManaAbility.cost_paid_object`, `SpellContext.cost_paid_object(s)`/
 /// `effect_context_object`/`amassed_army_object`), a different payload
 /// (`CostPaidObjectSnapshot`) and writer set; the devour record (`GameObject.devour`,
-/// `TriggerSourceContext.devoured`), which has that payload and is redacted by
-/// `redact_devoured_snapshots`; event carriers outside the loops above;
+/// `TriggerSourceContext.devoured`), which has that payload and which
+/// every projection drops; event carriers outside the loops above;
 /// raw-event transport; stable-id tracking and `proposer_hidden_view` (#9377 section 1).
 ///
 /// The payment wire census covers only the `mana_spent_source_snapshots` key;
@@ -6643,30 +6654,6 @@ fn redact_payment_source_snapshots(
             redact_lki_snapshot(lki);
         }
     }
-}
-
-/// CR 400.2 + CR 702.82b: a devoured card now in a zone hidden from this viewer keeps
-/// its id and its place in the count, and loses the identity its last known
-/// information gives.
-fn redact_devoured_snapshots(
-    devoured: &mut [crate::types::ability::CostPaidObjectSnapshot],
-    hidden_ids: &HashSet<ObjectId>,
-) {
-    for snapshot in devoured.iter_mut() {
-        if hidden_ids.contains(&snapshot.object_id) {
-            redact_lki_snapshot(&mut snapshot.lki);
-        }
-    }
-}
-
-/// Read-only twin of `redact_devoured_snapshots`: does any entry name a hidden card?
-fn devoured_names_hidden_card(
-    devoured: &[crate::types::ability::CostPaidObjectSnapshot],
-    hidden_ids: &HashSet<ObjectId>,
-) -> bool {
-    devoured
-        .iter()
-        .any(|snapshot| hidden_ids.contains(&snapshot.object_id))
 }
 
 /// A hidden member keeps its slot; only its mana value identifies the card (CR 406.3a).
@@ -6691,8 +6678,8 @@ fn linked_exile_names_hidden_member(
         .any(|member| hidden_ids.contains(&member.exiled_id))
 }
 
-/// Blanks the hidden-source payment and devoured entries and zeroes hidden linked-exile
-/// members of one latched source context.
+/// Blanks the hidden-source payment entries, zeroes hidden linked-exile members and drops
+/// the devoured entries of one latched source context.
 fn redact_source_context_hidden_members(
     context: &mut crate::types::game_state::TriggerSourceContext,
     hidden_ids: &HashSet<ObjectId>,
@@ -6700,8 +6687,8 @@ fn redact_source_context_hidden_members(
     if !hidden_ids.is_empty() {
         redact_payment_source_snapshots(&mut context.mana_spent_source_snapshots, hidden_ids);
         redact_linked_exile_members(&mut context.linked_exile_snapshot, hidden_ids);
-        redact_devoured_snapshots(&mut context.devoured, hidden_ids);
     }
+    context.devoured.clear();
     if context.face_down || hidden_ids.contains(&context.identity.reference.object_id) {
         context.case_state = None;
         crate::game::effects::spellbook::clear_source_books(context);
@@ -6729,14 +6716,14 @@ fn source_context_needs_redaction(
 }
 
 /// Read-only twin of `redact_source_context_hidden_members`: does the context name a hidden
-/// mana source, a hidden linked-exile member or a hidden devoured card?
+/// mana source or a hidden linked-exile member, or hold devoured entries?
 fn source_context_names_hidden_member(
     context: &crate::types::game_state::TriggerSourceContext,
     hidden_ids: &HashSet<ObjectId>,
 ) -> bool {
     payment_names_hidden_source(&context.mana_spent_source_snapshots, hidden_ids)
         || linked_exile_names_hidden_member(&context.linked_exile_snapshot, hidden_ids)
-        || devoured_names_hidden_card(&context.devoured, hidden_ids)
+        || !context.devoured.is_empty()
         || ((context.face_down || hidden_ids.contains(&context.identity.reference.object_id))
             && (context.case_state.is_some()
                 || crate::game::effects::spellbook::source_has_book(context)))

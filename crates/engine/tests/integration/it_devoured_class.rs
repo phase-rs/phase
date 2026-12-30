@@ -10,11 +10,11 @@ use engine::game::game_object::DevourChoice;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
-use engine::types::ability::{CostPaidObjectSnapshot, EffectKind, TargetRef};
+use engine::game::visibility::filter_state_for_viewer;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -562,74 +562,43 @@ fn a_returned_devourer_counts_apart_from_its_earlier_object() {
     assert_eq!(hand(&runner, P0), before + 3);
 }
 
-/// The devoured entries on `source` and in its enters trigger's latched source.
-fn devoured_carriers(state: &GameState, source: ObjectId) -> [Vec<CostPaidObjectSnapshot>; 2] {
-    let [entry] = state
-        .stack
-        .iter()
-        .filter(|entry| entry.source_id == source)
-        .collect::<Vec<_>>()[..]
-    else {
-        panic!("one trigger of {source:?} on the stack");
-    };
-    let latched = entry
-        .ability()
-        .and_then(|ability| ability.trigger_source.as_ref())
-        .expect("a triggered ability latches its source");
-    [
-        state.objects[&source].devour.devoured.clone(),
-        latched.devoured.clone(),
-    ]
-}
-
-/// CR 400.2: a devoured card shuffled into a library is hidden, so no viewer's
-/// projection names it. The count keeps it.
+/// CR 400.2 + CR 708.5: a devoured card may later be hidden in a library or face down on
+/// the battlefield, where its entry would name it. No player's view carries the entries,
+/// on the devourer, in its latched trigger or in a record of its death.
 #[test]
-fn a_devoured_card_in_a_hidden_zone_is_not_named() {
+fn no_view_carries_what_was_devoured() {
     let mut scenario = board();
     let skullmulcher = in_hand(&mut scenario, &SKULLMULCHER);
-    let elixir = real(&mut scenario, "Elixir of Immortality", Zone::Battlefield);
-    let [bear] = bears(&mut scenario);
+    let murder = real(&mut scenario, "Murder", Zone::Hand);
+    let victims = bears::<2>(&mut scenario);
     let mut runner = build(scenario);
-
-    let assert_named = |state: &GameState, name: &str| {
-        for devoured in devoured_carriers(state, skullmulcher) {
-            let entries: Vec<_> = devoured
-                .iter()
-                .map(|one| (one.object_id, one.lki.name.as_str()))
-                .collect();
-            assert_eq!(entries, [(bear, name)]);
+    let entries = |state: &GameState| {
+        serde_json::to_string(state)
+            .expect("a game state serializes")
+            .matches(r#""devoured":"#)
+            .count()
+    };
+    let assert_only_the_engine_knows = |runner: &GameRunner, carriers: usize| {
+        assert!(entries(runner.state()) >= carriers);
+        for viewer in [P0, P1] {
+            assert_eq!(entries(&filter_state_for_viewer(runner.state(), viewer)), 0);
         }
     };
 
     cast(&mut runner, skullmulcher, &[]);
-    sacrifice(&mut runner, skullmulcher, &[bear]);
+    sacrifice(&mut runner, skullmulcher, &victims);
     assert_triggers_on_stack(&runner, 1);
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: elixir,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("Elixir of Immortality can be activated");
-    assert_triggers_on_stack(&runner, 2);
-    assert_named(
-        &filter_state_for_viewer(runner.state(), P1),
-        "Grizzly Bears",
-    );
+    // The permanent and its trigger.
+    assert_only_the_engine_knows(&runner, 2);
 
-    runner.pass_both_players();
-    assert_triggers_on_stack(&runner, 1);
-    assert_eq!(zone(&runner, bear), Zone::Library);
-    assert_named(
-        &filter_state_for_viewer(runner.state(), P1),
-        HIDDEN_CARD_NAME,
-    );
-    assert_named(runner.state(), "Grizzly Bears");
+    cast_in_response(&mut runner, murder, skullmulcher);
+    assert_eq!(zone(&runner, skullmulcher), Zone::Graveyard);
+    // The trigger and the record of the death.
+    assert_only_the_engine_knows(&runner, 2);
 
     let before = hand(&runner, P0);
     finish(&mut runner);
-    assert_eq!(hand(&runner, P0), before + 1);
+    assert_eq!(hand(&runner, P0), before + 2);
 }
 
 /// CR 702.82b: only what the devour ability sacrifices is devoured. Korvold's own

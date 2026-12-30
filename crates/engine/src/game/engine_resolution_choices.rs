@@ -10134,9 +10134,10 @@ pub(super) fn handle_resolution_choice(
             // CR 702.82b: an answered devour choice names the permanent that devours
             // what is sacrificed. Taken before the empty answer returns, so the mark
             // never outlives its prompt.
-            let devour_follow_up = match effect_kind {
-                EffectKind::Sacrifice => take_open_devour_choice(state, source_id),
-                _ => None,
+            let devour_follow_up = if effect_kind == EffectKind::Sacrifice {
+                take_open_devour_choice(state, source_id)
+            } else {
+                None
             };
 
             if chosen.is_empty() {
