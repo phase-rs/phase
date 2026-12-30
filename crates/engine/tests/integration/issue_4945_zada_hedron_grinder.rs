@@ -2,14 +2,15 @@
 //! targets only Zada, copy that spell for each other creature you control that
 //! the spell could target, with each copy targeting a different creature.
 
-use crate::support::shared_card_db;
+use crate::support::{restore, save, shared_card_db};
 use engine::game::ability_utils::declared_targets_in_chain;
+use engine::game::coverage::card_face_coverage;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -435,5 +436,268 @@ fn commandeered_shore_up_uses_the_original_controller_for_eligibility() {
             assert_eq!(r.state().objects[&id].power(Reader::Outside), Some(4));
             assert!(!r.state().objects[&id].has_keyword(&Keyword::Hexproof));
         }
+    }
+}
+
+fn cast_precursor(mut s: GameScenario) -> (GameRunner, [ObjectId; 3]) {
+    let db = shared_card_db().unwrap();
+    let golem = s.add_real_card(P0, "Precursor Golem", Zone::Hand, db);
+    let mut r = s.build();
+    r.cast(golem).commit();
+    finish(&mut r);
+    let tokens: Vec<_> = r
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| r.state().objects[id].is_token)
+        .collect();
+    let [a, b] = tokens.try_into().expect("Precursor's two tokens");
+    (r, [golem, a, b])
+}
+
+fn assert_members(r: &GameRunner, members: &[ObjectId], positions: usize) {
+    let start = r.state().stack.len() - members.len();
+    for member in members {
+        let expected = vec![TargetRef::Object(*member); positions];
+        assert!(
+            r.state()
+                .stack
+                .iter()
+                .skip(start)
+                .any(|entry| { declared_targets_in_chain(entry.ability().unwrap()) == expected }),
+            "missing copy for {member:?}"
+        );
+    }
+}
+
+fn assert_sizes(r: &GameRunner, sizes: &[(ObjectId, i32)]) {
+    for &(id, size) in sizes {
+        let obj = &r.state().objects[&id];
+        assert_eq!(obj.zone, Zone::Battlefield);
+        assert_eq!(obj.power(Reader::Outside), Some(size), "{id:?}");
+        assert_eq!(obj.toughness(Reader::Outside), Some(size), "{id:?}");
+    }
+}
+
+// CR 707.10d: Any one Golem can be the original target, across controllers.
+#[test]
+fn precursor_excludes_only_the_targeted_golem() {
+    let db = shared_card_db().unwrap();
+    assert!(card_face_coverage(db.get_face_by_name("Precursor Golem").unwrap()).is_supported());
+    for index in [1, 0, 3] {
+        let mut s = table();
+        let stone = s.add_real_card(P1, "Stone Golem", Zone::Battlefield, db);
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        let (mut r, [g, a, b]) = cast_precursor(s);
+        let mut members = vec![g, a, b, stone];
+        r.cast(growth).target_object(members.remove(index)).commit();
+        copies(&mut r, g, 3);
+        assert_members(&r, &members, 1);
+        finish(&mut r);
+        assert_sizes(&r, &[(g, 6), (a, 6), (b, 6), (stone, 7)]);
+    }
+}
+
+// CR 115.7d: Change the spell's target while its cast trigger waits.
+fn redirect_growth(r: &mut GameRunner, redirect: ObjectId, growth: ObjectId, to: ObjectId) {
+    r.act(GameAction::PassPriority).unwrap();
+    r.cast(redirect).target_object(growth).commit();
+    r.pass_both_players();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, .. }
+    ));
+    r.act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::RetargetChoice { player: P1, .. }
+    ));
+    r.act(GameAction::RetargetSpell {
+        new_targets: vec![Some(TargetRef::Object(to))],
+    })
+    .unwrap();
+    assert_eq!(
+        declared_targets_in_chain(r.state().stack[0].ability().unwrap()),
+        [TargetRef::Object(to)]
+    );
+}
+
+// CR 608.2k + CR 608.2h: The cast target stays fixed even if the spell leaves.
+#[test]
+fn precursor_keeps_the_cast_target_after_redirect_counter_and_restore() {
+    let db = shared_card_db().unwrap();
+    for (redirected, countered, round_trip) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let mut s = table();
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        let redirect = s.add_real_card(P1, "Redirect", Zone::Hand, db);
+        let counter = s.add_real_card(P1, "Counterspell", Zone::Hand, db);
+        let (mut r, [g, a, b]) = cast_precursor(s);
+        r.cast(growth).target_object(a).commit();
+        trigger(&r, g);
+        if redirected {
+            redirect_growth(&mut r, redirect, growth, b);
+        }
+        if round_trip {
+            r = GameRunner::from_state(restore(&save(&r)).unwrap());
+        }
+        if countered {
+            counter_original(&mut r, g, growth, counter);
+        }
+        copies(&mut r, g, 2);
+        assert_members(&r, &[g, b], 1);
+        finish(&mut r);
+        assert_sizes(&r, &[(g, 6), (a, 3), (b, if countered { 6 } else { 9 })]);
+    }
+}
+
+// CR 608.2k: Zada's "other" still refers to Zada.
+#[test]
+fn zada_redirect_keeps_the_source_excluded() {
+    let db = shared_card_db().unwrap();
+    let (mut s, zada) = board();
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let redirect = s.add_real_card(P1, "Redirect", Zone::Hand, db);
+    let mut r = s.build();
+    r.cast(growth).target_object(zada).commit();
+    trigger(&r, zada);
+    redirect_growth(&mut r, redirect, growth, bears);
+    copies(&mut r, zada, 1);
+    assert_members(&r, &[bears], 1);
+    finish(&mut r);
+    assert_sizes(&r, &[(zada, 3), (bears, 8)]);
+}
+
+// CR 400.7 + CR 608.2b: The returned Golem gets a copy. The original misses.
+#[test]
+fn precursor_copies_onto_a_blinked_target() {
+    let db = shared_card_db().unwrap();
+    let mut s = table();
+    let g = s.add_real_card(P0, "Precursor Golem", Zone::Battlefield, db);
+    let stone = s.add_real_card(P0, "Stone Golem", Zone::Battlefield, db);
+    let land = s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let flicker = s.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db);
+    let mut r = s.build();
+    let before = r.state().objects[&stone].incarnation;
+    r.cast(growth).target_object(stone).commit();
+    trigger(&r, g);
+    r.cast(flicker).target_objects(&[stone, land]).commit();
+    r.resolve_top();
+    assert_ne!(r.state().objects[&stone].incarnation, before);
+    copies(&mut r, g, 2);
+    assert_members(&r, &[g, stone], 1);
+    finish(&mut r);
+    assert_sizes(&r, &[(g, 6), (stone, 7)]);
+}
+
+// CR 115.9c + CR 707.10d: Count distinct objects and retarget every position.
+#[test]
+fn precursor_agony_warp_requires_one_distinct_golem() {
+    let db = shared_card_db().unwrap();
+    for split in [false, true] {
+        let mut s = table();
+        let warp = s.add_real_card(P0, "Agony Warp", Zone::Hand, db);
+        let (mut r, [g, a, b]) = cast_precursor(s);
+        r.cast(warp)
+            .target_objects(&[a, if split { b } else { a }])
+            .commit();
+        if split {
+            assert_eq!(r.state().stack.len(), 1);
+            assert_eq!(r.state().stack[0].id, warp);
+        } else {
+            copies(&mut r, g, 2);
+            assert_members(&r, &[g, b], 2);
+        }
+        finish(&mut r);
+        assert_eq!(
+            r.state().objects[&g].zone,
+            if split {
+                Zone::Battlefield
+            } else {
+                Zone::Graveyard
+            }
+        );
+    }
+}
+
+// CR 603.2 + CR 603.3b: Both Precursors trigger, and their controller orders the triggers.
+#[test]
+fn two_precursors_each_exclude_the_same_token() {
+    let db = shared_card_db().unwrap();
+    let mut s = table();
+    let h = s.add_real_card(P0, "Precursor Golem", Zone::Battlefield, db);
+    let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let (mut r, [g, a, b]) = cast_precursor(s);
+    // The cast driver stops at the trigger-order prompt.
+    r.act(GameAction::CastSpell {
+        object_id: growth,
+        card_id: r.state().objects[&growth].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(a)),
+    })
+    .unwrap();
+    let WaitingFor::OrderTriggers { triggers, .. } = &r.state().waiting_for else {
+        panic!("expected two triggers to order");
+    };
+    assert_eq!(triggers.len(), 2);
+    r.act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .unwrap();
+    assert_eq!(r.state().stack.len(), 3);
+    let first = r.state().stack[2].source_id;
+    assert!([g, h].contains(&first));
+    copies(&mut r, first, 3);
+    assert_members(&r, &[g, h, b], 1);
+    for _ in 0..3 {
+        r.resolve_top();
+    }
+    copies(&mut r, if first == g { h } else { g }, 3);
+    assert_members(&r, &[g, h, b], 1);
+    finish(&mut r);
+    assert_sizes(&r, &[(g, 9), (h, 9), (a, 6), (b, 9)]);
+}
+
+// CR 800.4a + CR 800.4d: The trigger outlives the spell's caster, who makes no copies.
+#[test]
+fn precursor_copies_only_for_a_caster_still_in_the_game() {
+    let db = shared_card_db().unwrap();
+    for leaves in [false, true] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.with_mana_pool(P0, vec![mana(ManaType::Green)]);
+        let g = s.add_real_card(P1, "Precursor Golem", Zone::Battlefield, db);
+        let stone = s.add_real_card(P1, "Stone Golem", Zone::Battlefield, db);
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        let mut r = s.build();
+        r.cast(growth).target_object(stone).commit();
+        trigger(&r, g);
+        if leaves {
+            r.act(GameAction::Concede { player_id: P0 }).unwrap();
+            trigger(&r, g);
+            assert_eq!(r.state().stack.len(), 1);
+            copies(&mut r, g, 0);
+        } else {
+            r.pass_holding_team().unwrap();
+            copies(&mut r, g, 1);
+            assert_members(&r, &[g], 1);
+        }
+        finish(&mut r);
+        let sizes = if leaves {
+            [(g, 3), (stone, 4)]
+        } else {
+            [(g, 6), (stone, 7)]
+        };
+        assert_sizes(&r, &sizes);
     }
 }

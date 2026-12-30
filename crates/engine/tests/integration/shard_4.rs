@@ -495,6 +495,7 @@ mod modal_no_repeat_resets_on_zone_change;
 mod modal_saga_chapter_runtime;
 mod modal_spell_without_legal_mode;
 mod modal_trigger_zero_modes;
+mod modal_unavailable_reasons;
 mod modal_x_activation_payment_exact;
 mod modified_creature_leaves_battlefield;
 mod modular_counter_placement_origin;
