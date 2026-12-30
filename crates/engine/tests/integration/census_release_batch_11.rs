@@ -257,7 +257,7 @@ fn aim_for_the_head_zombie_mode_exiles_only_the_zombie() {
     assert_eq!(zone(&runner, held), Zone::Hand, "no hand card is exiled");
 }
 
-// CR 402.3: the targeted opponent, not the caster, picks the two cards.
+// CR 608.2d: the targeted opponent, not the caster, picks the two cards on resolution.
 #[test]
 fn perfect_intimidation_hand_mode_witnesses_the_count() {
     let mut scenario = GameScenario::new_n_player(3, 42);

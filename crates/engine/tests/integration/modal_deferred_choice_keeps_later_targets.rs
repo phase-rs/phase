@@ -189,7 +189,7 @@ fn witherbloom_command_keeps_two_player_targets_on_their_modes() {
     outcome.assert_life_delta(P1, -2);
 }
 
-/// CR 402.3 + CR 700.2c: the targeted opponent picks from their own hand, and
+/// CR 608.2d + CR 700.2c: the targeted opponent picks from their own hand, and
 /// mode 2 keeps its creature.
 #[test]
 fn perfect_intimidation_exiles_two_cards_and_removes_counters() {
