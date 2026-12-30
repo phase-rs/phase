@@ -4944,11 +4944,32 @@ pub(super) fn resolve_those_tokens_anaphors(defs: &mut [AbilityDefinition]) {
             rewrite_those_tokens_from_antecedent(&mut else_def.effect, &def.effect);
         }
     }
+    let last = defs.len().saturating_sub(1);
     for i in 1..defs.len() {
         let (prev_rest, cur_rest) = defs.split_at_mut(i);
         let prev = &prev_rest[i - 1];
         let cur = &mut cur_rest[0];
+        let was_anaphor = cur.effect.unimplemented_description().is_some();
         rewrite_those_tokens_from_antecedent(&mut cur.effect, &prev.effect);
+        let rewritten = was_anaphor && cur.effect.unimplemented_description().is_none();
+        // CR 608.2c + CR 111.1: the anaphor-rewritten "for each …, create another
+        // one of those tokens" is one instruction, performed after the first
+        // token's, whose tokens are created in one event (Wurmquake ruling:
+        // the remaining tokens enter the battlefield at the same time). Fold the
+        // for-each count into the token batch through the single fold authority.
+        // Restricted to a bare trailing instruction, as the clause-level fold is.
+        if rewritten
+            && i == last
+            && cur.sub_ability.is_none()
+            && cur.repeat_timing == RepeatForTiming::SimultaneousInstances
+        {
+            if let Some(qty) = cur.repeat_for.clone() {
+                if super::try_fold_token_repeat_into_count(cur.effect.as_mut(), &qty) {
+                    cur.repeat_for = None;
+                    cur.repeat_timing = RepeatForTiming::default();
+                }
+            }
+        }
     }
 }
 
@@ -5232,16 +5253,20 @@ fn match_create_that_token_and_members(effect: &Effect) -> Option<Vec<TokenCreat
     }
 }
 
-/// Match an `Unimplemented` effect whose description is
-/// "create <N> of those tokens" (optionally with a trailing modifier like
-/// "that are tapped and attacking" or "instead"). Returns the parsed count.
+/// CR 111.1 + CR 608.2c: Match an `Unimplemented` effect whose description is
+/// "create [another] <N> of those tokens" (optionally with a trailing modifier
+/// like "that are tapped and attacking" or "instead"). Returns the parsed count.
+/// "another one of those tokens" (Wurmquake) names one more token with the
+/// antecedent's characteristics.
 pub(super) fn match_create_of_those_tokens(effect: &Effect) -> Option<QuantityExpr> {
     // The discriminator is the `tag("create ")` + count/anaphor parse below, read off the
     // recorded description; the gap's name is the parser's verdict on which sub-grammar
     // refused the clause and is not a stable key for this rewrite.
     let text = effect.unimplemented_description()?;
     let lower = text.to_lowercase();
-    let (_, rest) = nom_on_lower(text, &lower, |i| value((), tag("create ")).parse(i))?;
+    let (_, rest) = nom_on_lower(text, &lower, |i| {
+        value((), (tag("create "), opt(tag("another ")))).parse(i)
+    })?;
     let rest_lower = rest.to_lowercase();
     let (count, after) = if let Some((_, after)) =
         nom_on_lower(rest, &rest_lower, |i| value((), tag("x ")).parse(i))
@@ -7325,6 +7350,46 @@ pub(crate) fn strip_for_each_prefix_with_difference(
         difference,
         rest,
     )
+}
+
+/// CR 601.2c + CR 115.1a: peel the announcement-time qualifier from a
+/// "for each <opponent population> as you cast this spell, <body with up to one
+/// target …>" declared-target fanout (Geth's Summons), returning the clause with
+/// the qualifier removed. The fanout's targets are chosen as the spell is cast
+/// (CR 115.1a), and once the number of targets is determined it doesn't change
+/// (CR 601.2c), so the qualifier restates what the declared-target fanout already
+/// does and is consumed by it, not dropped. Declines unless the population is an
+/// opponent-relation player count and the body declares an optional single
+/// target, so an untargeted body keeps the qualifier (and its honest gap).
+pub(super) fn strip_target_fanout_announce_lock(text: &str) -> Option<String> {
+    // `to_ascii_lowercase` is length-preserving, so the head offsets found in the
+    // lowercase copy transfer to the original-case slice returned below.
+    let lower = text.to_ascii_lowercase();
+    let ((lead_len, head_len), body) = nom_on_lower(text, &lower, |i| {
+        let (after_lead, _) = tag::<_, _, OracleError<'_>>("for each ").parse(i)?;
+        let (body, head) = map_parser(
+            terminated(take_until(", "), tag(", ")),
+            announce_locked_count,
+        )
+        .parse(after_lead)?;
+        Ok((body, (i.len() - after_lead.len(), head.len())))
+    })?;
+    let head_end = lead_len + head_len;
+    let is_opponent_population = matches!(
+        parse_for_each_clause(&lower[lead_len..head_end]),
+        Some(QuantityRef::PlayerCount {
+            filter: PlayerFilter::Opponent
+                | PlayerFilter::PlayerAttribute {
+                    relation: PlayerRelation::Opponent,
+                    ..
+                },
+        })
+    );
+    if !is_opponent_population || scan_fanout_target_spec(body, is_optional_single_target).is_none()
+    {
+        return None;
+    }
+    Some(format!("{}, {body}", &text[..head_end]))
 }
 
 /// The leading `for each` grammar behind [`strip_for_each_prefix_with_difference`]:
@@ -17920,14 +17985,16 @@ mod tests {
         parse_choose_then_another_per_kick, parse_enter_counters_clause_body,
         parse_where_x_quantity_expression, parse_where_x_quantity_expression_with_owner,
         patch_choose_from_zone_counter_continuation_target, relink_gated_token_referent_consumers,
-        relink_gated_tracked_set_consumers, strip_redundant_flip_win_quantifier,
-        strip_repeat_count_suffix, strip_return_destination_ext_with_remainder,
+        relink_gated_tracked_set_consumers, resolve_those_tokens_anaphors,
+        strip_redundant_flip_win_quantifier, strip_repeat_count_suffix,
+        strip_return_destination_ext_with_remainder, strip_target_fanout_announce_lock,
         strip_temporal_prefix, strip_temporal_suffix, strip_terminal_where_x,
         strip_trailing_duration, strip_trailing_where_x,
         value_quantity_clause_owns_this_turn_suffix, ControlClausePossessor,
     };
     use crate::parser::oracle_ir::ast::parsed_clause;
     use crate::parser::oracle_ir::context::ParseContext;
+    use crate::types::ability::RepeatForTiming;
 
     #[test]
     fn mimic_vat_chooses_and_copies_during_its_paid_activation() {
@@ -18854,6 +18921,121 @@ mod tests {
                     name: "X".to_string(),
                 },
             }),
+        );
+    }
+
+    /// CR 111.1 + CR 608.2c: "create another one of those tokens" names one
+    /// more token with the antecedent's characteristics (Wurmquake); an
+    /// "another" without the anaphor is not claimed.
+    #[test]
+    fn match_create_of_those_tokens_reads_another() {
+        let effect = Effect::unimplemented("create", "create another one of those tokens");
+        assert_eq!(
+            match_create_of_those_tokens(&effect),
+            Some(QuantityExpr::Fixed { value: 1 })
+        );
+        // Synthetic negative: no printed card says a bare "create another token";
+        // the nearest printed clause is Wurmquake's "another one of those tokens".
+        let not_anaphor = Effect::unimplemented("create", "create another token");
+        assert_eq!(match_create_of_those_tokens(&not_anaphor), None);
+    }
+
+    fn wurmquake_anaphor_defs() -> (Vec<AbilityDefinition>, QuantityExpr) {
+        let first = super::super::parse_effect_chain(
+            "Create an X/X green Phyrexian Wurm creature token with trample and toxic 1, \
+             where X is the amount of mana spent to cast this spell.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(*first.effect, Effect::Token { .. }),
+            "reach guard: antecedent is a token creation, got {:?}",
+            first.effect
+        );
+        let count = QuantityExpr::Ref {
+            qty: QuantityRef::PlayerCount {
+                filter: crate::types::ability::PlayerFilter::Opponent,
+            },
+        };
+        let mut anaphor = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::unimplemented("create", "create another one of those tokens"),
+        );
+        anaphor.repeat_for = Some(count.clone());
+        anaphor.repeat_timing = RepeatForTiming::SimultaneousInstances;
+        (vec![first, anaphor], count)
+    }
+
+    /// CR 608.2c + CR 111.1: a trailing for-each "create another one of those
+    /// tokens" folds its count into one token batch (Wurmquake ruling: the
+    /// remaining tokens enter at the same time); a following sibling keeps the
+    /// per-iteration loop. The "draw a card" sibling is synthetic: no printed
+    /// card follows "create another one of those tokens" with another
+    /// instruction; the nearest printed card is Wurmquake.
+    #[test]
+    fn those_tokens_anaphor_folds_trailing_for_each_into_one_batch() {
+        let (mut defs, count) = wurmquake_anaphor_defs();
+        resolve_those_tokens_anaphors(&mut defs);
+        assert_eq!(defs[1].repeat_for, None);
+        assert_eq!(defs[1].repeat_timing, RepeatForTiming::Sequential);
+        match &*defs[1].effect {
+            Effect::Token { count: folded, .. } => assert_eq!(*folded, count),
+            other => panic!("expected folded Token, got {other:?}"),
+        }
+
+        let (mut defs, count) = wurmquake_anaphor_defs();
+        defs.push(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::unimplemented("draw", "draw a card"),
+        ));
+        resolve_those_tokens_anaphors(&mut defs);
+        assert!(
+            matches!(
+                &*defs[1].effect,
+                Effect::Token {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    ..
+                }
+            ),
+            "reach guard: the anaphor was still rewritten, got {:?}",
+            defs[1].effect
+        );
+        assert_eq!(defs[1].repeat_for, Some(count));
+    }
+
+    /// CR 601.2c + CR 115.1a: the announcement qualifier is peeled only from a
+    /// declared-target opponent fanout (Geth's Summons); an untargeted body keeps it.
+    /// The untargeted "…, draw a card." case is synthetic: no printed card has
+    /// that shape; the nearest printed card is Geth's Summons.
+    #[test]
+    fn strip_target_fanout_announce_lock_requires_targeted_opponent_fanout() {
+        assert_eq!(
+            strip_target_fanout_announce_lock(
+                "For each opponent who has three or more poison counters as you cast this \
+                 spell, put up to one target creature card from that player's graveyard onto \
+                 the battlefield under your control."
+            )
+            .as_deref(),
+            Some(
+                "For each opponent who has three or more poison counters, put up to one target \
+                 creature card from that player's graveyard onto the battlefield under your \
+                 control."
+            )
+        );
+        assert_eq!(
+            strip_target_fanout_announce_lock(
+                "For each opponent who has three or more poison counters as you cast this \
+                 spell, draw a card."
+            ),
+            None
+        );
+        assert_eq!(
+            strip_target_fanout_announce_lock(
+                "For each opponent who has three or more poison counters, put up to one target \
+                 creature card from that player's graveyard onto the battlefield under your \
+                 control."
+            ),
+            None,
+            "no qualifier → nothing to peel"
         );
     }
 
