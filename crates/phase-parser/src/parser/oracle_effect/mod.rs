@@ -225,8 +225,8 @@ use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BlockItSubject, BodyScope, ChainPriorPublishers, ClauseChooser,
     ConditionObjectAntecedent, DamageRecipientBinding, DemonstrativeObjectPin, PendingTrackedSet,
-    PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot, TrackedSetProducer,
-    TriggerConditionObjects,
+    PluralDamageSourceAntecedent, PrintedActivationBody, PriorTriggerBodyTargets,
+    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -423,20 +423,70 @@ fn clause_delayed_combat_step(clause: &ClauseIr) -> Option<Phase> {
     }
 }
 
-/// Whether the clause ends in "that combat".
-fn clause_names_that_combat(clause: &ClauseIr) -> bool {
-    clause.source.fragment().is_some_and(|source| {
-        let lower = source.to_lowercase();
-        nom_primitives::scan_at_word_boundaries(&lower, |i| {
-            (
-                tag::<_, _, OracleError<'_>>("that combat"),
-                opt(tag(".")),
-                eof,
-            )
-                .parse(i)
-        })
-        .is_some()
+/// CR 611.2a: a stated window, not a modifier of "damage" or "phase".
+pub(super) fn names_that_combat_duration(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |i| {
+        (
+            tag::<_, _, OracleError<'_>>("that combat"),
+            opt(tag(" if able")),
+            alt((tag("."), eof)),
+        )
+            .parse(i)
     })
+    .is_some()
+}
+
+/// CR 500.8 + CR 611.2a: only sibling attack grants name the added phase.
+/// A delayed payload reads its own combat when it resolves.
+fn bind_that_combat_to_added_combat(clauses: &mut [ClauseIr]) {
+    let mut added_combat = false;
+    for clause in clauses {
+        if clause.placement != ClausePlacement::Sibling
+            || !matches!(clause.disposition, ClauseDisposition::Emit { .. })
+            || clause.delayed_condition.is_some()
+            || clause.prefix_delayed_condition.is_some()
+        {
+            continue;
+        }
+        if let Effect::AdditionalPhase { segment, .. } = &clause.parsed.effect {
+            added_combat = *segment == TurnSegment::Phase(PhaseGroup::Combat);
+            continue;
+        }
+        if !added_combat
+            || clause.parsed.duration != Some(Duration::UntilEndOfCombat)
+            || !clause_names_that_combat(clause)
+        {
+            continue;
+        }
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            ..
+        } = &mut clause.parsed.effect
+        else {
+            continue;
+        };
+        let [def] = static_abilities.as_slice() else {
+            continue;
+        };
+        let attack_grant = def.mode == StaticMode::MustAttack
+            || (def.mode == StaticMode::Continuous
+                && matches!(def.modifications.as_slice(),
+                [ContinuousModification::GrantStaticAbility { definition }]
+                if definition.mode == StaticMode::CantAttack && definition.attack_defended.is_some()));
+        if attack_grant && *duration == Some(Duration::UntilEndOfCombat) {
+            *duration = Some(Duration::UntilEndOfAddedCombat { entry: None });
+            clause.parsed.duration = duration.clone();
+        }
+    }
+}
+
+/// Whether the clause names "that combat" as its window.
+fn clause_names_that_combat(clause: &ClauseIr) -> bool {
+    clause
+        .source
+        .fragment()
+        .is_some_and(|source| names_that_combat_duration(&source.to_lowercase()))
 }
 
 /// V2 is deliberately pinned to the two actual delayed-trigger producer fields.
@@ -2736,8 +2786,8 @@ fn merge_clause_conditions(
 }
 
 fn apply_outer_condition_to_clause(outer: &AbilityCondition, clause: &mut ClauseIr) {
-    // CR 608.2c: the repeat directive takes no condition of its own; it is
-    // reached through the gate on the clause it trails.
+    // CR 608.2c: the repeat directive takes no outer condition; it is reached
+    // through the gate on the clause it trails, or its own "if you do" gate.
     if clause.parsed.effect.is_repeat_directive() {
         return;
     }
@@ -6814,6 +6864,7 @@ fn cast_this_way_rider_duration(duration: Duration) -> Option<Duration> {
         Duration::UntilEndOfCombat
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilHostLeavesPlay
         | Duration::WhileHostOnBattlefield
@@ -34563,6 +34614,39 @@ fn chain_nearest_recorded_set(clauses: &[ClauseIr]) -> Option<TrackedSetId> {
         .map(|_| TrackedSetId(0))
 }
 
+/// Walk a clause's internal `sub_ability` chain to its terminal effect
+/// (handles both direct `DamageAll` and `TargetOnly -> DamageAll` produced by
+/// `wrap_target_subject_damage`).
+fn clause_terminal_effect(clause: &ClauseIr) -> &Effect {
+    let Some(mut node) = clause.parsed.sub_ability.as_deref() else {
+        return &clause.parsed.effect;
+    };
+    while let Some(sub) = node.sub_ability.as_deref() {
+        node = sub;
+    }
+    &node.effect
+}
+
+/// CR 608.2c: the plural object-group antecedent for a following
+/// `"each of those <objects> deals damage ..."` clause.
+fn chain_plural_damage_source_antecedent(
+    clauses: &[ClauseIr],
+) -> Option<PluralDamageSourceAntecedent> {
+    let prev = nearest_ungated_clause(clauses)?;
+    if let Effect::DamageAll { target, .. } = clause_terminal_effect(prev) {
+        if !target.is_tracked_set_population() && is_broadcast_population_filter(target) {
+            return Some(PluralDamageSourceAntecedent::MassDamageTrackedSet);
+        }
+    }
+    if prev.parsed.sub_ability.is_none()
+        && (prev.multi_target.is_some() || prev.parsed.multi_target.is_some())
+        && clause_announces_creature_targets(prev)
+    {
+        return Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets);
+    }
+    None
+}
+
 /// CR 608.2c + CR 608.2d: what "the chosen number" names in the next instruction of this chain:
 /// the number the ability's controller chose in the nearest earlier number choice. `None` when
 /// there is none, when another player makes it, or when it is repeated and leaves several.
@@ -52933,17 +53017,54 @@ fn try_parse_repeat_until_stop_conditions(
 ///   Grist and repeat this process"). The chunk loop emits the structural
 ///   repeat-directive node when the directive trails a comma-joined clause, so
 ///   it is reached only through that clause's gate (CR 608.2c).
-/// - `ConsumeOnly` — the "if you do" form (Primal Surge) and "any number of
-///   times" are recognized so the directive is consumed rather than producing an
-///   `Unimplemented` gap, but they set no predicate (their game-state-predicate
-///   semantics stay deferred).
+/// - `IfYouDo` — the uncapped, unconditional "if you do, repeat this process"
+///   (Insatiable Frugivore, Primal Surge). The clause IS the directive, so the
+///   chunk loop gates the directive node itself on the optional instruction before
+///   it, or emits a named gap when that instruction is not one it can verify
+///   ([`is_performed_gate_antecedent_for_repeat`]).
+/// - `ConsumeOnly` — "any number of times" without "you may", and the capped "if
+///   you do" forms (no printed card), are recognized so the directive is consumed
+///   rather than producing an `Unimplemented` gap, but they set no predicate.
 #[derive(Debug)]
 enum RepeatProcessOutcome {
     Continuation(crate::types::ability::RepeatContinuation),
     FixedCount(QuantityExpr),
     CappedRepeat(QuantityExpr),
     Bare,
+    IfYouDo,
     ConsumeOnly,
+}
+
+/// CR 608.2c + CR 608.2d: whether `clause` is the optional instruction an "if you
+/// do, repeat this process" directive can be gated on.
+///
+/// This is the controller's own untargeted, fixed-minimum exile, the shape
+/// `optional_zone_pick_is_infeasible` judges before offering (Insatiable Frugivore:
+/// "you may exile three cards from your graveyard"). A targeted exile, a
+/// zero-minimum pick, a battlefield entry (refusable, CR 303.4g) and an exile of
+/// a fixed object ("this card") are not admitted. "Exile up to N" is rejected by
+/// its zero minimum; `up_to: false` only guards against a producer that marks it
+/// on the effect instead. Another player's "may" and an "until"-bounded exile are
+/// not distinguished here; no printed card pairs either with this directive.
+/// Nor is "exile X cards": the exile grammar drops the X, so that clause reads as
+/// a one-card exile and is admitted; no printed card pairs it with this directive.
+fn is_performed_gate_antecedent_for_repeat(clause: &ClauseIr) -> bool {
+    (clause.is_optional || clause.parsed.optional)
+        && matches!(
+            clause.parsed.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                up_to: false,
+                target: TargetFilter::Typed(_),
+                ..
+            }
+        )
+        && lower::target_choice_timing_for_clause(clause) == TargetChoiceTiming::Resolution
+        && clause
+            .multi_target
+            .as_ref()
+            .or(clause.parsed.multi_target.as_ref())
+            .is_none_or(|spec| matches!(spec.min, QuantityExpr::Fixed { value } if value >= 1))
 }
 
 /// CR 608.2c: Recognize a trailing "[if <condition>,] [you may] repeat this
@@ -52955,7 +53076,7 @@ enum RepeatProcessOutcome {
 /// stripped via the shared condition helpers and threaded into a
 /// `WhileCondition` predicate; the trailing "once"/"N times" sets its
 /// `max_iterations` cap. With no condition, "you may repeat …" maps to
-/// `ControllerChoice`, the bare form is the structural `Bare` outcome (reached only through the gate of the comma-joined clause it trails), and the "if you do" forms are consumed only.
+/// `ControllerChoice`, the bare form is the structural `Bare` outcome (reached only through the gate of the comma-joined clause it trails), the uncapped "if you do" form is `IfYouDo` (the directive carries that gate itself), and the capped "if you do" forms are consumed only.
 fn try_parse_repeat_process_directive(
     text: &str,
     ctx: &mut ParseContext,
@@ -52996,8 +53117,8 @@ fn try_parse_repeat_process_directive(
     let body_lower = body.to_lowercase();
     let (parsed_directive, _) = nom_on_lower(body.as_str(), &body_lower, |i| {
         let (i, you_may) = opt(tag::<_, _, OracleError<'_>>("you may ")).parse(i)?;
-        // The bare/"if you do" forms have no condition and no "you may". The "if you do"
-        // form stays recognized consume-only so it doesn't leak Unimplemented gaps; the bare form is `Bare`.
+        // The bare/"if you do" forms have no condition and no "you may". The uncapped
+        // "if you do" form is `IfYouDo`; the bare form is `Bare`.
         let (i, if_you_do) = opt(alt((
             tag::<_, _, OracleError<'_>>("if you do, "),
             tag("if you do "),
@@ -53069,8 +53190,8 @@ fn try_parse_repeat_process_directive(
     // CR 608.2c: an unconditional, mandatory "repeat this process once / twice /
     // three times" re-follows the whole process `cap` additional times (Remorseless
     // Punishment). The total run count is `cap + 1`, the same `Offset` shape as the
-    // "<q> more times" form above. A conditional ("if you do, …") form stays
-    // consume-only.
+    // "<q> more times" form above. A capped conditional ("if you do, …") form
+    // stays consume-only.
     if let (Some(additional), false) = (cap, if_you_do) {
         return Some(RepeatProcessOutcome::CappedRepeat(QuantityExpr::Offset {
             inner: Box::new(QuantityExpr::Fixed {
@@ -53078,6 +53199,10 @@ fn try_parse_repeat_process_directive(
             }),
             offset: 1,
         }));
+    }
+    // CR 608.2c: the uncapped "if you do, repeat this process".
+    if if_you_do && !cap_token {
+        return Some(RepeatProcessOutcome::IfYouDo);
     }
     // CR 608.2c: the unconditional, uncapped directive without "if you do".
     if !if_you_do && !cap_token {
@@ -57205,9 +57330,7 @@ fn parse_effect_chain_ir_body(
             };
         }
     }
-    let (chain_zada_distinct_copy_targets, text) =
-        lower::strip_each_copy_targets_distinct_member_suffix(text);
-    let text = text.as_str();
+    let text = lower::strip_each_copy_targets_distinct_member_suffix(text);
     let chunks = merge_counter_unless_cost_riders(
         text,
         sequence::split_subject_elided_control_continuations(split_clause_sequence(text), |head| {
@@ -57637,7 +57760,10 @@ fn parse_effect_chain_ir_body(
             crate::parser::oracle_nom::condition::is_leading_if_bare_recipient_counter_condition(
                 normalized_text,
             );
-        if lower::recognize_zada_copy_distinct_target_rider(&normalized_text.to_ascii_lowercase()) {
+        if lower::copy_rider_matches_previous(
+            &normalized_text.to_ascii_lowercase(),
+            builder.clauses().last(),
+        ) {
             continue;
         }
 
@@ -58519,9 +58645,11 @@ fn parse_effect_chain_ir_body(
         //     while the leading condition holds, capped by the trailing count.
         //   - "you may repeat this process [any number of times]" → a
         //     per-iteration controller decision (`ControllerChoice`).
-        //   - bare / "if you do, repeat this process" — recognized and consumed
-        //     so the directive doesn't leak an `Unimplemented` gap, but it sets
-        //     no predicate (its game-state-predicate form stays deferred).
+        //   - "<A> and repeat this process" → a directive node reached through
+        //     A's gate.
+        //   - "you may <A>. If you do, repeat this process." → a directive node
+        //     gated on A having been performed, or a named gap when A is not an
+        //     instruction the gate is verified for.
         if let Some(outcome) = try_parse_repeat_process_directive(normalized_text, ctx) {
             match outcome {
                 RepeatProcessOutcome::Continuation(continuation) => {
@@ -58600,6 +58728,44 @@ fn parse_effect_chain_ir_body(
                             )
                             .push();
                     }
+                }
+                // CR 608.2c: "you may <A>. If you do, repeat this process." — the
+                // clause is the directive itself, so the directive carries the "if
+                // you do" gate. Behind any other antecedent the gate is unverified,
+                // so a named gap stands in for the directive.
+                RepeatProcessOutcome::IfYouDo => {
+                    let verified = builder
+                        .clauses()
+                        .last()
+                        .is_some_and(is_performed_gate_antecedent_for_repeat);
+                    let (effect, condition) = if verified {
+                        (
+                            Effect::RuntimeHandled {
+                                handler: crate::types::ability::RuntimeHandler::RepeatProcess,
+                            },
+                            Some(AbilityCondition::effect_performed()),
+                        )
+                    } else {
+                        (
+                            Effect::unimplemented(
+                                "repeat_process_unverified_gate",
+                                normalized_text.to_string(),
+                            ),
+                            None,
+                        )
+                    };
+                    builder
+                        .clause(
+                            normalized_text,
+                            parsed_clause(effect),
+                            chunk.boundary_after,
+                            ClauseDisposition::Emit {
+                                followup: None,
+                                intrinsic: None,
+                            },
+                        )
+                        .condition(condition)
+                        .push();
                 }
                 RepeatProcessOutcome::ConsumeOnly => {}
             }
@@ -61270,6 +61436,7 @@ fn parse_effect_chain_ir_body(
             // population names, for a distributive "each of them" counter
             // recipient.
             chain_nearest_recorded_set: chain_nearest_recorded_set(builder.clauses()),
+            chain_plural_damage_source: chain_plural_damage_source_antecedent(builder.clauses()),
             // CR 608.2c: bind a bare "it" in this chunk's counter/anaphor to the
             // token created by an earlier clause when that token is the chain's
             // most-recent object referent (Esper Terra's "put up to three lore
@@ -62186,10 +62353,9 @@ fn parse_effect_chain_ir_body(
             if suffix_repeat_for.is_some()
                 && matches!(stripped_clause.effect, Effect::CopySpell { .. })
             {
-                let zada_distinct_copy_targets = chain_zada_distinct_copy_targets
-                    || suffix_repeat_for
-                        .as_ref()
-                        .is_some_and(lower::zada_repeat_for_implies_distinct_copy_targets);
+                let zada_distinct_copy_targets = suffix_repeat_for
+                    .as_ref()
+                    .is_some_and(lower::zada_repeat_for_implies_distinct_copy_targets);
                 if let Effect::CopySpell {
                     target, retarget, ..
                 } = &mut stripped_clause.effect
@@ -62872,6 +63038,48 @@ fn parse_effect_chain_ir_body(
                 clause.distribute = None;
             } else {
                 replace_target_with_parent(&mut clause.effect);
+            }
+        }
+        // CR 608.2c: "The creature gets …" names the creature an earlier
+        // instruction chose, across intervening targetless instructions ("You
+        // get {E}{E}, then you may pay …" — Die Young) that stop the typed
+        // referent walk above. Gated clauses are not bound here; in
+        // fight chains (Joust: "… if it's a Knight") the rekey in `lower` binds
+        // the recipient and its condition.
+        if let (
+            None,
+            Effect::Pump {
+                target: target @ TargetFilter::Any,
+                ..
+            },
+        ) = (&condition, &mut clause.effect)
+        {
+            let names_creature = parse_definite_anaphor(&text_lower)
+                .is_ok_and(|(_, anaphor)| anaphor.noun == AnaphorNoun::Type(TypeFilter::Creature));
+            if names_creature
+                && ctx.effective_spell_anaphor_binding() == SpellAnaphorBinding::ParentTarget
+            {
+                if let Some((index, _)) = resolve_declared_slot_anaphor(&text_lower, ctx) {
+                    *target = TargetFilter::ParentTargetSlot { index };
+                }
+            }
+        }
+        // CR 608.2c: outside a triggered or delayed body there is no triggering
+        // object, so a damage recipient still left as one after the rewrites above
+        // ("Choose target creature. You get {E}. ~ deals that much damage to that
+        // creature.") names the declared target slot.
+        if ctx.effective_spell_anaphor_binding() == SpellAnaphorBinding::ParentTarget {
+            if let Effect::DealDamage { target, .. } = &mut clause.effect {
+                if matches!(target, TargetFilter::TriggeringSource) {
+                    if let Some(index) =
+                        nom_primitives::scan_at_word_boundaries(&text_lower, |input| {
+                            preceded(tag("to "), |i| parse_damage_recipient_slot_anaphor(i, ctx))
+                                .parse(input)
+                        })
+                    {
+                        *target = TargetFilter::ParentTargetSlot { index };
+                    }
+                }
             }
         }
         crate::parser::oracle_ir::history_provenance::capture_own_history(
@@ -65002,6 +65210,7 @@ fn parse_effect_chain_ir_body(
     commit_inherited_search_delivery(&mut clauses, &search_delivery_evidence);
     try_fold_loses_other_sibling(&mut clauses);
     bind_quantity_damage_source_anaphors(&mut clauses);
+    bind_that_combat_to_added_combat(&mut clauses);
 
     let mut ir = EffectChainIr {
         clauses,

@@ -10996,6 +10996,40 @@ fn hinder_counter_spell_zone_redirect_unsupported_is_none() {
             countered_spell_zone.is_none(),
             "Hinder's 'your choice of top or bottom' must not match the recognizer, got {countered_spell_zone:?}"
         );
+    let gap = ability
+        .sub_ability
+        .as_deref()
+        .expect("unsupported redirect is explicit");
+    assert!(
+        matches!(
+            gap.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "put_destination_instead_of"
+        ),
+        "expected an unsupported redirect, got {:?}",
+        gap.effect
+    );
+    assert!(gap.sub_ability.is_none());
+}
+
+#[test]
+fn desertion_uses_only_the_replacement_move_for_zone_inference() {
+    let ability = parse_effect_chain(
+        "Put that card onto the battlefield under your control instead of into its owner's graveyard.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(
+            ability.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                origin: None,
+                enters_under: Some(ControllerRef::You),
+                ..
+            }
+        ),
+        "expected the battlefield destination under the caster's control with no origin, got {:?}",
+        ability.effect
+    );
 }
 
 /// NEGATIVE: a plain "Counter target spell." has no redirect — the field
@@ -30172,6 +30206,54 @@ fn strip_temporal_suffix_their_next_step_names_owner_antecedent() {
     ] {
         assert_eq!(strip_temporal_suffix(declined).1, None, "{declined}");
     }
+}
+
+#[test]
+fn that_combat_duration_requires_a_sentence_boundary() {
+    assert!(names_that_combat_duration(
+        "attacks that combat if able. Draw a card."
+    ));
+    assert!(names_that_combat_duration("can't attack you that combat"));
+    assert!(!names_that_combat_duration("prevent that combat damage."));
+    assert!(!names_that_combat_duration("during that combat phase."));
+    assert!(!names_that_combat_duration("attacks this combat if able."));
+}
+
+// Synthetic: Illusionist's Gambit is the nearest printed removal, but has
+// no preceding publisher. A union of two sets cannot identify just the latter.
+#[test]
+fn earlier_publisher_prevents_mass_removal_tap_rebinding() {
+    let mut head = parse_effect_chain("Exile target creature.", AbilityKind::Spell);
+    assert!(publishes_tracked_set_from_resolution(&head.effect));
+    let mut remove = parse_effect_chain(
+        "Remove all attacking creatures from combat.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        remove.effect.as_ref(),
+        Effect::RemoveFromCombat {
+            scope: EffectScope::All,
+            ..
+        }
+    ));
+    remove.sub_ability = Some(Box::new(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
+            state: TapStateChange::Untap,
+        },
+    )));
+    head.sub_ability = Some(Box::new(remove));
+    lower::patch_population_head_tap_anaphor(&mut head);
+    let removal = head.sub_ability.as_deref().unwrap();
+    assert!(matches!(
+        removal.sub_ability.as_ref().unwrap().effect.as_ref(),
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
 }
 
 /// CR 506.1 + CR 608.2c: Noctis's "that combat" rider rides the delayed
@@ -109714,8 +109796,11 @@ fn repeat_process_directive_unconditional_cap_is_a_counted_repeat() {
 /// Paired negative reach guard for the counted form above: a conditional cap keeps
 /// its loop predicate, and neither the bare directive nor "any number of times" is
 /// promoted to an unconditional fixed repeat. The bare directive is the structural
-/// `Bare` outcome (CR 608.2c: reached through its clause's gate); "any number of
-/// times" and "if you do" stay consume-only; "you may" stays the controller's choice.
+/// `Bare` outcome (CR 608.2c: reached through its clause's gate); the uncapped "if
+/// you do" form is `IfYouDo` (the directive carries that gate); "any number of times"
+/// and the capped "if you do" form stay consume-only; "you may" stays the
+/// controller's choice. The capped "if you do, repeat this process once" is synthetic
+/// (nearest printed card: Claim Jumper, "... repeat this process once").
 #[test]
 fn repeat_process_directive_conditional_or_uncapped_is_not_a_counted_repeat() {
     let mut ctx = ParseContext::default();
@@ -109731,8 +109816,20 @@ fn repeat_process_directive_conditional_or_uncapped_is_not_a_counted_repeat() {
         Some(RepeatProcessOutcome::Bare)
     ));
     for text in [
-        "repeat this process any number of times",
         "if you do, repeat this process",
+        "If you do, repeat this process.",
+    ] {
+        assert!(
+            matches!(
+                try_parse_repeat_process_directive(text, &mut ctx),
+                Some(RepeatProcessOutcome::IfYouDo)
+            ),
+            "{text}"
+        );
+    }
+    for text in [
+        "repeat this process any number of times",
+        "if you do, repeat this process once",
     ] {
         assert!(
             matches!(
@@ -109978,6 +110075,370 @@ fn repeat_directive_without_a_gate_or_with_successors_is_removed() {
     assert!(matches!(chain[2], Effect::Shuffle { .. }), "{mid:?}");
 }
 
+/// CR 608.2c: a directive carrying its own "if you do" is valid only as the tail of
+/// an OPTIONAL parent. Hand-built chains (synthetic; nearest printed card: Insatiable
+/// Frugivore): under a mandatory, ungated parent, or with a successor, it is replaced by
+/// a gap in its position.
+#[test]
+fn self_gated_repeat_directive_needs_an_optional_parent_and_the_tail() {
+    let directive = || {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::RuntimeHandled {
+                handler: RuntimeHandler::RepeatProcess,
+            },
+        )
+        .condition(AbilityCondition::effect_performed())
+    };
+    let step = || {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Shuffle {
+                target: TargetFilter::Controller,
+            },
+        )
+    };
+    let optional_step = || {
+        let mut def = step();
+        def.optional = true;
+        def
+    };
+
+    let mut tail = optional_step().sub_ability(directive());
+    assert!(bind_repeat_directives(&mut tail));
+    let chain = collect_chain_effects(&tail);
+    assert_eq!(chain.len(), 2, "{tail:?}");
+    assert!(chain[1].is_repeat_directive(), "{tail:?}");
+
+    let mut mandatory = step().sub_ability(directive());
+    assert!(!bind_repeat_directives(&mut mandatory));
+    let chain = collect_chain_effects(&mandatory);
+    assert_eq!(chain.len(), 2, "{mandatory:?}");
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{mandatory:?}"
+    );
+
+    // An optional parent alone is not enough: the directive must carry the gate.
+    let mut ungated_directive = directive();
+    ungated_directive.condition = None;
+    let mut ungated = optional_step().sub_ability(ungated_directive);
+    assert!(!bind_repeat_directives(&mut ungated));
+    let chain = collect_chain_effects(&ungated);
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{ungated:?}"
+    );
+
+    // Nor is any other condition on the directive the optional parent's "if you do".
+    let mut other_condition =
+        optional_step().sub_ability(directive().condition(AbilityCondition::IsYourTurn));
+    assert!(!bind_repeat_directives(&mut other_condition));
+    let chain = collect_chain_effects(&other_condition);
+    assert_eq!(chain.len(), 2, "{other_condition:?}");
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{other_condition:?}"
+    );
+
+    let mut mid = optional_step().sub_ability(directive().sub_ability(step()));
+    assert!(!bind_repeat_directives(&mut mid));
+    let chain = collect_chain_effects(&mid);
+    assert_eq!(chain.len(), 3, "{mid:?}");
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{mid:?}"
+    );
+    assert!(matches!(chain[2], Effect::Shuffle { .. }), "{mid:?}");
+}
+
+/// CR 608.2c + CR 608.2d: Insatiable Frugivore (verbatim Oracle text). "You may exile
+/// three cards from your graveyard. If you do, repeat this process." parses to the
+/// optional exile with the repeat directive as its tail, gated on the exile having
+/// been performed, and the root loops on the directive being reached.
+#[test]
+fn insatiable_frugivore_repeats_on_a_directive_gated_by_if_you_do() {
+    let parsed = parse_oracle_text(
+        "When this creature enters, create a Food token, then you may exile three cards from your graveyard. If you do, repeat this process.\n{3}{B}, Sacrifice X Foods: Creatures you control get +X/+0 and gain menace until end of turn.",
+        "Insatiable Frugivore",
+        &[],
+        &["Creature".to_string()],
+        &["Rat".to_string(), "Berserker".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1, "{parsed:?}");
+    assert_eq!(parsed.abilities.len(), 1, "{parsed:?}");
+    assert_eq!(
+        parsed.triggers[0].valid_card,
+        Some(TargetFilter::SelfRef),
+        "{parsed:?}"
+    );
+    let Some(AbilityCost::Composite { costs }) = &parsed.abilities[0].cost else {
+        panic!("expected a composite cost: {parsed:?}");
+    };
+    let mana_costs: Vec<_> = costs
+        .iter()
+        .filter(|cost| matches!(cost, AbilityCost::Mana { .. }))
+        .collect();
+    assert_eq!(
+        mana_costs,
+        vec![&AbilityCost::Mana {
+            cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 3,
+            },
+        }],
+        "{parsed:?}"
+    );
+    let root = parsed.triggers[0].execute.as_deref().expect("the ETB body");
+    assert!(matches!(*root.effect, Effect::Token { .. }), "{root:?}");
+    assert!(!root.optional, "{root:?}");
+    assert_eq!(root.repeat_until, Some(repeat_directive_loop()), "{root:?}");
+
+    let exile = root.sub_ability.as_deref().expect("the exile");
+    assert!(
+        matches!(
+            *exile.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Exile,
+                up_to: false,
+                target: TargetFilter::Typed(_),
+                ..
+            }
+        ),
+        "{exile:?}"
+    );
+    assert!(exile.optional, "{exile:?}");
+    assert_eq!(exile.condition, None, "{exile:?}");
+    assert_eq!(
+        exile.multi_target,
+        Some(MultiTargetSpec::fixed(3, 3)),
+        "{exile:?}"
+    );
+    assert_eq!(exile.target_choice_timing, TargetChoiceTiming::Resolution);
+
+    let directive = exile.sub_ability.as_deref().expect("the directive");
+    assert!(directive.effect.is_repeat_directive(), "{directive:?}");
+    assert_eq!(
+        directive.condition,
+        Some(AbilityCondition::effect_performed()),
+        "{directive:?}"
+    );
+    assert!(directive.sub_ability.is_none(), "{directive:?}");
+
+    assert!(
+        !collect_chain_effects(root)
+            .into_iter()
+            .chain(collect_chain_effects(&parsed.abilities[0]))
+            .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+        "{parsed:?}"
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 608.2c + CR 608.2d fail closed: behind an instruction whose "if you do" gate is
+/// not verified for the repeat, the directive is the named
+/// `repeat_process_unverified_gate` gap: no directive and no loop.
+///
+/// Primal Surge is verbatim. The other rows are synthetic grammar probes (nearest
+/// printed card: Insatiable Frugivore; the "that many" count is Nefarious Lich's). The
+/// last row has no preceding instruction at all. Each of the others differs from the
+/// admitted control ("You may exile a card from your graveyard.", synthetic too) in one of
+/// these conjuncts of
+/// `is_performed_gate_antecedent_for_repeat`: the instruction is optional, its choice
+/// is made on resolution, its minimum is not zero ("any number of", "up to three"), its
+/// minimum is a fixed number ("that many"), it moves the card to exile, and it picks by
+/// a type phrase. "Up to three" has the shape `up_to: false` with a zero minimum, so the
+/// `up_to` conjunct has no row of its own. "Exile X cards" is not covered: the exile
+/// grammar drops that X, so the clause has no minimum to reject (no printed card pairs
+/// it with this directive).
+#[test]
+fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
+    type Antecedent = fn(&AbilityDefinition) -> bool;
+    /// An exile with the admitted effect shape and exactly these other properties.
+    fn is_exile(
+        def: &AbilityDefinition,
+        optional: bool,
+        timing: TargetChoiceTiming,
+        min: Option<QuantityExpr>,
+    ) -> bool {
+        matches!(
+            *def.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                up_to: false,
+                target: TargetFilter::Typed(_),
+                ..
+            }
+        ) && def.optional == optional
+            && def.target_choice_timing == timing
+            && def.multi_target.as_ref().map(|spec| &spec.min) == min.as_ref()
+    }
+
+    let control = parse_effect_chain(
+        "You may exile a card from your graveyard. If you do, repeat this process.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        is_exile(&control, true, TargetChoiceTiming::Resolution, None),
+        "{control:?}"
+    );
+    let effects = collect_chain_effects(&control);
+    assert_eq!(effects.len(), 2, "{control:?}");
+    assert!(effects[1].is_repeat_directive(), "{control:?}");
+    assert_eq!(
+        control.repeat_until,
+        Some(repeat_directive_loop()),
+        "{control:?}"
+    );
+
+    let rows: [(&str, usize, Antecedent); 9] = [
+        (
+            "Exile the top card of your library. If it's a permanent card, you may put it onto the battlefield. If you do, repeat this process.",
+            1,
+            |def| {
+                def.optional
+                    && matches!(
+                        *def.effect,
+                        Effect::ChangeZone {
+                            destination: Zone::Battlefield,
+                            ..
+                        }
+                    )
+            },
+        ),
+        (
+            "Exile a card from your graveyard. If you do, repeat this process.",
+            0,
+            |def| is_exile(def, false, TargetChoiceTiming::Resolution, None),
+        ),
+        (
+            "You may exile target card from your graveyard. If you do, repeat this process.",
+            0,
+            |def| is_exile(def, true, TargetChoiceTiming::Stack, None),
+        ),
+        (
+            "You may exile any number of cards from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                is_exile(
+                    def,
+                    true,
+                    TargetChoiceTiming::Resolution,
+                    Some(QuantityExpr::Fixed { value: 0 }),
+                )
+            },
+        ),
+        (
+            "You may exile up to three cards from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                is_exile(
+                    def,
+                    true,
+                    TargetChoiceTiming::Resolution,
+                    Some(QuantityExpr::Fixed { value: 0 }),
+                )
+            },
+        ),
+        (
+            "You may exile that many cards from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                is_exile(
+                    def,
+                    true,
+                    TargetChoiceTiming::Resolution,
+                    Some(QuantityExpr::Ref {
+                        qty: QuantityRef::EventContextAmount,
+                    }),
+                )
+            },
+        ),
+        (
+            "You may put a card from your graveyard onto the battlefield. If you do, repeat this process.",
+            0,
+            |def| {
+                matches!(
+                    *def.effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Battlefield,
+                        up_to: false,
+                        target: TargetFilter::Typed(_),
+                        ..
+                    }
+                ) && def.optional
+                    && def.target_choice_timing == TargetChoiceTiming::Resolution
+                    && def.multi_target.is_none()
+            },
+        ),
+        (
+            "You may exile this card from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                matches!(
+                    *def.effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Exile,
+                        up_to: false,
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                ) && def.optional
+                    && def.target_choice_timing == TargetChoiceTiming::Resolution
+                    && def.multi_target.is_none()
+            },
+        ),
+        // Synthetic (nearest printed card: Insatiable Frugivore): no preceding clause, so
+        // the root is the gap itself.
+        ("If you do, repeat this process.", 0, |def| {
+            matches!(*def.effect, Effect::Unimplemented { .. }) && def.sub_ability.is_none()
+        }),
+    ];
+    for (text, antecedent_index, is_antecedent) in rows {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let antecedent = (0..antecedent_index).fold(&def, |node, _| {
+            node.sub_ability.as_deref().expect("the antecedent node")
+        });
+        assert!(
+            is_antecedent(antecedent),
+            "reach guard: {text}: {antecedent:?}"
+        );
+        let effects = collect_chain_effects(&def);
+        if antecedent_index == 1 {
+            assert!(
+                matches!(effects[0], Effect::ExileTop { .. }),
+                "reach guard: {text}: {def:?}"
+            );
+        }
+        let gaps: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Unimplemented { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            gaps,
+            vec!["repeat_process_unverified_gate"],
+            "{text}: {def:?}"
+        );
+        assert!(
+            !effects.iter().any(|effect| effect.is_repeat_directive()),
+            "{text}: {def:?}"
+        );
+        assert_eq!(def.repeat_until, None, "{text}: {def:?}");
+    }
+}
+
 /// CR 608.2c: a "repeat this process" in an otherwise-branch is outside the
 /// supported "If C, do A and repeat this process" class (no printed card has one:
 /// the only "otherwise ... repeat this process" Oracle text is explore's reminder
@@ -110066,7 +110527,7 @@ fn bare_repeat_directive_needs_the_comma_joined_form() {
 /// Oracle text; no `Unimplemented` count is asserted).
 #[test]
 fn neighbouring_repeat_this_process_cards_gain_no_directive() {
-    let cards: [(&str, &str, &[&str], &[&str]); 5] = [
+    let cards: [(&str, &str, &[&str], &[&str]); 4] = [
         (
             "Crooked Scales",
             "{4}, {T}: Flip a coin. If you win the flip, destroy target creature an opponent controls. If you lose the flip, destroy target creature you control unless you pay {3} and repeat this process.",
@@ -110078,13 +110539,6 @@ fn neighbouring_repeat_this_process_cards_gain_no_directive() {
             "Exile the top card of your library. If it's a permanent card, you may put it onto the battlefield. If you do, repeat this process.",
             &["Sorcery"],
             &[],
-        ),
-        (
-            "Insatiable Frugivore",
-            "When this creature enters, create a Food token, then you may exile three cards from your graveyard. If you do, repeat this process.
-{3}{B}, Sacrifice X Foods: Creatures you control get +X/+0 and gain menace until end of turn.",
-            &["Creature"],
-            &["Rat", "Berserker"],
         ),
         (
             "Sphinx's Tutelage",
@@ -135583,4 +136037,279 @@ fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
         ),
         "expected that permanent's mana value, got {amount:?}"
     );
+}
+
+// CR 707.10d: Both the suffix and the split sentence refer to the same population.
+#[test]
+fn precursor_copy_rider_before_and_after_sentence_splitting() {
+    let head = "that player copies that spell for each other Golem that spell could target";
+    let body = format!("{head}. Each copy targets a different one of those Golems.");
+    assert_eq!(
+        lower::strip_each_copy_targets_distinct_member_suffix(&body),
+        head
+    );
+    let mut ctx = ParseContext {
+        in_trigger: true,
+        ..Default::default()
+    };
+    let ir =
+        parse_effect_chain_ir_body(head, AbilityKind::Spell, &mut ctx, 0, None, None, |_, _| {
+            split_clause_sequence(&body)
+        });
+    assert_eq!(ir.clauses.len(), 1);
+    let clause = &ir.clauses[0];
+    assert!(matches!(
+        clause.parsed.effect,
+        Effect::CopySpell {
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ));
+    assert!(matches!(&clause.repeat_for, Some(QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(tf) }
+    }) if tf.type_filters == [TypeFilter::Subtype("Golem".into())]));
+}
+
+#[test]
+fn mixed_and_pronoun_copy_riders_remain_visible() {
+    for (name, kind, text) in [
+        ("Radiate", "Instant",
+         "Choose target instant or sorcery spell that targets only a single permanent or player. \
+          Copy that spell for each other permanent or player the spell could target. \
+          Each copy targets a different one of those permanents and players."),
+        ("Glimmervoid Basin", "Plane",
+         "Whenever a player casts an instant or sorcery spell with a single target, \
+          that player copies that spell for each other spell, permanent, card not on the \
+          battlefield, and/or player the spell could target. \
+          Each copy targets a different one of them.\n\
+          Whenever chaos ensues, choose target creature. Each player except that creature's \
+          controller creates a token that's a copy of that creature."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[kind.into()], &[]);
+        let mut defs = Vec::new();
+        collect_parsed_roots(&parsed, false, &mut defs);
+        let copy = defs
+            .into_iter()
+            .find(|def| matches!(*def.effect, Effect::CopySpell { .. }))
+            .unwrap();
+        assert!(copy.repeat_for.is_none());
+        let rider = copy.sub_ability.as_deref().unwrap();
+        assert_eq!(unimplemented_name(rider), Some("unbound_subject"));
+    }
+}
+
+/// "for each {E} paid this way" (Die Young, Aether Spike).
+mod for_each_energy_paid_this_way_tests {
+    use super::*;
+    use crate::parser::oracle_quantity::parse_for_each_clause;
+    use crate::types::ability::{PtValue, QuantityExpr, QuantityRef, TargetFilter};
+
+    const DIE_YOUNG: &str = "Choose target creature. You get {E}{E} (two energy counters), then you may pay any amount of {E}. The creature gets -1/-1 until end of turn for each {E} paid this way.";
+    const AETHER_SPIKE: &str = "Choose target spell. You get {E}{E} (two energy counters), then you may pay any amount of {E}. Counter that spell unless its controller pays {1} for each {E} paid this way.";
+
+    fn last_node(text: &str, name: &str) -> AbilityDefinition {
+        let parsed = parse_oracle_text(text, name, &[], &["Instant".to_string()], &[]);
+        let mut node = parsed.abilities.first().expect("spell ability");
+        loop {
+            assert!(!matches!(*node.effect, Effect::Unimplemented { .. }));
+            match node.sub_ability.as_deref() {
+                Some(sub) => node = sub,
+                None => return node.clone(),
+            }
+        }
+    }
+
+    fn paid() -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        }
+    }
+
+    #[test]
+    fn die_young_reads_the_energy_paid_on_the_chosen_creature() {
+        let node = last_node(DIE_YOUNG, "Die Young");
+        let Effect::Pump {
+            power,
+            toughness,
+            target,
+        } = &*node.effect
+        else {
+            panic!("expected Pump, got {:?}", node.effect);
+        };
+        let minus = PtValue::Quantity(QuantityExpr::Multiply {
+            factor: -1,
+            inner: Box::new(paid()),
+        });
+        assert_eq!(*power, minus);
+        assert_eq!(*toughness, minus);
+        assert_eq!(*target, TargetFilter::ParentTargetSlot { index: 0 });
+    }
+
+    /// The Die Young recipient binding leaves a gated clause alone, so the
+    /// fight-chain rekey still binds Joust's condition to the pumped creature.
+    #[test]
+    fn joust_gate_stays_on_the_creature_you_control() {
+        let parsed = parse_oracle_text(
+            "Choose target creature you control and target creature you don't control. The creature you control gets +2/+1 until end of turn if it's a Knight. Then those creatures fight each other.",
+            "Joust",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let mut node = parsed.abilities.first().expect("spell ability");
+        while !matches!(*node.effect, Effect::Pump { .. }) {
+            node = node.sub_ability.as_deref().expect("a pump node");
+        }
+        assert!(
+            matches!(
+                node.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject_slot: Some(0),
+                    ..
+                })
+            ),
+            "{:?}",
+            node.condition
+        );
+    }
+
+    #[test]
+    fn aether_spike_tax_reads_the_energy_paid() {
+        let node = last_node(AETHER_SPIKE, "Aether Spike");
+        let unless = node.unless_pay.as_ref().expect("unless tax");
+        let AbilityCost::ManaDynamic { quantity, .. } = &unless.cost else {
+            panic!("expected a dynamic mana tax, got {:?}", unless.cost);
+        };
+        assert_eq!(*quantity, paid());
+    }
+
+    #[test]
+    fn other_this_way_and_energy_clauses_keep_their_readings() {
+        assert_eq!(
+            parse_for_each_clause("{e} paid this way"),
+            Some(QuantityRef::EventContextAmount)
+        );
+        assert!(matches!(
+            parse_for_each_clause("{e} you've paid or lost this turn"),
+            Some(QuantityRef::EnergyPaidOrLostThisTurn)
+        ));
+        assert!(matches!(
+            parse_for_each_clause("card exiled this way"),
+            Some(QuantityRef::FilteredTrackedSetSize { .. })
+        ));
+    }
+}
+
+fn damage_recipients(name: &str, core_type: &str, text: &str) -> Vec<TargetFilter> {
+    printed_ability_nodes(name, core_type, text)
+        .iter()
+        .filter_map(|node| match node.effect.as_ref() {
+            Effect::DealDamage { target, .. } => Some(target.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 608.2c: in a resolving spell, "that permanent" / "that creature" names the
+/// announced target, not an event object. Three cards the fallback leaves alone:
+/// Guilty Conscience (a trigger naming its event object), Trial of Agony (two
+/// matching slots) and Ashuza's Breath (no slot). The last two are still
+/// misparsed and keep their census rows.
+#[test]
+fn spell_damage_anaphor_binds_the_declared_target_slot() {
+    for (name, core_type, text) in [
+        (
+            "Galvanic Discharge",
+            "Instant",
+            "Choose target creature or planeswalker. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Galvanic Discharge deals that much damage to that permanent.",
+        ),
+        (
+            "Harnessed Lightning",
+            "Instant",
+            "Choose target creature. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Harnessed Lightning deals that much damage to that creature.",
+        ),
+        (
+            "Judge Unworthy",
+            "Instant",
+            "Choose target attacking or blocking creature. Scry 3, then reveal the top card of your library. Judge Unworthy deals damage equal to that card's mana value to that creature.",
+        ),
+        (
+            "Spark of Creativity",
+            "Sorcery",
+            "Choose target creature. Exile the top card of your library. You may have Spark of Creativity deal damage to that creature equal to the exiled card's mana value. If you don't, you may play that card until end of turn.",
+        ),
+    ] {
+        assert_eq!(
+            damage_recipients(name, core_type, text),
+            vec![TargetFilter::ParentTargetSlot { index: 0 }],
+            "{name}"
+        );
+    }
+
+    for (name, core_type, text) in [
+        (
+            "Guilty Conscience",
+            "Enchantment",
+            "Enchant creature\nWhenever enchanted creature deals damage, this Aura deals that much damage to that creature.",
+        ),
+        (
+            "Trial of Agony",
+            "Sorcery",
+            "Choose two target creatures controlled by the same opponent. That player chooses one of those creatures. Trial of Agony deals 5 damage to that creature, and the other can't block this turn.",
+        ),
+        (
+            "Ashuza's Breath",
+            "Sorcery",
+            "For each creature, choose a number from 0 to 2 at random. Ashuza's Breath deals that much damage to that creature.",
+        ),
+    ] {
+        assert_eq!(
+            damage_recipients(name, core_type, text),
+            vec![TargetFilter::TriggeringSource],
+            "{name}"
+        );
+    }
+}
+
+/// Parser scope, not a rules limit: CR 608.2c lets a triggered ability's "that
+/// creature" name its own announced target too (Case of the Gateway Express,
+/// bound on the each-source path). This fallback stays out of trigger and
+/// delayed bodies, where `TriggeringSource` can be a real referent. The text is
+/// synthetic; the nearest printed cards are Case of the Gateway Express and, for
+/// a spell, Harnessed Lightning.
+#[test]
+fn damage_anaphor_slot_binding_is_limited_to_spell_instructions() {
+    use crate::parser::oracle_ir::context::SpellAnaphorBinding;
+
+    let text = "Choose target creature. You get {E}. ~ deals 2 damage to that creature.";
+    let recipient = |in_trigger, spell_anaphor_binding| {
+        let mut ctx = ParseContext {
+            in_trigger,
+            spell_anaphor_binding,
+            ..ParseContext::default()
+        };
+        let def = parse_effect_chain_with_context(text, AbilityKind::Spell, &mut ctx);
+        let mut node = Some(&def);
+        while let Some(current) = node {
+            if let Effect::DealDamage { target, .. } = current.effect.as_ref() {
+                return target.clone();
+            }
+            node = current.sub_ability.as_deref();
+        }
+        panic!("expected DealDamage, got {def:?}")
+    };
+
+    assert_eq!(
+        recipient(false, SpellAnaphorBinding::default()),
+        TargetFilter::ParentTargetSlot { index: 0 }
+    );
+    for observed in [
+        recipient(true, SpellAnaphorBinding::default()),
+        recipient(false, SpellAnaphorBinding::EventSource),
+    ] {
+        assert!(
+            !matches!(observed, TargetFilter::ParentTargetSlot { .. }),
+            "{observed:?}"
+        );
+    }
 }

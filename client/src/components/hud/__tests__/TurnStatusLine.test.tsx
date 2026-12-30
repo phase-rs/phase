@@ -5,23 +5,49 @@
  * priority" shown to a spectator) are caught at the rendered-text level.
  */
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import i18n from "../../../i18n";
 import type { Phase, StackEntry, WaitingFor } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { usePriorityAttentionStore } from "../../../stores/priorityAttentionStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   buildGameState,
+  buildPlayers,
   buildStackEntry,
   targetSelectionWaitingForFactory,
   waitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
 import { envelopeAutoPass, passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
+import { GameBoard } from "../../board/GameBoard.tsx";
+import { OpponentHud } from "../OpponentHud.tsx";
 import { TurnStatusLine } from "../TurnStatusLine.tsx";
 
-function createGameState(o: { active_player?: number; phase?: Phase; stack?: StackEntry[] } = {}) {
+vi.mock("../../board/ArchenemyPanel.tsx", () => ({ ArchenemyPanel: () => null }));
+vi.mock("../../board/PlanechasePanel.tsx", () => ({ PlanechasePanel: () => null }));
+vi.mock("../../board/CombatLine.tsx", () => ({ CombatLine: () => null }));
+vi.mock("../../board/PlayerArea.tsx", () => ({
+  PlayerArea: ({ playerId }: { playerId: number }) => <div data-testid={`player-area-${playerId}`} />,
+}));
+vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
+  DraggableWidget: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+vi.mock("../../hand/OpponentHand.tsx", () => ({ OpponentHand: () => null }));
+vi.mock("../../zone/ExilePile.tsx", () => ({ ExilePile: () => null }));
+vi.mock("../../zone/GraveyardPile.tsx", () => ({ GraveyardPile: () => null }));
+vi.mock("../../zone/LibraryPile.tsx", () => ({ LibraryPile: () => null }));
+
+function createGameState(o: {
+  active_player?: number;
+  phase?: Phase;
+  stack?: StackEntry[];
+  seats?: number;
+} = {}) {
+  const seatOrder = Array.from({ length: o.seats ?? 2 }, (_, id) => id);
   return buildGameState({
     active_player: o.active_player ?? 0,
     phase: o.phase ?? "PreCombatMain",
@@ -29,6 +55,8 @@ function createGameState(o: { active_player?: number; phase?: Phase; stack?: Sta
     next_object_id: 100,
     stack: o.stack ?? [],
     turn_decision_controller: o.active_player ?? 0,
+    players: buildPlayers(seatOrder),
+    seat_order: seatOrder,
   });
 }
 
@@ -36,7 +64,16 @@ const ONE_STACK_ENTRY = [buildStackEntry({ id: 50 })];
 const LITERAL_NAMES = ["<b>Ann</b>", "<0>Ann</0>", "a < b", "Tom & Jerry"];
 const initialVisualPreference = usePreferencesStore.getState().priorityAlertVisual;
 
-function setup(opts: { seat: number; waitingFor: WaitingFor; state?: Parameters<typeof createGameState>[0]; spectate?: boolean }) {
+function setup(opts: {
+  seat: number;
+  waitingFor: WaitingFor;
+  state?: Parameters<typeof createGameState>[0];
+  spectate?: boolean;
+  playerName?: string;
+  secondOpponentName?: string;
+}) {
+  const playerNames = new Map([[1, opts.playerName ?? "Sorin"]]);
+  if (opts.secondOpponentName) playerNames.set(2, opts.secondOpponentName);
   useGameStore.setState({
     gameMode: opts.spectate ? "spectate" : "online",
     gameState: createGameState(opts.state),
@@ -45,7 +82,7 @@ function setup(opts: { seat: number; waitingFor: WaitingFor; state?: Parameters<
   useMultiplayerStore.setState({
     activePlayerId: opts.seat,
     isSpectator: opts.spectate ?? false,
-    playerNames: new Map([[1, "Sorin"]]),
+    playerNames,
   });
 }
 
@@ -293,5 +330,134 @@ describe("TurnStatusLine", () => {
     expect(region).not.toHaveClass("priority-attention-glow-escalated");
     expect(region).not.toHaveClass("priority-turn-border");
     expect(region).not.toHaveClass("priority-turn-border-pulse");
+  });
+});
+
+const LOCALIZED_STATUS = [
+  { language: "de", playerName: "Sorin", waiting: "Warten auf Sorin", stackTooltip: "Warten auf Sorin — auf den Stapel reagieren", declareTooltip: "Warten auf Sorin — Angreifer deklarieren", thinkingTooltip: "Warten auf Sorin — Entscheidung", seatDeclareAttackers: "Angreifer", seatThinking: "Überlegt" },
+  { language: "es", playerName: "Sorin", waiting: "Esperando a Sorin", stackTooltip: "Esperando a Sorin — respondiendo a la pila", declareTooltip: "Esperando a Sorin — declarando atacantes", thinkingTooltip: "Esperando a Sorin — decidiendo", seatDeclareAttackers: "Atacando", seatThinking: "Pensando" },
+  { language: "fr", playerName: "Alice", waiting: "On attend Alice", stackTooltip: "On attend Alice — réponse à la pile", declareTooltip: "On attend Alice — attaquants à déclarer", thinkingTooltip: "On attend Alice — réflexion", seatDeclareAttackers: "Attaquants", seatThinking: "Réflexion" },
+  { language: "it", playerName: "Sorin", waiting: "In attesa di Sorin", stackTooltip: "In attesa di Sorin — risposta alla pila", declareTooltip: "In attesa di Sorin — attaccanti da dichiarare", thinkingTooltip: "In attesa di Sorin — decisione", seatDeclareAttackers: "Attaccanti", seatThinking: "Pensando" },
+  { language: "pl", playerName: "Michał", waiting: "Decyduje: Michał", stackTooltip: "Oczekiwanie na gracza: Michał — odpowiadanie na stos", declareTooltip: "Oczekiwanie na gracza: Michał — wybór atakujących", thinkingTooltip: "Oczekiwanie na gracza: Michał — decyzja", seatDeclareAttackers: "Atakowanie", seatThinking: "Podejmowanie decyzji" },
+  { language: "pt", playerName: "Sorin", waiting: "Aguardando Sorin", stackTooltip: "Aguardando Sorin — respondendo à pilha", declareTooltip: "Aguardando Sorin — declarando atacantes", thinkingTooltip: "Aguardando Sorin — decidindo", seatDeclareAttackers: "Atacando", seatThinking: "Pensando" },
+] as const;
+
+function hover(element: Element) {
+  act(() => {
+    const move = new Event("pointermove");
+    Object.assign(move, { pointerType: "mouse" });
+    element.dispatchEvent(move);
+  });
+}
+
+describe("TurnStatusLine — localized status", () => {
+  beforeEach(() => {
+    useGameStore.getState().reset();
+    useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
+    usePriorityAttentionStore.getState().publish({ cue: "none", chimeCount: 0 });
+    usePreferencesStore.setState({ priorityAlertVisual: true });
+  });
+  afterEach(async () => {
+    cleanup();
+    useGameStore.getState().reset();
+    useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
+    usePriorityAttentionStore.getState().publish({ cue: "none", chimeCount: 0 });
+    usePreferencesStore.setState({ priorityAlertVisual: initialVisualPreference });
+    await act(async () => { usePreferencesStore.getState().setLanguage("en"); });
+    await vi.waitFor(() => expect(i18n.language).toBe("en"));
+  });
+
+  it.each(LOCALIZED_STATUS)(
+    "shows the translated waiting line and hovered tooltip in $language",
+    async ({ language, playerName, waiting, stackTooltip }) => {
+      await act(async () => { usePreferencesStore.getState().setLanguage(language); });
+      await vi.waitFor(() => expect(i18n.language).toBe(language));
+      setup({ seat: 0, waitingFor: { type: "Priority", data: { player: 1 } }, state: { active_player: 0, stack: ONE_STACK_ENTRY }, playerName });
+      render(<TurnStatusLine />);
+
+      const region = screen.getByRole("status");
+      expect(region).toHaveTextContent(waiting);
+      hover(region);
+      const tooltip = screen.getByRole("tooltip");
+      expect(tooltip).toBeVisible();
+      expect(tooltip).toHaveTextContent(stackTooltip);
+    },
+  );
+
+  it.each(LOCALIZED_STATUS)(
+    "shows the translated split seat labels and the duel thinking line in $language",
+    async ({ language, playerName, waiting, declareTooltip, thinkingTooltip, seatDeclareAttackers }) => {
+      await act(async () => { usePreferencesStore.getState().setLanguage(language); });
+      await vi.waitFor(() => expect(i18n.language).toBe(language));
+      setup({
+        seat: 0,
+        waitingFor: waitingForFactory.declareAttackers({ player: 1, valid_attacker_ids: [101] }).build(),
+        state: { active_player: 1, phase: "DeclareAttackers", seats: 3 },
+        playerName,
+        secondOpponentName: "Nissa",
+      });
+      render(<TurnStatusLine />);
+
+      const region = screen.getByRole("status");
+      expect(region).toHaveTextContent(waiting);
+      hover(region);
+      expect(screen.getByRole("tooltip")).toHaveTextContent(declareTooltip);
+
+      cleanup();
+      useUiStore.setState({ focusedOpponent: 1 });
+      render(<GameBoard effectiveMultiplayerBoardLayout="split" />);
+      const waitingPane = screen.getByTestId("opponent-seat-pane-1");
+      expect(within(waitingPane).getByTestId("opponent-seat-header-1")).toHaveTextContent(playerName);
+      expect(within(screen.getByTestId("opponent-seat-pane-2")).getByTestId("opponent-seat-header-2")).toHaveTextContent("Nissa");
+      expect(screen.getByTestId("seat-waiting-reason-1")).toHaveTextContent(seatDeclareAttackers);
+      expect(screen.queryByTestId("seat-waiting-reason-2")).toBeNull();
+
+      cleanup();
+      setup({ seat: 0, waitingFor: { type: "ScryChoice", data: { player: 1, cards: [] } }, state: { active_player: 0 }, playerName });
+      render(<TurnStatusLine />);
+      const duelRegion = screen.getByRole("status");
+      expect(duelRegion).toHaveTextContent(waiting);
+      hover(duelRegion);
+      expect(screen.getByRole("tooltip")).toHaveTextContent(thinkingTooltip);
+    },
+  );
+
+  it.each([
+    { players: 2, waitingFor: { type: "ScryChoice", data: { player: 1, cards: [] } }, waiting: "Warten auf Sorin", tooltip: "Warten auf Sorin — Entscheidung" },
+    { players: 3, waitingFor: { type: "ScryChoice", data: { player: 1, cards: [] } }, waiting: "Warten auf Sorin", tooltip: "Warten auf Sorin — Entscheidung" },
+    { players: 2, waitingFor: { type: "ScryChoice", data: { player: 0, cards: [] } }, waiting: "Du hast Priorität", tooltip: "Du hast Priorität — Entscheidung" },
+  ] satisfies { players: number; waitingFor: WaitingFor; waiting: string; tooltip: string }[])(
+    "reads the German thinking phrase when $waiting ($players players)",
+    async ({ players, waitingFor, waiting, tooltip }) => {
+      await act(async () => { usePreferencesStore.getState().setLanguage("de"); });
+      await vi.waitFor(() => expect(i18n.language).toBe("de"));
+      setup({ seat: 0, waitingFor, state: { active_player: 0, seats: players } });
+      render(<TurnStatusLine />);
+
+      const region = screen.getByRole("status");
+      expect(region).toHaveTextContent(waiting);
+      hover(region);
+      expect(screen.getByRole("tooltip")).toHaveTextContent(tooltip);
+    },
+  );
+
+  it("renders the translated trigger-order reason on the multiplayer opponent tab", async () => {
+    await act(async () => { usePreferencesStore.getState().setLanguage("de"); });
+    await vi.waitFor(() => expect(i18n.language).toBe("de"));
+    setup({
+      seat: 0,
+      waitingFor: { type: "OrderTriggers", data: { player: 1, triggers: [] } },
+      state: { active_player: 1, seats: 3 },
+      playerName: "Sorin",
+      secondOpponentName: "Nissa",
+    });
+    useUiStore.setState({ focusedOpponent: 1 });
+    render(<OpponentHud />);
+
+    const waitingTab = document.querySelector<HTMLButtonElement>('button[data-player-hud="1"]');
+    expect(waitingTab).not.toBeNull();
+    expect(within(waitingTab as HTMLElement).getByTitle("Reihenfolge der ausgelösten Fähigkeiten")).toHaveTextContent(
+      "Reihenfolge der ausgelösten Fähigkeiten",
+    );
   });
 });
