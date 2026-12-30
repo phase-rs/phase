@@ -4293,6 +4293,8 @@ pub(crate) fn triggering_event_player_in(
 /// Single authority for `TargetFilter::EventTarget` resolution — `filter.rs`
 /// calls this rather than duplicating the detection/resolution dual-path. Lives
 /// here because this module owns the `DETECTION_TRIGGER_EVENT` thread-local.
+/// The one reading outside it is `FilterProp::DistinctFrom` in a cast trigger's
+/// copy population, which compares against `SpellContext::triggering_spell_target`.
 pub(crate) fn triggering_event_target_object(state: &GameState) -> Option<ObjectId> {
     state
         .current_trigger_event
