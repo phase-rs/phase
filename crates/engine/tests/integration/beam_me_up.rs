@@ -15,9 +15,11 @@ use engine::types::ability::{
     AbilityDefinition, Effect, FilterProp, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, CastingVariant, PayCostKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, PayCostKind, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
@@ -169,10 +171,15 @@ fn resolve_all(runner: &mut GameRunner) {
     }
 }
 
-fn offered(runner: &GameRunner, spell: ObjectId) -> bool {
-    legal_actions(runner.state()).iter().any(
+/// The legal action that casts `spell`.
+fn offered_cast(runner: &GameRunner, spell: ObjectId) -> Option<GameAction> {
+    legal_actions(runner.state()).into_iter().find(
         |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell),
     )
+}
+
+fn offered(runner: &GameRunner, spell: ObjectId) -> bool {
+    offered_cast(runner, spell).is_some()
 }
 
 fn contains_unimplemented(definition: &AbilityDefinition) -> bool {
@@ -397,40 +404,61 @@ fn energize_with_casualty_paid_exiles_the_original() {
     assert_eq!(zone(&board.runner, board.elves), Zone::Hand);
 }
 
-/// Transporter Malfunction targets the Elves it then returns: the target is
-/// legal when chosen, illegal on resolution (CR 400.7 + CR 608.2b), and the
-/// fizzled spell is exiled.
+/// Passes priority until the stack is empty and returns how `spell` left it.
+fn resolution_outcomes(runner: &mut GameRunner, spell: ObjectId) -> Vec<StackResolutionOutcome> {
+    let mut outcomes = Vec::new();
+    while !runner.state().stack.is_empty() {
+        let passed = runner.act(GameAction::PassPriority).expect("a pass");
+        outcomes.extend(passed.events.iter().filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == spell => {
+                Some(*outcome)
+            }
+            _ => None,
+        }));
+    }
+    outcomes
+}
+
+/// Transporter Malfunction may target the Elves it then returns: the target is
+/// legal when chosen and illegal on resolution (CR 400.7 + CR 608.2b), so the
+/// spell doesn't resolve. Aimed at the opponent it does. Both ways it's exiled.
 #[test]
 fn transporter_malfunction_fizzles_into_exile() {
-    let mut scenario = main_phase();
-    add_n(&mut scenario, P0, "Mountain", 5);
-    let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
-    let malfunction = add(
-        &mut scenario,
-        P0,
-        "Transporter Malfunction",
-        Zone::Graveyard,
-    );
-    let mut runner = scenario.build();
+    for (at_elves, outcome, life) in [
+        (true, StackResolutionOutcome::AllTargetsIllegal, 20),
+        (false, StackResolutionOutcome::Resolved, 17),
+    ] {
+        let mut scenario = main_phase();
+        add_n(&mut scenario, P0, "Mountain", 5);
+        let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+        let card = "Transporter Malfunction";
+        let malfunction = add(&mut scenario, P0, card, Zone::Graveyard);
+        let mut runner = scenario.build();
+        let target = if at_elves {
+            TargetRef::Object(elves)
+        } else {
+            TargetRef::Player(P1)
+        };
 
-    let trace = beam_cast(
-        &mut runner,
-        malfunction,
-        &Answers {
-            target: Some(TargetRef::Object(elves)),
-            returned: Some(elves),
-            ..Answers::default()
-        },
-    );
+        let trace = beam_cast(
+            &mut runner,
+            malfunction,
+            &Answers {
+                target: Some(target),
+                returned: Some(elves),
+                ..Answers::default()
+            },
+        );
 
-    assert_eq!(
-        trace.prompts,
-        vec!["TargetSelection", "PayCost", "Priority"]
-    );
-    assert_eq!(zone(&runner, elves), Zone::Hand);
-    resolve_all(&mut runner);
-    assert_eq!(runner.state().players[1].life, 20);
-    assert_eq!(zone(&runner, malfunction), Zone::Exile);
+        assert_eq!(
+            trace.prompts,
+            vec!["TargetSelection", "PayCost", "Priority"]
+        );
+        assert_eq!(zone(&runner, elves), Zone::Hand);
+        assert_eq!(resolution_outcomes(&mut runner, malfunction), vec![outcome]);
+        assert_eq!(runner.state().players[1].life, life);
+        assert_eq!(zone(&runner, malfunction), Zone::Exile);
+    }
 }
 
 /// Pure Energy divides its counters (CR 601.2d) before costs are paid, and
@@ -491,6 +519,7 @@ fn energize_answered_by(response: &str, islands: usize) -> (GameRunner, ObjectId
     let elves = add(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
     let giant = add(&mut scenario, P1, "Hill Giant", Zone::Battlefield);
     add_n(&mut scenario, P1, "Island", islands);
+    add(&mut scenario, P1, "Island", Zone::Library);
     let response = add(&mut scenario, P1, response, Zone::Hand);
     let energize = add(&mut scenario, P0, "Energize", Zone::Graveyard);
     let mut runner = scenario.build();
@@ -573,7 +602,7 @@ fn beam_me_up_is_offered_only_when_payable() {
 }
 
 /// Sorcery timing (CR 117.1a): not offered with a nonempty stack, in combat,
-/// or on the opponent's turn.
+/// or on the opponent's turn, where the instant Opt is.
 #[test]
 fn beam_sorcery_keeps_sorcery_timing() {
     let board = || {
@@ -584,6 +613,7 @@ fn beam_sorcery_keeps_sorcery_timing() {
         add(&mut scenario, P0, "Island", Zone::Library);
         let frontier = add(&mut scenario, P0, "Final Frontier", Zone::Graveyard);
         let opt = add(&mut scenario, P0, "Opt", Zone::Hand);
+        add(&mut scenario, P1, "Island", Zone::Library);
         (scenario, frontier, opt)
     };
 
@@ -599,13 +629,23 @@ fn beam_sorcery_keeps_sorcery_timing() {
     assert!(!runner.state().stack.is_empty());
     assert!(!offered(&runner, frontier), "nonempty stack");
 
-    let (mut scenario, frontier, _) = board();
+    let (mut scenario, frontier, opt) = board();
     scenario.at_phase(Phase::BeginCombat);
-    assert!(!offered(&scenario.build(), frontier), "combat");
+    let runner = scenario.build();
+    assert!(offered(&runner, opt), "an instant in combat");
+    assert!(!offered(&runner, frontier), "combat");
 
-    let (scenario, frontier, _) = board();
+    let (mut scenario, frontier, opt) = board();
+    scenario.at_phase(Phase::End);
     let mut runner = scenario.build();
-    runner.state_mut().active_player = P1;
+    runner.advance_to_phase(Phase::Upkeep);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the opponent passes in their main phase");
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert!(offered(&runner, opt), "an instant on the opponent's turn");
     assert!(!offered(&runner, frontier), "opponent's turn");
 }
 
@@ -825,14 +865,24 @@ fn tap_land(runner: &mut GameRunner, land: ObjectId) {
     runner.act(tap).expect("the land is tapped");
 }
 
-fn sacrifice_to(runner: &mut GameRunner, altar: ObjectId, creature: ObjectId) {
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: altar,
+/// Sacrifices `creature` to the mana ability of `source`, which may be itself.
+fn sacrifice_to(runner: &mut GameRunner, source: ObjectId, creature: ObjectId) {
+    let activation = match &runner.state().waiting_for {
+        WaitingFor::ManaSourceSelection { options, .. } => GameAction::ActivateManaSource {
+            selection: (options.iter())
+                .find(|option| option.source.object_id == source)
+                .expect("the source is offered")
+                .clone(),
+        },
+        _ => GameAction::ActivateAbility {
+            source_id: source,
             ability_index: 0,
             payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("Ashnod's Altar is activated");
+        },
+    };
+    runner
+        .act(activation)
+        .expect("the mana ability is activated");
     if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
         runner
             .act(GameAction::SelectCards {
@@ -1187,26 +1237,28 @@ fn communications_board(
     (scenario.build(), communications, creature)
 }
 
-/// A returned commander may go to the command zone instead (CR 903.9b). The
-/// cast waits for that choice and completes with either answer.
+/// Baral, a legendary blue commander, may go to the command zone instead when he
+/// is returned (CR 903.9b); the cast waits for that choice and completes either
+/// way. Four Islands pay his {1}{U} and then {1}{U}, the {2}{U} he reduces.
 #[test]
 fn returned_commander_may_go_to_the_command_zone() {
     for (index, destination) in [(0, Zone::Command), (1, Zone::Hand)] {
         let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 4, 42);
         scenario.at_phase(Phase::PreCombatMain);
-        let (mut runner, communications, bears) =
-            communications_board(scenario, 3, "Grizzly Bears");
-        runner
-            .state_mut()
-            .objects
-            .get_mut(&bears)
-            .expect("the Bears exist")
-            .is_commander = true;
+        add_n(&mut scenario, P0, "Island", 4);
+        let baral = "Baral, Chief of Compliance";
+        let baral = add(&mut scenario, P0, baral, Zone::Command);
+        scenario.with_commander(baral);
+        add(&mut scenario, P0, "Island", Zone::Library);
+        let communications = add(&mut scenario, P0, "Open Communications", Zone::Graveyard);
+        let mut runner = scenario.build();
+        runner.cast(baral).resolve();
+        assert_eq!(zone(&runner, baral), Zone::Battlefield);
 
-        announce(&mut runner, communications);
-        assert_eq!(return_prompt(&runner), Some(vec![bears]));
+        cast_as_offered(&mut runner, communications);
+        assert_eq!(return_prompt(&runner), Some(vec![baral]));
         runner
-            .act(GameAction::SelectCards { cards: vec![bears] })
+            .act(GameAction::SelectCards { cards: vec![baral] })
             .expect("the commander is returned");
         assert!(matches!(
             runner.state().waiting_for,
@@ -1216,7 +1268,7 @@ fn returned_commander_may_go_to_the_command_zone() {
             .act(GameAction::ChooseReplacement { index })
             .expect("the owner chooses the zone");
 
-        assert_eq!(zone(&runner, bears), destination);
+        assert_eq!(zone(&runner, baral), destination);
         assert_eq!(zone(&runner, communications), Zone::Stack);
         resolve_all(&mut runner);
         assert_eq!(zone(&runner, communications), Zone::Exile);
@@ -1339,4 +1391,146 @@ fn granted_flashback_beside_beam_me_up_returns_nothing() {
     assert_eq!(tapped, 1);
     resolve_all(&mut runner);
     assert_eq!(zone(&runner, communications), Zone::Exile);
+}
+
+/// `spell` in P0's graveyard and `permanents` under P0's control.
+fn graveyard_board(spell: &str, permanents: &[&str]) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let mut scenario = main_phase();
+    let permanents = permanents
+        .iter()
+        .map(|name| add(&mut scenario, P0, name, Zone::Battlefield))
+        .collect();
+    let spell = add(&mut scenario, P0, spell, Zone::Graveyard);
+    (scenario.build(), spell, permanents)
+}
+
+/// Makes the offered cast of `spell` up to its first prompt.
+fn cast_as_offered(runner: &mut GameRunner, spell: ObjectId) {
+    let cast = offered_cast(runner, spell).expect("the cast is offered");
+    runner.act(cast).expect("the cast is announced");
+}
+
+/// Returns `creature`, the only choice, which puts `spell` on the stack.
+fn return_only_choice(runner: &mut GameRunner, creature: ObjectId, spell: ObjectId) {
+    assert_eq!(return_prompt(runner), Some(vec![creature]));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![creature],
+        })
+        .expect("the creature is returned");
+    assert_eq!(zone(runner, creature), Zone::Hand);
+    assert_eq!(zone(runner, spell), Zone::Stack);
+}
+
+/// Pattern Buffer Preservation costs {1}{B} and the return of a creature. Blood
+/// Pet can't be both sacrificed for {B} and returned (CR 601.2g + CR 601.2h).
+#[test]
+fn blood_pet_is_not_both_mana_and_the_return() {
+    let card = "Pattern Buffer Preservation";
+    let (runner, spell, _) = graveyard_board(card, &["Swamp", "Blood Pet"]);
+    assert!(!offered(&runner, spell), "Blood Pet would pay twice");
+
+    let (mut runner, spell, ids) = graveyard_board(card, &["Swamp", "Swamp", "Blood Pet"]);
+    cast_as_offered(&mut runner, spell);
+    return_only_choice(&mut runner, ids[2], spell);
+}
+
+/// Beside another creature, Blood Pet may pay {B} and the other one returns.
+#[test]
+fn blood_pet_pays_mana_when_another_creature_returns() {
+    let (mut runner, spell, ids) = graveyard_board(
+        "Pattern Buffer Preservation",
+        &["Swamp", "Blood Pet", "Grizzly Bears"],
+    );
+    let (pet, bears) = (ids[1], ids[2]);
+    cast_as_offered(&mut runner, spell);
+    sacrifice_to(&mut runner, pet, pet);
+    confirm_payment(&mut runner);
+    return_only_choice(&mut runner, bears, spell);
+}
+
+/// Open Communications costs {2}{U}: with one Island, Ashnod's Altar needs a
+/// creature for {C}{C} and the return needs another.
+#[test]
+fn ashnods_altar_needs_a_creature_beside_the_returned_one() {
+    let card = "Open Communications";
+    let (runner, spell, _) = graveyard_board(card, &["Island", "Ashnod's Altar", "Grizzly Bears"]);
+    assert!(!offered(&runner, spell), "the Bears would pay twice");
+
+    let (mut runner, spell, ids) = graveyard_board(
+        card,
+        &["Island", "Ashnod's Altar", "Grizzly Bears", "Hill Giant"],
+    );
+    let (altar, bears, giant) = (ids[1], ids[2], ids[3]);
+    cast_as_offered(&mut runner, spell);
+    sacrifice_to(&mut runner, altar, bears);
+    confirm_payment(&mut runner);
+    return_only_choice(&mut runner, giant, spell);
+}
+
+/// Ark of Hunger lets its controller play the milled card for {1}{B}, which
+/// Blood Pet can help pay. Beam me up joins that option only when the return is
+/// payable as well.
+#[test]
+fn unpayable_beam_me_up_is_not_a_casting_option() {
+    let announced = |swamps: usize| {
+        let mut scenario = main_phase();
+        add_n(&mut scenario, P0, "Swamp", swamps);
+        let pet = add(&mut scenario, P0, "Blood Pet", Zone::Battlefield);
+        let ark = add(&mut scenario, P0, "Ark of Hunger", Zone::Battlefield);
+        let card = "Pattern Buffer Preservation";
+        let spell = add(&mut scenario, P0, card, Zone::Library);
+        let mut runner = scenario.build();
+        runner.activate(ark, 0).resolve();
+        assert_eq!(zone(&runner, spell), Zone::Graveyard);
+        cast_as_offered(&mut runner, spell);
+        (runner, spell, pet)
+    };
+
+    let (runner, _, _) = announced(2);
+    let WaitingFor::CastingVariantChoice { options, .. } = &runner.state().waiting_for else {
+        panic!("a menu, got {:?}", runner.state().waiting_for);
+    };
+    let variants: Vec<_> = options.iter().map(|option| option.variant).collect();
+    assert_eq!(variants.len(), 2, "{variants:?}");
+    assert!(variants.contains(&CastingVariant::BeamMeUp));
+
+    let (mut runner, spell, pet) = announced(1);
+    assert_ne!(
+        runner.state().waiting_for.variant_name(),
+        "CastingVariantChoice"
+    );
+    sacrifice_to(&mut runner, pet, pet);
+    confirm_payment(&mut runner);
+    assert_eq!(runner.state().waiting_for.variant_name(), "Priority");
+    let entry = (runner.state().stack.iter())
+        .find(|entry| entry.id == spell)
+        .expect("the spell is cast");
+    assert!(matches!(
+        entry.kind,
+        StackEntryKind::Spell {
+            casting_variant: CastingVariant::Normal,
+            ..
+        }
+    ));
+}
+
+/// Cabal Therapy's flashback cost is the sacrifice of a creature. With Thalia's
+/// {1}, Blood Pet can't pay both parts (CR 118.10).
+#[test]
+fn flashback_sacrifice_is_judged_beside_the_mana() {
+    let board = |permanents: &[&str]| {
+        let mut scenario = main_phase();
+        for name in permanents {
+            add(&mut scenario, P0, name, Zone::Battlefield);
+        }
+        let thalia = "Thalia, Guardian of Thraben";
+        add(&mut scenario, P1, thalia, Zone::Battlefield);
+        let therapy = add(&mut scenario, P0, "Cabal Therapy", Zone::Graveyard);
+        offered(&scenario.build(), therapy)
+    };
+
+    assert!(!board(&["Blood Pet"]), "Blood Pet would pay twice");
+    assert!(board(&["Blood Pet", "Grizzly Bears"]));
+    assert!(board(&["Swamp", "Blood Pet"]));
 }
