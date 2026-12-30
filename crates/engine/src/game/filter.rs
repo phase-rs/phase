@@ -6729,7 +6729,8 @@ impl BattlefieldEntrantProjection {
     /// carries are not staged, so type effects that read counters are a known gap: under
     /// Bramblewood Paragon and The Flesh Is Weak, an opponent's Manglehorn still reads an entering
     /// Elvish Warrior as a nonartifact), turned back face up when it enters transformed
-    /// (CR 712.11a), the carried effect installed on it, and the
+    /// (CR 712.10 and 701.27j for a resolving spell; CR 712.11a from another zone),
+    /// the carried effect installed on it, and the
     /// full layer pass run (CR 613.1, 613.3, 613.6, 613.7), which a detached applier cannot reproduce.
     /// `None` when the event carries no such effect, is not a battlefield entry, or its entrant can't
     /// be placed (a liminal entrant keeps its liminal read; a refused placement keeps today's read).
