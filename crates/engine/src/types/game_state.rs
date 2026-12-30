@@ -30785,8 +30785,23 @@ fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
     let object_vote = vote["candidate_objects"]
         .as_array()
         .is_some_and(|candidates| !candidates.is_empty());
+    let inconsistent_players = |prompt: &serde_json::Value| {
+        let has_players = prompt["candidate_players"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty());
+        has_players == missing(prompt, "player_filter")
+            || (has_players
+                && prompt["candidate_objects"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty()))
+    };
+    if inconsistent_players(&vote["suspended_vote"]) {
+        return Err(LEGACY_OPEN_VOTE_ERROR.to_string());
+    }
     let prompt_is_legacy = waiting_for["type"] == "VoteChoice"
-        && (missing(vote, "voter_scope") || (object_vote && missing(vote, "candidate_filter")));
+        && (inconsistent_players(vote)
+            || missing(vote, "voter_scope")
+            || (object_vote && missing(vote, "candidate_filter")));
 
     let resolution = state
         .get("resolution_frames")
@@ -31222,12 +31237,24 @@ pub struct VoteRoundState {
     pub actor: VoteActor,
     pub tally_mode: super::ability::VoteTally,
     pub candidate_objects: im::Vector<ObjectId>,
+    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    pub candidate_players: im::Vector<PlayerId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_filter: Option<super::ability::PlayerFilter>,
     pub outcome_template: Option<Box<super::ability::AbilityDefinition>>,
     pub visibility: super::ability::VoteVisibility,
     pub chain_root_targets: Vec<super::ability::TargetRef>,
     pub voter_scope: super::ability::VoterScope,
     pub candidate_filter: Option<Box<super::ability::TargetFilter>>,
     pub withdrawn_candidates: Vec<u32>,
+}
+
+/// CR 701.38b: indexed candidates occupy exactly one domain. Named choices have none.
+pub fn vote_candidate_count(
+    objects: &im::Vector<ObjectId>,
+    players: &im::Vector<PlayerId>,
+) -> usize {
+    objects.len() + players.len()
 }
 
 /// Why a controller is selecting a player for a zone choice.
@@ -34274,6 +34301,10 @@ pub enum WaitingFor {
         /// Empty for named votes; ballots there carry the `options` index.
         #[serde(default)]
         candidate_objects: im::Vector<ObjectId>,
+        #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+        candidate_players: im::Vector<PlayerId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        player_filter: Option<super::ability::PlayerFilter>,
         /// CR 701.38b + CR 608.2c: For object-pool votes, the per-winner
         /// outcome template (e.g. single-target Exile). `resolve_top_votes_tally`
         /// resolves it once per winning object with that object injected as the
@@ -34306,7 +34337,7 @@ pub enum WaitingFor {
         /// permanents and changes who controls them. `None` for named votes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         candidate_filter: Option<Box<super::ability::TargetFilter>>,
-        /// CR 608.2d + CR 800.4a: indices into `candidate_objects` that can no
+        /// CR 608.2d + CR 800.4a: indices into the active candidate list that can no
         /// longer be voted for. The entries stay in place so ballots already
         /// cast, and submissions already in flight, keep naming the same object.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -42823,6 +42854,9 @@ declare_game_state! {
     /// token's "enter as a copy" answer) does not clear it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub die_results_this_resolution: Vec<u8>,
+    /// CR 701.38b: one recipient per ballot in the latest player vote.
+    #[serde(default)]
+    pub votes_received_this_resolution: Vec<PlayerId>,
 
     /// CR 705.2 + CR 608.2c: What the kept coin of each flip showed, for the most recent
     /// `Effect::FlipCoins` instruction within the current top-level resolution,
@@ -54977,6 +55011,7 @@ impl GameState {
             exile_rider_countered_ids: Vec::new(),
             last_vote_ballots: im::Vector::new(),
             die_results_this_resolution: Vec::new(),
+            votes_received_this_resolution: Vec::new(),
             coin_flips_this_resolution: Vec::new(),
             player_actions_this_way: HashSet::new(),
             settled_discards_this_way: None,
@@ -59909,6 +59944,7 @@ impl GameState {
             exile_rider_countered_ids: _,
             last_vote_ballots: _,
             die_results_this_resolution: _,
+            votes_received_this_resolution: _,
             coin_flips_this_resolution: _,
             player_actions_this_way: _,
             settled_discards_this_way: _,
@@ -61465,6 +61501,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         exile_rider_countered_ids: _,
         last_vote_ballots: _,
         die_results_this_resolution: _,
+        votes_received_this_resolution: _,
         coin_flips_this_resolution: _,
         player_actions_this_way: _,
         settled_discards_this_way: _,
@@ -62242,6 +62279,7 @@ impl PartialEq for GameState {
             && self.exile_rider_countered_ids == other.exile_rider_countered_ids
             && self.last_vote_ballots == other.last_vote_ballots
             && self.die_results_this_resolution == other.die_results_this_resolution
+            && self.votes_received_this_resolution == other.votes_received_this_resolution
             && self.coin_flips_this_resolution == other.coin_flips_this_resolution
             && self.player_actions_this_way == other.player_actions_this_way
             && self.settled_discards_this_way == other.settled_discards_this_way

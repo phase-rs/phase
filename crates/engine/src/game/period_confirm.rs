@@ -6221,6 +6221,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::SacrificedThisTurn { .. }
         | Q::CrimesCommittedThisTurn
         | Q::EnergyPaidOrLostThisTurn
+        | Q::VotesReceived { .. }
         | Q::CardsDrawnThisTurn { .. }
         | Q::OpponentSpellsCastSinceLastTurn { .. }
         | Q::BattlefieldEntriesThisTurn { .. }

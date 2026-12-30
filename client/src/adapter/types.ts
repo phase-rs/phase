@@ -3823,7 +3823,9 @@ export type WaitingFor =
       // non-empty, the modal dispatches `SubmitVoteCandidate { candidate_index }`
       // (index into this array) instead of `ChooseOption`.
       candidate_objects: ObjectId[];
-      // CR 608.2d: indices into `candidate_objects` that can no longer be
+      candidate_players?: PlayerId[];
+      player_filter?: { type: string };
+      // CR 608.2d: indices into either candidate list that can no longer be
       // voted for (a player left the game during the vote). Absent when none.
       withdrawn_candidates?: number[];
     } }
@@ -4266,7 +4268,7 @@ export type GameAction =
   | { type: "ChooseDrawStepPlayer"; data: { player: PlayerId } }
   | { type: "ChooseOption"; data: { choice: string } }
   // CR 701.38b: Cast a vote for one object candidate in an object-pool vote.
-  // `candidate_index` indexes `WaitingFor::VoteChoice.candidate_objects`.
+  // `candidate_index` indexes the active object or player list.
   | { type: "SubmitVoteCandidate"; data: { candidate_index: number } }
   | { type: "SubmitSpellbookDraft"; data: { card: string } }
   | { type: "SubmitPilePartition"; data: { pile_a: ObjectId[] } }

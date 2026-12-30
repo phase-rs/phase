@@ -7793,6 +7793,7 @@ fn project_prompt_payload(
             WaitingFor::VoteChoice {
                 option_labels,
                 candidate_objects,
+                candidate_players,
                 ..
             },
             GameAction::SubmitVoteCandidate { candidate_index },
@@ -7800,6 +7801,9 @@ fn project_prompt_payload(
             let index = *candidate_index as usize;
             if let Some(label) = option_labels.get(index) {
                 push_value_surface(surfaces, InteractionRoleCode::VoteOption, label);
+            }
+            if let Some(player) = candidate_players.get(index) {
+                push_player_surface(surfaces, *player, InteractionRoleCode::VoteCandidate);
             }
             if let Some(object_id) = candidate_objects.get(index) {
                 push_object_surface(

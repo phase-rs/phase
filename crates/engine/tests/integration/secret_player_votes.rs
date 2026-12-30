@@ -1,0 +1,379 @@
+use crate::support::{assert_complete, pass_until_prompt, restore, save};
+use engine::game::combat::AttackTarget;
+use engine::game::engine::apply;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::filter_state_for_viewer;
+use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
+const NAME: &str = "Círdan the Shipwright";
+const CIRDAN: &str = "Vigilance\nSecret council — Whenever Círdan enters or attacks, each player secretly votes for a player, then those votes are revealed. Each player draws a card for each vote they received. Each player who received no votes may put a permanent card from their hand onto the battlefield.";
+const TIVIT: &str = "Flying, ward {3}\nCouncil's dilemma — Whenever Tivit enters or deals combat damage to a player, starting with you, each player votes for evidence or bribery. For each evidence vote, investigate. For each bribery vote, create a Treasure token.\nWhile voting, you may vote an additional time. (The votes can be for different choices or for the same choice.)";
+const KEEPER: &str = "Whenever players finish voting, each opponent who voted for a choice you didn't vote for loses 2 life.";
+const SWORDS: &str = "Exile target creature. Its controller gains life equal to its power.";
+const LEYLINE: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
+const IMP: &str = "Flying\nWhenever this creature deals combat damage to a creature, destroy that creature.\nDredge 5 (If you would draw a card, you may mill five cards instead. If you do, return this card from your graveyard to your hand.)";
+
+fn board(n: u8) -> GameScenario {
+    let mut s = GameScenario::new_n_player(n, 42);
+    s.at_phase(Phase::PreCombatMain);
+    for p in (0..n).map(PlayerId) {
+        s.add_land_to_hand(p, "Forest");
+        s.add_land_to_hand(p, "Plains");
+        for _ in 0..10 {
+            s.add_land_to_library_top(p, "Island");
+        }
+    }
+    s
+}
+
+fn in_hand(s: &mut GameScenario, p: PlayerId) -> ObjectId {
+    s.add_creature_to_hand_from_oracle(p, NAME, 3, 4, CIRDAN)
+        .id()
+}
+
+fn enter(mut s: GameScenario) -> GameRunner {
+    let id = in_hand(&mut s, P0);
+    let mut r = s.build();
+    r.cast(id).commit();
+    pass_until_prompt(&mut r);
+    r
+}
+
+fn vote(r: &mut GameRunner, p: PlayerId, index: u32) -> Vec<GameEvent> {
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::VoteChoice { player, .. } if player == p),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::SubmitVoteCandidate {
+        candidate_index: index,
+    })
+    .unwrap()
+    .events
+}
+
+fn concede(r: &mut GameRunner, p: PlayerId) {
+    apply(r.state_mut(), p, GameAction::Concede { player_id: p }).unwrap();
+}
+
+fn offer(r: &GameRunner, p: PlayerId) {
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::OptionalEffectChoice { player, .. } if player == p),
+        "{:?}",
+        r.state().waiting_for
+    );
+}
+
+fn decide(r: &mut GameRunner, p: PlayerId, accept: bool) {
+    offer(r, p);
+    let card = r.state().players[p.0 as usize].hand[0];
+    r.act(GameAction::DecideOptionalEffect { accept }).unwrap();
+    if accept {
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::EffectZoneChoice { player, cards, .. } if *player == p && cards.contains(&card))
+        );
+        r.act(GameAction::SelectCards { cards: vec![card] })
+            .unwrap();
+    }
+    let destination = if accept {
+        Zone::Battlefield
+    } else {
+        Zone::Hand
+    };
+    assert_eq!(r.state().objects[&card].zone, destination);
+}
+
+fn draws(events: &[GameEvent]) -> Vec<PlayerId> {
+    events
+        .iter()
+        .filter_map(|e| {
+            if let GameEvent::CardDrawn { player_id, .. } = e {
+                Some(*player_id)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn legal(r: &GameRunner) -> Vec<u32> {
+    engine::ai_support::legal_actions(r.state())
+        .into_iter()
+        .filter_map(|a| {
+            if let GameAction::SubmitVoteCandidate { candidate_index } = a {
+                Some(candidate_index)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn secret_ballots_reveal_assignments_and_pay_recipients() {
+    for (a, c) in [(1, 0), (0, 1)] {
+        let mut r = enter(board(3));
+        let WaitingFor::VoteChoice {
+            candidate_players, ..
+        } = &r.state().waiting_for
+        else {
+            panic!("missing player vote")
+        };
+        assert_eq!(
+            candidate_players.iter().copied().collect::<Vec<_>>(),
+            [P0, P1, P2]
+        );
+        assert_eq!(legal(&r), [0, 1, 2]);
+        assert!(r
+            .act(GameAction::ChooseOption {
+                choice: "Player 1".into()
+            })
+            .is_err());
+        assert!(r
+            .act(GameAction::SubmitVoteCandidate { candidate_index: 3 })
+            .is_err());
+        for (p, index) in [(P0, a), (P1, 1)] {
+            let events = vote(&mut r, p, index);
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                GameEvent::VoteCast { .. } | GameEvent::VoteResolved { .. }
+            )));
+            let view = filter_state_for_viewer(r.state(), P2);
+            assert!(
+                matches!(view.waiting_for, WaitingFor::VoteChoice { ballots, tallies, candidate_players, .. } if ballots.is_empty() && tallies == [0, 0, 0] && candidate_players.len() == 3)
+            );
+        }
+        let events = vote(&mut r, P2, c);
+        let reveal = events
+            .iter()
+            .position(|e| matches!(e, GameEvent::VoteResolved { .. }))
+            .unwrap();
+        for (e, (p, index)) in events[reveal - 3..reveal]
+            .iter()
+            .zip([(P0, a), (P1, 1), (P2, c)])
+        {
+            assert!(
+                matches!(e, GameEvent::VoteCast { voter, choice, .. } if *voter == p && *choice == format!("Player {}", index + 1))
+            );
+        }
+        assert_eq!(draws(&events), [P0, P1, P1]);
+        assert_eq!(
+            [0, 1, 2].map(|i| r.state().players[i].hand.len()),
+            [3, 4, 2]
+        );
+        decide(&mut r, P2, false);
+        assert_complete(r.state());
+        assert!(r.state().votes_received_this_resolution.is_empty());
+    }
+}
+
+#[test]
+fn attack_draws_before_sequential_offers_and_delays_finish_trigger() {
+    for accept in [false, true] {
+        let mut s = board(4);
+        let id = s.add_creature_from_oracle(P0, NAME, 3, 4, CIRDAN).id();
+        let keeper = s
+            .add_creature_from_oracle(P1, "Grudge Keeper", 2, 1, KEEPER)
+            .id();
+        let mut r = s.build();
+        r.advance_to_combat();
+        r.declare_attackers(&[(id, AttackTarget::Player(P1))])
+            .unwrap();
+        pass_until_prompt(&mut r);
+        for p in [P0, P1, P2] {
+            vote(&mut r, p, 3);
+        }
+        assert_eq!(draws(&vote(&mut r, P3, 1)), [P1, P3, P3, P3]);
+        assert!(r.state().stack.is_empty());
+        let first = r.state().players[0].hand[0];
+        decide(&mut r, P0, accept);
+        offer(&r, P2);
+        assert_eq!(
+            filter_state_for_viewer(r.state(), P2)
+                .battlefield
+                .contains(&first),
+            accept
+        );
+        assert!(r.state().stack.is_empty());
+        decide(&mut r, P2, true);
+        assert_eq!(
+            r.state()
+                .stack
+                .iter()
+                .filter(|entry| entry.source_id == keeper)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn nonactive_controller_and_removed_source_keep_turn_order() {
+    let mut s = board(3);
+    s.add_enchantment_from_oracle(P1, "Leyline of Anticipation", LEYLINE);
+    let id = in_hand(&mut s, P1);
+    let swords = s
+        .add_spell_to_hand_from_oracle(P0, "Swords to Plowshares", true, SWORDS)
+        .id();
+    let mut r = s.build();
+    r.act(GameAction::PassPriority).unwrap();
+    r.cast(id).commit();
+    for _ in 0..3 {
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    assert_eq!(r.state().stack.last().unwrap().source_id, id);
+    r.cast(swords).target_object(id).commit();
+    pass_until_prompt(&mut r);
+    assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+    vote(&mut r, P0, 1);
+    vote(&mut r, P1, 0);
+    assert_eq!(draws(&vote(&mut r, P2, 2)), [P0, P1, P2]);
+    assert_complete(r.state());
+}
+
+fn extra() -> GameRunner {
+    let mut s = board(4);
+    s.add_creature_from_oracle(P0, "Tivit, Seller of Secrets", 6, 6, TIVIT);
+    enter(s)
+}
+
+#[test]
+fn additional_ballots_count_and_freeze_only_the_current_offer() {
+    let mut r = extra();
+    vote(&mut r, P0, 1);
+    vote(&mut r, P0, 1);
+    vote(&mut r, P1, 0);
+    vote(&mut r, P2, 2);
+    assert_eq!(draws(&vote(&mut r, P3, 3)), [P0, P1, P1, P2, P3]);
+    assert_complete(r.state());
+    for started in [false, true] {
+        let mut r = extra();
+        if started {
+            vote(&mut r, P0, 0);
+        }
+        concede(&mut r, P3);
+        if started {
+            assert_eq!(legal(&r), [0, 1, 2, 3]);
+            vote(&mut r, P0, 3);
+        } else {
+            assert_eq!(legal(&r), [0, 1, 2]);
+            vote(&mut r, P0, 0);
+            vote(&mut r, P0, 1);
+        }
+        assert_eq!(legal(&r), [0, 1, 2]);
+        assert!(r
+            .act(GameAction::SubmitVoteCandidate { candidate_index: 3 })
+            .is_err());
+        vote(&mut r, P1, 1);
+        let events = vote(&mut r, P2, 2);
+        assert_eq!(
+            draws(&events),
+            if started {
+                vec![P0, P1, P2]
+            } else {
+                vec![P0, P1, P1, P2]
+            }
+        );
+        assert_complete(r.state());
+    }
+}
+
+#[test]
+fn departed_voter_and_recipient_do_not_end_the_round() {
+    let mut r = enter(board(4));
+    vote(&mut r, P0, 1);
+    concede(&mut r, P1);
+    vote(&mut r, P2, 3);
+    concede(&mut r, P0);
+    assert_eq!(draws(&vote(&mut r, P3, 2)), [P2, P3]);
+    assert_complete(r.state());
+}
+
+#[test]
+fn dredge_resumes_with_the_next_players_count() {
+    let mut s = board(3);
+    let imp = s
+        .add_creature_to_graveyard(P0, "Stinkweed Imp", 1, 2)
+        .from_oracle_text_with_keywords(&["Flying", "Dredge"], IMP)
+        .id();
+    let mut r = enter(s);
+    vote(&mut r, P0, 0);
+    vote(&mut r, P1, 1);
+    vote(&mut r, P2, 1);
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::ReplacementChoice { candidates, .. } if candidates[0].source_id == imp && candidates[0].description == "Accept")
+    );
+    let result = r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+    assert_eq!(r.state().objects[&imp].zone, Zone::Hand);
+    assert_eq!(r.state().players[0].graveyard.len(), 5);
+    assert_eq!(draws(&result.events), [P1, P1]);
+    decide(&mut r, P2, false);
+    assert_complete(r.state());
+}
+
+#[test]
+fn restore_at_ballot_and_offer_preserves_the_outcome() {
+    let mut r = enter(board(3));
+    vote(&mut r, P0, 1);
+    let saved = save(&r);
+    for field in ["candidate_players", "player_filter"] {
+        let mut broken = saved.clone();
+        assert!(broken["state"]["waiting_for"]["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field)
+            .is_some());
+        assert!(
+            serde_json::from_value::<engine::types::game_state::PersistedGameState>(broken)
+                .is_err()
+        );
+    }
+    let mut mid = GameRunner::from_state(restore(&saved).unwrap());
+    for game in [&mut r, &mut mid] {
+        vote(game, P1, 1);
+        vote(game, P2, 0);
+        offer(game, P2);
+    }
+    let mut at_offer = GameRunner::from_state(restore(&save(&r)).unwrap());
+    for game in [&mut r, &mut mid, &mut at_offer] {
+        decide(game, P2, true);
+        assert_complete(game.state());
+    }
+    assert_eq!(r.state(), mid.state());
+    assert_eq!(r.state(), at_offer.state());
+}
+
+#[test]
+fn successive_triggers_replace_the_result() {
+    let mut s = board(3);
+    let first = in_hand(&mut s, P0);
+    let second = in_hand(&mut s, P0);
+    let swords = s
+        .add_spell_to_hand_from_oracle(P0, "Swords to Plowshares", true, SWORDS)
+        .id();
+    let mut r = s.build();
+    r.cast(first).commit();
+    pass_until_prompt(&mut r);
+    for p in [P0, P1, P2] {
+        vote(&mut r, p, 0);
+    }
+    decide(&mut r, P1, false);
+    decide(&mut r, P2, false);
+    assert_complete(r.state());
+    r.cast(swords).target_object(first).resolve();
+    r.cast(second).commit();
+    pass_until_prompt(&mut r);
+    vote(&mut r, P0, 2);
+    vote(&mut r, P1, 2);
+    assert_eq!(draws(&vote(&mut r, P2, 1)), [P1, P2, P2]);
+    decide(&mut r, P0, false);
+    assert_complete(r.state());
+}

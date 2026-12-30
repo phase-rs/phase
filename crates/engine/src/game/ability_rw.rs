@@ -113,7 +113,7 @@ use crate::types::ability::{
     NameStickerSet, ObjectProperty, ObjectScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr,
     QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementDefinition,
     ResolvedAbility, StaticCondition, StaticDefinition, TargetFilter, TokenAttackDestination,
-    TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
+    TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter, VoteSubject,
     ZoneChoiceCandidateSource, ZoneRef,
 };
 use crate::types::ability::{CopyRetargetPermission, CopyTargetReferent};
@@ -2468,6 +2468,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::LifeLost { .. }
         | QuantityRef::LifeGained { .. }
         | QuantityRef::DamageDealtThisTurn { .. }
+        | QuantityRef::VotesReceived { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -4050,9 +4051,11 @@ fn legacy_effect(x: &Effect) -> bool {
         Effect::Vote {
             per_choice_effect,
             starting_with,
+            subject,
             ..
         } => {
             legacy_controller_ref(starting_with)
+                || matches!(subject, VoteSubject::Players { candidates } if legacy_player_filter(candidates))
                 || per_choice_effect.iter().any(|d| legacy_definition(d))
         }
         Effect::ExileTopCardContest { winner_effect } => legacy_definition(winner_effect),
@@ -6945,13 +6948,13 @@ fn rw_effect(
             starting_with,
             voter_scope: _,
             tally_mode: _,
-            // CR 701.38a/b: visibility is reveal-timing only (inert); subject's
-            // Objects case is an unmodeled residual of this incomplete arm (which
-            // also drops outcome_template) — not introduced by the rebase.
-            subject: _,
+            subject,
             visibility: _,
         } => {
             let mut p = rw_controller_ref(starting_with);
+            if let VoteSubject::Players { candidates } = subject {
+                p.merge(rw_player_filter(candidates));
+            }
             for b in per_choice_effect {
                 walk_definition(b, chain_root, chain_move_owner, pscope, &mut p);
             }
@@ -7496,6 +7499,11 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         }
         QuantityRef::LifeTotal { player: _ } | QuantityRef::LifeAboveStarting => {
             reads_player_of(StateKind::PlayerLife)
+        }
+        QuantityRef::VotesReceived { player } => {
+            let mut p = rw_player_scope(player);
+            p.bind_per_member();
+            p
         }
         QuantityRef::StartingLifeTotal { player } => rw_player_scope(player),
         // CR 103.2a: the starting-deck latch lives on the player — same

@@ -152,6 +152,7 @@ mod season_points_budget_modal;
 mod seasoned_cryomancer;
 mod seasoned_dungeoneer_initiative_room_trigger;
 mod secret_of_bloodbending_control_window;
+mod secret_player_votes;
 mod security_bypass_attacking_alone;
 mod see_the_truth_cast_origin;
 mod selenia_vigilance_grant;

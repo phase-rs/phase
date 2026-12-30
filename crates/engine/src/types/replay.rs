@@ -137,7 +137,10 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// treats Hinder's unsupported redirect as a parse gap. `ReplayPlayer` rejects
 /// earlier recordings at new stack-exit choices and affected moves, and
 /// conservatively rejects casts from another player's graveyard or library.
-pub const REPLAY_FORMAT_VERSION: u32 = STACK_EXIT_EXILE_FORMAT_VERSION;
+/// Version 24 adds player votes. Earlier recordings stop at the first such prompt.
+pub const REPLAY_FORMAT_VERSION: u32 = PLAYER_VOTE_FORMAT_VERSION;
+
+pub const PLAYER_VOTE_FORMAT_VERSION: u32 = 24;
 
 /// First format version with stack-exit exile handled by replacement ordering.
 pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 23;

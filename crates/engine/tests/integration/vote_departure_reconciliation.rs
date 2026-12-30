@@ -728,8 +728,15 @@ fn a_vote_ended_by_a_departure_asks_the_spells_controller_now() {
 fn a_vote_ended_by_its_last_ballot_asks_the_spells_controller_now() {
     let (mut runner, spell, elf, bird) = stolen_expropriate_board();
     let mut log = Vec::new();
+    let exile_controller = |runner: &GameRunner| {
+        let chain = &runner.state().active_ability_continuation().unwrap().chain;
+        assert_eq!(chain.source_id, spell);
+        chain.original_controller.unwrap_or(chain.controller)
+    };
     vote(&mut runner, P3, "time", &mut log);
+    assert_eq!(exile_controller(&runner), P3);
     concede(&mut runner, P3, &mut log);
+    assert_eq!(exile_controller(&runner), P0);
     vote(&mut runner, P0, "time", &mut log);
     vote(&mut runner, P1, "money", &mut log);
     vote(&mut runner, P2, "money", &mut log);

@@ -2706,6 +2706,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGained { .. }
+        | QuantityRef::VotesReceived { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -3069,6 +3070,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGained { .. }
+        | QuantityRef::VotesReceived { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -3409,6 +3411,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGained { .. }
+        | QuantityRef::VotesReceived { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -3718,6 +3721,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGained { .. }
+        | QuantityRef::VotesReceived { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -7400,6 +7404,16 @@ fn resolve_ref_exact(
         QuantityRef::DistinctCounterKindsAmong { filter } => {
             usize_to_i32_saturating(distinct_counter_kinds_among(state, filter, &filter_ctx).len())
         }
+        // CR 701.38b: ballots that named the player this quantity is about.
+        QuantityRef::VotesReceived { player } => resolve_per_player_history_scalar(
+            state,
+            player,
+            controller,
+            ctx,
+            targets,
+            ability,
+            |p| votes_received(state, p.id),
+        ),
         // CR 701.38 + CR 608.2c: Number of votes tallied for `choice_index`,
         // counting ballots (not voters) from `state.last_vote_ballots`. Summing
         // ballots — rather than counting distinct voters — is the consequence of
@@ -11419,6 +11433,17 @@ where
             )
         }
     }
+}
+
+/// CR 701.38d: count ballots, including multiple votes by the same player.
+pub(crate) fn votes_received(state: &GameState, player: PlayerId) -> i32 {
+    usize_to_i32_saturating(
+        state
+            .votes_received_this_resolution
+            .iter()
+            .filter(|&&id| id == player)
+            .count(),
+    )
 }
 
 /// CR 119.3 + CR 121.1 + CR 800.4i + CR 102.3: aggregate per-player action

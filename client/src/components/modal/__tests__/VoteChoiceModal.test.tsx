@@ -4,6 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GameAction, WaitingFor } from "../../../adapter/types.ts";
 import { VoteChoiceModal } from "../VoteChoiceModal.tsx";
 
+vi.mock("../../../stores/multiplayerStore.ts", () => ({
+  getPlayerDisplayName: (seat: number) => ["Ada", "Lin", "Sam"][seat],
+}));
+
 const dispatch = vi.fn<(action: GameAction) => void>();
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
   useGameDispatch: () => dispatch,
@@ -33,6 +37,18 @@ afterEach(() => {
 });
 
 describe("VoteChoiceModal", () => {
+  it("names player candidates, disables withdrawn seats and submits the list index", () => {
+    const data = { ...objectVote([0]), candidate_objects: [], candidate_players: [1, 0] };
+    render(<VoteChoiceModal data={data} />);
+    expect(screen.getByRole("button", { name: "Lin" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Ada" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "SubmitVoteCandidate",
+      data: { candidate_index: 1 },
+    });
+  });
+
   it("submits an object vote by its position in the engine's list", () => {
     render(<VoteChoiceModal data={objectVote([0])} />);
     fireEvent.click(screen.getByRole("button", { name: "Llanowar Elves" }));

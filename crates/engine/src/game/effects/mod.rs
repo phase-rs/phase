@@ -1098,6 +1098,9 @@ pub(crate) fn candidate_player_scalar_with_state(
         return Some(value);
     }
     match attr {
+        QuantityRef::VotesReceived { .. } => {
+            Some(crate::game::quantity::votes_received(state, candidate.id))
+        }
         QuantityRef::CardsCycled { .. } => None,
         // CR 119.1 + CR 810.9a: the candidate's life total reads the team's
         // shared total in a team format (off-team it is the candidate's own
@@ -13653,6 +13656,7 @@ fn effect_fields_read_filter_population(
                 candidate_filter,
                 outcome_template: _,
             } => has_filter(candidate_filter),
+            VoteSubject::Players { candidates } => has_player(candidates),
             VoteSubject::Named => false,
         },
         Effect::BecomeCopy {

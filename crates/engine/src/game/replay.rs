@@ -45,7 +45,7 @@ use crate::types::replay::{
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    OWNED_PRIORITY_PASS_FORMAT_VERSION, PLAYER_VOTE_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
@@ -486,6 +486,7 @@ impl ReplayPlayer {
                 });
             }
             reject_legacy_unrevealed_sheets(self.log.format_version, &state, recorded.seq)?;
+            reject_pre_player_vote(self.log.format_version, &state, recorded.seq)?;
             reject_pre_exile_card_copy_recording(
                 self.log.format_version,
                 &applied.events,
@@ -601,6 +602,7 @@ impl ReplayPlayer {
                         index: recorded.seq,
                         message: format!("Resolve All boundary is not reproducible: {error}"),
                     })?;
+                reject_pre_player_vote(self.log.format_version, &state, recorded.seq)?;
                 reject_pre_exile_card_copy_recording(
                     self.log.format_version,
                     &fast_forward.events,
@@ -669,6 +671,27 @@ fn apply_recorded(
             apply_verified_ai_priority_pass(state, recorded.actor, &contract, action)
         }
     }
+}
+
+/// CR 701.38b: an unrestricted player vote always prompts unless every living
+/// player is phased out, in which case nobody is available to make a choice.
+fn reject_pre_player_vote(
+    version: Option<u32>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if version.is_some_and(|v| v < PLAYER_VOTE_FORMAT_VERSION)
+        && matches!(
+            &state.waiting_for,
+            WaitingFor::VoteChoice {
+                player_filter: Some(_),
+                ..
+            }
+        )
+    {
+        return Err(ReplayError::Desync { index, message: format!("recording predates replay format version {PLAYER_VOTE_FORMAT_VERSION}: player vote") });
+    }
+    Ok(())
 }
 
 /// CR 707.12: a recording made before `EXILE_CARD_COPY_FORMAT_VERSION` put the copy of an
@@ -4816,6 +4839,38 @@ mod tests {
             &mut player_from(&initial, log),
             EXILE_CARD_COPY_FORMAT_VERSION,
         );
+    }
+
+    #[test]
+    fn player_vote_is_a_replay_boundary_on_pass_and_resolve_all() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let id = scenario.add_creature_to_hand_from_oracle(PlayerId(0), "Círdan the Shipwright", 3, 4, "Vigilance\nSecret council — Whenever Círdan enters or attacks, each player secretly votes for a player, then those votes are revealed. Each player draws a card for each vote they received. Each player who received no votes may put a permanent card from their hand onto the battlefield.").id();
+        let mut runner = scenario.build();
+        runner.cast(id).commit();
+        runner.pass_both_players();
+        let (ready, boundary) = resolve_all_with_a_boundary(&runner);
+        let mut pass = ReplayLog::new(two_player_header(5));
+        pass.push_action(PlayerId(0), GameAction::PassPriority);
+        let mut old = pass.clone();
+        old.format_version = Some(PLAYER_VOTE_FORMAT_VERSION - 1);
+        let initial = runner.state();
+        player_from(initial, old).seek(1).expect("unaffected pass");
+        let before = player_from(initial, pass).seek(1).unwrap().clone();
+        let mut last = ReplayLog::new(two_player_header(5));
+        last.push_action(PlayerId(1), GameAction::PassPriority);
+        for (initial, mut log) in [(ready, boundary), (before, last)] {
+            let mut current = player_from(&initial, log.clone());
+            assert!(matches!(
+                current.seek(1).unwrap().waiting_for,
+                WaitingFor::VoteChoice {
+                    player_filter: Some(_),
+                    ..
+                }
+            ));
+            log.format_version = Some(PLAYER_VOTE_FORMAT_VERSION - 1);
+            assert_refused_at_version(&mut player_from(&initial, log), PLAYER_VOTE_FORMAT_VERSION);
+        }
     }
 
     fn assert_refused_at_version(player: &mut ReplayPlayer, version: u32) {

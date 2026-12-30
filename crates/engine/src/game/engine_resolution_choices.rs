@@ -3899,6 +3899,8 @@ impl VoteRoundState {
             actor,
             tally_mode,
             candidate_objects,
+            candidate_players,
+            player_filter,
             outcome_template,
             visibility,
             chain_root_targets,
@@ -3923,6 +3925,8 @@ impl VoteRoundState {
             actor,
             tally_mode,
             candidate_objects,
+            candidate_players,
+            player_filter,
             outcome_template,
             visibility,
             chain_root_targets,
@@ -3933,7 +3937,7 @@ impl VoteRoundState {
     }
 
     /// Publish this round as the current voter's prompt.
-    fn into_waiting_for(self) -> WaitingFor {
+    pub(crate) fn into_waiting_for(self) -> WaitingFor {
         let Self {
             player,
             remaining_votes,
@@ -3948,6 +3952,8 @@ impl VoteRoundState {
             actor,
             tally_mode,
             candidate_objects,
+            candidate_players,
+            player_filter,
             outcome_template,
             visibility,
             chain_root_targets,
@@ -3969,6 +3975,8 @@ impl VoteRoundState {
             actor,
             tally_mode,
             candidate_objects,
+            candidate_players,
+            player_filter,
             outcome_template,
             visibility,
             chain_root_targets,
@@ -3986,12 +3994,37 @@ impl VoteRoundState {
         self.ballots.iter().any(|(voter, _)| *voter == self.player)
     }
 
-    /// CR 608.2d + CR 701.38b: bring an object-pool vote's offered candidates
-    /// back in line with the board and current controller. A permanent that left,
-    /// or that the controller has come to control, is withdrawn in place, and one
-    /// that has become eligible is added at the end. No index changes meaning, so
-    /// every ballot already cast still names the object it was cast for.
+    /// How many indexed candidates this round offers; 0 for a named vote.
+    fn candidate_count(&self) -> usize {
+        crate::types::game_state::vote_candidate_count(
+            &self.candidate_objects,
+            &self.candidate_players,
+        )
+    }
+
+    /// CR 608.2d + CR 701.38b: bring the offered candidates back in line with the
+    /// board and current controller. A player who left, a permanent that left, or
+    /// one that the controller has come to control is withdrawn in place, and a
+    /// permanent that has become eligible is added at the end. No index changes
+    /// meaning, so every ballot already cast still names what it was cast for.
     fn refresh_candidates(&mut self, state: &GameState) {
+        if let Some(filter) = &self.player_filter {
+            self.withdrawn_candidates = (0u32..)
+                .zip(&self.candidate_players)
+                .filter(|&(_, &id)| {
+                    !super::players::player_exists_for_choice(state, id)
+                        || !effects::matches_player_scope(
+                            state,
+                            id,
+                            filter,
+                            self.player,
+                            self.source_id,
+                        )
+                })
+                .map(|(index, _)| index)
+                .collect();
+            return;
+        }
         let Some(filter) = self.candidate_filter.as_deref() else {
             return;
         };
@@ -4030,9 +4063,19 @@ impl VoteRoundState {
     ///   who starts after them.
     /// * For a voter who has not started voting yet, an object-pool vote refreshes
     ///   its candidates immediately ([`Self::refresh_candidates`]).
-    fn reconcile_after_departure(&mut self, state: &GameState) {
+    fn reconcile_after_departure(&mut self, state: &mut GameState) {
+        let previous = self.controller;
         self.controller =
             effects::vote::live_vote_controller(state, self.source_id, self.controller);
+        // CR 800.4a + CR 109.5: the spell's remaining instructions follow restored control.
+        if previous != self.controller {
+            if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                let chain = &mut frame.pending.chain;
+                if chain.source_id == self.source_id && chain.controller == previous {
+                    chain.set_ability_controller_recursive(self.controller);
+                }
+            }
+        }
         let (scope, controller) = (self.voter_scope, self.controller);
         let votes_due = |voter| effects::vote::votes_due(state, scope, controller, voter);
         self.remaining_voters.retain_mut(|(voter, votes)| {
@@ -4047,16 +4090,25 @@ impl VoteRoundState {
             // pool only before their first vote in this round; once they have
             // cast one, all of their votes happen together.
             self.remaining_votes = votes_due(self.player);
-            if self.remaining_votes > 0 {
-                self.refresh_candidates(state);
-            }
         }
     }
 
-    /// CR 608.2d: whether a voter still has something to vote for.
-    fn offers_a_choice(&self) -> bool {
-        self.candidate_objects.is_empty()
-            || self.withdrawn_candidates.len() < self.candidate_objects.len()
+    /// CR 608.2d + CR 701.38d: skip empty offers and freeze simultaneous ballots.
+    pub(crate) fn seat_voter(&mut self, state: &GameState) -> bool {
+        loop {
+            if self.remaining_votes > 0 {
+                if !self.current_voter_has_voted() {
+                    self.refresh_candidates(state);
+                }
+                if self.withdrawn_candidates.len() < self.options.len() {
+                    return true;
+                }
+            }
+            if self.remaining_voters.is_empty() {
+                return false;
+            }
+            (self.player, self.remaining_votes) = self.remaining_voters.remove(0);
+        }
     }
 
     /// CR 800.4g + CR 800.4h: put the remaining labels of a friend-or-foe
@@ -4169,19 +4221,7 @@ fn advance_vote_round(
     events: &mut Vec<GameEvent>,
     mut round: VoteRoundState,
 ) -> ResolutionChoiceOutcome {
-    // CR 701.38d: the same player goes on while they still have votes to cast.
-    if round.remaining_votes == 0 {
-        if round.remaining_voters.is_empty() {
-            return finalize_vote(state, events, round);
-        }
-        // CR 101.4: Advance to the next voter in turn order.
-        (round.player, round.remaining_votes) = round.remaining_voters.remove(0);
-        // CR 608.2d: refresh the candidate pool as the next voter starts voting,
-        // picking up any departure that happened while the previous voter was
-        // casting simultaneous votes (CR 701.38d).
-        round.refresh_candidates(state);
-    }
-    if !round.offers_a_choice() {
+    if !round.seat_voter(state) {
         return finalize_vote(state, events, round);
     }
     let prompt = match round.seat_labeler(state) {
@@ -4212,6 +4252,9 @@ fn finalize_vote(
         source_id,
         tally_mode,
         candidate_objects,
+        candidate_players,
+        player_filter,
+        visibility,
         outcome_template,
         chain_root_targets,
         voter_scope,
@@ -4222,6 +4265,13 @@ fn finalize_vote(
     // actual vote, and nobody voted if a departure left nothing to vote for before
     // the first ballot. The spell goes on either way.
     if voter_scope.is_vote() && !ballots.is_empty() {
+        if visibility == crate::types::ability::VoteVisibility::Secret {
+            events.extend(ballots.iter().map(|&(voter, index)| GameEvent::VoteCast {
+                voter,
+                choice: options[index as usize].clone(),
+                source_id,
+            }));
+        }
         events.push(GameEvent::VoteResolved {
             source_id,
             tallies: options
@@ -4242,6 +4292,7 @@ fn finalize_vote(
         &ballots,
         tally_mode,
         &candidate_object_ids,
+        player_filter.as_ref().map(|_| &candidate_players),
         outcome_template.as_deref(),
         &chain_root_targets,
         events,
@@ -6631,15 +6682,10 @@ pub(super) fn handle_resolution_choice(
         (waiting @ WaitingFor::VoteChoice { .. }, GameAction::ChooseOption { choice }) => {
             let round =
                 VoteRoundState::from_waiting_for(waiting).expect("the arm matched a VoteChoice");
-            // CR 701.38a: Validate the cast vote. Named votes match the choice
-            // word against the canonical options list. Object votes (where
-            // `candidate_objects` is non-empty) reject the string path — their
-            // candidates are not canonical option words and same-named
-            // candidates can't be disambiguated by string; those go through
-            // `SubmitVoteCandidate`.
-            if !round.candidate_objects.is_empty() {
+            // CR 701.38b: only named choices can be submitted as words.
+            if round.candidate_count() != 0 {
                 return Err(EngineError::InvalidAction(
-                    "Object-pool votes require SubmitVoteCandidate, not ChooseOption".into(),
+                    "Candidate votes require SubmitVoteCandidate, not ChooseOption".into(),
                 ));
             }
             let lower = choice.to_lowercase();
@@ -6653,21 +6699,18 @@ pub(super) fn handle_resolution_choice(
             // (parse_vote_block yields at most a few choices per Oracle text).
             append_vote_ballot_and_advance(state, events, idx as u32, round)
         }
-        // CR 701.38b: Object-pool vote ballot — the player picks one candidate
-        // object by index. Index-based submission disambiguates same-named
-        // candidates that `ChooseOption`'s string match cannot. Named votes
-        // (empty `candidate_objects`) reject this path.
+        // CR 701.38b: object and player choices use stable indices.
         (
             waiting @ WaitingFor::VoteChoice { .. },
             GameAction::SubmitVoteCandidate { candidate_index },
         ) => {
             let round =
                 VoteRoundState::from_waiting_for(waiting).expect("the arm matched a VoteChoice");
-            if (candidate_index as usize) >= round.candidate_objects.len() {
+            if (candidate_index as usize) >= round.candidate_count() {
                 return Err(EngineError::InvalidAction(format!(
                     "Invalid vote candidate index {}; {} candidates available",
                     candidate_index,
-                    round.candidate_objects.len()
+                    round.candidate_count()
                 )));
             }
             // CR 608.2d: a player can't choose an option that's illegal.
