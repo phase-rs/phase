@@ -5034,6 +5034,55 @@ mod tests {
         }
     }
 
+    /// The chooser's concession ends a duel. In Sphinx's Approach the choice is part of one
+    /// payment with the spell. Neither replays differently than it was recorded.
+    #[test]
+    fn a_concession_at_an_exact_card_choice_that_changes_nothing_still_replays() {
+        const SHOW: &str = "Each player may put an artifact, creature, enchantment, or land card from their hand onto the battlefield.";
+        const APPROACH: &str = "Draw two cards. Then you may exile this spell and four cards named Sphinx's Approach from your graveyard. If you do, search your library for a Sphinx creature card, put it onto the battlefield, then shuffle.\nA deck can have any number of cards named Sphinx's Approach.";
+        for (name, text, players, chooser) in [
+            ("Show and Tell", SHOW, 2, PlayerId(1)),
+            ("Sphinx's Approach", APPROACH, 3, PlayerId(0)),
+        ] {
+            let mut scenario = GameScenario::new_n_player(players, 5);
+            scenario.at_phase(Phase::PreCombatMain);
+            for seat in (0..players).map(PlayerId) {
+                scenario.add_land_to_hand(seat, "Forest");
+                scenario.add_land_to_hand(seat, "Plains");
+                scenario.with_library_top(seat, &["Island"; 6]);
+            }
+            for _ in 0..5 {
+                scenario.add_spell_to_graveyard(PlayerId(0), "Sphinx's Approach", false);
+            }
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(PlayerId(0), name, false, text)
+                .id();
+            let mut runner = scenario.build();
+            runner.cast(spell).commit();
+            while !matches!(
+                runner.state().waiting_for,
+                WaitingFor::EffectZoneChoice { .. }
+            ) {
+                let action = match runner.state().waiting_for {
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    _ => GameAction::DecideOptionalEffect {
+                        accept: runner.state().waiting_for.acting_player() == Some(chooser),
+                    },
+                };
+                runner.act(action).unwrap();
+            }
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::EffectZoneChoice { player, up_to: false, .. } if player == chooser
+            ));
+            let concession = GameAction::Concede { player_id: chooser };
+            let (live, log) = record_steps(runner.state(), &[(chooser, concession)]);
+            assert_eq!(live.game_end.is_some(), players == 2);
+            let older = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION - 1);
+            assert_eq!(older.unwrap(), live, "{name}");
+        }
+    }
+
     /// With the turn order reversed, the seats after P0 went around as P3, P2, P1. By team
     /// (CR 805.6), P1 votes right after P0.
     #[test]
