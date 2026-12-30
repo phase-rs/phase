@@ -11,9 +11,9 @@
 //! opponent's offer) fails the test.
 //!
 //! Elsewhere: a repeated keyword action and its one-creation control are
-//! `spark_double_as_enters::unpaused_repeated_keyword_actions_are_separate_entry_events`; one
-//! creation for several players is
-//! `spark_double_as_enters::declined_final_seat_keeps_the_opponents_entry_apart_from_the_casters`.
+//! `spark_double_as_enters::feldon_tokens::unpaused_repeated_keyword_actions_are_separate_entry_events`;
+//! one creation for several players is
+//! `spark_double_as_enters::feldon_tokens::declined_final_seat_keeps_the_opponents_entry_apart_from_the_casters`.
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -114,8 +114,12 @@ fn pool(units: &[ManaType]) -> Vec<ManaUnit> {
 }
 
 /// Pass priority, ordering simultaneous triggers as offered, until a player has priority with
-/// an empty stack. Any other prompt fails the test.
-fn settle(runner: &mut GameRunner) {
+/// an empty stack. Any other prompt is handed to `answer`; a prompt it does not answer fails
+/// the test.
+fn settle_answering(
+    runner: &mut GameRunner,
+    mut answer: impl FnMut(&WaitingFor) -> Option<GameAction>,
+) {
     for _ in 0..80 {
         let action = match &runner.state().waiting_for {
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
@@ -123,11 +127,17 @@ fn settle(runner: &mut GameRunner) {
             WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
                 order: (0..triggers.len()).collect(),
             },
-            other => panic!("unexpected prompt: {other:?}"),
+            other => answer(other).unwrap_or_else(|| panic!("unexpected prompt: {other:?}")),
         };
         runner.act(action).expect("the action is accepted");
     }
     panic!("the stack never emptied");
+}
+
+/// Pass priority, ordering simultaneous triggers as offered, until a player has priority with
+/// an empty stack. Any other prompt fails the test.
+fn settle(runner: &mut GameRunner) {
+    settle_answering(runner, |_| None);
 }
 
 /// A main-phase board: P0 controls Marneus Calgar and has a five-card library, so cards
@@ -445,27 +455,15 @@ fn one_return_of_this_card_and_a_target_is_one_entry_event() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("Sandman's ability is activated from the graveyard");
-    for _ in 0..80 {
-        let action = match &runner.state().waiting_for {
-            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(mountain)),
-            },
-            WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
-            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
-                order: (0..triggers.len()).collect(),
-            },
-            other => panic!("unexpected prompt: {other:?}"),
-        };
-        runner.act(action).expect("the action is accepted");
-    }
+    settle_answering(&mut runner, |prompt| match prompt {
+        WaitingFor::TargetSelection { .. } => Some(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(mountain)),
+        }),
+        WaitingFor::ManaPayment { .. } => Some(GameAction::PassPriority),
+        _ => None,
+    });
 
     let state = runner.state();
-    assert!(
-        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "reach: settled"
-    );
     assert_eq!(
         (state.objects[&sandman].zone, state.objects[&mountain].zone),
         (Zone::Battlefield, Zone::Battlefield),
@@ -629,30 +627,18 @@ fn one_return_headed_by_this_card_is_one_trigger() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("Slimefoot and Squee's ability is activated from the graveyard");
-    for _ in 0..80 {
-        let action = match &runner.state().waiting_for {
-            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(bears)),
-            },
-            WaitingFor::PayCost { .. } => GameAction::SelectCards {
-                cards: vec![saproling],
-            },
-            WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
-            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
-                order: (0..triggers.len()).collect(),
-            },
-            other => panic!("unexpected prompt: {other:?}"),
-        };
-        runner.act(action).expect("the action is accepted");
-    }
+    settle_answering(&mut runner, |prompt| match prompt {
+        WaitingFor::TargetSelection { .. } => Some(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        }),
+        WaitingFor::PayCost { .. } => Some(GameAction::SelectCards {
+            cards: vec![saproling],
+        }),
+        WaitingFor::ManaPayment { .. } => Some(GameAction::PassPriority),
+        _ => None,
+    });
 
     let state = runner.state();
-    assert!(
-        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "reach: settled"
-    );
     assert_eq!(
         (state.objects[&slimefoot].zone, state.objects[&bears].zone),
         (Zone::Battlefield, Zone::Battlefield),
@@ -744,27 +730,15 @@ fn the_repetitions_of_a_counted_for_each_stay_together() {
     let mut runner = scenario.build();
     let _ = runner.cast(tempt).commit();
     let mut offers = 0;
-    for _ in 0..80 {
-        let action = match &runner.state().waiting_for {
-            WaitingFor::OptionalEffectChoice { source_id, .. } if *source_id == tempt => {
-                offers += 1;
-                GameAction::DecideOptionalEffect { accept: true }
-            }
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
-            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
-                order: (0..triggers.len()).collect(),
-            },
-            other => panic!("unexpected prompt: {other:?}"),
-        };
-        runner.act(action).expect("the action is accepted");
-    }
+    settle_answering(&mut runner, |prompt| match prompt {
+        WaitingFor::OptionalEffectChoice { source_id, .. } if *source_id == tempt => {
+            offers += 1;
+            Some(GameAction::DecideOptionalEffect { accept: true })
+        }
+        _ => None,
+    });
 
     let state = runner.state();
-    assert!(
-        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "reach: settled"
-    );
     assert_eq!(offers, 2, "reach: both opponents were offered and accepted");
     assert_eq!(
         [P0, P1, P2].map(|player| tokens_named(state, player, "Rabbit")),
@@ -900,29 +874,17 @@ fn one_return_of_a_target_and_its_namesakes_is_one_entry_event() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("Rat King's ability is activated");
-    for _ in 0..80 {
-        let action = match &runner.state().waiting_for {
-            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(bears[0])),
-            },
-            WaitingFor::PayCost { .. } => GameAction::SelectCards {
-                cards: rats.to_vec(),
-            },
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
-            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
-                order: (0..triggers.len()).collect(),
-            },
-            other => panic!("unexpected prompt: {other:?}"),
-        };
-        runner.act(action).expect("the action is accepted");
-    }
+    settle_answering(&mut runner, |prompt| match prompt {
+        WaitingFor::TargetSelection { .. } => Some(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears[0])),
+        }),
+        WaitingFor::PayCost { .. } => Some(GameAction::SelectCards {
+            cards: rats.to_vec(),
+        }),
+        _ => None,
+    });
 
     let state = runner.state();
-    assert!(
-        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "reach: settled"
-    );
     assert_eq!(
         (
             rats.map(|rat| state.objects[&rat].zone),
