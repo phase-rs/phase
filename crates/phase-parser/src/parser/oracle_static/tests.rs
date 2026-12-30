@@ -8,6 +8,7 @@ use super::*;
 use crate::parser::oracle_keyword::{
     classify_cant_be_targeted, is_source_qualified_cant_be_targeted, CantBeTargetedScope,
 };
+use crate::parser::oracle_quantity::{parse_for_each_clause, parse_for_each_clause_expr};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
@@ -7431,8 +7432,6 @@ fn static_this_spell_cost_less_for_each_spell_your_opponents_have_cast_this_turn
 /// Entity's all-casts-minus-one count.
 #[test]
 fn other_spell_cast_this_turn_is_a_bare_count_only_in_cost_modifiers() {
-    use crate::parser::oracle_quantity::{parse_for_each_clause, parse_for_each_clause_expr};
-
     for clause in ["other spell cast this turn", "other spells cast this turn"] {
         assert_eq!(parse_for_each_clause(clause), None, "{clause}");
         assert_eq!(

@@ -169,7 +169,8 @@ fn play_to(runner: &mut GameRunner, active: PlayerId, phase: Phase) {
                     player: candidates[0],
                 }
             }
-            _ => GameAction::PassPriority,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected prompt while advancing: {other:?}"),
         };
         runner.act(action).expect("play on");
     }
@@ -470,11 +471,17 @@ fn delightful_discovery_counts_a_departed_opponents_spell() {
 
 // ===== "If an opponent cast N or more spells this turn" =====
 
+#[derive(Clone, Copy, Debug)]
+enum Departure {
+    Stays,
+    Concedes,
+}
+
 /// How many Shocks each opponent casts before P0 responds, and whether P2 then leaves the game.
 struct OpponentCasts {
     p1: usize,
     p2: usize,
-    p2_leaves: bool,
+    p2_departure: Departure,
 }
 
 /// P0 casts `name` at its own Memnite with `mana` in its pool, taking an alternative cost if one is
@@ -491,7 +498,7 @@ fn respond(name: &str, casts: &OpponentCasts, mana: &[(ManaType, usize)]) -> Opt
             .id()
     });
     table.cast_shocks(P2, casts.p2);
-    if casts.p2_leaves {
+    if matches!(casts.p2_departure, Departure::Concedes) {
         concede(&mut table.runner, P2, casts.p2);
     }
     table.cast_shocks(P1, casts.p1);
@@ -516,18 +523,18 @@ fn respond(name: &str, casts: &OpponentCasts, mana: &[(ManaType, usize)]) -> Opt
 /// one from another don't add up, whether or not the second has left the game.
 #[test]
 fn mindbreak_trap_does_not_add_opponents_spells_together() {
-    for p2_leaves in [false, true] {
+    for p2_departure in [Departure::Stays, Departure::Concedes] {
         let casts = OpponentCasts {
             p1: 2,
             p2: 1,
-            p2_leaves,
+            p2_departure,
         };
-        assert_eq!(respond(MINDBREAK, &casts, &[]), None, "{p2_leaves}");
+        assert_eq!(respond(MINDBREAK, &casts, &[]), None, "{p2_departure:?}");
         // Reach guard: the same cast is legal for the printed {2}{U}{U}.
         assert_eq!(
             respond(MINDBREAK, &casts, &[(Blue, 2), (Colorless, 2)]),
             Some(Zone::Exile),
-            "{p2_leaves}"
+            "{p2_departure:?}"
         );
     }
 }
@@ -539,7 +546,7 @@ fn mindbreak_trap_is_free_after_a_departed_opponents_three_spells() {
     let casts = OpponentCasts {
         p1: 0,
         p2: 3,
-        p2_leaves: true,
+        p2_departure: Departure::Concedes,
     };
     assert_eq!(respond(MINDBREAK, &casts, &[]), Some(Zone::Exile));
 }
@@ -550,24 +557,24 @@ fn mindbreak_trap_is_free_after_a_departed_opponents_three_spells() {
 #[test]
 fn ertais_scorn_costs_less_only_after_one_opponents_two_spells() {
     let reduced = [(Blue, 1), (Colorless, 1)];
-    for p2_leaves in [false, true] {
+    for p2_departure in [Departure::Stays, Departure::Concedes] {
         let one_each = OpponentCasts {
             p1: 1,
             p2: 1,
-            p2_leaves,
+            p2_departure,
         };
-        assert_eq!(respond(SCORN, &one_each, &reduced), None, "{p2_leaves}");
+        assert_eq!(respond(SCORN, &one_each, &reduced), None, "{p2_departure:?}");
         assert_eq!(
             respond(SCORN, &one_each, &[(Blue, 2), (Colorless, 1)]),
             Some(Zone::Graveyard),
-            "{p2_leaves}"
+            "{p2_departure:?}"
         );
     }
 
     let two_from_one = OpponentCasts {
         p1: 2,
         p2: 0,
-        p2_leaves: false,
+        p2_departure: Departure::Stays,
     };
     assert_eq!(
         respond(SCORN, &two_from_one, &reduced),
