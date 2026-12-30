@@ -775,6 +775,17 @@ test.describe("phone 1024x600", () => {
       top: expect.closeTo(0, 0),
       bottom: expect.closeTo(0, 0),
     });
+
+    // A wide, short touch viewport keeps the touch-phone rule and leaves the real seven-card row room to fit.
+    await page.setViewportSize({ width: 1840, height: 560 });
+    await expect.poll(() => strip.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await expect(page.locator('[data-card-row-edge="right"]')).toHaveCount(0);
+    await expect(page.locator('[data-card-row-edge="left"]')).toHaveCount(0);
+    expect(await page.evaluate(() => [
+      matchMedia("(pointer: coarse) and (max-width: 699px)").matches,
+      matchMedia("(pointer: coarse) and (max-height: 699px)").matches,
+    ])).toEqual([false, true]);
+    await expect(row.locator("[data-draw-hand-card]")).toHaveCount(7);
   });
 
   test("the selected bottom card's order badge stays above the active left edge cue", async ({ page }) => {
@@ -782,49 +793,92 @@ test.describe("phone 1024x600", () => {
     const picked = page.locator("button:has(.mulligan-card-bottom)").first();
     await picked.tap();
     await expect(picked).toHaveClass(/ring-cyan-300/);
-    await expect(page.locator("button.ring-cyan-300:has(.mulligan-card-bottom)")).toHaveCount(1);
+    const selected = page.locator("button.ring-cyan-300:has(.mulligan-card-bottom)");
+    await expect(selected).toHaveCount(1);
     // One selected card has no separate order strip, so the card badge is the selection indicator.
     await expect(page.getByRole("region", { name: "Placement order" })).toHaveCount(0);
-    const badge = picked.locator("xpath=./span");
+    const badge = selected.locator("span").filter({ hasText: /^\s*1\s*$/ });
+    await expect(badge).toHaveCount(1);
+    await expect(badge).toBeVisible();
     await expect(badge).toHaveText("1");
 
-    const scrolled = await picked.evaluate((button) => {
-      const badge = button.querySelector(":scope > span") as HTMLElement;
-      const scroller = button.parentElement!.parentElement!;
-      const strip = scroller.getBoundingClientRect();
-      // Put the badge wholly inside the scroll viewport, in the left cue's 40px strip.
-      scroller.scrollLeft += badge.getBoundingClientRect().left - (strip.left + 4);
-      return { overflow: scroller.scrollWidth - scroller.clientWidth, scrollLeft: scroller.scrollLeft };
-    });
-    expect(scrolled.overflow).toBeGreaterThan(0);
-    expect(scrolled.scrollLeft).toBeGreaterThan(0);
-    const leftHint = page.locator('[data-card-row-edge="left"]');
-    await expect(leftHint).toBeVisible();
+    const selectedHandle = await selected.elementHandle();
+    const badgeHandle = await badge.elementHandle();
+    if (!selectedHandle || !badgeHandle) throw new Error("the selected card and its 1 badge are not in the DOM");
+    try {
+      const scrollerHandle = await selectedHandle.evaluateHandle((button) => {
+        if (!(button instanceof HTMLElement)) throw new Error("the selected card must be an HTML element");
+        for (let node = button.parentElement; node; ) {
+          if (["auto", "scroll"].includes(getComputedStyle(node).overflowX)) return node;
+          node = node.parentElement;
+        }
+        throw new Error("the selected card has no horizontal scroll viewport");
+      });
+      try {
+        const scrolled = await page.evaluate((elements: unknown[]) => {
+          const [button, badge, scroller] = elements;
+          if (!(button instanceof HTMLButtonElement) || !(badge instanceof HTMLSpanElement) || !(scroller instanceof HTMLElement)) {
+            throw new Error("the selected card, its badge and scroller must be HTML elements");
+          }
+          if (!button.contains(badge) || !scroller.contains(button)
+            || !["auto", "scroll"].includes(getComputedStyle(scroller).overflowX)) {
+            throw new Error("the badge and card must be inside the row's horizontal scroll viewport");
+          }
+          const strip = scroller.getBoundingClientRect();
+          // Put the badge wholly inside the scroll viewport, in the left cue's 40px strip.
+          scroller.scrollLeft += badge.getBoundingClientRect().left - (strip.left + 4);
+          return { overflow: scroller.scrollWidth - scroller.clientWidth, scrollLeft: scroller.scrollLeft };
+        }, [selectedHandle, badgeHandle, scrollerHandle]);
+        expect(scrolled.overflow).toBeGreaterThan(0);
+        expect(scrolled.scrollLeft).toBeGreaterThan(0);
 
-    const reading = await page.evaluate(() => {
-      const button = document.querySelector("button.ring-cyan-300:has(.mulligan-card-bottom)") as HTMLElement;
-      const badge = button.querySelector(":scope > span") as HTMLElement;
-      const hint = document.querySelector('[data-card-row-edge="left"]') as HTMLElement;
-      const scroller = button.parentElement!.parentElement!;
-      const badgeBox = badge.getBoundingClientRect();
-      const hintBox = hint.getBoundingClientRect();
-      const viewport = scroller.getBoundingClientRect();
-      // Both decorations ignore the pointer; make them hit-testable so elementFromPoint reports which paints on top.
-      const [badgePointer, hintPointer] = [badge.style.pointerEvents, hint.style.pointerEvents];
-      badge.style.pointerEvents = "auto";
-      hint.style.pointerEvents = "auto";
-      const hit = document.elementFromPoint(badgeBox.left + badgeBox.width / 2, badgeBox.top + badgeBox.height / 2);
-      badge.style.pointerEvents = badgePointer;
-      hint.style.pointerEvents = hintPointer;
-      return {
-        badgeInsideViewport: badgeBox.left >= viewport.left && badgeBox.right <= viewport.right
-          && badgeBox.top >= viewport.top && badgeBox.bottom <= viewport.bottom,
-        badgeInsideCue: badgeBox.left >= hintBox.left && badgeBox.right <= hintBox.right
-          && badgeBox.top >= hintBox.top && badgeBox.bottom <= hintBox.bottom,
-        badgeOnTop: hit === badge || badge.contains(hit),
-      };
-    });
-    expect(reading).toEqual({ badgeInsideViewport: true, badgeInsideCue: true, badgeOnTop: true });
+        const leftHint = page.locator('[data-card-row-edge="left"]');
+        await expect(leftHint).toBeVisible();
+        const hintHandle = await leftHint.elementHandle();
+        if (!hintHandle) throw new Error("the active left cue is not in the DOM");
+        try {
+          const reading = await page.evaluate((elements: unknown[]) => {
+            const [button, badge, scroller, hint] = elements;
+            if (!(button instanceof HTMLButtonElement) || !(badge instanceof HTMLSpanElement)
+              || !(scroller instanceof HTMLElement) || !(hint instanceof HTMLElement)) {
+              throw new Error("the selected card, its badge, scroller and the left cue must be HTML elements");
+            }
+            if (!button.contains(badge) || !scroller.contains(button)
+              || !["auto", "scroll"].includes(getComputedStyle(scroller).overflowX)) {
+              throw new Error("the badge and card must be inside the row's horizontal scroll viewport");
+            }
+            const badgeBox = badge.getBoundingClientRect();
+            const hintBox = hint.getBoundingClientRect();
+            const viewport = scroller.getBoundingClientRect();
+            // Both decorations ignore the pointer; make them hit-testable so elementFromPoint reports which paints on top.
+            const [badgePointer, hintPointer] = [badge.style.pointerEvents, hint.style.pointerEvents];
+            try {
+              badge.style.pointerEvents = "auto";
+              hint.style.pointerEvents = "auto";
+              const hit = document.elementFromPoint(badgeBox.left + badgeBox.width / 2, badgeBox.top + badgeBox.height / 2);
+              return {
+                badgeInsideViewport: badgeBox.left >= viewport.left && badgeBox.right <= viewport.right
+                  && badgeBox.top >= viewport.top && badgeBox.bottom <= viewport.bottom,
+                badgeInsideCue: badgeBox.left >= hintBox.left && badgeBox.right <= hintBox.right
+                  && badgeBox.top >= hintBox.top && badgeBox.bottom <= hintBox.bottom,
+                badgeOnTop: hit === badge || badge.contains(hit),
+              };
+            } finally {
+              badge.style.pointerEvents = badgePointer;
+              hint.style.pointerEvents = hintPointer;
+            }
+          }, [selectedHandle, badgeHandle, scrollerHandle, hintHandle]);
+          expect(reading).toEqual({ badgeInsideViewport: true, badgeInsideCue: true, badgeOnTop: true });
+        } finally {
+          await hintHandle.dispose();
+        }
+      } finally {
+        await scrollerHandle.dispose();
+      }
+    } finally {
+      await selectedHandle.dispose();
+      await badgeHandle.dispose();
+    }
   });
 });
 
