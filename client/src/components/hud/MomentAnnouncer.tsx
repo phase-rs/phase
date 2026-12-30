@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { PlayerId } from "../../adapter/types.ts";
+import type { GameState, PlayerId } from "../../adapter/types.ts";
 import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { isSpectatorModeNow } from "../../hooks/useSpectatorMode.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
+import { distinctSeatNames } from "../../viewmodel/seatList.ts";
 import { fill, slots } from "../modal/choiceSlots.tsx";
 
 type Designation = "monarch" | "initiative";
@@ -15,6 +16,9 @@ interface Line {
   text: ReactNode;
 }
 const EMPTY_LINES: Record<Designation, Line | null> = { monarch: null, initiative: null };
+
+// Sideboarding numbers the upcoming game while keeping the previous game's board.
+const gameOnBoard = (state: GameState) => (state.game_number ?? 1) - Number(state.match_phase === "BetweenGames");
 
 /** Announces the holders on the same committed board the HUD badges read. */
 export function MomentAnnouncer() {
@@ -27,7 +31,7 @@ export function MomentAnnouncer() {
       const { gameState: before } = previous;
       const { gameState: after, gameId, gameSessionGeneration } = next;
       if (!before || !after || gameId !== previous.gameId
-        || gameSessionGeneration !== previous.gameSessionGeneration || before.game_number !== after.game_number) {
+        || gameSessionGeneration !== previous.gameSessionGeneration || gameOnBoard(before) !== gameOnBoard(after)) {
         setLines(EMPTY_LINES);
         return;
       }
@@ -43,16 +47,20 @@ export function MomentAnnouncer() {
       const changedInitiative = initiativeChanged ? initiative : null;
       const ownSeat = (changedMonarch !== null || changedInitiative !== null) && !isSpectatorModeNow()
         ? getPlayerId() : null;
+      let table: Map<PlayerId, string> | undefined;
       const makeLine = (designation: Designation, holder: PlayerId): Line => {
         const self = holder === ownSeat;
         const { res, usedLng } = self
           ? t(`badges.${designation}AnnouncementSelf`, { returnDetails: true })
           : t(`badges.${designation}Announcement`, { name: slots.player, returnDetails: true });
-        return {
-          key: ++nextKey.current,
-          lang: usedLng,
-          text: self ? res : fill(res, getPlayerDisplayName(holder, undefined, "seat")),
-        };
+        let text: ReactNode = res;
+        if (!self) {
+          table ??= new Map(after.players.map(({ id }) => [id, getPlayerDisplayName(id, undefined, "seat")]));
+          const [name] = distinctSeatNames([holder], table,
+            (name, seat) => t("markers.playerAtSeat", { name, seat: seat + 1, lng: usedLng }));
+          text = fill(res, name);
+        }
+        return { key: ++nextKey.current, lang: usedLng, text };
       };
       const newMonarch = changedMonarch !== null ? makeLine("monarch", changedMonarch) : null;
       const newInitiative = changedInitiative !== null ? makeLine("initiative", changedInitiative) : null;

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { nextSnapshotSeq, persistedGameStateView, type GameState } from "../../adapter/types.ts";
 import { noteAdapterEvent } from "../../animation/announcedEvents.ts";
 import { MomentAnnouncer } from "../../components/hud/MomentAnnouncer.tsx";
+import "../../i18n";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -71,17 +72,23 @@ it("is silent on the first board and on the first board of another game", () => 
   expect(status).toBeEmptyDOMElement();
 });
 
-it("in a two-seat best-of-three, stays silent through sideboarding and announces game two's first monarch", () => {
+it("in a two-seat best-of-three, keeps the old board's news during sideboarding and clears it for game two", () => {
   const match = gameStateFactory.withPlayers(0, 1).params({ match_config: { match_type: "Bo3" } });
-  commit(match.build({ game_number: 1, match_phase: "InGame", monarch: 1 }));
+  commit(match.build({ game_number: 1, match_phase: "InGame" }));
   const status = renderNews();
+  commit(match.build({ game_number: 1, match_phase: "InGame", monarch: 1 }));
+  const original = spoken(status, "Ada is now the monarch.");
 
-  commit(match.build({ game_number: 2, match_phase: "BetweenGames", monarch: 1 }));
-  expect(status).toBeEmptyDOMElement();
-  commit(match.build({ game_number: 2, match_phase: "InGame" }));
-  expect(status).toBeEmptyDOMElement();
+  const between = match.params({ game_number: 2, match_phase: "BetweenGames" });
+  commit(between.build({ monarch: 1 }));
+  expect(spoken(status, "Ada is now the monarch.")).toBe(original);
+  commit(between.build({ monarch: 0 }));
+  const transferred = spoken(status, "You are now the monarch.");
+  commit(between.build({ monarch: 0 }));
+  expect(spoken(status, "You are now the monarch.")).toBe(transferred);
+
   commit(match.build({ game_number: 2, match_phase: "InGame", monarch: 1 }));
-  expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
+  expect(status).toBeEmptyDOMElement();
 });
 
 it("clears the old game on a resync that skips straight to a new holder in game two", async () => {
@@ -106,6 +113,16 @@ it("isolates a player's bidirectional controls from the announcement", () => {
   expect(within(status).getByText("Ada\u202E").closest("bdi")).not.toBeNull();
 });
 
+it("distinguishes two holders with the same display name", () => {
+  useMultiplayerStore.setState({ playerNames: new Map([[1, "Ada"], [2, "Ada"]]) });
+  commit(board.build());
+  const status = renderNews();
+  commit(board.build({ monarch: 1 }));
+  expect(status).toHaveTextContent(/^Ada \(Seat 2\) is now the monarch\.$/);
+  commit(board.build({ monarch: 2 }));
+  expect(status).toHaveTextContent(/^Ada \(Seat 3\) is now the monarch\.$/);
+});
+
 it("keeps a spoken line in its original language when the UI language changes", async () => {
   const { language, setLanguage } = usePreferencesStore.getState();
   commit(board.build());
@@ -116,6 +133,8 @@ it("keeps a spoken line in its original language when the UI language changes", 
     await act(async () => { setLanguage("de"); });
     expect(spoken(status, "You are now the monarch.")).toBe(line);
     expect(line).toHaveAttribute("lang", "en");
+    commit(board.build({ monarch: 1 }));
+    expect(spoken(status, "Ada ist jetzt der Monarch.")).toHaveAttribute("lang", "de");
   } finally {
     await act(async () => { setLanguage(language); });
   }
