@@ -24,6 +24,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::counter::CounterType;
+use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -299,7 +300,8 @@ fn assert_thrasta_costs(generic: usize, board: impl Fn() -> Table) {
     outcome.assert_zone(&[thrasta], Zone::Battlefield);
 }
 
-/// Delightful Discovery costs {`generic`}{U}, `short` is refused, and it draws two cards.
+/// Delightful Discovery costs {`generic`}{U}, `short` is refused, and it scries 2, then draws two
+/// cards.
 fn assert_discovery_costs(generic: usize, short: &[(ManaType, usize)], board: impl Fn() -> Table) {
     let (discovery, outcome) = assert_cost(
         || {
@@ -315,6 +317,24 @@ fn assert_discovery_costs(generic: usize, short: &[(ManaType, usize)], board: im
     );
     outcome.assert_zone(&[discovery], Zone::Graveyard);
     outcome.assert_hand_drawn(P0, 2);
+
+    // CR 608.2c + CR 701.22a: the instructions are followed in order, so P0 looks at two cards
+    // before either draw. The cast driver keeps both on top, so only the events show the scry.
+    let steps: Vec<_> = outcome
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::PlayerPerformedAction {
+                player_id,
+                action: PlayerActionKind::Scry,
+                look_count,
+                ..
+            } if *player_id == P0 => Some(("scry", *look_count)),
+            GameEvent::CardDrawn { player_id, .. } if *player_id == P0 => Some(("draw", None)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [("scry", Some(2)), ("draw", None), ("draw", None)]);
 }
 
 // ===== Thrasta, Tempest's Roar =====
@@ -563,7 +583,11 @@ fn ertais_scorn_costs_less_only_after_one_opponents_two_spells() {
             p2: 1,
             p2_departure,
         };
-        assert_eq!(respond(SCORN, &one_each, &reduced), None, "{p2_departure:?}");
+        assert_eq!(
+            respond(SCORN, &one_each, &reduced),
+            None,
+            "{p2_departure:?}"
+        );
         assert_eq!(
             respond(SCORN, &one_each, &[(Blue, 2), (Colorless, 1)]),
             Some(Zone::Graveyard),
