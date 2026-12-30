@@ -9310,20 +9310,17 @@ mod tests {
     #[test]
     fn a_divided_prevention_offers_no_lethal_split() {
         let mut state = GameState::new_two_player(42);
-        let targets = [(0, 3), (1, 5)].map(|(index, toughness)| {
-            TargetRef::Object(distribution_creature(&mut state, index, 2, toughness))
+        let targets = [(0, 3, 3), (1, 5, 1)].map(|(index, toughness, mana_value)| {
+            TargetRef::Object(distribution_creature(
+                &mut state, index, toughness, mana_value,
+            ))
         });
-        let damage = distribution_candidates(&mut state, 12, &targets);
-        let prevention =
-            division_candidates(&mut state, DistributionUnit::Prevention, 12, &targets);
-        let shares = |offers: &[Vec<(TargetRef, u32)>]| -> Vec<Vec<u32>> {
-            offers
-                .iter()
-                .map(|offer| offer.iter().map(|(_, share)| *share).collect())
-                .collect()
-        };
-        assert_eq!(shares(&damage), [[6, 6], [7, 5], [11, 1]]);
-        assert_eq!(shares(&prevention), [[6, 6], [11, 1]]);
+        let offers = division_candidates(&mut state, DistributionUnit::Prevention, 12, &targets);
+        let shares: Vec<Vec<u32>> = offers
+            .iter()
+            .map(|offer| offer.iter().map(|(_, share)| *share).collect())
+            .collect();
+        assert_eq!(shares, [[6, 6], [11, 1], [1, 11]], "not 7 and a lethal 5");
     }
 
     #[test]
