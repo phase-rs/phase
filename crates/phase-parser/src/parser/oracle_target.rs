@@ -12667,7 +12667,8 @@ fn parse_supertype_relative_clause_suffix(
 }
 
 /// CR 903.3: "that's [not] a commander" after a noun. Not in the shared
-/// relative-clause cascade: only a "source" noun prints it.
+/// relative-clause cascade: besides a "source" noun, only Lozhan's "any target
+/// that isn't a commander" prints it, and that phrase does not go through it.
 pub(crate) fn parse_commander_relative_clause(input: &str) -> OracleResult<'_, FilterProp> {
     let (rest, _) = space1.parse(input)?;
     let (rest, _, negated) = parse_relative_clause_intro(rest).ok_or_else(|| oracle_err(rest))?;

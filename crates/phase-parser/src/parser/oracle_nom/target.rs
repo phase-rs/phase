@@ -2932,8 +2932,9 @@ mod tests {
             );
         }
 
-        // The plural names a protection-style class, and a spell has no source
-        // for the qualifier to describe.
+        // Neither phrase is printed. The plural is the form of Artifact Ward's
+        // "can't be the target of abilities from artifact sources", and a spell has
+        // no source for the qualifier to describe.
         for (phrase, remainder) in [
             (
                 "activated ability from artifact sources",

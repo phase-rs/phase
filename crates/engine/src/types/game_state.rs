@@ -76596,9 +76596,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             assert_eq!(current, resolving(renumbered));
             assert!(!resolving(returned.clone()).1);
 
-            // CR 113.7a: "from a red source" can still be asked of the departed
-            // source, so its record is part of the position. A record nothing
-            // pending names is not.
+            // CR 113.7a: Abstruse Archaic's "from a colorless source" can still be
+            // asked of the departed source, so the record of its colors is part of
+            // the position. A record nothing pending names is not.
             let with_record = |state: &GameState, incarnation: u64, color: ManaColor| {
                 let mut state = state.clone();
                 let mut record = state.objects[&id].snapshot_public_characteristics();

@@ -33784,7 +33784,7 @@ mod tests {
         assert_eq!(*retarget, CopyRetargetPermission::MayChooseNewTargets);
     }
 
-    /// CR 118.12: Ayesha Tanaka keeps both the source restriction and the
+    /// CR 118.12a: Ayesha Tanaka keeps both the source restriction and the
     /// "unless that ability's controller pays {W}" payment.
     #[test]
     fn counter_ability_from_source_keeps_unless_payment() {

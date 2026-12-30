@@ -8611,9 +8611,9 @@ pub(crate) fn source_subject_matches_filter(
 
 /// CR 400.7 + CR 608.2h: The exit last-known information recorded for one exact
 /// object incarnation, if any survives. `lki_by_incarnation` is written as an
-/// object leaves the battlefield, exile, or the stack, and rolls at step
-/// transitions, so a missing entry means no record survives — never that a
-/// later object at the same storage id may answer in the captured
+/// object leaves the battlefield, exile, the stack, or a graveyard, and rolls
+/// at step transitions, so a missing entry means no record survives — never
+/// that a later object at the same storage id may answer in the captured
 /// incarnation's place.
 pub(crate) fn exit_lki_for_incarnation(
     state: &GameState,
@@ -12894,7 +12894,6 @@ pub(crate) fn stack_ability_source(
 ) -> Option<ObjectIncarnationRef> {
     match &entry.kind {
         StackEntryKind::Spell { .. } | StackEntryKind::CombatDamage { .. } => None,
-        // A copy's entry is its own `source_id`; the action keeps the pin.
         StackEntryKind::KeywordAction { action } => Some(action.source()),
         StackEntryKind::ActivatedAbility { ability, .. }
         | StackEntryKind::TriggeredAbility { ability, .. } => ability_source_incarnation(

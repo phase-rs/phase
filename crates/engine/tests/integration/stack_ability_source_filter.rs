@@ -59,6 +59,8 @@ const ELVISH_VISIONARY: &str = "When this creature enters, draw a card.";
 const SOLEMN_SIMULACRUM: &str = "When this creature enters, you may search your library for a basic land card, put that card onto the battlefield tapped, then shuffle.\nWhen this creature dies, you may draw a card.";
 const MISTMEADOW_WITCH: &str = "{2}{W}{U}: Exile target creature. Return that card to the battlefield under its owner's control at the beginning of the next end step.";
 const PLANAR_INCISION: &str = "Exile target artifact or creature, then return it to the battlefield under its owner's control with a +1/+1 counter on it.";
+const COGWORK_ASSEMBLER: &str = "{7}: Create a token that's a copy of target artifact. That token gains haste. Exile it at the beginning of the next end step.";
+const MISHRAS_BAUBLE: &str = "{T}, Sacrifice this artifact: Look at the top card of target player's library. Draw a card at the beginning of the next turn's upkeep.";
 const SAURON: &str = "When you cast this spell, amass Orcs 5, mill five cards, then return a creature card from your graveyard to the battlefield.\nTrample\nWhenever a commander an opponent controls dies, the Ring tempts you.";
 
 // ---- Boards ---------------------------------------------------------------
@@ -548,6 +550,8 @@ fn an_equip_and_its_copy_are_abilities_of_the_equipment() {
     resolve(&mut r, copying);
     let copy = top(&r);
     assert!(![original, ping].contains(&copy), "reach: copied");
+    // CR 707.10b: the copy has the original's source.
+    assert_eq!(r.state().stack.back().unwrap().source_id, bonesplitter);
 
     let rust_action = casting(&r, rust);
     assert_eq!(offers_of(&r, rust_action), set(&[original, copy]));
@@ -650,8 +654,11 @@ fn a_source_that_stops_matching_makes_the_target_illegal() {
     }
 }
 
-/// `filter::matches_stack_entry_filter`, which counts stack entries and matches
-/// already chosen ones, reads the source as target enumeration does.
+/// `filter::matches_stack_entry_filter` reads the source as target enumeration
+/// does. Every copier and counter here reaches it when it resolves, through
+/// `targeting::resolved_targets`. No printed card counts abilities by a described
+/// source (nearest: Geometric Weird), so Tawnos's filter is counted here to make
+/// the answer observable.
 #[test]
 fn stack_abilities_are_counted_by_their_source() {
     let mut s = board(Phase::PreCombatMain);
@@ -879,10 +886,11 @@ fn a_dies_trigger_is_from_the_creature_that_died() {
 }
 
 /// CR 113.7a: a delayed trigger whose creator left in an earlier step is read
-/// from what the trigger latched when it was created.
+/// from what the trigger latched when it was created: the Witch as it last
+/// existed on the battlefield, also when it died before its ability resolved.
 #[test]
 fn a_delayed_trigger_keeps_the_source_it_was_created_by() {
-    for artifact in [true, false] {
+    for (artifact, died_first) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut s = board(Phase::PostCombatMain);
         let tawnos = tawnos(&mut s, P0);
         let echo = echo(&mut s);
@@ -906,11 +914,15 @@ fn a_delayed_trigger_keeps_the_source_it_was_created_by() {
         assert_eq!(has_type(&r, witch, CoreType::Artifact), artifact);
         let created_by = r.state().objects[&witch].incarnation;
         let exile = activate(&mut r, witch, 0, &[object(thopter)]);
-        resolve(&mut r, exile);
-        assert_eq!(zone(&r, thopter), Zone::Exile);
+        if !died_first {
+            resolve(&mut r, exile);
+        }
         let destroy = cast(&mut r, blade, &[object(witch)]);
         resolve(&mut r, destroy);
         assert_eq!(zone(&r, witch), Zone::Graveyard);
+        assert_eq!(on_stack(&r, exile), died_first);
+        resolve(&mut r, exile);
+        assert_eq!(zone(&r, thopter), Zone::Exile);
         assert!(!has_type(&r, witch, CoreType::Artifact));
 
         r.advance_to_phase(Phase::End);
@@ -931,9 +943,55 @@ fn a_delayed_trigger_keeps_the_source_it_was_created_by() {
         } else {
             set(&[zap])
         };
-        assert_eq!(offers(&r, tawnos), expected, "artifact={artifact}");
+        assert_eq!(
+            offers(&r, tawnos),
+            expected,
+            "artifact={artifact} died_first={died_first}"
+        );
         assert_eq!(offers(&r, echo), set(&[returning]));
     }
+}
+
+/// CR 113.7a + CR 603.7e: a token sacrificed for the cost no longer exists when
+/// its ability resolves, and is still the source of the trigger that creates.
+#[test]
+fn a_delayed_trigger_of_a_token_that_ceased_to_exist_has_its_source() {
+    let mut s = board(Phase::PostCombatMain);
+    let tawnos = tawnos(&mut s, P0);
+    let assembler = s
+        .add_creature_from_oracle(P0, "Cogwork Assembler", 2, 3, COGWORK_ASSEMBLER)
+        .as_artifact_creature()
+        .id();
+    let bauble = s
+        .add_artifact_from_oracle(P0, "Mishra's Bauble", MISHRAS_BAUBLE)
+        .id();
+    let mut r = start(s, P0);
+
+    let copying = activate(&mut r, assembler, 0, &[object(bauble)]);
+    resolve(&mut r, copying);
+    let token = r
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| r.state().objects[id].is_token)
+        .expect("Cogwork Assembler's token");
+    let look = activate(&mut r, token, 0, &[TargetRef::Player(P1)]);
+    assert!(!r.state().objects.contains_key(&token), "reach: it is gone");
+    resolve(&mut r, look);
+
+    r.advance_to_phase(Phase::Upkeep);
+    assert_eq!(r.state().active_player, P1, "reach: the next turn");
+    let draw = top(&r);
+    assert_eq!(r.state().stack.back().unwrap().source_id, token);
+    if r.state().priority_player == P1 {
+        pass(&mut r);
+    }
+    let hand = r.state().players[0].hand.len();
+    let copying = activate(&mut r, tawnos, 0, &[object(draw)]);
+    resolve(&mut r, copying);
+    resolve_all(&mut r);
+    assert_eq!(r.state().players[0].hand.len(), hand + 2);
 }
 
 // ---- V15: a departed commander --------------------------------------------
