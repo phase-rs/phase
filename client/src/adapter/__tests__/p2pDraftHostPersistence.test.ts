@@ -6267,6 +6267,63 @@ describe("P2PDraftHost persistence disposal", () => {
         expect(pod.priv.owed.size).toBe(0);
         await pod.host.dispose();
       });
+
+      it.each([
+        ["the last absent seat returns", []],
+        ["the host pauses the pod", [DraftPauseReason.PausedByHost]],
+      ] as const)("tells a returning seat the pause as it stands once its save lands, when meanwhile %s", async (change, told) => {
+        const pod = await awayPod({ podSize: 4 }, [1, 3]);
+        const returning = fakeSession();
+        let release!: () => void;
+        let overlap: Promise<void> = Promise.resolve();
+        // The handoff save raises a persist outside the queue, whose own save stays open.
+        saveDraftHostSession
+          .mockResolvedValueOnce(undefined)
+          .mockImplementationOnce(() => {
+            overlap = pod.priv.persistSessionStrict();
+            return Promise.resolve();
+          })
+          .mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+        await reconnectSeat(pod, returning);
+        // Reach guard: the reconnect committed, and its standing pause is owed.
+        expect(typesOf(returning)).toEqual(["draft_reconnect_ack"]);
+        expect(pod.priv.owed.has("seatMessage:1:pause")).toBe(true);
+
+        // Queued ahead of the drain that the finished save asks for.
+        const other = fakeSession();
+        const queued = change === "the host pauses the pod"
+          ? Promise.resolve(pod.host.requestPause())
+          : reconnectSeat(pod, other, 3);
+        release();
+        await overlap;
+        await queued;
+        await settle(pod.priv);
+        expect(returning.sent.flatMap((message) => (message.type === "draft_paused" ? [message.reason] : []))).toEqual(told);
+        expect(countOf(returning, "draft_resumed")).toBe(told.length === 0 ? 1 : 0);
+        expect(pod.priv.owed.size).toBe(0);
+        await pod.host.dispose();
+      });
+
+      it("sends a returning seat no match start for a match of its round that is over", async () => {
+        const pod = await matchPod();
+        const first = fakeSession();
+        await reconnectSeat(pod, first);
+        await settle(pod.priv);
+        // Reach guard: the match start was built, saved and sent while the match was open.
+        expect(countOf(first, "draft_match_start")).toBe(1);
+        await pod.host.overrideMatchResult("r1-t0", 0);
+        pod.priv.handleGuestDisconnect(1);
+        await settle(pod.priv);
+
+        const returning = fakeSession();
+        await reconnectSeat(pod, returning);
+        await settle(pod.priv);
+        expect(countOf(returning, "draft_reconnect_ack")).toBe(1);
+        expect(countOf(returning, "draft_match_start")).toBe(0);
+        // The returning seat has the view; the lobby update is for the others.
+        expect(countOf(returning, "draft_lobby_update")).toBe(0);
+        await pod.host.dispose();
+      });
     });
 
     it("keeps an owed pause and lobby update across a compensated failed leave", async () => {
