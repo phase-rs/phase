@@ -667,10 +667,12 @@ fn source_destroyed_while_the_reflexive_ability_is_on_the_stack() {
     assert_damage_dealt(&events, rose_room, TargetRef::Player(P1), 2, false);
 }
 
-/// CR 603.3d + CR 702.11c: with no creature left and the opponent hexproof, P0
-/// is the only legal target and is chosen without a prompt.
+/// CR 603.3d + CR 601.2c + CR 702.11c: with no creature left and the opponent
+/// hexproof, P0 is the only legal target. The reflexive ability still asks for
+/// it, and Rose Room Treasurer deals the damage from its owner's hand
+/// (CR 113.7a + CR 608.2h).
 #[test]
-fn a_single_legal_target_is_chosen_automatically() {
+fn a_single_legal_target_is_still_prompted_for() {
     let mut board = board();
     board
         .scenario
@@ -682,7 +684,11 @@ fn a_single_legal_target_is_chosen_automatically() {
     let (mut runner, rose_room) = third_trigger_on_stack(board);
     cast(&mut runner, evacuation);
     assert_eq!(assert_may_pay(&runner), rose_room);
-    assert_eq!(zone(&runner, rose_room), Zone::Hand);
+    assert_eq!(
+        zone(&runner, rose_room),
+        Zone::Hand,
+        "reach: Rose Room in hand"
+    );
     let state = runner.state();
     assert!(
         state.battlefield.iter().all(|id| !state.objects[id]
@@ -693,14 +699,12 @@ fn a_single_legal_target_is_chosen_automatically() {
     );
 
     accept_payment(&mut runner, 5);
-    runner
-        .act(GameAction::SubmitPayAmount { amount: 1 })
-        .expect("a legal amount");
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
-        "the only legal target needs no prompt: {:?}",
-        runner.state().waiting_for
+    assert_eq!(
+        pay(&mut runner, 1),
+        vec![TargetRef::Player(P0)],
+        "the prompt offers P0 and nothing else"
     );
+    choose_target(&mut runner, TargetRef::Player(P0));
     assert_one_trigger_from(&runner, rose_room);
     let events = settle(&mut runner);
     assert_idle(&runner);
