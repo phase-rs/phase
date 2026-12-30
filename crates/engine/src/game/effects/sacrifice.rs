@@ -5,9 +5,7 @@ use crate::types::ability::{
     FilterProp, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, ThisWayCause,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::{
-    GameState, PendingPlayerScopeSacrificeCompletion, TriggerSourceContext, WaitingFor,
-};
+use crate::types::game_state::{GameState, PendingPlayerScopeSacrificeCompletion, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -231,18 +229,18 @@ fn trigger_event_scoped_player(state: &GameState, ability: &ResolvedAbility) -> 
 /// permanents; the Sigarda, Host of Herons / Tajuru Preserver class stops an
 /// opponent's spell or ability from making the protected player sacrifice ANY
 /// permanent, regardless of which one. For an instruction that resumes without its
-/// ability; one that has it asks [`can_sacrifice_for_ability`].
+/// ability, so the resolving entry says whether the cause is a trigger; one that
+/// has it asks [`can_sacrifice_for_ability`].
 pub(crate) fn can_sacrifice_for_cause(
     state: &GameState,
     cause_controller: PlayerId,
-    trigger_source: Option<&TriggerSourceContext>,
     object_id: ObjectId,
     player: PlayerId,
 ) -> bool {
     !crate::game::static_abilities::triggered_cause_muzzles(
         state,
         cause_controller,
-        trigger_source,
+        None,
         object_id,
         player,
     ) && sacrifice_is_unbarred(state, cause_controller, object_id, player)

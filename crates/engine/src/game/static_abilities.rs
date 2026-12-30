@@ -563,10 +563,11 @@ pub fn prohibition_scope_matches_player_anchored(
 ///   activated ability from reading as a trigger, and covers a delayed trigger
 ///   built without a source context (myriad's exile).
 /// - An "unless" payment can outlive its entry (`stack::DetachedUnlessReport`).
-///   The paused instruction then answers with the source context every triggered
-///   ability is stamped with when it is built. A named choice also stamps the later
-///   instructions of a spell or activated ability; no printed one then asks for an
-///   "unless" payment, so that stamp never answers here.
+///   The paused instruction then answers with the source context stamped on the
+///   triggered abilities that can ask for one: those read from a trigger
+///   definition, and the delayed ones their text creates. A named choice also
+///   stamps the later instructions of a spell or activated ability; no printed one
+///   then asks for an "unless" payment, so that stamp never answers here.
 fn cause_is_triggered_ability(
     state: &GameState,
     trigger_source: Option<&TriggerSourceContext>,

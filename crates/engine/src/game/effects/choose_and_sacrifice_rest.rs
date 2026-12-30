@@ -929,7 +929,6 @@ fn unchosen_sacrifice_selections_for_scope(
                     && super::sacrifice::can_sacrifice_for_cause(
                         state,
                         source_controller,
-                        None,
                         *id,
                         *player,
                     )
