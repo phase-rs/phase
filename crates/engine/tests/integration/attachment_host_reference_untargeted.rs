@@ -772,8 +772,8 @@ fn penumbra_umbra_with_its_host_exiled_copies_nothing() {
 }
 
 /// CR 602.2a + CR 608.2h: Stamina, "Sacrifice this Aura: Regenerate enchanted
-/// creature." The cost moves the Aura before the ability is put on the stack,
-/// so the host comes from the departure of the Aura that was announced.
+/// creature." The payment moves the Aura before the engine builds its
+/// stack entry, so the host comes from the departure of the announced Aura.
 #[test]
 fn stamina_sacrificed_as_cost_regenerates_its_host() {
     let mut sc = GameScenario::new();
@@ -1012,8 +1012,8 @@ fn last_voyage_host_blinked_after_the_aura_left_sacrifices_nothing() {
 }
 
 /// CR 602.2a + CR 608.2h: "{3}{W}{W}, Sacrifice this Aura: Exile enchanted
-/// creature." The cost moves the Aura before the ability is put on the stack,
-/// so the host comes from the departure of the Aura that was announced.
+/// creature." The payment moves the Aura before the engine builds its
+/// stack entry, so the host comes from the departure of the announced Aura.
 #[test]
 fn choking_restraints_sacrificed_as_cost_exiles_its_host() {
     let mut sc = GameScenario::new();
