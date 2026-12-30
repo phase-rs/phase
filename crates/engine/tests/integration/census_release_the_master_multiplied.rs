@@ -510,6 +510,43 @@ fn contamination_offers_only_nontoken_creatures_beside_the_master() {
     }
 }
 
+// T6c. CR 118.12a + CR 614.17b: a total-power cost leaves the token out too.
+#[test]
+fn phyrexian_dreadnoughts_cost_offers_only_nontokens_beside_the_master() {
+    for with_master in [true, false] {
+        let mut s = table();
+        let master = with_master.then(|| card(&mut s, P0, MASTER, Zone::Battlefield));
+        let alarm = card(&mut s, P0, "Raise the Alarm", Zone::Hand);
+        let dreadnought = card(&mut s, P0, "Phyrexian Dreadnought", Zone::Hand);
+        let mut r = s.build();
+        let [token, other] = raise(&mut r, alarm);
+        r.cast(dreadnought).commit();
+        drive(&mut r, Offers::Refuse, |r| {
+            matches!(
+                r.state().waiting_for,
+                WaitingFor::UnlessPayment { player: P0, .. }
+            )
+        });
+        pay_unless(&mut r, true);
+        let offered = unless_sacrifice_list(&r, P0);
+        // The Dreadnought's own 12 power pays the cost.
+        match master {
+            Some(master) => {
+                exact(&offered, &[dreadnought, master]);
+                select(&mut r, &[dreadnought]);
+            }
+            None => {
+                exact(&offered, &[dreadnought, token, other]);
+                select(&mut r, &[dreadnought, token]);
+            }
+        }
+        finish(&mut r);
+        assert_eq!(zone(&r, dreadnought), Zone::Graveyard);
+        assert_eq!(on_battlefield(&r, token), with_master);
+        assert!(on_battlefield(&r, other));
+    }
+}
+
 /// Crypt Lurker's "sacrifice a creature or discard a creature card": the
 /// printed index of each branch on offer.
 fn lurker_branches(r: &GameRunner) -> (Option<usize>, Option<usize>) {
