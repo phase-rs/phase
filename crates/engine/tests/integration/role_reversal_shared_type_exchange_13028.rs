@@ -264,6 +264,24 @@ fn resolve_top_entry_collecting_events(runner: &mut GameRunner) -> Vec<GameEvent
     );
 }
 
+fn pass_priority_until_optional_choice(runner: &mut GameRunner) {
+    for _ in 0..8 {
+        match &runner.state().waiting_for {
+            WaitingFor::OptionalEffectChoice { .. } => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("PassPriority should advance to OptionalEffectChoice");
+            }
+            other => panic!("unexpected waiting state before OptionalEffectChoice: {other:?}"),
+        }
+    }
+    panic!(
+        "OptionalEffectChoice was not reached: {:?}",
+        runner.state().waiting_for
+    );
+}
+
 fn controller_changed_count(events: &[GameEvent]) -> usize {
     events
         .iter()
@@ -565,7 +583,21 @@ fn vm4_trickster_gods_heist_chapter_two_filters_and_removes_uncompletable_trigge
     let mut runner = build(scenario, &[]);
 
     advance_draw_to_precombat_chapter_two(&mut runner, saga);
-    assert_offers(&runner, 0, &[artifact_land, p1_artifact], true);
+    let p1_enchantment = runner
+        .state()
+        .objects
+        .values()
+        .find(|obj| obj.name == "P1 Enchantment")
+        .expect("P1 Enchantment must be on the battlefield")
+        .id;
+    // The Trickster-God's Heist is itself a nonbasic noncreature Enchantment, so it
+    // legally pairs with P1 Enchantment while basic Plains and the creature are excluded.
+    assert_offers(
+        &runner,
+        0,
+        &[saga, artifact_land, p1_artifact, p1_enchantment],
+        true,
+    );
     choose(&mut runner, artifact_land);
     assert_offers(&runner, 1, &[p1_artifact], true);
     choose(&mut runner, p1_artifact);
@@ -599,15 +631,17 @@ fn vm4_trickster_gods_heist_chapter_two_filters_and_removes_uncompletable_trigge
     assert_eq!(controller_of(&runner, p1_artifact), P0);
 
     // (b) No legal pair exists: CR 603.3d removes chapter II despite `optional: true`.
+    // The Saga itself is an Enchantment, so the other nonbasic noncreature permanents
+    // are an Artifact and a nonbasic Land (no two share a card type); the basic Plains
+    // is excluded by `NotSupertype(Basic)`.
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::Draw);
     let saga = add_trickster_saga(&mut scenario);
     let p0_artifact = scenario
         .add_artifact_from_oracle(P0, "P0 Artifact", "")
         .id();
-    let p1_enchantment = scenario
-        .add_enchantment_from_oracle(P1, "P1 Enchantment", "")
-        .id();
+    let p1_nonbasic_land = scenario.add_land(P1, "Reliquary Tower").id();
+    let _basic_plains = scenario.add_basic_land(P0, ManaColor::White);
     let mut runner = build(scenario, &[]);
 
     advance_draw_to_precombat_chapter_two(&mut runner, saga);
@@ -617,7 +651,7 @@ fn vm4_trickster_gods_heist_chapter_two_filters_and_removes_uncompletable_trigge
         WaitingFor::Priority { .. }
     ));
     assert_eq!(controller_of(&runner, p0_artifact), P0);
-    assert_eq!(controller_of(&runner, p1_enchantment), P1);
+    assert_eq!(controller_of(&runner, p1_nonbasic_land), P1);
 }
 
 /// VM-5 (CR 716.3a + CR 716.3d + CR 601.2c): Burglar's Plot enforces
@@ -822,7 +856,7 @@ fn open_swat_retarget_on_shifting_loyalties() -> (
     let shifting_entry = runner.state().stack[0].id;
 
     runner.cast(swat).target_object(shifting_entry).commit();
-    let _ = resolve_top_entry_collecting_events(&mut runner);
+    pass_priority_until_optional_choice(&mut runner);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::OptionalEffectChoice { player: P0, .. }
@@ -1062,7 +1096,7 @@ fn vm9_departed_token_uses_exit_lki_for_retarget_and_resolution_no_ops() {
     );
 
     runner.cast(swat).target_object(shifting_entry).commit();
-    let _ = resolve_top_entry_collecting_events(&mut runner);
+    pass_priority_until_optional_choice(&mut runner);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::OptionalEffectChoice { player: P0, .. }
