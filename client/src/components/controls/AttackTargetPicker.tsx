@@ -74,7 +74,7 @@ const SCREEN_ZOOM = { zoom: "var(--corner-zoom, 1)" };
 const TARGET_SIZE = "pointer-coarse:min-h-11";
 
 function AttackTargetLabel({ label, color }: { label: string; color: string | undefined }) {
-  return <span className="mx-1 font-bold" style={color ? { color } : undefined}>{label}</span>;
+  return <span className="ui-seat-name mx-1 font-bold" style={color ? { color } : undefined}>{label}</span>;
 }
 
 /**

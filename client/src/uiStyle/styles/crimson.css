@@ -102,9 +102,6 @@ html[data-ui-style="crimson"] :is(.ui-tone-purple, .ui-tone-indigo, .ui-tone-blu
 html[data-ui-style="crimson"] .ui-tone-red { --b-bg: linear-gradient(#b01a1e, #7a0f14); --b-fg: #fff; --b-line: #ffd976; }
 html[data-ui-style="crimson"] :is(.ui-tone-neutral, .ui-tone-slate) { --b-bg: #421825; --b-fg: #f6dca4; --b-line: #b8862f; }
 
-html[data-ui-motion][data-ui-style="crimson"] .ui-panel { animation: cr-page 0.3s cubic-bezier(0.2, 0.9, 0.3, 1); }
-@keyframes cr-page { from { clip-path: polygon(0 0, 0 0, 0 100%, 0 100%); filter: brightness(1.8); } to { clip-path: polygon(-5% -5%, 105% -5%, 105% 105%, -5% 105%); filter: none; } }
-
 /* Home: destinations on a world map, with a route to the one selected. */
 .home-menu--crimson { overflow: hidden; border: 5px solid #b8862f; box-shadow: 0 0 0 4px #3a140a; aspect-ratio: 1281 / 801; max-height: 520px; min-height: 0; width: 100%; }
 .home-menu--crimson .home-menu__stage { display: block; position: absolute; inset: 0; background: url("../assets/map.png") center / 100% 100%; image-rendering: pixelated; }
@@ -135,12 +132,9 @@ html[data-ui-motion] .home-menu--crimson .home-menu__detail > * { animation: st-
 }
 
 /* Screen change: an ink blot opens around a slammed name. */
-html[data-ui-style="crimson"] .rt i:nth-of-type(n + 2) { display: none; }
-html[data-ui-style="crimson"] .rt i { inset: 0; background: radial-gradient(circle at 50% 50%, #7a0f14, #16080e 60%); animation: cr-blot 0.42s cubic-bezier(0.6, 0, 0.9, 0.5) 0.36s both; mask: radial-gradient(circle, transparent var(--hole), #000 calc(var(--hole) + 3%)); }
+html[data-ui-style="crimson"] .rt i { inset: 0; background: radial-gradient(circle at 50% 50%, #7a0f14, #16080e 60%); mask: radial-gradient(circle, transparent var(--hole), #000 calc(var(--hole) + 3%)); }
 @property --hole { syntax: "<percentage>"; inherits: false; initial-value: -4%; }
-@keyframes cr-blot { from { --hole: -4%; } to { --hole: 110%; } }
-html[data-ui-style="crimson"] .rt b { font-weight: 800; color: #ffd24a; text-shadow: 0 7px 0 #3a140a; animation: cr-name 0.62s both; }
-@keyframes cr-name { from { transform: scale(3.6); opacity: 0; } 24% { transform: scale(0.92); opacity: 1; } 32%, 72% { transform: none; opacity: 1; } to { opacity: 0; } }
+html[data-ui-style="crimson"] .rt b { font-weight: 800; color: #ffd24a; text-shadow: 0 7px 0 #3a140a; }
 
 /* Press: a quick slash. */
 html[data-ui-style="crimson"] .fx-select i:nth-child(n + 3) { display: none; }

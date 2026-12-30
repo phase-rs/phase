@@ -95,9 +95,6 @@ html[data-ui-style="versus"] :is(.ui-tone-blue, .ui-tone-cyan) { --b-bg: #6fe6ff
 html[data-ui-style="versus"] .ui-tone-red { --b-bg: #c4122e; --b-fg: #fff; }
 html[data-ui-style="versus"] :is(.ui-tone-neutral, .ui-tone-slate) { --b-bg: #17226e; --b-fg: #fff; }
 
-html[data-ui-motion][data-ui-style="versus"] .ui-panel { animation: vs-open 0.26s cubic-bezier(0.2, 1, 0.3, 1); }
-@keyframes vs-open { from { clip-path: polygon(48% 0, 52% 0, 46% 100%, 42% 100%); } to { clip-path: polygon(-12% -10%, 125% -10%, 112% 110%, -25% 110%); } }
-
 /* Home: a slanted roster beside a big picture. */
 .home-menu--versus { display: grid; grid-template-columns: minmax(300px, 46%) 1fr; gap: 24px; }
 .home-menu--versus .home-menu__list { display: flex; flex-direction: column; justify-content: center; gap: 12px; }
@@ -131,13 +128,10 @@ html[data-ui-motion] .home-menu--versus p { animation: st-words 0.44s ease-out b
 }
 
 /* Screen change: bars that fill the screen, then streak off in turn. */
-html[data-ui-style="versus"] .rt i { left: -30%; width: 160%; top: calc(var(--i) * 16.67% - 1px); height: calc(16.67% + 2px); background: #0b2ad4; transform: skewX(-18deg); animation: vs-bar 0.36s cubic-bezier(0.6, 0, 0.9, 0.4) calc(0.2s + var(--i) * 28ms) both; }
+html[data-ui-style="versus"] .rt i { left: -30%; width: 160%; top: calc(var(--i) * 16.67% - 1px); height: calc(16.67% + 2px); background: #0b2ad4; }
 html[data-ui-style="versus"] .rt i:nth-of-type(3n + 1) { background: #ffe100; }
 html[data-ui-style="versus"] .rt i:nth-of-type(3n + 2) { background: #ff2d8a; }
-html[data-ui-style="versus"] .rt i:nth-of-type(even) { --dir: -1; }
-@keyframes vs-bar { to { transform: translateX(calc(var(--dir, 1) * 120%)) skewX(-18deg); } }
-html[data-ui-style="versus"] .rt b { color: #fff; font-style: italic; text-transform: uppercase; text-shadow: 8px 8px 0 #07091c; animation: vs-punch 0.56s cubic-bezier(0.2, 1, 0.3, 1) both; }
-@keyframes vs-punch { from { transform: scale(2.2); opacity: 0; } 24% { transform: scale(0.95); opacity: 1; } 62% { transform: none; opacity: 1; } to { transform: translateX(70%); opacity: 0; } }
+html[data-ui-style="versus"] .rt b { color: #fff; font-style: italic; text-transform: uppercase; text-shadow: 8px 8px 0 #07091c; }
 
 /* Press: a small starburst. */
 html[data-ui-style="versus"] .fx-select i { left: -3px; top: -3px; width: 26px; height: 6px; transform-origin: 3px 3px; rotate: calc(var(--i) * 45deg); background: #ffe100; animation: vs-ray 0.3s ease-out both; }

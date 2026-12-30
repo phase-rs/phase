@@ -11,6 +11,7 @@ import { compression } from "vite-plugin-compression2";
 import { resolveMultiplayerServerUrls } from "./src/config/multiplayerServerUrls";
 import { resolveTurnCredentialsUrl } from "./src/config/turnCredentials";
 import { localeArtShardFamilies, printingsShardFamilyWidth, type LocaleArtShardFamilies } from "./src/services/printingsShard";
+import { UI_STYLES } from "./src/uiStyle/uiStyle";
 import type { Plugin } from "vite";
 
 generateProtocolVersions();
@@ -352,6 +353,26 @@ const UI_STYLE_FONTS = [
   "dotgothic16",
 ];
 
+/**
+ * The optional interface styles' own stylesheets and scripts are built into one
+ * folder, so the service worker can leave them out of the download every player
+ * gets. Vite names a stylesheet after its chunk and says no more about one that
+ * several styles share, so that chunk is given a name to go by.
+ */
+const UI_STYLE_OUTPUT = "assets/ui-style";
+const UI_STYLE_SHARED = "ui-style-shared";
+const UI_STYLE_SHEETS = new Set([UI_STYLE_SHARED, ...UI_STYLES].map((name) => `${name}.css`));
+const uiStyleShared = /\/src\/uiStyle\/styles\/base\.css|\/@fontsource\/saira-condensed\//;
+const uiStyleEntry = /\/src\/uiStyle\/(?:styles\/\w+\.ts|ArcadeHomeMenu\.tsx|UiStyleLayer\.tsx)$/;
+
+const uiStyleOutput = {
+  manualChunks: (id: string) => (uiStyleShared.test(id.replace(/\\/g, "/")) ? UI_STYLE_SHARED : undefined),
+  chunkFileNames: ({ name, facadeModuleId }: { name: string; facadeModuleId: string | null }) =>
+    `${name === UI_STYLE_SHARED || uiStyleEntry.test(facadeModuleId?.replace(/\\/g, "/") ?? "") ? UI_STYLE_OUTPUT : "assets"}/[name]-[hash].js`,
+  assetFileNames: ({ names }: { names: string[] }) =>
+    `${names.some((name) => UI_STYLE_SHEETS.has(name)) ? UI_STYLE_OUTPUT : "assets"}/[name]-[hash][extname]`,
+};
+
 export default defineConfig(({ mode }) => {
   const buildHash = gitHash();
   const manifest = dataFilesManifest();
@@ -429,18 +450,20 @@ export default defineConfig(({ mode }) => {
           // one would never be read. Same mechanism as the wasm entries above:
           // the runtime rule below fetches it from the network instead.
           "**/config.js",
-          // Lettering of the optional interface styles. A player on the default
-          // look never needs it, so it is cached when a style first asks for it.
+          // The optional interface styles and their lettering. A player on the
+          // default look never needs them, so each file is cached when a style
+          // first asks for it.
+          `**/${UI_STYLE_OUTPUT}/**`,
           ...UI_STYLE_FONTS.map((font) => `**/${font}-*.woff2`),
         ],
         runtimeCaching: [
           {
             // A RegExp, not a function: Workbox writes functions into the
             // service worker as text, where the font list would not exist.
-            urlPattern: new RegExp(`/(?:${UI_STYLE_FONTS.join("|")})-[^/]*\\.woff2$`),
+            urlPattern: new RegExp(`/(?:${UI_STYLE_OUTPUT}/[^/]+\\.(?:js|css)|(?:${UI_STYLE_FONTS.join("|")})-[^/]*\\.woff2)$`),
             handler: "CacheFirst",
             options: {
-              cacheName: "ui-style-fonts",
+              cacheName: "ui-style",
               expiration: { maxEntries: 160, maxAgeSeconds: 31536000 },
             },
           },
@@ -691,6 +714,7 @@ export default defineConfig(({ mode }) => {
   },
   build: {
     target: "esnext",
+    rollupOptions: { output: uiStyleOutput },
   },
   };
 });

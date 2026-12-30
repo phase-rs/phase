@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitForElementToBeRemoved } from "@testing-library/react";
 import { MemoryRouter, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -27,13 +27,14 @@ function Go({ to }: { to: string }) {
 }
 
 describe("RouteTransition", () => {
-  it.each(STYLES)("covers a screen change in the %s style, then removes itself", (style) => {
+  // Framer Motion never reports an exit as finished under a faked clock.
+  it.each(STYLES)("covers a screen change in the %s style, then opens and removes itself", async (style) => {
+    vi.useRealTimers();
     render(<MemoryRouter><RouteTransition style={style} /><Go to="/draft" /></MemoryRouter>);
     expect(screen.queryByTestId("route-transition")).toBeNull();
     fireEvent.click(screen.getByText("go /draft"));
     expect(screen.getByTestId("route-transition").textContent).toBe("Draft");
-    act(() => { vi.advanceTimersByTime(1000); });
-    expect(screen.queryByTestId("route-transition")).toBeNull();
+    await waitForElementToBeRemoved(() => screen.queryByTestId("route-transition"), { timeout: 5000 });
   });
 
   it("leaves a match to its own splash, and ignores a change of query alone", () => {

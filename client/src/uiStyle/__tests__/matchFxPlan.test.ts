@@ -26,6 +26,11 @@ describe("planMatchFx", () => {
     expect(kinds(planMatchFx(step(hitPlayer(1, 3)), 0))).toEqual(["strike"]);
   });
 
+  it("flashes once for several blows, as strong as the heaviest, never their sum", () => {
+    const hurt = planMatchFx(step(hitPlayer(0, 2), hitPlayer(0, 4), hitPlayer(1, 9)), 0).filter((fx) => fx.kind === "hurt");
+    expect(hurt).toEqual([{ kind: "hurt", anchor: null, delayMs: CARD_SLAM_FLIGHT_MS, value: 4 }]);
+  });
+
   it("knows where a blow on a player came from, unless many landed as one", () => {
     expect(planMatchFx(step(hitPlayer(1, 3)), 0)[0]).toMatchObject({ kind: "strike", anchor: { player: 1 }, value: 3, from: 9 });
     const flurry = (total_damage: number): AnimationEvent =>

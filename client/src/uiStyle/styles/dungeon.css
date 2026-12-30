@@ -102,9 +102,6 @@ html[data-ui-style="dungeon"] :is(.ui-tone-blue, .ui-tone-cyan) { --b-bg: #1f4a7
 html[data-ui-style="dungeon"] .ui-tone-red { --b-bg: #8a1b28; --b-fg: #fff; --b-line: #ffd65c; }
 html[data-ui-style="dungeon"] :is(.ui-tone-neutral, .ui-tone-slate) { --b-bg: #33281a; --b-fg: #f3e2c0; --b-line: #a85c12; }
 
-html[data-ui-motion][data-ui-style="dungeon"] .ui-panel { animation: dg-unroll 0.3s steps(8); }
-@keyframes dg-unroll { from { clip-path: inset(0 46%); } to { clip-path: inset(-10%); } }
-
 /* Home: a ring of items over a filigree message box, between torches. */
 .home-menu--dungeon { min-height: 520px; display: flex; flex-direction: column; align-items: center; }
 .home-menu--dungeon .home-menu__stage { display: block; position: absolute; inset: 0; }
@@ -138,11 +135,9 @@ html[data-ui-motion] .home-menu--dungeon .home-menu__detail p { animation: st-wo
 }
 
 /* Screen change: a wall of tiles that shrink away from the middle. */
-html[data-ui-style="dungeon"] .rt i { left: calc(var(--col) * 12.5%); top: calc(var(--row) * 20%); width: 12.6%; height: 20.2%; background: #15100a url("../assets/stone.png") 0 0 / 288px 96px; image-rendering: pixelated; animation: dg-tile 0.24s steps(5) calc(0.3s + (var(--col) + var(--row)) * 20ms) both; }
+html[data-ui-style="dungeon"] .rt i { left: calc(var(--col) * 12.5%); top: calc(var(--row) * 20%); width: 12.6%; height: 20.2%; background: #15100a url("../assets/stone.png") 0 0 / 288px 96px; image-rendering: pixelated; }
 html[data-ui-style="dungeon"] .rt i:nth-of-type(odd) { filter: brightness(0.55); }
-@keyframes dg-tile { to { transform: scale(0); } }
-html[data-ui-style="dungeon"] .rt b { color: #ffd65c; font-size: clamp(52px, 10vw, 120px); text-shadow: 0 6px 0 #6b1420; animation: dg-name 0.56s steps(8) both; }
-@keyframes dg-name { from { transform: scaleX(0); } 24%, 74% { transform: none; opacity: 1; } to { opacity: 0; } }
+html[data-ui-style="dungeon"] .rt b { color: #ffd65c; font-size: clamp(52px, 10vw, 120px); text-shadow: 0 6px 0 #6b1420; }
 
 /* Press: square sparks. */
 html[data-ui-style="dungeon"] .fx-select i { left: -4px; top: -4px; width: 8px; height: 8px; rotate: calc(var(--i) * 45deg); background: #ffd65c; animation: dg-spark 0.3s steps(6) both; }

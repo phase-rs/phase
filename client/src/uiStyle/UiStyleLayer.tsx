@@ -1,9 +1,9 @@
+import { useActiveUiStyle } from "./applyUiStyle";
 import { EncounterSplash } from "./EncounterSplash";
 import { MatchFx } from "./MatchFx";
 import { RouteTransition } from "./RouteTransition";
 import { SelectFx } from "./SelectFx";
 import type { ArcadeStyle } from "./uiStyle";
-import { useStyleMotion } from "./useStyleMotion";
 
 /**
  * Everything a non-default interface style draws over the app: screen changes,
@@ -12,7 +12,8 @@ import { useStyleMotion } from "./useStyleMotion";
  * the skippable splash it takes no input.
  */
 export default function UiStyleLayer({ style }: { style: ArcadeStyle }) {
-  if (!useStyleMotion()) return null;
+  const moves = useActiveUiStyle((state) => state.moves);
+  if (!moves) return null;
   return (
     <>
       <RouteTransition style={style} />

@@ -16,6 +16,7 @@ import type { ObjectId } from "../../adapter/types.ts";
 import { isAnswerPending } from "../../game/answerPending.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { usePanelEntrance } from "../../uiStyle/usePanelEntrance.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
 import { pressesOverHelp } from "../help/helpPresses.ts";
 import { useOptionalDialogPeek, PromptDialogCtx } from "./dialogPeekContext.ts";
@@ -145,6 +146,7 @@ export function DialogShell({
   // Paces both the entrance and the exit: a hardcoded exit duration would let
   // the dialog animate out even with reduced motion or a zero pacing multiplier.
   const motionDuration = reduceMotion ? 0 : 0.2 * effectPace;
+  const styleEntrance = usePanelEntrance(motionDuration);
   const inspectHoverProps = useInspectHoverProps();
   const resolvedEyebrow = eyebrow ?? t("dialogShell.eyebrow");
   const cardHoverProps =
@@ -287,8 +289,8 @@ export function DialogShell({
         // before the new tween starts. The `dragX`/`dragY` layout effect
         // above jumps the explicit motion values straight to 0 the instant
         // `isPresent` returns, so that first frame is already centred.
-        initial={motionDuration > 0 ? { scale: 0.95, opacity: 0, x: 0, y: 10 } : false}
-        animate={{ scale: 1, opacity: 1, x: 0, y: 0, transition: { duration: motionDuration, ease: "easeOut" } }}
+        initial={motionDuration > 0 ? { scale: 0.95, opacity: 0, x: 0, y: 10, ...styleEntrance.initial } : false}
+        animate={{ scale: 1, opacity: 1, x: 0, y: 0, ...styleEntrance.animate, transition: { duration: motionDuration, ease: "easeOut", ...styleEntrance.transition } }}
         exit={{ scale: 0.95, opacity: 0, x: 0, y: 10 }}
         transition={{ duration: motionDuration, ease: "easeOut" }}
         style={{ x: dragX, y: dragY }}

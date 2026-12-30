@@ -6,9 +6,19 @@ import { normalizeUiStyle, UI_STYLES } from "../uiStyle";
 
 const initial = usePreferencesStore.getState();
 
+/** Puts a style's rules on the page, as its real chunk does. */
+function addSheet(css: string) {
+  const sheet = document.createElement("style");
+  sheet.dataset.testSheet = "";
+  sheet.textContent = css;
+  document.head.append(sheet);
+}
+const addShared = () => addSheet("html[data-ui-style] { --st-shared: 1; }");
+const addStyle = (style: string) => addSheet(`html[data-ui-style="${style}"] { --st-accent: red; }`);
+
 function stylesheets() {
-  const load = vi.fn(async () => undefined);
-  return { versus: load, empress: load, dungeon: load, crimson: load };
+  const load = (style: string) => vi.fn(async () => { addShared(); addStyle(style); });
+  return { versus: load("versus"), empress: load("empress"), dungeon: load("dungeon"), crimson: load("crimson") };
 }
 
 describe("interface style preference", () => {
@@ -46,22 +56,27 @@ describe("interface style preference", () => {
 
 describe("installUiStyle", () => {
   let dispose: (() => void) | undefined;
-  const root = document.createElement("html");
+  const root = document.documentElement;
 
   beforeEach(() => {
     usePreferencesStore.setState(initial, true);
-    useActiveUiStyle.setState({ style: "classic" });
+    useActiveUiStyle.setState({ style: "classic", moves: false });
   });
   afterEach(() => {
     dispose?.();
     root.removeAttribute(UI_STYLE_ATTRIBUTE);
     root.removeAttribute(UI_MOTION_ATTRIBUTE);
+    document.querySelectorAll("[data-test-sheet]").forEach((sheet) => sheet.remove());
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
+
+  const marks = () => root.getAttributeNames().filter((name) => name.startsWith("data-ui-"));
 
   it("leaves the page untouched and loads nothing for the default look", async () => {
     const sheets = stylesheets();
     dispose = await installUiStyle(root, sheets);
-    expect(root.getAttributeNames()).toEqual([]);
+    expect(marks()).toEqual([]);
     expect(sheets.versus).not.toHaveBeenCalled();
   });
 
@@ -74,12 +89,12 @@ describe("installUiStyle", () => {
       expect(useActiveUiStyle.getState().style).toBe(style);
     }
     usePreferencesStore.getState().setUiStyle("classic");
-    expect(root.getAttributeNames()).toEqual([]);
+    expect(marks()).toEqual([]);
   });
 
   it("applies the last choice when an earlier one finishes loading after it", async () => {
     let finishVersus!: () => void;
-    const sheets = { ...stylesheets(), versus: () => new Promise<void>((resolve) => { finishVersus = resolve; }) };
+    const sheets = { ...stylesheets(), versus: () => new Promise<void>((resolve) => { finishVersus = () => { addStyle("versus"); resolve(); }; }) };
     dispose = await installUiStyle(root, sheets);
     usePreferencesStore.getState().setUiStyle("versus");
     usePreferencesStore.getState().setUiStyle("empress");
@@ -98,6 +113,73 @@ describe("installUiStyle", () => {
     expect(useActiveUiStyle.getState().style).toBe("classic");
     expect(error).toHaveBeenCalled();
     error.mockRestore();
+  });
+
+  it.each([
+    ["the style's own", addShared],
+    ["the shared", () => addStyle("crimson")],
+  ])("keeps the look in place when Vite carries on past %s stylesheet failing", async (_label, addOther) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    usePreferencesStore.setState({ uiStyle: "versus" });
+    dispose = await installUiStyle(root, {
+      ...stylesheets(),
+      // What the import does once the app's handler has prevented `vite:preloadError`.
+      crimson: async () => addOther(),
+      versus: async () => addStyle("versus"),
+    });
+    // The shared sheet never arrived, so nor does Versus.
+    expect(marks()).toEqual([]);
+    usePreferencesStore.getState().setUiStyle("crimson");
+    await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(2));
+    expect(marks()).toEqual([]);
+    expect(useActiveUiStyle.getState()).toEqual({ style: "classic", moves: false });
+    error.mockRestore();
+  });
+
+  it("goes back to the style before when the next one's stylesheet is missing", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    usePreferencesStore.setState({ uiStyle: "versus" });
+    dispose = await installUiStyle(root, { ...stylesheets(), empress: async () => undefined });
+    usePreferencesStore.getState().setUiStyle("empress");
+    await vi.waitFor(() => expect(error).toHaveBeenCalled());
+    expect(root.getAttribute(UI_STYLE_ATTRIBUTE)).toBe("versus");
+    expect(useActiveUiStyle.getState().style).toBe("versus");
+    error.mockRestore();
+  });
+
+  it("lets the app start without a style that hangs, and applies it once it arrives", async () => {
+    vi.useFakeTimers();
+    let finish!: () => void;
+    usePreferencesStore.setState({ uiStyle: "dungeon" });
+    const started = vi.fn();
+    const installed = installUiStyle(root, {
+      ...stylesheets(),
+      dungeon: () => new Promise<void>((resolve) => { finish = () => { addShared(); addStyle("dungeon"); resolve(); }; }),
+    }).then((stop) => { dispose = stop; started(); });
+    await vi.advanceTimersByTimeAsync(1400);
+    expect(started).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    await installed;
+    expect(marks()).toEqual([]);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.getAttribute(UI_STYLE_ATTRIBUTE)).toBe("dungeon");
+    expect(useActiveUiStyle.getState().style).toBe("dungeon");
+  });
+
+  it("follows the system's reduced-motion setting while the app is open", async () => {
+    const query = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", () => query);
+    usePreferencesStore.setState({ uiStyle: "versus" });
+    dispose = await installUiStyle(root, stylesheets());
+    expect(useActiveUiStyle.getState().moves).toBe(true);
+    query.matches = true;
+    query.dispatchEvent(new Event("change"));
+    expect(useActiveUiStyle.getState().moves).toBe(false);
+    expect(root.hasAttribute(UI_MOTION_ATTRIBUTE)).toBe(false);
+    query.matches = false;
+    query.dispatchEvent(new Event("change"));
+    expect(useActiveUiStyle.getState().moves).toBe(true);
   });
 
   it("stops the style's motion when the player turns effects down", async () => {

@@ -41,7 +41,8 @@ export async function bootstrap(): Promise<void> {
   await initializeConnectivity();
 
   // Before the first paint, so a chosen interface style never flashes the default
-  // look first. Resolves at once for the default, which loads nothing.
+  // look first. Resolves at once for the default, which loads nothing, and gives
+  // up waiting on a slow style, which then arrives after the app has rendered.
   await installUiStyle();
 
   // StrictMode is scoped inside App.tsx instead of wrapping the root. P2P game

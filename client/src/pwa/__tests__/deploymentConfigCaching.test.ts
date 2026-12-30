@@ -22,9 +22,11 @@ import viteConfig from "../../../vite.config";
 type RuntimeCaching = NonNullable<NonNullable<VitePWAOptions["workbox"]>["runtimeCaching"]>[number];
 type MatchCallback = (options: { sameOrigin: boolean; url: URL; request: { destination: string } }) => boolean;
 
+const productionConfig = () => (viteConfig as UserConfigFnObject)({ command: "build", mode: "production" } as ConfigEnv);
+
 async function workboxOptions() {
   captured.options = undefined;
-  await (viteConfig as UserConfigFnObject)({ command: "build", mode: "production" } as ConfigEnv);
+  await productionConfig();
   // Assigned by the VitePWA mock during the call above.
   const options = captured.options as Partial<VitePWAOptions> | undefined;
   const workbox = options?.workbox;
@@ -77,20 +79,60 @@ describe("the deployment's /config.js under the service worker", () => {
   });
 });
 
-describe("the optional interface styles' fonts under the service worker", () => {
-  const stylesDir = path.resolve(__dirname, "../../uiStyle/styles");
+describe("the optional interface styles under the service worker", () => {
+  const uiStyleDir = path.resolve(__dirname, "../../uiStyle");
+  const stylesDir = path.join(uiStyleDir, "styles");
   const families = new Set(readdirSync(stylesDir)
     .filter((file) => file.endsWith(".ts"))
     .flatMap((file) => [...readFileSync(path.join(stylesDir, file), "utf8").matchAll(/@fontsource(?:-variable)?\/([\w-]+)\//g)])
     .map((match) => match[1]));
 
-  it("are left out of the download every player gets, and cached on first use", async () => {
+  /** The built paths of a chunk's script and stylesheet, by the production build's own naming. */
+  async function builtPaths(name: string, facadeModuleId: string | null) {
+    const output = (await productionConfig()).build?.rollupOptions?.output;
+    if (!output || Array.isArray(output)) throw new Error("vite.config.ts did not configure one build output");
+    const { chunkFileNames, assetFileNames } = output;
+    if (typeof chunkFileNames !== "function" || typeof assetFileNames !== "function") throw new Error("output names are not functions");
+    return [
+      chunkFileNames({ name, facadeModuleId } as Parameters<typeof chunkFileNames>[0]),
+      assetFileNames({ names: [`${name}.css`] } as Parameters<typeof assetFileNames>[0]),
+    ].map((file) => file.replace("[name]", name).replace("[hash]", "AbC123").replace("[extname]", ".css"));
+  }
+
+  it("keep their stylesheets and components out of the download every player gets, cached on first use", async () => {
+    const { globIgnores = [], runtimeCaching = [] } = await workboxOptions();
+    expect(globIgnores).toContain("**/assets/ui-style/**");
+    const styles = readdirSync(stylesDir).filter((file) => file.endsWith(".ts")).map((file) => path.parse(file).name);
+    expect(styles.length).toBeGreaterThan(0);
+    const files = [
+      ...(await Promise.all(styles.map((style) => builtPaths(style, path.join(stylesDir, `${style}.ts`))))).flat(),
+      ...await builtPaths("ui-style-shared", null),
+      (await builtPaths("ArcadeHomeMenu", path.join(uiStyleDir, "ArcadeHomeMenu.tsx")))[0],
+      (await builtPaths("UiStyleLayer", path.join(uiStyleDir, "UiStyleLayer.tsx")))[0],
+    ];
+    for (const file of files) {
+      expect(file).toMatch(/^assets\/ui-style\//);
+      const rule = routeFor(runtimeCaching, `${ORIGIN}/${file}`, ORIGIN);
+      expect(rule?.handler).toBe("CacheFirst");
+      expect(rule?.options?.cacheName).toBe("ui-style");
+    }
+  });
+
+  it("leave the app's own chunks where they are precached from", async () => {
+    // applyUiStyle.ts is part of the app itself: the default look runs it.
+    for (const source of ["App.tsx", "uiStyle/applyUiStyle.ts", "pages/GamePage.tsx"]) {
+      const files = await builtPaths("index", path.resolve(__dirname, "../..", source));
+      for (const file of files) expect(file).toMatch(/^assets\/index-/);
+    }
+  });
+
+  it("keep their fonts out of it too", async () => {
     const { globIgnores = [], runtimeCaching = [] } = await workboxOptions();
     expect(families.size).toBeGreaterThan(0);
     for (const family of families) {
       expect(globIgnores).toContain(`**/${family}-*.woff2`);
       const rule = routeFor(runtimeCaching, `${ORIGIN}/assets/${family}-latin-400-normal-AbC123.woff2`, ORIGIN);
-      expect(rule?.options?.cacheName).toBe("ui-style-fonts");
+      expect(rule?.options?.cacheName).toBe("ui-style");
     }
   });
 

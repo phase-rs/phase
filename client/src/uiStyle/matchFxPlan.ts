@@ -79,7 +79,8 @@ export function planMatchFx(step: AnimationStep, localPlayer: number, chained = 
 
   const hurt = hits.filter((fx) => fx.anchor && "player" in fx.anchor && fx.anchor.player === localPlayer);
   if (hurt.length > 0) {
-    planned.push(wholeBoard("hurt", hurt.reduce((total, fx) => total + fx.value, 0), Math.min(...hurt.map((fx) => fx.delayMs))));
+    // One flash for the screen, as strong as the heaviest blow the engine reported.
+    planned.push(wholeBoard("hurt", Math.max(...hurt.map((fx) => fx.value)), Math.min(...hurt.map((fx) => fx.delayMs))));
   }
   return planned;
 }

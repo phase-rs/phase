@@ -8,6 +8,8 @@
  * the player's reduced-motion, VFX-quality and animation-speed settings.
  */
 html[data-ui-style] {
+  /* Tells applyUiStyle.ts that this file loaded; `--st-accent` does for each style. */
+  --st-shared: 1;
   --font-sans: var(--st-body);
   --default-font-family: var(--st-body);
   --font-display: var(--st-display);
@@ -93,6 +95,8 @@ html[data-ui-style] .ui-btn { border-radius: var(--st-r); font-weight: 700; }
 html[data-ui-style] .ui-btn.ui-toned { background: var(--b-bg); color: var(--b-fg); border-color: var(--b-line, transparent); text-shadow: none; }
 html[data-ui-style] .ui-btn.ui-toned:hover { filter: brightness(1.18); }
 html[data-ui-style] .ui-btn:active { filter: brightness(1.4); }
+/* A seat's colour is fixed and can sit close to a tone's paint: ground it in the dark. */
+html[data-ui-style] .ui-toned .ui-seat-name { padding: 0.1em 0.4em; background: var(--color-slate-950); }
 html[data-ui-motion] .ui-btn { transition: translate 0.14s, filter 0.08s; }
 html[data-ui-motion] .ui-btn:active { translate: 0 2px; }
 

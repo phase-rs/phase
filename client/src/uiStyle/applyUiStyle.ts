@@ -10,18 +10,32 @@ export const UI_MOTION_ATTRIBUTE = "data-ui-motion";
 
 /** Each style is its own chunk, so the default look never downloads one. */
 const STYLESHEETS: Record<ArcadeStyle, () => Promise<unknown>> = {
-  versus: () => import("./styles/versus"),
-  empress: () => import("./styles/empress"),
-  dungeon: () => import("./styles/dungeon"),
-  crimson: () => import("./styles/crimson"),
+  versus: () => afterShared(() => import("./styles/versus")),
+  empress: () => afterShared(() => import("./styles/empress")),
+  dungeon: () => afterShared(() => import("./styles/dungeon")),
+  crimson: () => afterShared(() => import("./styles/crimson")),
 };
 
 /**
- * The style whose stylesheet is in place, which is what components draw for. It
- * trails the preference while a style loads, and stays behind if one can't:
- * a style's own components are bare markup without its stylesheet.
+ * A style overrides shared rules of equal weight, so the shared sheet has to come
+ * first on the page. Each style imports it first, but the build links a chunk's own
+ * stylesheet ahead of the ones it shares: asking for the shared one first puts its
+ * link first, and both still load at the same time.
  */
-export const useActiveUiStyle = create<{ style: UiStyle }>(() => ({ style: DEFAULT_UI_STYLE }));
+function afterShared(load: () => Promise<unknown>): Promise<unknown> {
+  return Promise.all([import("./styles/base.css"), load()]);
+}
+
+/** Longest the app's first paint waits for a chosen style. */
+const FIRST_PAINT_WAIT_MS = 1500;
+
+/**
+ * The style whose stylesheet is in place, which is what components draw for, and
+ * whether it may move right now. The style trails the preference while one loads,
+ * and stays behind if one can't: a style's own components are bare markup without
+ * its stylesheet.
+ */
+export const useActiveUiStyle = create<{ style: UiStyle; moves: boolean }>(() => ({ style: DEFAULT_UI_STYLE, moves: false }));
 
 interface MotionPreferences {
   uiStyle: UiStyle;
@@ -38,9 +52,20 @@ export function styleMotionAllowed(prefs: MotionPreferences, reducedMotion: bool
 }
 
 /**
- * Keeps `<html>` in step with the chosen style. Resolves once the first style
- * is ready, so a player who chose one never sees the default look flash past;
- * a stylesheet that fails to load leaves the look that was there in place.
+ * Whether the shared stylesheet and the marked style's own both apply. A finished
+ * import does not say so: once the app handles `vite:preloadError`, Vite carries
+ * on past a stylesheet that failed, and never asks for that file again.
+ */
+function stylesheetsInPlace(root: HTMLElement): boolean {
+  const styles = getComputedStyle(root);
+  return ["--st-shared", "--st-accent"].every((token) => styles.getPropertyValue(token).trim() !== "");
+}
+
+/**
+ * Keeps `<html>` in step with the chosen style. Resolves once the first style is
+ * ready, so a player who chose one doesn't see the default look flash past, but
+ * never waits longer than {@link FIRST_PAINT_WAIT_MS}: a slow style arrives after
+ * the app does. A stylesheet that can't load leaves the look that was there.
  */
 export async function installUiStyle(
   root: HTMLElement = document.documentElement,
@@ -53,6 +78,7 @@ export async function installUiStyle(
     const allowed = root.hasAttribute(UI_STYLE_ATTRIBUTE)
       && styleMotionAllowed(usePreferencesStore.getState(), query?.matches ?? false);
     root.toggleAttribute(UI_MOTION_ATTRIBUTE, allowed);
+    if (useActiveUiStyle.getState().moves !== allowed) useActiveUiStyle.setState({ moves: allowed });
   };
 
   const applyStyle = async (style: UiStyle) => {
@@ -71,7 +97,14 @@ export async function installUiStyle(
     }
     // A later choice made while this one loaded wins.
     if (current !== request) return;
+    const previous = root.getAttribute(UI_STYLE_ATTRIBUTE);
     root.setAttribute(UI_STYLE_ATTRIBUTE, style);
+    if (!stylesheetsInPlace(root)) {
+      if (previous === null) root.removeAttribute(UI_STYLE_ATTRIBUTE);
+      else root.setAttribute(UI_STYLE_ATTRIBUTE, previous);
+      console.error(`[uiStyle] the "${style}" stylesheet is missing`);
+      return;
+    }
     useActiveUiStyle.setState({ style });
     syncMotion();
   };
@@ -81,7 +114,12 @@ export async function installUiStyle(
     else syncMotion();
   });
   query?.addEventListener?.("change", syncMotion);
-  await applyStyle(usePreferencesStore.getState().uiStyle);
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    applyStyle(usePreferencesStore.getState().uiStyle),
+    new Promise<void>((resolve) => { deadline = setTimeout(resolve, FIRST_PAINT_WAIT_MS); }),
+  ]);
+  clearTimeout(deadline);
 
   return () => {
     request++;
