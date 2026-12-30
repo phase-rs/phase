@@ -8577,8 +8577,17 @@ impl<'a> DivisionDamage<'a> {
                     source.source_id,
                     delivered,
                 )
-                .is_some_and(|loss| !event_has_replacement(state, &loss))
-                {
+                // Life floors are applied below; any other change to the loss
+                // leaves it unforecast.
+                .is_some_and(|loss| {
+                    replacement::find_applicable_replacements(
+                        state,
+                        &loss,
+                        replacement::replacement_registry(),
+                    )
+                    .into_iter()
+                    .all(|rid| replacement::life_floor_minimum(state, rid).is_some())
+                }) {
                     // CR 120.4c: a life floor can keep part of the hit off the
                     // life total.
                     result.life_loss = replacement::damage_life_loss_after_floor(

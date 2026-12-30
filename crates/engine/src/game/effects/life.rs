@@ -1239,7 +1239,7 @@ fn settle_life_loss_naming(
         player_id: pid,
         amount: loss_amount,
         damage_source,
-        ..
+        applied,
     } = event
     else {
         debug_assert!(
@@ -1255,23 +1255,11 @@ fn settle_life_loss_naming(
         return Ok(0);
     }
 
-    // CR 120.4c: a life floor replaces the loss that damage results in, after
-    // every other change to that loss.
-    let loss_amount = match damage_source {
-        DamageResultSource(Some(source)) if loss_amount != 0 => {
-            let floored = crate::game::replacement::damage_life_loss_after_floor(
-                state,
-                pid,
-                source,
-                loss_amount,
-            );
-            if floored == 0 {
-                return Ok(0);
-            }
-            floored
-        }
-        _ => loss_amount,
-    };
+    // CR 120.4c: a life floor can leave nothing of a loss. Nothing was lost then,
+    // so no life change is reported.
+    if loss_amount == 0 && crate::game::replacement::life_floor_applied(state, &applied) {
+        return Ok(0);
+    }
 
     // Horde Magic (casual variant): the Horde seat has no life total. Damage it
     // suffers (CR 120.3a: damage to a player causes that much life loss) and any

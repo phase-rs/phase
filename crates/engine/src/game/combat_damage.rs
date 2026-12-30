@@ -22,8 +22,8 @@ use crate::game::sba;
 use crate::game::triggers;
 use crate::game::turns;
 use crate::types::ability::{
-    DamageAssignmentBasis, DamageBatchOrigin, DamageBatchSplit, DamageContextSnapshot, ShieldKind,
-    TargetRef,
+    DamageAssignmentBasis, DamageBatchOrigin, DamageBatchSplit, DamageContextSnapshot, Effect,
+    ShieldKind, TargetFilter, TargetRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::display_only::DisplayOnly;
@@ -3183,6 +3183,7 @@ fn run_phase_c_legs(
             }
         }
         let leg = &legs[index];
+        settle_floored_gains(state, leg, &mut accums.staged_gains, events);
         let dealer = dealers.get(index);
         let before = state.resolution_stack.last_post_replacement_frame_id();
         let actual_amount = match leg.survivor.as_ref() {
@@ -3281,6 +3282,132 @@ fn run_phase_c_legs(
         }
     }
     PhaseCRunOutcome::Complete
+}
+
+/// CR 120.4c + CR 120.4d: the gains and losses of one damage batch are one
+/// result, so what a life floor sees is their net. A floored player's staged
+/// gains therefore land before the loss the floor judges.
+fn settle_floored_gains(
+    state: &mut GameState,
+    leg: &PendingCombatLeg,
+    staged_gains: &mut Vec<PendingLifelinkGain>,
+    events: &mut Vec<GameEvent>,
+) {
+    let Some(ProposedEvent::Damage {
+        source_id,
+        target: TargetRef::Player(player),
+        ..
+    }) = &leg.survivor
+    else {
+        return;
+    };
+    let player = *player;
+    if staged_gains.is_empty() || !replacement::has_life_floor(state, player, *source_id) {
+        return;
+    }
+    staged_gains.retain(|gain| {
+        let shared = shares_life_total(state, player, gain.controller);
+        if shared {
+            crate::game::effects::life::apply_life_gain_after_replacement(
+                state,
+                ProposedEvent::LifeGain {
+                    player_id: gain.controller,
+                    amount: gain.amount,
+                    applied: Default::default(),
+                    damage_source: gain.damage_source,
+                },
+                events,
+            );
+        }
+        !shared
+    });
+}
+
+/// CR 810.9a: whether a change to `other`'s life changes `player`'s total.
+fn shares_life_total(state: &GameState, player: PlayerId, other: PlayerId) -> bool {
+    player == other
+        || (crate::game::topology::has_shared_life(state, player)
+            && crate::game::players::teammates(state, player).contains(&other))
+}
+
+/// CR 120.4d + CR 615.5: "prevent that damage. You gain life equal to the damage
+/// prevented this way" (Awe Strike) puts a life gain in the same damage event.
+/// For a floored player that follow-up runs before the batch's losses, when the
+/// gain asks no choice of its own.
+fn fire_floored_gain_riders(
+    state: &mut GameState,
+    legs: &[PendingCombatLeg],
+    prevention_tally: &mut Vec<PreventedDamageEntry>,
+    damage_batch_id: Option<u32>,
+    events: &mut Vec<GameEvent>,
+) {
+    let floored: Vec<PlayerId> = legs
+        .iter()
+        .filter_map(|leg| match &leg.survivor {
+            Some(ProposedEvent::Damage {
+                source_id,
+                target: TargetRef::Player(player),
+                ..
+            }) if replacement::has_life_floor(state, *player, *source_id) => Some(*player),
+            _ => None,
+        })
+        .collect();
+    if floored.is_empty() {
+        return;
+    }
+    let mut start = 0;
+    while start < prevention_tally.len() {
+        let key = prevention_tally[start].key;
+        let end = start
+            + prevention_tally[start..]
+                .iter()
+                .take_while(|entry| entry.key == key)
+                .count();
+        if rider_gains_for(state, &prevention_tally[start..end], &floored) {
+            let group: Vec<_> = prevention_tally.drain(start..end).collect();
+            // A gain that asks no choice cannot leave the drain paused.
+            fire_batch_prevention_riders(
+                state,
+                &group,
+                DamageBatchOrigin::BatchInstruction,
+                damage_batch_id,
+                events,
+            );
+        } else {
+            start = end;
+        }
+    }
+}
+
+/// Whether one shield's follow-up is a plain life gain, asking no choice, for a
+/// player who shares a life total with one of `floored`.
+fn rider_gains_for(
+    state: &GameState,
+    group: &[PreventedDamageEntry],
+    floored: &[PlayerId],
+) -> bool {
+    if matches!(group[0].key, AppliedReplacementKey::Protection { .. }) {
+        return false;
+    }
+    let Some(application) = batch_prevention(state, group[0].key.as_replacement_id(), group) else {
+        return false;
+    };
+    let Some(rider) = application.rider else {
+        return false;
+    };
+    let Effect::GainLife {
+        player: TargetFilter::Controller,
+        ..
+    } = &rider.effect
+    else {
+        return false;
+    };
+    let amount = u32::try_from(application.rider_amount(group)).unwrap_or(0);
+    rider.sub_ability.is_none()
+        && floored
+            .iter()
+            .any(|&player| shares_life_total(state, player, rider.controller))
+        && lifelink_gain_rank(state, rider.controller, amount).is_none()
 }
 
 /// CR 510.2: the per-player aggregate, built in exactly the order it has
@@ -3852,6 +3979,13 @@ fn apply_combat_damage_survivors(
     // in APNAP order. Sorted once here; the remnant keeps the ordered tail, so
     // a resume continues in the same order.
     order_phase_c_legs_by_apnap(state, &mut legs);
+    fire_floored_gain_riders(
+        state,
+        &legs,
+        &mut prevention_tally,
+        *record.damage_batch_id.get(),
+        &mut record.batch_events,
+    );
     let mut accums = PhaseCAccumulators {
         lifelink_by_source: Vec::new(),
         combat_damage_to_players: Vec::new(),
