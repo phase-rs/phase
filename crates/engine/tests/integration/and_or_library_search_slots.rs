@@ -4,14 +4,20 @@
 //! CR 608.2d: "and/or" leaves which descriptions to look for to the searcher.
 //! CR 701.23b: a card with a stated quality may be left in a hidden zone.
 
+use engine::game::filter::type_filter_matches;
+use engine::game::game_object::GameObject;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::{play_trace_view, AnswerOptionality, EntryKind};
+use engine::types::ability::TypeFilter;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{LoopDetectionMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const INVENT: &str = "Search your library for an instant card and/or a sorcery card, reveal them, put them into your hand, then shuffle.";
 const AXGARD_ARMORY: &str = "This land enters tapped.\n{T}: Add {W}.\n{1}{R}{R}{W}, {T}, Sacrifice this land: Search your library for an Aura card and/or an Equipment card, reveal them, put them into your hand, then shuffle.";
@@ -103,6 +109,74 @@ fn invent_finds_up_to_one_instant_and_one_sorcery() {
             };
             assert_eq!(runner.state().objects[&id].zone, expected, "{picks:?}");
         }
+    }
+}
+
+/// CR 709.4c: in the library, Carnival // Carnage is an instant card and a
+/// sorcery card, so it fills either slot, but only one of them.
+#[test]
+fn invent_finds_a_split_card_as_an_instant_or_a_sorcery() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    // Which of [Carnival // Carnage, Opt, Ponder] are picked, and whether that
+    // is a legal find.
+    let cases: [(&[usize], bool); 7] = [
+        (&[0, 1], true),
+        (&[1, 0], true),
+        (&[0, 2], true),
+        (&[2, 0], true),
+        (&[0], true),
+        (&[0, 0], false),
+        (&[0, 1, 2], false),
+    ];
+    for (picks, legal) in cases {
+        let mut scenario = scenario();
+        let library = ["Carnival", "Opt", "Ponder"]
+            .map(|name| scenario.add_real_card(P0, name, Zone::Library, db));
+        let invent = scenario
+            .add_spell_to_hand_from_oracle(P0, "Invent", true, INVENT)
+            .id();
+        let mut runner = scenario.build();
+        let _ = runner.cast(invent).commit();
+        advance_to_search(&mut runner);
+
+        let chosen: Vec<ObjectId> = picks.iter().map(|&i| library[i]).collect();
+        assert_eq!(select(&mut runner, &chosen), legal, "picks {picks:?}");
+        for id in library {
+            let expected = if legal && chosen.contains(&id) {
+                Zone::Hand
+            } else {
+                Zone::Library
+            };
+            assert_eq!(runner.state().objects[&id].zone, expected, "{picks:?}");
+        }
+    }
+}
+
+/// CR 709.4c: both halves' types count off the stack. CR 709.3a + CR 709.3b: once a half is
+/// elected for a cast, and on the stack, only that half's do.
+#[test]
+fn a_split_card_has_both_halves_types_until_a_half_is_cast() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    for zone in [Zone::Library, Zone::Hand, Zone::Graveyard, Zone::Exile] {
+        let mut scenario = scenario();
+        let id = scenario.add_real_card(P0, "Carnival", zone, db);
+        let runner = scenario.build();
+        let mut card = runner.state().objects[&id].clone();
+        let types = |card: &GameObject| {
+            [
+                TypeFilter::Instant,
+                TypeFilter::Sorcery,
+                TypeFilter::Non(Box::new(TypeFilter::Sorcery)),
+                TypeFilter::Permanent,
+            ]
+            .map(|filter| type_filter_matches(&filter, card, &[]))
+        };
+        assert_eq!(types(&card), [true, true, false, false], "{zone:?}");
+        card.cast_face_committed = true;
+        assert_eq!(types(&card), [true, false, true, false], "{zone:?}");
+        card.cast_face_committed = false;
+        card.zone = Zone::Stack;
+        assert_eq!(types(&card), [true, false, true, false], "{zone:?}");
     }
 }
 
