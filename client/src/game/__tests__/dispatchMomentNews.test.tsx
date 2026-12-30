@@ -252,7 +252,8 @@ it("translates an eventless remote announcement in the language switched before 
 
     expect(spoken(status, "Seat 2 is now the monarch.")).toBe(original);
     expect(original).toHaveAttribute("lang", "en");
-    const line = spoken(status, "Platz 2 hat die Initiative.");
+    const line = status.lastElementChild;
+    expect(line).toHaveTextContent(/^Platz 2 hat die Initiative\.$/);
     expect(line).toHaveAttribute("lang", "de");
     expect(Array.from(status.children)).toEqual([original, line]);
     await remote;
