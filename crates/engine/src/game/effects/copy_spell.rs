@@ -341,20 +341,11 @@ fn staging_source(
     ability: &ResolvedAbility,
     event: Option<&GameEvent>,
 ) -> Result<Option<Box<CopySource>>, EffectError> {
-    // CR 400.7 + CR 603.7c: a delayed copy whose pinned referent became a new
-    // object copies nothing. The trigger DID fire and DID resolve (CR 603.7b) —
-    // it simply affected nothing — so the game log, event observers and the
-    // chain machinery must see an EffectResolved, exactly as the sibling
-    // `stack_entry_cant_be_copied` guard below does.
-    //
-    // PLACEMENT IS LOAD-BEARING: this guard resolves a stale target before
-    // source lookup; a missing target must not be reported as a missing source.
-    //
-    // Inert for every non-pinned caller: `pinned_object_targets_all_stale`
-    // requires a non-empty `target_incarnations`, which only a pinned delayed
-    // ParentTarget trigger has. Measured: all 14 in-class CopySpell pairs carry
-    // `target: ParentTarget`, so Saruman (ExiledBySource) and Isochron Scepter
-    // (TrackedSet) can never satisfy it and their branches run untouched.
+    // CR 400.7: a pin identifies an object incarnation. When all pinned
+    // object targets are stale, there is no copy to stage. This includes
+    // keyed incarnation pins and positional pins on declared targets.
+    // CR 603.7c: a delayed copy does not affect a referent that became a new object.
+    // Check before source lookup so a stale target is not reported as a missing source.
     if ability.pinned_object_targets_all_stale(state) {
         return Ok(None);
     }
