@@ -66084,7 +66084,7 @@ fn try_parse_put_zone_change_parts(
             // hand" — Imbraham, Dean of Theory). `parse_target_with_ctx` above
             // already read it as `FilterProp::Counters`; reading it here too
             // would give the moved card a new counter where it arrives. Same
-            // tail-scoping as `sequence::parse_dig_keep_entry_counters`.
+            // tail-scoping as `sequence::parse_battlefield_put_entry_counters`.
             let enter_with_counters = parse_with_counters_suffix(after.lower);
             // CR 508.4 + CR 614.1: The post-destination tail may carry inline
             // entry-qualifier clauses ("tapped" / "tapped and attacking

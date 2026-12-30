@@ -142,6 +142,7 @@ mod scythe_of_the_wretched_damage_history;
 mod scythecat_cub_second_resolution;
 mod search_choice_duplicate_ids;
 mod search_delivery_observer_dedup;
+mod search_found_card_entry_counters;
 mod search_prohibition_subject;
 mod search_result_conditional_destination;
 mod search_result_missing_referent;
