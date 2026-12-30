@@ -1831,9 +1831,14 @@ fn naktamun_lorespinners_copy_follows_the_creature() {
     let mut r = s.build();
     r.advance_to_upkeep();
     finish(&mut r);
+    pass_to(&mut r, P0, Phase::PreCombatMain);
     refill(&mut r, P0);
     r.cast(humble).target_object(id).resolve();
+    settled(&r);
+    // Humble is active: a 0/1 without its trigger, and P0 may still cast the copy.
     assert_eq!((stats(&r, id), prepared(&r, id)), ((0, 1), true));
+    assert_eq!(r.state().objects[&id].trigger_definitions.len(), 0);
+    assert!(may_cast_wheel(&r, P0, id));
 
     pass_to(&mut r, P1, Phase::PreCombatMain);
     refill(&mut r, P1);
