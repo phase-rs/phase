@@ -6728,7 +6728,9 @@ impl BattlefieldEntrantProjection {
     /// battlefield as the new object (CR 400.7) under the controller it enters under (CR 110.2a), with
     /// the characteristics the event already gives it installed by delivery's own authority (face
     /// down, as-enters choices, enter as a copy, CR 616.1; counters and the tapped status the event
-    /// carries are not staged, a known gap: Arixmethes, Slumbering Isle, a land while it has a
+    /// carries are not staged, so type effects that read counters are a known gap: under
+    /// Bramblewood Paragon and The Flesh Is Weak, an opponent's Manglehorn still reads an entering
+    /// Elvish Warrior as a nonartifact, and Arixmethes, Slumbering Isle, a land while it has a
     /// slumber counter, still reads as a creature once its own replacement has applied), turned back
     /// face up when it enters transformed (CR 712.11a), the carried effect installed on it, and the
     /// full layer pass run (CR 613.1, 613.3, 613.6, 613.7), which a detached applier cannot reproduce.
@@ -14746,6 +14748,14 @@ fn matches_filter_prop(
                         .iter()
                         .any(|t| matches!(t, TargetRef::Object(id) if *id == object_id))
                 })
+            } else if let (TargetFilter::EventTarget, Some(pin)) = (
+                reference.as_ref(),
+                source
+                    .ability
+                    .and_then(|a| a.context.triggering_spell_target),
+            ) {
+                // CR 608.2k + CR 400.7: A returned object is a different member.
+                pin == ObjectIncarnationRef::from_object(obj)
             } else if let TargetFilter::GrantingObject { bound } = **reference {
                 is_stamped_granter(obj, bound.or(source.granting_object))
             } else if matches!(**reference, TargetFilter::LastCreated) {
@@ -15041,15 +15051,32 @@ pub(crate) fn entry_targets_satisfy(
     if require_all {
         // CR 115.9c + CR 115.9b: exactly one different object or player was chosen,
         // and it still counts; a departed target is ignored, so it cannot be the "only" one.
-        match slots.split_first() {
-            Some((Some(first), rest)) => {
-                rest.iter().all(|slot| slot.as_ref() == Some(first)) && check(first)
-            }
-            _ => false,
-        }
+        only_counted_target(&slots).is_some_and(check)
     } else {
         slots.iter().flatten().any(check)
     }
+}
+
+/// CR 115.9c: Repeated positions may name the same current target.
+fn only_counted_target(slots: &[Option<TargetRef>]) -> Option<&TargetRef> {
+    let (Some(first), rest) = slots.split_first()? else {
+        return None;
+    };
+    rest.iter()
+        .all(|slot| slot.as_ref() == Some(first))
+        .then_some(first)
+}
+
+/// CR 115.9c: The one object a spell targets, when it targets nothing else.
+pub(crate) fn only_object_target(
+    state: &GameState,
+    entry: &crate::types::game_state::StackEntry,
+) -> Option<ObjectIncarnationRef> {
+    let slots = stack_entry_counted_targets(state, entry);
+    let TargetRef::Object(id) = only_counted_target(&slots)? else {
+        return None;
+    };
+    state.objects.get(id).map(ObjectIncarnationRef::from_object)
 }
 
 /// CR 115.9b: each chosen target of a stack entry, `None` when it is ignored —

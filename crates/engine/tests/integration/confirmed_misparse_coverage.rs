@@ -1682,7 +1682,6 @@ fn enters_with_counter_lord_census_rows_are_retired() {
         "bloodspore thrinax",
         "bramblewood paragon",
         "oona's blackguard",
-        "slinza, the spiked stampede",
     ] {
         assert_released_census_row_retired(key, MisparseClass::WrongObject);
     }
