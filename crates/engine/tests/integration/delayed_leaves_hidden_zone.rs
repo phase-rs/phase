@@ -774,7 +774,7 @@ fn a_co_departing_hushbringer_suppresses_the_delayed_death_trigger() {
 
 // ---------------------------------------------------------------- Mill inside a payment
 
-/// Verbatim Oracle text; the card is not in the integration card fixture.
+/// Verbatim Oracle text.
 const ANGEL_OF_SUFFERING: &str =
     "Flying\nIf damage would be dealt to you, prevent that damage and mill twice that many cards.";
 /// Verbatim Oracle text; the card is not in the integration card fixture.

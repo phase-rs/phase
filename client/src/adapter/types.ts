@@ -2887,8 +2887,24 @@ export interface ChoicePresentation {
   default_answer: AutoMayChoice | null;
 }
 
+export type DamageKind = "Combat" | "Noncombat";
+export type DamageRecipientView = { type: "Player" } | { type: "Object"; data: string | null };
+export type TriggerCardView = { type: "Named"; data: string } | { type: "Hidden" } | { type: "Unknown" };
+export type RevealedCardsView = { type: "Named"; data: string } | { type: "Count"; data: number };
+export type PaymentSubjectView = "Permanent" | "CostOnly";
+
+export type TriggerContextEvent =
+  | { type: "DamageDealt"; data: { source: string | null; recipient: DamageRecipientView; amount: number; kind: DamageKind } }
+  | { type: "ZoneChanged"; data: { card: TriggerCardView; from: Zone | null; to: Zone } }
+  | { type: "Milled"; data: { to: Zone } }
+  | { type: "CardsRevealed"; data: { cards: RevealedCardsView } }
+  | { type: "SpellCast"; data: { spell: string | null } }
+  | { type: "AbilityActivated"; data: { source: string | null } }
+  | { type: "VehicleCrewed"; data: { creatures: number; subject: PaymentSubjectView } }
+  | { type: "Saddled"; data: { creatures: number; subject: PaymentSubjectView } };
+
 export interface TriggerContextDisplay {
-  label: string;
+  event: TriggerContextEvent;
   object_id?: ObjectId;
   player?: PlayerId;
 }
@@ -3188,6 +3204,13 @@ export type ResolutionOptionalPaymentChoice =
   | { type: "Pay"; data: { index: number } };
 
 // ── Modal Choice metadata ─────────────────────────────────────────────
+
+export type ModeUnavailableReason = "AlreadyChosen" | "NoLegalTarget" | "Unavailable";
+
+export interface UnavailableMode {
+  index: number;
+  reason: ModeUnavailableReason;
+}
 
 export interface ModalChoice {
   min_choices: number;
@@ -3616,8 +3639,8 @@ export type WaitingFor =
   | { type: "OpponentGuess"; data: { player: PlayerId; options: string[]; choice_type: string | Record<string, unknown>; source: { prompt: { identity: unknown; controller: PlayerId; display_name: string } }; proposition_truth?: boolean } }
   | { type: "SpellbookDraft"; data: { player: PlayerId; source_id: ObjectId; options: string[]; destination: Zone; tapped?: boolean } }
   | { type: "DamageSourceChoice"; data: { player: PlayerId; source_filter: TargetFilter; options: ObjectId[] } }
-  | { type: "ModeChoice"; data: { player: PlayerId; modal: ModalChoice; pending_cast: PendingCast; unavailable_modes?: number[] } }
-  | { type: "AbilityModeChoice"; data: { player: PlayerId; modal: ModalChoice; source_id: ObjectId; mode_abilities: unknown[]; is_activated: boolean; ability_index?: number; ability_cost?: unknown; activation_cost_snapshot?: ActivationCostSnapshot; activation_payment_mode?: CastPaymentMode; unavailable_modes?: number[] } }
+  | { type: "ModeChoice"; data: { player: PlayerId; modal: ModalChoice; pending_cast: PendingCast; unavailable_modes?: UnavailableMode[] } }
+  | { type: "AbilityModeChoice"; data: { player: PlayerId; modal: ModalChoice; source_id: ObjectId; mode_abilities: unknown[]; is_activated: boolean; ability_index?: number; ability_cost?: unknown; activation_cost_snapshot?: ActivationCostSnapshot; activation_payment_mode?: CastPaymentMode; unavailable_modes?: UnavailableMode[] } }
   | { type: "DiscardToHandSize"; data: { player: PlayerId; count: number; cards: ObjectId[] } }
   | { type: "OptionalCostChoice"; data: { player: PlayerId; cost: AdditionalCost; times_kicked: number; origin?: string; gift_kind?: { type: string }; pending_cast: PendingCast } }
   | { type: "CostTypeChoice"; data: { player: PlayerId; choice_type: string | Record<string, unknown>; options: string[]; pending_cast: PendingCast } }
@@ -4573,7 +4596,7 @@ export type GameEvent =
   | { type: "ShortcutRepetition"; data: { controller: PlayerId; repetition: number } }
   | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number; damage_batch_id?: number } }
   /** For display: `hits` is each source's share of `amount`, one entry per source and kind; its `ended` counts the portions this shield brought to 0 (0 = the rest is reported elsewhere). `is_combat` is whether all of it was combat damage. Each is absent when unknown, as from an older host; `is_combat` also when one event covers both kinds. */
-  | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number; kind?: "Combat" | "Noncombat"; ended?: number }[]; is_combat?: boolean; damage_batch_id?: number } }
+  | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number; kind?: DamageKind; ended?: number }[]; is_combat?: boolean; damage_batch_id?: number } }
   // CR 707.10: a copy of a spell was put on the stack; it was not cast.
   | { type: "SpellCopied"; data: { card_id: CardId; controller: PlayerId; object_id: ObjectId; original_id: ObjectId } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }

@@ -2416,7 +2416,9 @@ fn mode_sequence_projection(
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
     let indices = (0..modal.mode_count)
-        .filter(|index| !unavailable_modes.contains(index))
+        .filter(|&index| {
+            !crate::types::game_state::UnavailableMode::contains_index(unavailable_modes, index)
+        })
         .collect::<Vec<_>>();
     let max = if modal.mode_pawprints.is_empty() {
         if modal.allow_repeat_modes {

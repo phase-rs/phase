@@ -26,7 +26,7 @@ use engine::types::casting_costs::{CostReductionEntry, CostReductionOutcome};
 use engine::types::format::SharedZones;
 use engine::types::game_state::{
     GameState, ManaChoice, ManaChoicePrompt, MulliganDecisionPhase, PendingMulliganAction,
-    ShardChoice, StackEntryKind, WaitingFor,
+    ShardChoice, StackEntryKind, UnavailableMode, WaitingFor,
 };
 use engine::types::interaction::{
     InteractionChoice, InteractionIntentCode, InteractionOpportunity,
@@ -1601,7 +1601,7 @@ fn build_prompt_input(
                 .into_iter()
                 .enumerate()
                 .map(|(index, label)| {
-                    if unavailable_modes.contains(&index) {
+                    if UnavailableMode::contains_index(unavailable_modes, index) {
                         format!("{label} (unavailable)")
                     } else {
                         label

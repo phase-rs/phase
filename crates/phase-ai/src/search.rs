@@ -1920,7 +1920,9 @@ fn proposer_loop_answer(
     scored.retain(|(candidate, _)| {
         PlannerServices::candidate_is_valid(state, candidate, prompt_answers)
     });
-    best_admitted(scored)
+    let answer = best_admitted(scored)?;
+    session.note_declared_loop(state, &answer);
+    Some(answer)
 }
 
 /// `candidates` with their scores, in their order, kept when the tactical gate admits them, the

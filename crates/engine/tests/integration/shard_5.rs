@@ -278,6 +278,7 @@ mod stack_bulk_token_executor;
 mod stack_copy_identity;
 mod stack_entry_declared_targets;
 mod stack_entry_node_reach;
+mod stack_exit_exile_replacement;
 mod stack_object_keyword_grants;
 mod stack_run_pause_projection;
 mod stack_session_batch_authority;
