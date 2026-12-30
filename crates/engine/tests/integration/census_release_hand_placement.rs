@@ -306,7 +306,7 @@ fn agonizing_memories_takes_all_available_cards_from_short_hands() {
         cast(&mut r, spell, P1, &hand, n);
         if n == 1 {
             assert!(r.state().waiting_for.is_forced_one_option_choice());
-            assert_eq!(issued_selections(&r), [hand.clone()]);
+            assert_eq!(issued_selections(&r), std::slice::from_ref(&hand));
         }
         finish(&mut r, spell, P1, tops, &hand, &[]);
     }
