@@ -1583,7 +1583,8 @@
       "localSaveFailed": "Nie udało się zapisać bieżącej gry."
     },
     "resumeReset": {
-      "restoreFailed": "Nie udało się przywrócić zapisanej gry: {{error}}"
+      "restoreFailed": "Nie udało się przywrócić zapisanej gry: {{error}}",
+      "saveMissing": "Ta zapisana gra nie jest już dostępna."
     },
     "notification": {
       "title": "Przeciwnik dołączył",

@@ -1583,7 +1583,8 @@
       "localSaveFailed": "Das aktuelle Spiel konnte nicht gespeichert werden."
     },
     "resumeReset": {
-      "restoreFailed": "Gespeichertes Spiel konnte nicht wiederhergestellt werden: {{error}}"
+      "restoreFailed": "Gespeichertes Spiel konnte nicht wiederhergestellt werden: {{error}}",
+      "saveMissing": "Dieses gespeicherte Spiel ist nicht mehr verfügbar."
     },
     "notification": {
       "title": "Gegner beigetreten",

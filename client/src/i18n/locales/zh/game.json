@@ -1963,7 +1963,8 @@
     },
     "passwordPrompt": "此房间需要密码：",
     "resumeReset": {
-      "restoreFailed": "无法恢复保存的游戏：{{error}}"
+      "restoreFailed": "无法恢复保存的游戏：{{error}}",
+      "saveMissing": "此游戏存档已不可用。"
     },
     "toasts": {
       "connectionFailed": "连接失败。请在设置中重试或更改服务器。",

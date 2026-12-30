@@ -1583,7 +1583,8 @@
       "localSaveFailed": "Impossible d’enregistrer la partie en cours."
     },
     "resumeReset": {
-      "restoreFailed": "Impossible de restaurer la partie enregistrée : {{error}}"
+      "restoreFailed": "Impossible de restaurer la partie enregistrée : {{error}}",
+      "saveMissing": "Cette partie enregistrée n’est plus disponible."
     },
     "notification": {
       "title": "Adversaire arrivé",

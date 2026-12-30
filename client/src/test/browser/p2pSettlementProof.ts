@@ -1,5 +1,6 @@
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { BrowserRouter, Route, Routes } from "react-router";
 import "../../i18n";
 import "../../index.css";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
@@ -19,9 +20,14 @@ import { TURN_CREDENTIALS_URL } from "../../network/connection";
 import { getPlayerId } from "../../hooks/usePlayerId";
 import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { PlayerHand } from "../../components/hand/PlayerHand";
+import { CardFoilClockProvider } from "../../components/animation/cardVfx/CardFoilOverlay";
+import { GAME_KEY_PREFIX } from "../../constants/storage";
+import { GamePage } from "../../pages/GamePage";
 import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 import { GameProvider } from "../../providers/GameProvider";
-import { loadCheckpoints, loadGame, saveCheckpoints, saveResumableGameStrict } from "../../services/gamePersistence";
+import {
+  loadActiveGame, loadCheckpoints, loadGame, loadGameStrict, saveActiveGame, saveCheckpoints, saveResumableGameStrict,
+} from "../../services/gamePersistence";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 
@@ -207,11 +213,72 @@ type GuestPreferencePoint = "guest-queued-preference" | "guest-queued-preference
 type HostExitPoint = "completion-ack-host-exit" | "completion-ack-host-exit-before-ack" | "completion-ack-host-terminate" | "completion-ack-host-exit-timeout"
   | "completion-ack-host-terminate-timeout" | "completion-ack-host-exit-local-restore" | "completion-ack-host-exit-local-busy";
 
-/** A valid, distinct local game saved by the real worker before it hosts P2P.
- * Mount the production provider at that game's existing URL, not a replacement
- * restore/clear implementation. Full control prevents automatic local passes. */
-async function prepareLocalSave(wasm: WasmAdapter) {
-  requirePremise(wasm === getSharedAdapter(), "the memory-constrained host uses the local singleton");
+Reflect.set(globalThis, "openLocalResumeProof", async (failure: "engine" | "storage") => {
+  const wasm = getSharedAdapter();
+  const gameId = localSaveGameId;
+  const { saved, checkpoints } = await seedLocalSave(wasm);
+  const otherGame = { id: "other-active-game", mode: "local", difficulty: "Medium" } as const;
+  await saveResumableGameStrict(otherGame.id, checkpoints[0]);
+  saveActiveGame(otherGame);
+  usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+
+  let expectedSave = saved;
+  const read = IDBObjectStore.prototype.get;
+  if (failure === "engine") {
+    expectedSave = structuredClone(saved);
+    Reflect.set(persistedGameStateView(expectedSave), "turn_number", "invalid saved turn");
+    await saveResumableGameStrict(gameId, expectedSave);
+  } else {
+    IDBObjectStore.prototype.get = function (this: IDBObjectStore, key) {
+      if (key === GAME_KEY_PREFIX + gameId) throw new Error("Saved game temporarily unavailable");
+      return read.call(this, key);
+    };
+  }
+
+  const initialize = wasm.initializeGame.bind(wasm);
+  let newGames = 0;
+  wasm.initializeGame = (...args) => {
+    newGames++;
+    return initialize(...args);
+  };
+
+  history.replaceState(null, "", `/game/${gameId}?mode=local`);
+  const container = document.createElement("div");
+  document.body.append(container);
+  createRoot(container).render(createElement(BrowserRouter, { useTransitions: false },
+    createElement(CardFoilClockProvider, null,
+      createElement(Routes, null,
+        createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
+        createElement(Route, { path: "/", element: createElement("h1", null, "Home") }),
+      ),
+    ),
+  ));
+
+  Reflect.set(globalThis, "localResumeProof", {
+    recover: async () => {
+      IDBObjectStore.prototype.get = read;
+      const preserved = {
+        save: JSON.stringify(await loadGameStrict(gameId)) === JSON.stringify(expectedSave),
+        checkpoints: JSON.stringify(await loadCheckpoints(gameId)) === JSON.stringify(checkpoints),
+        otherSave: JSON.stringify(await loadGameStrict(otherGame.id)) === JSON.stringify(checkpoints[0]),
+        pointer: loadActiveGame(),
+        newGames,
+        installedGame: useGameStore.getState().gameId,
+      };
+      if (failure === "engine") await saveResumableGameStrict(gameId, saved);
+      return preserved;
+    },
+    installed: () => {
+      const state = useGameStore.getState();
+      return { gameId: state.gameId, life: state.gameState?.players[0].life, newGames, pointer: loadActiveGame() };
+    },
+  });
+});
+
+const localSaveGameId = "settlement-local-save";
+
+async function seedLocalSave(wasm: WasmAdapter) {
+  const gameId = localSaveGameId;
   await wasm.initialize();
   const worker = wasm.getEngineClient();
   requirePremise(worker, "the shared-worker path is active, not main-thread fallback");
@@ -233,12 +300,19 @@ async function prepareLocalSave(wasm: WasmAdapter) {
   const checkpoint = JSON.parse(await wasm.exportPersistenceState());
   await wasm.submitAction({ type: "Debug", data: { type: "SetLife", data: { player_id: 0, life: 17 } } }, 0);
   const saved = JSON.parse(await wasm.exportPersistenceState());
-  const gameId = "settlement-local-save";
   await saveResumableGameStrict(gameId, saved);
   await saveCheckpoints(gameId, [checkpoint]);
   const checkpoints = await loadCheckpoints(gameId);
   requirePremise(checkpoints.length === 1 && await loadGame(gameId), "save and undo checkpoint exist in IndexedDB before hosting");
   await wasm.resetGameState();
+  return { saved, checkpoints, worker };
+}
+
+/** A valid, distinct local game saved by the shared worker before it hosts P2P. */
+async function prepareLocalSave(wasm: WasmAdapter) {
+  requirePremise(wasm === getSharedAdapter(), "the memory-constrained host uses the local singleton");
+  const gameId = localSaveGameId;
+  const { checkpoints, worker } = await seedLocalSave(wasm);
   let root: Root | null = null;
   const report = {
     sharedWorker: true,
@@ -264,8 +338,8 @@ async function prepareLocalSave(wasm: WasmAdapter) {
         gameId: location.pathname.split("/")[2],
         mode: "local",
         children: createElement("p", null, "Saved local game"),
-        onNoDeck: (reason) => {
-          report.error = reason ?? "";
+        onLocalResumeFailed: (reason) => {
+          report.error = reason;
           report.status = "refused";
         },
       }));

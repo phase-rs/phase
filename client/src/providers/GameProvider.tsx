@@ -910,6 +910,9 @@ export interface GameProviderProps {
    *  cEDH table — lets callers show a typed modal rather than matching by
    *  string substring on the error message. */
   onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
+  onLocalResumeFailed?: (reason: string) => void;
+  /** A retry can only restore an existing WASM save, never start a match. */
+  retryLocalResume?: boolean;
   onDraftMatchReturn?: (outcome: DraftMatchPodReturn) => void;
   children: ReactNode;
 }
@@ -938,6 +941,8 @@ export function GameProvider({
   onReady,
   onCardDataMissing,
   onNoDeck,
+  onLocalResumeFailed,
+  retryLocalResume = false,
   onDraftMatchReturn,
   children,
 }: GameProviderProps) {
@@ -957,6 +962,7 @@ export function GameProvider({
   const onReadyRef = useRef(onReady);
   const onCardDataMissingRef = useRef(onCardDataMissing);
   const onNoDeckRef = useRef(onNoDeck);
+  const onLocalResumeFailedRef = useRef(onLocalResumeFailed);
   const onDraftMatchReturnRef = useRef(onDraftMatchReturn);
   // `t` is referenced inside the game-setup effect. Keep it in a ref (like the
   // callback props above) so the effect dep array stays free of it — a language
@@ -968,6 +974,7 @@ export function GameProvider({
   onReadyRef.current = onReady;
   onCardDataMissingRef.current = onCardDataMissing;
   onNoDeckRef.current = onNoDeck;
+  onLocalResumeFailedRef.current = onLocalResumeFailed;
   onDraftMatchReturnRef.current = onDraftMatchReturn;
   tRef.current = t;
 
@@ -1055,6 +1062,7 @@ export function GameProvider({
       mode === "ai"
       && source !== "draft"
       && source !== "multiplayer"
+      && !retryLocalResume
       && firstPlayer === undefined
       && canAttemptNativeEngine(usePreferencesStore.getState().nativeEngineEnabled)
       && nativeEngineKey !== null;
@@ -2017,7 +2025,7 @@ export function GameProvider({
     // optimized code, card database, and AI worker pool) persist across game sessions.
     // On cleanup, we clear the WASM game state but keep the worker alive.
     const localSetup: LocalGameSetup = {};
-    const fresh = freshAiLaunch && mode === "ai" && source !== "draft" && consumedLaunch.current !== gameId;
+    const fresh = !retryLocalResume && freshAiLaunch && mode === "ai" && source !== "draft" && consumedLaunch.current !== gameId;
     const start = async (setup: () => Promise<void>) => {
       if (fresh) {
         // Let StrictMode retire its throwaway effect before claiming the ID.
@@ -2027,6 +2035,13 @@ export function GameProvider({
         consumedLaunch.current = gameId;
       }
       await setup();
+    };
+    const reportLocalResumeError = (error: unknown) => {
+      if (cancelled) return;
+      if (error instanceof GameDiscarded) return onNoDeckRef.current?.();
+      onLocalResumeFailedRef.current?.(error instanceof CheckpointHistoryUnavailable
+        ? tRef.current("gameProvider.toasts.turnHistoryUnavailable")
+        : error instanceof Error ? error.message : String(error));
     };
     const setupLocal = async (preparedDeckList?: DeckListPayload, verifiedSave?: PersistedGameState) => {
       if (cancelled) return;
@@ -2131,11 +2146,14 @@ export function GameProvider({
       try {
         savedState = verifiedSave ?? (fresh ? null : await loadGameStrict(gameId));
       } catch (error) {
-        if (cancelled) return;
-        reportLocalSetupError(error);
+        (soloDraft ? reportLocalSetupError : reportLocalResumeError)(error);
         return;
       }
       if (cancelled) return;
+      if (retryLocalResume && !savedState) {
+        onLocalResumeFailedRef.current?.(tRef.current("gameProvider.resumeReset.saveMissing"));
+        return;
+      }
 
       // Horde: the archenemy (Horde) seat is an AI, never the local human (who
       // is always seat 0 in solo Play-vs-AI). Remap the registry default
@@ -2227,25 +2245,14 @@ export function GameProvider({
           audioManager.setContext("battlefield");
         } catch (err) {
           if (cancelled) return;
-          if (err instanceof CheckpointHistoryUnavailable || err instanceof GameDiscarded) {
-            reportLocalSetupError(err);
-            return;
-          }
-          if (err instanceof AdapterError && err.code === AdapterErrorCode.ENGINE_OCCUPIED) {
-            // An occupied engine has not inspected the save. Keep it and its
-            // checkpoints intact so the same URL can resume after host exit.
-            onNoDeckRef.current?.(err.message);
-            return;
-          }
-          if (err instanceof AdapterError && err.code === AdapterErrorCode.RESTORE_INCOMPATIBLE) {
-            // The save is intact, but this version cannot continue it. Deleting
-            // it is the player's decision, so keep it and its checkpoints and
-            // show the engine's explanation.
-            onNoDeckRef.current?.(err.message);
+          if (err instanceof CheckpointHistoryUnavailable || err instanceof GameDiscarded
+            || (err instanceof AdapterError && (err.code === AdapterErrorCode.ENGINE_OCCUPIED
+              || err.code === AdapterErrorCode.RESTORE_INCOMPATIBLE))) {
+            reportLocalResumeError(err);
             return;
           }
           console.warn("Failed to resume saved game:", err);
-          onNoDeckRef.current?.(tRef.current("gameProvider.resumeReset.restoreFailed", {
+          onLocalResumeFailedRef.current?.(tRef.current("gameProvider.resumeReset.restoreFailed", {
             error: err instanceof Error ? err.message : String(err),
           }));
         }
@@ -2281,6 +2288,9 @@ export function GameProvider({
         return;
       }
       if (cancelled) return;
+      if (preparedDeckList) {
+        saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig, pile, launchAiSeats);
+      }
       try {
         const outcome = await initGame(
           gameId,
@@ -2417,9 +2427,7 @@ export function GameProvider({
             try {
               saved = await loadGameStrict(gameId);
             } catch (error) {
-              if (cancelled) return;
-              if (error instanceof GameDiscarded) return onNoDeckRef.current?.();
-              onNoDeckRef.current?.(error instanceof Error ? error.message : String(error));
+              reportLocalResumeError(error);
               return;
             }
           }
@@ -2691,7 +2699,6 @@ export function GameProvider({
                 : "common:engineBadge.inBrowserTooltip",
             ),
           );
-          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig, pile, launchAiSeats);
           await setupLocal(deckList);
         }
       };
@@ -2720,7 +2727,7 @@ export function GameProvider({
       audioManager.setContext("menu");
       resetLocalStore();
     };
-  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, hostBroker, roomName, source, draftId, originUrl, pile, launchDeck, launchAiSeats, freshAiLaunch]);
+  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, hostBroker, roomName, source, draftId, originUrl, pile, launchDeck, launchAiSeats, freshAiLaunch, retryLocalResume]);
 
   // Seat identities derive AFTER the setup effect above: setup re-seeds the
   // random fallback on every mount, so a derivation placed before it would

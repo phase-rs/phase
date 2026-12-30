@@ -1583,7 +1583,8 @@
       "localSaveFailed": "Impossibile salvare la partita in corso."
     },
     "resumeReset": {
-      "restoreFailed": "Impossibile ripristinare la partita salvata: {{error}}"
+      "restoreFailed": "Impossibile ripristinare la partita salvata: {{error}}",
+      "saveMissing": "Questa partita salvata non è più disponibile."
     },
     "notification": {
       "title": "Avversario unito",

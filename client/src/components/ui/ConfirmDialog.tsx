@@ -12,6 +12,7 @@ interface ConfirmDialogProps {
   confirmLabel: string;
   onConfirm: () => void;
   onCancel: () => void;
+  cancelLabel?: string;
   /** Visual emphasis for the confirm action. */
   tone?: "danger" | "primary";
   /** Optional second confirm action (e.g. import merge vs overwrite). */
@@ -40,6 +41,7 @@ export function ConfirmDialog({
   confirmLabel,
   onConfirm,
   onCancel,
+  cancelLabel,
   tone = "danger",
   secondaryConfirmLabel,
   onSecondaryConfirm,
@@ -112,7 +114,7 @@ export function ConfirmDialog({
                       onClick={onCancel}
                       className="rounded-[8px] border border-white/10 bg-slate-950/80 px-4 py-2 text-sm font-medium text-slate-100 transition hover:bg-slate-900"
                     >
-                      {t("common:actions.cancel")}
+                      {cancelLabel ?? t("common:actions.cancel")}
                     </button>
                     {secondaryConfirmLabel && onSecondaryConfirm ? (
                       <button

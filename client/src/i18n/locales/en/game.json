@@ -1627,7 +1627,8 @@
       "localSaveFailed": "Could not save the current game."
     },
     "resumeReset": {
-      "restoreFailed": "Could not restore saved game: {{error}}"
+      "restoreFailed": "Could not restore saved game: {{error}}",
+      "saveMissing": "This saved game is no longer available."
     },
     "notification": {
       "title": "Opponent joined",

@@ -209,6 +209,7 @@ import {
 import { DebugPanel } from "../components/chrome/DebugPanel.tsx";
 import { AiDecisionOverlay } from "../components/chrome/AiDecisionOverlay.tsx";
 import { GameMenu } from "../components/chrome/GameMenu.tsx";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog.tsx";
 import { ConcedeDialog } from "../components/multiplayer/ConcedeDialog.tsx";
 import { TakebackRequestDialog } from "../components/multiplayer/TakebackRequestDialog.tsx";
 import { ConnectionToast } from "../components/multiplayer/ConnectionToast.tsx";
@@ -354,7 +355,7 @@ type GamePageMode =
 const DRAFT_POD_PATH = "/draft-pod";
 
 export function GamePage() {
-  const { t } = useTranslation(["game", "multiplayer"]);
+  const { t } = useTranslation(["game", "multiplayer", "common", "menu"]);
   const navigate = useNavigate();
   const { id: gameId } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
@@ -461,6 +462,12 @@ export function GamePage() {
   const isOnlineMode = mode === "online" || mode === "spectate";
 
   const [showCardDataMissing, setShowCardDataMissing] = useState(false);
+  const [resumeAttempt, setResumeAttempt] = useState<{
+    routeKey: string;
+    retry: boolean;
+    error: string | null;
+  } | null>(null);
+  const currentResume = resumeAttempt?.routeKey === location.key ? resumeAttempt : null;
 
   // cEDH bracket-violation blocking modal: set when the engine rejects a game
   // init because one or more decks are not declared cEDH at a cEDH table.
@@ -914,7 +921,7 @@ export function GamePage() {
         setBracketViolationError(reason);
         return;
       }
-      navigate("/setup", { replace: true, state: { setupError: reason } });
+      navigate("/setup", { state: { setupError: reason } });
       return;
     }
     navigate("/");
@@ -939,6 +946,22 @@ export function GamePage() {
 
   if (!gameId) return null;
 
+  if (currentResume?.error != null) {
+    return (
+      <ConfirmDialog
+        open
+        title={t("common:errorBoundary.heading")}
+        message={currentResume.error}
+        confirmLabel={t("multiplayer:connectionToast.retry")}
+        onConfirm={() => setResumeAttempt({ routeKey: location.key, retry: true, error: null })}
+        cancelLabel={t("menu:nav.home")}
+        onCancel={() => navigate("/")}
+        tone="primary"
+      />
+    );
+  }
+
+  const retryLocalResume = currentResume?.retry ?? false;
   return (
     <GameProvider
       gameId={gameId}
@@ -968,6 +991,8 @@ export function GamePage() {
       }
       onCardDataMissing={handleCardDataMissing}
       onNoDeck={handleNoDeck}
+      retryLocalResume={retryLocalResume}
+      onLocalResumeFailed={(error) => setResumeAttempt({ routeKey: location.key, retry: retryLocalResume, error })}
       onDraftMatchReturn={({ cleanup, destinationVisit }) => navigate(DRAFT_POD_PATH, {
         state: { draftRoomCleanup: cleanup, draftDestinationVisit: destinationVisit },
       })}

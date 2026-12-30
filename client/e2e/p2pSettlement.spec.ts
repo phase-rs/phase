@@ -37,6 +37,44 @@ const cardDatabase = {
   },
 };
 
+for (const failure of ["engine", "storage"] as const) {
+  test(`local resume keeps its address and retries the newest save after ${failure} refusal`, async ({ page }) => {
+    await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+    await page.goto("http://127.0.0.1:4174/p2p-settlement-proof.html");
+    await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
+    await page.evaluate(async (kind) => {
+      await Reflect.get(globalThis, "openLocalResumeProof")(kind);
+    }, failure);
+
+    const dialog = page.getByRole("alertdialog");
+    const gameUrl = /\/game\/settlement-local-save\?mode=local$/;
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAccessibleDescription(failure === "engine"
+      ? /Failed to deserialize GameState:.*invalid saved turn/
+      : "Saved game temporarily unavailable");
+    await expect(page).toHaveURL(gameUrl);
+
+    if (failure === "engine") {
+      await dialog.getByRole("button", { name: "Home" }).click();
+      await expect(page).toHaveURL("http://127.0.0.1:4174/");
+      await page.goBack();
+      await expect(page).toHaveURL(gameUrl);
+      await expect(dialog).toBeVisible();
+    }
+
+    const pointer = { id: "other-active-game", mode: "local", difficulty: "Medium" };
+    expect(await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").recover())).toEqual({
+      save: true, checkpoints: true, otherSave: true, pointer, newGames: 0, installedGame: null,
+    });
+    await dialog.getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, "localResumeProof").installed())).toEqual({
+      gameId: "settlement-local-save", life: 17, newGames: 0, pointer,
+    });
+    await expect(page).toHaveURL(gameUrl);
+    await expect(dialog).not.toBeVisible();
+  });
+}
+
 type SettlementReport = {
   oracleText: string;
   before: { life: number; stack: number; waiting: unknown };

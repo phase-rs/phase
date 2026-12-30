@@ -1583,7 +1583,8 @@
       "localSaveFailed": "Não foi possível salvar a partida atual."
     },
     "resumeReset": {
-      "restoreFailed": "Não foi possível restaurar o jogo salvo: {{error}}"
+      "restoreFailed": "Não foi possível restaurar o jogo salvo: {{error}}",
+      "saveMissing": "Este jogo salvo não está mais disponível."
     },
     "notification": {
       "title": "Oponente entrou",

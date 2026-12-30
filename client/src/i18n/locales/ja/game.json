@@ -1627,7 +1627,8 @@
       "localSaveFailed": "現在のゲームを保存できませんでした。"
     },
     "resumeReset": {
-      "restoreFailed": "保存したゲームを復元できませんでした：{{error}}"
+      "restoreFailed": "保存したゲームを復元できませんでした：{{error}}",
+      "saveMissing": "この保存済みゲームは利用できなくなりました。"
     },
     "notification": {
       "title": "対戦相手が参加しました",
