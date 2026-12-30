@@ -501,7 +501,11 @@ fn cascade_cast_of_choose_up_to_with_no_choosable_mode_casts_with_no_modes() {
             WaitingFor::ModeChoice { pending_cast, modal, unavailable_modes, .. }
                 if pending_cast.object_id == call
                     && modal.min_choices == 0
-                    && (0..modal.mode_count).all(|mode| unavailable_modes.contains(&mode))
+                    && (0..modal.mode_count).all(|mode| {
+                        unavailable_modes.contains(
+                            &engine::types::game_state::UnavailableMode::no_legal_target(mode),
+                        )
+                    })
         ),
         "the cascade cast reaches mode choice with every mode unavailable; \
          waiting_for = {:?}, Call Damage Control zone = {:?}",
@@ -625,7 +629,11 @@ fn directly_submitted_cast_with_a_legal_mode_reaches_mode_choice_and_resolves() 
     assert!(
         matches!(
             &runner.state().waiting_for,
-            WaitingFor::ModeChoice { unavailable_modes, .. } if !unavailable_modes.contains(&0)
+            WaitingFor::ModeChoice { unavailable_modes, .. }
+                if !engine::types::game_state::UnavailableMode::contains_index(
+                    unavailable_modes,
+                    0
+                )
         ),
         "the damage mode is choosable; waiting_for = {:?}",
         runner.state().waiting_for

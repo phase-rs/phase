@@ -75,7 +75,7 @@ const RAT: usize = 2;
 struct ModePrompt {
     player: PlayerId,
     source_id: ObjectId,
-    unavailable: Vec<usize>,
+    unavailable: Vec<engine::types::game_state::UnavailableMode>,
 }
 
 /// Drive the engine from its current wait until the stack is empty, answering
@@ -275,7 +275,9 @@ fn gandalf_mode_stays_unavailable_without_zone_change() {
     );
     assert_eq!(
         prompt.unavailable,
-        vec![DAMAGE_MODE],
+        vec![engine::types::game_state::UnavailableMode::already_chosen(
+            DAMAGE_MODE
+        )],
         "CR 700.2: the same object cannot choose the damage mode twice"
     );
     assert!(
@@ -411,7 +413,9 @@ fn gandalf_mode_history_survives_control_change() {
         vec![ModePrompt {
             player: P1,
             source_id: gandalf,
-            unavailable: vec![DAMAGE_MODE],
+            unavailable: vec![engine::types::game_state::UnavailableMode::already_chosen(
+                DAMAGE_MODE
+            )],
         }],
         "CR 700.2: the same object keeps its history under a new controller"
     );
@@ -524,8 +528,11 @@ fn sacrifice_fodder(k: &mut Genku, picks: &[usize]) {
         let fodder = k.fodder[i];
         activate(&mut k.runner, fodder);
         let prompts = drive(&mut k.runner, None, |_| Some(vec![mode]));
-        let mut expected: Vec<usize> = picks[..i].to_vec();
-        expected.sort_unstable();
+        let mut expected: Vec<engine::types::game_state::UnavailableMode> = picks[..i]
+            .iter()
+            .map(|&idx| engine::types::game_state::UnavailableMode::already_chosen(idx))
+            .collect();
+        engine::types::game_state::UnavailableMode::normalize(&mut expected);
         assert_eq!(
             prompts,
             vec![ModePrompt {
@@ -544,7 +551,9 @@ fn wipe(k: &mut Genku) -> Vec<ModePrompt> {
     cast(&mut k.runner, wipe);
     let prompts = drive(&mut k.runner, None, |prompt| {
         Some(vec![(0..3)
-            .find(|m| !prompt.unavailable.contains(m))
+            .find(|&m| {
+                !engine::types::game_state::UnavailableMode::contains_index(&prompt.unavailable, m)
+            })
             .expect("a prompt always offers an available mode")])
     });
     assert_eq!(
@@ -655,12 +664,17 @@ fn genku_lookback_triggers_keep_departed_history() {
             ModePrompt {
                 player: P0,
                 source_id: genku,
-                unavailable: vec![FOX],
+                unavailable: vec![engine::types::game_state::UnavailableMode::already_chosen(
+                    FOX
+                )],
             },
             ModePrompt {
                 player: P0,
                 source_id: genku,
-                unavailable: vec![FOX, MOONFOLK],
+                unavailable: vec![
+                    engine::types::game_state::UnavailableMode::already_chosen(FOX),
+                    engine::types::game_state::UnavailableMode::already_chosen(MOONFOLK),
+                ],
             },
         ],
         "CR 603.10a: the departed Genku's turn history carries into its look-back triggers"
@@ -753,7 +767,10 @@ fn genku_second_lookback_trigger_is_removed_after_last_mode() {
         vec![ModePrompt {
             player: P0,
             source_id: k.genku,
-            unavailable: vec![FOX, MOONFOLK],
+            unavailable: vec![
+                engine::types::game_state::UnavailableMode::already_chosen(FOX),
+                engine::types::game_state::UnavailableMode::already_chosen(MOONFOLK),
+            ],
         }],
         "exactly one look-back trigger can choose a mode"
     );
@@ -812,7 +829,9 @@ fn genku_flicker_old_trigger_uses_departed_history_while_returned_genku_is_fresh
         vec![ModePrompt {
             player: P0,
             source_id: genku,
-            unavailable: vec![FOX],
+            unavailable: vec![engine::types::game_state::UnavailableMode::already_chosen(
+                FOX
+            )],
         }],
         "CR 603.10a: the departed Genku's trigger still excludes the mode it chose"
     );

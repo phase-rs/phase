@@ -2339,6 +2339,7 @@ fn legacy_duration(x: &Duration) -> bool {
         | Duration::Permanent
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilNextStepOf { .. } => false,
     }
@@ -3401,8 +3402,8 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::TargetOnly { target }
         | Effect::Suspect { target, .. }
         | Effect::Unsuspect { target, .. }
-        | Effect::PhaseOut { target }
-        | Effect::PhaseIn { target }
+        | Effect::PhaseOut { target, .. }
+        | Effect::PhaseIn { target, .. }
         // Both scopes' `target` (announced or population filter) can carry a tag;
         // `scope` itself is a tag-free enum.
         | Effect::BecomePrepared { target, .. }
@@ -5305,9 +5306,10 @@ fn rw_duration(x: &Duration) -> RwProfile {
         // module has no read/write walker for (delayed-trigger conditions are
         // not walked either).
         | Duration::UntilEvent { .. }
-        // CR 611.2a + CR 500.7: a turn identity, not player scope or
-        // condition — reads the global `current_extra_turn`, neither
-        // member-bound nor event-live.
+        // CR 611.2a + CR 500.7 + CR 500.8: a turn or combat identity, not
+        // player scope or condition — reads the global `current_extra_turn`
+        // or `current_added_combat`, neither member-bound nor event-live.
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::Permanent => RwProfile::empty(),
         Duration::UntilNextTurnOf { player, .. }
@@ -6181,6 +6183,7 @@ fn rw_effect(
             (p, None)
         }
         Effect::SearchLibrary {
+            zone_selection: _,
             source_zones: _,
             filter: _,
             count,
@@ -6382,7 +6385,7 @@ fn rw_effect(
             p.merge(rw_target_filter(partner_filter));
             (p, None)
         }
-        Effect::PhaseOut { target } => obj_membership_scope(target, chain_root),
+        Effect::PhaseOut { target, scope: _ } => obj_membership_scope(target, chain_root),
         Effect::MadnessCast { cost: _ } => {
             let mut p = ext_write(StateKind::SetMembership);
             p.writes_external.set(StateKind::StackShape);
@@ -11910,6 +11913,7 @@ mod tests {
     }
     fn search_own() -> Effect {
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: creature(),
             count: qfix(1),

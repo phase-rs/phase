@@ -10,10 +10,10 @@ use crate::game::functioning_abilities::{game_active_statics, static_kind_presen
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastingPermission, ChoiceType, ChosenAttribute, CoinFlipRun,
-    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageInstructionResult,
-    DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
-    DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
-    EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
+    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageBatchSplit,
+    DamageInstructionResult, DamageModification, DamagePortionGate, DamageRedirectTarget,
+    DamageTargetFilter, DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect,
+    EffectScope, EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
     PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
     PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
     RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
@@ -166,6 +166,9 @@ const GRANTED_DREDGE_INDEX: u64 = u64::MAX - 9;
 /// the latched rider in `GameObject::cast_permission_enter_tapped` until it
 /// leaves the stack.
 const CAST_PERMISSION_ENTER_TAPPED_INDEX: u64 = u64::MAX - 11;
+/// CR 616.1: candidate id for [`super::stack::stack_exit_exile_applies`], keyed on
+/// the spell leaving the stack.
+const STACK_EXIT_EXILE_INDEX: u64 = u64::MAX - 12;
 
 /// CR 109.4 + CR 108.4a: Cards outside the battlefield/stack have no
 /// controller; if an effect asks for a card's controller, use its owner
@@ -354,6 +357,49 @@ fn finality_counter_replacement_id(object_id: ObjectId) -> ReplacementId {
 
 fn is_finality_counter_replacement(rid: ReplacementId) -> bool {
     rid.index == FINALITY_COUNTER_INDEX
+}
+
+fn stack_exit_exile_replacement_id(object_id: ObjectId) -> ReplacementId {
+    ReplacementId {
+        source: object_id,
+        index: STACK_EXIT_EXILE_INDEX,
+    }
+}
+
+pub(super) fn is_stack_exit_exile_replacement(rid: ReplacementId) -> bool {
+    rid.index == STACK_EXIT_EXILE_INDEX
+}
+
+pub(super) fn pending_has_stack_exit_replacement(state: &GameState) -> bool {
+    let has_stack_exit_replacement = |pending: &PendingReplacement| {
+        pending
+            .candidates
+            .iter()
+            .copied()
+            .any(is_stack_exit_exile_replacement)
+    };
+    matches!(
+        state.waiting_for,
+        WaitingFor::ReplacementChoice { .. } | WaitingFor::ReplacementDecisionOrder { .. }
+    ) && (state
+        .pending_replacement
+        .as_ref()
+        .is_some_and(has_stack_exit_replacement)
+        || state
+            .active_batch_delivery()
+            .or_else(|| {
+                state
+                    .resolution_stack
+                    .batch_delivery_below_ready_post_replacement()
+            })
+            .and_then(|owner| owner.staged.as_ref())
+            .is_some_and(|staged| {
+                staged
+                    .members
+                    .iter()
+                    .filter_map(|member| member.held_decision.as_deref())
+                    .any(|decision| has_stack_exit_replacement(&decision.pending))
+            }))
 }
 
 fn commander_hand_or_library_return_replacement_id(object_id: ObjectId) -> ReplacementId {
@@ -2499,7 +2545,7 @@ fn replacement_choice_label_for_rid(state: &GameState, rid: ReplacementId) -> St
             GrantedEtbKeyword::Bloodthirst => "Bloodthirst: enter with +1/+1 counters".to_string(),
         };
     }
-    if is_finality_counter_replacement(rid) {
+    if is_finality_counter_replacement(rid) || is_stack_exit_exile_replacement(rid) {
         return "Exile it instead".to_string();
     }
     // CR 614.1d: the cast-this-way rider ("that artifact enters tapped").
@@ -4432,6 +4478,13 @@ fn redirect_damage_event(
             let share = damage_amount.min(n);
             let child = split_redirect(&mut original, destination, share);
             debit_redirect(state, rid, recipient, lifetime, n, share);
+            // CR 614.9: moving the whole hit changes only its recipient.
+            // Record a residual now, even if a later shield prevents it.
+            if share < damage_amount {
+                if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                    ledger.damage_partition = DamageBatchSplit::Split;
+                }
+            }
             if let Some(portions) = state
                 .damage_batch_ledger
                 .as_mut()
@@ -5306,6 +5359,7 @@ fn with_settled_damage_guards<T>(
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
     let result = body(state);
@@ -5961,6 +6015,39 @@ fn apply_finality_counter_replacement(
                         .get(&CounterType::Finality)
                         .is_some_and(|count| *count > 0)
             })
+        {
+            *to = Zone::Exile;
+            *library_placement = None;
+            applied.insert(AppliedReplacementKey::object(rid.source, rid.index));
+            events.push(GameEvent::ReplacementApplied {
+                source_id: rid.source,
+                event_type: ReplacementEvent::Moved.to_string(),
+            });
+        }
+    }
+    Ok(event)
+}
+
+/// CR 614.5 + CR 614.6: deliver the modified move once. CR 701.24c: a
+/// library shuffle still happens when the card moves elsewhere.
+#[allow(clippy::result_large_err)]
+fn apply_stack_exit_exile_replacement(
+    state: &GameState,
+    mut event: ProposedEvent,
+    rid: ReplacementId,
+    events: &mut Vec<GameEvent>,
+) -> Result<ProposedEvent, ApplyResult> {
+    if let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        library_placement,
+        applied,
+        ..
+    } = &mut event
+    {
+        if *object_id == rid.source
+            && super::stack::stack_exit_exile_applies(state, *object_id, *to)
         {
             *to = Zone::Exile;
             *library_placement = None;
@@ -10343,6 +10430,12 @@ fn commit_redirect_with_credit(
     for (index, share, applied, depth) in residuals {
         let residual = &mut legs[index];
         residual.amount -= share;
+        // CR 614.9: a single whole transfer keeps one unambiguous origin.
+        if residual.amount > 0 || lineage.len() > 1 {
+            if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                ledger.damage_partition = DamageBatchSplit::Split;
+            }
+        }
         residual.applied = applied;
         residual.depth = depth;
         residual.candidates.clear();
@@ -15891,6 +15984,21 @@ fn find_applicable_replacements_for_batch(
         }
     }
 
+    if let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        ..
+    } = event
+    {
+        let rid = stack_exit_exile_replacement_id(*object_id);
+        if !event.already_applied(&rid)
+            && super::stack::stack_exit_exile_applies(state, *object_id, *to)
+        {
+            candidates.push(rid);
+        }
+    }
+
     // CR 614.1d + CR 607.1c + CR 616.1: a spell cast through a graveyard
     // permission with an enters-tapped rider (Edgar, Master Machinist) carries
     // that rider until it leaves the stack. As it resolves onto the battlefield,
@@ -18306,6 +18414,13 @@ fn rule_derived_candidate_executes(
             pending_combat_phase_skip_position(rid) < state.pending_combat_phase_skips.len(),
         );
     }
+    if is_stack_exit_exile_replacement(rid) {
+        return Some(matches!(
+            proposed,
+            ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+                if *object_id == rid.source && super::stack::stack_exit_exile_applies(state, *object_id, *to)
+        ));
+    }
     // CR 614.1d: a parked rider still executes while its spell is on the
     // stack carrying it (the spell hasn't moved; the event is only parked).
     if is_cast_permission_enter_tapped_replacement(rid) {
@@ -18444,6 +18559,10 @@ fn apply_replacement_with(
 
     if is_finality_counter_replacement(rid) {
         return apply_finality_counter_replacement(state, proposed, rid, events);
+    }
+
+    if is_stack_exit_exile_replacement(rid) {
+        return apply_stack_exit_exile_replacement(state, proposed, rid, events);
     }
 
     if is_umbra_armor_replacement(rid) {
@@ -21232,6 +21351,28 @@ fn token_batch_outcomes_equal(
     right.iter().all(|batch| batch.count == 0)
 }
 
+fn is_bare_exile_redirect(state: &GameState, rid: ReplacementId) -> bool {
+    replacement_definition_for_id(state, rid).is_some_and(|definition| {
+        definition.mode == ReplacementMode::Mandatory
+            && definition.runtime_execute.is_none()
+            && definition.shield_kind == ShieldKind::None
+            && definition.execute.as_deref().is_some_and(|execute| {
+                execute.sub_ability.is_none()
+                    && matches!(
+                        execute.effect.as_ref(),
+                        Effect::ChangeZone {
+                            destination: Zone::Exile,
+                            enter_with_counters,
+                            conditional_enter_with_counters,
+                            face_down_profile: None,
+                            ..
+                        } if enter_with_counters.is_empty() && conditional_enter_with_counters.is_empty()
+                    )
+            })
+            && !super::exile_links::source_is_linked_exile_consumer(state, rid.source)
+    })
+}
+
 pub(crate) fn replacement_ordering_is_material(
     state: &GameState,
     candidates: &[ReplacementId],
@@ -21249,6 +21390,19 @@ pub(crate) fn replacement_ordering_is_material(
             let owner = view.affected_player(state);
             token_replacement_ordering_is_material(state, candidates, proposed, owner, registry, 0)
         });
+    }
+    // Skip displaying a choice when the stack-exit rule and every other
+    // redirect deliver the same exile move.
+    if candidates
+        .iter()
+        .copied()
+        .any(is_stack_exit_exile_replacement)
+        && candidates
+            .iter()
+            .copied()
+            .all(|rid| is_stack_exit_exile_replacement(rid) || is_bare_exile_redirect(state, rid))
+    {
+        return false;
     }
     let mut seen_writes: Vec<(EventField, CommuteClass)> = Vec::new();
     for rid in candidates {
@@ -21580,7 +21734,7 @@ fn candidate_materiality(
     // unconditional zone-redirect shape, exactly like the shield-counter destroy,
     // umbra armor, and stored ChangeZone (Rest in Peace) redirects. Two co-firing
     // zone redirects on one event force the CR 616.1e player ordering choice.
-    if is_finality_counter_replacement(rid) {
+    if is_finality_counter_replacement(rid) || is_stack_exit_exile_replacement(rid) {
         return CandidateMateriality::Unconditional;
     }
 
@@ -24484,6 +24638,7 @@ fn run_combat_damage_pass(
             combat_may_coalesce_prevention_riders,
             damage_instruction_result: None,
             split_portions: Some(Vec::new()),
+            damage_partition: pass.split,
             joined_damage_run: None,
         }));
     // AppliedReplacementKey is registry-index based, exactly as combat_prevention_tally's keys are.
@@ -24934,6 +25089,7 @@ fn run_combat_damage_pass(
     pass.tally = state.combat_prevention_tally.take().unwrap_or_default();
     state.combat_prevention_tally = restore_tally;
     if let Some(ledger) = state.damage_batch_ledger.take() {
+        pass.split = ledger.damage_partition;
         pass.one_shot_applications = ledger.applications;
         pass.settled_guards = ledger.settled_guards;
         pass.unpreventable_damage_riders = ledger.unpreventable_combat_riders.unwrap_or_default();
@@ -25493,6 +25649,8 @@ fn repropose_combat_damage_leg(
 #[derive(Debug, Default)]
 pub(crate) struct CombatDamageReplacementPass {
     pub(crate) redirect: Option<Box<DamageConsult>>,
+    /// Delivery can't name individual portions from an allocation.
+    pub(crate) split: DamageBatchSplit,
     pub(crate) entries: Vec<crate::types::game_state::PendingCombatDamageEntry>,
     pub(crate) resolved: Vec<PendingCombatLegProgress>,
     pub(crate) tally: CombatPreventionTally,
@@ -28025,9 +28183,12 @@ mod tests {
                 },
             ),
         ];
-        let CombatDamageBatch::Complete(events) =
-            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
-        else {
+        let CombatDamageBatch::Complete(events) = apply_combat_damage(
+            &mut state,
+            &assignments,
+            CombatDamageSubStep::Regular,
+            crate::game::game_record::DamageAttribution::Unnamed,
+        ) else {
             panic!("the simultaneous damage batch must complete");
         };
         assert_eq!(state.objects[&shielded].damage_marked(Reader::Outside), 0);
@@ -32642,6 +32803,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
 
@@ -32717,6 +32879,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
         assert!(consumed_replacement_applies_in_combat_batch(
