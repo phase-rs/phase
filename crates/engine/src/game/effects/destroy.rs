@@ -344,7 +344,9 @@ pub(super) fn destroyed_targets(state: &GameState, ability: &ResolvedAbility) ->
         Effect::Destroy { target, .. } => Some(target),
         _ => None,
     };
-    if matches!(target_filter, Some(TargetFilter::SelfRef)) && ability.targets.is_empty() {
+    // CR 700.7 + CR 608.2c: "destroy this" names the source. Any object target here came
+    // from an earlier instruction (Loyal Sentry).
+    if matches!(target_filter, Some(TargetFilter::SelfRef)) {
         return ability
             .self_ref_binding(state)
             .map(TargetRef::Object)
@@ -352,9 +354,7 @@ pub(super) fn destroyed_targets(state: &GameState, ability: &ResolvedAbility) ->
             .collect();
     }
     // CR 400.7 + CR 603.7c: a delayed destroy's pinned referent that became a
-    // new object is dropped. The SelfRef fallback above still reads the RAW
-    // `ability.targets`, so dropping every element here cannot re-bind the
-    // destroy to the source.
+    // new object is dropped.
     //
     // CR 603.2 + CR 608.2k: an untargeted object anaphor on a triggered ability
     // ("whenever ... is dealt damage, destroy IT") names an object carried by the

@@ -2696,6 +2696,11 @@ pub(super) fn parse_targeted_action_ast(
         // share the exclusion across both legs.
         if matches!(count_word, CountWord::SourceExclusion) {
             add_another_to_filter_recursive(&mut target);
+            // CR 608.2c: a source that is never a permanent is not one of them, so "another"
+            // excludes the object the chain targeted (Hotel of Fears).
+            if ctx.source_is_never_a_permanent() && ctx.chain_declared_object_target.is_some() {
+                exclude_parent_target_from_others(&mut target);
+            }
         }
         // CR 301.5a + CR 701.21a: "sacrifice an Equipment attached to ~" names a population,
         // not every Equipment you control (Outfitted Jouster; Three Dog, Galaxy News DJ).
