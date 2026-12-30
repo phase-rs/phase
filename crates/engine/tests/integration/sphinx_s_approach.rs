@@ -715,6 +715,58 @@ fn cast_borrowed_to_optional(runner: &mut GameRunner, spell: ObjectId) {
     panic!("the borrowed spell did not reach its optional prompt");
 }
 
+/// CR 800.4f: P1 takes P0's Sphinx's Approach with Commandeer, accepts, and leaves while
+/// choosing the four copies. Nothing is paid, so the spell isn't exiled either, and P0, who
+/// controls it again, gets no search.
+#[test]
+fn a_thief_leaving_at_the_card_choice_pays_nothing() {
+    const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this \
+spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. \
+(If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your \
+control.)";
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in (0..3).map(PlayerId) {
+        for index in 0..6 {
+            scenario.add_card_to_library_top(player, &format!("Deep {index}"));
+        }
+    }
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Sphinx's Approach", true, SPHINX_APPROACH)
+        .id();
+    let theft = scenario
+        .add_spell_to_hand_from_oracle(P1, "Commandeer", true, COMMANDEER)
+        .id();
+    for _ in 0..5 {
+        scenario.add_spell_to_graveyard(P1, "Sphinx's Approach", true);
+    }
+    let mut runner = scenario.build();
+    runner.cast(spell).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(theft).target_object(spell).commit();
+    runner.resolve_top();
+    // Commandeer's "you may choose new targets".
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    assert_eq!(runner.state().objects[&spell].controller, P1);
+    runner.resolve_top();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::EffectZoneChoice { player: P1, cards, count: 4, .. } if cards.len() == 5
+    ));
+
+    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert_priority(&runner);
+    assert_eq!(zone(&runner, spell), Zone::Graveyard);
+    assert!(runner.state().players[P0.0 as usize]
+        .graveyard
+        .contains(&spell));
+}
+
 /// CR 800.4a + CR 118.12: the closing regression for the borrowed-spell case.
 /// P0 casts P1's Sphinx's Approach with Gonti. At the "you may" offer, P1 (the
 /// spell's owner) concedes through the production action; CR 800.4a removes the

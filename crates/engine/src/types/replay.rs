@@ -139,7 +139,9 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// conservatively rejects casts from another player's graveyard or library.
 /// Version 24 adds player votes and starts secret votes in APNAP order.
 /// Earlier recordings stop at a player vote or a secret vote whose first
-/// voter changed from the controller to the active player.
+/// voter changed from the controller to the active player. Version 24 also goes
+/// on with a resolution when the player choosing an exact number of cards to
+/// move leaves the game (CR 800.4a); earlier recordings stop at that concession.
 pub const REPLAY_FORMAT_VERSION: u32 = PLAYER_VOTE_FORMAT_VERSION;
 
 pub const PLAYER_VOTE_FORMAT_VERSION: u32 = 24;

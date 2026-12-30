@@ -464,6 +464,7 @@ impl ReplayPlayer {
                 .filter(|_| divides_among_cast_targets(&state))
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
+            reject_pre_departed_exact_choice(self.log.format_version, &state, recorded)?;
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
@@ -710,6 +711,41 @@ fn reject_incompatible_vote_prompt(
         index,
         message: format!(
             "recording predates replay format version {PLAYER_VOTE_FORMAT_VERSION}: {reason}"
+        ),
+    })
+}
+
+/// CR 800.4a + CR 117.2e: earlier formats gave a player priority when the chooser of an
+/// exact number of cards to move left, instead of going on with the instruction. The
+/// concession replays from the current format on.
+fn reject_pre_departed_exact_choice(
+    version: Option<u32>,
+    before: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    let (
+        GameAction::Concede { player_id },
+        WaitingFor::EffectZoneChoice {
+            player,
+            up_to: false,
+            effect_kind: EffectKind::ChangeZone,
+            is_cost_payment: false,
+            ..
+        },
+    ) = (&recorded.action, &before.waiting_for)
+    else {
+        return Ok(());
+    };
+    if version.is_none_or(|v| v >= PLAYER_VOTE_FORMAT_VERSION)
+        || !living_loss_departure_seats(before, *player_id).any(|seat| seat == *player)
+    {
+        return Ok(());
+    }
+    Err(ReplayError::Desync {
+        index: recorded.seq,
+        message: format!(
+            "recording predates replay format version {PLAYER_VOTE_FORMAT_VERSION}: a player \
+             left while choosing cards to move, and the resolution now goes on (CR 800.4a)"
         ),
     })
 }
@@ -4920,6 +4956,52 @@ mod tests {
                 } else {
                     assert_refused_at_version(&mut old, PLAYER_VOTE_FORMAT_VERSION);
                 }
+            }
+        }
+    }
+
+    /// Show and Tell: P1 accepts, then leaves with two lands to choose from.
+    #[test]
+    fn a_concession_at_an_exact_card_choice_is_refused_in_an_older_recording() {
+        let mut scenario = GameScenario::new_n_player(3, 5);
+        scenario.at_phase(Phase::PreCombatMain);
+        for seat in [0, 1, 2].map(PlayerId) {
+            scenario.add_land_to_hand(seat, "Forest");
+            scenario.add_land_to_hand(seat, "Plains");
+        }
+        let spell = scenario.add_spell_to_hand_from_oracle(PlayerId(0), "Show and Tell", false, "Each player may put an artifact, creature, enchantment, or land card from their hand onto the battlefield.").id();
+        let mut runner = scenario.build();
+        runner.cast(spell).commit();
+        while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        for accept in [false, true] {
+            runner
+                .act(GameAction::DecideOptionalEffect { accept })
+                .unwrap();
+        }
+        let chooser = PlayerId(1);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::EffectZoneChoice { player, up_to: false, .. } if player == chooser
+        ));
+        let concede = |player_id| (player_id, GameAction::Concede { player_id });
+        for (steps, refused) in [([concede(chooser)], true), ([concede(PlayerId(2))], false)] {
+            let (live, log) = record_steps(runner.state(), &steps);
+            let replayed = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION);
+            assert_eq!(replayed.unwrap(), live);
+            let older = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION - 1);
+            if refused {
+                assert!(matches!(
+                    live.waiting_for,
+                    WaitingFor::OptionalEffectChoice {
+                        player: PlayerId(2),
+                        ..
+                    }
+                ));
+                assert!(matches!(older, Err(ReplayError::Desync { index: 0, .. })));
+            } else {
+                assert_eq!(older.unwrap(), live);
             }
         }
     }
