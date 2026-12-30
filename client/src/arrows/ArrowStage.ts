@@ -261,12 +261,9 @@ export class ArrowStage {
       if (line && line.born !== null) {
         Object.assign(heir, { bow: line.bow, strength: line.strength, inherits: true });
       }
-      // A moved block has a different key. Don't also fade its old line.
-      for (const [key, old] of this.arrows) {
-        if (old !== line && !(old.leaving && old.relation.tone === "block"
-          && old.relation.source === heir.relation.source)) continue;
-        old.drawing.group.remove();
-        this.arrows.delete(key);
+      if (line) {
+        line.drawing.group.remove();
+        this.arrows.delete(line.relation.key);
       }
       return;
     }

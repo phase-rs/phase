@@ -35,7 +35,7 @@ function primaryLifted(e: PointerEvent): boolean {
 }
 
 /** Drop the click that the lift of press `pointerId` causes, however late the lift is. */
-function dropClickOf(pointerId: number, alreadyLifted: boolean) {
+function dropClickOf(pointerId: number, alreadyLifted: boolean, onLift?: (event: PointerEvent) => void) {
   let timer: number | undefined;
   let lastLiftWasOurs = false;
   const stop = () => {
@@ -62,7 +62,10 @@ function dropClickOf(pointerId: number, alreadyLifted: boolean) {
   };
   const lift = (e: PointerEvent) => {
     if (e.pointerId === pointerId) {
-      if (timer === undefined && primaryLifted(e)) arm();
+      if (timer === undefined && primaryLifted(e)) {
+        arm();
+        onLift?.(e);
+      }
     } else if (e.type === "pointerup") {
       lastLiftWasOurs = false;
     }
@@ -117,7 +120,9 @@ export function startAimGesture(press: AimPress, gesture: AimGesture): (() => vo
     if (sharesPress && owner !== null) {
       useUiStore.getState().dismissPreview();
       // A pointer the browser took away sends no click.
-      if (end !== "lost") dropClickOf(pointerId, end !== "cancelled");
+      if (end !== "lost") dropClickOf(pointerId, end !== "cancelled", claimed === null ? undefined : (lift) => {
+        if (fresh()) gesture.resumeHover?.(lift);
+      });
     }
     if (end !== "dropped" || !sharesPress) gesture.show(null);
   };
@@ -220,7 +225,7 @@ export function startAimGesture(press: AimPress, gesture: AimGesture): (() => vo
       if (e.key !== "Escape" || (sharesPress && owner === null)) return;
       claimed = code;
       window.addEventListener("keyup", keyUp, true);
-      end("cancelled", pointer);
+      cancel();
     }
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -244,7 +249,8 @@ export function startAimGesture(press: AimPress, gesture: AimGesture): (() => vo
   const unsubscribeGame = useGameStore.subscribe(recheckOnStoreChange);
   const unsubscribeUi = useUiStore.subscribe(recheckOnStoreChange);
   const unsubscribeSeat = sharesPress ? useMultiplayerStore.subscribe((next, prev) => {
-    if (next.activePlayerId !== prev.activePlayerId || next.isSpectator !== prev.isSpectator) recheckOnStoreChange();
+    if (next.actionPending !== prev.actionPending || next.activePlayerId !== prev.activePlayerId
+      || next.isSpectator !== prev.isSpectator) recheckOnStoreChange();
   }) : undefined;
   window.addEventListener("pointermove", move, { capture: true, passive: false });
   window.addEventListener("pointerup", up, true);

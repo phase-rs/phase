@@ -3,6 +3,7 @@ import { create } from "zustand";
 import type { ObjectId } from "../adapter/types.ts";
 import { blockKey } from "../arrows/arrowRelations.ts";
 import { OWNS_TAP_ATTRIBUTE } from "../hooks/useLongPress.ts";
+import { useMultiplayerStore } from "../stores/multiplayerStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import type { AimPoint } from "./aimGesture.ts";
 import { aimBlock, blockAimTargets, isLiveBlockOffer } from "./choiceDraft.ts";
@@ -17,7 +18,7 @@ export const useBoardAimStore = create<{ aim: BoardAim | null }>(() => ({ aim: n
 
 function boardAimOffer() {
   const ui = useUiStore.getState();
-  if (ui.debugInteractionMode || ui.flexEditMode || ui.boardChoiceLayerActive) return null;
+  if (ui.debugInteractionMode || ui.flexEditMode || ui.boardChoiceLayerActive || useMultiplayerStore.getState().actionPending) return null;
   return isLiveBlockOffer(ui.blockOffer) ? ui.blockOffer : null;
 }
 

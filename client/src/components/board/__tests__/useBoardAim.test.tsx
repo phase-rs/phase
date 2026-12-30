@@ -8,6 +8,7 @@ import { applyBlockClick } from "../../../game/choiceDraft.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { cardsInMotion } from "../../../hooks/useLiveElementRects.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { isCardGestureHeld, useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { declareBlockersWaitingForFactory, gameStateFactory, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
@@ -50,6 +51,7 @@ function Board({ drawer }: { drawer?: "source" | "target" }) {
         : card(200, card(301))}
       {card(201)}
       {card(204)}
+      {card(205)}
       <div className="permanent-count-slot">
         <div data-permanent-count-anchor="pile" data-testid="card-202" data-permanent-card={202} data-grouped-ids="202 203" />
         <PermanentCountBadge kind="pile" value={2} action={{ label: "Expand attackers", run: () => clicked("expand attackers") }} />
@@ -88,14 +90,18 @@ function ask() {
     block_capacities: { 100: 1, 101: 2, 110: 1, 111: 1 },
     block_draft_rooms: ROOMS,
   }).build();
-  const gameState = gameStateFactory.withPlayers(0, 1).activePlayer(1).onTurn(7).inPhase("DeclareBlockers")
+  const gameState = gameStateFactory.commander().withPlayers(0, 1, 2).activePlayer(1).onTurn(7).inPhase("DeclareBlockers")
     .withObjects(
       ...BLOCKERS.map((id, i) => gameObjectFactory.creature(2, 2).onBattlefield().withId(id).ownedBy(0)
         .named(["Grizzly Bears", "Foriysian Brigade", "Runeclaw Bear", "Runeclaw Bear"][i]).build()),
       ...ATTACKERS.map((id, i) => gameObjectFactory.creature(2, 2).onBattlefield().withId(id).ownedBy(1).tapped()
         .named(["Grizzly Bears", "Runeclaw Bear", "Silvercoat Lion", "Silvercoat Lion", "Walking Corpse"][i]).build()),
+      gameObjectFactory.creature(2, 2).onBattlefield().withId(205).ownedBy(1).tapped().named("Goblin Guide").build(),
     ).params({ combat: {
-      attackers: ATTACKERS.map((object_id) => ({ object_id, defending_player: 0, attack_target: { type: "Player", data: 0 } })),
+      attackers: [
+        ...ATTACKERS.map((object_id) => ({ object_id, defending_player: 0, attack_target: { type: "Player" as const, data: 0 } })),
+        { object_id: 205, defending_player: 2, attack_target: { type: "Player", data: 2 } },
+      ],
       blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
       damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
     } }).waitingFor(waitingFor).build();
@@ -115,6 +121,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useGameStore.setState(useGameStore.getInitialState());
+  useMultiplayerStore.getState().setActionPending(false);
   useUiStore.setState(useUiStore.getInitialState());
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -137,6 +144,34 @@ describe("mouse blocks", () => {
     expect(clicked).not.toHaveBeenCalled();
     expect(dispatchAction).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 });
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+  });
+
+  it("rejects a drop on the attacker headed for the other defender", () => {
+    render(<><Board /><ActionButton /></>);
+    press(at(100));
+    drag(at(100), at(205));
+    expect(useArrowDraftStore.getState().aim?.state).toBe("free");
+    lift(at(100));
+    expect(blocks()).toEqual({});
+    dragTo(at(100), at(200));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+  });
+
+  it("cancels a held drag as soon as Confirm is pending and ignores the lift", () => {
+    render(<><Board /><ActionButton /></>);
+    dragTo(at(100), at(200));
+    press(at(101));
+    drag(at(101), at(201));
+    expect(useArrowDraftStore.getState().aim?.state).toBe("legal");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 });
+    act(() => useMultiplayerStore.getState().setActionPending(true));
+    expect(useArrowDraftStore.getState().aim).toBeNull();
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+    lift(at(101));
+    expect(clicked).not.toHaveBeenCalled();
+    expect(blocks()).toEqual({ 100: [200] });
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
   });
 

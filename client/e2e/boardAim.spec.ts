@@ -199,10 +199,10 @@ test("blocks made by mouse drags are the blocks made by clicks", async ({ browse
   try {
     await byDrag.drag(BRIGADE, await byDrag.card(LIONS));
     await expect(byDrag.confirm(1)).toBeVisible();
-    // Clicks and drags mix: Foriysian Brigade's second block is clicked.
-    await byDrag.click(BRIGADE);
-    await byDrag.click(GUIDE);
+    await byDrag.drag(BRIGADE, await byDrag.card(GUIDE));
     await expect(byDrag.confirm(2)).toBeVisible();
+    await expect(byDrag.arrow(`${BRIGADE}:${LIONS}`)).toBeVisible();
+    await expect(byDrag.arrow(`${BRIGADE}:${GUIDE}`)).toBeVisible();
     await byDrag.drag(BEARS, await byDrag.card(CONFIDANT));
     await expect(byDrag.confirm(3)).toBeVisible();
     await expect(byDrag.arrow(`${BEARS}:${CONFIDANT}`)).toBeVisible();
@@ -521,10 +521,10 @@ test("a miss, Escape or lost capture stages nothing, and resetting blocks holds 
     await page.keyboard.down("Shift");
     await expect(preview).toBeVisible();
     await table.aim(bears, lions);
-    await page.mouse.move(bears.x, bears.y);
     await expect(preview).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(marked(LIONS)).toHaveCount(0);
+    await page.mouse.move(bears.x, bears.y);
     await table.lift();
     await expect(preview).toBeVisible();
     await page.keyboard.up("Shift");
