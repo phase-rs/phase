@@ -15889,6 +15889,11 @@ fn life_floors(
     source_id: ObjectId,
     amount: u32,
 ) -> Vec<(ReplacementId, i32)> {
+    // Most games have no floor. Don't pay for discovery then: every damage-caused
+    // life loss asks.
+    if !any_life_floor_exists(state) {
+        return Vec::new();
+    }
     let sharers = if crate::game::topology::has_shared_life(state, player_id) {
         crate::game::players::teammates(state, player_id)
     } else {
@@ -15910,6 +15915,20 @@ fn life_floors(
         })
         .filter_map(|rid| Some((rid, life_floor_minimum(state, rid)?)))
         .collect()
+}
+
+/// Whether any object or floating effect carries a life floor at all, before
+/// asking which player and damage it covers.
+fn any_life_floor_exists(state: &GameState) -> bool {
+    let is_floor = |definition: &ReplacementDefinition| {
+        matches!(
+            definition.damage_modification,
+            Some(DamageModification::LifeFloor { .. })
+        )
+    };
+    state.pending_damage_replacements.iter().any(is_floor)
+        || crate::game::functioning_abilities::active_replacements(state)
+            .any(|(_, _, definition)| is_floor(definition))
 }
 
 /// Whether a life floor has been applied to the event carrying `applied`.
