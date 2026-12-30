@@ -316,7 +316,7 @@ describe("DeckList unsupported card reasons", () => {
       "Whenever this creature attacks and isn't blocked, it assigns no combat damage this turn and defending player loses 4 life.",
   };
   // Zur the Enchanter can legally be a commander, so it can pin a commander row;
-  // the gap is only the engine's coverage for its printed attack trigger.
+  // the gap is sample data; its census row has been released.
   const zurGap = {
     handler: "Misparse:wrong_object",
     source_text:

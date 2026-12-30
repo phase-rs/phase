@@ -234,6 +234,30 @@ fn to_blocks(r: &mut GameRunner, defender: PlayerId) {
 // whenever you cast a noncreature spell, target creature gets +1/+0 until end of
 // turn and can't be blocked this turn." ----
 
+/// The Bears got the bonus, the Piker didn't. Attacks with both this turn, then
+/// with the Bears on P0's next turn.
+#[track_caller]
+fn assert_only_bears_unblockable_this_turn(
+    r: &mut GameRunner,
+    [bears, piker, giant]: [ObjectId; 3],
+) {
+    attack(r, &[bears, piker], P1);
+    to_blocks(r, P1);
+    // CR 509.1b: only the target is restricted; the Piker can be blocked.
+    assert!(r.declare_blockers(&[(giant, bears)]).is_err());
+    r.declare_blockers(&[(giant, piker)]).expect("block");
+    r.combat_damage();
+    assert_eq!(r.life(P1), 17);
+
+    // CR 514.2: both halves end with the turn.
+    pass_to(r, P1, Phase::Upkeep);
+    pass_to(r, P0, Phase::PreCombatMain);
+    assert_eq!(stats(r, bears), (2, 2));
+    attack(r, &[bears], P1);
+    to_blocks(r, P1);
+    r.declare_blockers(&[(giant, bears)]).expect("block");
+}
+
 #[test]
 fn hraesvelgr_entering_makes_only_its_target_unblockable() {
     let mut s = table(2);
@@ -257,22 +281,7 @@ fn hraesvelgr_entering_makes_only_its_target_unblockable() {
     r.cast(memnite).commit();
     assert_eq!(r.state().stack.len(), 1);
     finish(&mut r);
-
-    attack(&mut r, &[bears, piker], P1);
-    to_blocks(&mut r, P1);
-    // CR 509.1b: only the target is restricted; the Piker can be blocked.
-    assert!(r.declare_blockers(&[(giant, bears)]).is_err());
-    r.declare_blockers(&[(giant, piker)]).expect("block");
-    r.combat_damage();
-    assert_eq!(r.life(P1), 17);
-
-    // CR 514.2: both halves end with the turn.
-    pass_to(&mut r, P1, Phase::Upkeep);
-    pass_to(&mut r, P0, Phase::PreCombatMain);
-    assert_eq!(stats(&r, bears), (2, 2));
-    attack(&mut r, &[bears], P1);
-    to_blocks(&mut r, P1);
-    r.declare_blockers(&[(giant, bears)]).expect("block");
+    assert_only_bears_unblockable_this_turn(&mut r, [bears, piker, giant]);
 }
 
 // CR 603.3b + CR 405.5: the trigger goes above the spell that caused it and
@@ -288,6 +297,8 @@ fn hraesvelgr_trigger_resolves_before_the_spell_and_survives_its_counter() {
             Zone::Battlefield,
         );
         let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+        let piker = card(&mut s, P0, "Goblin Piker", Zone::Battlefield);
+        let giant = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
         let mine = card(&mut s, P0, "Raise the Alarm", Zone::Hand);
         let theirs = card(&mut s, P1, "Raise the Alarm", Zone::Hand);
         let counterspell = card(&mut s, P1, "Counterspell", Zone::Hand);
@@ -315,6 +326,7 @@ fn hraesvelgr_trigger_resolves_before_the_spell_and_survives_its_counter() {
         assert!(tokens(&r, P0).is_empty(), "the spell has not resolved");
         finish(&mut r);
         assert_eq!(tokens(&r, P0).len(), if countered { 0 } else { 2 });
+        assert_only_bears_unblockable_this_turn(&mut r, [bears, piker, giant]);
     }
 }
 
@@ -495,7 +507,7 @@ fn herald_of_amity_casts_one_aura_and_bottoms_seven_at_random() {
     assert_ne!(orders[0], orders[1], "a random order, not a fixed one");
 }
 
-// CR 118.9 + CR 118.8: only the mana cost is waived. Grafted Identity still costs a
+// CR 118.9d + CR 118.8: only the mana cost is waived. Grafted Identity still costs a
 // creature.
 #[test]
 fn herald_of_amity_free_aura_still_costs_a_creature() {
@@ -529,6 +541,7 @@ fn herald_of_amity_counts_your_auras_as_the_trigger_resolves() {
     // The Bears is the only creature there, so P1's Aura enters attached to it.
     let theirs = card(&mut s, P1, "Holy Strength", Zone::Battlefield);
     let herald = card(&mut s, P0, "Herald of Amity", Zone::Battlefield);
+    let piker = card(&mut s, P0, "Goblin Piker", Zone::Battlefield);
     let mine = [(); 3].map(|()| card(&mut s, P0, "Holy Strength", Zone::Hand));
     let disenchant = card(&mut s, P1, "Disenchant", Zone::Hand);
     let mut r = s.build();
@@ -536,8 +549,9 @@ fn herald_of_amity_counts_your_auras_as_the_trigger_resolves() {
         r.cast(aura).target_object(bears).resolve();
     }
     assert!(r.state().objects[&herald].has_keyword(&Keyword::Flying));
-    attack(&mut r, &[herald], P1);
-    assert_eq!(r.state().stack.len(), 1);
+    attack(&mut r, &[herald, piker], P1);
+    let prompt = &r.state().waiting_for;
+    assert_eq!(r.state().stack.len(), 1, "only Herald's attack: {prompt:?}");
     priority(&mut r, P1);
     refill(&mut r, P1);
     r.cast(disenchant).target_object(mine[0]).commit();
@@ -676,8 +690,11 @@ fn zur_search(s: &mut GameScenario, library: &[&str]) -> (ObjectId, Vec<ObjectId
     (zur, library)
 }
 
-fn zur_attacks(r: &mut GameRunner, zur: ObjectId, accept: bool) {
-    attack(r, &[zur], P1);
+/// Zur is one of the `attackers`. Returns the events of the "may" decision.
+fn zur_attacks(r: &mut GameRunner, attackers: &[ObjectId], accept: bool) -> Vec<GameEvent> {
+    attack(r, attackers, P1);
+    let prompt = &r.state().waiting_for;
+    assert_eq!(r.state().stack.len(), 1, "only Zur's attack: {prompt:?}");
     r.resolve_top();
     assert!(
         matches!(
@@ -688,7 +705,8 @@ fn zur_attacks(r: &mut GameRunner, zur: ObjectId, accept: bool) {
         r.state().waiting_for
     );
     r.act(GameAction::DecideOptionalEffect { accept })
-        .expect("may search");
+        .expect("may search")
+        .events
 }
 
 #[track_caller]
@@ -720,28 +738,26 @@ fn zur_searches_for_an_enchantment_of_mana_value_three_or_less() {
         let (zur, library) = zur_search(&mut s, &names);
         let mut r = s.build();
         assert!(r.state().objects[&zur].has_keyword(&Keyword::Flying));
-        zur_attacks(&mut r, zur, accept);
+        let mut events = zur_attacks(&mut r, &[zur], accept);
         let picked = picked.map(|index: usize| library[index]);
-        let shuffled = accept
-            .then(|| {
-                assert_found(&r, &library[..3]);
-                let cards = picked.into_iter().collect();
-                r.act(GameAction::SelectCards { cards }).expect("search")
-            })
-            .is_some_and(|result| {
-                result.events.iter().any(|event| {
-                    matches!(
-                        event,
-                        GameEvent::PlayerPerformedAction {
-                            player_id: P0,
-                            action: PlayerActionKind::ShuffledLibrary,
-                            ..
-                        }
-                    )
-                })
-            });
+        if accept {
+            assert_found(&r, &library[..3]);
+            let cards = picked.into_iter().collect();
+            let search = r.act(GameAction::SelectCards { cards }).expect("search");
+            events.extend(search.events);
+        }
         settled(&r);
-        assert_eq!(shuffled, accept);
+        let shuffled = events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id: P0,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )
+        });
+        assert_eq!(shuffled, accept, "only a search shuffles");
         for id in library {
             let found = picked == Some(id);
             let expected = if found {
@@ -767,7 +783,7 @@ fn zur_lets_you_choose_what_a_found_aura_enchants() {
         let aura = library[0];
         let mut r = s.build();
         assert!(r.state().objects[&bogle].has_keyword(&Keyword::Hexproof));
-        zur_attacks(&mut r, zur, true);
+        zur_attacks(&mut r, &[zur], true);
         select(&mut r, &[aura]);
         let WaitingFor::ReturnAsAuraTarget {
             player: P0,
@@ -810,7 +826,7 @@ fn zur_leaves_an_aura_with_nothing_to_enchant_in_the_library() {
         if enchanted {
             r.cast(strength).target_object(bears).resolve();
         }
-        zur_attacks(&mut r, zur, true);
+        zur_attacks(&mut r, &[zur, bears], true);
         assert_found(&r, &[coronet]);
         select(&mut r, &[coronet]);
         settled(&r);
