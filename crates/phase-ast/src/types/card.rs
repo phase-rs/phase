@@ -89,6 +89,11 @@ pub struct CardMetadata {
     /// `None` means use `DeckEntry::off_stack_face().card_type`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_stack_card_type: Option<crate::types::card_type::CardType>,
+    /// CR 709.4: Both halves' keywords for a split card, when they differ from this
+    /// half's own. Stamped by `DeckEntry::from_resolved_face`; empty means use
+    /// `DeckEntry::off_stack_face().keywords`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off_stack_keywords: Vec<Keyword>,
     /// CR 712.6a + CR 710.2 + CR 716.4: The card's recorded FRONT face when this
     /// face is another face of a double-faced, flip or adventurer card — the face
     /// whose characteristics (types, abilities, keywords, statics) the whole card
@@ -124,6 +129,7 @@ impl CardMetadata {
             && self.off_stack_mana_value_override.is_none()
             && self.off_stack_mana_costs.is_empty()
             && self.off_stack_card_type.is_none()
+            && self.off_stack_keywords.is_empty()
             && self.off_stack_face.is_none()
             && self.off_stack_names.is_empty()
             && self.confirmed_misparse.is_none()

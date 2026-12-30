@@ -49,7 +49,6 @@ const KEYWORD_REMINDER_TEXT: Partial<Record<string, string>> = {
   "Skulk":         "Can't be blocked by creatures with greater power.",
   "Madness":       "If you discard this card, you may cast it for its madness cost instead.",
   "Escape":        "Cast from your graveyard for its escape cost by also exiling other cards from your graveyard.",
-  "Beam me up":    "Cast from your graveyard for its beam me up cost by also returning a creature you control to its owner's hand, then exile it.",
   "Mayhem":        "Cast from your graveyard for its mayhem cost if you discarded it this turn.",
   "Evoke":         "Cast for its evoke cost and sacrifice it when it enters the battlefield.",
   "Embalm":        "Exile from your graveyard: create a white Zombie token copy of this card.",
@@ -99,7 +98,9 @@ const KEYWORD_REMINDER_TEXT: Partial<Record<string, string>> = {
  * by name only — the cost/qualifier is already part of the display text.
  */
 export function getKeywordReminderText(kw: Keyword): string | null {
-  return KEYWORD_REMINDER_TEXT[getKeywordName(kw)] ?? null;
+  const name = getKeywordName(kw);
+  if (name === "Beam me up") return i18n.t("game:keywordDetail.beamMeUpReminder");
+  return KEYWORD_REMINDER_TEXT[name] ?? null;
 }
 
 /**

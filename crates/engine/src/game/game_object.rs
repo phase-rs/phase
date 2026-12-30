@@ -3860,6 +3860,13 @@ impl GameObject {
         }
     }
 
+    /// CR 709.4: This object's keywords, with the other half's while a split card
+    /// has both halves' characteristics.
+    pub fn keywords_with_split_half(&self) -> impl Iterator<Item = &Keyword> {
+        let half = self.split_half_to_combine(self.zone);
+        (self.keywords.iter()).chain(half.into_iter().flat_map(|half| &half.keywords))
+    }
+
     pub(crate) fn with_effective_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
         self.with_effective_colors_in_zone(self.zone, read)
     }

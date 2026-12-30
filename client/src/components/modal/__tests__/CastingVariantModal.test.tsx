@@ -212,6 +212,56 @@ describe("CastingVariantModal", () => {
     expect(escape).not.toHaveTextContent("Pay");
   });
 
+  // CR 702.196a: Open Communications' beam me up option returns a creature.
+  it("names the return cost of the beam me up option", () => {
+    const communications = gameObjectFactory
+      .sorcery()
+      .inGraveyard()
+      .withId(78)
+      .named("Open Communications")
+      .withCost(["Blue"])
+      .build();
+    const waitingFor: WaitingFor = {
+      type: "CastingVariantChoice",
+      data: {
+        player: 0,
+        object_id: communications.id,
+        card_id: communications.card_id,
+        options: [
+          {
+            variant: { type: "BeamMeUp" },
+            face: "Current",
+            mana_cost: { type: "Cost", shards: ["Blue"], generic: 2 },
+            additional_cost: {
+              type: "ReturnToHand",
+              count: 1,
+              filter: {
+                type: "Typed",
+                type_filters: ["Creature"],
+                controller: "You",
+                properties: [{ type: "CanBeBeamedUp" }],
+              },
+            },
+          },
+        ],
+      },
+    };
+    setGameStoreForTest({
+      gameState: gameStateFactory
+        .withPlayers(0, 1)
+        .withObjects(communications)
+        .waitingFor(waitingFor)
+        .build(),
+      legalActions: [{ type: "ChooseCastingVariant", data: { index: 0 } }],
+    });
+
+    render(<CastingVariantModal />);
+
+    const beam = screen.getByRole("button", { name: /Cast with Beam me up/ });
+    expect(beam).toHaveTextContent("+ Return a permanent to its owner's hand");
+    expect(beam).not.toHaveTextContent("ReturnToHand");
+  });
+
   // CR 702.103a + CR 601.2h: Detective's Phoenix's Bestow option shows its
   // "Collect evidence 6" with the engine-provided threshold.
   it("renders the engine-provided collect-evidence threshold of a bestow option", () => {

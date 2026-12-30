@@ -21,6 +21,7 @@ use crate::types::display_only::DisplayOnly;
 use crate::types::format::CompanionSlot;
 use crate::types::game_state::{GameState, OutsideGameCardUse, PlayerDeckPool};
 use crate::types::identifiers::CardId;
+use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -81,6 +82,10 @@ impl DeckEntry {
             if card_type != face.card_type {
                 card.metadata.off_stack_card_type = Some(card_type);
             }
+            let keywords = db.off_stack_keywords_for_face(face);
+            if keywords != face.keywords {
+                card.metadata.off_stack_keywords = keywords;
+            }
         }
         Self { card, count }
     }
@@ -91,8 +96,8 @@ impl DeckEntry {
     /// (cached on `card.metadata.off_stack_face` by `from_resolved_face`), else
     /// the named face. Deck-level checks read abilities, keywords and statics
     /// here; `card` stays the entry's identity and physical face. A split card's
-    /// combined types, mana value and costs are `off_stack_card_type`,
-    /// `off_stack_mana_value` and `off_stack_mana_costs`.
+    /// combined types, keywords, mana value and costs are `off_stack_card_type`,
+    /// `off_stack_keywords`, `off_stack_mana_value` and `off_stack_mana_costs`.
     pub fn off_stack_face(&self) -> &CardFace {
         self.card
             .metadata
@@ -114,6 +119,16 @@ impl DeckEntry {
             .off_stack_card_type
             .as_ref()
             .unwrap_or(&self.off_stack_face().card_type)
+    }
+
+    /// CR 709.4 + CR 712.6a: This entry's OFF-STACK keywords: both halves' for a
+    /// split card, else its `off_stack_face`'s.
+    pub fn off_stack_keywords(&self) -> &[Keyword] {
+        if self.card.metadata.off_stack_keywords.is_empty() {
+            &self.off_stack_face().keywords
+        } else {
+            &self.card.metadata.off_stack_keywords
+        }
     }
 
     /// CR 709.4b + CR 712.6a: the mana costs whose symbols this entry exposes —

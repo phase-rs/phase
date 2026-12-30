@@ -2362,6 +2362,7 @@
     "mtmteSubtitle": "Cast {{name}} normally, or pay its More Than Meets the Eye cost to cast it converted (transformed, back face up).",
     "additionalExile": "+ Esilia una carta",
     "additionalSacrifice": "+ Sacrifica un permanente",
+    "additionalReturnToHand": "+ Restituisci un permanente nella mano del suo proprietario",
     "additionalPayLife": "+ Paga punti vita",
     "additionalPayLifeAmount": "+ Paga {{amount}} punti vita",
     "additionalCollectEvidence": "+ Raccogli prove {{amount}}",
@@ -3014,6 +3015,7 @@
     "dontAskAgainForSameCard": "Usa questa scelta per ogni copia di questa carta in questa partita"
   },
   "keywordDetail": {
+    "beamMeUpReminder": "Lanciala dal tuo cimitero per il suo costo di Beam me up restituendo anche una creatura che controlli nella mano del suo proprietario, poi esiliala.",
     "protectionOr": " o ",
     "protectionYouControl": "{{quality}} che controlli",
     "protectionOpponentsControl": "{{quality}} che i tuoi avversari controllano",

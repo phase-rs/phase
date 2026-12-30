@@ -2406,6 +2406,7 @@
     "mtmteSubtitle": "{{name}}を通常どおり唱えるか、More Than Meets the Eyeコストを支払って変身した状態（裏面を表向き）で唱える。",
     "additionalExile": "+ カード1枚を追放",
     "additionalSacrifice": "+ パーマネント1つを生け贄に捧げる",
+    "additionalReturnToHand": "+ パーマネント1つをオーナーの手札に戻す",
     "additionalPayLife": "+ ライフを支払う",
     "additionalPayLifeAmount": "+ {{amount}}点のライフを支払う",
     "additionalCollectEvidence": "+ 証拠収集{{amount}}",
@@ -3058,6 +3059,7 @@
     "dontAskAgainForSameCard": "このゲームではこのカードのすべてのコピーにこの選択を使用"
   },
   "keywordDetail": {
+    "beamMeUpReminder": "あなたの墓地から、Beam me upコストを支払い、さらにあなたがコントロールするクリーチャー1体をオーナーの手札に戻すことで唱え、その後追放する。",
     "protectionOr": "または",
     "protectionYouControl": "あなたがコントロールする{{quality}}",
     "protectionOpponentsControl": "対戦相手がコントロールする{{quality}}",

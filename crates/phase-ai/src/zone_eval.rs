@@ -127,7 +127,8 @@ fn graveyard_value(state: &GameState, player: PlayerId, weights: &ZoneWeights) -
 
 /// Check if a game object has any graveyard-recursion keyword.
 pub(crate) fn has_recursion_keyword(obj: &engine::game::game_object::GameObject) -> bool {
-    obj.keywords.iter().any(is_graveyard_recursion_keyword)
+    obj.keywords_with_split_half()
+        .any(is_graveyard_recursion_keyword)
 }
 
 /// A keyword that lets its card be cast from a graveyard, or activated there to return it or a
@@ -672,6 +673,9 @@ mod tests {
             "Sacred Cat",
             "Fanatic of Rhonas",
             "Kitesail Skirmisher",
+            "Commit // Memory",
+            "Commit",
+            "Memory",
         ] {
             let bonus = lone_graveyard_bonus(name);
             assert!(
@@ -679,6 +683,7 @@ mod tests {
                 "{name}: {bonus} vs {flashback}"
             );
         }
+        assert!((lone_graveyard_bonus("Fire // Ice") - plain).abs() < 1e-9);
         // Mayhem needs a discard this turn, which a graveyard card does not show.
         let mayhem = lone_graveyard_bonus("Sadistic Slash");
         assert!((mayhem - plain).abs() < 1e-9, "{mayhem} vs {plain}");

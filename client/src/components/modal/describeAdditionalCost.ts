@@ -20,6 +20,8 @@ export function describeAdditionalCost(
       return t("alternativeCost.additionalExile");
     case "Sacrifice":
       return t("alternativeCost.additionalSacrifice");
+    case "ReturnToHand":
+      return t("alternativeCost.additionalReturnToHand");
     case "PayLife": {
       const amount = fixedAmount(cost.amount);
       return amount === null

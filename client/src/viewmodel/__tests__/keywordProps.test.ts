@@ -472,6 +472,19 @@ describe("getKeywordReminderText", () => {
     }
   });
 
+  it("shows the beam me up reminder in the selected language", () => {
+    const beamMeUp = { BeamMeUp: { type: "Cost", shards: ["Green"], generic: 1 } };
+    const previous = usePreferencesStore.getState().language;
+    try {
+      usePreferencesStore.getState().setLanguage("en");
+      expect(getKeywordReminderText(beamMeUp)).toContain("returning a creature you control to its owner's hand");
+      usePreferencesStore.getState().setLanguage("de");
+      expect(getKeywordReminderText(beamMeUp)).toContain("auf die Hand ihres Besitzers zurückgibst");
+    } finally {
+      usePreferencesStore.getState().setLanguage(previous);
+    }
+  });
+
   it("returns null when no reminder text is defined", () => {
     expect(getKeywordReminderText({ Unknown: "CustomAbility" })).toBeNull();
   });
