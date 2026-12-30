@@ -41794,8 +41794,9 @@ mod damage_source_union {
         assert_eq!(typed.controller, Some(ControllerRef::You));
     }
 
-    /// Equal Treatment's "any source" is every source. "Hot" (Don't Try This at Home) names
-    /// nothing the engine knows, so it must not read as every source.
+    /// "Any source" is every source, and "hot" (Don't Try This at Home), which names nothing
+    /// the engine knows, is not. This covers the subject reader only: Equal Treatment, which
+    /// prints "any source", stays unsupported in `parse_fixed_damage_threshold_replacement`.
     #[test]
     fn any_source_is_unscoped_and_an_unknown_quality_is_not() {
         assert_eq!(

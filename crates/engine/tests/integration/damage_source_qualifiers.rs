@@ -10,8 +10,10 @@ use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -25,9 +27,12 @@ const ROD_OF_RUIN: &str = "{3}, {T}: This artifact deals 1 damage to any target.
 const MOGG_FANATIC: &str = "Sacrifice this creature: It deals 1 damage to any target.";
 const MOONLACE: &str = "Target spell or permanent becomes colorless.";
 const GHOST_LIT_RAIDER: &str = "{2}{R}, {T}: This creature deals 2 damage to target creature.\nChannel \u{2014} {3}{R}, Discard this card: It deals 4 damage to target creature.";
+const SHALLOW_GRAVE: &str = "Return the top creature card of your graveyard to the battlefield. That creature gains haste until end of turn. Exile it at the beginning of the next end step.";
 const LITHOMANCERS_FOCUS: &str = "Target creature gets +2/+2 until end of turn. Prevent all damage that would be dealt to that creature this turn by colorless sources.";
 const HEAVY_FOG: &str = "Cast this spell only during the declare attackers step and only if you've been attacked this step.\nPrevent all damage that would be dealt to you this turn by attacking creatures.";
 const WALL_OF_VAPOR: &str = "Defender (This creature can't attack.)\nPrevent all damage that would be dealt to this creature by creatures it's blocking.";
+const LABYRINTH_OF_SKOPHOS: &str =
+    "{T}: Add {C}.\n{4}, {T}: Remove target attacking or blocking creature from combat.";
 const NERIV: &str = "Flying\nIf a creature you control that entered this turn would deal damage, it deals twice that much damage instead.";
 const UNCIVIL_UNREST: &str = "Nontoken creatures you control have riot. (They enter with your choice of a +1/+1 counter or haste.)\nIf a creature you control with a +1/+1 counter on it would deal damage to a permanent or player, it deals double that damage instead.";
 const REPEL_THE_ABOMINABLE: &str =
@@ -63,6 +68,32 @@ fn life_lost_to(runner: &mut GameRunner, source: ObjectId) -> i32 {
     let before = runner.life(P1);
     runner.activate(source, 0).target_player(P1).resolve();
     before - runner.life(P1)
+}
+
+/// Puts an ability of `source` on the stack aimed at `target`, and leaves it there.
+fn activate_onto_stack(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    ability_index: usize,
+    target: ObjectId,
+) {
+    let mut action = GameAction::ActivateAbility {
+        source_id: source,
+        ability_index,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    loop {
+        runner.act(action).expect("activation step accepted");
+        action = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            },
+            WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+    }
+    assert_eq!(runner.state().stack.len(), 1);
 }
 
 #[test]
@@ -179,32 +210,52 @@ fn lithomancers_focus_reads_a_sacrificed_source_as_it_last_existed() {
     }
 }
 
-/// A card discarded from the hand leaves no last known information, so its color
-/// is read from the card itself.
+/// The source of a channel ability is the card in the graveyard (CR 400.7j). If Shallow
+/// Grave returns that card, the permanent is a new object, and its color is not the source's.
 #[test]
 fn lithomancers_focus_reads_the_color_of_a_channeled_card() {
-    let mut scenario = scenario();
-    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
-    let raider = scenario
-        .add_creature_to_hand_from_oracle(P0, "Ghost-Lit Raider", 2, 1, GHOST_LIT_RAIDER)
-        .with_subtypes(vec!["Spirit"])
-        .with_color(vec![ManaColor::Red])
-        .id();
-    let focus = scenario
-        .add_spell_to_hand_from_oracle(P0, "Lithomancer's Focus", true, LITHOMANCERS_FOCUS)
-        .id();
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 4],
-    );
-    let mut runner = scenario.build();
-    runner.cast(focus).target_object(giant).resolve();
-    runner.activate(raider, 1).target_object(giant).resolve();
-    assert!(!runner.state().players[0].hand.contains(&raider));
-    assert_eq!(
-        runner.state().objects[&giant].damage_marked(Reader::Outside),
-        4
-    );
+    for returned in [false, true] {
+        let mut scenario = scenario();
+        let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        let raider = scenario
+            .add_creature_to_hand_from_oracle(P0, "Ghost-Lit Raider", 2, 1, GHOST_LIT_RAIDER)
+            .with_subtypes(vec!["Spirit"])
+            .with_color(vec![ManaColor::Red])
+            .id();
+        let [focus, grave, moonlace] = [
+            ("Lithomancer's Focus", LITHOMANCERS_FOCUS),
+            ("Shallow Grave", SHALLOW_GRAVE),
+            ("Moonlace", MOONLACE),
+        ]
+        .map(|(name, text)| {
+            scenario
+                .add_spell_to_hand_from_oracle(P0, name, true, text)
+                .id()
+        });
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 4],
+        );
+        let mut runner = scenario.build();
+        runner.cast(focus).target_object(giant).resolve();
+        activate_onto_stack(&mut runner, raider, 1, giant);
+        assert_eq!(runner.state().objects[&raider].zone, Zone::Graveyard);
+        if returned {
+            drop(runner.cast(grave).commit());
+            runner.resolve_top();
+            assert_eq!(runner.state().stack.len(), 1);
+            drop(runner.cast(moonlace).target_object(raider).commit());
+            runner.resolve_top();
+            assert_eq!(runner.state().objects[&raider].zone, Zone::Battlefield);
+            assert!(runner.state().objects[&raider].color.is_empty());
+        }
+
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&giant].damage_marked(Reader::Outside),
+            4
+        );
+    }
 }
 
 #[test]
@@ -279,14 +330,19 @@ fn heavy_fog_prevents_damage_from_a_creature_sacrificed_while_attacking() {
     }
 }
 
+/// The Wall must still be blocking (CR 506.4) when the damage would be dealt, and the
+/// departed Fanatic must be what it was blocking.
 #[test]
-fn wall_of_vapor_prevents_damage_from_a_sacrificed_creature_it_was_blocking() {
-    for blocked in [false, true] {
+fn wall_of_vapor_prevents_damage_from_a_sacrificed_creature_it_is_blocking() {
+    for (blocks_fanatic, removed) in [(false, false), (true, false), (true, true)] {
         let mut scenario = scenario();
         let fanatic = mogg_fanatic(&mut scenario);
         let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
         let wall = scenario
             .add_creature_from_oracle(P1, "Wall of Vapor", 0, 1, WALL_OF_VAPOR)
+            .id();
+        let labyrinth = scenario
+            .add_land_from_oracle(P1, "Labyrinth of Skophos", LABYRINTH_OF_SKOPHOS)
             .id();
         let mut runner = scenario.build();
         runner.pass_both_players();
@@ -297,14 +353,115 @@ fn wall_of_vapor_prevents_damage_from_a_sacrificed_creature_it_was_blocking() {
             ])
             .expect("both creatures attack");
         runner.pass_both_players();
-        let attacker = if blocked { fanatic } else { giant };
+        let attacker = if blocks_fanatic { fanatic } else { giant };
         runner
             .declare_blockers(&[(wall, attacker)])
             .expect("the Wall blocks");
 
-        runner.activate(fanatic, 0).target_object(wall).resolve();
+        activate_onto_stack(&mut runner, fanatic, 0, wall);
+        if removed {
+            for _ in 0..4 {
+                let mana = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+                let _ = runner.state_mut().add_mana_to_pool(P1, mana);
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("P1 gets priority");
+            runner.activate(labyrinth, 1).target_object(wall).resolve();
+        }
+        runner.advance_until_stack_empty();
+
         assert!(!runner.state().battlefield.contains(&fanatic));
-        assert_eq!(runner.state().battlefield.contains(&wall), blocked);
+        assert_eq!(runner.state().phase, Phase::DeclareBlockers);
+        assert_eq!(
+            runner.state().battlefield.contains(&wall),
+            blocks_fanatic && !removed
+        );
+    }
+}
+
+/// P0 casts P1's Hypothesizzle from the graveyard with Memory Plunder, or P1 casts it from
+/// hand. Its caster discards a Sol Ring and aims the 4 damage at `target`; returns the damage
+/// marked there.
+fn hypothesizzle_damage(
+    mut scenario: GameScenario,
+    stolen: bool,
+    target: ObjectId,
+    before: impl FnOnce(&mut GameRunner),
+) -> u32 {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let (caster, zone) = if stolen {
+        (P0, Zone::Graveyard)
+    } else {
+        (P1, Zone::Hand)
+    };
+    let hypothesizzle = scenario.add_real_card(P1, "Hypothesizzle", zone, db);
+    let plunder = scenario.add_real_card(P0, "Memory Plunder", Zone::Hand, db);
+    scenario.add_real_card(caster, "Sol Ring", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_real_card(caster, "Forest", Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    before(&mut runner);
+    for mana in [ManaType::Blue, ManaType::Red] {
+        for _ in 0..4 {
+            let unit = ManaUnit::new(mana, ObjectId(0), false, vec![]);
+            let _ = runner.state_mut().add_mana_to_pool(caster, unit);
+        }
+    }
+    if stolen {
+        drop(runner.cast(plunder).target_object(hypothesizzle).commit());
+    } else {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1 gets priority");
+        drop(runner.cast(hypothesizzle).commit());
+    }
+
+    let mut targeted = 0;
+    for _ in 0..40 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                assert_eq!(*player, caster);
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::TriggerTargetSelection { player, .. } => {
+                assert_eq!(*player, caster);
+                assert_eq!(runner.state().objects[&hypothesizzle].zone, Zone::Graveyard);
+                targeted += 1;
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                }
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                GameAction::PassPriority
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("step accepted");
+    }
+    assert_eq!(targeted, 1);
+    runner.state().objects[&target].damage_marked(Reader::Outside)
+}
+
+/// CR 603.7d + CR 603.12: the source of "when you do" is the spell, which P0 controlled when
+/// it left the stack, although the card is in P1's graveyard.
+#[test]
+fn quest_for_pure_flame_reads_the_controller_of_a_reflexive_abilitys_spell() {
+    for (stolen, damage) in [(true, 8), (false, 4)] {
+        let mut scenario = scenario();
+        let ancients = scenario
+            .add_creature(P1, "Indomitable Ancients", 2, 10)
+            .id();
+        let quest = scenario
+            .add_enchantment_from_oracle(P0, "Quest for Pure Flame", QUEST_FOR_PURE_FLAME)
+            .id();
+        scenario.with_counter(quest, CounterType::Generic("quest".to_string()), 4);
+        let marked = hypothesizzle_damage(scenario, stolen, ancients, |runner| {
+            runner.activate(quest, 0).resolve();
+        });
+        assert_eq!(marked, damage);
     }
 }
 
