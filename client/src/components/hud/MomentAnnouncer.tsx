@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
@@ -6,11 +6,13 @@ import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { isSpectatorModeNow } from "../../hooks/useSpectatorMode.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
+import { fill, slots } from "../modal/choiceSlots.tsx";
 
 type Designation = "monarch" | "initiative";
 interface Line {
   key: number;
-  text: string;
+  lang: string;
+  text: ReactNode;
 }
 const EMPTY_LINES: Record<Designation, Line | null> = { monarch: null, initiative: null };
 
@@ -24,7 +26,8 @@ export function MomentAnnouncer() {
     return useGameStore.subscribe((next, previous) => {
       const { gameState: before } = previous;
       const { gameState: after, gameId, gameSessionGeneration } = next;
-      if (!before || !after || gameId !== previous.gameId || gameSessionGeneration !== previous.gameSessionGeneration) {
+      if (!before || !after || gameId !== previous.gameId
+        || gameSessionGeneration !== previous.gameSessionGeneration || before.game_number !== after.game_number) {
         setLines(EMPTY_LINES);
         return;
       }
@@ -40,12 +43,17 @@ export function MomentAnnouncer() {
       const changedInitiative = initiativeChanged ? initiative : null;
       const ownSeat = (changedMonarch !== null || changedInitiative !== null) && !isSpectatorModeNow()
         ? getPlayerId() : null;
-      const makeLine = (designation: Designation, holder: PlayerId): Line => ({
-        key: ++nextKey.current,
-        text: holder === ownSeat
-          ? t(`badges.${designation}AnnouncementSelf`)
-          : t(`badges.${designation}Announcement`, { name: getPlayerDisplayName(holder, undefined, "seat") }),
-      });
+      const makeLine = (designation: Designation, holder: PlayerId): Line => {
+        const self = holder === ownSeat;
+        const { res, usedLng } = self
+          ? t(`badges.${designation}AnnouncementSelf`, { returnDetails: true })
+          : t(`badges.${designation}Announcement`, { name: slots.player, returnDetails: true });
+        return {
+          key: ++nextKey.current,
+          lang: usedLng,
+          text: self ? res : fill(res, getPlayerDisplayName(holder, undefined, "seat")),
+        };
+      };
       const newMonarch = changedMonarch !== null ? makeLine("monarch", changedMonarch) : null;
       const newInitiative = changedInitiative !== null ? makeLine("initiative", changedInitiative) : null;
       setLines((current) => {
@@ -59,8 +67,8 @@ export function MomentAnnouncer() {
 
   return (
     <div role="status" aria-live="polite" aria-atomic="false" className="sr-only">
-      {lines.monarch && <span key={lines.monarch.key} className="block">{lines.monarch.text}</span>}
-      {lines.initiative && <span key={lines.initiative.key} className="block">{lines.initiative.text}</span>}
+      {lines.monarch && <span key={lines.monarch.key} lang={lines.monarch.lang} className="block">{lines.monarch.text}</span>}
+      {lines.initiative && <span key={lines.initiative.key} lang={lines.initiative.lang} className="block">{lines.initiative.text}</span>}
     </div>
   );
 }

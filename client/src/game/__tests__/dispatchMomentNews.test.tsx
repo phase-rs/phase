@@ -1,11 +1,12 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { nextSnapshotSeq, persistedGameStateView, type GameState } from "../../adapter/types.ts";
 import { noteAdapterEvent } from "../../animation/announcedEvents.ts";
 import { MomentAnnouncer } from "../../components/hud/MomentAnnouncer.tsx";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { presentTerminalResult } from "../../stores/terminalResult.ts";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory.ts";
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory.ts";
@@ -20,6 +21,9 @@ function renderNews() {
   render(<MomentAnnouncer />);
   return screen.getByRole("status");
 }
+
+const spoken = (status: HTMLElement, message: string) =>
+  within(status).getByText((_, node) => node?.parentElement === status && node.textContent === message);
 
 beforeEach(() => {
   const { activePlayerId, isSpectator, playerNames } = useMultiplayerStore.getState();
@@ -41,7 +45,7 @@ it("announces both changed holders once, but not the same holders on a newer boa
 
   commit(board.build({ monarch: 0, initiative: 1 }));
   const own = within(status).getByText("You are now the monarch.");
-  const other = within(status).getByText("Ada has the initiative.");
+  const other = spoken(status, "Ada has the initiative.");
 
   act(() => {
     useGameStore.getState().commitEngineSnapshot(snapshot(board.onTurn(2).build({ monarch: 0, initiative: 1 })), {
@@ -49,7 +53,7 @@ it("announces both changed holders once, but not the same holders on a newer boa
     });
   });
   expect(within(status).getByText("You are now the monarch.")).toBe(own);
-  expect(within(status).getByText("Ada has the initiative.")).toBe(other);
+  expect(spoken(status, "Ada has the initiative.")).toBe(other);
 });
 
 it("is silent on the first board and on the first board of another game", () => {
@@ -78,6 +82,62 @@ it("in a two-seat best-of-three, stays silent through sideboarding and announces
   expect(status).toBeEmptyDOMElement();
   commit(match.build({ game_number: 2, match_phase: "InGame", monarch: 1 }));
   expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
+});
+
+it("clears the old game on a resync that skips straight to a new holder in game two", async () => {
+  commit(board.build({ game_number: 1 }));
+  const status = renderNews();
+  commit(board.build({ game_number: 1, monarch: 1 }));
+  expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
+
+  await act(async () => { await processRemoteUpdate(snapshot(board.build({ game_number: 2, monarch: 2 })), []); });
+  expect(status).toBeEmptyDOMElement();
+  commit(board.build({ game_number: 2, monarch: 1 }));
+  const line = spoken(status, "Ada is now the monarch.");
+  commit(board.onTurn(2).build({ game_number: 2, monarch: 1 }));
+  expect(spoken(status, "Ada is now the monarch.")).toBe(line);
+});
+
+it("isolates a player's bidirectional controls from the announcement", () => {
+  useMultiplayerStore.setState({ playerNames: new Map([[1, "Ada\u202E"]]) });
+  commit(board.build());
+  const status = renderNews();
+  commit(board.build({ monarch: 1 }));
+  expect(within(status).getByText("Ada\u202E").closest("bdi")).not.toBeNull();
+});
+
+it("keeps a spoken line in its original language when the UI language changes", async () => {
+  const { language, setLanguage } = usePreferencesStore.getState();
+  commit(board.build());
+  const status = renderNews();
+  commit(board.build({ monarch: 0 }));
+  const line = spoken(status, "You are now the monarch.");
+  try {
+    await act(async () => { setLanguage("de"); });
+    expect(spoken(status, "You are now the monarch.")).toBe(line);
+    expect(line).toHaveAttribute("lang", "en");
+  } finally {
+    await act(async () => { setLanguage(language); });
+  }
+});
+
+it("keeps a background holder change in the live region on return after ten seconds", () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    commit(board.build());
+    const status = renderNews();
+    commit(board.build({ monarch: 1 }));
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
+  } finally {
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
 });
 
 it("announces the holder restored by Undo", async () => {
@@ -112,10 +172,10 @@ it("announces a changed holder by name on a spectator's eventless reconnect snap
   expect(status).toBeEmptyDOMElement();
   // The provider sends reconnect boards through the same remote dispatcher as live frames.
   await act(async () => { await processRemoteUpdate(snapshot(board.onTurn(3).build({ monarch: 0 })), []); });
-  const line = within(status).getByText("Sam is now the monarch.");
+  const line = spoken(status, "Sam is now the monarch.");
 
   await act(async () => { await processRemoteUpdate(snapshot(board.onTurn(4).build({ monarch: 0 })), []); });
-  expect(within(status).getByText("Sam is now the monarch.")).toBe(line);
+  expect(spoken(status, "Sam is now the monarch.")).toBe(line);
 });
 
 it("announces the holder in a terminal display before the final engine snapshot commits", () => {
@@ -130,11 +190,11 @@ it("clears a designation that no one holds without announcing anything new", () 
   commit(board.build());
   const status = renderNews();
   commit(board.build({ monarch: 1, initiative: 2 }));
-  const initiative = within(status).getByText("Lin has the initiative.");
+  const initiative = spoken(status, "Lin has the initiative.");
 
   commit(board.build({ initiative: 2 }));
   expect(status).toHaveTextContent(/^Lin has the initiative\.$/);
-  expect(within(status).getByText("Lin has the initiative.")).toBe(initiative);
+  expect(spoken(status, "Lin has the initiative.")).toBe(initiative);
 });
 
 it("announces an eventless board that overtakes the live designation frame", async () => {
@@ -146,9 +206,9 @@ it("announces an eventless board that overtakes the live designation frame", asy
 
   // The newer preference reply commits the holder before the event frame can publish.
   commit(changed);
-  const line = within(status).getByText("Ada has the initiative.");
+  const line = spoken(status, "Ada has the initiative.");
   await act(async () => {
     await processRemoteUpdate(liveFrame, [{ type: "InitiativeTaken", data: { player_id: 1 } }]);
   });
-  expect(within(status).getByText("Ada has the initiative.")).toBe(line);
+  expect(spoken(status, "Ada has the initiative.")).toBe(line);
 });
