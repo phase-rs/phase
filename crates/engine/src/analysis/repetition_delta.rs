@@ -72,7 +72,7 @@ use crate::types::identifiers::{
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::{
-    ManaPipId, ManaPool, ManaSourceSelection, ManaType, ManaUnit, TapsForManaSelection,
+    ManaPipId, ManaPool, ManaSourceSelection, ManaUnit, TapsForManaSelection,
 };
 use crate::types::object_map::ObjectMap;
 use crate::types::player::{Player, PlayerCounterKind, PlayerId};
@@ -9249,15 +9249,6 @@ pub struct CertifiedDelta {
     stride: Stride,
 }
 
-/// What a repetition changes for one seat: its library's cards, its life, and its pool's mana by
-/// type, in the order of `ManaType::ALL`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Rate {
-    pub(crate) library: i64,
-    pub(crate) life: i64,
-    pub(crate) mana: [i64; 6],
-}
-
 /// How a take commits the repetitions between its first and last applied one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Applies {
@@ -12690,27 +12681,14 @@ impl CertifiedDelta {
         (&self.budget.0, &self.budget.1)
     }
 
-    /// `seat`'s change over the first repetition the delta applies and its rise per later
-    /// repetition; `None` for a law that does not state them.
-    pub(crate) fn rate(&self, seat: PlayerId) -> Option<(Rate, Rate)> {
-        let of = |vector: &ResourceVector| Rate {
-            library: vector.library_delta.get(&seat).copied().unwrap_or(0),
-            life: vector.life.get(&seat).copied().unwrap_or(0),
-            mana: ManaType::ALL.map(|kind| vector.mana.get(&(seat, kind)).copied().unwrap_or(0)),
-        };
-        let gain = of(&self.budget.0);
-        let rise = of(&self.budget.1);
+    /// `seat`'s library change over the first repetition the delta applies and its rise
+    /// per later repetition; `None` for a law that does not state it.
+    pub(crate) fn library_rate(&self, seat: PlayerId) -> Option<(i64, i64)> {
+        let rate = |vector: &ResourceVector| vector.library_delta.get(&seat).copied().unwrap_or(0);
         match &self.stride {
             Stride::Steady { leaf, .. } => match leaf {
-                GrowthLeaf::Linear => Some((gain, rise)),
-                GrowthLeaf::Constant => Some((
-                    Rate {
-                        library: gain.library - rise.library,
-                        life: gain.life - rise.life,
-                        mana: std::array::from_fn(|i| gain.mana[i] - rise.mana[i]),
-                    },
-                    Rate::default(),
-                )),
+                GrowthLeaf::Linear => Some((rate(&self.budget.0), rate(&self.budget.1))),
+                GrowthLeaf::Constant => Some((rate(&self.budget.0) - rate(&self.budget.1), 0)),
                 GrowthLeaf::SelfMultiplying => None,
             },
             Stride::Grouped(_) | Stride::Occurrences(_) => None,

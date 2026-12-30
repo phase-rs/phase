@@ -14,6 +14,7 @@ use engine::ai_support::{
     targeted_exchange_verdict, validated_candidate_actions_for_semantic_owner, AiDecisionContract,
     TargetedExchangeVerdict, MAX_DIVISION_OFFERS, MAX_DIVISION_SHARES,
 };
+use engine::analysis::decision_template::IterationCount;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, CoinFlipResult, Effect, ResolvedAbility, TargetFilter,
@@ -1896,11 +1897,21 @@ fn proposer_loop_answer(
     ) {
         return None;
     }
+    let candidates = candidates().into_iter().filter_map(|mut candidate| {
+        if let GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(count),
+            ..
+        } = &mut candidate.action
+        {
+            *count = crate::reach::loop_price::priced_count(state, ai_player, *count)?;
+        }
+        Some(candidate)
+    });
     let mut scored = admitted_scores(
         state,
         &build_decision_context(state),
         ai_player,
-        candidates(),
+        candidates.collect(),
         config,
         session,
     );

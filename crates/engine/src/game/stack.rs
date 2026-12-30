@@ -2942,6 +2942,43 @@ fn finish_deferred_resolution_of_departed_spell(
     DeferredFinalPart::Completed
 }
 
+/// What one resolution leaves for its own later instructions, cleared before another begins.
+fn clear_resolution_locals(state: &mut GameState) {
+    // CR 400.7j: the self-move re-latch is resolution-scoped; clear it alongside
+    // `resolving_stack_entry` so it never leaks into the next resolution.
+    state.resolution_source_relatch = None;
+    // CR 107.3a: the announced activation-X carrier is scoped to the activation that
+    // published it. Clear it here so it never leaks into an unrelated resolution; it is
+    // republished by `resolve_top` for an `ActivatedAbility` entry (and only for that kind).
+    state.announced_source_x = None;
+    state.turn_up_paid_cost_source = None;
+    // CR 608.2c + CR 608.2h: the "that many" counts an instruction stamps are
+    // resolution-local — a later instruction of THIS resolution reads them, and no
+    // other stack object may. One player action can resolve several stack objects
+    // in a row, so clear them here, before this object begins resolving, rather
+    // than only once per action in `apply()`. A CR 615.5 prevention/replacement
+    // rider reads its stamped amount synchronously, inside the event or resolution
+    // that stamped it, and never passes through here.
+    state.last_effect_count = None;
+    state.last_effect_counts_by_player.clear();
+    // CR 706.4 + CR 608.2c: the individual die results a roll instruction
+    // published are this resolution's; no other stack object may read them.
+    state.die_results_this_resolution.clear();
+    // CR 201.4 + CR 608.2b: this object's target recheck must not read a name
+    // chosen outside its own resolution.
+    state.named_card_name_this_resolution = None;
+    // CR 705.2 + CR 608.2c: likewise the coin-flip results.
+    state.coin_flips_this_resolution.clear();
+}
+
+/// Clears what a finished play leaves that the engine itself clears only as the next object
+/// resolves or the next triggers are collected, so that two plays can be compared.
+pub fn settle_play(state: &mut GameState) {
+    super::triggers::clear_post_collection_transients(state);
+    clear_resolution_locals(state);
+    effects::begin_top_level_resolution_continuations(state);
+}
+
 /// CR 608.2: Resolve the top object on the stack.
 ///
 /// Returns the number of entries popped: 0 if admission refused or only an
@@ -3004,31 +3041,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         );
         return 0;
     }
-    // CR 400.7j: the self-move re-latch is resolution-scoped; clear it alongside
-    // `resolving_stack_entry` so it never leaks into the next resolution.
-    state.resolution_source_relatch = None;
-    // CR 107.3a: the announced activation-X carrier is scoped to the activation that
-    // published it. Clear it here so it never leaks into an unrelated resolution; it is
-    // republished below for an `ActivatedAbility` entry (and only for that kind).
-    state.announced_source_x = None;
-    state.turn_up_paid_cost_source = None;
-    // CR 608.2c + CR 608.2h: the "that many" counts an instruction stamps are
-    // resolution-local — a later instruction of THIS resolution reads them, and no
-    // other stack object may. One player action can resolve several stack objects
-    // in a row, so clear them here, before this object begins resolving, rather
-    // than only once per action in `apply()`. A CR 615.5 prevention/replacement
-    // rider reads its stamped amount synchronously, inside the event or resolution
-    // that stamped it, and never passes through here.
-    state.last_effect_count = None;
-    state.last_effect_counts_by_player.clear();
-    // CR 706.4 + CR 608.2c: the individual die results a roll instruction
-    // published are this resolution's; no other stack object may read them.
-    state.die_results_this_resolution.clear();
-    // CR 201.4 + CR 608.2b: this object's target recheck must not read a name
-    // chosen outside its own resolution.
-    state.named_card_name_this_resolution = None;
-    // CR 705.2 + CR 608.2c: likewise the coin-flip results.
-    state.coin_flips_this_resolution.clear();
+    clear_resolution_locals(state);
 
     // CR 405.5: When all players pass in succession, the top object on the stack resolves.
     let Some(PoppedStackEntry {

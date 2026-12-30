@@ -18,7 +18,7 @@ use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
 use crate::game::extremum::{record_extremum_reads, without_extremum_reads};
 use crate::game::period_confirm::Frame;
 use crate::game::period_confirm::{
-    departure_charge, library_ids, seats, Advanced, Charge, Count, CycleEnd, Reading, Repetition,
+    departure_charge, library_ids, seats, Charge, Count, CycleEnd, Library, Repetition,
 };
 use crate::game::play_trace::PeriodReach;
 use crate::game::stack::OccurrenceTally;
@@ -1045,9 +1045,9 @@ pub(crate) struct Performance {
     pub(crate) repetitions: u32,
     /// Numbered by absolute repetition, the first after the performance's start being `start + 1`.
     pub(crate) departures: Vec<PredictedDeparture>,
-    /// What the charged seat held after each repetition from the performance's start, while its
-    /// count recorded every one.
-    pub(crate) readings: Vec<Reading>,
+    /// The charged seat's library after each repetition from the performance's start,
+    /// while its count recorded every one.
+    pub(crate) libraries: Vec<u32>,
     /// How the last repetition attempted ended; `CameRound` when the count was reached.
     pub(crate) last: CycleEnd,
     /// The last repetition attempted's events.
@@ -1291,7 +1291,7 @@ impl Performing<'_, '_> {
         state: &GameState,
     ) {
         let from = self.count.repetitions();
-        self.count.advance(k, Advanced::Law(delta));
+        self.count.advance(k, Library::Law(delta));
         if let Some(start) = start {
             self.show(Reached::Applied {
                 from,
@@ -1563,7 +1563,7 @@ pub(crate) fn perform_observed<'p>(
                 && first_breakpoint(&delta, state, rest).is_none()
             {
                 let from = run.count.repetitions();
-                run.count.advance(rest, Advanced::Law(&delta));
+                run.count.advance(rest, Library::Law(&delta));
                 run.show(Reached::Counted {
                     from,
                     to: from + rest,
@@ -1617,11 +1617,11 @@ pub(crate) fn perform_observed<'p>(
         record.extend(last_events.iter().cloned());
     }
     let repetitions = count.repetitions() - start;
-    let (departures, readings) = count.into_record();
+    let (departures, libraries) = count.into_record();
     Performance {
         repetitions,
         departures,
-        readings,
+        libraries,
         last,
         last_events,
         started,

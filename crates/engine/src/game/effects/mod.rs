@@ -33374,7 +33374,7 @@ pub fn edit_extra_phase_resume<R>(
 }
 
 /// CR 608.2c: a new top-level resolution clears the "that much" and "this way" a prior one left.
-fn begin_top_level_resolution_continuations(state: &mut GameState) {
+pub(super) fn begin_top_level_resolution_continuations(state: &mut GameState) {
     if state.last_effect_amount.is_none()
         && state.last_effect_excess_amount.is_none()
         && state.player_actions_this_way.is_empty()

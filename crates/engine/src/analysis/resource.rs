@@ -250,11 +250,6 @@ impl Drop for CostTimer {
     }
 }
 
-/// CR 106.4: the mana in `pool` by type, in the order of [`ManaType::ALL`].
-pub(crate) fn pool_by_color(pool: &crate::types::mana::ManaPool) -> [i64; 6] {
-    ManaType::ALL.map(|color| pool.count_color(color) as i64)
-}
-
 /// CR 122.1: classification of the object/player a counter sits on, so a counter
 /// axis is keyed by *what kind of thing accumulates it* (a +1/+1 loop on a
 /// creature is a different unbounded resource than loyalty on a planeswalker).

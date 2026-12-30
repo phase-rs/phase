@@ -43818,28 +43818,16 @@ pub(crate) fn loyalty_ability_gains_mana_tax(
     player: PlayerId,
     source_id: ObjectId,
 ) -> bool {
-    let Some(base @ AbilityCost::Loyalty { .. }) = ability_def.cost.as_ref() else {
+    if !matches!(ability_def.cost, Some(AbilityCost::Loyalty { .. })) {
+        return false;
+    }
+    // CR 601.2c + CR 602.2b: the fast path never re-prices after targets, so it
+    // may keep a loyalty ability only if NO assignment can add mana. Route on the
+    // worst case: every target-gated raise that passes its non-target gates. An
+    // over-route is safe, because the general flow folds with committed targets.
+    let Some(base) = ability_def.cost.as_ref() else {
         return false;
     };
-    // CR 601.2c + CR 602.2b: the fast path never re-prices after targets, so it
-    // may keep a loyalty ability only if NO assignment can add mana. An
-    // over-route is safe, because the general flow folds with committed targets.
-    // An unbounded target-read raise can add mana for some target.
-    worst_case_activation_cost(state, ability_def, base, player, source_id)
-        .is_none_or(|worst| !matches!(worst, AbilityCost::Loyalty { .. }))
-}
-
-/// CR 118.7 + CR 602.2b: `base`, the cost of `ability_def`, folded under every
-/// applying activation-cost modifier with every target-gated raise that passes
-/// its non-target gates, the most any assignment of targets can make it cost;
-/// `None` when a raise read from a target has no bound before targets.
-fn worst_case_activation_cost(
-    state: &GameState,
-    ability_def: &AbilityDefinition,
-    base: &AbilityCost,
-    player: PlayerId,
-    source_id: ObjectId,
-) -> Option<AbilityCost> {
     let mut modifiers = collect_activation_cost_modifiers(
         state,
         ability_def,
@@ -43854,37 +43842,19 @@ fn worst_case_activation_cost(
         source_id,
         TargetGating::AnyTargets,
     );
+    // An unbounded target-read raise can add mana for some target.
     if any.raise_unbounded {
-        return None;
+        return true;
     }
     modifiers.raise_total = modifiers.raise_total.saturating_add(any.raise_total);
-    Some(fold_activation_cost(
+    let probe = fold_activation_cost(
         base,
         modifiers.raise_total,
         &modifiers.reductions,
         None,
         None,
-    ))
-}
-
-/// CR 118.7 + CR 602.2b: whether activating `ability_index` of `source_id` can
-/// demand mana of `player`: its worst-case cost holds a positive mana leg. An
-/// ability with no cost costs nothing; one this cannot read, or whose raise has
-/// no bound before targets, may.
-pub(crate) fn activation_can_spend_mana(
-    state: &GameState,
-    player: PlayerId,
-    source_id: ObjectId,
-    ability_index: usize,
-) -> bool {
-    let Some(ability_def) = activation_ability_definition(state, source_id, ability_index) else {
-        return true;
-    };
-    let Some(base) = ability_def.cost.as_ref() else {
-        return false;
-    };
-    worst_case_activation_cost(state, &ability_def, base, player, source_id)
-        .is_none_or(|worst| ability_cost_has_positive_mana_leg(&worst))
+    );
+    !matches!(probe, AbilityCost::Loyalty { .. })
 }
 
 /// CR 601.2f + CR 602.2b: Determine an activation's cost under the caster-optimal

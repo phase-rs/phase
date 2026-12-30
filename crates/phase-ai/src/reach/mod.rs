@@ -41,6 +41,7 @@
 //! does not make.
 
 mod driver;
+pub(crate) mod loop_price;
 mod solver;
 mod sources;
 

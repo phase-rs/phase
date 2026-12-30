@@ -1,7 +1,0 @@
-{
-  "surfaces": [
-    "full",
-    "wire"
-  ],
-  "reason": "A loop-shortcut offer counted by its replay now carries its proposer's life and mana by type after each counted repetition beside its library (ConfirmedPeriod counted_by Replay's libraries becomes readings); a peer restoring an offer recorded before reads an empty record, and its AI declines a counted draw offer it could declare in part and shows the suggestion at a counted mana offer it could shorten."
-}
