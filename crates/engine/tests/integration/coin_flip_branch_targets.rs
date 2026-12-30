@@ -5374,25 +5374,7 @@ fn fanout_attachment_tail_keeps_enchant_restriction_with_and_without_coin_parent
             })
             .unwrap()
             .events;
-        // Only a fanout at the targeting root auto-selects its fixed binder.
-        // Below a coin child, answer the exposed singleton player prompt first.
-        if coin_parent {
-            let WaitingFor::TargetSelection { selection, .. } = &runner.state().waiting_for else {
-                panic!(
-                    "required nested fanout binder: {:?}",
-                    runner.state().waiting_for
-                );
-            };
-            assert_eq!(selection.current_legal_targets, vec![TargetRef::Player(P1)]);
-            events.extend(
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Player(P1)),
-                    })
-                    .unwrap()
-                    .events,
-            );
-        }
+        // CR 115.10a: the fanout's fixed binder is announced by the engine at any depth.
         let WaitingFor::TargetSelection { selection, .. } = &runner.state().waiting_for else {
             panic!(
                 "required fanout object prompt: {:?}",
@@ -5405,6 +5387,11 @@ fn fanout_attachment_tail_keeps_enchant_restriction_with_and_without_coin_parent
                 .contains(&TargetRef::Object(opponent)),
             "fanout subject must be offered before the host pool (coin_parent={coin_parent}): {:?}",
             selection.current_legal_targets
+        );
+        assert_eq!(
+            selection.selected_slots.last(),
+            Some(&Some(TargetRef::Player(P1))),
+            "the engine announced P1's seat (coin_parent={coin_parent})"
         );
         events.extend(
             runner
@@ -5444,6 +5431,23 @@ fn fanout_attachment_tail_keeps_enchant_restriction_with_and_without_coin_parent
                 .events,
         );
         finish(&mut runner, &mut events);
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::BecomesTarget { target: TargetRef::Object(id), .. } if *id == opponent
+            )),
+            "the fanout subject becomes a target (coin_parent={coin_parent})"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                GameEvent::BecomesTarget {
+                    target: TargetRef::Player(_),
+                    ..
+                }
+            )),
+            "a seat is not a target (CR 115.10a; coin_parent={coin_parent})"
+        );
         assert_finished(&runner);
     }
 }

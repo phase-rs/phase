@@ -37076,6 +37076,13 @@ fn resolve_chain_body(
                 // snapshot, so an empty controlled-counter set ⇒ 0 iterations ⇒
                 // no prompt.
                 iterated_counter_kinds.len()
+            } else if crate::game::ability_utils::per_player_target_fanout_fixes_population(ability)
+            {
+                // CR 601.2c + CR 608.2b: a player-attribute fanout's target
+                // count was fixed at announcement; resolve its single
+                // instruction once over the announced targets (an illegal one
+                // is unaffected) instead of re-counting the population.
+                1
             } else if let Some(ref qty) = ability.repeat_for {
                 crate::game::quantity::resolve_quantity_with_targets(state, qty, ability).max(0)
                     as usize
