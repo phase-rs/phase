@@ -1892,7 +1892,6 @@ face = [
   { key = "valgavoth, terror eater", class = "dropped_qualifier", clauses = ["If a card you didn't control would be put into an opponent's graveyard from anywhere, exile it instead."] },
   { key = "valiant changeling", class = "wrong_count", clauses = ["This spell costs {1} less to cast for each creature type among creatures you control.", "This effect can't reduce the amount of mana this spell costs by more than {5}."] },
   { key = "valiant farewell", class = "missing_effect", clauses = ["When that creature leaves the battlefield this turn, you get a boon with \"When you cast your next creature spell, it perpetually gets +2/+0.\""] },
-  { key = "valkyrie's call", class = "missing_effect", clauses = ["It has flying and is an Angel in addition to its other types."] },
   { key = "valor's reach tag team", class = "dropped_qualifier", clauses = ["Create two 3/2 red and white Warrior creature tokens with \"Whenever this token and at least one other creature token attack, put a +1/+1 counter on this token.\""] },
   { key = "vampirism", class = "wrong_object", clauses = ["When this Aura enters, draw a card at the beginning of the next turn's upkeep.", "Enchanted creature gets +1/+1 for each other creature you control.", "Other creatures you control get -1/-1."] },
   { key = "vanish into memory", class = "wrong_player", clauses = ["At the beginning of your next upkeep, return that card to the battlefield under its owner's control."] },

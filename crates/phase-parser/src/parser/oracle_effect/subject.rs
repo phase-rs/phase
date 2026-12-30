@@ -1126,6 +1126,11 @@ fn try_parse_additive_type_continuous_clause(
     build_additive_type_continuous_clause(&application, predicate)
 }
 
+/// CR 205.1b + CR 613.1d: the continuous clause of a predicate that grants types "in addition to"
+/// the subject's others. The additive-type reader decides whether the predicate is such a grant and
+/// reads it from its copula on ("is a Wall in addition to its other creature types and has
+/// defender"). A predicate led by another verb ("has flying and is an Angel in addition to its other
+/// types") also grants what precedes the copula, so the whole-predicate reader reads that one.
 fn build_additive_type_continuous_clause(
     application: &SubjectApplication,
     predicate: &str,
@@ -1141,7 +1146,22 @@ fn build_additive_type_continuous_clause(
     if nom_primitives::split_once_on(&predicate_lower, ", except").is_ok() {
         return None;
     }
-    let modifications = parse_additive_type_clause_modifications(predicate)?;
+    // CR 205.1b + CR 613.1d: this read decides whether the clause is an additive type grant.
+    let additive = parse_additive_type_clause_modifications(predicate)?;
+    let copula_led = alt((tag::<_, _, OracleError<'_>>("are "), tag("is ")))
+        .parse(predicate_lower.as_str())
+        .is_ok();
+    // CR 613.1f + CR 613.4c: that reader starts at the copula, so a predicate led by another verb
+    // ("has flying and is an Angel in addition to …") goes to the whole-predicate reader, which
+    // reads each conjunct once, the type words included.
+    let modifications = if copula_led {
+        additive
+    } else {
+        parse_continuous_modifications(predicate)
+    };
+    if modifications.is_empty() {
+        return None;
+    }
     Some(build_permanent_subject_clause(
         application,
         predicate,
@@ -17314,6 +17334,207 @@ mod tests {
             stack.extend(node.sub_ability.as_deref());
         }
         out
+    }
+
+    /// The modifications `build_additive_type_continuous_clause` gives `predicate` on a
+    /// `ParentTarget` subject, or `None` when it declines the predicate.
+    fn additive_type_modifications(predicate: &str) -> Option<Vec<ContinuousModification>> {
+        let application = SubjectApplication {
+            affected: TargetFilter::ParentTarget,
+            target: None,
+            multi_target: None,
+            inherits_parent: false,
+            is_optional: false,
+            player_anaphor: None,
+        };
+        let clause = build_additive_type_continuous_clause(&application, predicate)?;
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = clause.effect
+        else {
+            panic!("expected a continuous effect for {predicate:?}");
+        };
+        let [definition] = static_abilities.as_slice() else {
+            panic!("expected one static for {predicate:?}: {static_abilities:?}");
+        };
+        Some(definition.modifications.clone())
+    }
+
+    fn add_subtype(subtype: &str) -> ContinuousModification {
+        ContinuousModification::AddSubtype {
+            subtype: subtype.to_string(),
+        }
+    }
+
+    /// CR 205.1b + CR 613.1d + CR 613.1f: a predicate led by another verb than the copula of its
+    /// additive type grant keeps every conjunct, once each. The printed rows other than Valkyrie's
+    /// Call are the predicates of static abilities, used here as grammar inputs.
+    #[test]
+    fn additive_type_clause_reads_every_verb_led_conjunct_once() {
+        for (predicate, expected) in [
+            // Valkyrie's Call.
+            (
+                "has flying and is an Angel in addition to its other types",
+                vec![
+                    add_subtype("Angel"),
+                    ContinuousModification::AddKeyword {
+                        keyword: Keyword::Flying,
+                    },
+                ],
+            ),
+            // Kudo, King Among Bears.
+            (
+                "have base power and toughness 2/2 and are Bears in addition to their other types",
+                vec![
+                    ContinuousModification::SetPower { value: 2 },
+                    ContinuousModification::SetToughness { value: 2 },
+                    add_subtype("Bear"),
+                ],
+            ),
+            // Sigarda's Summons.
+            (
+                "have base power and toughness 4/4, have flying, and are Angels in addition to their other types",
+                vec![
+                    ContinuousModification::SetPower { value: 4 },
+                    ContinuousModification::SetToughness { value: 4 },
+                    add_subtype("Angel"),
+                    ContinuousModification::AddKeyword {
+                        keyword: Keyword::Flying,
+                    },
+                ],
+            ),
+            // Dragoon's Lance.
+            (
+                "gets +1/+0 and is a Knight in addition to its other types",
+                vec![
+                    ContinuousModification::AddPower { value: 1 },
+                    ContinuousModification::AddToughness { value: 0 },
+                    add_subtype("Knight"),
+                ],
+            ),
+            // Synthetic: no printed card has a "gains … and is/are … in addition to …" predicate
+            // (MTGJSON 5.3.0+20261229). The nearest is Valkyrie's Call, "It has flying and is an
+            // Angel in addition to its other types."
+            (
+                "gains haste and is a Zombie in addition to its other types",
+                vec![
+                    add_subtype("Zombie"),
+                    ContinuousModification::AddKeyword {
+                        keyword: Keyword::Haste,
+                    },
+                ],
+            ),
+        ] {
+            assert_eq!(
+                additive_type_modifications(predicate),
+                Some(expected),
+                "{predicate:?}"
+            );
+        }
+    }
+
+    /// CR 205.1b + CR 707.9: a predicate that starts at its copula keeps the additive-type reader's
+    /// types-then-tail order, and a copy's `, except` body is still left to the copy parser.
+    #[test]
+    fn additive_type_clause_keeps_copula_led_reading() {
+        // Aurification.
+        assert_eq!(
+            additive_type_modifications(
+                "is a Wall in addition to its other creature types and has defender"
+            ),
+            Some(vec![
+                add_subtype("Wall"),
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Defender,
+                },
+            ])
+        );
+        // Rise from the Grave.
+        assert_eq!(
+            additive_type_modifications(
+                "is a black Zombie in addition to its other colors and types"
+            ),
+            Some(vec![
+                ContinuousModification::AddColor {
+                    color: crate::types::mana::ManaColor::Black,
+                },
+                add_subtype("Zombie"),
+            ])
+        );
+        // Sarkhan, Soul Aflame.
+        assert_eq!(
+            additive_type_modifications(
+                "become a copy of it until end of turn, except its name is ~ and it's legendary in addition to its other types"
+            ),
+            None
+        );
+    }
+
+    /// CR 611.2a + CR 611.2e + CR 613.1d + CR 613.1f: Valkyrie's Call's "It has flying and is an
+    /// Angel in addition to its other types." grants both characteristics to the returned card, with
+    /// the entry and with no stated end. Runtime coverage lives in
+    /// `xu_ifit_with_entry_ability_removal.rs`.
+    #[test]
+    fn valkyries_call_rider_grants_flying_and_angel() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Whenever a nontoken, non-Angel creature you control dies, return that card to the battlefield under its owner's control with a +1/+1 counter on it. It has flying and is an Angel in addition to its other types.",
+            "Valkyrie's Call",
+            &[],
+            &["Enchantment".to_string()],
+            &[],
+        );
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!("expected one trigger: {:#?}", parsed.triggers);
+        };
+        let chain = chain_nodes(trigger.execute.as_deref().expect("the trigger has a chain"));
+        assert!(
+            chain
+                .iter()
+                .all(|node| !matches!(&*node.effect, Effect::Unimplemented { .. })),
+            "{chain:#?}"
+        );
+        let [entry, rider] = chain.as_slice() else {
+            panic!("expected the return and its rider: {chain:#?}");
+        };
+
+        let Effect::ChangeZone {
+            enter_with_counters,
+            ..
+        } = &*entry.effect
+        else {
+            panic!("expected the return: {entry:#?}");
+        };
+        assert_eq!(
+            *enter_with_counters,
+            vec![(
+                crate::types::counter::CounterType::Plus1Plus1,
+                QuantityExpr::Fixed { value: 1 }
+            )]
+        );
+
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            ..
+        } = &*rider.effect
+        else {
+            panic!("expected the rider: {rider:#?}");
+        };
+        let [definition] = static_abilities.as_slice() else {
+            panic!("expected one static: {static_abilities:#?}");
+        };
+        assert_eq!(
+            definition.modifications,
+            vec![
+                add_subtype("Angel"),
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Flying,
+                },
+            ]
+        );
+        assert_eq!(definition.affected, Some(TargetFilter::TriggeringSource));
+        assert_eq!(*duration, Some(Duration::Permanent));
+        assert_eq!(rider.entry_onset, ContinuousEffectOnset::WithEntry);
     }
 
     /// The `affected` of every `CantUntap` static granted anywhere in `text`'s

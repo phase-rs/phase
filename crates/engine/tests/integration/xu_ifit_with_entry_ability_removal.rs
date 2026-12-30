@@ -169,6 +169,9 @@
 //! - Classifying a graveyard-origin half as looking back whatever its destination (dropping the
 //!   enters-half exemption in `trigger_matchers::zone_change_half_looks_back`) gives River Kelpie
 //!   0 draws in R-N3i and R-N3j.
+//! - Keeping only what follows the copula of a verb-led predicate in the parser's
+//!   `oracle_effect::subject::build_additive_type_continuous_clause` leaves the returned Bears
+//!   without flying in R25, R25c, R25d and R25e.
 //!
 //! R-L1: Lorcan, Warlock Collector's trigger return carries its Warlock rider through a CR 616.1
 //! ordering pause; removing the triggering-object reading of `MovedObjectsSource::of` leaves the
@@ -2170,18 +2173,29 @@ fn murder_and_settle(runner: &mut GameRunner, murder: ObjectId, victim: ObjectId
     runner.advance_until_stack_empty();
 }
 
+/// CR 205.1b + CR 613.1f: `bears` is on the battlefield with Valkyrie's Call's whole rider: it has
+/// flying and is an Angel in addition to a Bear.
+fn assert_returned_as_a_flying_bear_angel(runner: &GameRunner, bears: ObjectId) {
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+    assert!(has_keyword(runner, bears, &Keyword::Flying));
+    let types = subtypes(runner, bears);
+    for expected in ["Angel", "Bear"] {
+        assert!(types.iter().any(|t| t == expected), "{expected}: {types:?}");
+    }
+}
+
 /// R25 — CR 614.12 + CR 611.2e, a trigger return: Valkyrie's Call returns the dead Bears "with a
 /// +1/+1 counter on it. It has flying and is an Angel in addition to its other types." (its rider
-/// names the triggering object), so Metallic Mimic naming Angel adds a second counter. The Angel
-/// subtype is asserted, not flying (the rider's flying is a pre-existing parse defect).
+/// names the triggering object), so Metallic Mimic naming Angel adds a second counter. The returned
+/// Bears has flying and is a Bear Angel (CR 205.1b + CR 613.1f).
 #[test]
 fn valkyries_call_returned_bears_gets_mimics_counter_as_an_angel() {
     let (mut runner, bears, murder) = valkyries_call_board("Angel");
+    assert!(!has_keyword(&runner, bears, &Keyword::Flying));
 
     murder_and_settle(&mut runner, murder, bears);
 
-    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
-    assert!(subtypes(&runner, bears).iter().any(|t| t == "Angel"));
+    assert_returned_as_a_flying_bear_angel(&runner, bears);
     assert_eq!(plus_one_counters(&runner, bears), 2);
     assert_priority_with_empty_stack(&runner);
 }
@@ -2191,12 +2205,57 @@ fn valkyries_call_returned_bears_gets_mimics_counter_as_an_angel() {
 #[test]
 fn valkyries_call_returned_bears_beside_an_elf_mimic_gets_one_counter() {
     let (mut runner, bears, murder) = valkyries_call_board("Elf");
+    assert!(!has_keyword(&runner, bears, &Keyword::Flying));
 
     murder_and_settle(&mut runner, murder, bears);
 
-    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
-    assert!(subtypes(&runner, bears).iter().any(|t| t == "Angel"));
+    assert_returned_as_a_flying_bear_angel(&runner, bears);
     assert_eq!(plus_one_counters(&runner, bears), 1);
+    assert_priority_with_empty_stack(&runner);
+}
+
+/// R25d — CR 110.2a + CR 611.2e: Valkyrie's Call returns the card "under its owner's control". P0
+/// controls P1's Bears when it dies, so P0's trigger returns it under P1's control, with the
+/// counter, flying and the Angel type.
+#[test]
+fn valkyries_call_returns_a_borrowed_creature_to_its_owner_with_flying() {
+    let (mut runner, bears, murder) = valkyries_call_board("Elf");
+    runner.state_mut().objects.get_mut(&bears).unwrap().owner = P1;
+    assert_eq!(runner.state().objects[&bears].controller, P0);
+    assert!(!has_keyword(&runner, bears, &Keyword::Flying));
+
+    murder_and_settle(&mut runner, murder, bears);
+
+    assert_returned_as_a_flying_bear_angel(&runner, bears);
+    assert_eq!(runner.state().objects[&bears].controller, P1);
+    assert_eq!(plus_one_counters(&runner, bears), 1);
+    assert_priority_with_empty_stack(&runner);
+}
+
+/// R25e — CR 400.7 + CR 603.10a: the returned Bears is an Angel, so its second death does not
+/// trigger Valkyrie's Call ("non-Angel creature"), and the card in the graveyard is a new object
+/// that neither has flying nor is an Angel.
+#[test]
+fn valkyries_call_returned_angel_dies_for_good() {
+    let mut scenario = main_phase();
+    scenario.add_enchantment_from_oracle(P0, "Valkyrie's Call", VALKYRIES_CALL);
+    let bears = grizzly_bears_on_battlefield(&mut scenario, P0);
+    let [first, second] = [(); 2].map(|()| {
+        scenario
+            .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
+            .id()
+    });
+    let mut runner = scenario.build();
+
+    murder_and_settle(&mut runner, first, bears);
+    // Reach: the first death triggered and the Bears came back with the whole rider.
+    assert_returned_as_a_flying_bear_angel(&runner, bears);
+
+    murder_and_settle(&mut runner, second, bears);
+
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    assert!(!has_keyword(&runner, bears, &Keyword::Flying));
+    assert!(!subtypes(&runner, bears).iter().any(|t| t == "Angel"));
     assert_priority_with_empty_stack(&runner);
 }
 
