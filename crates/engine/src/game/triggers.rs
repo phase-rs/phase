@@ -3550,6 +3550,25 @@ fn is_keyword_companion_producer(producer: &TriggerGrantProducerKey) -> bool {
     matches!(producer, TriggerGrantProducerKey::KeywordCompanion { .. })
 }
 
+fn is_keyword_companion_entry(entry: &TriggerEntry) -> bool {
+    matches!(
+        entry.occurrence,
+        TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
+    )
+}
+
+/// Whether `obj` holds any trace of a keyword companion: a trigger entry or the
+/// grant that produced one.
+fn has_keyword_companion(obj: &GameObject) -> bool {
+    obj.trigger_definitions
+        .iter_all()
+        .any(is_keyword_companion_entry)
+        || obj
+            .trigger_occurrence_state
+            .active_grants()
+            .any(|(producer, _)| is_keyword_companion_producer(producer))
+}
+
 /// Produces the exact keyword-companion candidates for one off-zone source.
 /// The off-zone characteristics pass retains the continuous-effect occurrence
 /// that supplied each final keyword, so no payload comparison or base-keyword
@@ -3599,12 +3618,7 @@ fn with_keyword_companions<'a>(
 ) -> impl Iterator<Item = &'a TriggerEntry> + 'a {
     current
         .iter_all()
-        .filter(|entry| {
-            !matches!(
-                entry.occurrence,
-                TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
-            )
-        })
+        .filter(|entry| !is_keyword_companion_entry(entry))
         .chain(companions)
 }
 
@@ -3618,7 +3632,9 @@ fn with_keyword_companions<'a>(
 /// clones before any object is committed, so an allocation/duplicate failure
 /// cannot leave a partial off-zone generation visible to collection. An object
 /// whose grant state and rebuilt trigger list already equal what it holds is
-/// not written, so it stays shared with earlier copies of the state.
+/// not written, so it stays shared with earlier copies of the state. A card that
+/// holds no companion and that no effect could give a keyword with an off-zone
+/// trigger is not queried.
 fn reconcile_off_zone_keyword_triggers(state: &mut GameState) {
     let object_ids = [Zone::Graveyard, Zone::Exile, Zone::Stack, Zone::Command]
         .into_iter()
@@ -3635,6 +3651,14 @@ fn reconcile_off_zone_keyword_triggers(state: &mut GameState) {
                 let Some(obj) = state.objects.get(&object_id) else {
                     continue;
                 };
+                // No companion to add and none to remove.
+                if !has_keyword_companion(obj)
+                    && !crate::game::off_zone_characteristics::can_be_granted_off_zone_trigger_keyword(
+                        state, object_id,
+                    )
+                {
+                    continue;
+                }
                 let candidates = off_zone_keyword_trigger_candidates(state, obj);
                 let mut occurrence_state = obj.trigger_occurrence_state.clone();
                 let companions = occurrence_state
@@ -5270,6 +5294,8 @@ fn collect_matching_triggers_inner(
                     None
                 };
                 let mut pending_ability = ability.clone();
+                pending_ability.context.triggering_spell_target =
+                    cast_population_target(state, &trigger_event, &pending_ability);
                 if let GameEvent::CreatureEnlisted {
                     tapped_snapshot, ..
                 } = &trigger_event
@@ -5364,8 +5390,8 @@ fn collect_matching_triggers_inner(
 /// Lists the objects in `zone` that may be the source of a trigger at the
 /// collector's current observation boundary.
 ///
-/// The graveyard and exile scans ask every card in the zone for its off-zone
-/// keywords against one unchanged state, so each shares one keyword gather.
+/// The graveyard and exile scans read one unchanged state, so each shares one
+/// keyword gather.
 fn trigger_source_ids_for_zone(state: &GameState, zone: Zone) -> Vec<ObjectId> {
     match zone {
         // CR 702.26b: Phased-out permanents don't trigger.
@@ -5437,6 +5463,9 @@ fn source_has_trigger_in_zone(state: &GameState, source_id: ObjectId, zone: Zone
         super::functioning_abilities::active_trigger_definitions(state, obj)
             .any(|active| trigger_definition_functions_in_zone(active.definition, zone))
             || (zone != Zone::Battlefield
+                && crate::game::off_zone_characteristics::can_be_granted_off_zone_trigger_keyword(
+                    state, source_id,
+                )
                 && synthesize_granted_keyword_triggers(
                     obj,
                     crate::game::off_zone_characteristics::effective_off_zone_keywords(
@@ -6947,6 +6976,12 @@ pub(super) fn resolve_tap_mana_triggers_inline(
     events: &mut Vec<GameEvent>,
     events_before: usize,
 ) {
+    // CR 605.4a: a triggered mana ability resolves immediately after the mana ability that
+    // triggered it. While that one still waits in a later instruction, the tap keeps its
+    // unresolved marker, and the activation settles it when it finishes.
+    if state.has_produced_mana_root() {
+        return;
+    }
     // CR 603.2: Resolve against the post-layer live trigger surface,
     // then restore the serde-skipped index if this is the first post-deserialize
     // consult. Layer evaluation remains the authority for granted definitions.
@@ -17156,6 +17191,35 @@ pub(super) fn allocate_trigger_entry(state: &mut GameState) -> ObjectId {
     id
 }
 
+/// CR 603.2 + CR 608.2k: Bind “other” before the spell can change targets.
+fn cast_population_target(
+    state: &GameState,
+    event: &GameEvent,
+    ability: &ResolvedAbility,
+) -> Option<ObjectIncarnationRef> {
+    let QuantityExpr::Ref {
+        qty:
+            QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(population),
+            },
+    } = ability.repeat_for.as_ref()?
+    else {
+        return None;
+    };
+    if !population.properties.iter().any(|prop| {
+        matches!(prop, FilterProp::DistinctFrom { reference }
+            if matches!(**reference, TargetFilter::EventTarget))
+    }) {
+        return None;
+    }
+    let entry = match super::targeting::triggering_spell_for_event(state, event)? {
+        super::targeting::TriggeringSpell::OnStack(entry) => entry,
+        super::targeting::TriggeringSpell::Departed(record) => &record.entry,
+        super::targeting::TriggeringSpell::Gone => return None,
+    };
+    super::filter::only_object_target(state, entry)
+}
+
 /// The one constructor of a non-copy triggered stack entry on the live stack
 /// (CR 603.3). It emits the occurrence's `AbilityTriggered { Some(entry) }`
 /// right after the push (CR 603.2); copies use `push_copy_to_stack` and never
@@ -17534,6 +17598,8 @@ fn assign_pending_trigger_entry_ability(
     // CR 400.7 + CR 603.3d: the event pins captured at collection (with the
     // batch ordinal) survive target construction; seeding then fills only gaps.
     if let (Some(provisional), Some(event)) = (provisional_ability.as_ref(), trigger_event) {
+        assigned_ability.context.triggering_spell_target =
+            provisional.context.triggering_spell_target;
         carry_event_referent_pins(state, provisional, &mut assigned_ability, event);
     }
     seed_event_referent_pins(state, &mut assigned_ability, trigger_event, 0);
@@ -18457,9 +18523,10 @@ fn is_accepted_triggered_mana_pause(waiting_for: &WaitingFor) -> bool {
 /// `before` to `after` left an interaction unanswered: a whitelisted wait the
 /// frame raised, or an open replacement question. It reads the frame, not who
 /// raised it, so it covers a triggered mana ability (Overabundance's damage
-/// under Furnace of Rath and Torbran) and an activated mana ability's own
-/// effect (Battlefield Forge's damage under Urza's Armor and Furnace of Rath)
-/// alike. A payment with no resume root can carry neither (tracker #11908).
+/// under Furnace of Rath and Torbran) and an activated mana ability alike,
+/// although automatic payment leaves out one that would ask after its mana
+/// (`mana_abilities::automatic_activation_would_ask`). A payment with no
+/// resume root can carry neither (tracker #11908).
 pub(crate) fn mana_frame_left_interaction_unanswered(
     before: &GameState,
     after: &GameState,
@@ -19027,7 +19094,15 @@ pub(crate) fn finish_accepted_triggered_mana_action(
         state.active_accepted_triggered_mana_node.is_none(),
         "readiness must run outside the resumed occurrence's own scope"
     );
-    let emitted: Vec<GameEvent> = events[event_start.min(events.len())..].to_vec();
+    // CR 603.2c: one answer can finish a mana ability, go on with the one it pays for and
+    // pause at that one's trigger. What the first already collected isn't collected again.
+    let emitted = unclaimed_trigger_events_from(
+        events,
+        event_start,
+        TriggerCollectionRequester::Delayed,
+        &state.consumed_before_priority_trigger_events,
+    )
+    .events;
     let exclude = state
         .pending_triggered_mana_resume
         .as_ref()
@@ -51451,6 +51526,7 @@ pub mod tests {
     fn extract_target_skips_mass_phase_out_permanents_you_control() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You)),
+            scope: crate::types::ability::EffectScope::All,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -51471,6 +51547,7 @@ pub mod tests {
         ] {
             let effect = Effect::PhaseOut {
                 target: TargetFilter::Typed(TypedFilter::creature().controller(controller)),
+                scope: crate::types::ability::EffectScope::All,
             };
             assert!(
                 extract_target_filter_from_effect(&effect).is_none(),
@@ -51484,6 +51561,7 @@ pub mod tests {
     fn extract_target_keeps_targeted_phase_out_creature() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -51501,6 +51579,7 @@ pub mod tests {
                     .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
                     .controller(ControllerRef::You),
             ),
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -62289,6 +62368,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));
@@ -62390,6 +62470,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));
@@ -63353,9 +63434,10 @@ pub mod tests {
     ///
     /// The transient grants a keyword, so every off-zone keyword gather on this
     /// board checks its liveness and is `ContextDependent`: in each scope frame
-    /// the first query gathers in the `Pending` arm of
-    /// `collect_applicable_off_zone_keyword_effects` and every later query in its
-    /// `ContextDependent` arm, both reading the frame's one source list.
+    /// the first gather runs in the `Pending` arm of
+    /// `gather_shared_keyword_effects`, a narrower gather then answers whether a
+    /// trigger keyword can be granted, and every later query runs in the
+    /// `ContextDependent` arm, all three reading the frame's one source list.
     /// `off_zone_keyword_scopes_during` records each frame's walks
     /// (`off_zone_static_source_scan_count`) and tallies.
     ///
@@ -63806,6 +63888,121 @@ pub mod tests {
         assert_eq!(reconciled, expected);
     }
 
+    /// Trigger collection asks once per scope whether an off-zone card can gain
+    /// a keyword with an off-zone trigger. Sedris grants unearth and Viral
+    /// Spawning's own static flashback; neither has one, so no card is queried.
+    /// Unnatural Speed's haste makes the scope's gather context-dependent, and
+    /// still no card is queried. A query per card would raise `matched` above 1.
+    #[test]
+    fn trigger_collection_asks_once_whether_off_zone_cards_can_gain_a_trigger_keyword() {
+        use crate::game::off_zone_characteristics::{
+            effective_off_zone_keywords, off_zone_keyword_scopes_during,
+        };
+        use crate::game::scenario::GameScenario;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let sedris = scenario
+            .add_creature_from_oracle(
+                PlayerId(0),
+                "Sedris, the Traitor King",
+                5,
+                5,
+                "Each creature card in your graveyard has unearth {2}{B}. ({2}{B}: Return the \
+                 card to the battlefield. The creature gains haste. Exile it at the beginning of \
+                 the next end step or if it would leave the battlefield. Unearth only as a \
+                 sorcery.)",
+            )
+            .id();
+        let speed = scenario
+            .add_spell_to_hand_from_oracle(
+                PlayerId(0),
+                "Unnatural Speed",
+                true,
+                "Target creature gains haste until end of turn.",
+            )
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let isamaru = scenario
+            .add_creature_to_graveyard(PlayerId(0), "Isamaru, Hound of Konda", 2, 2)
+            .id();
+        let runeclaw = scenario
+            .add_creature_to_graveyard(PlayerId(0), "Runeclaw Bear", 2, 2)
+            .id();
+        let spawning = scenario
+            .add_spell_to_graveyard(PlayerId(0), "Viral Spawning", false)
+            .from_oracle_text(
+                "Create a 3/3 green Phyrexian Beast creature token with toxic 1. (Players dealt \
+                 combat damage by it also get a poison counter.)\nCorrupted — As long as an \
+                 opponent has three or more poison counters and this card is in your graveyard, \
+                 it has flashback {2}{G}. (You may cast this card from your graveyard for its \
+                 flashback cost. Then exile it.)",
+            )
+            .id();
+        let grizzly = scenario
+            .add_creature_to_exile(PlayerId(0), "Grizzly Bears", 2, 2)
+            .id();
+        let mut runner = scenario.build();
+        let state = runner.state().clone();
+        let cards = [
+            (isamaru, Zone::Graveyard),
+            (runeclaw, Zone::Graveyard),
+            (spawning, Zone::Graveyard),
+            (grizzly, Zone::Exile),
+        ];
+        for (id, zone) in cards {
+            assert_eq!(state.objects[&id].zone, zone, "reach-guard");
+        }
+        assert!(
+            effective_off_zone_keywords(&state, isamaru)
+                .iter()
+                .any(|keyword| keyword.kind() == KeywordKind::Unearth),
+            "reach-guard: Sedris's grant is live"
+        );
+        assert!(
+            !state.objects[&spawning].base_static_definitions.is_empty(),
+            "reach-guard: Viral Spawning has a static of its own"
+        );
+
+        runner.cast(speed).target_object(sedris).resolve();
+        let hasted = runner.state().clone();
+        assert!(
+            hasted.objects[&sedris].has_keyword(&Keyword::Haste),
+            "reach-guard: Unnatural Speed resolved"
+        );
+
+        // `(matched, fills, hits, context_fall_opens, unmatched)` of each scope.
+        for (label, mut state, expected) in [
+            ("no transient", state, (1, 1, 0, 0, 0)),
+            ("haste until end of turn", hasted, (1, 0, 0, 1, 0)),
+        ] {
+            let mut sources = Vec::new();
+            for frames in [
+                off_zone_keyword_scopes_during(|| reconcile_off_zone_keyword_triggers(&mut state)),
+                off_zone_keyword_scopes_during(|| sources = off_zone_trigger_source_caches(&state)),
+            ] {
+                let counts: Vec<_> = frames
+                    .iter()
+                    .map(|frame| frame.counts)
+                    .map(|c| {
+                        (
+                            c.matched,
+                            c.fills,
+                            c.hits,
+                            c.context_fall_opens,
+                            c.unmatched,
+                        )
+                    })
+                    .collect();
+                assert_eq!(counts, [expected], "{label}: one question, no card query");
+            }
+            assert!(sources.iter().all(|cache| cache.source_ids.is_empty()));
+            for (id, _) in cards {
+                assert!(!holds_keyword_companion(&state, id), "{label}");
+            }
+        }
+    }
+
     /// Whether `id` holds at least one keyword-companion trigger entry.
     fn holds_keyword_companion(state: &GameState, id: ObjectId) -> bool {
         state.objects[&id]
@@ -63978,6 +64175,109 @@ pub mod tests {
             recover_companions,
             KeywordTriggerInstaller::triggers_for(&Keyword::Recover(ManaCost::generic(2))),
             "the retuned card carries the Recover {{2}} companion"
+        );
+    }
+
+    /// A keyword with exile triggers still reaches an exiled card whose own static
+    /// grants it, and one whose granter chose it. The grants are constructed: no
+    /// printed static grants suspend, recover or gravestorm. The nearest printed
+    /// shapes are Viral Spawning (its own static gives it flashback) and
+    /// Greymond, Avacyn's Stalwart ("Humans you control have each of the chosen
+    /// abilities.").
+    #[test]
+    fn own_static_and_chosen_trigger_keywords_reach_their_off_zone_card() {
+        use crate::types::object_map::sweep_test_support::assert_sweep_matches_reference;
+
+        type Grant<'a> = &'a dyn Fn(&mut GameState, ObjectId);
+
+        let suspend = || Keyword::Suspend {
+            count: crate::types::keywords::SuspendCount::Fixed(0),
+            cost: ManaCost::generic(1),
+        };
+        let own_static = |state: &mut GameState, recipient: ObjectId| {
+            let recipient = state.objects.get_mut(&recipient).unwrap();
+            std::sync::Arc::make_mut(&mut recipient.base_static_definitions).push(
+                StaticDefinition::continuous()
+                    .affected(TargetFilter::SelfRef)
+                    .modifications(vec![ContinuousModification::AddKeyword {
+                        keyword: suspend(),
+                    }]),
+            );
+        };
+        let chosen_keyword = |state: &mut GameState, recipient: ObjectId| {
+            let source = make_creature(state, PlayerId(0), "Keyword Granter", 1, 1);
+            let source = state.objects.get_mut(&source).unwrap();
+            source
+                .chosen_attributes
+                .push(ChosenAttribute::Keyword(suspend()));
+            source.static_definitions.push(
+                StaticDefinition::continuous()
+                    .affected(TargetFilter::SpecificObject { id: recipient })
+                    .modifications(vec![ContinuousModification::AddChosenKeyword]),
+            );
+        };
+        let grants: [(&str, Grant<'_>); 2] = [
+            ("own static", &own_static),
+            ("chosen keyword", &chosen_keyword),
+        ];
+        for (label, grant) in grants {
+            let mut state = setup();
+            let recipient = off_zone_test_card(&mut state, 0, Zone::Exile);
+            let bystander = off_zone_test_card(&mut state, 1, Zone::Exile);
+            grant(&mut state, recipient);
+
+            let granted = |id| granted_keyword_triggers_in_zone(&state, &state.objects[&id]).len();
+            assert_eq!(
+                (granted(recipient), granted(bystander)),
+                (2, 0),
+                "reach-guard, {label}: CR 702.62a gives suspend two exile triggers"
+            );
+            assert_eq!(
+                trigger_source_ids_for_zone(&state, Zone::Exile),
+                [recipient],
+                "{label}"
+            );
+            let (actual, _) = assert_sweep_matches_reference(
+                &state,
+                &[recipient],
+                reconcile_off_zone_keyword_triggers,
+                reference_reconcile_off_zone_keyword_triggers,
+            );
+            assert!(holds_keyword_companion(&actual, recipient), "{label}");
+            assert!(!holds_keyword_companion(&actual, bystander), "{label}");
+        }
+    }
+
+    /// Once its grant has ended, a card that holds only half of a companion, the
+    /// producing grant or the trigger entry, is still reconciled. Fails if
+    /// either half of `has_keyword_companion` is dropped.
+    #[test]
+    fn a_card_holding_half_a_companion_is_still_reconciled() {
+        use crate::types::object_map::sweep_test_support::assert_sweep_matches_reference;
+
+        let mut state = setup();
+        let grant_only = off_zone_test_card(&mut state, 0, Zone::Exile);
+        let entry_only = off_zone_test_card(&mut state, 1, Zone::Exile);
+        let granters = [grant_only, entry_only]
+            .map(|id| grant_off_zone_trigger_keywords(&mut state, None, Some(id)));
+        reconcile_off_zone_keyword_triggers(&mut state);
+        for id in [grant_only, entry_only] {
+            assert!(holds_keyword_companion(&state, id), "reach-guard");
+        }
+        for granter in granters {
+            let granter = state.objects.get_mut(&granter).unwrap();
+            granter.static_definitions = Default::default();
+        }
+        let card = state.objects.get_mut(&grant_only).unwrap();
+        card.trigger_definitions = Default::default();
+        let card = state.objects.get_mut(&entry_only).unwrap();
+        card.trigger_occurrence_state = Default::default();
+
+        assert_sweep_matches_reference(
+            &state,
+            &[grant_only, entry_only],
+            reconcile_off_zone_keyword_triggers,
+            reference_reconcile_off_zone_keyword_triggers,
         );
     }
 

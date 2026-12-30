@@ -40,23 +40,8 @@ fn publish_whole_hand(state: &mut GameState, ability: &ResolvedAbility, hand: Ve
 
     // CR 400.7: the disclosed cards are still the live objects. An older
     // departure under the same storage id can describe a different object.
-    let mut origins: Vec<_> = hand
-        .iter()
-        .map(|&id| {
-            (
-                id,
-                super::TrackedMemberOrigin {
-                    departed_from: None,
-                    departure_incarnation: state.objects[&id].incarnation,
-                },
-            )
-        })
-        .collect();
     let set = super::publish_reveal_result(state, hand);
-    if !origins.is_empty() {
-        origins.sort_unstable_by_key(|(id, _)| *id);
-        crate::game::ledger::rewrite_tracked_set(state, set, |row| row.origins = Some(origins));
-    }
+    super::stamp_member_observations(state, set);
 }
 
 /// CR 701.20a / CR 701.20e: RevealHand — reveal or privately look at a target

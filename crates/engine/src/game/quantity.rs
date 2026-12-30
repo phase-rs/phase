@@ -4289,6 +4289,8 @@ pub(crate) fn triggering_event_player_in(
 /// Single authority for `TargetFilter::EventTarget` resolution — `filter.rs`
 /// calls this rather than duplicating the detection/resolution dual-path. Lives
 /// here because this module owns the `DETECTION_TRIGGER_EVENT` thread-local.
+/// The one reading outside it is `FilterProp::DistinctFrom` in a cast trigger's
+/// copy population, which compares against `SpellContext::triggering_spell_target`.
 pub(crate) fn triggering_event_target_object(state: &GameState) -> Option<ObjectId> {
     state
         .current_trigger_event
@@ -5537,6 +5539,8 @@ pub(crate) fn object_count_matching_ids(
     filter_ctx: &FilterContext<'_>,
     source_id: ObjectId,
 ) -> Vec<ObjectId> {
+    let view = crate::game::targeting::original_spell_view(state, filter);
+    let state = view.as_deref().unwrap_or(state);
     // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
     let filter_ctx = &filter_ctx.scoped_to(&pile);
@@ -5563,6 +5567,8 @@ pub(crate) fn object_count_matching_candidate_ids(
     filter_ctx: &FilterContext<'_>,
     source_id: ObjectId,
 ) -> Vec<ObjectId> {
+    let view = crate::game::targeting::original_spell_view(state, filter);
+    let state = view.as_deref().unwrap_or(state);
     // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
     let filter_ctx = &filter_ctx.scoped_to(&pile);

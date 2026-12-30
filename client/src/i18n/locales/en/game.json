@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "A hidden card",
+    "Unknown": "An object",
+    "source": "A source",
+    "object": "an object",
+    "zone": {
+      "Battlefield": "{{card}} entered the battlefield",
+      "Graveyard": "{{card}} went to the graveyard",
+      "Exile": "{{card}} was exiled",
+      "Hand": "{{card}} went to its owner's hand",
+      "Library": "{{card}} went to the library",
+      "Command": "{{card}} went to the command zone",
+      "Stack": "{{card}} was put on the stack"
+    },
+    "activatedSource": "An ability of {{source}} was activated",
+    "activated": "An ability was activated",
+    "other": {
+      "cast": "{{player}} cast {{spell}}",
+      "castSpell": "{{player}} cast a spell",
+      "reveal": "{{player}} revealed {{card}}",
+      "mill": {
+        "Battlefield": "{{player}} milled a card onto the battlefield",
+        "Graveyard": "{{player}} milled a card",
+        "Exile": "{{player}} milled a card into exile",
+        "Hand": "{{player}} milled a card into its owner's hand",
+        "Library": "{{player}} milled a card into the library",
+        "Command": "{{player}} milled a card into the command zone",
+        "Stack": "{{player}} milled a card onto the stack"
+      },
+      "Combat_one": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Combat_few": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Combat_many": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Combat_other": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Noncombat_one": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "Noncombat_few": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "Noncombat_many": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "Noncombat_other": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "revealCards_one": "{{player}} revealed {{count}} card",
+      "revealCards_few": "{{player}} revealed {{count}} cards",
+      "revealCards_many": "{{player}} revealed {{count}} cards",
+      "revealCards_other": "{{player}} revealed {{count}} cards"
+    },
+    "self": {
+      "cast": "You cast {{spell}}",
+      "castSpell": "You cast a spell",
+      "reveal": "You revealed {{card}}",
+      "mill": {
+        "Battlefield": "You milled a card onto the battlefield",
+        "Graveyard": "You milled a card",
+        "Exile": "You milled a card into exile",
+        "Hand": "You milled a card into its owner's hand",
+        "Library": "You milled a card into the library",
+        "Command": "You milled a card into the command zone",
+        "Stack": "You milled a card onto the stack"
+      },
+      "Combat_one": "{{source}} dealt {{amount}} combat damage to you",
+      "Combat_few": "{{source}} dealt {{amount}} combat damage to you",
+      "Combat_many": "{{source}} dealt {{amount}} combat damage to you",
+      "Combat_other": "{{source}} dealt {{amount}} combat damage to you",
+      "Noncombat_one": "{{source}} dealt {{amount}} damage to you",
+      "Noncombat_few": "{{source}} dealt {{amount}} damage to you",
+      "Noncombat_many": "{{source}} dealt {{amount}} damage to you",
+      "Noncombat_other": "{{source}} dealt {{amount}} damage to you",
+      "revealCards_one": "You revealed {{count}} card",
+      "revealCards_few": "You revealed {{count}} cards",
+      "revealCards_many": "You revealed {{count}} cards",
+      "revealCards_other": "You revealed {{count}} cards"
+    },
+    "VehicleCrewed": {
+      "Permanent": "A vehicle was crewed",
+      "CostOnly": "The crew cost was paid",
+      "PermanentBy_one": "A vehicle was crewed by {{count}} creature",
+      "PermanentBy_few": "A vehicle was crewed by {{count}} creatures",
+      "PermanentBy_many": "A vehicle was crewed by {{count}} creatures",
+      "PermanentBy_other": "A vehicle was crewed by {{count}} creatures",
+      "CostOnlyBy_one": "The crew cost was paid by {{count}} creature",
+      "CostOnlyBy_few": "The crew cost was paid by {{count}} creatures",
+      "CostOnlyBy_many": "The crew cost was paid by {{count}} creatures",
+      "CostOnlyBy_other": "The crew cost was paid by {{count}} creatures"
+    },
+    "Saddled": {
+      "Permanent": "A permanent was saddled",
+      "CostOnly": "The saddle cost was paid",
+      "PermanentBy_one": "A permanent was saddled by {{count}} creature",
+      "PermanentBy_few": "A permanent was saddled by {{count}} creatures",
+      "PermanentBy_many": "A permanent was saddled by {{count}} creatures",
+      "PermanentBy_other": "A permanent was saddled by {{count}} creatures",
+      "CostOnlyBy_one": "The saddle cost was paid by {{count}} creature",
+      "CostOnlyBy_few": "The saddle cost was paid by {{count}} creatures",
+      "CostOnlyBy_many": "The saddle cost was paid by {{count}} creatures",
+      "CostOnlyBy_other": "The saddle cost was paid by {{count}} creatures"
+    }
+  },
   "placementOrder": {
     "title": "Placement order",
     "top": "Position 1 ends up on top of the library.",
@@ -516,6 +609,8 @@
     "splitAttacks": "Split Attacks",
     "confirmSplitAttacks": "Confirm Split Attacks",
     "attackWith_one": "Attack <name/> with {{count}} creature",
+    "attackWith_few": "Attack <name/> with {{count}} creatures",
+    "attackWith_many": "Attack <name/> with {{count}} creatures",
     "attackWith_other": "Attack <name/> with {{count}} creatures",
     "allTo": "All → <name>{{label}}</name>",
     "creatureFallback": "Creature #{{id}}",
@@ -2759,7 +2854,9 @@
     "confirm": "Confirm ({{selected}}/{{count}})",
     "confirmBudget": "Confirm ({{spent}}/{{budget}} {P})",
     "clear": "Clear",
-    "alreadyChosen": "(already chosen)"
+    "alreadyChosen": "(already chosen)",
+    "noLegalTargets": "(no legal targets)",
+    "unavailable": "(unavailable)"
   },
   "namedChoice": {
     "title": {

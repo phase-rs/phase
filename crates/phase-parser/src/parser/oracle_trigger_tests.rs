@@ -1676,7 +1676,7 @@ fn becomes_target_event_object_binds_immediate_card_bodies() {
             execute.effect
         );
         let target = match execute.effect.as_ref() {
-            Effect::PhaseOut { target }
+            Effect::PhaseOut { target, .. }
             | Effect::Pump { target, .. }
             | Effect::PumpAll { target, .. }
             | Effect::PutCounter { target, .. } => target,
@@ -1947,6 +1947,75 @@ fn becomes_target_nonreferential_delayed_payload_is_preserved() {
     assert!(matches!(effect.effect.as_ref(), Effect::Draw { .. }));
 }
 
+/// CR 115.10a + CR 702.26a + CR 603.7c: the trigger mass walkers delegate to
+/// the shared `mass_population_filter` authority, so a scope-All PhaseOut's
+/// population filter is rebound/detected exactly like the other mass families,
+/// while a plain All population is not mistaken for an event reference.
+#[test]
+fn phase_out_scope_all_participates_in_trigger_mass_walkers() {
+    // rebind_parent_target_to_event_target_in_effect
+    let mut all_parent = Effect::PhaseOut {
+        target: TargetFilter::ParentTarget,
+        scope: EffectScope::All,
+    };
+    rebind_parent_target_to_event_target_in_effect(&mut all_parent);
+    assert_eq!(
+        all_parent,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTarget,
+            scope: EffectScope::All,
+        }
+    );
+    let mut single_parent = Effect::PhaseOut {
+        target: TargetFilter::ParentTarget,
+        scope: EffectScope::Single,
+    };
+    rebind_parent_target_to_event_target_in_effect(&mut single_parent);
+    assert_eq!(
+        single_parent,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTarget,
+            scope: EffectScope::Single,
+        },
+        "Single PhaseOut is still visited through each_target_filter_mut"
+    );
+    let mut all_plain = Effect::PhaseOut {
+        target: TargetFilter::Typed(TypedFilter::creature()),
+        scope: EffectScope::All,
+    };
+    let before = all_plain.clone();
+    rebind_parent_target_to_event_target_in_effect(&mut all_plain);
+    assert_eq!(all_plain, before);
+
+    // rebind_parent_target_controller_in_effect
+    let mut all_controller = Effect::PhaseOut {
+        target: TargetFilter::ParentTargetController,
+        scope: EffectScope::All,
+    };
+    rebind_parent_target_controller_in_effect(&mut all_controller);
+    assert_eq!(
+        all_controller,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTargetController,
+            scope: EffectScope::All,
+        }
+    );
+
+    // effect_contains_event_target
+    assert!(effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::EventTarget,
+        scope: EffectScope::All,
+    }));
+    assert!(effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::EventTarget,
+        scope: EffectScope::Single,
+    }));
+    assert!(!effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::Typed(TypedFilter::creature()),
+        scope: EffectScope::All,
+    }));
+}
+
 #[test]
 fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
     let parsed = parse_oracle_text(
@@ -1964,7 +2033,8 @@ fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
     assert!(matches!(
         effect.effect.as_ref(),
         Effect::PhaseOut {
-            target: TargetFilter::TriggeringSource
+            target: TargetFilter::TriggeringSource,
+            scope: EffectScope::Single,
         }
     ));
 }
@@ -57301,4 +57371,71 @@ fn dying_object_mana_value_positive_gate_ne_zero_respects_signedness() {
         None,
         "signed power != 0 can be negative and must not bind EventContextAmount"
     );
+}
+
+// CR 608.2k + CR 707.10d: The cast target supplies the exclusion.
+#[test]
+fn precursor_full_oracle_binds_the_only_golem() {
+    let text =
+        "When this creature enters, create two 3/3 colorless Golem artifact creature tokens.\n\
+        Whenever a player casts an instant or sorcery spell that targets only a single Golem, \
+        that player copies that spell for each other Golem that spell could target. \
+        Each copy targets a different one of those Golems.";
+    let parse = |text: &str| {
+        parse_oracle_text(
+            text,
+            "Precursor Golem",
+            &[],
+            &["Artifact".into(), "Creature".into()],
+            &["Golem".into()],
+        )
+    };
+    let parsed = parse(text);
+    assert_eq!(parsed.triggers.len(), 2);
+    let trigger = &parsed.triggers[1];
+    assert_eq!(trigger.mode, TriggerMode::SpellCast);
+    let execute = trigger.execute.as_deref().unwrap();
+    assert!(execute.sub_ability.is_none());
+    assert!(matches!(
+        *execute.effect,
+        Effect::CopySpell {
+            target: TargetFilter::TriggeringSource,
+            copier: Some(ControllerRef::TriggeringPlayer),
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ));
+    let Some(QuantityExpr::Ref {
+        qty:
+            QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(population),
+            },
+    }) = &execute.repeat_for
+    else {
+        panic!("missing copy population")
+    };
+    assert_eq!(
+        population.type_filters,
+        [TypeFilter::Subtype("Golem".into())]
+    );
+    assert_eq!(population.controller, None);
+    assert_eq!(
+        population.properties,
+        [
+            FilterProp::CouldBeTargetedByTriggeringSpell,
+            FilterProp::DistinctFrom {
+                reference: Box::new(TargetFilter::EventTarget)
+            },
+        ]
+    );
+
+    // Unprinted grammar negative based on Precursor Golem.
+    let mismatch = parse(&text.replace("those Golems", "those Elves"));
+    let head = mismatch.triggers[1].execute.as_deref().unwrap();
+    assert_eq!(head.effect, execute.effect);
+    assert_eq!(head.repeat_for, execute.repeat_for);
+    assert!(matches!(
+        *head.sub_ability.as_deref().unwrap().effect,
+        Effect::Unimplemented { .. }
+    ));
 }
