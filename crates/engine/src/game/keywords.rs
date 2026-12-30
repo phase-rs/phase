@@ -1487,9 +1487,12 @@ pub(crate) fn matching_protection_quality_with_controller<'a>(
         // CR 702.16k: "Protection from [a player]" — the source matches if it is
         // controlled by the scoped player(s) relative to the protected side,
         // regardless of the source's characteristics. "Each of your opponents"
-        // (CR 702.16i) uses the bearer's team relation (CR 102.3).
-        // `SpecificPlayer` is the resolution-time binding of a declared-target
-        // anaphor ("protection from that player", CR 608.2c/608.2h). Player
+        // (CR 702.16i) from a static ability is read against the bearer's
+        // current controller and their team (CR 102.3).
+        // `SpecificPlayer` is a player fixed when a resolving ability granted the
+        // protection: a declared target ("protection from that player", CR
+        // 608.2c/608.2h), or each opponent its controller had then (Cliffside
+        // Rescuer, CR 109.5), whoever controls the bearer later. Player
         // references with no static context fail closed, as does a source
         // with no known controller.
         ProtectionTarget::FromPlayer(scope) => {
@@ -1504,9 +1507,8 @@ pub(crate) fn matching_protection_quality_with_controller<'a>(
                     .then_some(MatchedProtectionQuality::FromPlayer(
                         ProtectionPlayerScope::You,
                     )),
-                // CR 608.2c/608.2h: `SpecificPlayer` is the resolution-time binding
-                // of a declared-target anaphor ("protection from that player");
-                // the source matches when that player controls (or, off the
+                // CR 608.2c/608.2h: `SpecificPlayer` was fixed as the granting ability
+                // resolved; the source matches when that player controls (or, off the
                 // battlefield, owns) it. The resolved scope is relative to the
                 // bearer, like the arms above.
                 crate::types::ability::ControllerRef::SpecificPlayer { id } => {

@@ -1891,6 +1891,7 @@ pub(crate) fn snapshot_transient_modifications(
     modifications
         .iter()
         .flat_map(|modification| latch_referent_color_protection(state, ability, modification))
+        .flat_map(|modification| latch_protection_from_opponents(state, ability, modification))
         .map(|modification| match &modification {
             ContinuousModification::AddDynamicPower { value }
                 if !quantity_expr_uses_recipient(value) =>
@@ -2162,6 +2163,38 @@ pub(crate) fn snapshot_transient_modifications(
                 }
             }
             _ => modification.clone(),
+        })
+        .collect()
+}
+
+/// CR 702.16i + CR 109.5 + CR 608.2h: "Target permanent you control gains protection from each of
+/// your opponents until end of turn" (Cliffside Rescuer) is one protection ability per opponent of
+/// the ability's controller, determined once, when the effect is applied. "If an opponent somehow
+/// gains control of that permanent later in the turn, it still has protection from your opponents,
+/// including its new controller" (ruling, 2019-08-23). Every other modification passes through
+/// unchanged.
+fn latch_protection_from_opponents(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    modification: ContinuousModification,
+) -> Vec<ContinuousModification> {
+    use crate::types::ability::ControllerRef;
+    use crate::types::keywords::{Keyword, ProtectionTarget};
+
+    if !matches!(
+        modification,
+        ContinuousModification::AddKeyword {
+            keyword: Keyword::Protection(ProtectionTarget::FromPlayer(ControllerRef::Opponent)),
+        }
+    ) {
+        return vec![modification];
+    }
+    crate::game::players::opponents(state, ability.controller)
+        .into_iter()
+        .map(|id| ContinuousModification::AddKeyword {
+            keyword: Keyword::Protection(ProtectionTarget::FromPlayer(
+                ControllerRef::SpecificPlayer { id },
+            )),
         })
         .collect()
 }

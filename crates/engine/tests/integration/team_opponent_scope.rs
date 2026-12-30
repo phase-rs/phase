@@ -11,14 +11,14 @@ use engine::game::object_reads::Reader;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
-use engine::types::ability::ChosenAttribute;
+use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -28,6 +28,8 @@ const P3: PlayerId = PlayerId(3);
 
 const BEAST_WITHIN: &str =
     "Destroy target permanent. Its controller creates a 3/3 green Beast creature token.";
+const CLIFFSIDE_RESCUER: &str = "Vigilance\n{T}, Sacrifice this creature: Target permanent you control gains protection from each of your opponents until end of turn. (It can't be blocked, targeted, dealt damage, enchanted, or equipped by anything controlled by those players.)";
+const DONATE: &str = "Target player gains control of target permanent you control.";
 const MURDER: &str = "Destroy target creature.";
 const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
@@ -565,7 +567,7 @@ fn cliffside_rescuer_protects_only_from_the_other_team() {
     let mut scenario = two_headed_giant();
     let rescuer = scenario
         .add_creature(P0, "Cliffside Rescuer", 2, 2)
-        .from_oracle_text_with_keywords(&["Vigilance"], "Vigilance\n{T}, Sacrifice this creature: Target permanent you control gains protection from each of your opponents until end of turn. (It can't be blocked, targeted, dealt damage, enchanted, or equipped by anything controlled by those players.)")
+        .from_oracle_text_with_keywords(&["Vigilance"], CLIFFSIDE_RESCUER)
         .id();
     let protected = scenario.add_vanilla(P0, 2, 2);
     let murders = [P1, P2].map(|player| {
@@ -586,4 +588,60 @@ fn cliffside_rescuer_protects_only_from_the_other_team() {
 
     assert_eq!(runner.state().objects[&rescuer].zone, Zone::Graveyard);
     assert_eq!(castable(&runner), [true, false]);
+}
+
+/// CR 702.16i + CR 608.2h: Cliffside Rescuer's protection stays with the players who were its
+/// controller's opponents as it resolved, whoever controls the permanent later.
+#[test]
+fn cliffside_rescuers_protection_outlasts_a_change_of_control() {
+    let mut scenario = two_headed_giant();
+    let rescuer = scenario
+        .add_creature(P0, "Cliffside Rescuer", 2, 2)
+        .from_oracle_text_with_keywords(&["Vigilance"], CLIFFSIDE_RESCUER)
+        .id();
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let donate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Donate", false, DONATE)
+        .id();
+    let players = [P0, P1, P2, P3];
+    let spells = players.map(|player| instant(&mut scenario, player, "Beast Within", BEAST_WITHIN));
+    let mut runner = scenario.build();
+    // Whether each player may aim Beast Within at the Forest.
+    let may_target = |runner: &GameRunner| {
+        [0, 1, 2, 3].map(|seat| {
+            let mut state = runner.state().clone();
+            state.priority_player = players[seat];
+            state.waiting_for = WaitingFor::Priority {
+                player: players[seat],
+            };
+            let card_id = state.objects[&spells[seat]].card_id;
+            let mut branch = GameRunner::from_state(state);
+            branch
+                .act(GameAction::CastSpell {
+                    object_id: spells[seat],
+                    card_id,
+                    targets: Vec::new(),
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("Beast Within has another legal target");
+            let WaitingFor::TargetSelection { selection, .. } = &branch.state().waiting_for else {
+                panic!("expected Beast Within's target choice");
+            };
+            selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(forest))
+        })
+    };
+    assert_eq!(may_target(&runner), [true; 4]);
+
+    runner.activate(rescuer, 0).target_object(forest).resolve();
+    assert_eq!(may_target(&runner), [true, true, false, false]);
+
+    runner
+        .cast(donate)
+        .target_player(P2)
+        .target_object(forest)
+        .resolve();
+    assert_eq!(runner.state().objects[&forest].controller, P2);
+    assert_eq!(may_target(&runner), [true, true, false, false]);
 }
