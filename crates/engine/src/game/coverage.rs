@@ -20617,10 +20617,11 @@ mod tests {
         PreventionScope, QuantityExpr, ReplacementCondition, StaticDefinition, TargetFilter,
         TriggerConstraint, TriggerDefinition, VoteSubject, VoteTally, VoteVisibility, VoterScope,
     };
+    use crate::types::ability::{AggregateFunction, AttackRelationReading, PossessionAxis};
     use crate::types::card_type::CardType;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::KeywordKind;
-    use crate::types::player::PlayerId;
+    use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::{BlockExceptionKind, ProhibitionScope};
     use crate::types::zones::{EtbTapState, Zone};
@@ -27371,9 +27372,6 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     /// encoding elsewhere and is unhandled here.
     #[test]
     fn single_player_counter_feature_handles_only_canonical_player_scopes() {
-        use crate::types::ability::{AggregateFunction, AttackRelationReading, PossessionAxis};
-        use crate::types::player::PlayerCounterKind;
-
         let feature = |player| {
             quantity_ref_feature(&QuantityRef::SinglePlayerCounter {
                 kind: PlayerCounterKind::Poison,

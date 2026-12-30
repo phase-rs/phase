@@ -17429,8 +17429,10 @@ mod tests {
 
     use super::DistributionCoverage::{AnySubset, EveryRecipient};
     use super::*;
+    use crate::game::quantity::resolve_quantity_with_targets_and_recipient;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::game::zones::create_object;
+    use crate::types::ability::PossessionAxis;
     use crate::types::ability::{
         AttachCardinality, AttachmentReferent, CoinFlipResult, CopyRecipient, ManaProduction,
         ManaTargetRole, PreventionAmount, PreventionScope,
@@ -17438,6 +17440,7 @@ mod tests {
     use crate::types::ability::{BlockPairDirection, CombatRelation, CombatRelationSubject};
     use crate::types::game_state::DistributionUnit;
     use crate::types::phase::Phase;
+    use crate::types::player::PlayerCounterKind;
 
     /// CR 102.3 + CR 602.2a + CR 702.16k: filter scope may be a teammate of
     /// Absolute Virtue's controller while the activated ability belongs to an opponent.
@@ -31654,9 +31657,6 @@ mod tests {
     /// controller-scoped misread would return a nonzero count.
     #[test]
     fn target_controller_poison_reads_object_target_controller_not_caster() {
-        use crate::types::ability::{PlayerScope, PossessionAxis, QuantityExpr, QuantityRef};
-        use crate::types::player::PlayerCounterKind;
-
         let mut state = GameState::new_two_player(42);
         let stack_id = ObjectId(77);
         let source_id = ObjectId(12);
@@ -31723,10 +31723,6 @@ mod tests {
     /// counter's condition to false.
     #[test]
     fn target_controller_poison_reads_team_total_in_two_headed_giant() {
-        use crate::types::ability::{PlayerScope, PossessionAxis, QuantityExpr, QuantityRef};
-        use crate::types::format::FormatConfig;
-        use crate::types::player::PlayerCounterKind;
-
         // 2HG teams: {P0, P1} and {P2, P3}.
         let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
         let stack_id = ObjectId(77);
@@ -31784,11 +31780,6 @@ mod tests {
     /// shows the scope, not the recipient, chooses the player.
     #[test]
     fn single_player_counter_recipient_controller_reads_recipient_team_poison() {
-        use crate::game::quantity::resolve_quantity_with_targets_and_recipient;
-        use crate::types::ability::{PlayerScope, PossessionAxis, QuantityExpr, QuantityRef};
-        use crate::types::format::FormatConfig;
-        use crate::types::player::PlayerCounterKind;
-
         // 2HG teams: {P0, P1} and {P2, P3}.
         let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
         let creature = create_object(
