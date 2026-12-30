@@ -67,15 +67,16 @@ it("is silent on the first board and on the first board of another game", () => 
   expect(status).toBeEmptyDOMElement();
 });
 
-it("stays silent through sideboarding and the next game's first board, then announces its first monarch", () => {
-  commit(board.build({ game_number: 1, match_phase: "InGame", monarch: 1 }));
+it("in a two-seat best-of-three, stays silent through sideboarding and announces game two's first monarch", () => {
+  const match = gameStateFactory.withPlayers(0, 1).params({ match_config: { match_type: "Bo3" } });
+  commit(match.build({ game_number: 1, match_phase: "InGame", monarch: 1 }));
   const status = renderNews();
 
-  commit(board.build({ game_number: 2, match_phase: "BetweenGames", monarch: 1 }));
+  commit(match.build({ game_number: 2, match_phase: "BetweenGames", monarch: 1 }));
   expect(status).toBeEmptyDOMElement();
-  commit(board.build({ game_number: 2, match_phase: "InGame" }));
+  commit(match.build({ game_number: 2, match_phase: "InGame" }));
   expect(status).toBeEmptyDOMElement();
-  commit(board.build({ game_number: 2, match_phase: "InGame", monarch: 1 }));
+  commit(match.build({ game_number: 2, match_phase: "InGame", monarch: 1 }));
   expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
 });
 

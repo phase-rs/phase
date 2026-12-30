@@ -7,8 +7,6 @@ import { isSpectatorModeNow } from "../../hooks/useSpectatorMode.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 
-const ANNOUNCEMENT_CLEAR_MS = 5000;
-
 type Designation = "monarch" | "initiative";
 interface Line {
   key: number;
@@ -21,14 +19,12 @@ export function MomentAnnouncer() {
   const { t } = useTranslation("game");
   const [lines, setLines] = useState(EMPTY_LINES);
   const nextKey = useRef(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useLayoutEffect(() => {
     return useGameStore.subscribe((next, previous) => {
       const { gameState: before } = previous;
       const { gameState: after, gameId, gameSessionGeneration } = next;
       if (!before || !after || gameId !== previous.gameId || gameSessionGeneration !== previous.gameSessionGeneration) {
-        clearTimeout(timer.current);
         setLines(EMPTY_LINES);
         return;
       }
@@ -58,14 +54,8 @@ export function MomentAnnouncer() {
         if (nextMonarch === current.monarch && nextInitiative === current.initiative) return current;
         return { monarch: nextMonarch, initiative: nextInitiative };
       });
-      if (newMonarch || newInitiative) {
-        clearTimeout(timer.current);
-        timer.current = setTimeout(() => setLines(EMPTY_LINES), ANNOUNCEMENT_CLEAR_MS);
-      }
     });
   }, [t]);
-
-  useLayoutEffect(() => () => clearTimeout(timer.current), []);
 
   return (
     <div role="status" aria-live="polite" aria-atomic="false" className="sr-only">

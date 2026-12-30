@@ -10,6 +10,7 @@ import { type NavigateFunction, MemoryRouter, Route, Routes, useNavigate } from 
 
 import { GamePage } from "../GamePage.tsx";
 import { PROTOCOL_VERSION, WebSocketAdapter, type WsAdapterEvent } from "../../adapter/ws-adapter.ts";
+import { processRemoteUpdate } from "../../game/dispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { playerToastKey, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -67,7 +68,7 @@ vi.mock("../../providers/GameProvider.tsx", () => ({
 }));
 vi.mock("../../game/dispatch.ts", async (original) => ({
   ...(await original<typeof import("../../game/dispatch.ts")>()),
-  dispatchAction: vi.fn(), dispatchResolveAll: vi.fn(), processRemoteUpdate: vi.fn(),
+  dispatchAction: vi.fn(), dispatchResolveAll: vi.fn(),
   restoreGameState: vi.fn(), currentSnapshot: new Map(),
 }));
 vi.mock("../../audio/useAudioContext.ts", () => ({ useAudioContext: vi.fn() }));
@@ -213,6 +214,27 @@ afterEach(() => {
     useMultiplayerStore.setState(multiplayer, true);
     usePreferencesStore.setState(preferences, true);
   });
+});
+
+it("announces the monarch from a socket update on the mounted game page", async () => {
+  const { adapter, ws } = await connectAdapter();
+  const unsubscribe = adapter.onEvent((event) => {
+    if (event.type === "stateChanged") {
+      void processRemoteUpdate(event.snapshot, event.events, event.logEntries, event.rewindTargets);
+    }
+  });
+  try {
+    expect(screen.queryByText("Ann is now the monarch.")).not.toBeInTheDocument();
+    await act(async () => {
+      frame(ws, "StateUpdate", { state_revision: 2, state: { ...table, monarch: 1 }, events: [] });
+    });
+
+    const line = await screen.findByText("Ann is now the monarch.");
+    expect(line.closest('[role="status"]')).toHaveAttribute("aria-live", "polite");
+  } finally {
+    unsubscribe();
+    adapter.dispose();
+  }
 });
 
 describe("GamePage — the server's awaited seats", () => {
