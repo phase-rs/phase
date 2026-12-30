@@ -208,6 +208,9 @@ fn attack_draws_before_sequential_offers_and_delays_finish_trigger() {
         let keeper = s
             .add_creature_from_oracle(P1, "Grudge Keeper", 2, 1, KEEPER)
             .id();
+        let swords = s
+            .add_spell_to_hand_from_oracle(P2, "Swords to Plowshares", true, SWORDS)
+            .id();
         let mut r = s.build();
         r.advance_to_combat();
         r.declare_attackers(&[(id, AttackTarget::Player(P1))])
@@ -228,7 +231,20 @@ fn attack_draws_before_sequential_offers_and_delays_finish_trigger() {
             accept
         );
         assert!(r.state().stack.is_empty());
-        decide(&mut r, P2, true);
+        // CR 110.4a: an instant isn't a permanent card.
+        let mut lands = r.state().players[2].hand.clone();
+        lands.retain(|card| *card != swords);
+        r.act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::EffectZoneChoice { player: P2, cards, .. } if cards.iter().eq(lands.iter())),
+            "{:?}",
+            r.state().waiting_for
+        );
+        let put = |card| GameAction::SelectCards { cards: vec![card] };
+        assert!(r.act(put(swords)).is_err());
+        r.act(put(lands[0])).unwrap();
+        assert_eq!(r.state().objects[&lands[0]].zone, Zone::Battlefield);
         assert_eq!(
             r.state()
                 .stack

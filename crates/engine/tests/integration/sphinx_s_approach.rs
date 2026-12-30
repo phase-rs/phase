@@ -731,6 +731,10 @@ control.)";
             scenario.add_card_to_library_top(player, &format!("Deep {index}"));
         }
     }
+    let sphinx = scenario
+        .add_creature_to_library_top(P0, "Sphinx of Jwar Isle", 5, 5)
+        .with_subtypes(vec!["Sphinx"])
+        .id();
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Sphinx's Approach", true, SPHINX_APPROACH)
         .id();
@@ -762,6 +766,7 @@ control.)";
     runner.act(GameAction::Concede { player_id: P1 }).unwrap();
     assert_priority(&runner);
     assert_eq!(zone(&runner, spell), Zone::Exile);
+    assert_eq!(zone(&runner, sphinx), Zone::Library);
 }
 
 /// CR 800.4a + CR 118.12: the closing regression for the borrowed-spell case.
