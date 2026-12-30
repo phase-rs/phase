@@ -29,7 +29,7 @@ use crate::types::ability::{
     CountBinding, CounterMoveSelection, DamageSource, PlayerScope, QuantitySlotDerivation,
     TapStateChange,
 };
-use crate::types::game_state::RandomDraw;
+use crate::types::game_state::{RandomDraw, WaitingFor};
 // CR 601.2c: mana recipient / count-source role slot gate.
 use super::target_occurrences::OccurrenceVerdict;
 use crate::types::ability::mana_multi_role;
@@ -5033,6 +5033,66 @@ pub(super) fn division_amount_node<'a>(
             })
             .unwrap_or(node),
     )
+}
+
+/// CR 601.2d + CR 608.2c: The amount an "instead" sub divides among the targets of the
+/// clause it replaces, when it applies.
+fn override_division_total(state: &GameState, ability: &ResolvedAbility) -> Option<u32> {
+    let node = division_amount_node(state, ability)?;
+    if std::ptr::eq(node, distributing_node(ability)?) {
+        return None;
+    }
+    let total = distribution_pool_cap(state, ability, node.distribute.as_ref())?;
+    u32::try_from(total).ok()
+}
+
+/// CR 601.2d: v0.153.0 divided the replaced clause's amount where an "instead" sub's
+/// applied (X, not twice X, for Shatterskull Smashing). A saved prompt asks for the right
+/// amount and a single target gets all of it; several shares of the wrong amount are
+/// refused.
+pub(crate) fn restore_override_divisions(state: &mut GameState) -> Result<(), String> {
+    if let WaitingFor::DistributeAmong {
+        scope: DistributionScope::AnnouncedTargets,
+        ..
+    } = &state.waiting_for
+    {
+        let expected = state
+            .pending_cast
+            .as_ref()
+            .and_then(|pending| override_division_total(state, &pending.ability));
+        let mut prompt = state.waiting_for.clone();
+        if let (Some(expected), WaitingFor::DistributeAmong { total, .. }) = (expected, &mut prompt)
+        {
+            *total = expected;
+            state.set_decoded_journaled_prompt(prompt)?;
+        }
+    }
+    for index in 0..state.stack.len() {
+        let Some(ability) = state.stack[index].ability() else {
+            continue;
+        };
+        let Some(division) = distributing_node(ability).and_then(|node| node.distribution.as_ref())
+        else {
+            continue;
+        };
+        let Some(expected) = override_division_total(state, ability)
+            .filter(|&total| total != division.iter().map(|(_, share)| share).sum::<u32>())
+        else {
+            continue;
+        };
+        let [(target, _)] = division.as_slice() else {
+            return Err(
+                "RESTORE_INCOMPATIBLE_DIVIDED_SHARES: an earlier version divided the wrong \
+                 amount among this spell's targets"
+                    .into(),
+            );
+        };
+        let whole = vec![(target.clone(), expected)];
+        if let Some(ability) = state.stack[index].ability_mut() {
+            record_announced_division(ability, whole);
+        }
+    }
+    Ok(())
 }
 
 /// CR 601.2d: Stores an announced division on the node that divides, where

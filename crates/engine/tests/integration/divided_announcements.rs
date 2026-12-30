@@ -358,12 +358,13 @@ fn death_to_our_enemies_divides_seven_as_its_trigger_goes_on_the_stack() {
 fn a_returned_creature_gets_only_the_share_it_is_chosen_for_again() {
     for saved_by_v0_153_0 in [false, true] {
         let dealt = |retargets| {
-            let (runner, creatures) = blink_and_retarget(
+            let (mut runner, creatures) = blink_and_retarget(
                 ("Arc Lightning", ARC_LIGHTNING, 3),
                 [1, 2],
                 retargets,
                 saved_by_v0_153_0,
             );
+            runner.advance_until_stack_empty();
             marked(&runner, &creatures)
         };
         assert_eq!(dealt(1), [2, 0, 0]);
@@ -374,16 +375,17 @@ fn a_returned_creature_gets_only_the_share_it_is_chosen_for_again() {
 #[test]
 fn a_returned_creature_gets_only_the_counters_it_is_chosen_for_again() {
     for (retargets, expected) in [(1, [3, 0, 0]), (2, [0, 0, 3])] {
-        let (runner, creatures) = blink_and_retarget(
+        let (mut runner, creatures) = blink_and_retarget(
             ("Blessings of Nature", BLESSINGS_OF_NATURE, 3),
             [1, 3],
             retargets,
             false,
         );
+        runner.advance_until_stack_empty();
         let counters: Vec<_> = creatures
             .iter()
             .map(|id| {
-                let counters = &runner.state().objects[id].counters;
+                let counters = runner.state().objects[id].counters(Reader::Outside);
                 counters.get(&CounterType::Plus1Plus1).copied().unwrap_or(0)
             })
             .collect();
@@ -397,6 +399,7 @@ fn a_returned_creature_is_shielded_only_by_the_remedy_share_it_is_chosen_for_aga
     for (retargets, expected) in [(1, [1, 3, 3]), (2, [3, 3, 1])] {
         let (mut runner, creatures) =
             blink_and_retarget(("Remedy", REMEDY, 5), [3, 2], retargets, false);
+        runner.advance_until_stack_empty();
         let bolts: Vec<_> = runner.state().players[0]
             .hand
             .iter()
@@ -413,7 +416,7 @@ fn a_returned_creature_is_shielded_only_by_the_remedy_share_it_is_chosen_for_aga
 
 /// Divides the spell among the first two of three creatures, blinks the first, and has
 /// Redirect move the second share to the blinked creature and then, with a second
-/// Redirect, on to the third. Leaves the spell resolved.
+/// Redirect, on to the third. Leaves the spell on the stack.
 fn blink_and_retarget(
     (name, text, offered): (&str, &str, usize),
     amounts: [u32; 2],
@@ -473,7 +476,6 @@ fn blink_and_retarget(
             })
             .expect("the new target is legal");
     }
-    runner.advance_until_stack_empty();
     (runner, creatures)
 }
 
@@ -501,21 +503,60 @@ fn restore(save: serde_json::Value) -> Result<GameState, String> {
         .map_err(|error| error.to_string())
 }
 
-/// CR 400.7: v0.153.0 kept only the object with each share, so a save it made after one
-/// object came to hold two different shares can't say which is which, and is refused.
-#[test]
-fn a_v0_153_0_save_with_two_shares_for_one_creature_is_refused() {
-    let mut board = board("Arc Lightning", ARC_LIGHTNING, ManaCost::generic(0), 0);
-    announce(&mut board.runner, board.spell);
-    divide(&mut board.runner, 3, &shares(&board.walls, &[1, 2]));
-    let wall = TargetRef::Object(board.walls[2]);
-    let merged = [(wall.clone(), 1), (wall, 2)];
-    let error = restore(v0_153_0_save(board.runner.state(), &merged))
-        .expect_err("nothing says which share is live");
+fn assert_shares_refused(save: serde_json::Value) {
+    let error = restore(save).expect_err("the shares can't be used");
     assert!(
         error.contains("RESTORE_INCOMPATIBLE_DIVIDED_SHARES"),
         "{error}"
     );
+}
+
+/// CR 400.7: v0.153.0 kept only the object with each share, so a save it made after one
+/// object came to hold two different shares can't say which is which, and is refused.
+#[test]
+fn a_v0_153_0_save_with_two_shares_for_one_creature_is_refused() {
+    let (runner, creatures) =
+        blink_and_retarget(("Arc Lightning", ARC_LIGHTNING, 3), [1, 2], 1, false);
+    let returned = creatures[0];
+    let merged = shares(&[returned, returned], &[1, 2]);
+    assert_shares_refused(v0_153_0_save(runner.state(), &merged));
+}
+
+/// v0.153.0 divided X and not twice X. A single target is dealt the whole amount either
+/// way. Two shares of the wrong amount can't be made right, so that save is refused.
+#[test]
+fn a_shatterskull_smashing_v0_153_0_divided_by_x_deals_twice_x_or_is_refused() {
+    let mut board = shatterskull_smashing(6);
+    divide(&mut board.runner, 2, &shares(&board.walls[..1], &[12]));
+    let old = v0_153_0_save(board.runner.state(), &shares(&board.walls[..1], &[6]));
+    let mut runner = GameRunner::from_state(restore(old).expect("the save restores"));
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &board.walls), [12, 0, 0]);
+
+    let mut board = shatterskull_smashing(6);
+    divide(&mut board.runner, 2, &shares(&board.walls, &[9, 3]));
+    let halves = shares(&board.walls, &[4, 2]);
+    assert_shares_refused(v0_153_0_save(board.runner.state(), &halves));
+}
+
+#[test]
+fn a_v0_153_0_prompt_to_divide_x_asks_for_twice_x() {
+    let mut board = shatterskull_smashing(6);
+    let targets = [board.walls[0], board.walls[1]].map(TargetRef::Object);
+    choose_targets(&mut board.runner, 2, &targets);
+    let mut old = serde_json::to_value(PersistedGameState::capture(board.runner.state().clone()))
+        .expect("the game serializes");
+    let total = &mut old["state"]["waiting_for"]["data"]["total"];
+    assert_eq!(*total, 12);
+    *total = 6.into();
+    let mut runner = GameRunner::from_state(restore(old).expect("the save restores"));
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: shares(&board.walls, &[8, 4]),
+        })
+        .expect("the division of twice X is legal");
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &board.walls), [8, 4, 0]);
 }
 
 /// The AI compares divisions on a preview of the resolution, which must read the
