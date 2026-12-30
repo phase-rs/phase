@@ -247,7 +247,7 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: nu
         .toBeLessThanOrEqual(size === 43 ? 0 : 1);
     }
   } finally {
-    await style.evaluate((tag) => tag.remove());
+    await style.evaluate((tag) => { tag.parentNode?.removeChild(tag); });
   }
 }
 
