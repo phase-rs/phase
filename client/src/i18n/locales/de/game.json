@@ -2808,7 +2808,9 @@
     "confirm": "Bestätigen ({{selected}}/{{count}})",
     "confirmBudget": "Bestätigen ({{spent}}/{{budget}} {P})",
     "clear": "Leeren",
-    "alreadyChosen": "(bereits gewählt)"
+    "alreadyChosen": "(bereits gewählt)",
+    "noLegalTargets": "(keine legalen Ziele)",
+    "unavailable": "(nicht verfügbar)"
   },
   "namedChoice": {
     "title": {

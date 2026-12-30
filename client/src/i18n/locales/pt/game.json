@@ -2808,7 +2808,9 @@
     "confirm": "Confirmar ({{selected}}/{{count}})",
     "confirmBudget": "Confirmar ({{spent}}/{{budget}} {P})",
     "clear": "Limpar",
-    "alreadyChosen": "(já escolhido)"
+    "alreadyChosen": "(já escolhido)",
+    "noLegalTargets": "(sem alvos válidos)",
+    "unavailable": "(indisponível)"
   },
   "namedChoice": {
     "title": {
