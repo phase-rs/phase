@@ -57,6 +57,7 @@ it("waits for the board commit, speaks both designations, and does not repeat th
   const before = board.build();
   const after = board.build({ monarch: 0, initiative: 1 });
   const events = [monarch(0), initiative(1)];
+  useGameStore.getState().commitEngineSnapshot(snapshot(before));
   const frame = snapshot(after);
   const requested = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<typeof frame>();
@@ -64,7 +65,6 @@ it("waits for the board commit, speaks both designations, and does not repeat th
     submitAction: async () => ({ events }),
     getSnapshot: () => { requested.resolve(); return reply.promise; },
   });
-  useGameStore.getState().commitEngineSnapshot(snapshot(before));
   useGameStore.setState({ adapter, gameMode: "ai", aiSeatIds: [], waitingFor: null });
   const status = renderNews();
   expect(status).toHaveAttribute("aria-live", "polite");

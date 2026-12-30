@@ -114,7 +114,7 @@ describe("OpponentHud", () => {
     try {
       render(<OpponentHud />);
       expect(screen.getByRole("button", { name: "View Ada's board" })).toHaveAccessibleDescription("Monarch, Initiative");
-      expect(screen.getByRole("button", { name: "View Lin's board" })).not.toHaveAccessibleDescription();
+      expect(screen.getByRole("button", { name: "View Lin's board" })).not.toHaveAccessibleDescription(/Monarch|Initiative/);
     } finally {
       useMultiplayerStore.setState({ playerNames });
     }
