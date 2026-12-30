@@ -356,8 +356,13 @@ fn restore_at_ballot_and_offer_preserves_the_outcome() {
         decide(game, P3, true);
         assert_complete(game.state());
     }
-    assert_eq!(r.state(), mid.state());
-    assert_eq!(r.state(), at_offer.state());
+    // The rest of the state counts prompts, which a restore starts again.
+    let outcome = |r: &GameRunner| {
+        let state = r.state().clone();
+        (state.players, state.objects, state.battlefield)
+    };
+    assert!(outcome(&r) == outcome(&mid));
+    assert!(outcome(&r) == outcome(&at_offer));
 }
 
 #[test]
