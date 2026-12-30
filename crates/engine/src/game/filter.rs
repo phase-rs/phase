@@ -1070,7 +1070,7 @@ fn filter_prop_characteristic_reads_at(
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::WasKicked
-        // CR 601.2h: the sources' type lines were captured when their mana was spent.
+        // CR 601.2h: the sources' type lines were captured when they made the mana.
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::InZone { .. }
         | FilterProp::AttachedTo { to: AttachmentReferent::Source }

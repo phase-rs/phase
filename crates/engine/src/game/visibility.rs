@@ -6557,7 +6557,7 @@ fn redact_ability_triggered_causes(event: &mut GameEvent, hidden_ids: &HashSet<O
 }
 
 /// CR 601.2h + CR 106.3 + CR 400.2 (and, for the linked-exile vector, CR 406.3 + CR 406.3a +
-/// CR 607.2a): a spell's payment snapshots name the source of each mana spent, as that source existed when the mana was paid. The cast object stays public,
+/// CR 607.2a): a spell's payment snapshots name the source of each mana spent, as that source was when it made the mana. The cast object stays public,
 /// but a source that has since moved into a zone the viewer cannot see is a hidden card: its
 /// entry keeps `source_id` and its slot (vector length and order are payment facts), and
 /// only its last-known identity (`lki`) is blanked. Entries naming a visible source are
@@ -7609,7 +7609,7 @@ fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastReco
         spell_object_id,
         // An id-only link kept as-is; stable-id tracking is out of scope.
         prepared_copy_source: _,
-        // Type lines with no id or name, public when the mana was spent.
+        // Type lines with no id or name, public when the mana was made.
         mana_source_types: _,
     } = record;
     *name = HIDDEN_CARD_NAME.to_string();

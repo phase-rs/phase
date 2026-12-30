@@ -2394,7 +2394,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
 ///
 /// Mana remembers the source that produced it, and source-qualified Oracle text
 /// ("mana from a Treasure", "mana from an artifact source") needs the source's
-/// characteristics as each was when it made the mana, not a post-hoc lookup
+/// characteristics as it was when it made the mana, not a post-hoc lookup
 /// after the source may have left the battlefield or changed characteristics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManaSpentSourceSnapshot {

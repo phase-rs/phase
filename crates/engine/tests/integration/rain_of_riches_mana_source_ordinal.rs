@@ -365,6 +365,21 @@ fn a_treasure_paid_flashback_cast_cascades() {
     assert_eq!(cascade_triggers(&runner, rich), 1);
 }
 
+/// CR 601.2h: a card cast again keeps nothing of what paid for its earlier cast.
+#[test]
+fn a_card_cast_again_starts_with_an_empty_record() {
+    let mut scenario = board(4);
+    let rich = hand(&mut scenario, P0, "Strike It Rich");
+    let mut runner = scenario.build();
+    strike_it_rich(&mut runner, P0, &[rich]);
+    tap_mountains(&mut runner, P0, 3);
+    runner
+        .cast(rich)
+        .casting_variant(CastingVariant::Flashback)
+        .commit();
+    assert_eq!(runner.state().objects[&rich].mana_spent_to_cast_amount, 3);
+}
+
 /// Treasures the payment itself sacrifices are read like ones sacrificed beforehand.
 #[test]
 fn automatic_payment_with_treasures_counts() {
@@ -592,6 +607,9 @@ fn pay_with_help(runner: &mut GameRunner, spell: ObjectId, generic: u32) {
             WaitingFor::TargetSelection { .. } => GameAction::SelectTargets {
                 targets: vec![TargetRef::Player(P0), TargetRef::Player(P1)],
             },
+            WaitingFor::PayCost { choices, .. } => GameAction::SelectCards {
+                cards: choices.clone(),
+            },
             _ => break,
         };
         runner.act(action).expect("answer the cast's prompt");
@@ -618,6 +636,33 @@ fn an_assisting_players_treasure_mana_counts() {
 
     strike_it_rich(&mut runner, P0, &[ours]);
     assert!(!strike_cascades(&mut runner, P0, strike, 1));
+}
+
+/// Underworld Breach: "The escape cost is equal to the card's mana cost plus exile three
+/// other cards from your graveyard." CR 702.132a + CR 700.14: P1's {2} is spent to cast the
+/// escaped spell, but P0 expends only their own mana.
+#[test]
+fn an_escaped_spell_counts_an_assisting_players_mana() {
+    let mut scenario = board(1);
+    scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db());
+    let huddle = scenario.add_real_card(P0, "Huddle Up", Zone::Graveyard, db());
+    let fuel = [(); 3].map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db()));
+    let mut runner = scenario.build();
+    pay_with_help(&mut runner, huddle, 2);
+    let state = runner.state();
+    assert!(fuel
+        .iter()
+        .all(|card| state.objects[card].zone == Zone::Exile));
+    let spent = state.stack.iter().find_map(|entry| match entry.kind {
+        StackEntryKind::Spell {
+            actual_mana_spent, ..
+        } if entry.id == huddle => Some(actual_mana_spent),
+        _ => None,
+    });
+    assert_eq!(spent, Some(3));
+    assert_eq!(state.mana_spent_on_spells_this_turn.get(&P0), Some(&1));
 }
 
 /// The helper's mana is looked up in the helper's pool, where Upwelling kept it since P1's turn.

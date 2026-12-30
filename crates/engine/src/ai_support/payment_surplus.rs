@@ -682,8 +682,8 @@ fn single_new_unit(state: &GameState, activated: &GameState, payer: PlayerId) ->
 /// same thing on a spell — the same mana shape (type, snow, multicolor-source
 /// marker, restrictions, grants, expiry) and the same source characteristics,
 /// both read through the spend stamp's own snapshot authority in `state`. A unit
-/// whose source has neither a live object nor last-known information is never
-/// equivalent to anything.
+/// with no record of its source, no live source and no last-known information
+/// is never equivalent to anything.
 pub(crate) fn spend_equivalent(
     state: &GameState,
     payer: PlayerId,
