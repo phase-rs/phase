@@ -62,7 +62,8 @@ fn triggered_vault() -> Option<(GameRunner, ObjectId, ObjectId, ObjectId)> {
         .id();
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
-    runner.state_mut().objects.get_mut(&vault).unwrap().tapped = true;
+    runner.activate(vault, 0).resolve();
+    assert!(runner.state().objects[&vault].tapped);
     drive_until(&mut runner, |runner| {
         let state = runner.state();
         state.phase == Phase::Draw && state.active_player == P0 && !state.stack.is_empty()
