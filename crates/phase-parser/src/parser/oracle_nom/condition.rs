@@ -21189,47 +21189,42 @@ mod tests {
         }
     }
 
+    /// The graveyard rows are Windwright Mage, Vengeful Firebrand and Bloodfire Enforcers.
+    /// No printed card uses the subject-first form for a hand or library; those zones come
+    /// with the shared `parse_your_zone`, and the nearest printed card is Forceful
+    /// Cultivator ("if there are no land cards in your hand").
     #[test]
     fn subject_first_card_presence_reads_type_and_zone() {
         let warrior = TypeFilter::Subtype("Warrior".to_string());
-        for (text, zone, card_type) in [
+        for (text, expected) in [
             (
                 "an artifact card is in your graveyard",
-                ZoneRef::Graveyard,
-                TypeFilter::Artifact,
+                card_presence(ZoneRef::Graveyard, TypeFilter::Artifact),
             ),
             (
                 "a warrior card is in your graveyard",
-                ZoneRef::Graveyard,
-                warrior,
+                card_presence(ZoneRef::Graveyard, warrior),
+            ),
+            (
+                "an instant card and a sorcery card are in your graveyard",
+                instant_and_sorcery_in_graveyard(),
             ),
             (
                 "a creature card is in your hand",
-                ZoneRef::Hand,
-                TypeFilter::Creature,
+                card_presence(ZoneRef::Hand, TypeFilter::Creature),
             ),
             (
                 "a land card is in your library",
-                ZoneRef::Library,
-                TypeFilter::Land,
+                card_presence(ZoneRef::Library, TypeFilter::Land),
             ),
         ] {
-            assert_eq!(
-                parse_inner_condition(text),
-                Ok(("", card_presence(zone, card_type))),
-                "{text}"
-            );
+            assert_eq!(parse_inner_condition(text), Ok(("", expected)), "{text}");
         }
     }
 
-    #[test]
-    fn subject_first_card_pair_requires_both_types() {
-        assert_eq!(
-            parse_inner_condition("an instant card and a sorcery card are in your graveyard"),
-            Ok(("", instant_and_sorcery_in_graveyard()))
-        );
-    }
-
+    /// The accepted rows are Windwright Mage and Bloodfire Enforcers. No printed card has a
+    /// declined wording; the nearest is Cairn Wanderer ("As long as a creature card with
+    /// flying is in a graveyard, this creature has flying.").
     #[test]
     fn subject_first_card_presence_declines_unmodeled_wording() {
         let static_condition = |text: &str| {
@@ -21278,6 +21273,8 @@ mod tests {
         }
     }
 
+    /// The accepted row is Flow State, the only printed card with a "there is" card pair.
+    /// No printed card has a declined wording.
     #[test]
     fn there_exists_card_pair_declines_qualifiers_and_other_scopes() {
         let supported = "there is an instant card and a sorcery card in your graveyard";

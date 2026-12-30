@@ -2,6 +2,7 @@
 
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
 use engine::types::keywords::Keyword;
@@ -11,7 +12,7 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use engine::types::ObjectId;
 
-use crate::support::shared_card_db;
+use crate::support::{assert_complete, shared_card_db};
 
 const WINDWRIGHT_MAGE: &str = "Lifelink (Damage dealt by this creature also causes you to gain that much life.)\nThis creature has flying as long as an artifact card is in your graveyard.";
 const VENGEFUL_FIREBRAND: &str = "This creature has haste as long as a Warrior card is in your graveyard.\n{R}: This creature gets +1/+0 until end of turn.";
@@ -32,22 +33,10 @@ fn windwright_mage(scenario: &mut GameScenario) -> CardBuilder<'_> {
     mage
 }
 
-fn fund(runner: &mut GameRunner, mana: &[ManaType]) {
-    for &color in mana {
-        let _ = runner
-            .state_mut()
-            .add_mana_to_pool(P0, ManaUnit::new(color, ObjectId(0), false, Vec::new()));
-    }
-}
-
 fn assert_resolved(runner: &GameRunner) {
     let state = runner.state();
-    assert!(
-        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
-        "expected P0 priority on an empty stack, got {} entries and {:?}",
-        state.stack.len(),
-        state.waiting_for
-    );
+    assert_complete(state);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
 }
 
 fn graveyard(runner: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
@@ -77,31 +66,39 @@ fn has(runner: &GameRunner, id: ObjectId, keyword: Keyword) -> bool {
     object.has_keyword(&keyword)
 }
 
-/// P0 destroys `artifact`, which goes to its owner's graveyard (CR 701.8a).
+/// P0 pays `mana` to cast `spell` with `target` as its only target, and it resolves.
+fn cast(runner: &mut GameRunner, spell: ObjectId, mana: &[ManaType], target: TargetRef) {
+    for &color in mana {
+        let _ = runner
+            .state_mut()
+            .add_mana_to_pool(P0, ManaUnit::new(color, ObjectId(0), false, Vec::new()));
+    }
+    let cast = runner.cast(spell);
+    let committed = match &target {
+        TargetRef::Object(id) => cast.target_object(*id),
+        TargetRef::Player(player) => cast.target_player(*player),
+    }
+    .commit();
+    let stack = &committed.state().stack;
+    assert_eq!(stack.len(), 1);
+    assert_eq!(stack[0].id, spell);
+    assert_eq!(stack[0].ability().unwrap().targets, [target]);
+    committed.resolve();
+    assert_resolved(runner);
+    assert_in_graveyard(runner, spell, P0);
+}
+
 fn disenchant(runner: &mut GameRunner, spell: ObjectId, artifact: ObjectId, owner: PlayerId) {
-    fund(runner, &[ManaType::Colorless, ManaType::White]);
-    runner.cast(spell).target_object(artifact).resolve();
-    assert_resolved(runner);
+    let mana = [ManaType::Colorless, ManaType::White];
+    cast(runner, spell, &mana, TargetRef::Object(artifact));
     assert_in_graveyard(runner, artifact, owner);
-    assert_in_graveyard(runner, spell, P0);
 }
 
-fn bolt_creature(runner: &mut GameRunner, spell: ObjectId, creature: ObjectId) {
-    fund(runner, &[ManaType::Red]);
-    runner.cast(spell).target_object(creature).resolve();
-    assert_resolved(runner);
-    assert_in_graveyard(runner, creature, P0);
-    assert_in_graveyard(runner, spell, P0);
-}
-
-/// P0 exiles `card` from P0's graveyard.
+/// P0 exiles `card` from P0's graveyard with Coffin Purge.
 fn purge(runner: &mut GameRunner, spell: ObjectId, card: ObjectId) {
-    fund(runner, &[ManaType::Black]);
-    runner.cast(spell).target_object(card).resolve();
-    assert_resolved(runner);
+    assert_in_graveyard(runner, card, P0);
+    cast(runner, spell, &[ManaType::Black], TargetRef::Object(card));
     assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
-    assert!(!graveyard(runner, P0).contains(&card));
-    assert_in_graveyard(runner, spell, P0);
 }
 
 #[test]
@@ -174,10 +171,22 @@ fn vengeful_firebrand_haste_needs_a_warrior_card() {
     let mut runner = scenario.build();
     assert!(!has(&runner, firebrand, Keyword::Haste));
 
-    bolt_creature(&mut runner, first, soldier);
+    cast(
+        &mut runner,
+        first,
+        &[ManaType::Red],
+        TargetRef::Object(soldier),
+    );
+    assert_in_graveyard(&runner, soldier, P0);
     assert!(!has(&runner, firebrand, Keyword::Haste));
 
-    bolt_creature(&mut runner, second, warrior);
+    cast(
+        &mut runner,
+        second,
+        &[ManaType::Red],
+        TargetRef::Object(warrior),
+    );
+    assert_in_graveyard(&runner, warrior, P0);
     assert!(has(&runner, firebrand, Keyword::Haste));
 
     purge(&mut runner, coffin_purge, warrior);
@@ -219,9 +228,7 @@ fn bloodfire_enforcers_need_instant_and_sorcery_cards() {
     };
     assert_eq!(keywords(&runner), (false, false));
 
-    fund(&mut runner, &[ManaType::Blue]);
-    runner.cast(scour).target_player(P1).resolve();
-    assert_resolved(&runner);
+    cast(&mut runner, scour, &[ManaType::Blue], TargetRef::Player(P1));
     let opposing = pair_in_graveyard(&runner, P1);
     assert!(matches!(opposing, (2, 3) | (3, 2)), "{opposing:?}");
     assert_eq!(graveyard(&runner, P0), [scour]);
@@ -229,11 +236,8 @@ fn bloodfire_enforcers_need_instant_and_sorcery_cards() {
     assert_eq!(keywords(&runner), (false, false));
 
     let life = runner.life(P1);
-    fund(&mut runner, &[ManaType::Red]);
-    runner.cast(bolt).target_player(P1).resolve();
-    assert_resolved(&runner);
+    cast(&mut runner, bolt, &[ManaType::Red], TargetRef::Player(P1));
     assert_eq!(runner.life(P1), life - 3);
-    assert_in_graveyard(&runner, bolt, P0);
     assert_eq!(pair_in_graveyard(&runner, P0), (1, 1));
     assert_eq!(keywords(&runner), (true, true));
 
