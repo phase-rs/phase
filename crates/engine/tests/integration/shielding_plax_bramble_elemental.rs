@@ -23,6 +23,7 @@ use engine::types::game_state::{
     CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::keywords::Keyword;
+use engine::types::log::LogSegment;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -2959,6 +2960,46 @@ fn thrun_reads_the_source_of_a_copied_reflexive_trigger() {
             4
         );
     }
+}
+
+/// CR 603.7d + CR 608.2b: Hypothesizzle is still the source of its trigger after it
+/// left the stack, so the game log names it when the trigger's only target is gone.
+#[test]
+fn the_log_names_a_departed_spell_whose_reflexive_trigger_has_no_legal_target() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    // A second creature, so the trigger still prompts.
+    scenario.add_creature(P1, "Decoy", 2, 2);
+    let spell = hypothesizzle(&mut scenario, P0);
+    let unsummon = free_instant(&mut scenario, P1, "Unsummon", ManaColor::Blue, UNSUMMON);
+    let mut runner = scenario.build();
+
+    runner.cast(spell).commit();
+    let offered = hypothesizzle_trigger_targets(&mut runner, P0);
+    assert!(offered.contains(&bears), "{offered:?}");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(unsummon).target_object(bears).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    assert_eq!(runner.state().stack.len(), 1);
+
+    let mut log = runner.act(GameAction::PassPriority).unwrap().log_entries;
+    log.extend(runner.act(GameAction::PassPriority).unwrap().log_entries);
+    assert!(runner.state().stack.is_empty());
+    let row = [
+        LogSegment::CardName {
+            name: "Hypothesizzle".to_string(),
+            object_id: spell,
+        },
+        LogSegment::Text("'s ability doesn't resolve: all its targets are illegal".to_string()),
+    ];
+    assert!(log.iter().any(|entry| entry.segments == row), "{log:?}");
 }
 
 /// CR 608.2h + CR 603.7d: the source's controller is the player who last controlled

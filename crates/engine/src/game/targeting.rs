@@ -5598,7 +5598,7 @@ impl<'a> TargetingProtectionSource<'a> {
         // CR 608.2b + CR 608.2h + CR 400.7: A departed ability source is
         // read as it last was in its original zone, not at its current ID.
         // Prefer the activation epoch: paying the cost can itself move the source.
-        // A reflexive or delayed trigger carries only the epoch of its creation.
+        // A reflexive trigger may carry only the incarnation of its source.
         let (characteristics, name, stack_ability_controller) = if let Some(source) = context
             .trigger_source
             .filter(|source| source.identity.reference.object_id == id)
