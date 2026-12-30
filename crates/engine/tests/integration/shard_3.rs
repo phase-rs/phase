@@ -504,6 +504,7 @@ mod integration_bending;
 mod integration_landfall;
 mod intensity_triggered_source_read;
 mod intervening_if_self_state;
+mod intervening_if_source_left;
 mod intervening_kicker_etb;
 mod invigorate_alternative_cost;
 mod invoke_calamity_free_cast;
