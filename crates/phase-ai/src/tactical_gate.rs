@@ -12480,6 +12480,7 @@ mod tests {
     /// CR 608.2f + CR 120.3c + CR 120.3e: Flame Wave deals 4 damage once to Chandra, Torch of
     /// Defiance as a 4/4 artifact creature with five loyalty. She keeps one loyalty, so Giant
     /// Growth saves her (CR 704.5g), and the AI doesn't reject it on the opponent's main phase.
+    /// Silver Knight's protection from red leaves out Silver Knight alone.
     #[test]
     fn issued_giant_growth_saves_a_creature_planeswalker_from_flame_wave() {
         use engine::game::effects::stack_reach::stack_entry_node_reach;
@@ -12490,6 +12491,7 @@ mod tests {
         let chandra =
             scenario.add_real_card(P0, "Chandra, Torch of Defiance", Zone::Battlefield, db);
         let bystander = scenario.add_vanilla(P0, 2, 2);
+        let protected = scenario.add_real_card(P0, "Silver Knight", Zone::Battlefield, db);
         let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
         let coating = scenario.add_real_card(P1, "Liquimetal Coating", Zone::Battlefield, db);
         let karn = scenario.add_real_card(P1, "Karn, Silver Golem", Zone::Battlefield, db);
@@ -12514,14 +12516,18 @@ mod tests {
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
         assert_eq!(state.objects[&chandra].loyalty(Reader::Outside), Some(5));
         let entry = state.stack.back().expect("Flame Wave on the stack");
-        for hit in [chandra, bystander] {
+        for (hit, expected) in [
+            (chandra, vec![Some(4)]),
+            (bystander, vec![Some(4)]),
+            (protected, vec![]),
+        ] {
             let hit = TargetRef::Object(hit);
             let amounts: Vec<_> = stack_entry_node_reach(state, entry)
                 .iter()
                 .filter(|reach| reach.acted_on.contains(&hit))
                 .map(|reach| reach.damage_to(&hit))
                 .collect();
-            assert_eq!(amounts, [Some(4)], "one hit of 4 on {hit:?}");
+            assert_eq!(amounts, expected, "hits on {hit:?}");
         }
         assert!(pump_can_save_from_hostile_stack(state, P0, 3));
         assert!(cast_is_retained_from_issued(

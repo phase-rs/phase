@@ -2052,7 +2052,7 @@ mod tests {
         }
     }
 
-    /// CR 107.3 + CR 608.2f: at X=0 Bonfire of the Damned and Lavalanche deal no damage, so
+    /// CR 107.3 + CR 120.8: at X=0 Bonfire of the Damned and Lavalanche deal no damage, so
     /// neither is cast while no mana is left for X.
     #[test]
     fn target_player_sweeps_with_no_mana_for_x_are_rejected() {

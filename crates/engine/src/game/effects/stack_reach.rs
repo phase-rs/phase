@@ -483,6 +483,21 @@ impl Walk<'_, '_> {
             })
             .collect();
         match self.gate {
+            // CR 608.2f + CR 614.1: a replacement or prevention effect that may apply to the
+            // damage dealt to one recipient (protection) leaves out that recipient alone.
+            ReplacementGate::Applies if matches!(bound.effect, Effect::DamageAll { .. }) => {
+                acted_on
+                    .into_iter()
+                    .filter(|target| {
+                        !replacement_may_apply(
+                            board,
+                            bound,
+                            std::slice::from_ref(target),
+                            self.replacements,
+                        )
+                    })
+                    .collect()
+            }
             ReplacementGate::Applies
                 if replacement_may_apply(board, bound, &acted_on, self.replacements) =>
             {
@@ -574,9 +589,7 @@ fn instruction_writes(
         // CR 120.3: damage marks damage, adds or removes counters and changes
         // life totals. A damage node is answered only where
         // `replacement_may_apply` finds no replacement effect for its damage.
-        Effect::DealDamage { .. } | Effect::DamageAll { .. } if !acted_on.is_empty() => {
-            Some(Written::changed())
-        }
+        Effect::DealDamage { .. } if !acted_on.is_empty() => Some(Written::changed()),
         // CR 701.19a: regeneration creates a replacement effect for its
         // permanent's next destruction.
         Effect::Regenerate { .. } => Some(Written {

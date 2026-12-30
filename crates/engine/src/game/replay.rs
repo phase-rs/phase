@@ -569,7 +569,12 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded.seq,
             )?;
-            reject_pre_target_sweep_recording(self.log.format_version, &state, recorded.seq)?;
+            reject_pre_target_sweep_recording(
+                self.log.format_version,
+                &state,
+                &applied.events,
+                recorded.seq,
+            )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -649,7 +654,12 @@ impl ReplayPlayer {
                     &fast_forward.events,
                     recorded.seq,
                 )?;
-                reject_pre_target_sweep_recording(self.log.format_version, &state, recorded.seq)?;
+                reject_pre_target_sweep_recording(
+                    self.log.format_version,
+                    &state,
+                    &fast_forward.events,
+                    recorded.seq,
+                )?;
             }
         }
         Ok(state)
@@ -1191,42 +1201,69 @@ fn spell_effects(object: &GameObject) -> impl Iterator<Item = &Effect> {
         })
 }
 
-/// CR 608.2f: earlier formats dealt the damage of Flame Wave ("4 damage to target player or
-/// planeswalker and each creature that player or that planeswalker's controller controls") in
-/// two events. Such a recording is refused once the spell or ability is on the stack, before
-/// either reading of it can change the game.
+fn sweeps_target_player(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::DamageAll {
+            player_filter: Some(PlayerFilter::TargetPlayer),
+            ..
+        }
+    )
+}
+
+/// Whether a spell or triggered or activated ability of `object` has such a sweep.
+fn object_sweeps_target_player(object: &GameObject) -> bool {
+    object
+        .abilities
+        .iter()
+        .chain(
+            object
+                .base_trigger_definitions
+                .iter()
+                .filter_map(|trigger| trigger.execute.as_deref()),
+        )
+        .flat_map(|ability| {
+            std::iter::successors(Some(ability), |node| node.sub_ability.as_deref())
+        })
+        .any(|node| sweeps_target_player(&node.effect))
+}
+
+/// CR 608.2f: earlier formats did not deal damage to a target player or planeswalker and to that
+/// side's permanents (Flame Wave) as one event. Such a recording is refused in the step that puts
+/// the spell or ability onto the stack. That step may also resolve it, through automatic passes;
+/// then its source shows what resolved, and a source that is gone (a copy of the spell) is taken
+/// to be one.
 fn reject_pre_target_sweep_recording(
     format_version: Option<u32>,
     state: &GameState,
+    events: &[GameEvent],
     index: u32,
 ) -> Result<(), ReplayError> {
     if format_version.is_none_or(|version| version >= TARGET_SWEEP_DAMAGE_FORMAT_VERSION) {
         return Ok(());
     }
-    let sweeps_target_player = |ability: &ResolvedAbility| {
-        std::iter::successors(Some(ability), |node| node.sub_ability.as_deref()).any(|node| {
-            matches!(
-                node.effect,
-                Effect::DamageAll {
-                    player_filter: Some(PlayerFilter::TargetPlayer),
-                    ..
-                }
-            )
-        })
-    };
-    if !state
+    let pending = state
         .stack
         .iter()
         .chain(state.resolving_stack_entry.as_ref())
         .filter_map(|entry| entry.ability())
-        .any(sweeps_target_player)
-    {
+        .flat_map(|ability| {
+            std::iter::successors(Some(ability), |node| node.sub_ability.as_deref())
+        })
+        .any(|node| sweeps_target_player(&node.effect));
+    let resolved = || {
+        events.iter().any(|event| {
+            matches!(event, GameEvent::EffectResolved { kind: EffectKind::DamageAll, source_id, .. }
+                if state.objects.get(source_id).is_none_or(object_sweeps_target_player))
+        })
+    };
+    if !pending && !resolved() {
         return Ok(());
     }
     Err(ReplayError::Desync {
         index,
         message: format!(
-            "recording predates replay format version {TARGET_SWEEP_DAMAGE_FORMAT_VERSION}: damage to a target player or planeswalker and that side's permanents was dealt in two events (CR 608.2f)"
+            "recording predates replay format version {TARGET_SWEEP_DAMAGE_FORMAT_VERSION}: damage to a target player or planeswalker and that side's permanents was not one event (CR 608.2f)"
         ),
     })
 }

@@ -1069,7 +1069,7 @@ mod tests {
         }
     }
 
-    /// CR 107.3 + CR 608.2f: Bonfire of the Damned and Lavalanche do nothing at X=0, so X=0 is
+    /// CR 107.3 + CR 120.8: Bonfire of the Damned and Lavalanche do nothing at X=0, so X=0 is
     /// penalized while more can be paid, unless casting them pays off by itself (Guttersnipe).
     #[test]
     fn target_player_sweeps_avoid_x_zero() {

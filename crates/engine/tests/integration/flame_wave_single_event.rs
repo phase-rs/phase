@@ -21,7 +21,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+use engine::types::game_state::{AutoPassMode, CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -406,9 +406,16 @@ fn chandras_flame_wave_with_an_illegal_player_does_nothing() {
 }
 
 /// CR 608.2f: earlier formats dealt Flame Wave's damage in two events, which killed Chandra as an
-/// artifact creature. A recording from one is refused where Flame Wave goes onto the stack.
+/// artifact creature. A recording from one is refused where Flame Wave goes onto the stack, even
+/// if automatic passes resolve it in the same step.
 #[test]
 fn older_recordings_are_refused_when_flame_wave_goes_onto_the_stack() {
+    for auto_pass in [false, true] {
+        assert_older_recordings_are_refused(auto_pass);
+    }
+}
+
+fn assert_older_recordings_are_refused(auto_pass: bool) {
     let db = shared_card_db().expect("integration card fixture");
     let (mut scenario, spell) = flame_wave(8);
     let coating = scenario.add_real_card(P0, "Liquimetal Coating", Zone::Battlefield, db);
@@ -418,6 +425,17 @@ fn older_recordings_are_refused_when_flame_wave_goes_onto_the_stack() {
     runner.activate(coating, 0).target_object(chandra).resolve();
     runner.activate(karn, 0).target_object(chandra).resolve();
 
+    if auto_pass {
+        for player in [P0, P1, P2] {
+            runner.state_mut().auto_pass.insert(
+                player,
+                AutoPassMode::UntilStackEmpty {
+                    initial_stack_len: 1,
+                    policy: Default::default(),
+                },
+            );
+        }
+    }
     let initial = runner.state().clone();
     let mut log = ReplayLog::new(ReplayHeader {
         format_config: initial.format_config.clone(),
@@ -459,6 +477,7 @@ fn older_recordings_are_refused_when_flame_wave_goes_onto_the_stack() {
     }
     let cast_at = cast_at.expect("Flame Wave went onto the stack");
     assert_eq!(loyalty(runner.state(), chandra), Some(2));
+    assert_eq!(cast_at + 1 == log.actions.len() as u32, auto_pass);
 
     for version in [
         SOLVED_TRIGGER_FORMAT_VERSION,

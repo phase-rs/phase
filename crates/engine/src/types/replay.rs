@@ -139,8 +139,9 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// conservatively rejects casts from another player's graveyard or library.
 /// Version 24 deals "N damage to target player or planeswalker and each creature that player or
 /// that planeswalker's controller controls" (Flame Wave) as one event (CR 608.2f). Earlier formats
-/// dealt it in two, so a planeswalker that is also a creature was dealt it twice. `ReplayPlayer`
-/// rejects an earlier recording at the step that puts such a spell or ability onto the stack.
+/// dealt Flame Wave's in two, so a planeswalker that is also a creature was dealt it twice, and
+/// could not read some of these instructions (Chandra, Bold Pyromancer). `ReplayPlayer` rejects an
+/// earlier recording at the step that puts such a spell or ability onto the stack.
 pub const REPLAY_FORMAT_VERSION: u32 = TARGET_SWEEP_DAMAGE_FORMAT_VERSION;
 
 /// First format version in which damage to a target player or planeswalker and that side's
