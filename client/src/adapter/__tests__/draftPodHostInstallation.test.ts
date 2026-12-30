@@ -1978,4 +1978,243 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       await retry.dispose({ preserveSession: true });
     });
   });
+
+  /** Another draft takes the tab's engine, as a resumed Quick draft does. */
+  const takeEngine = () => withDraftEngineOperation((lease) => {
+    lease.importSession(JSON.stringify({ status: "Drafting", pick_number: 1, tag: "other" }), 2);
+  });
+  const storedPod = (key: string) =>
+    idbState.store.get(`phase-draft-host:${key}`) as PersistedDraftHostSession | undefined;
+  const openPod = async (key: string, roomCode: string) => {
+    const adapter = new DraftPodHostAdapter();
+    await adapter.initialize(
+      makeConfig({ persistenceId: key, preferredRoomCode: roomCode }),
+      makeInstallation({ persistenceId: key }).installation,
+    );
+    return adapter;
+  };
+  const failHostWrites = (key: string) => {
+    idbState.setHook = async (target, _value, fallback) => {
+      if (target === `phase-draft-host:${key}`) throw new Error("disk full");
+      await fallback();
+    };
+  };
+
+  describe("a lobby holds no engine session", () => {
+    it("keeps the lobby when another draft takes the engine after a start that could not be saved", async () => {
+      const pod = await openPod("start-unsaved", "STRT2");
+      failHostWrites("start-unsaved");
+      await expect(pod.startDraft()).rejects.toThrow("disk full");
+      idbState.setHook = null;
+      // Reach guard: the start got as far as the engine and was rolled back.
+      expect(wasmMock.create_multiplayer_draft).toHaveBeenCalledOnce();
+      expect(pod.isStarted).toBe(false);
+
+      await takeEngine();
+
+      await expect(pod.getHostView()).resolves.toMatchObject({ status: "Lobby" });
+      await pod.startDraft();
+      expect(storedPod("start-unsaved")?.draftStarted).toBe(true);
+      // The paired positive: a started pod does hold the session it created.
+      await takeEngine();
+      await expect(pod.getHostView()).rejects.toThrow("Stale draft host installation");
+      await pod.dispose({ preserveSession: true });
+    });
+
+    it("reports a start's own failure when the host closed while the start was saving", async () => {
+      const pod = await openPod("start-closed", "STRT3");
+      const host = internalHost(pod);
+      idbState.setHook = async () => {
+        void host.dispose();
+        throw new Error("disk full");
+      };
+      await expect(pod.startDraft()).rejects.toThrow("disk full");
+      expect(wasmMock.create_multiplayer_draft).toHaveBeenCalledOnce();
+      idbState.setHook = null;
+      await pod.dispose({ preserveSession: true });
+    });
+
+    it.each(["before", "after"] as const)(
+      "resumes a lobby without the engine session of another draft when its replacement fails %s entering the engine",
+      async (stage) => {
+        const lobby = await openPod("lobby-a", "QBBY2");
+        await takeEngine();
+        const saved = makeSavedSession({ persistenceId: "lobby-b", roomCode: "QBBY3" });
+        idbState.store.set("phase-draft-host:lobby-b", saved);
+        if (stage === "before") failHostWrites("lobby-a");
+        else {
+          wasmState.importHook = (json, _difficulty, fallback) => {
+            if (json === saved.draftSessionJson) throw new Error("import failed");
+            return fallback();
+          };
+        }
+        const imports = wasmMock.import_multiplayer_session.mock.calls.length;
+        await expect(new DraftPodHostAdapter().initialize(
+          makeConfig({ persistenceId: "lobby-b", preferredRoomCode: "QBBY3", recovery: { session: saved } }),
+          makeInstallation({ predecessor: lobby, persistenceId: "lobby-b" }).installation,
+        )).rejects.toThrow(stage === "before" ? "disk full" : "import failed");
+        idbState.setHook = null;
+        wasmState.importHook = null;
+        expect(wasmMock.import_multiplayer_session.mock.calls.length > imports).toBe(stage === "after");
+
+        await takeEngine();
+
+        await expect(lobby.getHostView()).resolves.toMatchObject({ status: "Lobby" });
+        await lobby.dispose({ preserveSession: true });
+      },
+    );
+  });
+
+  it("does not write a pod's record back when the pod ends while its replacement captures it", async () => {
+    const pod = await openPod("ended-capture", "ENDC2");
+    await pod.startDraft();
+    failHostWrites("ended-capture");
+    await expect(pod.submitPick(["card-1"])).rejects.toThrow("disk full");
+
+    // The pick is still unsaved, so the replacement's capture saves it first.
+    const saveEntered = deferred();
+    const saveGate = deferred();
+    const writes: string[] = [];
+    idbState.setHook = async (key, _value, fallback) => {
+      if (writes.length === 0) {
+        writes.push(`save ${key}`);
+        saveEntered.resolve();
+        await saveGate.promise;
+      } else {
+        writes.push(`save ${key}`);
+      }
+      await fallback();
+    };
+    idbState.delHook = async (key, fallback) => {
+      writes.push(`delete ${key}`);
+      await fallback();
+    };
+    const replacement = new DraftPodHostAdapter().initialize(
+      makeConfig({ persistenceId: "ended-next", preferredRoomCode: "ENDC3" }),
+      makeInstallation({ predecessor: pod, persistenceId: "ended-next" }).installation,
+    ).then(() => "installed", (error: unknown) => String(error));
+    await saveEntered.promise;
+    const ended = pod.dispose({ preserveSession: false });
+    saveGate.resolve();
+
+    await ended;
+    await replacement;
+    idbState.setHook = null;
+    idbState.delHook = null;
+    // Reach guard: the end deleted the record behind the capture's save.
+    expect(writes.slice(0, 2)).toEqual([
+      "save phase-draft-host:ended-capture",
+      "delete phase-draft-host:ended-capture",
+    ]);
+    expect(storedPod("ended-capture")).toBeUndefined();
+  });
+
+  it("does not write a pod's record back when the pod ends while its replacement exports it", async () => {
+    const pod = await openPod("ended-export", "ENDE2");
+    await pod.startDraft();
+    let ended: Promise<void> | undefined;
+    wasmState.exportHook = (fallback) => {
+      ended ??= pod.dispose({ preserveSession: false });
+      return fallback();
+    };
+
+    await new DraftPodHostAdapter().initialize(
+      makeConfig({ persistenceId: "export-next", preferredRoomCode: "ENDE3" }),
+      makeInstallation({ predecessor: pod, persistenceId: "export-next" }).installation,
+    ).then(() => undefined, () => undefined);
+
+    wasmState.exportHook = null;
+    // Reach guard: the capture's own export ended the pod.
+    expect(ended).toBeDefined();
+    await ended;
+    expect(storedPod("ended-export")).toBeUndefined();
+  });
+
+  it("saves a pick left unsaved by a failed capture once the pod resumes", async () => {
+    const pod = await openPod("heal-a", "HEAR2");
+    await pod.startDraft();
+    failHostWrites("heal-a");
+    await expect(pod.submitPick(["card-1"])).rejects.toThrow("disk full");
+    await expect(new DraftPodHostAdapter().initialize(
+      makeConfig({ persistenceId: "heal-b", preferredRoomCode: "HEAR3" }),
+      makeInstallation({ predecessor: pod, persistenceId: "heal-b" }).installation,
+    )).rejects.toThrow("disk full");
+    expect(storedPod("heal-a")?.draftSessionJson).toContain('"pick_number":1');
+    idbState.setHook = null;
+
+    await pod.submitPick(["card-2"]);
+
+    expect(storedPod("heal-a")?.draftSessionJson).toContain('"pick_number":3');
+    await pod.dispose({ preserveSession: true });
+  });
+
+  it("installs nothing when the attempt ends while its lobby metadata waits for the engine", async () => {
+    const pod = await openPod("meta-a", "META2");
+    const engineGate = deferred();
+    const held = withDraftEngineOperation(() => engineGate.promise);
+    const controller = new AbortController();
+    const next = makeInstallation({ predecessor: pod, persistenceId: "meta-b" });
+    const enter = vi.spyOn(next.installation, "enter");
+    const prepare = vi.spyOn(P2PDraftHost.prototype, "prepareProcedure");
+    const metadataReads = wasmMock.draft_lobby_metadata.mock.calls.length;
+    const attempt = new DraftPodHostAdapter().initialize(
+      makeConfig({ persistenceId: "meta-b", preferredRoomCode: "META3", signal: controller.signal }),
+      next.installation,
+    );
+    const outcome = attempt.then(() => "installed", (error: unknown) => String(error));
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    controller.abort();
+    engineGate.resolve();
+    await held;
+
+    await expect(outcome).resolves.toContain("aborted");
+    // Reach guard: the metadata settled after the attempt had ended.
+    expect(wasmMock.draft_lobby_metadata.mock.calls.length).toBe(metadataReads + 1);
+    expect(enter).not.toHaveBeenCalled();
+    expect(storedPod("meta-b")).toBeUndefined();
+    await expect(pod.getHostView()).resolves.toMatchObject({ status: "Lobby" });
+    prepare.mockRestore();
+    await pod.dispose({ preserveSession: true });
+  });
+
+  it("resumes the predecessor when a restore ends while it fetches the card database", async () => {
+    const pod = await openPod("fetch-a", "FTCH2");
+    await pod.startDraft();
+    const priorEngine = wasmState.sessionJson;
+    wasmState.procedurePatch = { distribution: { SharedStackPiles: { pile_count: 3 } } };
+    wasmState.viewPatch = {
+      shared_stack: { active_seat: 1 },
+      seats: makeView().seats.map((seat) => (seat.seat_index === 1 ? { ...seat, is_bot: true } : seat)),
+    };
+    const fetchEntered = deferred();
+    const fetchGate = deferred();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      fetchEntered.resolve();
+      await fetchGate.promise;
+      return new Response(new Uint8Array([1]));
+    });
+    const saved = makeSavedSession({
+      persistenceId: "fetch-b", roomCode: "FTCH3", seatTokens: {}, reconnectDeadlines: {},
+    });
+    idbState.store.set("phase-draft-host:fetch-b", saved);
+    const controller = new AbortController();
+    const outcome = new DraftPodHostAdapter().initialize(
+      makeConfig({
+        persistenceId: "fetch-b", preferredRoomCode: "FTCH3", recovery: { session: saved }, signal: controller.signal,
+      }),
+      makeInstallation({ predecessor: pod, persistenceId: "fetch-b" }).installation,
+    ).then(() => "installed", (error: unknown) => String(error));
+    await fetchEntered.promise;
+    controller.abort();
+    fetchGate.resolve();
+
+    await expect(outcome).resolves.toContain("Draft host is closed");
+    fetchSpy.mockRestore();
+    wasmState.viewPatch = {};
+    wasmState.procedurePatch = {};
+    expect(wasmState.sessionJson).toBe(priorEngine);
+    expect(storedPod("fetch-b")?.draftSessionJson).toBe(saved.draftSessionJson);
+    await expect(pod.getHostView()).resolves.toMatchObject({ status: "Drafting" });
+    await pod.dispose({ preserveSession: true });
+  });
 });

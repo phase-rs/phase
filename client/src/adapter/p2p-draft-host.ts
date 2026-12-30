@@ -1610,15 +1610,22 @@ export class P2PDraftHost {
   }
 
   async captureInstallation(lease: DraftEngineOperationLease): Promise<void> {
-    if (!this.canResumeInstallation) {
-      throw new Error("Draft host is not quiesced for capture");
-    }
+    // Checked again before the save: a host ended meanwhile may have issued, or
+    // be about to issue, the delete of its record, and a save behind that delete
+    // would bring the record back.
+    const assertCapturable = () => {
+      if (!this.canResumeInstallation) {
+        throw new Error("Draft host is not quiesced for capture");
+      }
+    };
+    assertCapturable();
     const previousAdapter = this.adapter;
     this.adapter = DraftAdapter.forLease(lease, this.boundAdapter);
     try {
       await this.flushPendingResult();
       if (this.persistenceId) {
         const json = this.draftStarted ? await this.adapter.exportSession() : null;
+        assertCapturable();
         try {
           await this.saveOwnedSnapshot(this.buildPersistedSnapshot(json));
         } catch (error) {
@@ -2720,6 +2727,9 @@ export class P2PDraftHost {
       this.picksThisRound.clear();
       this.pickStep = null;
       this.discardCompensatedResult();
+      // The pod is a lobby again, so the session this start created is no longer
+      // its own: whoever replaces that session leaves the lobby standing.
+      if (!this.isPersistenceFenced()) this.boundAdapter.rebind?.(null);
       throw err;
     }
 
