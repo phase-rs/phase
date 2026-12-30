@@ -61,11 +61,11 @@ use crate::types::ability::{
     CombatRelationSubject, Comparator, ContinuousModification, CopyManaValueLimit,
     CopyRetargetPermission, DamageAssignmentBasis, DamageModification, DelayedTriggerCondition,
     Duration, Effect, FilterProp, ManaProduction, ModalSelectionConstraint, OpponentMayScope,
-    ParsedCondition, PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, ReplacementCondition,
-    ReplacementDefinition, ReplacementMode, RestrictionExpiry, SpellStackToGraveyardReplacement,
-    StaticCondition, StaticDefinition, TargetFilter, TargetReadOrigin, ThisWayCause, TieResolution,
-    TriggerCondition, TriggerConstraint, TriggerDefinition, TypeFilter, UnlessPayScaling,
-    VoteSubject, VoteTally, ZoneOwner,
+    ParsedCondition, PerPlayerScope, PlayerFilter, PlayerScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, RestrictionExpiry,
+    SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, TargetFilter,
+    TargetReadOrigin, ThisWayCause, TieResolution, TriggerCondition, TriggerConstraint,
+    TriggerDefinition, TypeFilter, UnlessPayScaling, VoteSubject, VoteTally, ZoneOwner,
 };
 use crate::types::ability::{HistoryWindow, TurnWindow};
 use crate::types::ability_visit::nodes::visit_ability_def as visit_ability_def_nodes;
@@ -5333,7 +5333,12 @@ fn player_counter_difference_guard(sentence: &str, def: &AbilityDefinition) -> O
         && def.multi_target.is_none()
         && **inner
             == QuantityExpr::Ref {
-                qty: QuantityRef::TargetControllerCounter { kind },
+                qty: QuantityRef::SinglePlayerCounter {
+                    kind,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
+                },
             })
     .then_some(())
 }
@@ -21049,8 +21054,11 @@ mod typed_carrier_tests {
                 };
                 **inner = QuantityExpr::Offset {
                     inner: Box::new(QuantityExpr::Ref {
-                        qty: QuantityRef::TargetControllerCounter {
+                        qty: QuantityRef::SinglePlayerCounter {
                             kind: PlayerCounterKind::Poison,
+                            player: PlayerScope::ParentObjectTarget {
+                                possession: crate::types::ability::PossessionAxis::Controller,
+                            },
                         },
                     }),
                     offset: -9,

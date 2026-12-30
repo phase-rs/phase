@@ -2519,8 +2519,8 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             };
             format!("# of {kind} counters {scope_s}")
         }
-        QuantityRef::TargetControllerCounter { kind } => {
-            format!("# of {kind} counters its controller has")
+        QuantityRef::SinglePlayerCounter { kind, player } => {
+            format!("# of {kind} counters {} has", fmt_player_scope(player))
         }
         QuantityRef::PartySize { player } => {
             format!("party size ({})", fmt_player_scope(player))
@@ -12856,7 +12856,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::CountersOn { .. }
         | QuantityRef::CountersOnObjects { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -13580,7 +13580,29 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::CommanderManaValue { .. } => ("CommanderManaValue", Handled),
         QuantityRef::AttachmentsOnLeavingObject { .. } => ("AttachmentsOnLeavingObject", Handled),
         QuantityRef::PlayerCounter { .. } => ("PlayerCounter", Handled),
-        QuantityRef::TargetControllerCounter { .. } => ("TargetControllerCounter", Handled),
+        QuantityRef::SinglePlayerCounter { player, .. } => (
+            "SinglePlayerCounter",
+            match player {
+                // CR 122.1 + CR 109.4: one player reached through a target,
+                // the receiving object, or an attack relation.
+                PlayerScope::ParentObjectTarget { .. }
+                | PlayerScope::RecipientController
+                | PlayerScope::DefendingPlayer { .. } => Handled,
+                // Canonical elsewhere: "target player" is
+                // ParentObjectTarget { Controller }; Controller / ScopedPlayer /
+                // SourceChosenPlayer are PlayerCounter { CountScope };
+                // Opponent / AllPlayers are aggregates; AnyTurn / SpecificPlayer
+                // are duration-only.
+                PlayerScope::Target
+                | PlayerScope::Controller
+                | PlayerScope::ScopedPlayer
+                | PlayerScope::SourceChosenPlayer
+                | PlayerScope::Opponent { .. }
+                | PlayerScope::AllPlayers { .. }
+                | PlayerScope::AnyTurn
+                | PlayerScope::SpecificPlayer { .. } => Unhandled,
+            },
+        ),
         QuantityRef::PartySize { .. } => ("PartySize", Handled),
         QuantityRef::ControlledByEachPlayer { .. } => ("ControlledByEachPlayer", Handled),
     }
@@ -27340,6 +27362,73 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             }),
             ("StartingDeckSize", FeatureSupport::Handled),
             "starting deck sizes latch at load and resolve through the quantity engine"
+        );
+    }
+
+    /// CR 122.1 + CR 109.4: a single-player counter read is canonical only
+    /// for scopes that reach one player through a target, the receiving
+    /// object, or an attack relation; every other scope has a canonical
+    /// encoding elsewhere and is unhandled here.
+    #[test]
+    fn single_player_counter_feature_handles_only_canonical_player_scopes() {
+        use crate::types::ability::{AggregateFunction, AttackRelationReading, PossessionAxis};
+        use crate::types::player::PlayerCounterKind;
+
+        let feature = |player| {
+            quantity_ref_feature(&QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player,
+            })
+        };
+        let handled = [
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Controller,
+            },
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Owner,
+            },
+            PlayerScope::RecipientController,
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+        ];
+        let unhandled = [
+            PlayerScope::Target,
+            PlayerScope::Controller,
+            PlayerScope::ScopedPlayer,
+            PlayerScope::SourceChosenPlayer,
+            PlayerScope::Opponent {
+                aggregate: AggregateFunction::Max,
+            },
+            PlayerScope::AllPlayers {
+                aggregate: AggregateFunction::Sum,
+                exclude: None,
+            },
+            PlayerScope::AnyTurn,
+            PlayerScope::SpecificPlayer {
+                id: crate::types::player::PlayerId(1),
+            },
+        ];
+        for player in handled {
+            assert_eq!(
+                feature(player.clone()),
+                ("SinglePlayerCounter", FeatureSupport::Handled),
+                "{player:?}"
+            );
+        }
+        for player in unhandled {
+            assert_eq!(
+                feature(player.clone()),
+                ("SinglePlayerCounter", FeatureSupport::Unhandled),
+                "{player:?}"
+            );
+        }
+        assert_eq!(
+            fmt_quantity_ref(&QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player: PlayerScope::RecipientController,
+            }),
+            "# of poison counters recipient's controller has"
         );
     }
 

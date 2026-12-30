@@ -3808,11 +3808,12 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_count_scope(scope));
             acc
         }
-        // CR 122.1f + CR 115.1: the target's controller's player-counter total.
-        // Target-relative (the chosen object target) and player-counter-
-        // projected; conservatively depends on all axes (over-approximation is
-        // always safe — it only forces an extra re-scan, never a stale read).
-        QuantityRef::TargetControllerCounter { kind: _ } => Axes::CONSERVATIVE,
+        // CR 122.1 + CR 109.4: one player's player-counter total, whatever
+        // single-player scope names that player (the chosen target's controller,
+        // the recipient's controller, the defending player). Conservatively
+        // depends on all axes for every scope (over-approximation is always
+        // safe — it only forces an extra re-scan, never a stale read).
+        QuantityRef::SinglePlayerCounter { kind: _, player: _ } => Axes::CONSERVATIVE,
         QuantityRef::Variable { name: _ } => Axes::NONE,
         QuantityRef::Power { scope, target_slot } => {
             let reads = Axes {
