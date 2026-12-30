@@ -1,12 +1,13 @@
-//! Announced-X prevention amounts (issue #10495) — "prevent the next X damage"
-//! shields sized by the `{X}` announced at cast/activation time.
+//! Prevention shield amounts. Announced X (issue #10495): "prevent the next X damage"
+//! shields sized by the `{X}` announced at cast/activation time. Divided prevention
+//! (CR 601.2d, Remedy): each shield is sized by the share announced for its target.
 //!
 //! Verbatim Oracle text under test (MTGJSON/Scryfall). Every card's exact text
 //! is used; no paraphrases, no synthetic cards.
 //!
 //! The parser fix carries the announced X in `Effect::PreventDamage.amount_dynamic`
 //! and `prevent_damage::resolve` materializes it through
-//! `resolve_quantity_with_targets`, the `chosen_x`-aware resolver. These rows
+//! `resolve_quantity_with_targets`, the `chosen_x`-aware resolver. The announced-X rows
 //! drive the real cast/activation pipelines and then the real damage event
 //! (`deal_damage::resolve`, exactly as `awe_strike_prevention.rs` does for the
 //! producer side), and would fail with a fixed `Next(1)` shield.
@@ -32,7 +33,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -45,6 +46,14 @@ const TEMPER: &str = "Prevent the next X damage that would be dealt to target cr
 const BATTLEFIELD_MEDIC: &str =
     "{T}: Prevent the next X damage that would be dealt to target creature this turn, where X is the number of Clerics on the battlefield.";
 const SERRAS_HYMN: &str = "At the beginning of your upkeep, you may put a verse counter on this enchantment.\nSacrifice this enchantment: Prevent the next X damage that would be dealt this turn to any number of targets, divided as you choose, where X is the number of verse counters on this enchantment.";
+
+const REMEDY: &str = "Prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
+const EMBOLDEN: &str = "Prevent the next 4 damage that would be dealt this turn to any number of targets, divided as you choose.\nFlashback {1}{W} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+const ANGEL_OF_SALVATION: &str = "Flash; convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature's color.)\nFlying\nWhen this creature enters, prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
+const POLLEN_REMEDY: &str = "Kicker—Sacrifice a land. (You may sacrifice a land in addition to any other costs as you cast this spell.)\nPrevent the next 3 damage that would be dealt this turn to any number of targets, divided as you choose. If this spell was kicked, prevent the next 6 damage this way instead.";
+const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const TWINCAST: &str =
+    "Copy target instant or sorcery spell. You may choose new targets for the copy.";
 
 const MURDER: &str = "Destroy target creature.";
 
@@ -108,13 +117,112 @@ fn hosted_prevention_shields(runner: &GameRunner) -> Vec<PreventionAmount> {
     runner
         .state()
         .objects
-        .values()
-        .flat_map(|object| object.replacement_definitions.iter_all())
+        .keys()
+        .flat_map(|&id| shields_on(runner, id))
+        .collect()
+}
+
+fn shields_on(runner: &GameRunner, object: ObjectId) -> Vec<PreventionAmount> {
+    runner.state().objects[&object]
+        .replacement_definitions
+        .iter_all()
         .filter_map(|replacement| match replacement.shield_kind {
             ShieldKind::Prevention { amount } => Some(amount),
             _ => None,
         })
         .collect()
+}
+
+fn free_instant(scenario: &mut GameScenario, name: &str, text: &str) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, name, true, text)
+        .with_mana_cost(ManaCost::generic(0))
+        .id()
+}
+
+fn announce(runner: &mut GameRunner, spell: ObjectId) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is legal");
+}
+
+fn announce_hymn(runner: &mut GameRunner, hymn: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: hymn,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Serra's Hymn can be activated");
+}
+
+fn sacrifice_when_asked(runner: &mut GameRunner, permanent: ObjectId) {
+    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![permanent],
+            })
+            .expect("the sacrifice pays the cost");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "nothing else is asked for, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&permanent].zone, Zone::Graveyard);
+}
+
+fn choose_targets(runner: &mut GameRunner, offered: usize, targets: &[TargetRef]) {
+    let mut chosen = targets.iter().cloned();
+    while let WaitingFor::TargetSelection { target_slots, .. }
+    | WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+    {
+        assert_eq!(target_slots.len(), offered, "target slots offered");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: chosen.next(),
+            })
+            .expect("the target is legal");
+    }
+    assert_eq!(chosen.next(), None, "reach guard: every target is chosen");
+}
+
+fn assert_division_asked(runner: &GameRunner, division: &[(TargetRef, u32)]) {
+    let WaitingFor::DistributeAmong { total, targets, .. } = &runner.state().waiting_for else {
+        panic!(
+            "the division must be asked for, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*total, division.iter().map(|(_, share)| share).sum::<u32>());
+    let chosen: Vec<_> = division.iter().map(|(target, _)| target.clone()).collect();
+    assert_eq!(*targets, chosen);
+}
+
+fn divide(runner: &mut GameRunner, offered: usize, division: &[(TargetRef, u32)]) {
+    let targets: Vec<_> = division.iter().map(|(target, _)| target.clone()).collect();
+    choose_targets(runner, offered, &targets);
+    assert_division_asked(runner, division);
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: division.to_vec(),
+        })
+        .expect("the division is legal");
+}
+
+fn deal(runner: &mut GameRunner, source: ObjectId, target: TargetRef, amount: i32) {
+    deal_damage::resolve(
+        runner.state_mut(),
+        &damage_ability(source, target, amount),
+        &mut Vec::new(),
+    )
+    .expect("damage event resolves");
 }
 
 /// Clerics on the battlefield, read from live state. A reach guard for the
@@ -850,11 +958,10 @@ fn panacea_reannounces_x_independently_per_activation() {
     assert_eq!(runner.life(P1), 18, "the X=0 activation prevents nothing");
 }
 
-/// R10: Serra's Hymn sacrifices itself as a cost, so at resolution the source
-/// is in the graveyard with no counters. The where-X count of verse counters
-/// must come from last-known information (CR 608.2h), not the graveyard object.
+/// R10: Serra's Hymn counts its verse counters and divides X while the ability is
+/// announced, before it is sacrificed as a cost (CR 107.3c + CR 601.2d + CR 602.2b).
 #[test]
-fn serras_hymn_sacrificed_source_counts_its_verse_counters_by_lki() {
+fn serras_hymn_counts_and_divides_x_at_announcement() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let hymn = scenario
@@ -876,14 +983,28 @@ fn serras_hymn_sacrificed_source_counts_its_verse_counters_by_lki() {
         "the Hymn must carry 3 verse counters before it is sacrificed"
     );
 
-    let outcome = runner
-        .activate(hymn, 0)
-        .pay_with(&[hymn])
-        .target_objects(&[target])
-        .resolve();
-    assert_priority(&outcome);
-    // Reach guard: the sacrifice cost really moved the source out of play, so
-    // resolution could only read its counters through last-known information.
+    let division = [(TargetRef::Object(target), 3)];
+    announce_hymn(&mut runner, hymn);
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(target)],
+        })
+        .expect("the target is legal");
+    assert_division_asked(&runner, &division);
+    assert_eq!(runner.state().objects[&hymn].zone, Zone::Battlefield);
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: division.to_vec(),
+        })
+        .expect("the division is legal");
+    sacrifice_when_asked(&mut runner, hymn);
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "resolution must return priority, got {:?}",
+        runner.state().waiting_for
+    );
+    // Reach guard: the sacrifice cost moved the source out of play.
     assert_eq!(runner.state().objects[&hymn].zone, Zone::Graveyard);
     assert_eq!(
         runner.state().objects[&hymn]
@@ -900,7 +1021,7 @@ fn serras_hymn_sacrificed_source_counts_its_verse_counters_by_lki() {
     assert_eq!(
         installed,
         vec![PreventionAmount::Next(3)],
-        "X is the 3 verse counters the Hymn had when it was sacrificed"
+        "X is the 3 verse counters counted at announcement"
     );
 
     let mut events = Vec::new();
@@ -926,4 +1047,277 @@ fn serras_hymn_sacrificed_source_counts_its_verse_counters_by_lki() {
         2,
         "the remaining two of five damage is dealt"
     );
+}
+
+#[test]
+fn remedy_divides_among_a_creature_a_player_a_planeswalker_and_a_battle() {
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let shielded = scenario.add_creature(P0, "Shielded", 2, 4).id();
+    let unchosen = scenario.add_creature(P0, "Unchosen", 2, 4).id();
+    let chandra = scenario.add_real_card(P0, "Chandra Nalaar", Zone::Battlefield, db);
+    let invasion = scenario.add_real_card(P0, "Invasion of Zendikar", Zone::Battlefield, db);
+    let remedy = free_instant(&mut scenario, "Remedy", REMEDY);
+    let mut runner = scenario.build();
+    let targets = [
+        TargetRef::Object(shielded),
+        TargetRef::Player(P0),
+        TargetRef::Object(chandra),
+        TargetRef::Object(invasion),
+    ];
+    let shares = |amounts: [u32; 4]| targets.iter().cloned().zip(amounts).collect::<Vec<_>>();
+    let counters = |runner: &GameRunner, id: ObjectId, kind: CounterType| {
+        runner.state().objects[&id]
+            .counters(Reader::Outside)
+            .get(&kind)
+            .copied()
+            .unwrap_or(0)
+    };
+    let loyalty = counters(&runner, chandra, CounterType::Loyalty);
+    let defense = counters(&runner, invasion, CounterType::Defense);
+
+    announce(&mut runner, remedy);
+    choose_targets(&mut runner, 5, &targets);
+    let division = shares([2, 1, 1, 1]);
+    assert_division_asked(&runner, &division);
+    for illegal in [[1, 1, 1, 1], [3, 2, 0, 0]] {
+        assert!(
+            runner
+                .act(GameAction::DistributeAmong {
+                    distribution: shares(illegal),
+                })
+                .is_err(),
+            "{illegal:?} is no division of 5 among four targets"
+        );
+        assert_division_asked(&runner, &division);
+    }
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: division,
+        })
+        .expect("the division is legal");
+    runner.advance_until_stack_empty();
+
+    for target in targets.into_iter().chain([TargetRef::Object(unchosen)]) {
+        deal(&mut runner, remedy, target, 3);
+    }
+    let marked = |id: ObjectId| runner.state().objects[&id].damage_marked(Reader::Outside);
+    assert_eq!(marked(shielded), 1, "a share of 2 prevents 2 of 3");
+    assert_eq!(marked(unchosen), 3, "no shield for an unchosen creature");
+    assert_eq!(runner.life(P0), 18);
+    assert_eq!(
+        counters(&runner, chandra, CounterType::Loyalty),
+        loyalty - 2
+    );
+    assert_eq!(
+        counters(&runner, invasion, CounterType::Defense),
+        defense - 2
+    );
+}
+
+#[test]
+fn flashed_back_embolden_loses_the_share_of_an_illegal_target() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::White, 2));
+    let kept = scenario.add_creature(P0, "Kept", 2, 2).id();
+    let gone = scenario.add_creature(P0, "Returned", 2, 2).id();
+    let embolden = scenario
+        .add_spell_to_graveyard(P0, "Embolden", true)
+        .from_oracle_text(EMBOLDEN)
+        .id();
+    let unsummon = free_instant(&mut scenario, "Unsummon", UNSUMMON);
+    let mut runner = scenario.build();
+
+    announce(&mut runner, embolden);
+    let division = [(TargetRef::Object(kept), 2), (TargetRef::Object(gone), 2)];
+    divide(&mut runner, 4, &division);
+    assert_eq!(runner.stack_names(), ["Embolden"]);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    runner.cast(unsummon).target_object(gone).commit();
+    runner.advance_until_stack_empty();
+
+    assert_eq!(runner.state().objects[&gone].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&embolden].zone, Zone::Exile);
+    assert_eq!(prevention_shields(&runner), []);
+    assert_eq!(
+        hosted_prevention_shields(&runner),
+        [PreventionAmount::Next(2)]
+    );
+    assert_eq!(shields_on(&runner, kept), [PreventionAmount::Next(2)]);
+
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_eq!(shields_on(&runner, kept), [], "\"this turn\" is over");
+}
+
+#[test]
+fn angel_of_salvation_divides_as_its_trigger_is_put_on_the_stack() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let shielded = scenario.add_creature(P0, "Shielded", 2, 2).id();
+    scenario.add_creature(P1, "Unchosen", 2, 2);
+    let angel = scenario
+        .add_creature_to_hand_from_oracle(P0, "Angel of Salvation", 5, 5, ANGEL_OF_SALVATION)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+
+    announce(&mut runner, angel);
+    runner.advance_to_priority_window();
+    runner.pass_both_players();
+    assert_eq!(
+        runner.state().objects[&angel].zone,
+        Zone::Battlefield,
+        "waiting for {:?}",
+        runner.state().waiting_for
+    );
+    let division = [(TargetRef::Object(shielded), 2), (TargetRef::Player(P1), 3)];
+    divide(&mut runner, 5, &division);
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        hosted_prevention_shields(&runner),
+        [PreventionAmount::Next(2)]
+    );
+    assert_eq!(shields_on(&runner, shielded), [PreventionAmount::Next(2)]);
+    assert_eq!(prevention_shields(&runner), [PreventionAmount::Next(3)]);
+    deal(&mut runner, angel, TargetRef::Player(P1), 4);
+    assert_eq!(runner.life(P1), 19, "the 3-point shield protects P1");
+}
+
+#[test]
+fn serras_hymn_without_counters_has_no_targets_and_no_shield() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let hymn = scenario
+        .add_enchantment_from_oracle(P0, "Serra's Hymn", SERRAS_HYMN)
+        .id();
+    scenario.add_creature(P0, "Unchosen", 2, 2);
+    let mut runner = scenario.build();
+
+    announce_hymn(&mut runner, hymn);
+    sacrifice_when_asked(&mut runner, hymn);
+    assert_eq!(runner.state().stack.len(), 1, "the ability is activated");
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty(), "the ability resolved");
+    assert_eq!(prevention_shields(&runner), []);
+    assert_eq!(hosted_prevention_shields(&runner), []);
+}
+
+fn pollen_remedy_board() -> (GameRunner, ObjectId, ObjectId, ObjectId, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let land = scenario.add_basic_land(P0, ManaColor::White);
+    let creatures = (0..4)
+        .map(|_| scenario.add_creature(P0, "Shielded", 2, 2).id())
+        .collect();
+    let pollen = free_instant(&mut scenario, "Pollen Remedy", POLLEN_REMEDY);
+    let twincast = free_instant(&mut scenario, "Twincast", TWINCAST);
+    (scenario.build(), pollen, twincast, land, creatures)
+}
+
+fn announce_pollen_remedy(runner: &mut GameRunner, pollen: ObjectId, kicked: bool) {
+    announce(runner, pollen);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ),
+        "the kicker is declared before targets, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalCost {
+            index: usize::from(!kicked),
+        })
+        .expect("the kicker choice is legal");
+}
+
+fn shares_of(creatures: &[ObjectId], amounts: &[u32]) -> Vec<(TargetRef, u32)> {
+    creatures
+        .iter()
+        .map(|&id| TargetRef::Object(id))
+        .zip(amounts.iter().copied())
+        .collect()
+}
+
+fn assert_shields(runner: &GameRunner, creatures: &[ObjectId], expected: &[&[u32]]) {
+    for (&id, amounts) in creatures.iter().zip(expected) {
+        let amounts: Vec<_> = amounts
+            .iter()
+            .map(|&amount| PreventionAmount::Next(amount))
+            .collect();
+        assert_eq!(shields_on(runner, id), amounts);
+    }
+    assert_eq!(prevention_shields(runner), []);
+}
+
+#[test]
+fn unkicked_pollen_remedy_divides_three() {
+    let (mut runner, pollen, _, land, creatures) = pollen_remedy_board();
+    announce_pollen_remedy(&mut runner, pollen, false);
+    divide(&mut runner, 3, &shares_of(&creatures, &[1, 2]));
+    assert_eq!(runner.stack_names(), ["Pollen Remedy"]);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&land].zone, Zone::Battlefield);
+    assert_shields(&runner, &creatures, &[&[1], &[2], &[], &[]]);
+}
+
+#[test]
+fn kicked_pollen_remedy_divides_six_once() {
+    let (mut runner, pollen, _, land, creatures) = pollen_remedy_board();
+    announce_pollen_remedy(&mut runner, pollen, true);
+    let division = shares_of(&creatures, &[1, 1, 1, 3]);
+    let targets: Vec<_> = division.iter().map(|(target, _)| target.clone()).collect();
+    choose_targets(&mut runner, 6, &targets);
+    assert_division_asked(&runner, &division);
+    assert_eq!(
+        runner.state().objects[&land].zone,
+        Zone::Battlefield,
+        "costs are paid after the division"
+    );
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: division,
+        })
+        .expect("the division is legal");
+    sacrifice_when_asked(&mut runner, land);
+    assert_eq!(runner.stack_names(), ["Pollen Remedy"]);
+    runner.advance_until_stack_empty();
+    assert_shields(&runner, &creatures, &[&[1], &[1], &[1], &[3]]);
+}
+
+#[test]
+fn copied_pollen_remedy_stays_kicked_and_moves_a_share_with_its_target() {
+    let (mut runner, pollen, twincast, land, creatures) = pollen_remedy_board();
+    announce_pollen_remedy(&mut runner, pollen, true);
+    divide(&mut runner, 6, &shares_of(&creatures, &[2, 4]));
+    sacrifice_when_asked(&mut runner, land);
+    runner.cast(twincast).target_object(pollen).commit();
+    runner.resolve_top();
+
+    let moved = TargetRef::Object(creatures[1]);
+    let mut retargeted = false;
+    while let WaitingFor::CopyRetarget {
+        target_slots,
+        current_slot,
+        ..
+    } = &runner.state().waiting_for
+    {
+        let target = (target_slots[*current_slot].current.as_ref() == Some(&moved))
+            .then_some(TargetRef::Object(creatures[2]));
+        retargeted |= target.is_some();
+        runner
+            .act(GameAction::ChooseTarget { target })
+            .expect("the copy's target choice is legal");
+    }
+    assert!(retargeted, "reach guard: the copy's 4-share target changed");
+
+    assert_eq!(runner.state().stack.len(), 2);
+    runner.resolve_top();
+    assert_shields(&runner, &creatures, &[&[2], &[], &[4], &[]]);
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    assert_shields(&runner, &creatures, &[&[2, 2], &[4], &[4], &[]]);
 }

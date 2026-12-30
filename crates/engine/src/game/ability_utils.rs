@@ -4960,16 +4960,68 @@ pub(crate) fn flatten_specified_targets_in_chain(ability: &ResolvedAbility) -> V
     out
 }
 
-/// CR 601.2d: The node whose effect divides damage/counters among its own
-/// targets. Mirrors `extract_distribution_total`, which inspects only the
-/// top-level `ability.effect`; a divided effect only reaches the
-/// `WaitingFor::DistributeAmong` sites when it is the top-level node.
-fn distributing_node(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
-    matches!(
-        ability.effect,
-        Effect::DealDamage { .. } | Effect::PutCounter { .. }
-    )
-    .then_some(ability)
+/// CR 601.2d: The amount an effect divides among its targets: damage, counters, or
+/// a counted prevention (CR 615.7; Remedy). `None` for an effect with no such amount.
+pub(super) fn divided_pool(effect: &Effect) -> Option<QuantityExpr> {
+    match effect {
+        Effect::DealDamage { amount, .. } => Some(amount.clone()),
+        Effect::PutCounter { count, .. } => Some(count.clone()),
+        Effect::PreventDamage {
+            amount,
+            amount_dynamic,
+            ..
+        } => amount_dynamic.clone().or(match amount {
+            PreventionAmount::Next(n) => Some(QuantityExpr::Fixed {
+                value: i32::try_from(*n).unwrap_or(i32::MAX),
+            }),
+            PreventionAmount::All | PreventionAmount::AllBut(_) => None,
+        }),
+        _ => None,
+    }
+}
+
+/// CR 601.2c + CR 702.33g: The paid "instead" override of `ability` that declares
+/// its own targets (kicked Pollen Remedy).
+fn paid_override_with_targets(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
+    paid_instead_delegate(ability).filter(|sub| node_has_stack_target_declaration(sub))
+}
+
+/// CR 601.2c + CR 601.2d: The node whose effect is divided among its own targets:
+/// the root, or the paid "instead" override it delegates to when that override
+/// declares its own targets. `None` when that node's effect divides nothing
+/// (`divided_pool`).
+pub(super) fn distributing_node(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
+    let node = paid_override_with_targets(ability).unwrap_or(ability);
+    divided_pool(&node.effect).is_some().then_some(node)
+}
+
+/// CR 601.2d: Stores an announced division on the node that divides, where
+/// resolution and a target change (CR 115.7f) read it.
+pub(super) fn record_announced_division(
+    ability: &mut ResolvedAbility,
+    division: Vec<(TargetRef, u32)>,
+) {
+    let override_divides = paid_override_with_targets(ability).is_some();
+    match ability
+        .sub_ability
+        .as_deref_mut()
+        .filter(|_| override_divides)
+    {
+        Some(node) => node.distribution = Some(division),
+        None => ability.distribution = Some(division),
+    }
+}
+
+/// CR 601.2d: The unit of a division still to be announced. `None` once the
+/// dividing node holds its division, or when it has no targets to divide among.
+pub(super) fn unannounced_division(
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+) -> Option<DistributionUnit> {
+    let node = distributing_node(ability)?;
+    distribute
+        .filter(|_| node.distribution.is_none() && !distribution_targets(ability).is_empty())
+        .cloned()
 }
 
 /// CR 601.2d: The targets a division is distributed among — the distributing
@@ -7623,15 +7675,14 @@ pub(crate) struct MultiTargetBounds {
     pub max: usize,
 }
 
-/// CR 601.2d: When a spell or ability divides an effect (damage, counters)
+/// CR 601.2d: When a spell or ability divides an effect (damage, counters, prevention)
 /// among its targets, each chosen target must receive at least one unit. The
 /// pool to divide is therefore an upper bound on how many targets may legally be
 /// chosen — picking more targets than units leaves at least one target with
 /// nothing, which the rules forbid. Returns the resolved pool size for a
 /// distributing ability, peeling any outer "up to" wrapper so the structural
-/// maximum (not the cap) drives the bound. Returns `None` when the pool amount
-/// is not a damage/counter count (e.g. life-distribution stubs that don't
-/// surface a divisible amount), in which case no pool cap applies.
+/// maximum (not the cap) drives the bound. Returns `None` when the dividing node
+/// has no divisible amount (`divided_pool`), in which case no pool cap applies.
 ///
 /// `distribute` is the distribution-unit flag carried on the originating
 /// `AbilityDefinition` / `PendingCast` (the runtime `ResolvedAbility` does not
@@ -7642,15 +7693,12 @@ pub(crate) fn distribution_pool_cap(
     distribute: Option<&crate::types::game_state::DistributionUnit>,
 ) -> Option<usize> {
     distribute?;
-    let amount = match &ability.effect {
-        Effect::DealDamage { amount, .. } => amount,
-        Effect::PutCounter { count, .. } => count,
-        _ => return None,
-    };
+    let node = distributing_node(ability)?;
+    let amount = divided_pool(&node.effect)?;
     // CR 601.2d: "up to N divided as you choose" still divides the *resolved*
     // amount; peel the cap so the pool is the concrete number to distribute.
     let (inner, _) = amount.peel_up_to();
-    Some(resolve_quantity_with_targets(state, inner, ability).max(0) as usize)
+    Some(resolve_quantity_with_targets(state, inner, node).max(0) as usize)
 }
 
 /// CR 601.2c + CR 601.2d: Truncate `target_slots` so a divided spell offers at
@@ -8423,7 +8471,7 @@ fn quantity_expr_has_unresolved_x(ability: &ResolvedAbility, expr: &QuantityExpr
     ability.chosen_x.is_none() && expr.contains_x()
 }
 
-/// CR 601.2c + CR 601.2d: True when `ability` divides a damage/counter pool
+/// CR 601.2c + CR 601.2d: True when `ability` divides a pool (`divided_pool`)
 /// whose amount still references an unannounced X. The number of targets such a
 /// spell may have is `min(printed cap, pool)`, so the pool — and therefore X —
 /// must be known before target slots are built. Used to route Shatterskull-class
@@ -8436,13 +8484,12 @@ fn ability_distribution_pool_needs_chosen_x(
     if distribute.is_none() {
         return false;
     }
-    let amount = match &ability.effect {
-        Effect::DealDamage { amount, .. } => amount,
-        Effect::PutCounter { count, .. } => count,
-        _ => return false,
-    };
-    let (inner, _) = amount.peel_up_to();
-    quantity_expr_has_unresolved_x(ability, inner)
+    distributing_node(ability).is_some_and(|node| {
+        divided_pool(&node.effect).is_some_and(|amount| {
+            let (inner, _) = amount.peel_up_to();
+            quantity_expr_has_unresolved_x(node, inner)
+        })
+    })
 }
 
 /// CR 109.4 + CR 102.2 / CR 102.3: opponent-constrained sibling of
