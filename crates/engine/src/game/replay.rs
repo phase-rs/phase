@@ -30,9 +30,9 @@ use crate::types::events::{
     CoinFlipReading, EventObjectSnapshot, GameEvent, StackResolutionOutcome,
 };
 use crate::types::game_state::{
-    ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
-    PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StoredFaceCleanupRules,
-    WaitingFor,
+    ActionResult, AuctionRound, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
+    PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StackEntryKind,
+    StoredFaceCleanupRules, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
@@ -44,7 +44,7 @@ use crate::types::replay::{
     CARD_IDENTITY_FORMAT_VERSION, CHOSEN_NUMBER_COUNT_FORMAT_VERSION,
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
-    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
+    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION, LIFE_AUCTION_FORMAT_VERSION,
     OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
@@ -464,11 +464,17 @@ impl ReplayPlayer {
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
-            let applied =
-                apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
+            let applied = apply_recorded(&mut state, recorded).map_err(|e| {
+                let refusal = targetless_rerun.as_ref().and_then(|rerun| {
+                    rerun.refuse_failed_step(recorded.seq, |before| {
+                        Some(apply_recorded(before, recorded).ok()?.events)
+                    })
+                });
+                refusal.unwrap_or_else(|| ReplayError::Desync {
                     index: recorded.seq,
                     message: e.to_string(),
-                })?;
+                })
+            })?;
             // Earlier recordings dropped these decks at restart, which also
             // changed the starting object IDs and RNG position for that game.
             if recorded_without_supplementary_restart
@@ -562,6 +568,7 @@ impl ReplayPlayer {
                 &state,
                 recorded.seq,
             )?;
+            reject_pre_life_auction_recording(self.log.format_version, &state, recorded.seq)?;
             reject_pre_stack_exit_exile_recording(
                 stack_exit_before,
                 &state,
@@ -597,9 +604,18 @@ impl ReplayPlayer {
                 let stack_exit_before =
                     StackExitReplayStep::capture(self.log.format_version, &state);
                 let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
-                    .map_err(|error| ReplayError::Desync {
-                        index: recorded.seq,
-                        message: format!("Resolve All boundary is not reproducible: {error}"),
+                    .map_err(|error| {
+                        let refusal = targetless_rerun.as_ref().and_then(|rerun| {
+                            rerun.refuse_failed_step(recorded.seq, |before| {
+                                let prefix =
+                                    resolve_all_ready_prefix(before, boundary.requester).ok()?;
+                                Some(prefix.events)
+                            })
+                        });
+                        refusal.unwrap_or_else(|| ReplayError::Desync {
+                            index: recorded.seq,
+                            message: format!("Resolve All boundary is not reproducible: {error}"),
+                        })
                     })?;
                 reject_pre_exile_card_copy_recording(
                     self.log.format_version,
@@ -641,6 +657,7 @@ impl ReplayPlayer {
                     &state,
                     recorded.seq,
                 )?;
+                reject_pre_life_auction_recording(self.log.format_version, &state, recorded.seq)?;
                 reject_pre_stack_exit_exile_recording(
                     stack_exit_before,
                     &state,
@@ -832,40 +849,69 @@ fn checks_exact_target_life(condition: Option<&AbilityCondition>) -> bool {
 /// older engine cast them: without a target.
 struct TargetlessRerun {
     before: GameState,
-    spells: HashSet<CardId>,
+    /// Each such spell, with the first format version in which it has its target.
+    spells: HashMap<CardId, u32>,
 }
 
 impl TargetlessRerun {
     /// `None` for a current recording, and for a game without such a spell.
     fn capture(format_version: Option<u32>, state: &GameState) -> Option<Self> {
-        if format_version.is_none_or(|version| version >= TARGET_LIFE_CHECK_FORMAT_VERSION) {
+        let version = format_version?;
+        if version >= LIFE_AUCTION_FORMAT_VERSION {
             return None;
         }
-        let checks =
-            |ability: &AbilityDefinition| checks_exact_target_life(ability.condition.as_ref());
-        let found: Vec<(ObjectId, CardId)> = state
+        let target_since = |ability: &AbilityDefinition| {
+            if ability.kind != AbilityKind::Spell {
+                return None;
+            }
+            if version < TARGET_LIFE_CHECK_FORMAT_VERSION
+                && checks_exact_target_life(ability.condition.as_ref())
+            {
+                Some(TARGET_LIFE_CHECK_FORMAT_VERSION)
+            } else if matches!(*ability.effect, Effect::TargetOnly { .. })
+                && ability_effects(ability).any(|effect| matches!(effect, Effect::BidLife { .. }))
+            {
+                Some(LIFE_AUCTION_FORMAT_VERSION)
+            } else {
+                None
+            }
+        };
+        let found: Vec<_> = state
             .objects
             .iter()
-            .filter(|(_, object)| object.base_abilities.iter().any(checks))
-            .map(|(id, object)| (*id, object.card_id))
+            .filter_map(|(id, object)| {
+                let since = object
+                    .base_abilities
+                    .iter()
+                    .filter_map(target_since)
+                    .max()?;
+                Some((*id, object.card_id, since))
+            })
             .collect();
         if found.is_empty() {
             return None;
         }
         let mut before = state.clone();
-        for (id, _) in &found {
+        for (id, ..) in &found {
             let object = before.objects.get_mut(id)?;
             for abilities in [&mut object.base_abilities, &mut object.abilities] {
-                for ability in Arc::make_mut(abilities).iter_mut().filter(|a| checks(a)) {
+                for ability in Arc::make_mut(abilities)
+                    .iter_mut()
+                    .filter(|a| target_since(a).is_some())
+                {
                     // Only whether the spell is cast is read, not what it does.
                     ability.condition = None;
                     *ability.effect = Effect::NoOp;
+                    ability.sub_ability = None;
                 }
             }
         }
         Some(Self {
             before,
-            spells: found.into_iter().map(|(_, card_id)| card_id).collect(),
+            spells: found
+                .into_iter()
+                .map(|(_, card_id, since)| (card_id, since))
+                .collect(),
         })
     }
 
@@ -882,6 +928,29 @@ impl TargetlessRerun {
         (&state.waiting_for, state.turn_number, state.phase, stack)
     }
 
+    /// The version since which the spell that `events` cast has its target.
+    fn cast_since(&self, events: &[GameEvent]) -> Option<u32> {
+        events.iter().find_map(|event| match event {
+            GameEvent::SpellCast { card_id, .. } => self.spells.get(card_id).copied(),
+            _ => None,
+        })
+    }
+
+    /// `since` is known when the second run cast the spell. Every captured version is newer than
+    /// the recording, so without a cast the newest one names the change.
+    fn refusal(&self, since: Option<u32>, index: u32) -> ReplayError {
+        let version = since
+            .or_else(|| self.spells.values().max().copied())
+            .unwrap_or(LIFE_AUCTION_FORMAT_VERSION);
+        ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {version}: a spell that has a target \
+                 now needed no target when it was recorded (CR 601.2c)"
+            ),
+        }
+    }
+
     /// Runs the step again and refuses the recording if that run fails, casts the spell, or
     /// stops elsewhere than `after`, the state the real step reached. A declined cascade and a
     /// cast that another rule prevents are the same in both runs, and replay.
@@ -891,24 +960,29 @@ impl TargetlessRerun {
         index: u32,
         step: impl FnOnce(&mut GameState) -> Option<Vec<GameEvent>>,
     ) -> Result<(), ReplayError> {
-        let changed = step(&mut self.before).is_none_or(|events| {
-            let cast = events.iter().any(|event| match event {
-                GameEvent::SpellCast { card_id, .. } => self.spells.contains(card_id),
-                _ => false,
-            });
-            cast || Self::stop(&self.before) != Self::stop(after)
-        });
-        if changed {
-            return Err(ReplayError::Desync {
-                index,
-                message: format!(
-                    "recording predates replay format version {TARGET_LIFE_CHECK_FORMAT_VERSION}: \
-                     a spell that checks a target player's life total needed no target when it \
-                     was recorded (CR 601.2c)"
-                ),
-            });
+        let events = step(&mut self.before);
+        let since = events.as_deref().and_then(|events| self.cast_since(events));
+        if events.is_none() || since.is_some() || Self::stop(&self.before) != Self::stop(after) {
+            return Err(self.refusal(since, index));
         }
         Ok(())
+    }
+
+    /// For a step the current engine refuses, as it does the cast of Illicit Auction without a
+    /// creature to target. `None` if the second run doesn't cast the spell, or begin to: the
+    /// step then failed for another reason.
+    fn refuse_failed_step(
+        &self,
+        index: u32,
+        step: impl FnOnce(&mut GameState) -> Option<Vec<GameEvent>>,
+    ) -> Option<ReplayError> {
+        let mut before = self.before.clone();
+        let since = self.cast_since(&step(&mut before)?);
+        let begun = before.stack.iter().any(|entry| {
+            matches!(&entry.kind, StackEntryKind::Spell { card_id, .. }
+                if self.spells.contains_key(card_id))
+        });
+        (since.is_some() || begun).then(|| self.refusal(since, index))
     }
 }
 
@@ -1177,15 +1251,37 @@ fn reject_pre_resolution_loss_timing_choice(
     Ok(())
 }
 
+/// CR 608.2d: earlier recordings never asked for a bid or a substitute opener.
+fn reject_pre_life_auction_recording(
+    format_version: Option<u32>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_some_and(|version| version < LIFE_AUCTION_FORMAT_VERSION)
+        && AuctionRound::from_prompt(&state.waiting_for).is_some()
+    {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {LIFE_AUCTION_FORMAT_VERSION}: \
+                 a life auction was skipped when this spell resolved (CR 608.2d)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn ability_effects(ability: &AbilityDefinition) -> impl Iterator<Item = &Effect> {
+    std::iter::successors(Some(ability), |node| node.sub_ability.as_deref())
+        .map(|node| node.effect.as_ref())
+}
+
 fn spell_effects(object: &GameObject) -> impl Iterator<Item = &Effect> {
     object
         .abilities
         .iter()
         .filter(|ability| ability.kind == AbilityKind::Spell)
-        .flat_map(|ability| {
-            std::iter::successors(Some(ability), |node| node.sub_ability.as_deref())
-                .map(|node| node.effect.as_ref())
-        })
+        .flat_map(ability_effects)
 }
 
 struct StackExitReplayStep {
@@ -4749,6 +4845,69 @@ mod tests {
             &mut player_from(&initial, log),
             TARGET_LIFE_CHECK_FORMAT_VERSION,
         );
+    }
+
+    fn auction_db() -> CardDatabase {
+        CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/life_auctions_atomic.json"),
+        )
+        .expect("the printed auction cards")
+    }
+
+    #[test]
+    fn an_opening_bid_is_refused_inside_a_resolve_all_boundary() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..3 {
+            scenario.add_real_card(PlayerId(0), "Swamp", Zone::Battlefield, shared_card_db());
+        }
+        let reward =
+            scenario.add_real_card(PlayerId(0), "Pain's Reward", Zone::Hand, &auction_db());
+        let mut runner = scenario.build();
+        runner.cast(reward).commit();
+        let (initial, mut log) = resolve_all_with_a_boundary(&runner);
+        let mut current = player_from(&initial, log.clone());
+        let after = current.seek(1).expect("the current format replays");
+        assert!(matches!(
+            after.waiting_for,
+            WaitingFor::AuctionBid {
+                player: PlayerId(0),
+                high: None,
+                ..
+            }
+        ));
+
+        log.format_version = Some(LIFE_AUCTION_FORMAT_VERSION - 1);
+        assert_refused_at_version(&mut player_from(&initial, log), LIFE_AUCTION_FORMAT_VERSION);
+    }
+
+    #[test]
+    fn a_missing_auction_offer_is_refused_inside_a_resolve_all_boundary() {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_real_card(PlayerId(0), "Swamp", Zone::Battlefield, db);
+        }
+        let auction = scenario.add_real_card(
+            PlayerId(1),
+            "Illicit Auction",
+            Zone::Graveyard,
+            &auction_db(),
+        );
+        let plunder = scenario.add_real_card(PlayerId(0), "Memory Plunder", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(plunder).target_object(auction).commit();
+        let (initial, mut log) = resolve_all_with_a_boundary(&runner);
+        let mut current = player_from(&initial, log.clone());
+        let after = current.seek(1).expect("the current format replays");
+        assert!(after.stack.is_empty());
+        assert!(matches!(after.waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(after.objects[&auction].zone, Zone::Graveyard);
+
+        log.format_version = Some(LIFE_AUCTION_FORMAT_VERSION - 1);
+        assert_refused_at_version(&mut player_from(&initial, log), LIFE_AUCTION_FORMAT_VERSION);
     }
 
     /// The copy of the state that a second run starts from has the stored-face rule of the
