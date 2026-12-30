@@ -15,7 +15,7 @@ use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::effects::search_library::is_zone_choice;
 use engine::game::object_reads::Reader;
 use engine::game::replay::{ReplayError, ReplayPlayer};
-use engine::game::scenario::{CastOutcome, GameScenario, P0, P1};
+use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -415,6 +415,52 @@ fn older_recordings_are_refused_when_flame_wave_goes_onto_the_stack() {
     }
 }
 
+/// Records `first`, then what `next` answers to each state, until it answers nothing. Also returns
+/// the index of the action that gave the first priority with a spell on the stack.
+fn record(
+    runner: &mut GameRunner,
+    first: GameAction,
+    mut next: impl FnMut(&GameState) -> Option<GameAction>,
+) -> (ReplayLog, u32) {
+    let initial = runner.state();
+    let mut log = ReplayLog::new(ReplayHeader {
+        format_config: initial.format_config.clone(),
+        match_config: initial.match_config,
+        player_count: initial.players.len() as u8,
+        first_player: Some(0),
+        seed: initial.rng_seed,
+        deck_data: None,
+        accepted_registrations: None,
+    });
+    let mut cast_at = None;
+    let mut action = first;
+    loop {
+        let actor = runner
+            .state()
+            .waiting_for
+            .acting_player()
+            .expect("a recorded actor");
+        let result = runner.act(action.clone()).expect("a legal recorded action");
+        log.push_action_with_events(actor, action, &result.events);
+        if cast_at.is_none() && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            cast_at = Some(log.actions.len() as u32 - 1);
+        }
+        match next(runner.state()) {
+            Some(answer) => action = answer,
+            None => return (log, cast_at.expect("the spell went onto the stack")),
+        }
+    }
+}
+
+fn cast_action(state: &GameState, spell: ObjectId) -> GameAction {
+    GameAction::CastSpell {
+        object_id: spell,
+        card_id: state.objects[&spell].card_id,
+        targets: Vec::new(),
+        payment_mode: CastPaymentMode::Auto,
+    }
+}
+
 fn assert_older_recordings_are_refused(auto_pass: bool) {
     let db = shared_card_db().expect("integration card fixture");
     let (mut scenario, spell) = flame_wave(8);
@@ -437,45 +483,20 @@ fn assert_older_recordings_are_refused(auto_pass: bool) {
         }
     }
     let initial = runner.state().clone();
-    let mut log = ReplayLog::new(ReplayHeader {
-        format_config: initial.format_config.clone(),
-        match_config: initial.match_config,
-        player_count: 3,
-        first_player: Some(0),
-        seed: initial.rng_seed,
-        deck_data: None,
-        accepted_registrations: None,
-    });
-    let mut cast_at = None;
-    let mut action = GameAction::CastSpell {
-        object_id: spell,
-        card_id: initial.objects[&spell].card_id,
-        targets: Vec::new(),
-        payment_mode: CastPaymentMode::Auto,
-    };
-    loop {
-        let actor = runner
-            .state()
-            .waiting_for
-            .acting_player()
-            .expect("a recorded actor");
-        let result = runner.act(action.clone()).expect("a legal recorded action");
-        log.push_action_with_events(actor, action, &result.events);
-        if cast_at.is_none() && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-            cast_at = Some(log.actions.len() as u32 - 1);
-        }
-        action = match &runner.state().waiting_for {
-            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+    let (log, cast_at) = record(
+        &mut runner,
+        cast_action(&initial, spell),
+        |state| match &state.waiting_for {
+            WaitingFor::TargetSelection { .. } => Some(GameAction::ChooseTarget {
                 target: Some(TargetRef::Object(chandra)),
-            },
-            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
-                GameAction::PassPriority
+            }),
+            WaitingFor::Priority { .. } if !state.stack.is_empty() => {
+                Some(GameAction::PassPriority)
             }
-            WaitingFor::Priority { .. } => break,
+            WaitingFor::Priority { .. } => None,
             other => panic!("unexpected prompt: {other:?}"),
-        };
-    }
-    let cast_at = cast_at.expect("Flame Wave went onto the stack");
+        },
+    );
     assert_eq!(loyalty(runner.state(), chandra), Some(2));
     assert_eq!(cast_at + 1 == log.actions.len() as u32, auto_pass);
 
@@ -505,4 +526,44 @@ fn assert_older_recordings_are_refused(auto_pass: bool) {
             "{message}"
         );
     }
+}
+
+/// Only target-player sweeps are refused: an older recording of a copied Pyroclasm still replays,
+/// though the copy is gone once it resolves (CR 707.10a).
+#[test]
+fn older_recordings_of_a_copied_pyroclasm_still_replay() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pyroclasm = scenario.add_real_card(P0, "Pyroclasm", Zone::Hand, db);
+    let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db);
+    let bear = scenario.add_vanilla(P1, 2, 4);
+    let mut pool = mana(ManaType::Red, 2);
+    pool.extend(mana(ManaType::Blue, 2));
+    scenario.with_mana_pool(P0, pool);
+    let mut runner = scenario.build();
+    let initial = runner.state().clone();
+    let (mut log, _) = record(
+        &mut runner,
+        cast_action(&initial, pyroclasm),
+        |state| match &state.waiting_for {
+            WaitingFor::TargetSelection { .. } => Some(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(pyroclasm)),
+            }),
+            WaitingFor::Priority { player: P0 } if state.objects[&twincast].zone == Zone::Hand => {
+                Some(cast_action(state, twincast))
+            }
+            WaitingFor::Priority { .. } if !state.stack.is_empty() => {
+                Some(GameAction::PassPriority)
+            }
+            WaitingFor::Priority { .. } => None,
+            other => panic!("unexpected prompt: {other:?}"),
+        },
+    );
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
+
+    log.format_version = Some(STACK_EXIT_EXILE_FORMAT_VERSION);
+    let mut player = ReplayPlayer::from_test_checkpoint(log, initial);
+    let replayed = player.seek(player.len()).expect("an older recording");
+    assert_eq!(replayed.objects[&bear].zone, Zone::Graveyard);
 }

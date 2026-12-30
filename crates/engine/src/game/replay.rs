@@ -464,6 +464,7 @@ impl ReplayPlayer {
                 .filter(|_| divides_among_cast_targets(&state))
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
+            let on_stack_before = sources_on_stack(&state);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
@@ -571,6 +572,7 @@ impl ReplayPlayer {
             )?;
             reject_pre_target_sweep_recording(
                 self.log.format_version,
+                &on_stack_before,
                 &state,
                 &applied.events,
                 recorded.seq,
@@ -601,6 +603,7 @@ impl ReplayPlayer {
                 let boundary_before = ExploreStepContext::capture(self.log.format_version, &state);
                 let flips_before = FlipStepContext::capture(&state);
                 let targetless_rerun = TargetlessRerun::capture(self.log.format_version, &state);
+                let on_stack_before = sources_on_stack(&state);
                 let stack_exit_before =
                     StackExitReplayStep::capture(self.log.format_version, &state);
                 let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
@@ -656,6 +659,7 @@ impl ReplayPlayer {
                 )?;
                 reject_pre_target_sweep_recording(
                     self.log.format_version,
+                    &on_stack_before,
                     &state,
                     &fast_forward.events,
                     recorded.seq,
@@ -1201,6 +1205,17 @@ fn spell_effects(object: &GameObject) -> impl Iterator<Item = &Effect> {
         })
 }
 
+/// The sources of the spells and abilities on the stack, leaving out one still being announced.
+fn sources_on_stack(state: &GameState) -> Vec<ObjectId> {
+    state
+        .stack
+        .iter()
+        .chain(state.resolving_stack_entry.as_ref())
+        .filter(|entry| entry.ability().is_some())
+        .map(|entry| entry.source_id)
+        .collect()
+}
+
 fn sweeps_target_player(effect: &Effect) -> bool {
     matches!(
         effect,
@@ -1232,9 +1247,10 @@ fn object_sweeps_target_player(object: &GameObject) -> bool {
 /// side's permanents (Flame Wave) as one event. Such a recording is refused in the step that puts
 /// the spell or ability onto the stack. That step may also resolve it, through automatic passes;
 /// then its source shows what resolved, and a source that is gone (a copy of the spell) is taken
-/// to be one.
+/// to be one unless it was in `on_stack_before`, on the stack at the end of an earlier step.
 fn reject_pre_target_sweep_recording(
     format_version: Option<u32>,
+    on_stack_before: &[ObjectId],
     state: &GameState,
     events: &[GameEvent],
     index: u32,
@@ -1254,7 +1270,10 @@ fn reject_pre_target_sweep_recording(
     let resolved = || {
         events.iter().any(|event| {
             matches!(event, GameEvent::EffectResolved { kind: EffectKind::DamageAll, source_id, .. }
-                if state.objects.get(source_id).is_none_or(object_sweeps_target_player))
+            if match state.objects.get(source_id) {
+                Some(source) => object_sweeps_target_player(source),
+                None => !on_stack_before.contains(source_id),
+            })
         })
     };
     if !pending && !resolved() {

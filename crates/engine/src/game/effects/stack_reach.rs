@@ -82,7 +82,8 @@ pub fn stack_entry_node_reach<'a>(state: &GameState, entry: &'a StackEntry) -> V
 /// nothing (CR 614.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReplacementGate {
-    /// A node a replacement may apply to answers nothing.
+    /// A node a replacement may apply to answers nothing. A sweep's damage that is only
+    /// prevented leaves out its recipient instead.
     Applies,
     /// A node answers what its resolver acts on whatever replacement may apply.
     ReadThrough,
@@ -476,28 +477,25 @@ impl Walk<'_, '_> {
         if names_resolution_product(&bound.effect) || names_unbound_referent(board, bound) {
             return Vec::new();
         }
-        let acted_on: Vec<TargetRef> = node_acted_on(board, declared, bound)
+        let mut acted_on: Vec<TargetRef> = node_acted_on(board, declared, bound)
             .into_iter()
             .filter(|target| {
                 !matches!(target, TargetRef::Object(id) if self.resolves_first.contains(id))
             })
             .collect();
+        // CR 608.2f + CR 615.1: preventing the damage dealt to one creature (Silver Knight's
+        // protection from red) leaves the rest of the sweep as it is.
+        if self.gate == ReplacementGate::Applies && matches!(bound.effect, Effect::DamageAll { .. })
+        {
+            acted_on.retain(|target| {
+                let hits = proposed_events(board, bound, std::slice::from_ref(target));
+                hits.is_empty()
+                    || !hits
+                        .iter()
+                        .all(|hit| self.replacements.resolution_is_only_prevented(board, hit))
+            });
+        }
         match self.gate {
-            // CR 608.2f + CR 614.1: a replacement or prevention effect that may apply to the
-            // damage dealt to one recipient (protection) leaves out that recipient alone.
-            ReplacementGate::Applies if matches!(bound.effect, Effect::DamageAll { .. }) => {
-                acted_on
-                    .into_iter()
-                    .filter(|target| {
-                        !replacement_may_apply(
-                            board,
-                            bound,
-                            std::slice::from_ref(target),
-                            self.replacements,
-                        )
-                    })
-                    .collect()
-            }
             ReplacementGate::Applies
                 if replacement_may_apply(board, bound, &acted_on, self.replacements) =>
             {

@@ -24382,8 +24382,31 @@ impl<'a> PreparedDamageReplacements<'a> {
         board: &GameState,
         event: &ProposedEvent,
     ) -> bool {
+        !self.resolution_replacements(board, event).is_empty()
+    }
+
+    /// Whether protection (CR 702.16e) or a shield counter (CR 122.1c) prevents the damage of
+    /// `event` and nothing else may apply to it, so that no other recipient's damage changes.
+    pub(crate) fn resolution_is_only_prevented(
+        &self,
+        board: &GameState,
+        event: &ProposedEvent,
+    ) -> bool {
+        let applicable = self.resolution_replacements(board, event);
+        !applicable.is_empty()
+            && applicable.into_iter().all(|rid| {
+                protection_quality_from_rid(rid).is_some()
+                    || is_shield_counter_damage_replacement(rid)
+            })
+    }
+
+    fn resolution_replacements(
+        &self,
+        board: &GameState,
+        event: &ProposedEvent,
+    ) -> Vec<ReplacementId> {
         debug_assert!(matches!(event, ProposedEvent::Damage { .. }));
-        !find_applicable_replacements_for_batch(
+        find_applicable_replacements_for_batch(
             board,
             event,
             replacement_registry(),
@@ -24391,7 +24414,6 @@ impl<'a> PreparedDamageReplacements<'a> {
             &[],
             Some(self.damage_statics()),
         )
-        .is_empty()
     }
 
     /// CR 120.4b + CR 616.1f: share initial discovery only. Each application
