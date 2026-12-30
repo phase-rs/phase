@@ -178,6 +178,8 @@ fn secret_ballots_reveal_assignments_and_pay_recipients() {
     }
 }
 
+// Círdan's ruling: "if the first player received no votes, they may put a permanent card
+// from their hand onto the battlefield. Then each other player in turn order does the same."
 #[test]
 fn attack_draws_before_sequential_offers_and_delays_finish_trigger() {
     for accept in [false, true] {
