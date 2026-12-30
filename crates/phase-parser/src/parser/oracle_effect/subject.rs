@@ -4151,7 +4151,7 @@ fn parse_subject_application_for(
         {
             return None;
         }
-        // CR 608.2c + CR 611.2c: a second quantifier opens another conjunct of
+        // CR 608.2c: a second quantifier opens another conjunct of
         // the subject ("each attacking creature and each blocking creature",
         // Spore Cloud), so the union reader takes the whole phrase. When it can't
         // read every conjunct the subject stays unbound rather than half-read.
@@ -14163,7 +14163,7 @@ mod tests {
         }
     }
 
-    /// CR 611.2c: each quantified conjunct is its own leg of the subject.
+    /// CR 608.2c: each quantified conjunct is its own leg of the subject.
     #[test]
     fn quantified_conjuncts_bind_the_whole_subject() {
         let affected = |text: &str| {
