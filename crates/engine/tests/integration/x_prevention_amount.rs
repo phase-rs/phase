@@ -31,7 +31,7 @@ use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, DistributionUnit, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -51,6 +51,8 @@ const REMEDY: &str = "Prevent the next 5 damage that would be dealt this turn to
 const EMBOLDEN: &str = "Prevent the next 4 damage that would be dealt this turn to any number of targets, divided as you choose.\nFlashback {1}{W} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 const ANGEL_OF_SALVATION: &str = "Flash; convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature's color.)\nFlying\nWhen this creature enters, prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
 const POLLEN_REMEDY: &str = "Kicker—Sacrifice a land. (You may sacrifice a land in addition to any other costs as you cast this spell.)\nPrevent the next 3 damage that would be dealt this turn to any number of targets, divided as you choose. If this spell was kicked, prevent the next 6 damage this way instead.";
+const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
+const REDIRECT: &str = "You may choose new targets for target spell.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 const TWINCAST: &str =
     "Copy target instant or sorcery spell. You may choose new targets for the copy.";
@@ -194,12 +196,19 @@ fn choose_targets(runner: &mut GameRunner, offered: usize, targets: &[TargetRef]
 }
 
 fn assert_division_asked(runner: &GameRunner, division: &[(TargetRef, u32)]) {
-    let WaitingFor::DistributeAmong { total, targets, .. } = &runner.state().waiting_for else {
+    let WaitingFor::DistributeAmong {
+        total,
+        targets,
+        unit,
+        ..
+    } = &runner.state().waiting_for
+    else {
         panic!(
             "the division must be asked for, got {:?}",
             runner.state().waiting_for
         );
     };
+    assert_eq!(*unit, DistributionUnit::Prevention);
     assert_eq!(*total, division.iter().map(|(_, share)| share).sum::<u32>());
     let chosen: Vec<_> = division.iter().map(|(target, _)| target.clone()).collect();
     assert_eq!(*targets, chosen);
@@ -1150,6 +1159,50 @@ fn flashed_back_embolden_loses_the_share_of_an_illegal_target() {
     runner.advance_to_upkeep();
     assert_eq!(runner.state().phase, Phase::Upkeep);
     assert_eq!(shields_on(&runner, kept), [], "\"this turn\" is over");
+}
+
+/// CR 400.7 + CR 608.2b: a creature that left and came back is a new object. Chosen again
+/// for another share, it gets that share and not the one lost with the old object, and
+/// changing that target again moves only that share (CR 115.7f).
+#[test]
+fn a_returned_creature_gets_only_the_remedy_share_it_is_chosen_for_again() {
+    for (retargets, expected) in [(1, [&[3][..], &[], &[]]), (2, [&[][..], &[], &[3]])] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = [(); 3].map(|()| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id());
+        let remedy = free_instant(&mut scenario, "Remedy", REMEDY);
+        let cloudshift = free_instant(&mut scenario, "Cloudshift", CLOUDSHIFT);
+        let redirects = [(); 2].map(|()| free_instant(&mut scenario, "Redirect", REDIRECT));
+        let mut runner = scenario.build();
+
+        announce(&mut runner, remedy);
+        divide(&mut runner, 5, &shares_of(&bears, &[2, 3]));
+        runner.cast(cloudshift).target_object(bears[0]).commit();
+        runner.resolve_top();
+        assert_eq!(
+            runner.state().objects[&bears[0]].zone,
+            Zone::Battlefield,
+            "reach guard: the first target left and came back"
+        );
+        for (redirect, new_target) in redirects
+            .into_iter()
+            .zip([bears[0], bears[2]])
+            .take(retargets)
+        {
+            runner.cast(redirect).target_object(remedy).commit();
+            runner.resolve_top();
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .expect("Redirect is optional");
+            runner
+                .act(GameAction::RetargetSpell {
+                    new_targets: vec![None, Some(TargetRef::Object(new_target))],
+                })
+                .expect("the new target is legal");
+        }
+        runner.advance_until_stack_empty();
+        assert_shields(&runner, &bears, &expected);
+    }
 }
 
 #[test]

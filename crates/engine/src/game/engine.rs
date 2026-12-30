@@ -21490,6 +21490,7 @@ fn apply_non_priority_pass_action(
                             .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
                         }
                         DistributionUnit::EvenSplitDamage
+                        | DistributionUnit::Prevention
                         | DistributionUnit::Counters(_)
                         | DistributionUnit::Life => {
                             return Err(EngineError::InvalidAction(

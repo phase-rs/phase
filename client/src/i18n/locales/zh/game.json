@@ -1641,7 +1641,8 @@
     "title": "分配{{total}}{{unit}}",
     "unitCounter": "个{{counter}}指示物",
     "unitDamage": "点伤害",
-    "unitLife": "点生命"
+    "unitLife": "点生命",
+    "unitPrevention": "点伤害防止"
   },
   "dungeonChoice": {
     "roomSubtitle": "在{{name}}中前进",

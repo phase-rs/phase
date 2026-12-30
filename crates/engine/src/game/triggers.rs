@@ -17754,7 +17754,10 @@ fn prepare_trigger_targets_with_policy(
     let mut prepared_trigger = trigger.clone();
     if target_slots.is_empty() {
         if prepared_trigger.distribute.is_some() {
-            prepared_trigger.ability.distribution = Some(Vec::new());
+            super::ability_utils::record_announced_division(
+                &mut prepared_trigger.ability,
+                Vec::new(),
+            );
         }
         return PreparedTriggerTargets::NoTargets {
             trigger: prepared_trigger,
@@ -18389,11 +18392,14 @@ fn dispatch_pending_trigger_context_core(
                     let assigned_targets =
                         super::ability_utils::distribution_targets(&prepared_trigger.ability);
                     match assigned_targets.as_slice() {
-                        [] => prepared_trigger.ability.distribution = Some(Vec::new()),
-                        [target] => {
-                            prepared_trigger.ability.distribution =
-                                Some(vec![(target.clone(), total)]);
-                        }
+                        [] => super::ability_utils::record_announced_division(
+                            &mut prepared_trigger.ability,
+                            Vec::new(),
+                        ),
+                        [target] => super::ability_utils::record_announced_division(
+                            &mut prepared_trigger.ability,
+                            vec![(target.clone(), total)],
+                        ),
                         _ => {
                             // CR 601.2d + CR 603.3d: Distribute-among with targets
                             // already chosen but division still pending. Push the

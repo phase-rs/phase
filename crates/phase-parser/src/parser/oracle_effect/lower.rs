@@ -13030,6 +13030,7 @@ pub(super) fn try_parse_distribute_damage(
     let untargeted = match distribute_kind {
         DistributionUnit::Damage => parse_untargeted_division_recipient(target_text),
         DistributionUnit::EvenSplitDamage
+        | DistributionUnit::Prevention
         | DistributionUnit::Counters(_)
         | DistributionUnit::Life => None,
     };
@@ -13218,7 +13219,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
 
     let mut clause = parsed_clause(effect);
     clause.multi_target = Some(multi_target);
-    clause.distribute = Some(DistributionUnit::Damage);
+    clause.distribute = Some(DistributionUnit::Prevention);
     Some(clause)
 }
 
@@ -19291,7 +19292,7 @@ mod tests {
         let text = "prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
         let clause =
             super::try_parse_prevent_distribute(text).expect("Remedy's divided prevention");
-        assert!(matches!(clause.distribute, Some(DistributionUnit::Damage)));
+        assert_eq!(clause.distribute, Some(DistributionUnit::Prevention));
         assert_eq!(clause.multi_target, Some(MultiTargetSpec::fixed(0, 5)));
         assert!(
             matches!(
