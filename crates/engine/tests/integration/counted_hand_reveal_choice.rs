@@ -49,6 +49,7 @@ const METALWORKER: &str =
     "{T}: Reveal any number of artifact cards in your hand. Add {C}{C} for each card revealed this way.";
 const MURDER: &str = "Destroy target creature.";
 const MEMORY_LEAK: &str = "Target opponent reveals their hand. You choose a nonland card from that player's graveyard or hand and exile it.\nCycling {1} ({1}, Discard this card: Draw a card.)";
+const STEAM_AUGURY: &str = "Reveal the top five cards of your library and separate them into two piles. An opponent chooses one of those piles. Put that pile into your hand and the other into your graveyard.";
 const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)";
 const FOG: &str = "Prevent all combat damage that would be dealt this turn.";
 
@@ -963,6 +964,54 @@ fn memory_leaks_caster_takes_over_the_pick_from_the_targets_graveyard_and_hand()
         assert_eq!(zone(&runner, buried[1]), Zone::Exile);
         assert_eq!(zone(&runner, buried[0]), Zone::Graveyard);
         assert_eq!(hand(&runner, P2), kept);
+    }
+}
+
+/// CR 800.4a + CR 608.2m: an opponent chooses among the cards of a caster who leaves.
+/// The opponent's choice stays as it was, and their answer finishes the spell.
+/// This pins only who still chooses: Steam Augury's piles are not parsed yet.
+#[test]
+fn steam_augurys_opponent_still_chooses_when_its_caster_leaves() {
+    let mut scenario = scenario(3);
+    let steam_augury = scenario
+        .add_spell_to_hand_from_oracle(P0, "Steam Augury", true, STEAM_AUGURY)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    scenario.with_library_top(P0, &VANILLA.map(|(name, _, _)| name));
+    let others = [P1, P2].map(|player| {
+        scenario.with_library_top(player, &["Hill Giant", "Craw Wurm"]);
+        (player, give_hand(&mut scenario, player, 2))
+    });
+    let mut runner = scenario.build();
+    runner.cast(steam_augury).resolve();
+    runner
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: P1 })
+        .expect("P0 names the opponent who chooses");
+    let prompt = runner.state().waiting_for.clone();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P1,
+        cards,
+        count,
+        ..
+    } = &prompt
+    else {
+        panic!("P1 must be asked to choose, got {prompt:?}");
+    };
+
+    assert_eq!(concede(&mut runner, P0, steam_augury), 0);
+
+    assert_eq!(runner.state().waiting_for, prompt);
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: cards[..*count].to_vec(),
+        })
+        .expect("P1 answers the same prompt");
+    assert_settled_and_restorable(&runner);
+    assert_eq!(times_resolved(&result.events, steam_augury), 1);
+    for (player, kept) in others {
+        assert_eq!(hand(&runner, player), kept);
+        let state = &runner.state().players[usize::from(player.0)];
+        assert_eq!((state.library.len(), state.graveyard.len()), (2, 0));
     }
 }
 
