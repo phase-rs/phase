@@ -6726,9 +6726,10 @@ impl BattlefieldEntrantProjection {
     /// battlefield as the new object (CR 400.7) under the controller it enters under (CR 110.2a), with
     /// the characteristics the event already gives it installed by delivery's own authority (face
     /// down, as-enters choices, enter as a copy, CR 616.1; counters and the tapped status the event
-    /// carries are not staged, a known gap: no printed external entry replacement reads P/T or tapped
-    /// status), turned back
-    /// face up when it enters transformed (CR 712.11a), the carried effect installed on it, and the
+    /// carries are not staged, so type effects that read counters are a known gap: under
+    /// Bramblewood Paragon and The Flesh Is Weak, an opponent's Manglehorn still reads an entering
+    /// Elvish Warrior as a nonartifact), turned back face up when it enters transformed
+    /// (CR 712.11a), the carried effect installed on it, and the
     /// full layer pass run (CR 613.1, 613.3, 613.6, 613.7), which a detached applier cannot reproduce.
     /// `None` when the event carries no such effect, is not a battlefield entry, or its entrant can't
     /// be placed (a liminal entrant keeps its liminal read; a refused placement keeps today's read).
