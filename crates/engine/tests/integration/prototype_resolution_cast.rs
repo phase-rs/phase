@@ -662,6 +662,7 @@ fn a_card_in_hand_keeps_its_ordinary_timing_after_the_chooser_leaves() {
         concede(&mut runner, P0);
         assert_at_rest(&runner);
         assert_uncast(&runner, card, Zone::Hand, printed);
+        assert!(runner.state().pending_cast.is_none(), "{name}");
 
         let cast = GameAction::CastSpell {
             object_id: card,
@@ -697,6 +698,50 @@ fn a_card_in_hand_keeps_its_ordinary_timing_after_the_chooser_leaves() {
             assert_eq!((object.zone, object.controller), (Zone::Battlefield, P1));
             assert_eq!(look(&runner, card), thresher_as(Alternative));
         }
+    }
+}
+
+/// CR 800.4a + CR 719.4: Tinybones, the Pickpocket lets P0 cast Combat Thresher
+/// from P1's graveyard for its mana cost, and P0 concedes at the payment. The card
+/// is in P1's graveyard as printed, and nothing of the cast is left.
+#[test]
+fn a_card_regains_its_printed_look_when_the_payer_leaves() {
+    for choice in [Normal, Alternative] {
+        let mut scenario = three_players();
+        library(&mut scenario, P0, []);
+        library(&mut scenario, P1, []);
+        let tinybones =
+            scenario.add_real_card(P0, "Tinybones, the Pickpocket", Zone::Battlefield, db());
+        lands(&mut scenario, ManaColor::White, 8);
+        let thresher = scenario.add_real_card(P1, "Combat Thresher", Zone::Graveyard, db());
+        let mut runner = scenario.build();
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(tinybones, AttackTarget::Player(P1))])
+            .expect("Tinybones attacks");
+        walk(&mut runner, |state| {
+            matches!(
+                state.waiting_for,
+                WaitingFor::OptionalEffectChoice { .. } | WaitingFor::CastOffer { .. }
+            )
+        });
+        accept_paid_offer(&mut runner, thresher);
+        elect(&mut runner, thresher, choice);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ),
+            "REACH: {:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(look(&runner, thresher), thresher_as(choice), "REACH");
+        concede(&mut runner, P0);
+        assert_at_rest(&runner);
+        assert_uncast(&runner, thresher, Zone::Graveyard, thresher_as(Normal));
+        assert!(runner.state().pending_cast.is_none());
+        assert!(!runner.state().objects[&thresher].cast_face_committed);
+        walk(&mut runner, |state| state.active_player == P2);
     }
 }
 

@@ -2330,7 +2330,7 @@
     "prototypeNormalLabel": "Normal wirken",
     "prototypeAltLabel": "Mit Prototyp wirken",
     "prototypeSubtitle": "Wirke {{name}} normal oder wirke es als Prototyp-Zauberspruch mit seinen geringeren Manakosten, seiner geringeren Stärke und Widerstandskraft sowie seiner Farbe.",
-    "resolutionBaseManaCost": "Grund-Manakosten:",
+    "resolutionBaseManaCost": "Grundmanakosten:",
     "resolutionTotalNote": "Kostenerhöhungen und -verringerungen können ändern, was du insgesamt bezahlst.",
     "spectacleEyebrow": "Spektakel",
     "spectacleNormalLabel": "Normal wirken",

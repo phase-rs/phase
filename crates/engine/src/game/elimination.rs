@@ -183,6 +183,8 @@ fn abandon_pending_casts(
     // can name the one announcement, so the history is written once, after the
     // loop.
     let mut dilemma_chooser = None;
+    // The survivors' cards those announcements were for, released once each.
+    let mut uncast_cards = BTreeMap::new();
     for owner in state.live_pending_cast_owners() {
         let Some(pending) = state.pending_cast_at(owner) else {
             continue;
@@ -194,6 +196,19 @@ fn abandon_pending_casts(
             continue;
         }
         let object_id = pending.object_id;
+        if pending.activation_ability_index.is_none()
+            && state.objects.get(&object_id).is_some_and(|card| {
+                card.zone != Zone::Stack && players::is_alive(state, card.owner)
+            })
+        {
+            uncast_cards.insert(
+                object_id,
+                (
+                    pending.casting_variant,
+                    pending.restore_face_down_in_origin_zone.unwrap_or(false),
+                ),
+            );
+        }
         dilemma_chooser = dilemma_chooser.or(pending.ability.context.mode_chooser);
         // CR 800.4a: retire this cast's parked counter-cost placement (a Blight, or
         // counters on a chosen permanent) with the cast, even if the borrowed
@@ -231,6 +246,14 @@ fn abandon_pending_casts(
         {
             state.spell_cast_reversal = None;
         }
+    }
+    for (card, (casting_variant, restore_face_down)) in uncast_cards {
+        super::casting::release_card_from_abandoned_cast(
+            state,
+            card,
+            casting_variant,
+            restore_face_down,
+        );
     }
     // CR 104.3a + CR 800.4a + CR 603.2: the departure is not an undone action
     // (CR 734.1), so the surviving chooser still faced a dilemma by choosing
@@ -4003,6 +4026,12 @@ fn abandon_pending_zone_change_member_for_player_left(
 /// degrades to `entry.controller` (CR 113.8), so one predicate serves both
 /// steps.
 ///
+/// CR 601.2a: a spell that is still being cast is on the stack under its caster's
+/// control, but its card keeps its zone and its owner's control until the cast is
+/// finalized. The sweep therefore asks `stack_display_controller`, which answers
+/// with the caster until then. `abandon_pending_casts` gives such a card, if a
+/// survivor owns it, its normal look back.
+///
 /// CR 734: each removal is journaled under the departing player's OWN leave
 /// node, re-installed here around that player's sweep, so relocating the sweep
 /// out of `do_eliminate` does not re-attribute the removals to whatever rules
@@ -4025,7 +4054,7 @@ fn remove_stack_objects_controlled_by_leaving_players(
         while let Some(idx) = state
             .stack
             .iter()
-            .position(|entry| super::stack::stack_object_controller(state, entry) == player)
+            .position(|entry| super::stack::stack_display_controller(state, entry) == player)
         {
             let removed = super::stack::remove_nonresolving_stack_entry_at(
                 state,

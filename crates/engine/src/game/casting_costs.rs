@@ -26493,27 +26493,7 @@ fn handle_resolution_cast_rejection(
     // release `cast_face_committed` before the card moves or remains in exile.
     // CR 719.4: so must a prototyped form.
     if state.objects.contains_key(&object_id) {
-        let restore_swapped_face = casting_variant.restores_front_face_after_stack_exit()
-            || state
-                .objects
-                .get(&object_id)
-                .is_some_and(|obj| obj.modal_back_face);
-        if restore_swapped_face {
-            super::stack::restore_alternative_spell_normal_face(state, object_id, casting_variant);
-            if let Some(obj) = state.objects.get_mut(&object_id) {
-                obj.modal_back_face = false;
-            }
-        }
-        if let Some(obj) = state
-            .objects
-            .get_mut(&object_id)
-            .filter(|obj| obj.prototype_form.is_some())
-        {
-            super::casting::clear_prototype_form(obj);
-        }
-        crate::game::zones::stamp_cast(state, object_id, |stamp| {
-            stamp.cast_face_committed = false;
-        });
+        super::casting::restore_uncast_card(state, object_id, casting_variant, true);
     }
 
     let needs_choice = match reject_action {

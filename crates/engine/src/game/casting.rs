@@ -43685,62 +43685,12 @@ pub fn handle_cancel_cast(
         remove_announced_spell_from_stack(state, pending.object_id);
     }
 
-    let restore_swapped_cast_face = pending
-        .casting_variant
-        .restores_front_face_after_stack_exit()
-        || state
-            .objects
-            .get(&pending.object_id)
-            .is_some_and(|obj| obj.modal_back_face);
-    if restore_swapped_cast_face {
-        // CR 601.2 + CR 734.1 + CR 712.8a / CR 709.3: backing out of a cast with an
-        // alternative spell face before it completes restores the card's normal
-        // front face in its origin zone.
-        super::stack::restore_alternative_spell_normal_face(
-            state,
-            pending.object_id,
-            pending.casting_variant,
-        );
-        if let Some(obj) = state.objects.get_mut(&pending.object_id) {
-            obj.modal_back_face = false;
-        }
-    }
-    // #7565: a cancelled cast releases its face choice — the object may never
-    // move zones (it stays in hand), so the zone-change clear cannot cover
-    // this path. Unconditional: harmless when no choice was made.
-    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
-        stamp.cast_face_committed = false;
-    });
-
-    // CR 734.1: reverse the spell's elected Bestow, Mutate, or prototyped form
-    // even when the announcement was canceled before it touched any costs.
-    if pending.activation_ability_index.is_none() {
-        let object_id = pending.object_id;
-        if state
-            .objects
-            .get(&object_id)
-            .is_some_and(|obj| obj.bestow_form.is_some())
-        {
-            revert_bestow_form(state, object_id);
-        }
-        if state
-            .objects
-            .get(&object_id)
-            .is_some_and(|obj| obj.mutate_form.is_some())
-        {
-            revert_mutate_form(state, object_id);
-        }
-        // CR 719.4: back in the zone it was cast from, the card has only its
-        // normal characteristics.
-        if let Some(obj) = state
-            .objects
-            .get_mut(&object_id)
-            .filter(|obj| obj.prototype_form.is_some())
-        {
-            clear_prototype_form(obj);
-        }
-    }
-
+    restore_uncast_card(
+        state,
+        pending.object_id,
+        pending.casting_variant,
+        pending.activation_ability_index.is_none(),
+    );
     if pending.casting_variant == CastingVariant::FaceDown {
         // CR 601.2 + CR 734.1 + CR 708.4 + CR 702.37c / CR 702.168b: backing out of a
         // face-down cast before it completes reveals the stashed real card and
@@ -43793,6 +43743,92 @@ pub fn handle_cancel_cast(
             });
         }
     }
+}
+
+/// Give a card that was announced but not cast its normal look again, in the zone
+/// it never left: the face and the form chosen for the spell apply only to that
+/// spell. Shared by a cancelled cast, one rejected before payment, and one whose
+/// caster left the game. `is_spell` is `false` for an activated ability, whose
+/// source keeps the form it was cast with.
+pub(super) fn restore_uncast_card(
+    state: &mut GameState,
+    object_id: ObjectId,
+    casting_variant: CastingVariant,
+    is_spell: bool,
+) {
+    let restore_swapped_cast_face = casting_variant.restores_front_face_after_stack_exit()
+        || state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.modal_back_face);
+    if restore_swapped_cast_face {
+        // CR 601.2 + CR 734.1 + CR 712.8a / CR 709.3: backing out of a cast with an
+        // alternative spell face before it completes restores the card's normal
+        // front face in its origin zone.
+        super::stack::restore_alternative_spell_normal_face(state, object_id, casting_variant);
+        if let Some(obj) = state.objects.get_mut(&object_id) {
+            obj.modal_back_face = false;
+        }
+    }
+    // #7565: a cancelled cast releases its face choice — the object may never
+    // move zones (it stays in hand), so the zone-change clear cannot cover
+    // this path. Unconditional: harmless when no choice was made.
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.cast_face_committed = false;
+    });
+    if !is_spell {
+        return;
+    }
+    // CR 734.1: reverse the spell's elected Bestow, Mutate, or prototyped form
+    // even when the announcement was canceled before it touched any costs.
+    if state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.bestow_form.is_some())
+    {
+        revert_bestow_form(state, object_id);
+    }
+    if state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.mutate_form.is_some())
+    {
+        revert_mutate_form(state, object_id);
+    }
+    // CR 719.4: back in the zone it was cast from, the card has only its
+    // normal characteristics.
+    if let Some(obj) = state
+        .objects
+        .get_mut(&object_id)
+        .filter(|obj| obj.prototype_form.is_some())
+    {
+        clear_prototype_form(obj);
+    }
+}
+
+/// CR 800.4a: the caster of `object_id` left the game before the spell was cast.
+/// The card belongs to a player who is still in the game and never left its zone,
+/// so nothing of the announcement may stay on it: its choices, its link to the
+/// costs, and the face or form it was announced with.
+pub(super) fn release_card_from_abandoned_cast(
+    state: &mut GameState,
+    object_id: ObjectId,
+    casting_variant: CastingVariant,
+    restore_face_down: bool,
+) {
+    clear_cast_scoped_creature_type_choice(state, object_id);
+    super::casting_costs::withdraw_legacy_spell_graveyard_replacement(state, object_id);
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.spell_announcement = None;
+        stamp.kickers_paid.clear();
+        stamp.convoked_creatures.clear();
+    });
+    super::exile_links::end_cast_cost_links(state, object_id);
+    restore_uncast_card(state, object_id, casting_variant, true);
+    if casting_variant == CastingVariant::FaceDown {
+        restore_face_down_cast_object(state, object_id, restore_face_down);
+    }
+    super::layers::mark_layers_full(state);
 }
 
 /// CR 734.1 + CR 611.3a: withdrawing the announcement restores the card's
