@@ -683,10 +683,15 @@ test.describe("phone 390x844: board choices", () => {
     await expect(chip).toHaveCSS("visibility", "hidden");
 
     // Merfolk of the Pearl Trident and Storm Crow are the two blue creatures in the save.
-    await page.locator('[data-battlefield-row] [data-object-id="4"]').tap();
+    // A card that can be chosen keeps pulsing, so it is never "stable" for locator.tap().
+    const tapCard = async (id: number) => {
+      const box = await page.locator(`[data-battlefield-row] [data-permanent-card="${id}"]`).boundingBox();
+      await page.touchscreen.tap(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    };
+    await tapCard(4);
     await expect(confirm).toHaveAccessibleName("Confirm Tap (1/2)");
     await expect(confirm).toBeDisabled();
-    await page.locator('[data-battlefield-row] [data-object-id="5"]').tap();
+    await tapCard(5);
     await expect(confirm).toHaveAccessibleName("Confirm Tap (2/2)");
     await expect(confirm).toBeEnabled();
     await expect(chip).toHaveCSS("visibility", "hidden");
