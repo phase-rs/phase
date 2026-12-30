@@ -421,7 +421,9 @@ fn raphael_modal_cast_keeps_pair_in_event_and_replayed_ledger() {
     assert!(matches!(
         &runner.state().waiting_for,
         WaitingFor::ModeChoice { player, pending_cast, unavailable_modes, .. }
-            if *player == P0 && pending_cast.object_id == spell && !unavailable_modes.contains(&0)
+            if *player == P0
+                && pending_cast.object_id == spell
+                && !engine::types::game_state::UnavailableMode::contains_index(unavailable_modes, 0)
     ));
     events.extend(
         runner
@@ -740,24 +742,19 @@ fn cast_of_copy_of_exiled_card_has_no_linked_supplier() {
             .expect("cast the copy")
             .events,
     );
-    let WaitingFor::CopyRetarget {
-        player: P0,
-        copy_id,
-        ..
-    } = runner.state().waiting_for
-    else {
-        panic!("expected to choose the copy's target");
-    };
-    events.extend(
-        runner
-            .act(GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(target)),
-            })
-            .expect("target with cast copy")
-            .events,
-    );
+    // Unsummon has one legal target, so the cast asks for none.
+    let copy_id = events
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::SpellCast { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .expect("the copy is cast");
 
     let state = runner.state();
+    let entry = state.stack.iter().find(|entry| entry.id == copy_id);
+    let ability = entry.and_then(|entry| entry.ability()).expect("a spell");
+    assert_eq!(ability.targets, [TargetRef::Object(target)]);
     let copy = &state.objects[&copy_id];
     assert_ne!(copy.id, original);
     assert_eq!(copy.card_id, state.objects[&original].card_id);

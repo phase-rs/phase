@@ -12,25 +12,33 @@ import { isBoardFlightEvent, type BoardFlightTiming } from "../boardMotion.ts";
 import { resolvingSourceOf } from "../damageCause.ts";
 import type { GameState, ObjectId } from "../../adapter/types.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
+import { rememberCommanderReturn } from "../commanderReturn.ts";
 import { drawCancelled, presentationCancelEpoch } from "../presentationTail.ts";
 import type { DrawPresentation } from "../presenters/types.ts";
+import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { startLibraryRiffle } from "../../stores/libraryRiffleStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { libraryBack, objectBack } from "../../services/sleeves.ts";
-import { resolvePileSeat } from "../../viewmodel/gameStateView.ts";
+import { isLibraryCardRevealedToViewer, resolvePileSeat } from "../../viewmodel/gameStateView.ts";
 import { visibleAnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
 import type { AnimationEvent, StepEffect } from "../types.ts";
 import type { Choreography, ChoreographyContext } from "../presenters/types.ts";
 import { showsDamageNumber } from "../lifePop.ts";
 import { stepLandings } from "../stepLandings.ts";
 import { quietRemovalFor } from "../quietRemoval.ts";
+import { presentActivationCopy } from "./activationCopy.ts";
 import { presentCardsRevealed } from "./cardsRevealed.ts";
 import { presentDamageDealt } from "./damageDealt.ts";
+import { presentDamagePrevented } from "./damagePrevented.ts";
 import { presentDestruction } from "./destruction.ts";
 import { presentGroupedDamageFlurry } from "./groupedDamageFlurry.ts";
+import { showPreventionShield } from "./preventionShield.ts";
+import { burstForPreventedLead } from "./replyBurst.ts";
 import { presentLifeChanged } from "./lifeChanged.ts";
 import { presentMelded } from "./melded.ts";
+import { presentPileLoss } from "./pileLoss.ts";
 import { presentPowerToughnessChanged } from "./powerToughnessChanged.ts";
 import { presentBoardFlight } from "./spellCast.ts";
 import { presentTokenCreated } from "./tokenCreated.ts";
@@ -41,6 +49,7 @@ import { presentTargetsIllegal } from "./targetsIllegal.ts";
 const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   GroupedDamageFlurry: presentGroupedDamageFlurry,
   DamageDealt: presentDamageDealt,
+  DamagePrevented: presentDamagePrevented,
   LifeChanged: presentLifeChanged,
   PowerToughnessChanged: presentPowerToughnessChanged,
   CreatureDestroyed: presentDestruction,
@@ -50,6 +59,22 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   Melded: presentMelded,
   TokenCreated: presentTokenCreated,
   CardsRevealed: presentCardsRevealed,
+  AbilityActivated: presentActivationCopy,
+  PlayerPerformedAction: ({ event }, { reduceMotion, vfxQuality, pace }) => {
+    if (event.type !== "PlayerPerformedAction" || event.data.action !== "ShuffledLibrary"
+        || reduceMotion || vfxQuality === "minimal" || pace <= 0) return;
+    const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
+    const effectsPace = animationSpeedMultiplier * pacingMultipliers.effects;
+    if (effectsPace <= 0) return;
+    const { gameState: committed, pendingUndoId } = useGameStore.getState();
+    if (pendingUndoId !== null) return;
+    const state = useAnimationStore.getState().animationNewState ?? committed;
+    const seat = resolvePileSeat(state, "library", event.data.player_id);
+    if ((committed?.players[seat]?.library?.length ?? 0) < 2) return;
+    const library = state?.players[seat]?.library;
+    if (!library || library.length < 2 || isLibraryCardRevealedToViewer(state, library[0], getPlayerId())) return;
+    startLibraryRiffle(seat, 600 * Math.max(1, effectsPace));
+  },
 };
 
 function presentClassicEffect(effect: StepEffect, context: Parameters<Choreography>[1]): void {
@@ -171,6 +196,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const counter = stackExit || event.type === "SpellCountered"
     ? counterTravel(context, useGameStore.getState().gameState) : undefined;
   const post = useAnimationStore.getState().animationNewState;
+  rememberCommanderReturn(event, post, context.snapshotSeq, context.reduceMotion === true);
   if (isBoardFlightEvent(event, post)) {
     const pre = useGameStore.getState().gameState;
     // Reduced motion zeroes the dispatcher's board pacing so nothing travels; the spec still has to
@@ -194,6 +220,8 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const stepEvents = stepEventsOf(context.stepEffects);
   const removal = quietRemovalFor(event, stepEvents, effect.quietRemoval);
   const removalPace = context.pace * (effect.quietRemovalPacing ?? 1);
+  const pileLoss = presentPileLoss(effect, context, removal !== undefined, removal ? removalPace : context.pace);
+  if (pileLoss !== null) return pileLoss;
   if (removal) {
     if (context.reduceMotion || skipsDrawMotion() || removalPace <= 0
       || usePreferencesStore.getState().animationSpeedMultiplier <= 0) return false;
@@ -251,7 +279,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
       : onQuietRemovalLanded;
     presentClassicEffect(effect, { ...context, draw, landings, quietRemoval, onQuietRemovalLanded: onLanded, elapsedMs });
   };
-  const specFor = ({ event }: StepEffect) => context.cardVfx.available
+  const specFor = ({ event, prevented }: StepEffect) => context.cardVfx.available
     ? cardVfxSpecFor(event, {
         pre: useGameStore.getState().gameState,
         post,
@@ -262,6 +290,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
         draw,
         quietRemoval: removal ?? null,
         reportedBattlefieldExit: effect.reportedBattlefieldExit,
+        prevented,
         quietRemovalPacing: effect.quietRemovalPacing,
         removalSignal: context.presentationLifetime,
         removalBounds: removal ? context.classic.presentingBounds() : undefined,
@@ -275,17 +304,19 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
     : undefined;
   const onImpact = event.type === "DamageDealt"
     ? landings.registerHit(effect, () => {
+        showPreventionShield(context, event.data.target, effect);
+        if (event.data.amount === 0) return;
         const position = context.classic.damageTargetPosition(event.data.target, event.data.is_combat);
         if (!position) {
           audioManager.playSfx("DamageDealt");
           return;
         }
-        if (lead) {
-          // The exchange shakes once, with its lead.
+        if (landings.followsShake(lead)) {
           audioManager.playSfx("DamageDealt");
           context.classic.spawnFloat(position, -event.data.amount, "#ef4444");
           return;
         }
+        burstForPreventedLead(effect, lead, { ...context, landings });
         context.classic.landDamageHit(
           position,
           event.data.amount,

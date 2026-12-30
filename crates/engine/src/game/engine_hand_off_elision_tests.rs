@@ -110,6 +110,7 @@ fn a_pending_trigger_under_a_matching_witness_runs_the_settle() {
     crate::game::triggers::collect_triggers_into_deferred(
         runner.state_mut(),
         &[GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: P0,
             amount: 1,
             new_total: LifeTotalReading::default(),

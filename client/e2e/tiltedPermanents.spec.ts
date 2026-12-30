@@ -138,6 +138,8 @@ type Setup = {
 
 const creatureKeys: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise", "elvish mystic", "wall of omens", "goblin guide", "dark confidant", "stoneforge mystic", "noble hierarch", "wall of blossoms"];
 const landKeys: Key[] = ["island", "swamp", "restless reef"];
+// CR 702.3b: a creature with defender cannot attack, so these stand in a row but are never attackers.
+const DEFENDERS = new Set([database["wall of omens"].name, database["wall of blossoms"].name]);
 
 function boardObject(key: Key, id: number, owner: number, overrides: Record<string, unknown> = {}) {
   const card = database[key];
@@ -263,7 +265,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     ...(declare ? {
       active_player: 0, phase: "DeclareAttackers",
       waiting_for: { type: "DeclareAttackers", data: {
-        player: 0, valid_attacker_ids: objects.filter((object) => object.controller === 0 && object.card_types.core_types.includes("Creature")).map((object) => object.id),
+        player: 0, valid_attacker_ids: objects.filter((object) => object.controller === 0 && object.card_types.core_types.includes("Creature") && !DEFENDERS.has(object.name)).map((object) => object.id),
         valid_attack_targets: [{ type: "Player", data: 1 }],
       } },
     } : {}),
@@ -1421,7 +1423,15 @@ for (const [width, height, seats] of [[768, 1024, 6], [768, 1024, 8]] as const) 
   test(`${seats} seats split ${width}x${height}: tapping a land redraws no seat at another size, in any frame`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadBoard(page, { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", motion: true, extras: { group: "staggered", commander: true } });
-    await page.waitForTimeout(5000);
+    // The seats are fitted in small steps after the load, on a busy machine for longer than any fixed wait: tap once they hold.
+    test.slow();
+    await page.evaluate(() => { (window as unknown as { held?: unknown }).held = undefined; });
+    await page.waitForFunction(() => {
+      const seen = window as unknown as { held?: { at: string; since: number } };
+      const at = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="player-area-"] > [style*=zoom]'), (seat) => seat.style.zoom).join();
+      if (seen.held?.at !== at) seen.held = { at, since: performance.now() };
+      return at !== "" && performance.now() - seen.held.since > 3000;
+    }, undefined, { polling: 100, timeout: 60_000 });
     expect(await seatZoom(page, 1), "an opponent's seat is zoomed to fit").toBeLessThan(1);
     await page.evaluate(() => {
       const seen = new Set<string>();
@@ -1810,11 +1820,17 @@ for (const [width, height] of [[1920, 1080], [1180, 820], [1440, 900]] as const)
   });
 }
 
+/** A frame of `followLunge`: `seat`, `obstacle` and `reach` as its callers read them, and `clip` for its closest `[data-card-swing-clip]`
+ * scroller: `top` is `scroller.top - box.top` and `bottom` is `box.bottom - scroller.bottom` (positive passes an edge) and `shown` is
+ * the share of the card's height between those edges (null in none). */
+type LungeFrame = { seat: number; obstacle: number; reach: number; clip: { top: number; bottom: number; shown: number } | null };
+
 /** Pick one of the viewer's creatures on a running declare-attackers board and follow its lunge, 40 ms at a time, on a controlled
  * clock. `pick` names which creature: one with nothing in front of it, one with a card of the next line over it, or the last one in
  * the row. `during` acts on the board while it winds up. Each frame says how far the leading edge has come toward the line (`reach`,
  * from the card's own transform, so a reflow does not count as motion), how far the box passes the seat's edge (`seat`) and how far
- * it reaches into a card in front (`obstacle`, -Infinity when none is). `headroom` pads the viewer's area from the line first: a front
+ * it reaches into a card in front (`obstacle`, -Infinity when none is), and how far the box passes its closest `[data-card-swing-clip]`
+ * scroller's top and bottom edges (`clip`, null when it is in none). `headroom` pads the viewer's area from the line first: a front
  * row sits a few pixels from it, too few for a lunge that has to shorten mid-run to be told from one that does not. */
 async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "last", during?: (id: string, rest: Box) => Promise<void>, headroom = 0, every = 40) {
   await page.clock.install();
@@ -1844,7 +1860,7 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
     return { left, top, width };
   });
   await card.evaluate((el) => (el as HTMLElement).click());
-  const frames: { seat: number; obstacle: number; reach: number }[] = [];
+  const frames: LungeFrame[] = [];
   // 960 ms in frames of `every`; `during` acts 160 ms after the pick.
   for (let step = 0; step < 960 / every; step++) {
     await page.clock.runFor(every);
@@ -1867,7 +1883,12 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
         return ahead ? next.bottom - box.top : -Infinity;
       }));
       const reach = -matrix.m42 + (Math.hypot(matrix.a, matrix.b) - 1) * self.offsetHeight / 2;
-      return { seat: area.getBoundingClientRect().top - box.top, obstacle, reach };
+      const scroller = self.closest<HTMLElement>("[data-card-swing-clip]")?.getBoundingClientRect() ?? null;
+      const clip = scroller ? {
+        top: scroller.top - box.top, bottom: box.bottom - scroller.bottom,
+        shown: (Math.min(box.bottom, scroller.bottom) - Math.max(box.top, scroller.top)) / box.height,
+      } : null;
+      return { seat: area.getBoundingClientRect().top - box.top, obstacle, reach, clip };
     }, id!));
   }
   return frames;
@@ -2055,6 +2076,150 @@ test("768x1024 split, six seats: an expanded pile wraps at a readable size, and 
   await expect.poll(() => pileFace(page)).toBeGreaterThanOrEqual(grouped - 1);
 });
 
+// Red proof: the scroller's edge in freeAttackRoom (attackSlide.ts) for an opponent's own row that scrolls (BattlefieldRow's ordinary
+// row, once a pile is opened). Without it the attacker steps down past the row's bottom edge, which cuts it off, toward the seat's edge
+// a few px further; with it, the row's
+// bottom edge holds it. The failure messages carry the row, seat and card numbers so a board whose layout differs is easy to fix.
+test("768x640 split, four seats: an attacker in an opponent's opened scrolling row stops at the row's bottom edge", async ({ page }) => {
+  // Every creature of seat 1 that can attack does, so that the opened row's last line holds attackers, with nothing below them but the row's edge.
+  const setup: Setup = { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 10, tapped: "none", motion: true, attackingSeat: 1, extras: { group: "staggered", copies: 12 } };
+  const state = boardState(setup);
+  const creatures = Object.values(state.objects).filter((object) => object.controller === 1 && object.zone === "Battlefield" && object.card_types.core_types.includes("Creature"));
+  const attacking = creatures.filter((creature) => !DEFENDERS.has(creature.name));
+  for (const creature of attacking) Object.assign(creature, { tapped: creature.name !== "Serra Angel" });
+  Object.assign(state, { combat: { ...state.combat!, attackers: attacking.map((creature) => ({ object_id: creature.id, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })) } });
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await loadBoard(page, setup, state);
+  const pane = page.getByTestId("player-area-1");
+  // Open the attackers' pile with its own control. A DOM click: the badge can sit under a neighbour in a narrow pane.
+  const expand = pane.getByRole("button", { name: /^Expand .* group$/ }).first();
+  await expect(expand, "seat 1's pile offers its expand control").toBeVisible();
+  await expand.evaluate((button) => (button as HTMLElement).click());
+  const row = pane.locator('[data-battlefield-row="creatures"]');
+  await expect(pane.getByRole("button", { name: /^Collapse .* group$/ }).first()).toBeVisible();
+  // The opened row stays in the row when the window gets shorter, and then no longer fits.
+  await page.setViewportSize({ width: 768, height: 640 });
+  await expect.poll(() => row.evaluate((el) => getComputedStyle(el).overflowY), "the opened row scrolls itself (overflowY)").toBe("auto");
+  const overflow = await row.evaluate((el) => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
+  expect(overflow.scrollHeight, `the opened row overflows (scrollHeight ${overflow.scrollHeight}, clientHeight ${overflow.clientHeight})`)
+    .toBeGreaterThan(overflow.clientHeight);
+  await expect(row.locator("[data-attack-arrow]").first(), "seat 1's attackers are in the opened row").toBeVisible();
+  // Let the expanded cards and their springs come to rest before measuring their slots.
+  const still = (id?: string) => page.evaluate(async (id) => {
+    const row = document.querySelector<HTMLElement>('[data-testid="player-area-1"] [data-battlefield-row="creatures"]')!;
+    const cards = id === undefined
+      ? Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"))
+      : [row.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!];
+    let last = "";
+    let steps = 0;
+    for (let frames = 0; steps < 30 && frames < 600; frames++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const now = cards.map((card) => {
+        const box = card.getBoundingClientRect();
+        return `${box.top.toFixed(1)},${box.bottom.toFixed(1)}`;
+      }).join(";");
+      steps = now === last ? steps + 1 : 0;
+      last = now;
+    }
+    if (steps < 30) throw new Error("the cards did not come to rest within 600 frames");
+  }, id);
+  await still();
+  // Pick the attacker that can be the row's last visible line and scroll it there: its slot bottom sits 1 px inside the row's bottom
+  // edge, its next card below stays beyond that edge, and it then has room to step past the edge without the row's own limit.
+  const picked = await page.evaluate(() => {
+    const seat = document.querySelector<HTMLElement>('[data-testid="player-area-1"]')!;
+    const row = seat.querySelector<HTMLElement>('[data-battlefield-row="creatures"]')!;
+    const rowBox = row.getBoundingClientRect();
+    // Screen px per CSS px inside the seat (a fitted seat is zoomed), and the row's visible client box on screen.
+    const zoom = row.offsetHeight > 0 ? rowBox.height / row.offsetHeight : 1;
+    const bottom = rowBox.top + (row.clientTop + row.clientHeight) * zoom;
+    const cards = Array.from(seat.querySelectorAll<HTMLElement>("[data-permanent-card]"));
+    const attackers = Array.from(row.querySelectorAll<HTMLElement>("[data-attack-arrow]"), (arrow) => arrow.closest<HTMLElement>("[data-permanent-card]")!);
+    const read = (card: HTMLElement) => {
+      const box = card.getBoundingClientRect();
+      // The card's slot: its turned box without the step its own transform takes toward the line.
+      const transform = getComputedStyle(card).transform;
+      const step = (transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0) * zoom;
+      const slot = { top: box.top - step, bottom: box.bottom - step, left: box.left, right: box.right };
+      // The painted top of the nearest card below it that overlaps it sideways: the attacker's limit without the row's edge.
+      const below = cards.reduce((nearest, other) => {
+        if (other === card || other.contains(card) || card.contains(other)) return nearest;
+        const at = other.getBoundingClientRect();
+        if (Math.min(at.right, slot.right) - Math.max(at.left, slot.left) < 1) return nearest;
+        if (at.top + at.height / 2 <= box.top + box.height / 2) return nearest;
+        return Math.min(nearest, at.top);
+      }, Infinity);
+      return { id: card.dataset.permanentCard!, slot, below, gap: below - slot.bottom };
+    };
+    const maxScroll = row.scrollHeight - row.clientHeight;
+    const candidates = attackers.map(read)
+      .sort((a, b) => b.slot.bottom - a.slot.bottom)
+      .map((entry) => ({ ...entry, scrollTop: row.scrollTop + (entry.slot.bottom - bottom + 1) / zoom }));
+    const pick = candidates.find((entry) => entry.scrollTop >= -0.5 && entry.scrollTop <= maxScroll + 0.5 && entry.gap >= 5) ?? candidates[0];
+    row.scrollTop = Math.min(maxScroll, Math.max(0, pick.scrollTop));
+    return {
+      id: pick.id,
+      maxScroll,
+      attackers: candidates.map(({ id, slot, below, gap, scrollTop }) => ({
+        id, slotTop: slot.top, slotBottom: slot.bottom, below, gap, scrollTop,
+      })),
+    };
+  });
+  await still(picked.id);
+  const final = await page.evaluate((id) => {
+    const seat = document.querySelector<HTMLElement>('[data-testid="player-area-1"]')!;
+    const row = seat.querySelector<HTMLElement>('[data-battlefield-row="creatures"]')!;
+    const card = row.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
+    const rowBox = row.getBoundingClientRect();
+    const zoom = row.offsetHeight > 0 ? rowBox.height / row.offsetHeight : 1;
+    const clientTop = rowBox.top + row.clientTop * zoom;
+    const clientBottom = rowBox.top + (row.clientTop + row.clientHeight) * zoom;
+    const box = card.getBoundingClientRect();
+    const transform = getComputedStyle(card).transform;
+    const step = (transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0) * zoom;
+    const nextTop = Array.from(seat.querySelectorAll<HTMLElement>("[data-permanent-card]")).reduce((nearest, other) => {
+      if (other === card || other.contains(card) || card.contains(other)) return nearest;
+      const at = other.getBoundingClientRect();
+      if (Math.min(at.right, box.right) - Math.max(at.left, box.left) < 1) return nearest;
+      if (at.top + at.height / 2 <= box.top + box.height / 2) return nearest;
+      return Math.min(nearest, at.top);
+    }, Infinity);
+    return {
+      arrow: card.querySelector("[data-attack-arrow]") !== null,
+      overflowY: getComputedStyle(row).overflowY,
+      scrollHeight: row.scrollHeight,
+      clientHeight: row.clientHeight,
+      rowTop: rowBox.top,
+      rowBottom: rowBox.bottom,
+      clientTop,
+      clientBottom,
+      seatBottom: seat.getBoundingClientRect().bottom,
+      cardTop: box.top,
+      cardBottom: box.bottom,
+      slotBottom: box.bottom - step,
+      nextTop,
+      step,
+      scrollTop: row.scrollTop,
+    };
+  }, picked.id);
+  const where = `row ${final.rowTop.toFixed(1)}..${final.rowBottom.toFixed(1)} (client ${final.clientTop.toFixed(1)}..${final.clientBottom.toFixed(1)}, `
+    + `scrollTop ${final.scrollTop.toFixed(1)}, scrollHeight ${final.scrollHeight}, clientHeight ${final.clientHeight}), `
+    + `seat bottom ${final.seatBottom.toFixed(1)}, card ${final.cardTop.toFixed(1)}..${final.cardBottom.toFixed(1)} `
+    + `(slot bottom ${final.slotBottom.toFixed(1)}, step ${final.step.toFixed(1)}), next card top ${final.nextTop.toFixed(1)}, `
+    + `attackers ${JSON.stringify(picked.attackers)}`;
+  expect(final.arrow, `the picked card ${picked.id} is an attacker: ${where}`).toBe(true);
+  expect(final.overflowY, `the opened row scrolls itself: ${where}`).toBe("auto");
+  expect(final.scrollHeight, `the opened row really overflows: ${where}`).toBeGreaterThan(final.clientHeight);
+  // Without the row's edge the step would have this much room, to the seat's edge or the next card: enough to pass the row's edge by
+  // well over the 1 px allowed below.
+  expect(Math.min(final.seatBottom, final.nextTop) - final.slotBottom, `there is room past the row's edge: ${where}`).toBeGreaterThanOrEqual(4);
+  expect(final.nextTop, `no card below is nearer than the row's bottom edge: ${where}`).toBeGreaterThan(final.clientBottom + 1);
+  expect(final.slotBottom, `attacker ${picked.id} is in the row's last visible line: ${where}`).toBeGreaterThanOrEqual(final.clientBottom - 2);
+  expect(final.slotBottom, `attacker ${picked.id}'s slot is inside the row's bottom edge: ${where}`).toBeLessThanOrEqual(final.clientBottom + 0.5);
+  expect(final.cardBottom - final.clientBottom, `attacker ${picked.id} passes the row's bottom edge by ${(final.cardBottom - final.clientBottom).toFixed(1)}px: ${where}`)
+    .toBeLessThanOrEqual(1);
+});
+
 test("768x1024 split, eight seats: an expanded pile stays in the row, and regrouping takes the seat's size back", async ({ page }) => {
   const grouped = await loadPileBoard(page, 8);
   const pane = page.getByTestId("player-area-1");
@@ -2099,6 +2264,63 @@ for (const [width, height] of [[375, 812], [390, 844]] as const) {
     const scroll = own.locator("[data-card-swing-clip]");
     await expect.poll(() => scroll.evaluate((box) => box.scrollHeight - box.clientHeight), "the rows below the fold are reached by scrolling").toBeGreaterThan(0);
     await expect(page.getByTestId("player-area-1").locator("[data-creature-pile-launcher]")).toBeVisible();
+  });
+}
+
+// Red proof: the scroller's edge in freeAttackRoom (attackSlide.ts). Without it the attackers step out of the grid's top and lose their upper half.
+for (const [width, height] of [[375, 812], [390, 844]] as const) {
+  test(`${width}x${height} 4 seats split: attackers in your scrolling creature grid are not cut off at its top`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 8, tapped: "none", motion: true, attackingSeat: 0 });
+    const scroll = page.getByTestId("player-area-0").locator('[data-pile-layout="scroll"] [data-card-swing-clip]');
+    await expect(scroll.locator("[data-attack-arrow]").first()).toBeVisible();
+    // The attackers are sorted to the first line. They are followed until they have stood still for half a second.
+    const cut = await scroll.evaluate(async (grid) => {
+      const attackers = Array.from(grid.querySelectorAll("[data-attack-arrow]"), (arrow) => arrow.closest("[data-permanent-card]")!);
+      let last = "";
+      let worst = -Infinity;
+      for (let still = 0, frame = 0; still < 30 && frame < 600; frame++) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const top = grid.getBoundingClientRect().top;
+        const tops = attackers.map((card) => top - card.getBoundingClientRect().top);
+        worst = Math.max(worst, ...tops);
+        const now = tops.map((each) => each.toFixed(1)).join();
+        still = now === last ? still + 1 : 0;
+        last = now;
+      }
+      return { attackers: attackers.length, scrolled: grid.scrollTop, worst };
+    });
+    expect(cut.attackers).toBe(3);
+    expect(cut.scrolled).toBe(0);
+    expect(cut.worst, "px of an attacker above the grid's top edge").toBeLessThanOrEqual(1);
+  });
+}
+
+// Red proof: the same scroller's edge for a lunge picked in the viewer's scrolling creature grid (followLunge's `clip`). Without it
+// the picked attacker steps up out of the grid's top and is cut off there; with it, the lunge only pulls back and returns to its slot.
+// Both of the grid's edges are read on every sampled frame (every 40 ms). The boards have a grid taller than a card while the attackers
+// are being chosen; on a phone it is a few px high then and shows no creature at all.
+for (const [width, height, creatures] of [[768, 1024, 40], [700, 900, 24]] as const) {
+  test(`${width}x${height} 4 seats split: a picked attacker's lunge in your scrolling creature grid stays inside it`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const setup = { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures, tapped: "none", motion: true } as const;
+    const grid = page.getByTestId("player-area-0").locator('[data-pile-layout="scroll"] [data-card-swing-clip]');
+    let inGrid = false;
+    const frames = await followLunge(page, setup, "front", async (id) => {
+      inGrid = await grid.evaluate((box, id) => box.contains(document.querySelector(`[data-testid="player-area-0"] [data-permanent-card="${id}"]`)), id);
+    });
+    expect(inGrid, "the picked attacker is in the scrolling grid").toBe(true);
+    expect(frames.every((frame) => frame.clip !== null), "the picked card is in the grid on every frame").toBe(true);
+    // Without this, edges read on a grid that shows nothing would say nothing.
+    expect(Math.min(...frames.map((frame) => frame.clip!.shown)), "at least half of the card's height is inside the grid on every frame").toBeGreaterThanOrEqual(0.5);
+    const scroll = await grid.evaluate((box) => ({ scrollHeight: box.scrollHeight, clientHeight: box.clientHeight, scrollTop: box.scrollTop }));
+    expect(scroll.scrollHeight, `the grid really scrolls (scrollHeight ${scroll.scrollHeight}, clientHeight ${scroll.clientHeight})`).toBeGreaterThan(scroll.clientHeight);
+    expect(scroll.scrollTop, "the grid is not scrolled").toBe(0);
+    expect(Math.min(...frames.map((frame) => frame.reach)), "the lunge runs: it pulls back, the wind-up keeping its full length with no room").toBeLessThan(-3);
+    const past = Math.max(...frames.map((frame) => frame.clip!.top));
+    expect(past, `px of the attacker above the grid's top edge (per frame: ${frames.map((frame) => frame.clip!.top.toFixed(1)).join(", ")})`).toBeLessThanOrEqual(1);
+    expect(Math.max(...frames.map((frame) => frame.clip!.bottom)), "px of the attacker below the grid's bottom edge").toBeLessThanOrEqual(1);
+    expect(Math.abs(settled(frames)), "it comes back to its slot").toBeLessThan(3);
   });
 }
 

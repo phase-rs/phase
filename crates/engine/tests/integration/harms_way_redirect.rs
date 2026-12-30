@@ -595,6 +595,7 @@ fn answer_partial_redirect(
     assert!(result.events.iter().any(|event| matches!(
         event,
         GameEvent::DamagePrevented {
+            damage_batch_id: _,
             source_id,
             target: TargetRef::Object(id),
             amount: 2,
@@ -4332,7 +4333,7 @@ mod finite_allocation {
         assert!(project_amount_assignment_controls(&[(1, 1), (1, 0)], 0, Some(2)).confirmable);
     }
 
-    // CR 723.5. P1's turn is controlled by P2. P1 still controls the shield.
+    // CR 724.5. P1's turn is controlled by P2. P1 still controls the shield.
     #[test]
     fn controlled_turn_submits_the_protected_seats_occurrence_choice() {
         let mut s = board(3);
@@ -5961,7 +5962,16 @@ mod finite_allocation {
         paused(&mut r, spell, &ids, &[2, 2]);
         let index = redirect(r.state(), Player(P0));
         order(&mut r, index);
+        let saved_allocator = |runner: &GameRunner| {
+            let snapshot = PersistedGameState::capture(runner.state().clone());
+            serde_json::to_value(snapshot).unwrap()["state"]["resolution_frames"]
+                ["last_damage_batch_id"]
+                .clone()
+        };
+        let allocator_before_restore = saved_allocator(&r);
+        assert!(allocator_before_restore.is_number());
         let r = reload_redirect(&r);
+        assert_eq!(saved_allocator(&r), allocator_before_restore);
         let action = division(r.state(), Player(P0), |_| 1);
         let reply = issued(r.state(), P1, &action);
         let mut swapped = reload_redirect(&r);

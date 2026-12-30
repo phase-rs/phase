@@ -7,9 +7,9 @@
 //!
 //! A modal card's BACK-face cast through such a grant spends none of the
 //! budget: the grant's "creature spell" restriction was evaluated on the card's
-//! front face when the permission was attached (CR 712.8a: in exile it has only
+//! front face when the permission was attached (CR 712.6a: in exile it has only
 //! its front face's characteristics), and the engine never tests the elected
-//! back face against that restriction (CR 712.11c says the face put onto the
+//! back face against that restriction (CR 712.8c says the face put onto the
 //! stack is the one evaluated, a rule the engine fails to apply here — a
 //! pre-existing gap), so the back-face cast is not the one cast the grant
 //! offers. This pins main's behaviour for that path, where no budget existed at
@@ -838,7 +838,7 @@ fn soul_jar_two_activations_face_down_spend_one_group_per_cast() {
 
 /// The noncreature spell face of the synthetic modal DFC below. Once elected,
 /// this face's characteristics — not the front creature's — are the ones the
-/// cast presents (CR 712.11c).
+/// cast presents (CR 712.8c).
 fn noncreature_modal_back_face() -> BackFaceData {
     let mut card_types = CardType::default();
     card_types.core_types.push(CoreType::Enchantment);
@@ -910,7 +910,7 @@ fn soul_jar_modal_pile() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     );
     let mut runner = scenario.build();
     // Fixture: the modal card's back face (a noncreature spell). The front face
-    // stays the live face in exile (CR 712.8a), which is what receives the
+    // stays the live face in exile (CR 712.6a), which is what receives the
     // grant.
     runner
         .state_mut()
@@ -930,10 +930,10 @@ fn soul_jar_modal_pile() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     (runner, jar, mdfc, sibling)
 }
 
-/// CR 712.8a + CR 608.2c: the grant's "creature spell" restriction was
+/// CR 712.6a + CR 608.2c: the grant's "creature spell" restriction was
 /// evaluated on the modal card's front face when the Jar stamped the permission
 /// (the only face a modal card has in exile), and the elected back face is
-/// never tested against it, though CR 712.11c says the elected face is the one
+/// never tested against it, though CR 712.8c says the elected face is the one
 /// evaluated. A back-face cast through the grant is therefore not the one cast
 /// the grant offers: it must not spend the shared budget, and the sibling
 /// creature cast the grant does offer stays available.
@@ -980,7 +980,7 @@ fn soul_jar_back_face_cast_spends_no_budget_so_the_sibling_creature_stays_castab
 /// The control for the carve-out: the modal card's FRONT face is the creature
 /// the grant offers, so electing it spends the grant's one cast. The rule keys
 /// on the elected back face, never on `cast_face_committed` (a front election
-/// sets that flag too) or on the card's layout. CR 712.11c: the front creature
+/// sets that flag too) or on the card's layout. CR 712.8c: the front creature
 /// face is the spell evaluated; CR 608.2c: that cast is the grant's one spell.
 /// Fixture rationale: see `soul_jar_modal_pile`.
 #[test]

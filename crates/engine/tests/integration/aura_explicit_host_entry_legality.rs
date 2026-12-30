@@ -226,7 +226,21 @@ fn boonweaver_search(
         GameAction::DecideOptionalEffect { accept: true },
         &mut events,
     );
+    search_every_zone(&mut runner, &mut events);
     (runner, giant, ids, events)
+}
+
+/// Chooses to search every listed zone (CR 608.2d).
+fn search_every_zone(runner: &mut GameRunner, events: &mut Vec<GameEvent>) {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseOneOfBranch { .. }
+        ),
+        "the zone choice must open; waiting_for = {:?}",
+        runner.state().waiting_for
+    );
+    act(runner, GameAction::ChooseBranch { index: 0 }, events);
 }
 
 fn choose_search(runner: &mut GameRunner, pick: ObjectId, events: &mut Vec<GameEvent>) {
@@ -490,7 +504,7 @@ fn gift_of_immortality_reattaches_to_unprotected_host() {
 /// target opponent."; back: "Enchant player / Creatures enchanted player
 /// controls enter tapped."
 ///
-/// CR 614.12 + CR 712.14a: the host is judged against the permanent as it will
+/// CR 614.12 + CR 712.11a: the host is judged against the permanent as it will
 /// exist on the battlefield, Radiant Restraints' "Enchant player", not the face
 /// it is leaving ("Enchant creature", which a player can't satisfy).
 ///
@@ -546,7 +560,7 @@ fn radiant_grace_return_ability_resolves_attached_to_opponent() {
     );
     let returned = &runner.state().objects[&grace];
     assert_eq!(returned.zone, Zone::Battlefield);
-    assert!(returned.transformed, "CR 712.14a: it returns transformed");
+    assert!(returned.transformed, "CR 712.11a: it returns transformed");
     assert_eq!(returned.name, "Radiant Restraints");
     assert_eq!(
         returned.attached_to,
@@ -711,6 +725,7 @@ fn runed_crown_rune_of_might_enters_attached_to_equipment() {
         GameAction::DecideOptionalEffect { accept: true },
         &mut events,
     );
+    search_every_zone(&mut runner, &mut events);
     choose_search(&mut runner, rune, &mut events);
 
     assert_settled(&runner);
@@ -1855,6 +1870,7 @@ fn lattice_giant(extra: Extra) -> (GameRunner, ObjectId, ObjectId, Vec<GameEvent
         GameAction::DecideOptionalEffect { accept: true },
         &mut events,
     );
+    search_every_zone(&mut runner, &mut events);
     (runner, giant, pacifism, events)
 }
 

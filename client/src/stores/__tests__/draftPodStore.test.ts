@@ -3383,4 +3383,36 @@ describe("draftPodStore", () => {
       expect(useDraftPodStore.getState().hostDisplayName).toBe("Renamed After Load");
     });
   });
+
+  describe("Cube setup validation (F5)", () => {
+    it("refuses fractional pack_count before installing a P2P Cube lobby", async () => {
+      useDraftPodStore.setState({
+        hostDisplayName: "Host",
+        poolMode: "cube",
+        config: {
+          ...useDraftPodStore.getState().config,
+          kind: "Traditional",
+          podSize: 4,
+          tournamentFormat: "Swiss",
+          podPolicy: "Competitive",
+        },
+        cubeForm: {
+          cubeName: "My Cube",
+          cubeListText: "1 Lightning Bolt",
+          settings: {
+            pod_size: 4,
+            pack_count: 2.5,
+            cards_per_pack: 15,
+            min_deck_size: 40,
+            addable_cards: { policy: "StandardBasics", custom: [] },
+          },
+        },
+      });
+
+      await useDraftPodStore.getState().createPod();
+
+      expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
+      expect(useDraftPodStore.getState().configError).toBe("Cube settings must be whole numbers");
+    });
+  });
 });

@@ -1,4 +1,4 @@
-use crate::game::printed_cards::apply_back_face_to_object;
+use crate::game::printed_cards::restore_face_down_stash;
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter};
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -78,7 +78,7 @@ pub fn resolve(
         // represented by an instant or sorcery card is revealed and left face
         // down instead of being turned face up (no TurnedFaceUp event, so
         // turn-face-up triggers do not fire). Merged permanents are not covered
-        // by this guard (CR 730.2f/g remain outside this PR's claim). The exile
+        // by this guard (CR 731.2f/g remain outside this PR's claim). The exile
         // path below for Imprint flip cards (Clone Shell class) is unchanged.
         let represented_by_instant_or_sorcery = state.objects.get(&id).is_some_and(|obj| {
             obj.zone == Zone::Battlefield
@@ -99,7 +99,7 @@ pub fn resolve(
             // The existing pile turn-up path does not turn individual components up.
             if obj.component_face_down != Some(true) || rules == CardIdentityRules::Lost {
                 if let Some(back) = obj.back_face.take() {
-                    apply_back_face_to_object(obj, back);
+                    restore_face_down_stash(obj, back);
                 }
             }
             let incarnation = Some(obj.incarnation);

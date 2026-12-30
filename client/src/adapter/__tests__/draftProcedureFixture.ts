@@ -1,5 +1,5 @@
 import { isSharedStackDistribution } from "../draft-adapter";
-import type { DraftProcedure } from "../draft-adapter";
+import type { DraftLobbyMetadata, DraftProcedure } from "../draft-adapter";
 
 export function draftProcedureFixture(overrides: Partial<DraftProcedure> = {}): DraftProcedure {
   const distribution = overrides.distribution ?? "PickAndPass";
@@ -29,6 +29,22 @@ export function draftProcedureFixture(overrides: Partial<DraftProcedure> = {}): 
     post_draft_play: "TournamentPairings",
     launch_capability: "None",
     match_config: { match_type: "Bo3" },
+    ...overrides,
+  };
+}
+
+export function draftLobbyMetadataFixture(
+  overrides: Partial<DraftLobbyMetadata> = {},
+): DraftLobbyMetadata {
+  const packCount = overrides.pack_count ?? 3;
+  return {
+    source: {
+      type: "Set",
+      data: { layout: { UniformByRound: { codes: ["TST"] } } },
+    },
+    pack_count: packCount,
+    pack_set_codes: Array<string>(packCount).fill("TST"),
+    pick_clock: "Timed",
     ...overrides,
   };
 }

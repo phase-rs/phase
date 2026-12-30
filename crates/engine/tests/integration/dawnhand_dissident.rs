@@ -101,10 +101,14 @@ fn exile(runner: &mut GameRunner, dawnhand: ObjectId, card: ObjectId, bearer: Ob
 
 fn finish_combat_and_reach_end_step(runner: &mut GameRunner) {
     runner.advance_to_combat();
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::DeclareAttackers { .. }
-    ) {
+    // Submit an empty declaration while the engine still requests attackers.
+    for _ in 0..16 {
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
         runner.declare_attackers(&[]).expect("declare no attacks");
     }
     runner.advance_to_end_step();
@@ -844,7 +848,6 @@ fn the_cast_survives_sacrificing_dawnhand_in_its_mana_window() {
     runner
         .act(cast_action(&runner, card, CastPaymentMode::Manual))
         .expect("announce the cast");
-    pay_counters(&mut runner, blight_bearer, shield_bearer);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::ManaPayment { .. }
@@ -876,6 +879,7 @@ fn the_cast_survives_sacrificing_dawnhand_in_its_mana_window() {
     runner
         .act(GameAction::PassPriority)
         .expect("finish the committed cast");
+    pay_counters(&mut runner, blight_bearer, shield_bearer);
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&card].zone, Zone::Battlefield);
 }

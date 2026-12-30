@@ -104,9 +104,9 @@ fn drive_until_marked_collecting(
     (events, marked(runner.state()))
 }
 
-/// CR 732.5 + CR 732.2a: P1's Bolt is an out outside the charge-growth loop, so P0 is offered a
+/// CR 733.5 + CR 733.2a: P1's Bolt is an out outside the charge-growth loop, so P0 is offered a
 /// draw without end instead of being marked, and every player accepting it draws the game
-/// (CR 732.4).
+/// (CR 733.4).
 #[test]
 fn an_out_only_charge_growth_loop_is_offered_not_marked() {
     use engine::analysis::decision_template::IterationCount;
@@ -250,20 +250,20 @@ fn plus1_of(runner: &GameRunner, id: ObjectId) -> u32 {
         .unwrap_or(0)
 }
 
-/// Drives the `PLUS1_TOKEN_ENGINE` rider to a DECLARED, not-yet-accepted CR 732.2a offer.
+/// Drives the `PLUS1_TOKEN_ENGINE` rider to a DECLARED, not-yet-accepted CR 733.2a offer.
 ///
 /// A pure extraction of what was this file's single `+1/+1` fixture: setup, the activation
 /// drive, both reach-guards, and `DeclareShortcut`. Two tests share it so the matched pair
 /// below differs in exactly ONE line (the counter clear) — one authority for a 100-line
 /// drive, because two copies drift.
 ///
-/// THE WINDOW THIS RETURNS IN IS LOAD-BEARING. CR 732.2b: the declaration fans the offer out
-/// to each other player in APNAP order, and CR 732.2c: the shortcut is taken only once the
+/// THE WINDOW THIS RETURNS IN IS LOAD-BEARING. CR 733.2b: the declaration fans the offer out
+/// to each other player in APNAP order, and CR 733.2c: the shortcut is taken only once the
 /// LAST of them accepts. So at the returned instant the shortcut is DECLARED and OFFERED and
 /// nothing has been materialized — which is the only window in which a board edit still
 /// reaches the accept-time re-derivation. The `RespondToShortcut` assert pins that: with a
 /// single living opponent the fan-out lands here, but a future one-opponent-less shape
-/// (a conceded seat, a solo proposer) would take CR 732.2c's "nobody else to poll" branch
+/// (a conceded seat, a solo proposer) would take CR 733.2c's "nobody else to poll" branch
 /// and materialize AT declaration — silently degrading the cleared test below from a `0 -> 1`
 /// test into an `N -> N+1` test that still passes. The assert makes that loud.
 fn drive_plus1_token_engine_to_declared_offer() -> (GameRunner, ObjectId) {
@@ -355,7 +355,7 @@ fn drive_plus1_token_engine_to_declared_offer() -> (GameRunner, ObjectId) {
     // `write_unbounded_display` rather than a grafted stash.
     assert!(
         offered,
-        "reach-guard: the +1/+1 growth loop must raise a natural CR 732.2a offer, got {:?}",
+        "reach-guard: the +1/+1 growth loop must raise a natural CR 733.2a offer, got {:?}",
         runner.state().waiting_for
     );
 
@@ -368,21 +368,21 @@ fn drive_plus1_token_engine_to_declared_offer() -> (GameRunner, ObjectId) {
 
     // (RG-0) The offer must be PENDING on a living opponent's response, not already taken.
     // See this helper's doc: this is what pins "materialization happens at accept, not at
-    // declaration" (CR 732.2b fan-out reached, CR 732.2c completion not yet reached).
+    // declaration" (CR 733.2b fan-out reached, CR 733.2c completion not yet reached).
     assert!(
         matches!(
             runner.state().waiting_for,
             WaitingFor::RespondToShortcut { .. }
         ),
-        "the declared shortcut must be pending a living opponent's response (CR 732.2b), so \
-         nothing is materialized yet (CR 732.2c); got {:?}",
+        "the declared shortcut must be pending a living opponent's response (CR 733.2b), so \
+         nothing is materialized yet (CR 733.2c); got {:?}",
         runner.state().waiting_for
     );
 
     (runner, rider)
 }
 
-/// THE `∞` DISPLAY CHANNEL REGISTERS A `+1/+1` GROWTH (CR 122.1 + CR 732.2a).
+/// THE `∞` DISPLAY CHANNEL REGISTERS A `+1/+1` GROWTH (CR 122.1 + CR 733.2a).
 ///
 /// WHY THIS FIXTURE HAD TO BE BUILT rather than reused: a census of every test touching
 /// `unbounded_counter_targets` found that all of them grow `charge` — a `Generic` counter, which
@@ -475,7 +475,7 @@ fn plus_one_counter_growth_registers_its_infinity_display_target() {
 }
 
 /// THE `count: 0` HALF OF THE PAIR — a registered pair the live object carries NONE of still
-/// renders (CR 122.1 + CR 732.2a).
+/// renders (CR 122.1 + CR 733.2a).
 ///
 /// The take registers the rider's `+1/+1` pair; its counters are then removed by the harness, a
 /// stand-in for the reachable class that lowers a permanent's counters (`AbilityCost::RemoveCounter`,
@@ -567,7 +567,7 @@ fn plus_one_counter_growth_registers_a_target_the_bearer_does_not_yet_carry() {
     // (A-4) RULES STATE STAYED CLEAN. The display row must NOT have been bought by writing a
     // `{plus1plus1: 0}` entry into the object — `GameObject::counters` sits inside `PartialEq`
     // and these envelopes round-trip into the `.json` dumps engine tests reload, so a phantom
-    // zero entry would corrupt CR 104.4b / CR 732.2a loop equality: the very subsystem this fix
+    // zero entry would corrupt CR 104.4b / CR 733.2a loop equality: the very subsystem this fix
     // repairs. This is what pins DISPLAY-only.
     let wire_counters = envelope
         .get("state")
@@ -798,7 +798,7 @@ fn unbounded_counter_row_dies_with_its_bearer_but_the_store_does_not() {
     );
 }
 
-/// CR 732.2a: beside P1's Lightning Bolt the charge-growth loop is offered, and P0's accepted
+/// CR 733.2a: beside P1's Lightning Bolt the charge-growth loop is offered, and P0's accepted
 /// `Fixed(3)` performs three repetitions, each sacrificing Worldgorger Dragon once, so Black
 /// Market ("Whenever a creature dies, put a charge counter on this enchantment.") gains exactly
 /// three charge counters.

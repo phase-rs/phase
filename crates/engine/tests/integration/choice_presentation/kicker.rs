@@ -466,7 +466,7 @@ fn manual_abort() {
     activate(&mut r, lands[1]);
     assert!(r.state().objects[&lands[1]].tapped);
     r.act(GameAction::CancelCast).unwrap();
-    // CR 733.1: legal mana activations may stand. Cancellation removes the
+    // CR 734.1: legal mana activations may stand. Cancellation removes the
     // declaration and leaves both Mountains' unspent mana available.
     assert!(lands.iter().all(|land| r.state().objects[land].tapped));
     assert_eq!(r.state().players[0].mana_pool.total(), 5);
@@ -536,7 +536,7 @@ fn grave_targets(two: bool, alt: Option<usize>) {
             Some(AdditionalCost::Kicker { .. })
         ));
         assert!(p.deferred_target_selection);
-        legacy(&r);
+        super::casting_cost::zero(&r, id);
         answer(&mut r, index);
     }
     if let Some(other) = lion {
@@ -816,7 +816,7 @@ fn response_costs(name: &str, budget: &str, origin: Origin) {
         if origin == Origin::Other {
             target_if_needed(&mut r, shock);
             assert_eq!(offer(&r, id).1.ability.targets, [TargetRef::Object(shock)]);
-            legacy(&r);
+            super::casting_cost::force(&r, id);
             assert!(matches!(offer(&r,id).0,AdditionalCost::Choice(v) if v.len()==2));
         } else {
             assert!(offer(&r, id).1.ability.targets.is_empty());
@@ -1842,6 +1842,11 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     for _ in 0..2 {
         card(&mut s, P1, "Forest", Zone::Library);
     }
+    if name == "Fireblast" {
+        for _ in 0..2 {
+            card(&mut s, P0, "Mountain", Zone::Battlefield);
+        }
+    }
     if name == "Ghastly Discovery" {
         card(
             &mut s,
@@ -2359,25 +2364,28 @@ fn incomplete_history() {
     }
 }
 
-/// X3c reaches the same pre-offer refusal on the parent revision. Keep this
-/// separate from successful nonmana prompts so it never counts as one.
+/// CR 702.33a + CR 701.61a: Traverse Valley's Forage kicker is paid through its exile branch; kicking exiles the three graveyard cards and declining keeps them.
 #[test]
 fn forage_kicker_baseline() {
-    let (mut s, id) = board("Traverse Valley", "G");
-    for n in [BEARS, LION, "Shock"] {
-        card(&mut s, P0, n, Zone::Graveyard);
+    for i in [0, 1] {
+        let (mut s, id) = board("Traverse Valley", "G");
+        let picks = [BEARS, LION, "Shock"].map(|n| card(&mut s, P0, n, Zone::Graveyard));
+        let mut r = start(s, id);
+        let AdditionalCost::Kicker { costs, .. } = offer(&r, id).0 else {
+            panic!("Traverse Valley")
+        };
+        assert_eq!(serde_json::to_value(costs).unwrap()[0]["type"], "OneOf");
+        legacy(&r);
+        answer(&mut r, i);
+        payment(&mut r, &picks);
+        finished(&r, id, if i == 0 { &[First] } else { &[] }, 1);
+        for pick in picks {
+            assert_eq!(
+                zone(&r, pick),
+                if i == 0 { Zone::Exile } else { Zone::Graveyard }
+            );
+        }
     }
-    let mut r = build(s);
-    let result = r.act(GameAction::CastSpell {
-        object_id: id,
-        card_id: r.state().objects[&id].card_id,
-        targets: vec![],
-        payment_mode: CastPaymentMode::Auto,
-    });
-    assert!(
-        matches!(result,Err(engine::game::engine::EngineError::ActionNotAllowed(ref reason)) if reason=="Cannot split unresolved choice cost")
-    );
-    legacy(&r);
 }
 
 /// The printed repeatable Optional is owned by Squad even after reload.

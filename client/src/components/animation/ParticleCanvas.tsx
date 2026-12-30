@@ -115,6 +115,7 @@ export const ParticleCanvas = forwardRef<ParticleCanvasHandle>(
     return (
       <canvas
         ref={canvasRef}
+        data-particle-canvas=""
         style={{
           position: "fixed",
           inset: 0,

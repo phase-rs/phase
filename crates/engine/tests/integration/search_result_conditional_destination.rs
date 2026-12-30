@@ -1563,6 +1563,7 @@ fn synthetic_optional_search(mut sibling: AbilityDefinition) -> AbilityDefinitio
     AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: TargetFilter::Typed(TypedFilter::creature()),
             count: QuantityExpr::Fixed { value: 1 },
@@ -2904,7 +2905,7 @@ fn declined_search_refuses_unavailable_nested_scalar_thresholds() {
                 qty: QuantityRef::ManaSpentToCast {
                     scope: CastManaObjectScope::AbilityTarget,
                     metric: CastManaSpentMetric::OfColor {
-                        color: ManaColor::Green,
+                        color: ManaType::Green,
                     },
                 },
             },
@@ -4171,7 +4172,7 @@ fn declined_search_paid_target_metrics_keep_the_actual_payment_subject() {
         CastManaSpentMetric::Total,
         CastManaSpentMetric::DistinctColors,
         CastManaSpentMetric::OfColor {
-            color: ManaColor::Green,
+            color: ManaType::Green,
         },
         CastManaSpentMetric::FromSource {
             source_filter: TargetFilter::Typed(TypedFilter::land()),

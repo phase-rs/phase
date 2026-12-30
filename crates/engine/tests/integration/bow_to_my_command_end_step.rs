@@ -174,12 +174,21 @@ fn setup_end_step_game(p1_pts: &[(i32, i32)]) -> (GameRunner, ObjectId, Vec<Obje
 /// Drive P1's precombat main through an empty combat into P1's end step.
 fn advance_to_p1_end_step(runner: &mut GameRunner) {
     runner.advance_to_combat();
-    runner
-        .act(GameAction::DeclareAttackers {
-            attacks: vec![],
-            bands: vec![],
-        })
-        .expect("declare no attackers to cross combat");
+    // Submit an empty declaration while the engine still requests attackers.
+    for _ in 0..16 {
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
+        runner
+            .act(GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            })
+            .expect("declare no attackers to cross combat");
+    }
     runner.advance_to_end_step();
     assert_eq!(
         runner.state().phase,
