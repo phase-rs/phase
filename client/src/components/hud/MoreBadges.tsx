@@ -41,7 +41,7 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
       variant="dialog"
       menuWidthPx={248}
       ownsActivationKeys
-      deferEscapeToFocusScope={!!tabRef}
+      deferEscapeToDialogs={!!tabRef}
       returnFocus={tabRef ? () => document.querySelector<HTMLButtonElement>("[data-game-menu-anchor] button")?.focus() : undefined}
       matchTriggerScale
       panelLayerClassName={tabRef ? GAME_Z_LAYER.boardOverlay : undefined}

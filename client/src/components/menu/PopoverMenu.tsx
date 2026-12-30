@@ -57,8 +57,8 @@ interface PopoverMenuProps {
    *  out of global game shortcuts, and keep an open menu's Escape to closing
    *  it. A `renderTrigger` element handles its own activation keys. */
   ownsActivationKeys?: boolean;
-  /** Leave Escape to a focused dialog or one of its portal branches. */
-  deferEscapeToFocusScope?: boolean;
+  /** Leave Escape to a focused scope or an open dialog that handles it on window. */
+  deferEscapeToDialogs?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
   /** Match HUD zoom / widget scale when portaling out of the trigger's tree. */
@@ -108,7 +108,7 @@ export function PopoverMenu({
   ariaLabel,
   variant = "menu",
   ownsActivationKeys = false,
-  deferEscapeToFocusScope = false,
+  deferEscapeToDialogs = false,
   focusWhenTriggerHidden,
   menuWidthPx = 224,
   matchTriggerScale = false,
@@ -281,7 +281,8 @@ export function PopoverMenu({
   const isInside = useCallback((target: EventTarget | null) =>
     target instanceof Node && Boolean(triggerRef.current?.contains(target) || menuRef.current?.contains(target)), []);
   const acceptsEscape = useCallback((target: EventTarget | null) =>
-    !deferEscapeToFocusScope || !(target instanceof Node && isInFocusScope(target)), [deferEscapeToFocusScope]);
+    !deferEscapeToDialogs || (!(target instanceof Node && isInFocusScope(target))
+      && !document.querySelector("[data-dialog-escape]:not([inert] *)")), [deferEscapeToDialogs]);
 
   useEffect(() => {
     if (!open) return;
