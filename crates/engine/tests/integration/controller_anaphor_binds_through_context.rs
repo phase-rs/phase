@@ -1179,10 +1179,10 @@ fn psychic_allergy_where_x_chosen_colour_count_stays_an_honest_gap() {
     );
 }
 
-/// CR 109.4 + CR 608.2c: Alpha Brawl's "that player" is the controller of the
-/// target creature, so its other creatures are dealt damage and the caster's
-/// are not. (Clause 2, "each of those creatures deals damage … to that
-/// creature", is issue #9749 and is not asserted.)
+/// CR 109.4 + CR 608.2c + CR 704.3: Alpha Brawl's "that player" is the
+/// controller of the target creature, so its other creatures are dealt damage
+/// and then each of those creatures (even B after lethal Clause 1 damage)
+/// deals damage equal to its power back to A, killing A.
 #[test]
 fn alpha_brawl_damages_the_target_creatures_controllers_other_creatures() {
     let mut scenario = main_phase_scenario(2);
@@ -1197,6 +1197,11 @@ fn alpha_brawl_damages_the_target_creatures_controllers_other_creatures() {
 
     let outcome = runner.cast(spell).target_object(a).resolve();
 
+    assert_eq!(
+        outcome.zone_of(a),
+        Zone::Graveyard,
+        "B (2) + C (4) = 6 damage back to A (3/3) kills A"
+    );
     assert_eq!(
         outcome.zone_of(b),
         Zone::Graveyard,

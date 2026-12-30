@@ -225,8 +225,8 @@ use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BlockItSubject, BodyScope, ChainPriorPublishers, ClauseChooser,
     ConditionObjectAntecedent, DamageRecipientBinding, DemonstrativeObjectPin, PendingTrackedSet,
-    PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot, TrackedSetProducer,
-    TriggerConditionObjects,
+    PluralDamageSourceAntecedent, PrintedActivationBody, PriorTriggerBodyTargets,
+    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -34614,6 +34614,39 @@ fn chain_nearest_recorded_set(clauses: &[ClauseIr]) -> Option<TrackedSetId> {
         .map(|_| TrackedSetId(0))
 }
 
+/// Walk a clause's internal `sub_ability` chain to its terminal effect
+/// (handles both direct `DamageAll` and `TargetOnly -> DamageAll` produced by
+/// `wrap_target_subject_damage`).
+fn clause_terminal_effect(clause: &ClauseIr) -> &Effect {
+    let Some(mut node) = clause.parsed.sub_ability.as_deref() else {
+        return &clause.parsed.effect;
+    };
+    while let Some(sub) = node.sub_ability.as_deref() {
+        node = sub;
+    }
+    &node.effect
+}
+
+/// CR 608.2c: the plural object-group antecedent for a following
+/// `"each of those <objects> deals damage ..."` clause.
+fn chain_plural_damage_source_antecedent(
+    clauses: &[ClauseIr],
+) -> Option<PluralDamageSourceAntecedent> {
+    let prev = nearest_ungated_clause(clauses)?;
+    if let Effect::DamageAll { target, .. } = clause_terminal_effect(prev) {
+        if !target.is_tracked_set_population() && is_broadcast_population_filter(target) {
+            return Some(PluralDamageSourceAntecedent::MassDamageTrackedSet);
+        }
+    }
+    if prev.parsed.sub_ability.is_none()
+        && (prev.multi_target.is_some() || prev.parsed.multi_target.is_some())
+        && clause_announces_creature_targets(prev)
+    {
+        return Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets);
+    }
+    None
+}
+
 /// CR 608.2c + CR 608.2d: what "the chosen number" names in the next instruction of this chain:
 /// the number the ability's controller chose in the nearest earlier number choice. `None` when
 /// there is none, when another player makes it, or when it is repeated and leaves several.
@@ -57297,9 +57330,7 @@ fn parse_effect_chain_ir_body(
             };
         }
     }
-    let (chain_zada_distinct_copy_targets, text) =
-        lower::strip_each_copy_targets_distinct_member_suffix(text);
-    let text = text.as_str();
+    let text = lower::strip_each_copy_targets_distinct_member_suffix(text);
     let chunks = merge_counter_unless_cost_riders(
         text,
         sequence::split_subject_elided_control_continuations(split_clause_sequence(text), |head| {
@@ -57729,7 +57760,10 @@ fn parse_effect_chain_ir_body(
             crate::parser::oracle_nom::condition::is_leading_if_bare_recipient_counter_condition(
                 normalized_text,
             );
-        if lower::recognize_zada_copy_distinct_target_rider(&normalized_text.to_ascii_lowercase()) {
+        if lower::copy_rider_matches_previous(
+            &normalized_text.to_ascii_lowercase(),
+            builder.clauses().last(),
+        ) {
             continue;
         }
 
@@ -61402,6 +61436,7 @@ fn parse_effect_chain_ir_body(
             // population names, for a distributive "each of them" counter
             // recipient.
             chain_nearest_recorded_set: chain_nearest_recorded_set(builder.clauses()),
+            chain_plural_damage_source: chain_plural_damage_source_antecedent(builder.clauses()),
             // CR 608.2c: bind a bare "it" in this chunk's counter/anaphor to the
             // token created by an earlier clause when that token is the chain's
             // most-recent object referent (Esper Terra's "put up to three lore
@@ -62318,10 +62353,9 @@ fn parse_effect_chain_ir_body(
             if suffix_repeat_for.is_some()
                 && matches!(stripped_clause.effect, Effect::CopySpell { .. })
             {
-                let zada_distinct_copy_targets = chain_zada_distinct_copy_targets
-                    || suffix_repeat_for
-                        .as_ref()
-                        .is_some_and(lower::zada_repeat_for_implies_distinct_copy_targets);
+                let zada_distinct_copy_targets = suffix_repeat_for
+                    .as_ref()
+                    .is_some_and(lower::zada_repeat_for_implies_distinct_copy_targets);
                 if let Effect::CopySpell {
                     target, retarget, ..
                 } = &mut stripped_clause.effect

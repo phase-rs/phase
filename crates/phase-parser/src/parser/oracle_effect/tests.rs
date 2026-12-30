@@ -10996,6 +10996,40 @@ fn hinder_counter_spell_zone_redirect_unsupported_is_none() {
             countered_spell_zone.is_none(),
             "Hinder's 'your choice of top or bottom' must not match the recognizer, got {countered_spell_zone:?}"
         );
+    let gap = ability
+        .sub_ability
+        .as_deref()
+        .expect("unsupported redirect is explicit");
+    assert!(
+        matches!(
+            gap.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "put_destination_instead_of"
+        ),
+        "expected an unsupported redirect, got {:?}",
+        gap.effect
+    );
+    assert!(gap.sub_ability.is_none());
+}
+
+#[test]
+fn desertion_uses_only_the_replacement_move_for_zone_inference() {
+    let ability = parse_effect_chain(
+        "Put that card onto the battlefield under your control instead of into its owner's graveyard.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(
+            ability.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                origin: None,
+                enters_under: Some(ControllerRef::You),
+                ..
+            }
+        ),
+        "expected the battlefield destination under the caster's control with no origin, got {:?}",
+        ability.effect
+    );
 }
 
 /// NEGATIVE: a plain "Counter target spell." has no redirect — the field
@@ -136003,6 +136037,65 @@ fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
         ),
         "expected that permanent's mana value, got {amount:?}"
     );
+}
+
+// CR 707.10d: Both the suffix and the split sentence refer to the same population.
+#[test]
+fn precursor_copy_rider_before_and_after_sentence_splitting() {
+    let head = "that player copies that spell for each other Golem that spell could target";
+    let body = format!("{head}. Each copy targets a different one of those Golems.");
+    assert_eq!(
+        lower::strip_each_copy_targets_distinct_member_suffix(&body),
+        head
+    );
+    let mut ctx = ParseContext {
+        in_trigger: true,
+        ..Default::default()
+    };
+    let ir =
+        parse_effect_chain_ir_body(head, AbilityKind::Spell, &mut ctx, 0, None, None, |_, _| {
+            split_clause_sequence(&body)
+        });
+    assert_eq!(ir.clauses.len(), 1);
+    let clause = &ir.clauses[0];
+    assert!(matches!(
+        clause.parsed.effect,
+        Effect::CopySpell {
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ));
+    assert!(matches!(&clause.repeat_for, Some(QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(tf) }
+    }) if tf.type_filters == [TypeFilter::Subtype("Golem".into())]));
+}
+
+#[test]
+fn mixed_and_pronoun_copy_riders_remain_visible() {
+    for (name, kind, text) in [
+        ("Radiate", "Instant",
+         "Choose target instant or sorcery spell that targets only a single permanent or player. \
+          Copy that spell for each other permanent or player the spell could target. \
+          Each copy targets a different one of those permanents and players."),
+        ("Glimmervoid Basin", "Plane",
+         "Whenever a player casts an instant or sorcery spell with a single target, \
+          that player copies that spell for each other spell, permanent, card not on the \
+          battlefield, and/or player the spell could target. \
+          Each copy targets a different one of them.\n\
+          Whenever chaos ensues, choose target creature. Each player except that creature's \
+          controller creates a token that's a copy of that creature."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[kind.into()], &[]);
+        let mut defs = Vec::new();
+        collect_parsed_roots(&parsed, false, &mut defs);
+        let copy = defs
+            .into_iter()
+            .find(|def| matches!(*def.effect, Effect::CopySpell { .. }))
+            .unwrap();
+        assert!(copy.repeat_for.is_none());
+        let rider = copy.sub_ability.as_deref().unwrap();
+        assert_eq!(unimplemented_name(rider), Some("unbound_subject"));
+    }
 }
 
 /// "for each {E} paid this way" (Die Young, Aether Spike).
