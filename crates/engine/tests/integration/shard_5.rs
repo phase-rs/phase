@@ -650,6 +650,7 @@ mod world_at_war_first_of_turn_anchor;
 mod wrathful_any_target_exclusion;
 mod wrenn_and_six_up_to_one_optout;
 mod wrens_run_vanquisher_reveal_cost;
+mod wurmquake_corrupted_token_copies;
 mod x_announcement_target_constraints;
 mod x_in_mana_cost_filter;
 mod x_mana_graveyard_exile_cost;
