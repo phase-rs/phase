@@ -28,6 +28,9 @@
 //!      card. Fixed by implementing the documented `cost_paid_object →
 //!      effect_context_object` fallback ladder (CR 608.2k) that
 //!      `ObjectScope::CostPaidObject`'s P/T and mana-value arms already use.
+//!      The shared-type comparison now reads the snapshot in
+//!      `object_shares_quality_with_reference_filter` (CR 608.2h); reverting that
+//!      branch's effect-slot read is what turns this test red.
 //!
 //!   3. The up-front "you may" feasibility gate
 //!      (`sacrifice::optional_sacrifice_is_infeasible`) consulted the candidate
