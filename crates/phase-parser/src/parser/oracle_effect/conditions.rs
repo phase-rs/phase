@@ -8230,18 +8230,28 @@ fn unreadable_dig_alternative(
 /// instead of one"), accepted only when it restates the preceding `Dig`'s own keep
 /// with another count. The remainder is left unset, so the caller inherits it.
 ///
-/// CR 608.2d: declining the larger keep leaves the printed "you may put a creature
-/// card", so an optional clause on either side makes every smaller count legal.
+/// CR 608.2d: declining the larger keep leaves the printed one. When that is itself
+/// optional ("you may put a creature card"), every smaller count is legal. When it is
+/// mandatory, declining would need the printed count as its own branch, so an optional
+/// override of it is refused.
 ///
 /// `source` and `constraint` are checked because the caller writes those values
 /// instead of copying them.
 fn restated_dig_keep(
-    previous: &Effect,
+    previous: &AbilityDefinition,
     replaced_count: u32,
     optional: bool,
     body_lower: &str,
     ctx: &mut ParseContext,
 ) -> Option<ContinuationAst> {
+    // The caller builds only the `Dig`; anything else on the printed ability would be lost.
+    if previous.sub_ability.is_some()
+        || previous.condition.is_some()
+        || previous.else_ability.is_some()
+        || previous.optional
+    {
+        return None;
+    }
     let Effect::Dig {
         destination: Some(printed_destination),
         keep_count: Some(printed_count),
@@ -8254,11 +8264,14 @@ fn restated_dig_keep(
         second_keep: None,
         constraint: None,
         ..
-    } = previous
+    } = &*previous.effect
     else {
         return None;
     };
     if *printed_count != replaced_count {
+        return None;
+    }
+    if optional && !*up_to {
         return None;
     }
     let (count, filter, destination) = parse_dig_keep_without_source(body_lower, ctx)?;
@@ -8266,7 +8279,7 @@ fn restated_dig_keep(
         return None;
     }
     Some(ContinuationAst::DigFromAmong {
-        quantity: if optional || *up_to {
+        quantity: if *up_to {
             PutCount::up(count)
         } else {
             PutCount::exactly(count)
@@ -8340,9 +8353,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
         ReplacedPart::Destination(_) => return None,
         ReplacedPart::Whole => parse_dig_from_among(&body_lower, &body, ctx)?,
         ReplacedPart::Count(replaced_count) => parse_dig_from_among(&body_lower, &body, ctx)
-            .or_else(|| {
-                restated_dig_keep(&prev.effect, replaced_count, optional, &body_lower, ctx)
-            })?,
+            .or_else(|| restated_dig_keep(prev, replaced_count, optional, &body_lower, ctx))?,
     };
     // CR 601.2f + CR 608.2c: a teamwork-gated "put ... from among them ...
     // instead" alternative reuses the preceding Dig's source; the base
@@ -24181,7 +24192,30 @@ mod spell_copula_tests {
             }
         })
         .is_none());
+
+        // Synthetic; the nearest printed card is See the Unwritten, whose keep is
+        // optional. Declining the upgrade of a mandatory keep would still put one card.
+        let mut mandatory = reveal.clone();
+        if let Effect::Dig { up_to, .. } = &mut *mandatory.effect {
+            *up_to = false;
+        }
+        assert_ne!(mandatory.effect, reveal.effect);
+        assert!(dig_alternative(UNWRITTEN_OVERRIDE, &mandatory).is_none());
+        assert!(dig_alternative(
+            "If you control a creature with power 4 or greater, put two creature cards onto the battlefield instead of one.",
+            &mandatory,
+        )
+        .is_some());
+
         let draw = parse_effect_chain("Draw a card.", AbilityKind::Spell);
         assert!(dig_alternative(UNWRITTEN_OVERRIDE, &draw).is_none());
+
+        // Synthetic; the nearest printed card is See the Unwritten, which has no
+        // instruction after its keep. The alternative would lose this one.
+        let mut with_tail = reveal.clone();
+        assert!(with_tail.sub_ability.is_none());
+        assert!(dig_alternative(UNWRITTEN_OVERRIDE, &with_tail).is_some());
+        with_tail.sub_ability = Some(Box::new(draw));
+        assert!(dig_alternative(UNWRITTEN_OVERRIDE, &with_tail).is_none());
     }
 }
