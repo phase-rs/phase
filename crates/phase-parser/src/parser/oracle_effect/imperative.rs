@@ -25290,24 +25290,41 @@ mod tests {
         }
     }
 
-    /// The Raven's Warning (chapter III) puts the card on top of the library,
-    /// which this reader does not cover.
+    /// The Raven's Warning, chapter III: the outside-game reader leaves this clause to the
+    /// library route. That route takes a card already in the game, so the card stays
+    /// unsupported through its confirmed-misparse row.
     #[test]
-    fn outside_game_card_put_on_the_library_is_not_read_as_a_put_into_hand() {
+    fn outside_game_card_put_on_the_library_takes_the_library_route() {
+        let text = "put a card you own from outside the game on top of your library";
+        let mut ctx = ParseContext::default();
+        assert_eq!(parse_put_from_outside_game_ast(text, text, &mut ctx), None);
+        assert_eq!(
+            parse_put_ast(text, text, &mut ctx),
+            Some(PutImperativeAst::TopOfLibrary)
+        );
+
         let ability = super::super::parse_effect_chain(
             "You may put a card you own from outside the game on top of your library.",
             AbilityKind::Spell,
         );
         assert!(
-            !matches!(
+            matches!(
                 &*ability.effect,
-                Effect::SearchOutsideGame {
-                    destination: Zone::Hand,
+                Effect::PutAtLibraryPosition {
+                    position: LibraryPosition::Top,
                     ..
                 }
-            ) && !matches!(&*ability.effect, Effect::Unimplemented { name, .. } if name == "put_from_outside_game"),
+            ),
             "{:?}",
             ability.effect
+        );
+        assert!(ability.optional);
+        let row = crate::types::confirmed_misparse::ConfirmedMisparses::committed()
+            .get("the raven's warning")
+            .expect("the card stays unsupported");
+        assert_eq!(
+            row.clauses,
+            ["III — You may put a card you own from outside the game on top of your library."]
         );
     }
 
