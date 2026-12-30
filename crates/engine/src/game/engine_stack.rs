@@ -1,4 +1,4 @@
-use crate::types::ability::{ResolvedAbility, TargetRef};
+use crate::types::ability::{Effect, ResolvedAbility, TargetFilter, TargetRef};
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{
     GameState, TargetSelectionConstraint, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
@@ -573,6 +573,11 @@ pub(super) fn handle_multi_target_selection(
 
     let mut ability = pending_ability;
     ability.set_unpinned_targets(selected.iter().map(|&id| TargetRef::Object(id)).collect());
+    // CR 608.2d + CR 701.21a: the accepting player has now picked, so the sacrifice names
+    // those permanents. Its class filter ("two creatures") would ask for them again.
+    if let Effect::Sacrifice { target, .. } = &mut ability.effect {
+        *target = TargetFilter::ParentTarget;
+    }
 
     state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
