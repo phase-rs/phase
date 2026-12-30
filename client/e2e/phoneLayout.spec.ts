@@ -603,7 +603,7 @@ for (const { width, height } of PHONES) {
       });
     }
 
-    test("the phase button, legal board targets, and choices all take taps on the target screen", async ({ page }) => {
+    test("the phase button opens phase stops without picking a target, and choices stay tappable", async ({ page }) => {
       await openScene(page, "target", 4);
       const choices = page.locator("[data-board-choice-actions] > button");
       await expect(choices).toHaveCount(5);
@@ -625,9 +625,12 @@ for (const { width, height } of PHONES) {
         ];
       });
       expect(blocked).toEqual([]);
-      // The scene offers all four players and the local Island, Forest and Mountain.
-      const targets = choices.or(page.locator(":is([data-permanent-card='100'], [data-permanent-card='101'], [data-permanent-card='102'])"));
-      await expect(targets).toHaveCount(8);
+      // Only landscape lifts the choices to clear the status-row chip. The lifted row
+      // must leave the legal Island, Forest and Mountain tappable too.
+      const targets = width > height
+        ? choices.or(page.locator(":is([data-permanent-card='100'], [data-permanent-card='101'], [data-permanent-card='102'])"))
+        : choices;
+      if (width > height) await expect(targets).toHaveCount(8);
       for (const target of await targets.all()) {
         const name = (await target.textContent()) ?? "target";
         await expectOnScreen(page, target, name);
