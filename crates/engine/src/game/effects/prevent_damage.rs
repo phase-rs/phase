@@ -1297,7 +1297,7 @@ mod tests {
                 amount: PreventionAmount::All,
                 amount_dynamic: None,
                 target: TargetFilter::Any,
-                recipient_scope: EffectScope::Single,
+                recipient_scope: EffectScope::All,
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(TargetFilter::ChosenDamageSource { filter: None }),
                 prevention_duration: None,
@@ -1387,6 +1387,7 @@ mod tests {
 
     /// A Circle/Rune of Protection prevention ability: "prevent that damage" from
     /// "a <qualifier> source of your choice". `qualifier: None` is the bare form.
+    /// This helper names no recipient, which the parser lowers to `EffectScope::All`.
     fn source_choice_prevent_ability(
         source: ObjectId,
         qualifier: Option<TargetFilter>,
@@ -1396,7 +1397,7 @@ mod tests {
                 amount: PreventionAmount::All,
                 amount_dynamic: None,
                 target: TargetFilter::Any,
-                recipient_scope: EffectScope::Single,
+                recipient_scope: EffectScope::All,
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(TargetFilter::ChosenDamageSource {
                     filter: qualifier.map(Box::new),
