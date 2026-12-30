@@ -3,7 +3,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
-    AbilityResolutionKey, CastPaymentMode, PersistedGameState, WaitingFor,
+    AbilityResolutionKey, CastPaymentMode, GameState, PersistedGameState, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -335,9 +335,8 @@ fn loop_samples_keep_a_hidden_abilitys_count() {
     }
 }
 
-// CR 113.7a: the second landfall still resolves after Murder.
-#[test]
-fn pending_landfall_in_a_wire_36_save() {
+// Omnath's second landfall waits on the stack after Murder.
+fn murdered_landfall() -> (GameRunner, ObjectId) {
     let (mut s, _) = board();
     let (id, [a, b, _]) = omnath(&mut s);
     let murder = s
@@ -350,10 +349,45 @@ fn pending_landfall_in_a_wire_36_save() {
     r.cast(murder).target_object(id).commit();
     r.pass_both_players();
     assert!(r.state().players[0].graveyard.contains(&id));
+    assert_eq!(r.state().stack.back().unwrap().source_id, id);
+    assert_eq!(departed_counts(&r), [1]);
+    (r, id)
+}
+
+fn departed_counts(r: &GameRunner) -> Vec<u32> {
+    let rows = &r.state().departed_ability_resolutions_this_turn;
+    rows.values().copied().collect()
+}
+
+// `r` with its only departed count set to `count`.
+fn with_departed_count(r: &GameRunner, count: u32) -> GameState {
+    let mut state = r.state().clone();
+    let rows = &mut state.departed_ability_resolutions_this_turn;
+    assert_eq!(rows.len(), 1);
+    *rows.iter_mut().next().unwrap().1 = count;
+    state
+}
+
+// CR 113.7a: the second landfall still resolves after Murder.
+#[test]
+fn pending_landfall_in_a_wire_36_save() {
+    let (r, id) = murdered_landfall();
     let mut r = restore_wire_36(&r);
     assert_eq!(r.state().stack.back().unwrap().source_id, id);
     mana(&mut r, P0);
     assert_eq!(r.life(P0), 24);
+}
+
+// Omnath's largest ordinal is the third resolution.
+#[test]
+fn loop_samples_keep_a_dead_omnaths_count() {
+    let (r, _) = murdered_landfall();
+    let equal = |a, b| {
+        loop_states_equal_modulo_resources(&with_departed_count(&r, a), &with_departed_count(&r, b))
+    };
+    assert!(!equal(2, 3));
+    assert!(!equal(3, 4));
+    assert!(equal(4, 5));
 }
 
 // This build's save, rewritten to version 36: one shared count per ability.
@@ -434,23 +468,28 @@ fn pending_rings() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     assert_eq!(r.state().stack.len(), 1);
     assert_eq!(r.state().stack[0].source_id, rings);
     assert_eq!(r.state().players[0].mana_pool.total(), 2);
-    assert_eq!(
-        r.state()
-            .departed_ability_resolutions_this_turn
-            .values()
-            .copied()
-            .collect::<Vec<_>>(),
-        [2]
-    );
+    assert_eq!(departed_counts(&r), [2]);
     assert!(!r.state().objects[&bears].has_keyword(&Keyword::FirstStrike));
     (r, rings, igniter, bears)
 }
 
-// CR 707.10b: the copy counts as the same ability.
+// CR 707.10b: the copy counts as the same ability, never as the live tally's.
+#[test]
+fn rings_copy_is_the_third_resolution() {
+    let (r, rings, igniter, bears) = pending_rings();
+    assert!(r.state().ability_resolutions_this_turn.is_empty());
+    copy_is_the_third(r, rings, igniter, bears);
+}
+
 #[test]
 fn rings_wire_36_copy_is_the_third_resolution() {
     let (r, rings, igniter, bears) = pending_rings();
-    let mut r = restore_wire_36(&r);
+    copy_is_the_third(restore_wire_36(&r), rings, igniter, bears);
+}
+
+fn copy_is_the_third(mut r: GameRunner, rings: ObjectId, igniter: ObjectId, bears: ObjectId) {
+    let live = r.state().ability_resolutions_this_turn.clone();
+    assert_eq!(departed_counts(&r), [2]);
     answer_rings(&mut r, rings, true);
     assert_eq!(r.state().players[0].mana_pool.total(), 0);
     assert_eq!(r.state().stack.len(), 1);
@@ -458,18 +497,14 @@ fn rings_wire_36_copy_is_the_third_resolution() {
     r.pass_both_players();
     settled(&r);
     assert!(r.state().objects[&bears].has_keyword(&Keyword::FirstStrike));
+    assert_eq!(departed_counts(&r), [3]);
+    assert_eq!(r.state().ability_resolutions_this_turn, live);
 }
 
 #[test]
 fn rings_loop_keeps_only_referenced_counts() {
     let (mut r, rings, _, _) = pending_rings();
-    let sample = |r: &GameRunner, count| {
-        let mut state = r.state().clone();
-        let rows = &mut state.departed_ability_resolutions_this_turn;
-        assert_eq!(rows.len(), 1);
-        *rows.iter_mut().next().unwrap().1 = count;
-        state
-    };
+    let sample = with_departed_count;
     assert!(!loop_states_equal_modulo_resources(
         &sample(&r, 1),
         &sample(&r, 2)
@@ -567,14 +602,7 @@ fn ashling_pending() {
     assert_eq!(r.state().stack.len(), 1);
     r.pass_both_players();
     settled(&r);
-    assert_eq!(
-        r.state()
-            .departed_ability_resolutions_this_turn
-            .values()
-            .copied()
-            .collect::<Vec<_>>(),
-        [2]
-    );
+    assert_eq!(departed_counts(&r), [2]);
     assert_eq!(
         r.state()
             .ability_resolutions_this_turn

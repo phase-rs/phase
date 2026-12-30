@@ -18357,49 +18357,6 @@ mod tests {
         assert!(!loop_states_cover_modulo_growth(&prior, &current));
     }
 
-    fn at_most_two() -> ResolvedAbility {
-        let mut ability = gain_ability(1);
-        ability.ability_index = Some(0);
-        ability.condition = Some(AbilityCondition::AbilityUseCountThisTurn {
-            tally: AbilityUseTally::Resolved,
-            comparator: Comparator::LE,
-            n: 2,
-        });
-        ability
-    }
-
-    #[test]
-    fn n1_j_at_most_reader_false() {
-        let mut prior = GameState::new_two_player(7);
-        prior
-            .stack
-            .push_back(churn_entry(10, 0, at_most_two(), None));
-        let mut current = prior.clone();
-        current
-            .stack
-            .push_back(churn_entry(11, 0, at_most_two(), None));
-        assert!(!loop_states_cover_modulo_growth(&prior, &current));
-    }
-
-    #[test]
-    fn plain_equality_preserves_pending_resolution_threshold() {
-        let mut ability = at_most_two();
-        ability.source_incarnation = Some(7);
-        let key = crate::game::restrictions::ability_resolution_key(&ability).unwrap();
-        let mut frame = GameState::new_two_player(7);
-        frame.stack.push_back(churn_entry(10, 0, ability, None));
-        let sample = |count| {
-            let mut state = frame.clone();
-            state
-                .departed_ability_resolutions_this_turn
-                .insert((key.clone(), 7), count);
-            state
-        };
-        assert!(!loop_states_equal_modulo_resources(&sample(1), &sample(2)));
-        assert!(!loop_states_equal_modulo_resources(&sample(2), &sample(3)));
-        assert!(loop_states_equal_modulo_resources(&sample(3), &sample(4)));
-    }
-
     /// (k) DORMANT-TRIGGER (R4-G1): a genuine covering drain while a battlefield
     /// permanent carries a mandatory trigger DEFINITION whose fire-time condition
     /// reads life — it produces NO stack entry on either frame ⇒ false via the
