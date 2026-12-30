@@ -77,7 +77,7 @@ fn table(players: u8) -> GameScenario {
     s
 }
 
-/// Mana pools empty between steps; this only pays for later public casts.
+/// Mana pools empty between steps; this only pays for later casts, equip and ward.
 fn refill(r: &mut GameRunner, player: PlayerId) {
     for unit in mana(&WUBRG, 5) {
         r.state_mut().add_mana_to_pool(player, unit);
@@ -175,8 +175,9 @@ fn announce(r: &mut GameRunner, object_id: ObjectId) -> bool {
 #[track_caller]
 fn assert_targets(r: &mut GameRunner, player: PlayerId, expected: &[ObjectId]) {
     assert_eq!(r.state().waiting_for.acting_player(), Some(player));
-    let legal = engine::ai_support::current_target_selection_targets(r.state())
-        .unwrap_or_else(|| panic!("no target prompt: {:?}", r.state().waiting_for));
+    let Some(legal) = engine::ai_support::current_target_selection_targets(r.state()) else {
+        panic!("no target prompt: {:?}", r.state().waiting_for);
+    };
     assert_eq!(legal.len(), expected.len(), "{legal:?} vs {expected:?}");
     for id in expected {
         assert!(legal.contains(&TargetRef::Object(*id)), "{id:?}: {legal:?}");
@@ -273,7 +274,8 @@ fn assert_only_bears_unblockable_this_turn(
 ) {
     attack(r, &[bears, piker], P1);
     to_blocks(r, P1);
-    assert!(r.declare_blockers(&[(giant, bears)]).is_err());
+    let block = r.declare_blockers(&[(giant, bears)]);
+    assert!(block.is_err(), "blocked in the first combat");
     r.declare_blockers(&[]).expect("no blocks");
     r.combat_damage();
     assert_eq!(r.life(P1), 15);
@@ -287,8 +289,10 @@ fn assert_only_bears_unblockable_this_turn(
     attack(r, &[bears, piker], P1);
     to_blocks(r, P1);
     // CR 509.1b: only the target is restricted; the Piker can be blocked.
-    assert!(r.declare_blockers(&[(giant, bears)]).is_err());
-    r.declare_blockers(&[(giant, piker)]).expect("block");
+    let block = r.declare_blockers(&[(giant, bears)]);
+    assert!(block.is_err(), "blocked in the second combat");
+    r.declare_blockers(&[(giant, piker)])
+        .expect("block the Piker");
 
     // CR 514.2: they end with the turn.
     pass_to(r, P1, Phase::PreCombatMain);
@@ -297,7 +301,8 @@ fn assert_only_bears_unblockable_this_turn(
     r.cast(treason).target_object(bears).resolve();
     attack(r, &[bears], P0);
     to_blocks(r, P0);
-    r.declare_blockers(&[(hraesvelgr, bears)]).expect("block");
+    r.declare_blockers(&[(hraesvelgr, bears)])
+        .expect("block the Bears on the next turn");
 }
 
 #[test]
@@ -333,7 +338,7 @@ fn hraesvelgr_entering_makes_only_its_target_unblockable() {
     assert_only_bears_unblockable_this_turn(&mut r, cards);
 }
 
-// CR 603.3b + CR 405.5: the trigger goes above the spell that caused it and
+// CR 603.3 + CR 405.5: the trigger goes above the spell that caused it and
 // resolves first, whether or not that spell is countered.
 #[test]
 fn hraesvelgr_trigger_resolves_before_the_spell_and_survives_its_counter() {
@@ -454,17 +459,20 @@ fn hraesvelgr_flies_with_vigilance_and_ward_two() {
 
 struct Offer {
     r: GameRunner,
+    older: ObjectId,
     top: Vec<ObjectId>,
     deep: Vec<ObjectId>,
     bears: ObjectId,
 }
 
 /// Herald has entered and offers the Aura; P1's Bears is the only other creature.
+/// `older` is an Aura P0 already had in exile.
 fn herald_offer(seed: u64) -> Offer {
     let mut s = GameScenario::new_n_player(2, seed);
     s.at_phase(Phase::PreCombatMain);
     let herald = card(&mut s, P0, "Herald of Amity", Zone::Hand);
     let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    let older = card(&mut s, P0, "Holy Strength", Zone::Exile);
     let mut library = |names: &[&str]| -> Vec<ObjectId> {
         names
             .iter()
@@ -494,6 +502,7 @@ fn herald_offer(seed: u64) -> Offer {
     assert_eq!(pool(&r, P0), 0);
     Offer {
         r,
+        older,
         top,
         deep,
         bears,
@@ -506,6 +515,7 @@ fn herald_of_amity_casts_one_aura_and_bottoms_seven_at_random() {
     for seed in [1, 2] {
         let Offer {
             mut r,
+            older,
             top,
             deep,
             bears,
@@ -517,12 +527,12 @@ fn herald_of_amity_casts_one_aura_and_bottoms_seven_at_random() {
             r.state().waiting_for,
             WaitingFor::CastOffer { player: P0, .. }
         ));
-        // Only an Aura spell: neither the bestow creature nor the plain enchantment.
-        for id in &top[3..] {
+        // Only an Aura spell from among them: neither the bestow creature nor the plain
+        // enchantment, nor the Auras in the library and already in exile.
+        for id in top[3..].iter().chain([&deep[0], &older]) {
             let selection = Some(*id);
-            assert!(r
-                .act(GameAction::FreeCastWindowChoice { selection })
-                .is_err());
+            let choice = r.act(GameAction::FreeCastWindowChoice { selection });
+            assert!(choice.is_err(), "{id:?} is not among them");
         }
         let scream = top[0];
         let selection = Some(scream);
@@ -537,6 +547,7 @@ fn herald_of_amity_casts_one_aura_and_bottoms_seven_at_random() {
         let bottom = library[2..].to_vec();
         assert_eq!(bottom.len(), 7);
         assert!(top[1..].iter().all(|id| bottom.contains(id)));
+        assert_eq!(zone(&r, older), Zone::Exile, "it is not one of the rest");
         orders.push(
             bottom
                 .iter()
@@ -621,7 +632,8 @@ fn herald_of_amity_counts_your_auras_as_the_trigger_resolves() {
     for (aura, creature) in [(mine[1], bears), (theirs, bears), (taken, courser)] {
         assert_eq!(host(&r, aura), Some(AttachTarget::Object(creature)));
     }
-    assert_eq!(stats(&r, herald), (4, 4));
+    // Only Herald gets it, not the Goblin attacking beside it.
+    assert_eq!([herald, goblin].map(|id| stats(&r, id)), [(4, 4), (1, 1)]);
 
     // The bonus outlasts the combat, and the next attack of the turn adds another.
     pass_to(&mut r, P0, Phase::PostCombatMain);
@@ -954,7 +966,8 @@ fn silver_shroud_costume_attaches_to_its_target_on_entering() {
     let piker = card(&mut s, P0, "Goblin Piker", Zone::Battlefield);
     let giant = card(&mut s, P0, "Hill Giant", Zone::Battlefield);
     let donate = card(&mut s, P0, "Donate", Zone::Hand);
-    let bonesplitter = card(&mut s, P0, "Bonesplitter", Zone::Hand);
+    let [idle, bonesplitter] =
+        [Zone::Battlefield, Zone::Hand].map(|from| card(&mut s, P0, "Bonesplitter", from));
     let murder = card(&mut s, P1, "Murder", Zone::Hand);
     let mut r = s.build();
     // P0 owns the Giant, but P1 controls it.
@@ -968,6 +981,7 @@ fn silver_shroud_costume_attaches_to_its_target_on_entering() {
     choose(&mut r, TargetRef::Object(bears));
     finish(&mut r);
     assert_eq!(host(&r, costume), Some(AttachTarget::Object(bears)));
+    assert_eq!(host(&r, idle), None, "only the Costume is attached");
     // Another Equipment entering triggers nothing.
     r.cast(bonesplitter).resolve();
     settled(&r);
@@ -1005,6 +1019,7 @@ fn silver_shroud_costume_attaches_to_its_target_on_entering() {
     finish(&mut r);
     assert_eq!(before - pool(&r, P0), 3);
     assert_eq!(host(&r, costume), Some(AttachTarget::Object(piker)));
+    assert_eq!(host(&r, idle), None, "only the Costume moves");
     attack(&mut r, &[bears, piker], P1);
     to_blocks(&mut r, P1);
     assert!(r.declare_blockers(&[(giant, piker)]).is_err());
