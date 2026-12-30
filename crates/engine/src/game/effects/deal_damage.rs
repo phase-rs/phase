@@ -18171,9 +18171,9 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
     }
 
     /// V5n-runtime (R2-F1): the post-`apply_instead_swap` Shatterskull Smashing
-    /// X >= 6 node (`ParentTarget` recipient, `distribute: Damage`, no stamped
-    /// split) with TWO announced targets is not re-divided at resolution — both
-    /// targets are dealt damage and no `DistributeAmong` appears.
+    /// X >= 6 node (`ParentTarget` recipient, `distribute: Damage`) with TWO
+    /// announced targets is not re-divided at resolution — each target is dealt its
+    /// announced share and no `DistributeAmong` appears.
     #[test]
     fn post_instead_swap_parent_target_division_is_not_rechosen() {
         let mut state = GameState::new_two_player(42);
@@ -18185,7 +18185,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         let mut parent = make_ability(6, targets.clone());
         parent.source_id = spell;
         parent.distribute = Some(DistributionUnit::Damage);
-        parent.distribution = Some(vec![(TargetRef::Object(t1), 3), (TargetRef::Object(t2), 3)]);
+        parent.distribution = Some(vec![(TargetRef::Object(t1), 5), (TargetRef::Object(t2), 7)]);
         let mut sub = ResolvedAbility::new(
             Effect::DealDamage {
                 amount: QuantityExpr::Fixed { value: 12 },
@@ -18200,8 +18200,8 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         sub.distribute = Some(DistributionUnit::Damage);
         let mut swapped = apply_instead_swap(&parent, &sub);
         assert!(
-            swapped.distribute.is_some() && swapped.distribution.is_none(),
-            "premise: the swap keeps `distribute` and drops the announced split"
+            swapped.distribute.is_some() && swapped.distribution == parent.distribution,
+            "premise: the swap keeps `distribute` and the announced split"
         );
         swapped.targets = targets.clone();
         swapped.declared_player_target_slots.clear();
@@ -18227,8 +18227,8 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             !matches!(state.waiting_for, WaitingFor::DistributeAmong { .. }),
             "an announced division is never re-chosen at resolution"
         );
-        assert!(state.objects[&t1].damage_marked(Reader::Outside) > 0);
-        assert!(state.objects[&t2].damage_marked(Reader::Outside) > 0);
+        assert_eq!(state.objects[&t1].damage_marked(Reader::Outside), 5);
+        assert_eq!(state.objects[&t2].damage_marked(Reader::Outside), 7);
         assert!(deal_damage_resolved(&events));
     }
 

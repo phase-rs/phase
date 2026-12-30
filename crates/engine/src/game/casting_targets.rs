@@ -17,7 +17,7 @@ use super::ability_utils::{
     ability_target_legality_needs_chosen_x, assign_selected_slots_in_chain,
     assign_targets_in_chain, auto_select_targets_for_ability, begin_target_selection_for_ability,
     build_chained_resolved, build_target_slots_labelled, choose_target_for_ability,
-    distributing_node, distribution_targets, divided_pool, ordered_selected_mode_indices,
+    distribution_targets, divided_pool, division_amount_node, ordered_selected_mode_indices,
     prompt_actor_for_selection, random_select_targets_for_ability,
     require_pristine_target_selection, selected_mode_labels, validate_modal_indices,
     validate_selected_targets_for_ability, TargetSelectionAdvance,
@@ -366,7 +366,7 @@ fn maybe_pause_for_cast_distribution(
     let Some(unit) = &pending.distribute else {
         return Ok(None);
     };
-    let Some(node) = distributing_node(ability) else {
+    let Some(node) = division_amount_node(state, ability) else {
         return Ok(None);
     };
     let Some(total) = extract_distribution_total(state, node, &node.effect) else {

@@ -1,0 +1,455 @@
+//! CR 601.2d: which clause's amount is divided, and which target each share belongs to.
+//! An "instead" clause (Fight with Fire kicked, Shatterskull Smashing with X of 6 or
+//! more) divides its own amount as the spell is cast; a "when you do" clause (Death to
+//! Our Enemies) divides as its trigger is put on the stack.
+//!
+//! Verbatim Oracle text (Scryfall).
+
+use engine::game::effects::{deal_damage, preview_announced_damage_division};
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef};
+use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+const FIGHT_WITH_FIRE: &str = "Kicker {5}{R} (You may pay an additional {5}{R} as you cast this spell.)\nFight with Fire deals 5 damage to target creature. If this spell was kicked, it deals 10 damage divided as you choose among any number of targets instead. (Those targets can include players and planeswalkers.)";
+const SHATTERSKULL_SMASHING: &str = "Shatterskull Smashing deals X damage divided as you choose among up to two target creatures and/or planeswalkers. If X is 6 or more, Shatterskull Smashing deals twice X damage divided as you choose among them instead.";
+const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const REGROWTH: &str = "Return target card from your graveyard to your hand.";
+const DEATH_TO_OUR_ENEMIES: &str = "Whenever you cast a noncreature spell, create a tapped Treasure token and put a plan counter on this enchantment.\nWhen the fourth plan counter is put on this enchantment, sacrifice it. When you do, it deals 7 damage divided as you choose among one or two targets.";
+const ARC_LIGHTNING: &str =
+    "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.";
+const REMEDY: &str = "Prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
+const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
+const REDIRECT: &str = "You may choose new targets for target spell.";
+const TWINCAST: &str =
+    "Copy target instant or sorcery spell. You may choose new targets for the copy.";
+
+fn red(count: usize) -> Vec<ManaUnit> {
+    (0..count)
+        .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+        .collect()
+}
+
+struct Board {
+    runner: GameRunner,
+    spell: ObjectId,
+    unsummon: ObjectId,
+    twincast: ObjectId,
+    regrowth: ObjectId,
+    walls: Vec<ObjectId>,
+}
+
+fn board(name: &str, text: &str, cost: ManaCost, mana: usize) -> Board {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, red(mana));
+    let walls = (0..3)
+        .map(|_| scenario.add_creature(P1, "Wall", 0, 20).id())
+        .collect();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, name, false, text)
+        .with_mana_cost(cost)
+        .id();
+    let mut free = |name: &str, text: &str| {
+        scenario
+            .add_spell_to_hand_from_oracle(P0, name, true, text)
+            .with_mana_cost(ManaCost::generic(0))
+            .id()
+    };
+    let unsummon = free("Unsummon", UNSUMMON);
+    let twincast = free("Twincast", TWINCAST);
+    let regrowth = free("Regrowth", REGROWTH);
+    Board {
+        runner: scenario.build(),
+        spell,
+        unsummon,
+        twincast,
+        regrowth,
+        walls,
+    }
+}
+
+fn announce(runner: &mut GameRunner, spell: ObjectId) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is legal");
+}
+
+fn fight_with_fire(kicked: bool) -> Board {
+    let cost = ManaCost::Cost {
+        shards: vec![ManaCostShard::Red],
+        generic: 2,
+    };
+    let mut board = board("Fight with Fire", FIGHT_WITH_FIRE, cost, 9);
+    announce(&mut board.runner, board.spell);
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ),
+        "the kicker is declared before targets, got {:?}",
+        board.runner.state().waiting_for
+    );
+    board
+        .runner
+        .act(GameAction::DecideOptionalCost {
+            index: usize::from(!kicked),
+        })
+        .expect("the kicker choice is legal");
+    board
+}
+
+fn shatterskull_smashing(x: u32) -> Board {
+    let cost = ManaCost::Cost {
+        shards: vec![ManaCostShard::X, ManaCostShard::Red, ManaCostShard::Red],
+        generic: 0,
+    };
+    let mut board = board(
+        "Shatterskull Smashing",
+        SHATTERSKULL_SMASHING,
+        cost,
+        x as usize + 2,
+    );
+    announce_x(&mut board.runner, board.spell, x);
+    board
+}
+
+fn announce_x(runner: &mut GameRunner, spell: ObjectId, x: u32) {
+    announce(runner, spell);
+    runner
+        .act(GameAction::ChooseX { value: x })
+        .expect("X can be paid");
+}
+
+fn choose_targets(runner: &mut GameRunner, offered: usize, targets: &[TargetRef]) {
+    let mut chosen = targets.iter().cloned();
+    while let WaitingFor::TargetSelection { target_slots, .. }
+    | WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+    {
+        assert_eq!(target_slots.len(), offered, "target slots offered");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: chosen.next(),
+            })
+            .expect("the target is legal");
+    }
+    assert_eq!(chosen.next(), None, "every target is chosen");
+}
+
+fn divide(runner: &mut GameRunner, offered: usize, division: &[(TargetRef, u32)]) {
+    let targets: Vec<_> = division.iter().map(|(target, _)| target.clone()).collect();
+    choose_targets(runner, offered, &targets);
+    let WaitingFor::DistributeAmong {
+        total,
+        targets: asked,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "the division must be asked for, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*total, division.iter().map(|(_, share)| share).sum::<u32>());
+    assert_eq!(*asked, targets);
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: division.to_vec(),
+        })
+        .expect("the division is legal");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "nothing else is asked for, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn marked(runner: &GameRunner, walls: &[ObjectId]) -> Vec<u32> {
+    walls
+        .iter()
+        .map(|id| runner.state().objects[id].damage_marked(Reader::Outside))
+        .collect()
+}
+
+fn shares(targets: &[ObjectId], amounts: &[u32]) -> Vec<(TargetRef, u32)> {
+    targets
+        .iter()
+        .map(|&id| TargetRef::Object(id))
+        .zip(amounts.iter().copied())
+        .collect()
+}
+
+#[test]
+fn kicked_fight_with_fire_divides_ten_among_any_targets() {
+    let Board {
+        mut runner, walls, ..
+    } = fight_with_fire(true);
+    let mut division = shares(&walls, &[4, 3]);
+    division.push((TargetRef::Player(P1), 3));
+    divide(&mut runner, 5, &division);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0, "kicked");
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &walls), [4, 3, 0]);
+    assert_eq!(runner.life(P1), 17);
+}
+
+#[test]
+fn kicked_fight_with_fire_without_targets_deals_no_damage() {
+    let Board {
+        mut runner, walls, ..
+    } = fight_with_fire(true);
+    choose_targets(&mut runner, 5, &[]);
+    assert_eq!(runner.state().stack.len(), 1, "the spell is on the stack");
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &walls), [0, 0, 0]);
+    assert_eq!((runner.life(P0), runner.life(P1)), (20, 20));
+}
+
+#[test]
+fn unkicked_fight_with_fire_deals_five_to_one_creature() {
+    let Board {
+        mut runner, walls, ..
+    } = fight_with_fire(false);
+    choose_targets(&mut runner, 1, &[TargetRef::Object(walls[0])]);
+    assert_eq!(runner.state().stack.len(), 1, "no division is asked for");
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &walls), [5, 0, 0]);
+}
+
+#[test]
+fn an_illegal_target_takes_its_share_with_it() {
+    let boards = [
+        (fight_with_fire(true), 5, [6, 4]),
+        (shatterskull_smashing(6), 2, [5, 7]),
+    ];
+    for (mut board, offered, amounts) in boards {
+        let runner = &mut board.runner;
+        divide(runner, offered, &shares(&board.walls, &amounts));
+        runner
+            .cast(board.unsummon)
+            .target_object(board.walls[1])
+            .commit();
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&board.walls[1]].zone, Zone::Hand);
+        assert_eq!(marked(runner, &board.walls), [amounts[0], 0, 0]);
+    }
+}
+
+#[test]
+fn shatterskull_smashing_divides_twice_x_from_six_on() {
+    for (x, amounts) in [(5, [1, 4]), (6, [5, 7])] {
+        let Board {
+            mut runner, walls, ..
+        } = shatterskull_smashing(x);
+        divide(&mut runner, 2, &shares(&walls, &amounts));
+        runner.advance_until_stack_empty();
+        assert_eq!(marked(&runner, &walls), [amounts[0], amounts[1], 0]);
+    }
+}
+
+/// CR 115.7f: the copy keeps the original division, whatever its new targets.
+#[test]
+fn copied_shatterskull_smashing_keeps_the_doubled_division() {
+    let Board {
+        mut runner,
+        spell,
+        twincast,
+        walls,
+        ..
+    } = shatterskull_smashing(6);
+    divide(&mut runner, 2, &shares(&walls, &[5, 7]));
+    runner.cast(twincast).target_object(spell).commit();
+    runner.resolve_top();
+    let mut retargeted = false;
+    while let WaitingFor::CopyRetarget {
+        target_slots,
+        current_slot,
+        ..
+    } = &runner.state().waiting_for
+    {
+        let moved = target_slots[*current_slot].current == Some(TargetRef::Object(walls[1]));
+        retargeted |= moved;
+        runner
+            .act(GameAction::ChooseTarget {
+                target: moved.then_some(TargetRef::Object(walls[2])),
+            })
+            .expect("the copy's target choice is legal");
+    }
+    assert!(retargeted, "the copy's 7-share target changed");
+    runner.resolve_top();
+    assert_eq!(marked(&runner, &walls), [5, 0, 7]);
+    runner.resolve_top();
+    assert_eq!(marked(&runner, &walls), [10, 7, 7]);
+}
+
+/// CR 400.7: the X of an earlier cast says nothing about the next one.
+#[test]
+fn recast_shatterskull_smashing_reads_its_own_x() {
+    for (first, second, amounts) in [(6, 2, [1, 1]), (2, 6, [5, 7])] {
+        let mut board = shatterskull_smashing(first);
+        let runner = &mut board.runner;
+        choose_targets(runner, 2, &[]);
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&board.spell].zone, Zone::Graveyard);
+        let regrowth = board.regrowth;
+        runner.cast(regrowth).target_object(board.spell).resolve();
+        assert_eq!(runner.state().objects[&board.spell].zone, Zone::Hand);
+        for unit in red(second as usize + 2) {
+            runner.state_mut().players[0].mana_pool.add(unit);
+        }
+        announce_x(runner, board.spell, second);
+        divide(runner, 2, &shares(&board.walls, &amounts));
+        runner.advance_until_stack_empty();
+        assert_eq!(marked(runner, &board.walls), [amounts[0], amounts[1], 0]);
+    }
+}
+
+#[test]
+fn death_to_our_enemies_divides_seven_as_its_trigger_goes_on_the_stack() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let wall = scenario.add_creature(P1, "Wall", 0, 20).id();
+    let plan = scenario
+        .add_enchantment_from_oracle(P0, "Death to Our Enemies", DEATH_TO_OUR_ENEMIES)
+        .id();
+    scenario.with_counter(plan, CounterType::Generic("plan".to_string()), 3);
+    let reach_through_mists = scenario
+        .add_spell_to_hand_from_oracle(P0, "Reach Through Mists", true, "Draw a card.")
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    scenario.with_library_top(P0, &["Forest", "Forest"]);
+    let mut runner = scenario.build();
+    announce(&mut runner, reach_through_mists);
+    for _ in 0..12 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.pass_both_players();
+    }
+    assert_eq!(runner.state().objects[&plan].zone, Zone::Graveyard);
+    let division = [(TargetRef::Object(wall), 3), (TargetRef::Player(P1), 4)];
+    divide(&mut runner, 2, &division);
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &[wall]), [3]);
+    assert_eq!(runner.life(P1), 16);
+}
+
+/// CR 400.7 + CR 608.2b: a creature that left and came back is a new object. Chosen
+/// again for another share, it gets that share and not the one lost with the old object,
+/// and changing that target again moves only that share (CR 115.7f).
+#[test]
+fn a_returned_creature_gets_only_the_share_it_is_chosen_for_again() {
+    let dealt_by_arc_lightning =
+        |retargets| retargeted_shares("Arc Lightning", ARC_LIGHTNING, 3, [1, 2], retargets);
+    assert_eq!(dealt_by_arc_lightning(1), [2, 0, 0]);
+    assert_eq!(dealt_by_arc_lightning(2), [0, 0, 2]);
+
+    // Each creature is dealt 3, less its Remedy shield.
+    assert_eq!(retargeted_shares("Remedy", REMEDY, 5, [3, 2], 1), [1, 3, 3]);
+    assert_eq!(retargeted_shares("Remedy", REMEDY, 5, [3, 2], 2), [3, 3, 1]);
+}
+
+/// The damage marked on [blinked, other, third] after the spell is divided between the first
+/// two, the first is blinked, and Redirect moves the second share to the blinked creature
+/// and then, with a second Redirect, on to the third.
+fn retargeted_shares(
+    name: &str,
+    text: &str,
+    offered: usize,
+    amounts: [u32; 2],
+    retargets: usize,
+) -> Vec<u32> {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let creatures: Vec<_> = (0..3)
+        .map(|_| scenario.add_creature(P0, "Wall", 0, 20).id())
+        .collect();
+    let mut free = |name: &str, text: &str| {
+        scenario
+            .add_spell_to_hand_from_oracle(P0, name, true, text)
+            .with_mana_cost(ManaCost::generic(0))
+            .id()
+    };
+    let spell = free(name, text);
+    let cloudshift = free("Cloudshift", CLOUDSHIFT);
+    let redirects = [free("Redirect", REDIRECT), free("Redirect", REDIRECT)];
+    let mut runner = scenario.build();
+
+    announce(&mut runner, spell);
+    let mut division = shares(&creatures, &amounts);
+    let targets: Vec<_> = division.iter().map(|(target, _)| target.clone()).collect();
+    choose_targets(&mut runner, offered, &targets);
+    // An answer may list the shares in any order.
+    division.reverse();
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: division,
+        })
+        .expect("the division is legal");
+    runner.cast(cloudshift).target_object(creatures[0]).commit();
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().objects[&creatures[0]].zone,
+        Zone::Battlefield
+    );
+    let new_targets = [creatures[0], creatures[2]];
+    for (redirect, new_target) in redirects.into_iter().zip(new_targets).take(retargets) {
+        runner.cast(redirect).target_object(spell).commit();
+        runner.resolve_top();
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("Redirect is optional");
+        runner
+            .act(GameAction::RetargetSpell {
+                new_targets: vec![None, Some(TargetRef::Object(new_target))],
+            })
+            .expect("the new target is legal");
+    }
+    runner.advance_until_stack_empty();
+    if text == REMEDY {
+        for &id in &creatures {
+            let bolt = ResolvedAbility::new(
+                Effect::DealDamage {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    target: TargetFilter::Any,
+                    damage_source: None,
+                    excess: None,
+                },
+                vec![TargetRef::Object(id)],
+                spell,
+                P0,
+            );
+            deal_damage::resolve(runner.state_mut(), &bolt, &mut Vec::new())
+                .expect("the damage is dealt");
+        }
+    }
+    marked(&runner, &creatures)
+}
+
+/// The AI compares divisions on a preview of the resolution, which must read the
+/// division on the clause that divides.
+#[test]
+fn kicked_fight_with_fire_previews_each_share() {
+    let Board {
+        mut runner, walls, ..
+    } = fight_with_fire(true);
+    let division = shares(&walls, &[6, 4]);
+    let targets: Vec<_> = division.iter().map(|(target, _)| target.clone()).collect();
+    choose_targets(&mut runner, 5, &targets);
+    let preview = preview_announced_damage_division(runner.state(), &division)
+        .expect("the division can be previewed");
+    let dealt = |id: ObjectId| preview.objects[&id].damage_marked(Reader::Outside);
+    assert_eq!([dealt(walls[0]), dealt(walls[1])], [6, 4]);
+}

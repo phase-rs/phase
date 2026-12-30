@@ -478,6 +478,20 @@ impl ResolvedAbility {
             .enumerate()
             .filter_map(|(declared, stored)| stored.map(|_| declared))
             .collect();
+        // CR 601.2d + CR 608.2b: a dropped target's share goes with it, even when
+        // another target now names the same object (it left, came back and was
+        // chosen again).
+        if let Some(division) = self.distribution.as_mut().filter(|division| {
+            division
+                .iter()
+                .map(|(target, _)| target)
+                .eq(self.targets.iter())
+        }) {
+            *division = positions
+                .iter()
+                .map(|&position| division[position].clone())
+                .collect();
+        }
         self.project_target_occurrences(&positions);
         stored_by_declared
             .into_iter()

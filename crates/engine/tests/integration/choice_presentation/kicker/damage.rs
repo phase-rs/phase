@@ -1029,17 +1029,17 @@ fn damage_structural_exclusions() {
             "Gift of Growth" => TargetRef::Object(bears),
             _ => TargetRef::Object(dino),
         };
-        select(&mut r, vec![target]);
+        // CR 702.33g: Fight with Fire's kicked targets differ, so its kicker comes first.
+        if name != "Fight with Fire" {
+            select(&mut r, vec![target]);
+        }
         let a = &offer(&r, id).1.ability;
         let sub = a.sub_ability.as_ref().unwrap();
         match name {
             "Fight with Fire" => {
                 assert_eq!(sub.multi_target, Some(MultiTargetSpec::fixed(0, 10)));
                 assert_eq!(sub.distribute, Some(DistributionUnit::Damage));
-                assert_eq!(
-                    sub.effect.target_filter(),
-                    Some(&TargetFilter::ParentTarget)
-                );
+                assert_eq!(sub.effect.target_filter(), Some(&TargetFilter::Any));
             }
             "Urza's Rage" => assert!(matches!(
                 sub.sub_ability.as_ref().unwrap().effect,
