@@ -6111,7 +6111,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -11902,7 +11902,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { .. }
+            | FilterProp::WasCast { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking

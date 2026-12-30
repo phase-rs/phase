@@ -1875,36 +1875,39 @@ fn cmc_filter_prop(comparator: Comparator, threshold: u32) -> Option<FilterProp>
     })
 }
 
-fn parse_tiered_enters_with_additional_counters_static(
-    tp: &TextPair<'_>,
+/// CR 202.3 + CR 614.1c: the two mana-value tiers of "[subject] enters with an additional
+/// [counter] on it if its mana value is N or less. Otherwise, it enters with M additional
+/// [counters] on it." (Thunderous Velocipede): each tier's subset, counter and count.
+pub(crate) fn parse_tiered_enters_with_additional_counters(
     text: &str,
-) -> Option<Vec<StaticDefinition>> {
-    let (base, pattern) = parse_tiered_enters_with_additional_counters_parts(tp)?;
-    let le_filter = add_property(
-        base.clone(),
-        cmc_filter_prop(Comparator::LE, pattern.threshold)?,
-    )
-    .normalized();
-    let gt_filter =
-        add_property(base, cmc_filter_prop(Comparator::GT, pattern.threshold)?).normalized();
-
-    Some(vec![
-        StaticDefinition::new(StaticMode::EntersWithAdditionalCounters {
-            counter_type: pattern.counter_type.clone(),
-            count: pattern.first_count,
-        })
-        .affected(le_filter)
-        .description(text.to_string()),
-        StaticDefinition::new(StaticMode::EntersWithAdditionalCounters {
-            counter_type: pattern.counter_type,
-            count: pattern.otherwise_count,
-        })
-        .affected(gt_filter)
-        .description(text.to_string()),
+) -> Option<[(TargetFilter, crate::types::counter::CounterType, u32); 2]> {
+    let lower = text.to_lowercase();
+    let (base, pattern) =
+        parse_tiered_enters_with_additional_counters_parts(&TextPair::new(text, &lower))?;
+    let tier = |comparator| {
+        Some(
+            add_property(
+                base.clone(),
+                cmc_filter_prop(comparator, pattern.threshold)?,
+            )
+            .normalized(),
+        )
+    };
+    Some([
+        (
+            tier(Comparator::LE)?,
+            pattern.counter_type.clone(),
+            pattern.first_count,
+        ),
+        (
+            tier(Comparator::GT)?,
+            pattern.counter_type.clone(),
+            pattern.otherwise_count,
+        ),
     ])
 }
 
-pub(crate) fn is_tiered_enters_with_additional_counters_static(lower: &str) -> bool {
+pub(crate) fn is_tiered_enters_with_additional_counters(lower: &str) -> bool {
     let tp = TextPair::new(lower, lower);
     parse_tiered_enters_with_additional_counters_parts(&tp).is_some()
 }
@@ -3261,14 +3264,6 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // and `token.rs::push_parsed_statics` (`:1260`) — which is why the 7
     // token-granting cards need no separate fix.
     if let Some(defs) = parse_symmetric_block_conjunction_static(&stripped, &lower) {
-        return defs;
-    }
-
-    // CR 604.1 + CR 614.1c + CR 122.1 + CR 202.3: Tiered ETB-counter
-    // replacement static. The otherwise sentence is a semantic companion to
-    // the first sentence, so it must bind before generic multi-sentence
-    // splitting can treat "Otherwise" as independent prose.
-    if let Some(defs) = parse_tiered_enters_with_additional_counters_static(&tp, &stripped) {
         return defs;
     }
 

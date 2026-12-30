@@ -200,7 +200,7 @@ pub fn prop_zone_truth(prop: &FilterProp, zone: Option<Zone>) -> SourceZoneTruth
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking

@@ -1365,7 +1365,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -17593,7 +17593,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::TopmostInGraveyard { .. }
                 | FilterProp::ControllerMatches { .. }
                 | FilterProp::WasPlayed
-                | FilterProp::CastFromZone { .. }
+                | FilterProp::WasCast { .. }
                 | FilterProp::CastThisTurn { .. }
                 | FilterProp::Attacking { .. }
                 | FilterProp::Blocking
@@ -44688,7 +44688,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         }
         | FilterProp::HasAttachment { controller, .. }
         | FilterProp::HasAnyAttachmentOf { controller, .. }
-        | FilterProp::CastFromZone {
+        | FilterProp::WasCast {
             owner: controller, ..
         }
         | FilterProp::NameMatchesAnyPermanent { controller } => controller

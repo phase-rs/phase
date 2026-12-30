@@ -2001,7 +2001,7 @@ fn protection_prop_matches(
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking

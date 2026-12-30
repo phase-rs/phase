@@ -8,14 +8,15 @@
 //! `zone_pipeline.rs` ("resumed batch delivery records its exact terminal
 //! completion"). The fix records the classification before either terminal.
 //!
-//! Fixture provenance. Every card with rules text is a real printed card with its
-//! verbatim Oracle text, parsed through `*_from_oracle`: Proteus Staff (the
+//! Fixture provenance. Every card with rules text but one is a real printed card
+//! with its verbatim Oracle text, parsed through `*_from_oracle`: Proteus Staff (the
 //! activated reveal-until `BatchDelivery` producer), Archelos, Lagoon Mystic and
-//! Imposing Sovereign (the CR 616.1 entry tap-state ordering prompt),
-//! Deanna Troi, Psychic Counsel, Hardened Scales and Branching Evolution (the
-//! CR 616.1 counter ordering prompt). The victim and the revealed entrant are
-//! textless filler creatures, which carry no Oracle text to paraphrase. No
-//! synthetic card or hand-built replacement definition is used.
+//! Imposing Sovereign (the CR 616.1 entry tap-state ordering prompt), Hardened
+//! Scales and Branching Evolution (the CR 616.1 counter ordering prompt). The
+//! exception is the synthetic Test Kitchen, with the static ability Master Chef
+//! grants: a printed "enter with an additional +1/+1 counter" line would join the
+//! first prompt as a third choice. The victim and the revealed entrant are
+//! textless filler creatures, which carry no Oracle text to paraphrase.
 //!
 //! The ordering prompt that parks the batch (pause 1) needs no controller choice:
 //! Imposing Sovereign's "enter tapped" and Archelos's "enter untapped" are both
@@ -40,7 +41,7 @@
 //!     `reveal_until` -> two `ChooseReplacement` answers -> Priority with the
 //!     ordinary and resolution stacks empty and the batch retired, no priority pass.
 //!  2. `resumed_batch_member_settles_after_tap_state_then_counter_ordering` — seam
-//!     row calling `reveal_until::resolve` directly on the same printed board.
+//!     row calling `reveal_until::resolve` directly on the same board.
 //!  3. `resumed_batch_member_without_tail_park_settles_synchronously` — seam
 //!     control: the Done path is unchanged (no counter prompt).
 //!
@@ -69,20 +70,21 @@ const PROTEUS_STAFF: &str = "{2}{U}, {T}: Put target creature on the bottom of i
 const ARCHELOS_LAGOON_MYSTIC: &str = "As long as Archelos is tapped, other permanents enter \
      tapped.\nAs long as Archelos is untapped, other permanents enter untapped.";
 const IMPOSING_SOVEREIGN: &str = "Creatures your opponents control enter tapped.";
-const DEANNA_TROI: &str = "Other creatures you control enter with an additional +1/+1 counter on \
-     them.";
 const HARDENED_SCALES: &str =
     "If one or more +1/+1 counters would be put on a creature you control, \
      that many plus one +1/+1 counters are put on it instead.";
 const BRANCHING_EVOLUTION: &str = "If one or more +1/+1 counters would be put on a creature you \
      control, twice that many +1/+1 counters are put on that creature instead.";
 
-/// P0 controls Archelos and Deanna Troi (plus Hardened Scales, and Branching
-/// Evolution when `branching_evolution`); P1 controls Imposing Sovereign, which
-/// taps creatures P0 puts onto the battlefield.
-fn add_printed_board(scenario: &mut GameScenario, branching_evolution: bool) {
+/// P0 controls Archelos and Test Kitchen, which has the ability Master Chef grants (plus
+/// Hardened Scales, and Branching Evolution when `branching_evolution`); P1 controls Imposing
+/// Sovereign, which taps creatures P0 puts onto the battlefield.
+fn add_board(scenario: &mut GameScenario, branching_evolution: bool) {
     scenario.add_creature_from_oracle(P0, "Archelos, Lagoon Mystic", 2, 4, ARCHELOS_LAGOON_MYSTIC);
-    scenario.add_creature_from_oracle(P0, "Deanna Troi, Psychic Counsel", 2, 2, DEANNA_TROI);
+    scenario
+        .add_creature(P0, "Test Kitchen", 0, 4)
+        .as_enchantment()
+        .with_static_definition(crate::support::granted_entry_counter_static());
     scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
     if branching_evolution {
         scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);
@@ -247,7 +249,7 @@ fn proteus_staff_activation_batch_settles_through_tap_then_counter_ordering() {
     let staff = scenario
         .add_artifact_from_oracle(P0, "Proteus Staff", PROTEUS_STAFF)
         .id();
-    add_printed_board(&mut scenario, true);
+    add_board(&mut scenario, true);
     let victim = scenario.add_vanilla(P0, 2, 2);
     let kept = stage_library(&mut scenario);
     let mut runner = scenario.build();
@@ -319,7 +321,7 @@ fn proteus_staff_activation_batch_settles_through_tap_then_counter_ordering() {
         !entrant.tapped,
         "Archelos's untapped write was applied last (CR 616.1f)"
     );
-    // CR 614.1d + CR 122.6: Deanna Troi's one counter, then Hardened Scales first
+    // CR 614.1d + CR 122.6: Test Kitchen's one counter, then Hardened Scales first
     // ((1 + 1) x 2 = 4); Branching Evolution first would give 1 x 2 + 1 = 3.
     assert_eq!(
         plus_one_counters(state, kept),
@@ -328,13 +330,13 @@ fn proteus_staff_activation_batch_settles_through_tap_then_counter_ordering() {
     );
 }
 
-/// Seam row: the same printed board driven through `reveal_until::resolve`
+/// Seam row: the same board driven through `reveal_until::resolve`
 /// directly. The public activation row above is the production proof.
 #[test]
 fn resumed_batch_member_settles_after_tap_state_then_counter_ordering() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    add_printed_board(&mut scenario, true);
+    add_board(&mut scenario, true);
     let kept = stage_library(&mut scenario);
     let mut runner = scenario.build();
     configure_kept_creature(runner.state_mut(), kept);
@@ -375,7 +377,7 @@ fn resumed_batch_member_settles_after_tap_state_then_counter_ordering() {
     let entrant = &state.objects[&kept];
     assert_eq!(entrant.zone, Zone::Battlefield, "the kept creature entered");
     assert_eq!(entrant.controller, P0, "the entrant is controlled by P0");
-    // CR 614.1d + CR 122.6: (1 from Deanna Troi + 1) x 2 with Hardened Scales first.
+    // CR 614.1d + CR 122.6: (1 from Test Kitchen + 1) x 2 with Hardened Scales first.
     assert_eq!(plus_one_counters(state, kept), 4);
 }
 
@@ -386,7 +388,7 @@ fn resumed_batch_member_without_tail_park_settles_synchronously() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     // Hardened Scales alone is a single counter candidate (no counter ordering).
-    add_printed_board(&mut scenario, false);
+    add_board(&mut scenario, false);
     let kept = stage_library(&mut scenario);
     let mut runner = scenario.build();
     configure_kept_creature(runner.state_mut(), kept);
@@ -405,11 +407,11 @@ fn resumed_batch_member_without_tail_park_settles_synchronously() {
     let entrant = &state.objects[&kept];
     assert_eq!(entrant.zone, Zone::Battlefield);
     assert_eq!(entrant.controller, P0);
-    // Positive reach guard: Deanna Troi's static applied at runtime (1) plus
+    // Positive reach guard: Test Kitchen applied at runtime (1) plus
     // Hardened Scales (1).
     assert_eq!(
         plus_one_counters(state, kept),
         2,
-        "1 from Deanna Troi plus 1 from Hardened Scales"
+        "1 from Test Kitchen plus 1 from Hardened Scales"
     );
 }

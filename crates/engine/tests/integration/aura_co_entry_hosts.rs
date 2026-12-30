@@ -3124,9 +3124,9 @@ fn clone_copies_canker_beside_renata(carry: ChoiceCarry, pending_plus_counters: 
     );
 }
 
-/// CR 614.1c + CR 122.6 + CR 707.5: independent counters from both replacement
-/// effects (Renata) and continuous `EntersWithAdditionalCounters` statics
-/// (Deanna Troi), plus copy-exception counters (Spark Double), all coalesce
+/// CR 614.1c + CR 122.6 + CR 707.5: independent counters from two other permanents'
+/// replacement effects (Renata, Deanna Troi), plus copy-exception counters (Spark
+/// Double), all coalesce
 /// with the copied linked-choice counters (Canker Abomination reading P1's
 /// single creature -> 1 -1/-1 counter cancels 1 of the 3 +1/+1 counters).
 #[test]
@@ -3240,7 +3240,7 @@ fn spark_double_copies_beside_renata_and_deanna_troi(donor: SparkDoubleDonor) {
     assert_eq!(saw_opponent_choice, pauses);
     assert_settled(&runner);
     assert_eq!(zone(&runner, spark_double), Zone::Battlefield);
-    // 1 (Renata) + 1 (Deanna Troi static) + 1 (Spark Double exception) as ONE
+    // 1 (Renata) + 1 (Deanna Troi) + 1 (Spark Double exception) as ONE
     // +1/+1 placement, then Canker Abomination's one -1/-1 counter for P1's bear.
     let mut expected = vec![(CounterType::Plus1Plus1, 3)];
     if pauses {

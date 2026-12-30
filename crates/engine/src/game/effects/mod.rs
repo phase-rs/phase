@@ -17011,6 +17011,13 @@ fn amount_reads_scoped_player(quantity: &QuantityExpr) -> bool {
     quantity.any_ref(&mut |qty| qty.player_scope() == Some(&PlayerScope::ScopedPlayer))
 }
 
+/// CR 109.5: whether `quantity` is read for the scoped player, as an amount of theirs or as a
+/// count of objects scoped to them.
+pub(crate) fn quantity_references_scoped_player(quantity: &QuantityExpr) -> bool {
+    amount_reads_scoped_player(quantity)
+        || quantity_expr_counts_population_matching(quantity, &names_scoped_player)
+}
+
 fn condition_tests_scoped_player(condition: &AbilityCondition) -> bool {
     match condition {
         AbilityCondition::ScopedPlayerMatches { .. } => true,

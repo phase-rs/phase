@@ -834,6 +834,10 @@ pub enum ProposedEvent {
         /// choices. Unrelated zone changes omit it from the wire.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
+        /// CR 305.1: the zone this land is played from; `None` for every move that
+        /// isn't a land play.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        played_from: Option<Zone>,
         /// CR 608.2c: the player performing the instruction that moves this
         /// object ("that player exiles that card" names the drawer; a
         /// controller-worded instruction names the controller). Rides the
@@ -1570,6 +1574,7 @@ impl ProposedEvent {
             host_restriction: None,
             co_entrants: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             merged_departure: None,
             applied: HashSet::new(),

@@ -24,8 +24,8 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::trigger_source_context_for_latch;
 use engine::types::ability::{
-    AbilityTag, CoinFlipResult, ControllerRef, QuantityModification, ReplacementCondition,
-    ReplacementDefinition, TargetFilter, TypedFilter,
+    AbilityTag, CoinFlipResult, ControllerRef, FilterProp, QuantityModification,
+    ReplacementCondition, ReplacementDefinition, StaticDefinition, TargetFilter, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
@@ -40,6 +40,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::resolved_commands::ResolvedRulesCommand;
+use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 use engine::types::{PlayerId, TargetRef};
 use serde_json::{Map, Value};
@@ -962,4 +963,19 @@ pub fn assert_exile_payment(state: &GameState) {
         "expected prepaid exile, got {:?}",
         state.waiting_for
     );
+}
+
+/// The ability Master Chef grants: "Other creatures you control enter with an additional +1/+1
+/// counter on them." A granted ability is a static, applied as the entry is delivered; a printed
+/// line (Deanna Troi, Psychic Counsel) is a replacement effect that joins the CR 616.1 choice.
+pub fn granted_entry_counter_static() -> StaticDefinition {
+    StaticDefinition::new(StaticMode::EntersWithAdditionalCounters {
+        counter_type: CounterType::Plus1Plus1,
+        count: 1,
+    })
+    .affected(TargetFilter::Typed(
+        TypedFilter::creature()
+            .controller(ControllerRef::You)
+            .properties(vec![FilterProp::Another]),
+    ))
 }

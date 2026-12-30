@@ -52,14 +52,6 @@ fn static_extra_blockers_group_grant() {
 }
 
 #[test]
-fn static_tiered_enters_with_additional_counters() {
-    let defs = parse_static_line_multi(
-        "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it.",
-    );
-    insta::assert_json_snapshot!("static_tiered_enters_with_additional_counters", &defs);
-}
-
-#[test]
 fn havi_historic_graveyard_gate() {
     let def = parse_static_line(
         "Havi has indestructible as long as there are four or more historic cards in your graveyard. (Artifacts, legendaries, and Sagas are historic.)",

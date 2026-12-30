@@ -1142,7 +1142,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         // CR 601.2a + CR 400.11: cast-origin matching reads the shared cast
         // provenance authority, including whether the object was created
         // outside the game, which is not fully represented by ObjectFingerprint.
-        FilterProp::CastFromZone { .. }
+        FilterProp::WasCast { .. }
         // ControllerChoseLabel reads the controller's per-player anchor state.
         // ControllerMatches reads live per-turn history (damage ledger, life
         // tallies) via the controller's inner PlayerFilter predicate.
@@ -3035,12 +3035,10 @@ mod tests {
                 caster: crate::types::ability::ControllerRef::You,
             }
         ));
-        assert!(!filterprop_reads_only_candidate_fp(
-            &FilterProp::CastFromZone {
-                zone: crate::types::zones::Zone::Graveyard,
-                owner: None,
-            }
-        ));
+        assert!(!filterprop_reads_only_candidate_fp(&FilterProp::WasCast {
+            zone: Some(crate::types::zones::Zone::Graveyard),
+            owner: None,
+        }));
         assert!(filterprop_reads_only_candidate_fp(&FilterProp::Tapped));
         assert!(filterprop_reads_only_candidate_fp(&FilterProp::Named {
             name: "Squirrel".to_string()

@@ -30,7 +30,6 @@ const REYHAN: &str = "Reyhan enters with three +1/+1 counters on it.\nWhenever a
 const OZOLITH: &str = "If one or more +1/+1 counters would be put on an artifact or creature you control, that many plus one +1/+1 counters are put on it instead.";
 const CORPSEJACK: &str = "If one or more +1/+1 counters would be put on a creature you control, twice that many +1/+1 counters are put on it instead.";
 const HARDENED: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
-const VELOCIPEDE: &str = "Trample\nEach other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it.\nCrew 3";
 const THRINAX: &str = "Devour 1 (As this creature enters, you may sacrifice any number of creatures. It enters with that many +1/+1 counters on it.)\nEach other creature you control enters with an additional X +1/+1 counters on it, where X is the number of +1/+1 counters on this creature.";
 
 /// Six units, enough for Reyhan's `{1}{B}{G}` and Bloodspore Thrinax's
@@ -258,7 +257,11 @@ fn turn_boundary_after_a_paused_etb_counter_entry_does_not_strand_the_resolution
 fn devour_entrant_parks_its_resolution_frame_beneath_its_whole_child_stack() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_artifact_from_oracle(P0, "Thunderous Velocipede", VELOCIPEDE);
+    // The ability Master Chef grants, whose counter asks no ordering question beside Devour.
+    scenario
+        .add_creature(P0, "Test Kitchen", 0, 4)
+        .as_enchantment()
+        .with_static_definition(crate::support::granted_entry_counter_static());
     scenario.add_creature_from_oracle(P0, "Corpsejack Menace", 4, 4, CORPSEJACK);
     scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED);
     // The intended Devour victim — not the only legal one, and nothing here

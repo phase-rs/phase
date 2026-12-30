@@ -13382,8 +13382,8 @@ fn deliver_replaced_batch_member(
         // CR 614.1d + CR 614.4: a static that modifies how objects enter is a replacement
         // effect, and it must already exist before the event. Snapshot the definitions before
         // `move_to_zone`, so a newly-entered permanent cannot retroactively supply its own,
-        // and skip a member delivered earlier in this same event (Deanna Troi returned with the
-        // entrant by one Ever After).
+        // and skip a member delivered earlier in this same event (a commander with Master Chef's
+        // ability, returned with the entrant by one Ever After).
         let enters_with_additional_counter_statics: Vec<_> = if to == Zone::Battlefield {
             entry_counter_statics(state)
                 .filter(|(source_obj, _)| {

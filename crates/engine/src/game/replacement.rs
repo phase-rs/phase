@@ -3762,6 +3762,7 @@ fn discard_applier(
             discard_frame,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied,
         }),
@@ -12991,6 +12992,7 @@ fn replacement_valid_card_matches(
             event,
             ProposedEvent::TokenEntry { .. } | ProposedEvent::OutsideGameCardEntry { .. }
         ) && repl_def.event == ReplacementEvent::Moved)
+        || moved_definition_reads_projected_entrant(repl_def, event, source_id)
     {
         // CR 614.12: another source's entry replacement reads the entrant as it would exist on
         // the battlefield; the entrant's own is checked through that projection separately
@@ -13042,6 +13044,38 @@ fn replacement_valid_card_matches(
         .affected_object_id()
         .map(|oid| matches_target_filter(state, oid, filter, ctx))
         .unwrap_or(false)
+}
+
+/// CR 614.12: whether `repl_def` is another source's `Moved` replacement of a card entering the
+/// battlefield (the riot of Rhythm of the Wild, the unleash of Tesak, Judith's Hellhound), so
+/// its filter describes the permanent as it would exist there. The entrant's own replacements
+/// keep the pre-move read. So does one whose condition names the scoped player: Land
+/// Equilibrium's "an opponent who ... would put a land onto the battlefield" asks who puts the
+/// land, not "under whose control the land enters" (its ruling), and its condition reads that
+/// player from the card.
+fn moved_definition_reads_projected_entrant(
+    repl_def: &ReplacementDefinition,
+    event: &ProposedEvent,
+    source_id: ObjectId,
+) -> bool {
+    use crate::game::effects::quantity_references_scoped_player;
+    repl_def.event == ReplacementEvent::Moved
+        && repl_def.destination_zone == Some(Zone::Battlefield)
+        && matches!(
+            event,
+            ProposedEvent::ZoneChange {
+                object_id,
+                to: Zone::Battlefield,
+                ..
+            } if *object_id != source_id
+        )
+        && !matches!(
+            &repl_def.condition,
+            Some(
+                ReplacementCondition::OnlyIfQuantity { lhs, rhs, .. }
+                    | ReplacementCondition::UnlessQuantity { lhs, rhs, .. }
+            ) if quantity_references_scoped_player(lhs) || quantity_references_scoped_player(rhs)
+        )
 }
 
 /// CR 400.7: an exact Connive snapshot must not be converted back into a raw
@@ -30137,6 +30171,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
             face_down_profile: None,
@@ -35391,6 +35426,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
             face_down_profile: None,
@@ -37549,6 +37585,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
             face_down_profile: None,
@@ -42919,6 +42956,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
         };
@@ -42980,6 +43018,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
         };
@@ -45824,14 +45863,17 @@ mod tests {
 
     /// The floating "if a creature would enter and it wasn't cast, exile it
     /// instead" redirect (Hallowed Moonlight shape): `valid_card` is a creature
-    /// carrying the `Not(WasPlayed)` "wasn't cast" gate plus `extra_props`
+    /// carrying the `Not(WasCast)` "wasn't cast" gate plus `extra_props`
     /// (`NonToken` for the Mistcaller / Containment Priest shape).
     fn enter_wasnt_cast_exile_global_replacement(
         extra_props: Vec<FilterProp>,
     ) -> ReplacementDefinition {
         let mut props = extra_props;
         props.push(FilterProp::Not {
-            prop: Box::new(FilterProp::WasPlayed),
+            prop: Box::new(FilterProp::WasCast {
+                zone: None,
+                owner: None,
+            }),
         });
         ReplacementDefinition::new(ReplacementEvent::ChangeZone)
             .valid_card(TargetFilter::Typed(

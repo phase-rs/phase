@@ -14,6 +14,7 @@ use crate::game::crew_payment::CrewHistoryPair;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::game_object::{CastOrigin, GameObject};
 use crate::game::keywords::HeldObject;
+use crate::game::layers::modification_characteristic_writes;
 use crate::game::players::LinkedExilePile;
 use crate::game::quantity::{
     counter_count_from_map, quantity_expr_characteristic_reads_at, resolve_quantity,
@@ -22,15 +23,16 @@ use crate::game::quantity::{
 use crate::game::targeting::{DeclaredSlotBinding, SlotReferent};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    filter_contains, filter_grammar_any, filter_prop_grammar_any, player_filter_grammar_any,
-    quantity_expr_grammar_any, quantity_ref_grammar_any, rewrite_filter_prop, rewrite_filter_props,
-    rewrite_player_filter_props, rewrite_quantity_expr_filter_props, AbilityCondition,
-    AttachmentKind, AttachmentReferent, AttackerBlockStatus, BlockPairDirection, CardTypeSetSource,
-    CastManaSpentMetric, ChoiceValue, ChosenAttribute, ChosenColorBy, ChosenCreatureTypeBy,
-    CombatRelation, CombatRelationSubject, ContinuousModification, ControllerRef, CountScope,
-    CrewRelation, FilterGrammarNode, FilterProp, Parity, ParitySource, PlayerFilter, PtStat,
-    PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition, ResolvedAbility, SharedQuality,
-    SharedQualityRelation, TargetFilter, TargetRef, TypeFilter, TypedFilter,
+    filter_contains, filter_contains_filter_prop, filter_grammar_any, filter_prop_grammar_any,
+    player_filter_grammar_any, quantity_expr_grammar_any, quantity_ref_grammar_any,
+    rewrite_filter_prop, rewrite_filter_props, rewrite_player_filter_props,
+    rewrite_quantity_expr_filter_props, AbilityCondition, AttachmentKind, AttachmentReferent,
+    AttackerBlockStatus, BlockPairDirection, CardTypeSetSource, CastManaSpentMetric, ChoiceValue,
+    ChosenAttribute, ChosenColorBy, ChosenCreatureTypeBy, CombatRelation, CombatRelationSubject,
+    ContinuousModification, ControllerRef, CountScope, CrewRelation, FilterGrammarNode, FilterProp,
+    Parity, ParitySource, PlayerFilter, PtStat, PtValueScope, QuantityExpr, QuantityRef,
+    ReplacementDefinition, ResolvedAbility, SharedQuality, SharedQualityRelation, StaticDefinition,
+    TargetFilter, TargetRef, TypeFilter, TypedFilter,
 };
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, Supertype};
@@ -334,7 +336,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -1002,7 +1004,7 @@ fn filter_prop_characteristic_reads_at(
         // right operand does not make the relation immutable.
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Owned { .. }
-        | FilterProp::CastFromZone { owner: Some(_), .. }
+        | FilterProp::WasCast { owner: Some(_), .. }
         // CR 302.6: reads the `summoning_sick` continuity flag, which layer 2
         // re-arms for every permanent whose controller changed (CR 613.1b).
         | FilterProp::ControlledContinuouslySinceTurnBegan
@@ -1053,7 +1055,7 @@ fn filter_prop_characteristic_reads_at(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { owner: None, .. }
+        | FilterProp::WasCast { owner: None, .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -1291,7 +1293,7 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -3443,7 +3445,7 @@ fn filter_prop_contains_input(
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { .. }
+            | FilterProp::WasCast { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -4247,7 +4249,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::MostPrevalentCreatureTypeIn {
             scope: controller, ..
         } => Some(controller),
-        FilterProp::CastFromZone { owner: controller, .. }
+        FilterProp::WasCast { owner: controller, .. }
         | FilterProp::HasAttachment { controller, .. }
         | FilterProp::HasAnyAttachmentOf { controller, .. }
         | FilterProp::NameMatchesAnyPermanent { controller }
@@ -4934,7 +4936,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -6726,8 +6728,8 @@ impl BattlefieldEntrantProjection {
     /// battlefield as the new object (CR 400.7) under the controller it enters under (CR 110.2a), with
     /// the characteristics the event already gives it installed by delivery's own authority (face
     /// down, as-enters choices, enter as a copy, CR 616.1; counters and the tapped status the event
-    /// carries are not staged, a known gap: no printed external entry replacement reads P/T or tapped
-    /// status), turned back
+    /// carries are not staged, a known gap: Arixmethes, Slumbering Isle, a land while it has a
+    /// slumber counter, still reads as a creature once its own replacement has applied), turned back
     /// face up when it enters transformed (CR 712.11a), the carried effect installed on it, and the
     /// full layer pass run (CR 613.1, 613.3, 613.6, 613.7), which a detached applier cannot reproduce.
     /// `None` when the event carries no such effect, is not a battlefield entry, or its entrant can't
@@ -6758,6 +6760,7 @@ impl BattlefieldEntrantProjection {
             from,
             with_entry_effect,
             co_entrants,
+            played_from,
             ..
         } = event
         else {
@@ -6779,6 +6782,10 @@ impl BattlefieldEntrantProjection {
             {
                 link.restore(&mut scratch, *object_id);
             }
+        }
+        if let Some(entrant) = scratch.objects.get_mut(object_id) {
+            // CR 305.1: the land play stamps the live object only after this check.
+            entrant.played_from_zone = *played_from;
         }
         Some(Self::finish(
             scratch,
@@ -6855,10 +6862,9 @@ impl BattlefieldEntrantProjection {
     /// Known gap: it reads `state` after delivery, where a member of the same entry event
     /// delivered earlier (`CoEntrants::entered_earlier`) is on the battlefield and its
     /// continuous effects apply, although CR 614.12 takes into account only those that
-    /// already exist. No printed `EntersWithAdditionalCounters` static reads a characteristic
-    /// such a member can change: Deanna Troi, Psychic Counsel and Master Chef read "other
-    /// creatures you control", Mysterious Pathlighter an Adventure, and Thunderous Velocipede
-    /// a Vehicle or creature and mana value.
+    /// already exist. Only a granted ability has this static (Master Chef's "Other creatures
+    /// you control enter with an additional +1/+1 counter on them"); a printed one is a
+    /// `ReplacementEvent::ChangeZone` replacement.
     pub(crate) fn entered(
         state: &GameState,
         entrant: ObjectId,
@@ -7448,15 +7454,12 @@ fn static_can_apply_to_entrant(def: &crate::types::ability::StaticDefinition) ->
 pub(crate) fn entry_projection_unprojected_writes(
     statics: &[crate::types::ability::StaticDefinition],
 ) -> CharacteristicKinds {
-    statics
-        .iter()
-        .filter(|def| static_can_apply_to_entrant(def) && !entry_projection_allowlisted(def))
-        .flat_map(|def| def.modifications.iter())
-        .fold(CharacteristicKinds::EMPTY, |writes, modification| {
-            writes.union(crate::game::layers::modification_characteristic_writes(
-                modification,
-            ))
-        })
+    characteristic_writes(
+        statics
+            .iter()
+            .filter(|def| static_can_apply_to_entrant(def) && !entry_projection_allowlisted(def))
+            .flat_map(|def| def.modifications.iter()),
+    )
 }
 
 /// CR 614.12: the single authority for the projection's completeness. It is
@@ -7656,7 +7659,7 @@ pub(crate) struct EntryScan<'a> {
     event: &'a ProposedEvent,
     entry_board: Option<&'a GameState>,
     projection: std::cell::OnceCell<Option<Box<BattlefieldEntrantProjection>>>,
-    existing_writes: std::cell::OnceCell<CharacteristicKinds>,
+    entry_writes: std::cell::OnceCell<CharacteristicKinds>,
 }
 
 impl<'a> EntryScan<'a> {
@@ -7671,7 +7674,7 @@ impl<'a> EntryScan<'a> {
             event,
             entry_board,
             projection: std::cell::OnceCell::new(),
-            existing_writes: std::cell::OnceCell::new(),
+            entry_writes: std::cell::OnceCell::new(),
         }
     }
 
@@ -7742,51 +7745,124 @@ impl<'a> EntryScan<'a> {
         }
     }
 
-    /// CR 614.12: whether a continuous effect that already exists could change `filter`'s answer
-    /// for `entrant` once it is on the battlefield: it writes a part of the type line
-    /// (CR 613.1d) or the color (CR 613.1e) that the filter reads, and it isn't fixed by id to
-    /// another object. Other effects that can't reach the entrant (an Aura's "enchanted creature
-    /// is") only cost a projection. Ability writes don't count, although a subtype filter reads
-    /// Changeling: they apply in a later layer (CR 613.1f), and Bramblewood Paragon's own trample
-    /// grant would otherwise project every entry beside it. So a granted Changeling (Everyone's
-    /// an Impostor, a playtest card) doesn't open the gate.
-    fn existing_effect_can_change_entry_match(
-        &self,
-        entrant: ObjectId,
-        filter: &TargetFilter,
-    ) -> bool {
-        const TYPE_OR_COLOR: CharacteristicKinds =
-            CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::COLOR);
-        fn writes_type_or_color(modification: &ContinuousModification) -> bool {
-            crate::game::layers::modification_characteristic_writes(modification)
-                .intersects(TYPE_OR_COLOR)
-        }
-        let reads = target_filter_characteristic_reads(filter).intersection(TYPE_OR_COLOR);
-        if reads.is_empty() {
-            return false;
-        }
-        self.existing_writes
-            .get_or_init(|| {
-                let (effects, _) =
-                    crate::game::layers::collect_shared_active_continuous_effects_matching(
-                        self.state,
-                        writes_type_or_color,
-                    );
-                effects
-                    .iter()
-                    .filter(|effect| match &effect.affected_filter {
-                        TargetFilter::SelfRef => effect.source_id == entrant,
-                        TargetFilter::SpecificObject { id } => *id == entrant,
-                        _ => true,
-                    })
-                    .fold(CharacteristicKinds::EMPTY, |writes, effect| {
-                        writes.union(crate::game::layers::modification_characteristic_writes(
-                            &effect.modification,
-                        ))
-                    })
-            })
-            .intersects(reads)
+    /// CR 202.3e: whether `filter` reads the mana value of a spell cast with X, which is lower
+    /// once the spell becomes a permanent: X is then 0.
+    fn entry_drops_paid_x(&self, filter: &TargetFilter) -> bool {
+        matches!(
+            self.event,
+            ProposedEvent::ZoneChange {
+                object_id,
+                from: Zone::Stack,
+                ..
+            } if self
+                .state
+                .objects
+                .get(object_id)
+                .is_some_and(|spell| spell.cost_x_paid.is_some_and(|x| x > 0))
+        ) && target_filter_characteristic_reads(filter).intersects(CharacteristicKinds::MANA_COST)
     }
+
+    /// CR 614.12: whether a continuous effect could change `filter`'s answer for the scanned
+    /// zone change's entrant once it is on the battlefield: it writes a part of the type line
+    /// (CR 613.1d) or the color (CR 613.1e) that the filter reads. The effect already exists
+    /// and isn't fixed by id to another object, or it comes from the entrant's own static
+    /// abilities (Heliod, Sun-Crowned's "isn't a creature"). Effects that turn out not to apply
+    /// (an Aura's "enchanted creature is", a false condition) only cost a projection. Ability
+    /// writes don't count, although a subtype filter reads Changeling: they apply in a later
+    /// layer (CR 613.1f), and Bramblewood Paragon's own trample grant would otherwise project
+    /// every entry beside it. So a granted Changeling (Everyone's an Impostor, a playtest card)
+    /// doesn't open the gate.
+    fn effect_can_change_entry_match(&self, filter: &TargetFilter) -> bool {
+        let reads = target_filter_characteristic_reads(filter).intersection(TYPE_OR_COLOR);
+        !reads.is_empty()
+            && self
+                .entry_writes
+                .get_or_init(|| {
+                    self.existing_effect_writes()
+                        .union(self.own_static_writes())
+                })
+                .intersects(reads)
+    }
+
+    /// What the continuous effects that already exist and can reach the entrant write.
+    fn existing_effect_writes(&self) -> CharacteristicKinds {
+        fn writes_type_or_color(modification: &ContinuousModification) -> bool {
+            modification_characteristic_writes(modification).intersects(TYPE_OR_COLOR)
+        }
+        let entrant = self.event.affected_object_id();
+        let (effects, _) = crate::game::layers::collect_shared_active_continuous_effects_matching(
+            self.state,
+            writes_type_or_color,
+        );
+        characteristic_writes(
+            effects
+                .iter()
+                .filter(|effect| match &effect.affected_filter {
+                    TargetFilter::SelfRef => Some(effect.source_id) == entrant,
+                    TargetFilter::SpecificObject { id } => Some(*id) == entrant,
+                    _ => true,
+                })
+                .map(|effect| &effect.modification),
+        )
+    }
+
+    /// What the static abilities the entrant will have write, whichever zone they function in:
+    /// Grist, the Hunger Tide is a creature only while it isn't on the battlefield. A
+    /// characteristic-defining ability already applies in every zone (CR 604.3).
+    fn own_static_writes(&self) -> CharacteristicKinds {
+        fn of_definitions<'d>(
+            definitions: impl IntoIterator<Item = &'d StaticDefinition>,
+        ) -> CharacteristicKinds {
+            characteristic_writes(
+                definitions
+                    .into_iter()
+                    .filter(|definition| {
+                        !definition.characteristic_defining
+                            && static_can_apply_to_entrant(definition)
+                    })
+                    .flat_map(|definition| &definition.modifications),
+            )
+        }
+        let ProposedEvent::ZoneChange {
+            object_id,
+            enter_transformed,
+            face_down_profile,
+            enter_as_copy,
+            ..
+        } = self.event
+        else {
+            return CharacteristicKinds::EMPTY;
+        };
+        // CR 708.2a: a face-down permanent has no text.
+        if face_down_profile.is_some() {
+            return CharacteristicKinds::EMPTY;
+        }
+        // CR 707.2 + CR 707.9: a copy has the copied abilities and the copy effect's exceptions.
+        if let Some(copy) = enter_as_copy {
+            return of_definitions(copy.values.static_definitions.iter())
+                .union(characteristic_writes(&copy.additional_modifications));
+        }
+        let Some(object) = self.state.entering_or_live_object(*object_id) else {
+            return CharacteristicKinds::EMPTY;
+        };
+        match (*enter_transformed, &object.back_face) {
+            (true, Some(back)) => of_definitions(back.static_definitions.iter_unchecked()),
+            _ => of_definitions(object.base_static_definitions.iter()),
+        }
+    }
+}
+
+const TYPE_OR_COLOR: CharacteristicKinds =
+    CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::COLOR);
+
+fn characteristic_writes<'m>(
+    modifications: impl IntoIterator<Item = &'m ContinuousModification>,
+) -> CharacteristicKinds {
+    modifications
+        .into_iter()
+        .fold(CharacteristicKinds::EMPTY, |writes, modification| {
+            writes.union(modification_characteristic_writes(modification))
+        })
 }
 
 /// CR 614.12: an entry replacement of ANOTHER source (Hallowed Moonlight, Containment
@@ -7795,8 +7871,10 @@ impl<'a> EntryScan<'a> {
 /// creature). The single authority for that reading: a liminal `TokenEntry`
 /// is projected on the board without the tokens entering in the same event, and a `CreateToken`
 /// batch view or an outside-the-game card on the board as it is. A zone change is projected on
-/// the board before its event when it carries an effect, or when an existing effect could change
-/// the answer (`EntryScan::existing_effect_can_change_entry_match`);
+/// the board before its event when it carries an effect, when it is a spell whose paid X counts in
+/// a mana value the filter reads, when it is a land play and the filter asks whether the permanent
+/// was played, or when an existing effect or the entrant's own abilities could change the answer
+/// (`EntryScan::effect_can_change_entry_match`);
 /// a transformed or melded entrant can't be placed and keeps its liminal read. Every other
 /// entry, a reference to the replacement's own source, and every entry replacement of the
 /// entrant's own (whose retention is checked through the same projection) read
@@ -7817,14 +7895,21 @@ pub(crate) fn matches_target_filter_on_projected_battlefield_entry(
         // CR 614.12: Xenograft naming Warrior makes an entering Runeclaw Bear a Warrior for
         // Bramblewood Paragon.
         ProposedEvent::ZoneChange {
-            object_id,
             to: Zone::Battlefield,
             with_entry_effect,
+            played_from,
             ..
         } => {
             // CR 611.2e: the projection includes an effect the entry carries.
             (with_entry_effect.is_some() && !filter_verdict_is_identity_only(filter))
-                || scan.existing_effect_can_change_entry_match(*object_id, filter)
+                || scan.entry_drops_paid_x(filter)
+                // CR 305.1: the projection also includes the land play that Uphill Battle's
+                // "played by" reads.
+                || (played_from.is_some()
+                    && filter_contains_filter_prop(filter, &|prop| {
+                        matches!(prop, FilterProp::WasPlayed)
+                    }))
+                || scan.effect_can_change_entry_match(filter)
         }
         _ => false,
     };
@@ -8151,7 +8236,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -11622,7 +11707,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { .. }
+            | FilterProp::WasCast { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -12210,10 +12295,9 @@ fn spell_record_matches_property(
         FilterProp::RepresentedByCard => false,
         // CR 601.2a + CR 400.11: a spell cast from a zone carries that
         // origin in its cast-time snapshot; an outside-the-game cast has no
-        // zone and therefore cannot satisfy this predicate.
-        FilterProp::CastFromZone { zone, owner } => {
-            !record.from_outside_game
-                && record.from_zone == *zone
+        // zone and therefore cannot satisfy a named zone.
+        FilterProp::WasCast { zone, owner } => {
+            zone.is_none_or(|zone| !record.from_outside_game && record.from_zone == zone)
                 && match owner {
                     None => true,
                     Some(ControllerRef::You) => record.from_zone_owner.is_none_or(|o| o == controller),
@@ -13848,16 +13932,17 @@ fn matches_filter_prop(
         // CR 601.2a + CR 400.11 + CR 707.10: use the single cast-provenance
         // authority so stack ability context, object stamps, outside-game
         // spells, and uncast copies all share one origin interpretation.
-        FilterProp::CastFromZone { zone, owner } => {
-            obj.cast_origin_zone() == Some(*zone)
-                && owner.as_ref().is_none_or(|owner| {
-                    zone_axis_admits(
-                        state,
-                        Some(*zone),
-                        CastOrigin::effective(obj).zone_owner,
-                        |seat| owned_axis_admits(state, source, owner, seat),
-                    )
-                })
+        FilterProp::WasCast { zone, owner } => {
+            zone.map_or(obj.cast_from_zone.is_some(), |zone| {
+                obj.cast_origin_zone() == Some(zone)
+            }) && owner.as_ref().is_none_or(|owner| {
+                zone_axis_admits(
+                    state,
+                    *zone,
+                    CastOrigin::effective(obj).zone_owner,
+                    |seat| owned_axis_admits(state, source, owner, seat),
+                )
+            })
         }
         // CR 601.2i + CR 707.10: cast provenance, not current control or origin
         // zone, identifies a cast; copies have no occurrence. The current-turn
@@ -15203,14 +15288,15 @@ fn zone_change_record_matches_property(
         // The record has the object's owner. It lacks the original zone owner
         // for a cast card copy that became a permanent. No printed owner-scoped
         // cast-origin filter reads such a zone-change record.
-        FilterProp::CastFromZone { zone, owner } => {
+        FilterProp::WasCast { zone, owner } => {
             let provenance = match record.trigger_source_context() {
                 Some(context) if context.created_outside_game => Some(CastProvenance::OutsideGame),
                 _ => record.cast_from_zone.map(CastProvenance::Zone),
             };
-            provenance.is_some_and(|provenance| provenance.is_from(*zone))
+            provenance
+                .is_some_and(|provenance| zone.is_none_or(|zone| provenance.is_from(zone)))
                 && owner.as_ref().is_none_or(|owner| {
-                    zone_axis_admits(state, Some(*zone), record.owner, |seat| {
+                    zone_axis_admits(state, *zone, record.owner, |seat| {
                         owned_axis_admits(state, source, owner, seat)
                     })
                 })
@@ -19894,16 +19980,16 @@ mod tests {
                 blank(),
             ),
             (
-                FilterProp::CastFromZone {
-                    zone: Zone::Exile,
+                FilterProp::WasCast {
+                    zone: Some(Zone::Exile),
                     owner: None,
                 },
                 cast_from(Zone::Exile),
                 cast_from(Zone::Hand),
             ),
             (
-                FilterProp::CastFromZone {
-                    zone: Zone::Graveyard,
+                FilterProp::WasCast {
+                    zone: Some(Zone::Graveyard),
                     owner: Some(ControllerRef::You),
                 },
                 SpellCastRecord {
@@ -19974,8 +20060,8 @@ mod tests {
 
         let single_target = || typed(FilterProp::HasSingleTarget);
         let refused = vec![
-            typed(FilterProp::CastFromZone {
-                zone: Zone::Graveyard,
+            typed(FilterProp::WasCast {
+                zone: Some(Zone::Graveyard),
                 owner: Some(ControllerRef::Opponent),
             }),
             single_target(),
@@ -33352,7 +33438,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::Attacking { .. }
             | FilterProp::ProtectorMatches { .. }
             | FilterProp::Owned { .. }
-            | FilterProp::CastFromZone { owner: Some(_), .. }
+            | FilterProp::WasCast { owner: Some(_), .. }
             | FilterProp::HasAttachment { .. }
             | FilterProp::HasAnyAttachmentOf { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
@@ -33373,7 +33459,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { owner: None, .. }
+            | FilterProp::WasCast { owner: None, .. }
             | FilterProp::Blocking
             | FilterProp::BlockingSource
             | FilterProp::CombatRelation { .. }
@@ -33566,8 +33652,8 @@ mod characteristic_read_classification_tests {
             FilterProp::CastThisTurn {
                 caster: ControllerRef::You,
             },
-            FilterProp::CastFromZone {
-                zone: Zone::Graveyard,
+            FilterProp::WasCast {
+                zone: Some(Zone::Graveyard),
                 owner: Some(ControllerRef::You),
             },
             FilterProp::Attacking {
@@ -33936,8 +34022,8 @@ mod declared_group_binder_tests {
             FilterProp::NameMatchesAnyPermanent {
                 controller: Some(with.clone()),
             },
-            FilterProp::CastFromZone {
-                zone: Zone::Graveyard,
+            FilterProp::WasCast {
+                zone: Some(Zone::Graveyard),
                 owner: Some(with),
             },
         ]

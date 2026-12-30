@@ -324,7 +324,7 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         | FilterProp::AttackedThisTurn {
             defender: controller,
         }
-        | FilterProp::CastFromZone {
+        | FilterProp::WasCast {
             owner: controller, ..
         }
         | FilterProp::NameMatchesAnyPermanent { controller } => controller

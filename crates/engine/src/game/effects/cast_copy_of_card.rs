@@ -1962,12 +1962,10 @@ mod tests {
         let caster = PlayerId(0);
         let opponent = PlayerId(1);
         let filter =
-            TargetFilter::Typed(
-                TypedFilter::card().properties(vec![FilterProp::CastFromZone {
-                    zone: Zone::Graveyard,
-                    owner: Some(ControllerRef::You),
-                }]),
-            );
+            TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::WasCast {
+                zone: Some(Zone::Graveyard),
+                owner: Some(ControllerRef::You),
+            }]));
         for (format, owner, expected_match, expected_owner) in [
             (FormatConfig::standard(), opponent, false, Some(opponent)),
             (FormatConfig::standard(), caster, true, Some(caster)),

@@ -24086,10 +24086,13 @@ fn commit_land_play(
         controller_override,
         performed_by,
         ownership_actor,
+        played_from,
         ..
     } = &mut proposed
     {
         *controller_override = Some(player);
+        // CR 305.1: Uphill Battle's "played by your opponents" reads this as the land enters.
+        *played_from = Some(origin_zone);
         // CR 116.2a: the player performs the land play, which a format's
         // entry-ownership axis reads as the land's new owner.
         *performed_by = Some(player);
