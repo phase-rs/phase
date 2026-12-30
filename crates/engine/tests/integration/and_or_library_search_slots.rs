@@ -4,14 +4,16 @@
 //! CR 608.2d: "and/or" leaves which descriptions to look for to the searcher.
 //! CR 701.23b: a card with a stated quality may be left in a hidden zone.
 
+use engine::ai_support::legal_actions;
 use engine::game::filter::type_filter_matches;
-use engine::game::game_object::GameObject;
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::rehydrate_game_from_card_db;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::{play_trace_view, AnswerOptionality, EntryKind};
-use engine::types::ability::TypeFilter;
+use engine::types::ability::{Effect, TargetRef, TypeFilter};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{LoopDetectionMode, WaitingFor};
+use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::game_state::{CastPaymentMode, LoopDetectionMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -152,31 +154,107 @@ fn invent_finds_a_split_card_as_an_instant_or_a_sorcery() {
     }
 }
 
-/// CR 709.4c: both halves' types count off the stack. CR 709.3a + CR 709.3b: once a half is
-/// elected for a cast, and on the stack, only that half's do.
+/// CR 709.4c: Carnival // Carnage is an instant card and a sorcery card in every zone
+/// but the stack.
 #[test]
-fn a_split_card_has_both_halves_types_until_a_half_is_cast() {
+fn a_split_card_has_both_halves_types_off_the_stack() {
     let db = shared_card_db().expect("the committed integration card fixture is required");
     for zone in [Zone::Library, Zone::Hand, Zone::Graveyard, Zone::Exile] {
         let mut scenario = scenario();
         let id = scenario.add_real_card(P0, "Carnival", zone, db);
         let runner = scenario.build();
-        let mut card = runner.state().objects[&id].clone();
-        let types = |card: &GameObject| {
-            [
-                TypeFilter::Instant,
-                TypeFilter::Sorcery,
-                TypeFilter::Non(Box::new(TypeFilter::Sorcery)),
-                TypeFilter::Permanent,
-            ]
-            .map(|filter| type_filter_matches(&filter, card, &[]))
+        let card = &runner.state().objects[&id];
+        let types = [
+            TypeFilter::Instant,
+            TypeFilter::Sorcery,
+            TypeFilter::Non(Box::new(TypeFilter::Sorcery)),
+            TypeFilter::Permanent,
+        ]
+        .map(|filter| type_filter_matches(&filter, card, &[]));
+        assert_eq!(types, [true, true, false, false], "{zone:?}");
+    }
+}
+
+/// CR 709.3b: on the stack only the half being cast exists, so Dispel ("target instant
+/// spell") can counter Carnival and not Carnage.
+#[test]
+fn a_split_spell_has_only_the_types_of_the_half_being_cast() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    for (back_face, target, is_instant) in [(false, None, true), (true, Some(P1), false)] {
+        let mut scenario = scenario();
+        let split = scenario.add_real_card(P0, "Carnival", Zone::Hand, db);
+        let dispel = scenario.add_real_card(P1, "Dispel", Zone::Hand, db);
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let mana = |colors: &[ManaType]| {
+            colors
+                .iter()
+                .map(|&color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(types(&card), [true, true, false, false], "{zone:?}");
-        card.cast_face_committed = true;
-        assert_eq!(types(&card), [true, false, true, false], "{zone:?}");
-        card.cast_face_committed = false;
-        card.zone = Zone::Stack;
-        assert_eq!(types(&card), [true, false, true, false], "{zone:?}");
+        scenario.with_mana_pool(
+            P0,
+            mana(&[
+                ManaType::Black,
+                ManaType::Red,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ]),
+        );
+        scenario.with_mana_pool(P1, mana(&[ManaType::Blue]));
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), db);
+
+        let cast = |runner: &GameRunner, card: ObjectId| GameAction::CastSpell {
+            object_id: card,
+            card_id: runner.state().objects[&card].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        };
+        let action = cast(&runner, split);
+        runner.act(action).expect("cast the split card");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ModalFaceChoice { object_id, .. } if object_id == split
+        ));
+        runner
+            .act(GameAction::ChooseModalFace { back_face })
+            .expect("choose the half");
+        for _ in 0..5 {
+            if !matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ) {
+                break;
+            }
+            let target = target.map_or(TargetRef::Object(bears), TargetRef::Player);
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(target),
+                })
+                .expect("target for the half");
+        }
+        assert_eq!(runner.state().objects[&split].zone, Zone::Stack);
+
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1 gets priority");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        let can_dispel = legal_actions(runner.state()).iter().any(
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == dispel),
+        );
+        assert_eq!(can_dispel, is_instant);
+        if is_instant {
+            let life = runner.life(P1);
+            runner.cast(dispel).target_object(split).resolve();
+            assert_eq!(runner.state().objects[&split].zone, Zone::Graveyard);
+            assert_eq!(runner.life(P1), life, "Carnival was countered");
+        } else {
+            let action = cast(&runner, dispel);
+            assert!(runner.act(action).is_err(), "no instant spell to target");
+        }
     }
 }
 
@@ -252,6 +330,119 @@ fn agency_outfitter_finds_up_to_both_named_cards_across_zones() {
             assert_ne!(runner.state().objects[id].zone, Zone::Battlefield);
         }
     }
+}
+
+/// CR 701.23a + CR 701.24a: "graveyard, hand and/or library" lets the searcher pick any of
+/// the zones. Only named cards in the picked zones are offered, and the library is
+/// shuffled once if it was searched, even when nothing is taken from it.
+#[test]
+fn agency_outfitter_searches_only_the_chosen_zones() {
+    let mut searched = Vec::new();
+    for branch in 0..7 {
+        for take in [true, false] {
+            let mut scenario = scenario();
+            let outfitter = scenario
+                .add_creature_to_hand_from_oracle(P0, "Agency Outfitter", 4, 3, AGENCY_OUTFITTER)
+                .id();
+            let zones = [Zone::Graveyard, Zone::Hand, Zone::Library];
+            let named = zones.map(|zone| {
+                ["Magnifying Glass", "Thinking Cap"].map(|name| match zone {
+                    Zone::Graveyard => scenario.add_artifact_to_graveyard(P0, name).id(),
+                    Zone::Hand => scenario
+                        .add_spell_to_hand(P0, name, false)
+                        .as_artifact()
+                        .id(),
+                    _ => scenario
+                        .add_spell_to_library_top(P0, name, false)
+                        .as_artifact()
+                        .id(),
+                })
+            });
+            scenario.add_spell_to_library_top(P0, "Ponder", false);
+            let mut runner = scenario.build();
+            let _ = runner.cast(outfitter).commit();
+
+            let mut chosen = Vec::new();
+            let mut shuffles = 0;
+            let mut offered = None;
+            for _ in 0..20 {
+                let action = match &runner.state().waiting_for {
+                    WaitingFor::SearchChoice { cards, .. } => {
+                        assert!(offered.is_none(), "one search");
+                        offered = Some(cards.clone());
+                        let picks = zones
+                            .iter()
+                            .position(|zone| runner.state().objects[&cards[0]].zone == *zone)
+                            .map(|zone| named[zone].to_vec())
+                            .expect("a named card is offered");
+                        GameAction::SelectCards {
+                            cards: if take { picks } else { Vec::new() },
+                        }
+                    }
+                    WaitingFor::OptionalEffectChoice { .. } => {
+                        GameAction::DecideOptionalEffect { accept: true }
+                    }
+                    WaitingFor::ChooseOneOfBranch { branches, .. } => {
+                        assert_eq!(branches.len(), 7);
+                        let Effect::SearchLibrary { source_zones, .. } = &*branches[branch].effect
+                        else {
+                            panic!("{:?}", branches[branch].effect);
+                        };
+                        chosen = source_zones.clone();
+                        GameAction::ChooseBranch { index: branch }
+                    }
+                    WaitingFor::Priority { .. } if offered.is_some() => break,
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    other => panic!("unexpected prompt: {}", other.variant_name()),
+                };
+                let result = runner.act(action).expect("the search goes on");
+                shuffles += result
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event,
+                            GameEvent::PlayerPerformedAction {
+                                player_id: P0,
+                                action: PlayerActionKind::ShuffledLibrary,
+                                ..
+                            }
+                        )
+                    })
+                    .count();
+            }
+
+            let offered = offered.expect("the search was made");
+            let mut expected: Vec<ObjectId> = zones
+                .iter()
+                .zip(&named)
+                .filter(|(zone, _)| chosen.contains(zone))
+                .flat_map(|(_, cards)| *cards)
+                .collect();
+            expected.sort();
+            let mut cards = offered.clone();
+            cards.sort();
+            assert_eq!(cards, expected, "only named cards in {chosen:?}");
+            assert_eq!(
+                shuffles,
+                usize::from(chosen.contains(&Zone::Library)),
+                "{chosen:?}, take {take}"
+            );
+            let entered = named
+                .iter()
+                .flatten()
+                .filter(|id| runner.state().objects[id].zone == Zone::Battlefield)
+                .count();
+            assert_eq!(entered, if take { 2 } else { 0 }, "{chosen:?}");
+            if take {
+                searched.push(chosen);
+            }
+        }
+    }
+    // Each branch is a different set of the three zones.
+    searched.sort_by_key(|zones| format!("{zones:?}"));
+    searched.dedup();
+    assert_eq!(searched.len(), 7);
 }
 
 const JOURNEY_FOR_THE_ELIXIR: &str = "Search your library and graveyard for a basic land card and a card named Jiang Yanggu, reveal them, put them into your hand, then shuffle.";
