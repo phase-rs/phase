@@ -334,6 +334,8 @@
     "assignedBadge": "已分配",
     "attackAll": "全部攻击",
     "attackWith_one": "以{{count}}个生物攻击<name/>",
+    "attackWith_few": "以{{count}}个生物攻击<name/>",
+    "attackWith_many": "以{{count}}个生物攻击<name/>",
     "attackWith_other": "以{{count}}个生物攻击<name/>",
     "attackersColumn": "攻击者",
     "battleTarget": "{{name}}（战役）",
