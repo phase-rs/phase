@@ -10097,9 +10097,8 @@ fn parse_dig_destination_tail(input: &str) -> Option<(Option<Zone>, bool, bool)>
 /// counter on it"). Scoped to the post-battlefield tail of THIS sentence so
 /// a filter-side "with a +1/+1 counter" ("put a creature with a +1/+1 counter
 /// from among them onto the battlefield") is never misread as an entry
-/// counter. The reader does not check the caller's destination: the search
-/// caller reads it only for a battlefield destination, and the resolver applies
-/// entry counters on battlefield entry only.
+/// counter. The search caller reads this tail only for a battlefield
+/// destination.
 /// Returns empty when there is no counter tail.
 fn parse_battlefield_put_entry_counters(lower: &str) -> Vec<(CounterType, QuantityExpr)> {
     // Mirror `parse_dig_destination_tail`'s battlefield arms: both "onto the
