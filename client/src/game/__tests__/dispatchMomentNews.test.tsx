@@ -60,8 +60,33 @@ it("announces both changed holders once, using the viewer's assigned seat", () =
   expect(spoken(status, "You have the initiative.")).toBe(initiative);
 
   commit(board.onTurn(3).build({ monarch: 0, initiative: 0 }));
+  expect(status).toHaveAttribute("aria-atomic", "false");
+  expect(spoken(status, "Sam (Seat 1) is now the monarch.")).toBe(monarch);
   expect(initiative).not.toBeInTheDocument();
-  spoken(status, "Sam (Seat 1) has the initiative.");
+  const newInitiative = spoken(status, "Sam (Seat 1) has the initiative.");
+  expect(newInitiative).not.toBe(initiative);
+  expect(Array.from(status.children)).toEqual([monarch, newInitiative]);
+});
+
+it("renders only the latest holder when designation changes are batched", () => {
+  commit(board.build());
+  const status = renderNews();
+  const observer = new MutationObserver(() => {});
+  observer.observe(status, { childList: true, subtree: true, characterData: true, characterDataOldValue: true });
+
+  act(() => {
+    expect(useGameStore.getState().commitEngineSnapshot(snapshot(board.build({ monarch: 1 })))).toBe(true);
+    expect(useGameStore.getState().commitEngineSnapshot(snapshot(board.build({ monarch: 2 })))).toBe(true);
+    expect(status).toBeEmptyDOMElement();
+  });
+
+  const mutations = observer.takeRecords();
+  observer.disconnect();
+  expect(status).toHaveTextContent(/^Lin \(Seat 3\) is now the monarch\.$/);
+  const line = spoken(status, "Lin (Seat 3) is now the monarch.");
+  expect(Array.from(status.children)).toEqual([line]);
+  expect(mutations.flatMap((mutation) => Array.from(mutation.addedNodes))).toEqual([line]);
+  expect(mutations.some((mutation) => mutation.type === "characterData")).toBe(false);
 });
 
 it("is silent on the first board and on the first board of another game", () => {
