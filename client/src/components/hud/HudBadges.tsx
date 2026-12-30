@@ -321,12 +321,12 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
       if (event.key === "Escape") setPinned(false);
     };
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown);
+    if (mode !== "inline") window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [pinned]);
+  }, [mode, pinned]);
 
   const open = hoverOpen || pinned;
   useEffect(() => {
@@ -384,7 +384,7 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
         <BadgeExplanation text={[tooltip, t("badges.dungeonRoomTooltip", labelArgs), room.room.text].filter(Boolean).join("\n")} />
       )}
       {open && chipRef.current ? (
-        <span onMouseEnter={onEnter} onMouseLeave={onLeave}>
+        <span onMouseEnter={onEnter} onMouseLeave={onLeave} onMouseDown={mode === "inline" ? (event) => event.preventDefault() : undefined}>
           <DungeonMapPopover anchorEl={chipRef.current} view={room} panelRef={panelRef} />
         </span>
       ) : null}

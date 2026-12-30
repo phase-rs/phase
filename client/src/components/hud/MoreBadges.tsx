@@ -41,14 +41,14 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
       variant="dialog"
       menuWidthPx={248}
       ownsActivationKeys
-      deferEscapeToDialogs={!!tabRef}
+      dismissOnBoardFocus={!!tabRef}
       returnFocus={tabRef ? () => document.querySelector<HTMLButtonElement>("[data-game-menu-anchor] button")?.focus() : undefined}
       matchTriggerScale
       panelLayerClassName={tabRef ? GAME_Z_LAYER.boardOverlay : undefined}
       fadeOnClose
       dismissed={dismissed}
       dismissWhenClipped={tabRef}
-      isInsidePress={tabRef ? isOwnedDungeonMap : undefined}
+      isInsidePortal={tabRef ? isOwnedDungeonMap : undefined}
       renderTrigger={({ ref, open, toggle }) => (
         <button
           ref={ref}
@@ -58,7 +58,10 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
           aria-label={count > 0 ? `${label} +${count}` : label}
           aria-expanded={open}
           onClick={(event) => { event.stopPropagation(); toggle(event); }}
-          onKeyDown={keepActivationKeysLocal}
+          onKeyDown={(event) => {
+            keepActivationKeysLocal(event);
+            if (tabRef && open && event.key === "Escape" && !event.repeat) toggle(event);
+          }}
           className={tabRef ? tabRowClass : countClass}
         >
           {tabRef ? (

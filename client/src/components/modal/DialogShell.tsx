@@ -274,8 +274,6 @@ export function DialogShell({
         ref={dialogRef}
         className={wrapperClass}
         role="dialog"
-        // The window listener owns Escape even when focus stays on the opener.
-        data-dialog-escape={isPresent && onClose ? "" : undefined}
         // Marks the focus-trapped chooser for the keyboard hook, which must
         // tell it from any other dialog (Preferences) on the page.
         data-trapped-dialog={trapFocus ? "" : undefined}

@@ -57,8 +57,8 @@ interface PopoverMenuProps {
    *  out of global game shortcuts, and keep an open menu's Escape to closing
    *  it. A `renderTrigger` element handles its own activation keys. */
   ownsActivationKeys?: boolean;
-  /** Leave Escape to a focused scope or an open dialog that handles it on window. */
-  deferEscapeToDialogs?: boolean;
+  /** Close on focus moving back to the board; handle Escape only on the trigger and panel. */
+  dismissOnBoardFocus?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
   /** Match HUD zoom / widget scale when portaling out of the trigger's tree. */
@@ -83,8 +83,8 @@ interface PopoverMenuProps {
   dismissed?: boolean;
   /** Close when the anchor moves or the trigger leaves view. */
   dismissWhenClipped?: RefObject<HTMLElement | null>;
-  /** Treat a press on an owned surface outside the panel (e.g. a nested portal) as an inside press. */
-  isInsidePress?: (target: Element, panel: HTMLElement) => boolean;
+  /** Include an owned portal in the panel's pointer and focus boundary. */
+  isInsidePortal?: (target: Element, panel: HTMLElement) => boolean;
   /** Keep the panel mounted for the stylesheet's fade (`--menu-exit-ms`) after closing.
    *  Opt-in for the docked bar's menus; by default the panel leaves at once so no copy
    *  of its live controls stays in the page. */
@@ -108,7 +108,7 @@ export function PopoverMenu({
   ariaLabel,
   variant = "menu",
   ownsActivationKeys = false,
-  deferEscapeToDialogs = false,
+  dismissOnBoardFocus = false,
   focusWhenTriggerHidden,
   menuWidthPx = 224,
   matchTriggerScale = false,
@@ -118,7 +118,7 @@ export function PopoverMenu({
   onOpenChange,
   dismissed = false,
   dismissWhenClipped,
-  isInsidePress,
+  isInsidePortal,
   fadeOnClose = false,
   returnFocus,
   children,
@@ -278,18 +278,20 @@ export function PopoverMenu({
     }
   }, [focusTrigger, open, variant]);
 
-  const isInside = useCallback((target: EventTarget | null) =>
-    target instanceof Node && Boolean(triggerRef.current?.contains(target) || menuRef.current?.contains(target)), []);
-  const acceptsEscape = useCallback((target: EventTarget | null) =>
-    !deferEscapeToDialogs || (!(target instanceof Node && isInFocusScope(target))
-      && !document.querySelector("[data-dialog-escape]:not([inert] *)")), [deferEscapeToDialogs]);
-
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
+    const isInside = (target: EventTarget | null) => {
       const panel = menuRef.current;
-      if (isInside(event.target) || (panel && event.target instanceof Element && isInsidePress?.(event.target, panel))) return;
-      close();
+      return target instanceof Node && (triggerRef.current?.contains(target) || panel?.contains(target)
+        || (panel && target instanceof Element && isInsidePortal?.(target, panel)));
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!isInside(event.target)) close();
+    };
+    const onFocusIn = ({ target }: FocusEvent) => {
+      if (!(target instanceof Element) || isInside(target) || isInFocusScope(target)
+        || target.closest('[role="dialog"]:not([data-popover-menu])')) return;
+      changeOpen(false);
     };
     const closeOnEscape = () => {
       close();
@@ -298,13 +300,13 @@ export function PopoverMenu({
     // Captured for a game menu, so Escape closes it before the table can read it
     // as cancelling an auto-pass or a cast. Tab is left to bubble.
     const onEscapeFirst = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !acceptsEscape(event.target)) return;
+      if (event.key !== "Escape") return;
       event.stopPropagation();
       closeOnEscape();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        if (acceptsEscape(event.target)) closeOnEscape();
+        closeOnEscape();
         return;
       }
       if (event.key !== "Tab" || event.defaultPrevented || variant !== "menu" || advancingRef.current) return;
@@ -337,18 +339,22 @@ export function PopoverMenu({
       if (!onward.defaultPrevented) tabbableAfter(trigger)?.focus();
     };
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown);
-    if (ownsActivationKeys) window.addEventListener("keydown", onEscapeFirst, true);
+    if (dismissOnBoardFocus) window.addEventListener("focusin", onFocusIn);
+    else {
+      window.addEventListener("keydown", onKeyDown);
+      if (ownsActivationKeys) window.addEventListener("keydown", onEscapeFirst, true);
+    }
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keydown", onEscapeFirst, true);
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, acceptsEscape, close, focusTrigger, isInside, isInsidePress, ownsActivationKeys, position, variant]);
+  }, [open, changeOpen, close, dismissOnBoardFocus, focusTrigger, isInsidePortal, ownsActivationKeys, position, variant]);
 
   useEffect(() => {
     const anchor = dismissWhenClipped?.current;
@@ -444,11 +450,10 @@ export function PopoverMenu({
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={variant === "dialog" ? (event) => {
-              const escape = event.key === "Escape";
-              if (escape && !acceptsEscape(event.target)) return;
+              if (dismissOnBoardFocus && event.key === "?") return;
               // Keep dialog controls' native defaults without invoking game shortcuts.
               event.stopPropagation();
-              if (escape) close();
+              if (event.key === "Escape" && !(dismissOnBoardFocus && event.repeat)) close();
             } : ownsActivationKeys ? keepActivationKeys : undefined}
             style={{
               top: style.top,

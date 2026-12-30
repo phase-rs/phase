@@ -483,20 +483,13 @@ test.describe("phone 390x844, 4 players", () => {
       await expect(map).toBeVisible();
       expect(cancellations()).toBe(0);
 
-      // Tabbing back to the board leaves the list, not the cast, first in line for Escape.
       await list.focus();
       await page.keyboard.press("Shift+Tab");
-      await expect(page.locator("body :focus")).toHaveCount(1);
-      await expect(list).not.toBeFocused();
-      await expect(row).not.toBeFocused();
-      await expect(list).toBeVisible();
-      await page.keyboard.press("Escape");
       await expect(list).toHaveCount(0);
       await expect(map).toHaveCount(0);
+      await expect(page.locator("body :focus")).toHaveCount(1);
+      await expect(row).not.toBeFocused();
       expect(cancellations()).toBe(0);
-
-      // Once the list is closed, a fresh Escape on the board can cancel the cast.
-      await page.locator("[data-game-board-column]").focus();
       await page.keyboard.press("Escape");
       await expect.poll(cancellations).toBe(1);
     });
@@ -607,6 +600,35 @@ test.describe("phone 390x844, 4 players", () => {
       await expect(list).toBeVisible();
     });
 
+    test("Help returns to the list; another badge row or Priority control replaces it", async ({ page }) => {
+      await openSave(page, JSON.stringify(crowdedState(seats, 9)));
+      const rows = page.getByTestId("tab-more-badges");
+      const list = page.getByRole("dialog", { name: /^More badges for / });
+      await rows.first().press("Enter");
+      await expect(list).toBeFocused();
+      await page.keyboard.press("?");
+      await expect(page.getByPlaceholder("Search help or shortcuts")).toBeFocused();
+      await page.keyboard.down("Escape");
+      await expect(list).toBeFocused();
+      await page.keyboard.down("Escape");
+      await page.keyboard.up("Escape");
+      await expect(list).toBeFocused();
+
+      await rows.nth(1).press("Enter");
+      await expect(rows.first()).toHaveAttribute("aria-expanded", "false");
+      await expect(list).toBeFocused();
+      const mode = page.getByTestId("bar-mode-chip").filter({ visible: true });
+      await mode.focus();
+      await expect(list).toHaveCount(0);
+      await expect(mode).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      const menu = page.getByRole("menu", { name: "Priority control" });
+      await expect(menu).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      await expect(mode).toBeFocused();
+    });
+
     test("the badge row hangs below the tab and opens all badges", async ({ page }) => {
       const boardTop = async () => (await page.getByTestId("player-area-1").boundingBox())!.y;
 
@@ -684,22 +706,23 @@ test.describe("phone 390x844, 4 players", () => {
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
 
-      await tapRow(page, row);
-      await expect(dialog).toBeVisible();
-      const seat = await tab.getAttribute("data-player-hud");
-      const aura = tab.getByTestId(`opponent-aura-badge-${seat}`);
+      await row.press("Enter");
+      await expect(dialog).toBeFocused();
+      await row.press("Escape");
+      await expect(dialog).toHaveCount(0);
+
+      await row.press("Enter");
+      await expect(dialog).toBeFocused();
+      const aura = tab.getByTestId(`opponent-aura-badge-${await tab.getAttribute("data-player-hud")}`);
       await aura.focus();
+      await expect(dialog).toHaveCount(0);
       await expect(aura).toBeFocused();
       await page.keyboard.press("Enter");
       const picker = page.getByRole("dialog").filter({ hasText: "Enchantments on Player" });
       await expect(picker).toBeVisible();
-      await expect(dialog).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(picker).toHaveCount(0);
-      await expect(dialog).toBeVisible();
-      await expect(row).not.toBeFocused();
-      await row.press("Escape");
-      await expect(dialog).toHaveCount(0);
+      await expect(aura).toBeFocused();
 
       await tapRow(page, row);
       await expect(dialog).toBeFocused();

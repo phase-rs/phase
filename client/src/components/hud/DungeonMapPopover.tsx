@@ -98,7 +98,6 @@ export function DungeonMapPopover({ anchorEl, view, panelRef, announceAllRooms }
     <div
       ref={panelRef}
       data-dungeon-map-for={anchorEl.id || undefined}
-      onMouseDown={(event) => event.preventDefault()}
       className="fixed z-[130]"
       style={{ left: pos.left, top: pos.top, transform }}
       role="dialog"
