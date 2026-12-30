@@ -1049,6 +1049,61 @@ fn slinger_reversal_when_the_source_leaves_owing_its_tap() {
     }
 }
 
+// CR 701.21a + CR 734.1: the Angel can take the counter, but A can't sacrifice
+// Spiral once it is back under C's control.
+#[test]
+fn spiral_reversal_when_its_control_goes_back_to_its_owner() {
+    const P2: PlayerId = PlayerId(2);
+    let mut s = GameScenario::new_n_player(3, 689);
+    s.at_phase(Phase::PreCombatMain);
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 2],
+    );
+    let angel = s.add_real_card(P0, "Serra Angel", Zone::Battlefield, db());
+    let spiral = s.add_real_card(P2, "Spiral into Solitude", Zone::Battlefield, db());
+    let theirs = s.add_real_card(P1, "Steal Enchantment", Zone::Battlefield, db());
+    let ours = s.add_real_card(P0, "Steal Enchantment", Zone::Hand, db());
+    let lands = [0; 2].map(|_| s.add_real_card(P0, "Plains", Zone::Battlefield, db()));
+    let mut r = s.build();
+    evaluate_layers(r.state_mut());
+    assert_eq!(r.state().objects[&spiral].controller, P1);
+    cast_offered(&mut r, ours);
+    if matches!(
+        r.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, .. }
+    ) {
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(theirs)),
+        })
+        .unwrap();
+    }
+    finish(&mut r);
+    assert_eq!(
+        r.state().objects[&ours].attached_to,
+        Some(AttachTarget::Object(theirs))
+    );
+    assert_eq!(r.state().objects[&spiral].controller, P0);
+    r.act(activation(&r, spiral, 0).expect("offer Spiral"))
+        .unwrap();
+    assert_eq!(assert_blight(&r, angel, 1), &[angel]);
+    assert!(lands.iter().all(|id| r.state().objects[id].tapped));
+    r.act(GameAction::Concede { player_id: P1 }).unwrap();
+    let state = r.state();
+    assert!(state.players[1].is_eliminated);
+    let aura = &state.objects[&spiral];
+    assert_eq!((aura.zone, aura.controller), (Zone::Battlefield, P2));
+    assert_eq!(aura.attached_to, Some(AttachTarget::Object(angel)));
+    assert_eq!(state.objects[&ours].zone, Zone::Graveyard);
+    assert!(state.objects[&angel].counters(Reader::Outside).is_empty());
+    assert!(lands.iter().all(|id| !state.objects[id].tapped));
+    assert!(state.stack.is_empty() && state.pending_cast.is_none());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
 // CR 601.2g + CR 601.2h: a source tapped for mana can't also pay its {T}, so
 // the payment is refused while the activation can still be cancelled.
 #[test]

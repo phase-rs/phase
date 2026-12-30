@@ -2198,7 +2198,14 @@ fn pay_ability_cost_inner(
                 // its caster) share one authority; either fails payment.
                 // CR 118.3: the general bar was evaluated by
                 // object_cant_be_sacrificed_by; only the CantPayCost half runs here.
-                if super::static_abilities::player_cant_pay_sacrifice_cost(state, player, source_id)
+                // CR 701.21a: control may have changed since the announcement.
+                if state
+                    .objects
+                    .get(&source_id)
+                    .is_some_and(|source| source.controller != player)
+                    || super::static_abilities::player_cant_pay_sacrifice_cost(
+                        state, player, source_id,
+                    )
                     || super::static_abilities::object_cant_be_sacrificed_by(
                         state, player, source_id,
                     )
