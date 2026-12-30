@@ -35187,7 +35187,8 @@ impl TargetFilter {
     }
 
     /// CR 303.4b + CR 301.5a: [`Self::contains_source_attachment_host`] for one kind of
-    /// attachment: "enchanted X" for an Aura, "equipped X" for an Equipment.
+    /// attachment: "enchanted X" for an Aura, "equipped X" for an Equipment. Lists every
+    /// variant, so a new one does not compile until it is classified here.
     pub fn contains_attachment_host_of(&self, kind: &AttachmentKind) -> bool {
         match self {
             TargetFilter::Typed(TypedFilter { properties, .. }) => {
@@ -35196,7 +35197,72 @@ impl TargetFilter {
             TargetFilter::And { filters } => filters
                 .iter()
                 .any(|leg| leg.contains_attachment_host_of(kind)),
-            _ => false,
+            // Only a conjunction restricts the whole filter to the host. A disjunction is
+            // not read, even when every branch names a host (unlike the engine's
+            // `affected_filter_requires_attachment_relation`), and a negation excludes it.
+            TargetFilter::Or { .. } | TargetFilter::Not { .. } => false,
+            // Not read either: a filter nested in one of these (`TrackedSetFiltered`,
+            // `ChosenDamageSource`, `PlayerMatching`) narrows a set, a choice or a
+            // player. `AttachedTo` is the host by direct reference, not by quality.
+            TargetFilter::None
+            | TargetFilter::Any
+            | TargetFilter::Player
+            | TargetFilter::Controller
+            | TargetFilter::SourceController
+            | TargetFilter::Opponent
+            | TargetFilter::SelfRef
+            | TargetFilter::SourceOrPaired
+            | TargetFilter::StackAbility { .. }
+            | TargetFilter::StackSpell
+            | TargetFilter::SpecificObject { .. }
+            | TargetFilter::SpecificPlayer { .. }
+            | TargetFilter::PlayerWhoChoseLabel { .. }
+            | TargetFilter::PlayerMatching { .. }
+            | TargetFilter::Neighbor { .. }
+            | TargetFilter::ScopedPlayer
+            | TargetFilter::AttachedTo
+            | TargetFilter::LastCreated
+            | TargetFilter::LastRevealed
+            | TargetFilter::LastZoneChanged
+            | TargetFilter::CostPaidObject
+            | TargetFilter::AmassedArmy
+            | TargetFilter::ChosenCard
+            | TargetFilter::TrackedSet { .. }
+            | TargetFilter::ChoiceResult
+            | TargetFilter::ChoiceAssignment { .. }
+            | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ExiledBySource
+            | TargetFilter::ExiledCardByIndex { .. }
+            | TargetFilter::TriggeringSpellController
+            | TargetFilter::TriggeringSpellOwner
+            | TargetFilter::TriggeringSourceController
+            | TargetFilter::EventTargetController
+            | TargetFilter::TriggeringPlayer
+            | TargetFilter::TriggeringSource
+            | TargetFilter::CastingSpell
+            | TargetFilter::EventTarget
+            | TargetFilter::ParentTarget
+            | TargetFilter::ParentTargetSlot { .. }
+            | TargetFilter::DeclaredPlayer { .. }
+            | TargetFilter::ParentTargetController
+            | TargetFilter::ParentTargetOwner
+            | TargetFilter::SourceChosenPlayer
+            | TargetFilter::OriginalController
+            | TargetFilter::OriginalSource
+            | TargetFilter::PostReplacementSourceController
+            | TargetFilter::PostReplacementDamageSource
+            | TargetFilter::PostReplacementDamageTarget
+            | TargetFilter::PostReplacementDamageTargetOwner
+            | TargetFilter::ControllerAndControlledPermanents { .. }
+            | TargetFilter::DefendingPlayer { .. }
+            | TargetFilter::AttackedPlayerOrPlaneswalker
+            | TargetFilter::HasChosenName
+            | TargetFilter::ChosenDamageSource { .. }
+            | TargetFilter::Named { .. }
+            | TargetFilter::Owner
+            | TargetFilter::GrantingObject { .. }
+            | TargetFilter::AffectedObjectOwner
+            | TargetFilter::AllPlayers => false,
         }
     }
 
