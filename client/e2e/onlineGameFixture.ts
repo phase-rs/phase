@@ -57,7 +57,6 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   let stateRevision = 1;
   const sockets: WebSocketRoute[] = [];
   const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
-  const takebackResponses: boolean[] = [];
   const passes: string[] = [];
   const passTurns: string[] = [];
   let passOffer = 0;
@@ -118,7 +117,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
     socket.onMessage(async (raw) => {
       const message = JSON.parse(String(raw)) as {
         type?: string;
-        data?: { game_code?: string; action?: GameAction; approve?: boolean; submission?: ReturnType<typeof passTurnSubmission> };
+        data?: { game_code?: string; action?: GameAction; submission?: ReturnType<typeof passTurnSubmission> };
       };
       if (message.type === "JoinGameWithPassword") {
         // The join setup frame: ws-adapter.ts:2274-2283.
@@ -161,8 +160,6 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
           type: "StateUpdate",
           data: { state_revision: stateRevision, state: shown(), events: [], full_key: fullKey, ...(theirs() ? { legal_actions: [] } : offered), ...projection() },
         }));
-      } else if (message.type === "RespondTakeback" && typeof message.data?.approve === "boolean") {
-        takebackResponses.push(message.data.approve);
       } else if (message.type === "Reconnect") {
         expect(message.data).toMatchObject({ game_code: "GAME01", player_token: playerToken, full_key: fullKey });
         if (resume) {
@@ -195,5 +192,5 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   await page.goto(
     `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=${playerCount}`,
   );
-  return { sockets, actions, passes, passTurns, deliver, takebackResponses };
+  return { sockets, actions, passes, passTurns, deliver };
 }

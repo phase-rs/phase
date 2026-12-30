@@ -11,7 +11,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { isInFocusScope } from "../ui/FocusScope.tsx";
 import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 
 /** The element Tab reaches after `anchor` in the page's tab order, outside any open menu. */
@@ -57,8 +56,6 @@ interface PopoverMenuProps {
    *  out of global game shortcuts, and keep an open menu's Escape to closing
    *  it. A `renderTrigger` element handles its own activation keys. */
   ownsActivationKeys?: boolean;
-  /** Close on focus moving back to the board; handle Escape only on the trigger and panel. */
-  dismissOnBoardFocus?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
   /** Match HUD zoom / widget scale when portaling out of the trigger's tree. */
@@ -83,7 +80,7 @@ interface PopoverMenuProps {
   dismissed?: boolean;
   /** Close when the anchor moves or the trigger leaves view. */
   dismissWhenClipped?: RefObject<HTMLElement | null>;
-  /** Include an owned portal in the panel's pointer and focus boundary. */
+  /** Count presses in an owned portal as inside the panel. */
   isInsidePortal?: (target: Element, panel: HTMLElement) => boolean;
   /** Keep the panel mounted for the stylesheet's fade (`--menu-exit-ms`) after closing.
    *  Opt-in for the docked bar's menus; by default the panel leaves at once so no copy
@@ -108,7 +105,6 @@ export function PopoverMenu({
   ariaLabel,
   variant = "menu",
   ownsActivationKeys = false,
-  dismissOnBoardFocus = false,
   focusWhenTriggerHidden,
   menuWidthPx = 224,
   matchTriggerScale = false,
@@ -280,18 +276,12 @@ export function PopoverMenu({
 
   useEffect(() => {
     if (!open) return;
-    const isInside = (target: EventTarget | null) => {
-      const panel = menuRef.current;
-      return target instanceof Node && (triggerRef.current?.contains(target) || panel?.contains(target)
-        || (panel && target instanceof Element && isInsidePortal?.(target, panel)));
-    };
     const onPointerDown = (event: PointerEvent) => {
-      if (!isInside(event.target)) close();
-    };
-    const onFocusIn = ({ target }: FocusEvent) => {
-      if (!(target instanceof Element) || isInside(target) || isInFocusScope(target)
-        || target.closest('[role="dialog"]:not([data-popover-menu])')) return;
-      changeOpen(false);
+      const target = event.target as Node;
+      const panel = menuRef.current;
+      if (triggerRef.current?.contains(target) || panel?.contains(target)) return;
+      if (panel && target instanceof Element && isInsidePortal?.(target, panel)) return;
+      close();
     };
     const closeOnEscape = () => {
       close();
@@ -339,39 +329,32 @@ export function PopoverMenu({
       if (!onward.defaultPrevented) tabbableAfter(trigger)?.focus();
     };
     window.addEventListener("pointerdown", onPointerDown, true);
-    if (dismissOnBoardFocus) window.addEventListener("focusin", onFocusIn);
-    else {
-      window.addEventListener("keydown", onKeyDown);
-      if (ownsActivationKeys) window.addEventListener("keydown", onEscapeFirst, true);
-    }
+    window.addEventListener("keydown", onKeyDown);
+    if (ownsActivationKeys) window.addEventListener("keydown", onEscapeFirst, true);
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keydown", onEscapeFirst, true);
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, changeOpen, close, dismissOnBoardFocus, focusTrigger, isInsidePortal, ownsActivationKeys, position, variant]);
+  }, [open, close, focusTrigger, isInsidePortal, ownsActivationKeys, position, variant]);
 
   useEffect(() => {
     const anchor = dismissWhenClipped?.current;
     const trigger = triggerRef.current;
     if (!open || !anchor || !trigger || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => !entry.isIntersecting)) changeOpen(false);
+      if (entries.some((entry) => !entry.isIntersecting)) close();
     });
     observer.observe(trigger);
     // A seat can move without crossing an intersection threshold.
     const start = anchor.getBoundingClientRect();
     const check = () => {
       const box = anchor.getBoundingClientRect();
-      if (box.x !== start.x || box.y !== start.y) {
-        changeOpen(false);
-        return;
-      }
+      if (box.x !== start.x || box.y !== start.y) return close();
       frame = requestAnimationFrame(check);
     };
     let frame = requestAnimationFrame(check);
@@ -379,7 +362,7 @@ export function PopoverMenu({
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [changeOpen, dismissWhenClipped, open]);
+  }, [close, dismissWhenClipped, open]);
 
   // Observed sizes are delivered after layout settles, so an arrangement that
   // hides the trigger only in passing does not close the panel.
@@ -450,10 +433,9 @@ export function PopoverMenu({
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={variant === "dialog" ? (event) => {
-              if (dismissOnBoardFocus && event.key === "?") return;
               // Keep dialog controls' native defaults without invoking game shortcuts.
               event.stopPropagation();
-              if (event.key === "Escape" && !(dismissOnBoardFocus && event.repeat)) close();
+              if (event.key === "Escape") close();
             } : ownsActivationKeys ? keepActivationKeys : undefined}
             style={{
               top: style.top,

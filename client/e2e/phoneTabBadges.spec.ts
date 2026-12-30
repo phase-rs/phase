@@ -270,26 +270,6 @@ test.describe("short landscape phone", () => {
     await expect(button).toHaveAttribute("aria-expanded", "false");
   });
 
-  test("Escape declines an arriving takeback without dismissing the open badge list", async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    const { sockets, takebackResponses } = await openOnlineFixture(page, crowdedState(4, 9), {
-      database, playerCount: 4, preferences: { multiplayerBoardLayout: "focused" },
-    });
-    const tab = await onScreenTab(page);
-    const row = tab.locator("..").getByTestId("tab-more-badges");
-    const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
-    await tapRow(page, row);
-    await expect(list).toBeFocused();
-
-    const decline = requestTakeback(page, sockets[0], [0, 2, 3]);
-    await expect(decline).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect.poll(() => takebackResponses).toEqual([false]);
-    await expect(decline).toBeHidden();
-    await expect(list).toBeVisible();
-    await expect(row).not.toBeFocused();
-  });
-
   test("an arriving prompt takes taps where it overlaps the open badge list", async ({ page }) => {
     const state = crowdedState(4, 9);
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -425,71 +405,37 @@ test.describe("phone 390x844, 4 players", () => {
       await expectInside(capped.getByText("99+", { exact: true }), capped, true);
     });
 
-    test("clicking Dungeon artwork leaves Escape with the badge list or the focused prompt", async ({ page }) => {
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      const state = { ...sceneState("target", seats), derived: dungeonState(seats).derived };
-      const artPath = "/test-dungeon-map.svg";
-      const oracleId = "d2ea2605-0ca0-4782-851d-e706bd0114e4";
-      await page.route(`**${artPath}`, (route) => route.fulfill({
-        contentType: "image/svg+xml",
-        body: '<svg xmlns="http://www.w3.org/2000/svg" width="340" height="474"><rect width="340" height="474" fill="purple"/></svg>',
-      }));
-      const { actions, sockets, takebackResponses } = await openOnlineFixture(page, state, {
+    test("Escape closes the badge list before cancelling a cast, even with focus outside", async ({ page }) => {
+      const state = { ...sceneState("target", seats), initiative: 1 };
+      const { actions, deliver } = await openOnlineFixture(page, { ...state, derived: dungeonState(seats).derived }, {
         database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
         legalActions: [{ type: "CancelCast" }],
-        images: {
-          [oracleId]: {
-            oracle_id: oracleId, name: "Tomb of Annihilation", mana_cost: "", cmc: 0, type_line: "Dungeon",
-            face_names: ["tomb of annihilation"], faces: [{ normal: artPath }], colors: [], color_identity: [], keywords: [],
-          },
-        },
       });
-      await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
-      const tab = await onScreenTab(page);
+      const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+      const tab = page.locator('[data-opponent-strip] button[data-player-hud="1"]');
       const row = tab.locator("..").getByTestId("tab-more-badges");
       const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
-      const dungeonName = /^Venturing in Tomb of Annihilation, /;
-      const map = page.getByRole("dialog", { name: dungeonName });
-      const chip = list.getByRole("button", { name: dungeonName });
-      const artwork = map.getByRole("img", { name: "Tomb of Annihilation" });
-      const pinMap = async () => {
-        await tapRow(page, row);
-        await chip.tap();
-        await expect(artwork).toBeVisible();
-      };
       const cancellations = () => actions.filter(({ action }) => action.type === "CancelCast").length;
-
-      await pinMap();
-      await chip.focus();
-      await expect(chip).toBeFocused();
-      await artwork.click();
-      await expect(chip).toBeFocused();
-      await expect(list).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(list).toHaveCount(0);
-      await expect(map).toHaveCount(0);
-      await expect(row).toBeFocused();
-      expect(cancellations()).toBe(0);
-
-      await pinMap();
-      const decline = requestTakeback(page, sockets[0], [0, 2, 3]);
-      await expect(decline).toBeFocused();
-      await artwork.click();
-      await expect(decline).toBeFocused();
-      await page.keyboard.press("Escape");
-      await expect.poll(() => takebackResponses).toEqual([false]);
-      await expect(decline).toBeHidden();
-      await expect(list).toBeVisible();
-      await expect(map).toBeVisible();
-      expect(cancellations()).toBe(0);
-
-      await list.focus();
-      await page.keyboard.press("Shift+Tab");
-      await expect(list).toHaveCount(0);
-      await expect(map).toHaveCount(0);
-      await expect(page.locator("body :focus")).toHaveCount(1);
-      await expect(row).not.toBeFocused();
-      expect(cancellations()).toBe(0);
+      for (const focus of ["list", "target", "finished dungeon"]) {
+        await row.press("Enter");
+        await expect(list).toBeFocused();
+        if (focus === "target") {
+          await cancel.focus();
+          await expect(cancel).toBeFocused();
+        } else if (focus === "finished dungeon") {
+          const chip = list.getByRole("button", { name: /^Venturing in Tomb of Annihilation/ });
+          await chip.focus();
+          await expect(chip).toBeFocused();
+          deliver(state, []);
+          await expect(chip).toHaveCount(0);
+        }
+        await expect(list).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(list).toHaveCount(0);
+        await expect(row).toBeFocused();
+        expect(cancellations()).toBe(0);
+      }
+      await cancel.focus();
       await page.keyboard.press("Escape");
       await expect.poll(cancellations).toBe(1);
     });
@@ -600,33 +546,16 @@ test.describe("phone 390x844, 4 players", () => {
       await expect(list).toBeVisible();
     });
 
-    test("Help returns to the list; another badge row or Priority control replaces it", async ({ page }) => {
+    test("rotation closes the badge list and returns focus to its visible row", async ({ page }) => {
       await openSave(page, JSON.stringify(crowdedState(seats, 9)));
-      const rows = page.getByTestId("tab-more-badges");
+      const row = page.getByTestId("tab-more-badges").nth(1);
       const list = page.getByRole("dialog", { name: /^More badges for / });
-      await rows.first().press("Enter");
+      await row.press("Enter");
       await expect(list).toBeFocused();
-      await page.keyboard.press("?");
-      await expect(page.getByPlaceholder("Search help or shortcuts")).toBeFocused();
-      await page.keyboard.down("Escape");
-      await expect(list).toBeFocused();
-      await page.keyboard.down("Escape");
-      await page.keyboard.up("Escape");
-      await expect(list).toBeFocused();
-
-      await rows.nth(1).press("Enter");
-      await expect(rows.first()).toHaveAttribute("aria-expanded", "false");
-      await expect(list).toBeFocused();
-      const mode = page.getByTestId("bar-mode-chip").filter({ visible: true });
-      await mode.focus();
+      await page.setViewportSize({ width: height, height: width });
       await expect(list).toHaveCount(0);
-      await expect(mode).toBeFocused();
-      await page.keyboard.press("ArrowDown");
-      const menu = page.getByRole("menu", { name: "Priority control" });
-      await expect(menu).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(menu).toHaveCount(0);
-      await expect(mode).toBeFocused();
+      await expect(row).toBeInViewport({ ratio: 0.99 });
+      await expect(row).toBeFocused();
     });
 
     test("the badge row hangs below the tab and opens all badges", async ({ page }) => {
@@ -706,18 +635,8 @@ test.describe("phone 390x844, 4 players", () => {
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
 
-      await row.press("Enter");
-      await expect(dialog).toBeFocused();
-      await row.press("Escape");
-      await expect(dialog).toHaveCount(0);
-
-      await row.press("Enter");
-      await expect(dialog).toBeFocused();
       const aura = tab.getByTestId(`opponent-aura-badge-${await tab.getAttribute("data-player-hud")}`);
-      await aura.focus();
-      await expect(dialog).toHaveCount(0);
-      await expect(aura).toBeFocused();
-      await page.keyboard.press("Enter");
+      await aura.press("Enter");
       const picker = page.getByRole("dialog").filter({ hasText: "Enchantments on Player" });
       await expect(picker).toBeVisible();
       await page.keyboard.press("Escape");
