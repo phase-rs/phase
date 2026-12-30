@@ -11431,7 +11431,7 @@ where
 /// Opponent aggregates exclude teammates but retain departed opponents;
 /// all-player aggregates retain departed players too. Single-player scopes
 /// delegate to `resolve_per_player_scalar`. The player-count twin (life changes and
-/// last-turn spell casts, CR 800.4i) is `player_filter_reads_life_history`.
+/// spell casts, CR 800.4i) is `player_filter_reads_life_history`.
 fn resolve_per_player_history_scalar<F>(
     state: &GameState,
     scope: &PlayerScope,
@@ -11500,19 +11500,17 @@ fn player_filter_reads_life_history(filter: &PlayerFilter) -> bool {
         //
         // CR 800.4i: "If an effect requires information from the game about
         // actions players have taken, the effect can find actions that were
-        // taken by a player who has left the game." A spell cast last turn is
-        // such an action ("a player cast two or more spells last turn", Gatstaf
-        // Howler), so the last-turn spell attr joins the life-change attrs.
+        // taken by a player who has left the game." Casting a spell is such an
+        // action ("a player cast two or more spells last turn", Gatstaf Howler;
+        // "an opponent cast three or more spells this turn", Mindbreak Trap), so
+        // the spell attr joins the life-change attrs.
         PlayerFilter::PlayerAttribute { attr, .. } => matches!(
             attr.as_ref(),
             QuantityRef::LifeLost { .. }
                 | QuantityRef::LifeGained {
                     basis: LifeGainBasis::ThisTurn(_)
                 }
-                | QuantityRef::SpellsCast {
-                    window: TurnWindow::LastTurn,
-                    ..
-                }
+                | QuantityRef::SpellsCast { .. }
         ),
         _ => false,
     }

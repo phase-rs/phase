@@ -12805,10 +12805,10 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
 }
 
 /// Coverage for the windowed history families read by
-/// `effects::candidate_player_scalar`. Both life-loss windows are readable.
-/// A this-turn spell attr, a filtered last-turn spell attr, `CardsCycled`, and
-/// `DamageDealtThisTurn` (both windows) fail closed in that reader and must
-/// remain `Unhandled`. Other attrs are unchanged.
+/// `effects::candidate_player_scalar_with_state`. Life loss and an unfiltered
+/// spell count are readable over both windows. A filtered spell count,
+/// `CardsCycled`, and `DamageDealtThisTurn` (both windows) fail closed in that
+/// reader and must remain `Unhandled`. Other attrs are unchanged.
 fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
     use FeatureSupport::*;
     match attr {
@@ -28527,9 +28527,10 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     }
 
     /// C5 (D3): Check coverage at both the top-level quantity and nested
-    /// candidate attr positions. The candidate reader supports both life-loss
-    /// windows, but only the unfiltered last-turn spell count. The unmodified
-    /// Howler face is the positive control for the substituted conditions.
+    /// candidate attr positions. The candidate reader supports life loss and an
+    /// unfiltered spell count over both windows, but no filtered spell count. The
+    /// unmodified Howler face is the positive control for the substituted
+    /// conditions.
     #[test]
     fn windowed_history_coverage_distinguishes_supported_payloads() {
         let supported_with = |condition: TriggerCondition| {
@@ -28544,8 +28545,13 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 window,
             })
         };
-        assert!(supported_with(spell_attr(None, TurnWindow::LastTurn)));
         for window in [TurnWindow::ThisTurn, TurnWindow::LastTurn] {
+            assert!(supported_with(spell_attr(None, window)));
+            // Nested attr the per-candidate reader fails closed on.
+            assert!(!supported_with(spell_attr(
+                Some(TargetFilter::Typed(TypedFilter::creature())),
+                window
+            )));
             assert!(supported_with(existential_over_attr(
                 QuantityRef::LifeLost {
                     player: PlayerScope::ScopedPlayer,
@@ -28563,12 +28569,6 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 rhs: QuantityExpr::Fixed { value: 1 },
             }));
         }
-        // Nested attrs the per-candidate reader fails closed on.
-        assert!(!supported_with(spell_attr(
-            Some(TargetFilter::Typed(TypedFilter::creature())),
-            TurnWindow::LastTurn
-        )));
-        assert!(!supported_with(spell_attr(None, TurnWindow::ThisTurn)));
         // Top-level filtered last-turn spell count: no per-spell data survives.
         assert!(!supported_with(TriggerCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {

@@ -1066,7 +1066,6 @@ face = [
   { key = "mind swords", class = "wrong_count", clauses = ["Each player exiles two cards from their hand."] },
   { key = "mind warp", class = "wrong_count", clauses = ["Look at target player's hand and choose X cards from it.", "That player discards those cards."] },
   { key = "mind whip", class = "wrong_object", clauses = ["At the beginning of the upkeep of enchanted creature's controller, that player may pay {3}.", "If they don't, this Aura deals 2 damage to that player and you tap that creature."] },
-  { key = "mindbreak trap", class = "condition_wrong", clauses = ["If an opponent cast three or more spells this turn, you may pay {0} rather than pay this spell's mana cost."] },
   { key = "mindclaw shaman", class = "dropped_qualifier", clauses = ["You may cast an instant or sorcery spell from among those cards without paying its mana cost."] },
   { key = "mindlink mech", class = "dropped_qualifier", clauses = ["Whenever this Vehicle becomes crewed for the first time each turn, until end of turn, this Vehicle becomes a copy of target nonlegendary creature that crewed it this turn, except it's 4/3, it's a Vehicle artifact in addition to its other types, and it has flying."] },
   { key = "mindshrieker", class = "wrong_object", clauses = ["This creature gets +X/+X until end of turn, where X is the milled card's mana value."] },

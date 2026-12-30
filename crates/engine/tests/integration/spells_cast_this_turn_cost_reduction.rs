@@ -5,6 +5,7 @@
 //!   cast this turn."
 //! - Delightful Discovery {4}{U}: "This spell costs {1} less to cast for each spell your opponents
 //!   have cast this turn."
+//! - Mindbreak Trap and Ertai's Scorn {1}{U}{U} ask whether one opponent cast enough spells.
 //! - Storm Entity, Veil of Summer and Because I Have Willed It read the same history when they
 //!   enter, resolve and trigger.
 //!
@@ -37,6 +38,8 @@ use crate::support::shared_card_db;
 const P2: PlayerId = PlayerId(2);
 const THRASTA: &str = "Thrasta, Tempest's Roar";
 const DISCOVERY: &str = "Delightful Discovery";
+const MINDBREAK: &str = "Mindbreak Trap";
+const SCORN: &str = "Ertai's Scorn";
 const SCHEME: &str = "Because I Have Willed It";
 
 fn db() -> &'static CardDatabase {
@@ -463,6 +466,109 @@ fn delightful_discovery_counts_a_departed_opponents_spell() {
         table.cast_shocks(P1, 1);
         table
     });
+}
+
+// ===== "If an opponent cast N or more spells this turn" =====
+
+/// How many Shocks each opponent casts before P0 responds, and whether P2 then leaves the game.
+struct OpponentCasts {
+    p1: usize,
+    p2: usize,
+    p2_leaves: bool,
+}
+
+/// P0 casts `name` at its own Memnite with `mana` in its pool, taking an alternative cost if one is
+/// offered. Returns where the Memnite went, or `None` if the cast was refused.
+///
+/// `name` is parsed here from its printed text, like the cards in [`table`]. An accepted cast must
+/// empty the pool, so `mana` is its whole cost.
+fn respond(name: &str, casts: &OpponentCasts, mana: &[(ManaType, usize)]) -> Option<Zone> {
+    let (mut table, spell) = table(free_for_all(3), 3, |scenario| {
+        scenario
+            .add_spell_to_hand(P0, name, true)
+            .with_mana_cost(face(name).mana_cost.clone())
+            .from_oracle_text(oracle_text(name))
+            .id()
+    });
+    table.cast_shocks(P2, casts.p2);
+    if casts.p2_leaves {
+        concede(&mut table.runner, P2, casts.p2);
+    }
+    table.cast_shocks(P1, casts.p1);
+
+    let memnite = table.memnites.pop().expect("a Memnite in hand");
+    give_priority(&mut table.runner, P0);
+    table.runner.cast(memnite).commit();
+    fund(&mut table.runner, P0, mana);
+    let outcome = table
+        .runner
+        .cast(spell)
+        .target_object(memnite)
+        .accept_optional()
+        .try_resolve()
+        .ok()?;
+    assert_eq!(outcome.mana_pool_total(P0), 0);
+    outcome.assert_zone(&[spell], Zone::Graveyard);
+    Some(outcome.zone_of(memnite))
+}
+
+/// Mindbreak Trap's ruling: "a single opponent must cast three or more spells." Two from one and
+/// one from another don't add up, whether or not the second has left the game.
+#[test]
+fn mindbreak_trap_does_not_add_opponents_spells_together() {
+    for p2_leaves in [false, true] {
+        let casts = OpponentCasts {
+            p1: 2,
+            p2: 1,
+            p2_leaves,
+        };
+        assert_eq!(respond(MINDBREAK, &casts, &[]), None, "{p2_leaves}");
+        // Reach guard: the same cast is legal for the printed {2}{U}{U}.
+        assert_eq!(
+            respond(MINDBREAK, &casts, &[(Blue, 2), (Colorless, 2)]),
+            Some(Zone::Exile),
+            "{p2_leaves}"
+        );
+    }
+}
+
+/// CR 800.4i: three spells from one opponent make Mindbreak Trap cost {0} after they have left the
+/// game.
+#[test]
+fn mindbreak_trap_is_free_after_a_departed_opponents_three_spells() {
+    let casts = OpponentCasts {
+        p1: 0,
+        p2: 3,
+        p2_leaves: true,
+    };
+    assert_eq!(respond(MINDBREAK, &casts, &[]), Some(Zone::Exile));
+}
+
+/// Ertai's Scorn: "This spell costs {U} less to cast if an opponent cast two or more spells this
+/// turn." Two spells from one opponent take off {U}; one each from two opponents don't.
+#[test]
+fn ertais_scorn_costs_less_only_after_one_opponents_two_spells() {
+    let reduced = [(Blue, 1), (Colorless, 1)];
+    let one_each = OpponentCasts {
+        p1: 1,
+        p2: 1,
+        p2_leaves: true,
+    };
+    assert_eq!(respond(SCORN, &one_each, &reduced), None);
+    assert_eq!(
+        respond(SCORN, &one_each, &[(Blue, 2), (Colorless, 1)]),
+        Some(Zone::Graveyard)
+    );
+
+    let two_from_one = OpponentCasts {
+        p1: 2,
+        p2: 0,
+        p2_leaves: false,
+    };
+    assert_eq!(
+        respond(SCORN, &two_from_one, &reduced),
+        Some(Zone::Graveyard)
+    );
 }
 
 // ===== Other cards that read the same history =====
