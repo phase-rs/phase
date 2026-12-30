@@ -37,36 +37,79 @@ const cardDatabase = {
   },
 };
 
-for (const failure of ["engine", "storage"] as const) {
-  test(`local resume keeps its address and retries the newest save after ${failure} refusal`, async ({ page }) => {
-    await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+for (const { failure, result } of [
+  { failure: "engine", result: "retries after a long engine refusal" },
+  { failure: "storage", result: "retries after a read failure" },
+  { failure: "missing", result: "does not start a match when the save disappears" },
+  { failure: "card-data", result: "localizes a cold card-data failure" },
+] as const) {
+  test(`local resume keeps its address and ${result}`, async ({ page }) => {
+    if (failure === "engine") await page.setViewportSize({ width: 320, height: 256 });
+    let servedCardDatabase = false;
+    await page.route("**/card-data.json", (route) => {
+      if (failure === "card-data" && servedCardDatabase) return route.fulfill({ status: 503 });
+      servedCardDatabase = true;
+      return route.fulfill({ json: cardDatabase });
+    });
     await page.goto("http://127.0.0.1:4174/p2p-settlement-proof.html");
     await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
-    await page.evaluate(async (kind) => {
-      await Reflect.get(globalThis, "openLocalResumeProof")(kind);
-    }, failure);
+    const invalidAbilityKey = "unrecognized ability record ".repeat(16).trim();
+    await page.evaluate(async ({ failure, invalidAbilityKey }) => {
+      await Reflect.get(globalThis, "openLocalResumeProof")(failure, invalidAbilityKey);
+    }, { failure, invalidAbilityKey });
 
     const dialog = page.getByRole("alertdialog");
-    const gameUrl = /\/game\/settlement-local-save\?mode=local$/;
+    const gameUrl = `http://127.0.0.1:4174/game/settlement-local-save?mode=local${failure === "missing" ? "&format=Standard" : ""}`;
     await expect(dialog).toBeVisible();
-    await expect(dialog).toHaveAccessibleDescription(failure === "engine"
-      ? "Could not restore saved game: Failed to deserialize GameState: persisted game state has an invalid turn_number"
-      : "Saved game temporarily unavailable");
     await expect(page).toHaveURL(gameUrl);
+    if (failure === "card-data") {
+      await expect(dialog).toHaveAccessibleDescription("このゲームの復元に必要なカードデータを読み込めませんでした。");
+      return;
+    }
 
+    const retry = dialog.getByRole("button", { name: "Retry" });
     if (failure === "engine") {
-      await dialog.getByRole("button", { name: "Home" }).click();
+      const home = dialog.getByRole("button", { name: "Home" });
+      await expect(dialog).toHaveAccessibleDescription(
+        new RegExp(`^Could not restore saved game: Failed to deserialize GameState: invalid ability usage key: ${invalidAbilityKey}`),
+      );
+      await expect(home).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(retry).toBeFocused();
+      await page.keyboard.press("Escape");
+      await page.mouse.click(4, 4);
+      await expect(page).toHaveURL(gameUrl);
+      await expect(dialog).toBeVisible();
+
+      const reason = dialog.locator("p");
+      await reason.hover();
+      await page.mouse.wheel(0, 1000);
+      await expect.poll(() => reason.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1);
+      await expect.poll(() => reason.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      await expect(retry).toBeInViewport({ ratio: 1 });
+      await expect(home).toBeInViewport({ ratio: 1 });
+      await home.click();
       await expect(page).toHaveURL("http://127.0.0.1:4174/");
       await page.goBack();
       await expect(page).toHaveURL(gameUrl);
       await expect(dialog).toBeVisible();
+    } else {
+      await expect(dialog).toHaveAccessibleDescription("The saved game could not be read.");
     }
 
     const pointer = { id: "other-active-game", mode: "local", difficulty: "Medium" };
     expect(await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").recover())).toEqual({
       save: true, checkpoints: true, otherSave: true, pointer, newGames: 0, installedGame: null,
     });
-    await dialog.getByRole("button", { name: "Retry" }).click();
+    await retry.click();
+    if (failure === "missing") {
+      await expect(dialog).toHaveAccessibleDescription("This saved game is no longer available.");
+      await expect(page).toHaveURL(gameUrl);
+      expect(await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").installed())).toMatchObject({
+        gameId: null, newGames: 0, pointer,
+      });
+      return;
+    }
     await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, "localResumeProof").installed())).toEqual({
       gameId: "settlement-local-save", life: 17, newGames: 0, pointer,
     });
@@ -436,7 +479,7 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
           expect(local.localLifeAfterDrain, "late transport cleanup cannot reset the resumed local worker").toBe(17);
         } else {
           expect(local.status).toBe("refused");
-          expect(local.error).toBe("restore_game_state refused: undo is disabled in multiplayer sessions");
+          expect(local.error).toBe("Could not restore saved game: restore_game_state refused: undo is disabled in multiplayer sessions");
           expect(local.resumedLife).toBeNull();
         }
       }

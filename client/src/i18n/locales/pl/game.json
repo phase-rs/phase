@@ -1582,9 +1582,12 @@
       "concedeDiscardFailed": "Nie udało się usunąć poddanej gry. Spróbuj ponownie wyjść.",
       "localSaveFailed": "Nie udało się zapisać bieżącej gry."
     },
-    "resumeReset": {
+    "resumeFailure": {
       "restoreFailed": "Nie udało się przywrócić zapisanej gry: {{error}}",
-      "saveMissing": "Ta zapisana gra nie jest już dostępna."
+      "saveMissing": "Ta zapisana gra nie jest już dostępna.",
+      "saveUnreadable": "Nie udało się odczytać zapisanej gry.",
+      "restoreUnavailable": "Nie udało się przywrócić zapisanej gry.",
+      "cardDataUnavailable": "Nie udało się wczytać danych kart potrzebnych do przywrócenia tej gry."
     },
     "notification": {
       "title": "Przeciwnik dołączył",

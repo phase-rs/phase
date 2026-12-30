@@ -94,7 +94,7 @@ import {
 } from "./engine-queries";
 import { isMemoryConstrainedDevice } from "../utils/device";
 import { classifyInitFailure } from "./init-envelope";
-import { isIncompatibleSaveRefusal } from "./restore-refusal";
+import { callLocalRestore, EngineRestoreRefusal, isIncompatibleSaveRefusal } from "./restore-refusal";
 import { AiWorkerPool } from "./ai-worker-pool";
 import type { AiCardDataMode, AiPoolCardDbPlan } from "./card-db-subset";
 import {
@@ -1202,8 +1202,10 @@ export class WasmAdapter
     if (!this.cardDbLoaded) {
       // `new Error(msg, { cause })` is ES2022 and this bundle targets ES2020,
       // so the cause is attached the way `network/connection.ts` does it.
-      const error = new Error(
+      const error = new AdapterError(
+        AdapterErrorCode.CARD_DATABASE_UNAVAILABLE,
         `Card database failed to load${describeCardDbError(this.cardDbError)}`,
+        true,
       );
       Object.assign(error, { cause: this.cardDbError });
       throw error;
@@ -1325,7 +1327,9 @@ export class WasmAdapter
       }
       return { kind: "installed", result: { ...result, snapshot, persistence } };
     } catch (error) {
-      const normalized = normalizeRestoreError(error);
+      const normalized = error instanceof EngineRestoreRefusal || isIncompatibleSaveRefusal(error)
+        ? normalizeRestoreError(error)
+        : error;
       if (admitted && normalized instanceof AdapterError && normalized.code === AdapterErrorCode.ENGINE_OCCUPIED) {
         execution = { kind: "occupied" };
       }
@@ -2440,9 +2444,9 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
         return resumeLocalGameInline(
           () => {
             onAdmitted?.();
-            wasm.restore_game_state(stateJson!);
+            callLocalRestore(() => wasm.restore_game_state(stateJson!));
           },
-          () => wasm.resume_restored_game_state() as RestoredStackAutomationPresentation,
+          () => callLocalRestore(() => wasm.resume_restored_game_state()) as RestoredStackAutomationPresentation,
           (position) => readLocalSnapshot(viewerId, position),
           () => wasm.eligible_local_checkpoints(checkpoints) as number[],
           (position) => wasm.capture_local_checkpoint(position) as LocalCaptureWire,

@@ -108,7 +108,7 @@ import type {
 } from "./generated/interaction";
 import type { BracketDeckRequest, BracketEstimateRequest } from "../types/bracketEstimate";
 import { classifyInitFailure, type InitFailure } from "./init-envelope";
-import { isIncompatibleSaveRefusal } from "./restore-refusal";
+import { callLocalRestore, EngineRestoreRefusal, isIncompatibleSaveRefusal } from "./restore-refusal";
 import { ENGINE_QUERIES, runEngineQuery, type EngineQueryName } from "./engine-queries";
 import { StateCodecRuntime } from "./state-codec-runtime";
 
@@ -259,6 +259,7 @@ type EngineResponse =
       bracketViolation?: true;
       engineOccupied?: true;
       restoreIncompatible?: true;
+      restoreRefused?: true;
       actionRejection?: ActionRejection;
     };
 
@@ -904,8 +905,8 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
 
       case "resumeLocalGame": {
         result(msg.id, resumeLocalGameInline(
-          () => restore_game_state(msg.stateJson!),
-          () => resume_restored_game_state() as RestoredStackAutomationPresentation,
+          () => callLocalRestore(() => restore_game_state(msg.stateJson!)),
+          () => callLocalRestore(() => resume_restored_game_state()) as RestoredStackAutomationPresentation,
           (position) => readLocalSnapshot(msg.viewerId, position),
           () => eligible_local_checkpoints(msg.checkpoints) as number[],
           (position) => capture_local_checkpoint(position) as LocalCaptureWire,
@@ -1111,6 +1112,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
   } catch (err) {
     if (isIncompatibleSaveRefusal(err)) {
       respond({ type: "error", id: msg.id, message: err.message, restoreIncompatible: true });
+      return;
+    }
+    if (err instanceof EngineRestoreRefusal) {
+      respond({ type: "error", id: msg.id, message: err.message, restoreRefused: true });
       return;
     }
     error(msg.id, err instanceof Error ? err.message : String(err));

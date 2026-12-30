@@ -13,6 +13,7 @@ interface ConfirmDialogProps {
   onConfirm: () => void;
   onCancel: () => void;
   cancelLabel?: string;
+  dismissible?: boolean;
   /** Visual emphasis for the confirm action. */
   tone?: "danger" | "primary";
   /** Optional second confirm action (e.g. import merge vs overwrite). */
@@ -42,6 +43,7 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
   cancelLabel,
+  dismissible = true,
   tone = "danger",
   secondaryConfirmLabel,
   onSecondaryConfirm,
@@ -61,7 +63,7 @@ export function ConfirmDialog({
       ownerRef={overlayRef}
       initialFocusRef={cancelRef}
       returnFocusRef={returnFocusRef}
-      onEscape={onCancel}
+      onEscape={() => { if (dismissible) onCancel(); }}
     >
       {({ onKeyDown }) =>
         createPortal(
@@ -77,12 +79,14 @@ export function ConfirmDialog({
                 transition={{ duration: 0.18 }}
                 onKeyDown={onKeyDown}
               >
-                <button
-                  type="button"
-                  className="absolute inset-0 bg-black/68"
-                  onClick={onCancel}
-                  aria-label={t("actions.closeNamed", { name: title })}
-                />
+                {dismissible ? (
+                  <button
+                    type="button"
+                    className="absolute inset-0 bg-black/68"
+                    onClick={onCancel}
+                    aria-label={t("actions.closeNamed", { name: title })}
+                  />
+                ) : <div className="absolute inset-0 bg-black/68" />}
 
                 <motion.div
                   ref={dialogRef}
@@ -91,7 +95,7 @@ export function ConfirmDialog({
                   aria-labelledby={titleId}
                   aria-describedby={messageId}
                   tabIndex={-1}
-                  className="relative z-10 w-full max-w-md overflow-hidden rounded-[10px] border border-white/10 bg-[#0b1020] p-6 shadow-[0_18px_48px_rgba(0,0,0,0.48)]"
+                  className="relative z-10 flex max-h-full w-full max-w-md flex-col overflow-y-auto rounded-[10px] border border-white/10 bg-[#0b1020] p-6 shadow-[0_18px_48px_rgba(0,0,0,0.48)]"
                   initial={{ scale: 0.97, opacity: 0, y: 10 }}
                   animate={{ scale: 1, opacity: 1, y: 0 }}
                   exit={{ scale: 0.97, opacity: 0, y: 10 }}
@@ -103,7 +107,8 @@ export function ConfirmDialog({
                   </h2>
                   <p
                     id={messageId}
-                    className="mt-2 text-sm leading-relaxed text-slate-400"
+                    tabIndex={dismissible ? undefined : 0}
+                    className="mt-2 min-h-0 overflow-y-auto text-sm leading-relaxed text-slate-400 [overflow-wrap:anywhere]"
                   >
                     {message}
                   </p>

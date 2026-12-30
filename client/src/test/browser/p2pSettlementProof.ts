@@ -21,12 +21,12 @@ import { getPlayerId } from "../../hooks/usePlayerId";
 import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { PlayerHand } from "../../components/hand/PlayerHand";
 import { CardFoilClockProvider } from "../../components/animation/cardVfx/CardFoilOverlay";
-import { GAME_KEY_PREFIX } from "../../constants/storage";
+import { ACTIVE_DECK_KEY, GAME_KEY_PREFIX, loadActiveDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { GamePage } from "../../pages/GamePage";
 import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 import { GameProvider } from "../../providers/GameProvider";
 import {
-  loadActiveGame, loadCheckpoints, loadGame, loadGameStrict, saveActiveGame, saveCheckpoints, saveResumableGameStrict,
+  clearGameStrict, loadActiveGame, loadCheckpoints, loadGame, loadGameStrict, saveActiveGame, saveCheckpoints, saveResumableGameStrict,
 } from "../../services/gamePersistence";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -213,10 +213,26 @@ type GuestPreferencePoint = "guest-queued-preference" | "guest-queued-preference
 type HostExitPoint = "completion-ack-host-exit" | "completion-ack-host-exit-before-ack" | "completion-ack-host-terminate" | "completion-ack-host-exit-timeout"
   | "completion-ack-host-terminate-timeout" | "completion-ack-host-exit-local-restore" | "completion-ack-host-exit-local-busy";
 
-Reflect.set(globalThis, "openLocalResumeProof", async (failure: "engine" | "storage") => {
-  const wasm = getSharedAdapter();
+Reflect.set(globalThis, "openLocalResumeProof", async (
+  failure: "engine" | "storage" | "missing" | "card-data",
+  invalidAbilityKey: string,
+) => {
+  let wasm = getSharedAdapter();
   const gameId = localSaveGameId;
   const { saved, checkpoints } = await seedLocalSave(wasm);
+  if (failure === "card-data") {
+    wasm.dispose();
+    wasm = getSharedAdapter();
+    usePreferencesStore.getState().setLanguage("ja");
+  }
+  if (failure === "missing") {
+    const name = "Resume proof deck";
+    localStorage.setItem(STORAGE_KEY_PREFIX + name, JSON.stringify({
+      main: [{ name: "Mountain", count: 60 }], sideboard: [],
+    }));
+    localStorage.setItem(ACTIVE_DECK_KEY, name);
+    requirePremise(loadActiveDeck()?.main[0]?.count === 60, "a new match has a selected deck");
+  }
   const otherGame = { id: "other-active-game", mode: "local", difficulty: "Medium" } as const;
   await saveResumableGameStrict(otherGame.id, checkpoints[0]);
   saveActiveGame(otherGame);
@@ -226,9 +242,9 @@ Reflect.set(globalThis, "openLocalResumeProof", async (failure: "engine" | "stor
   const read = IDBObjectStore.prototype.get;
   if (failure === "engine") {
     expectedSave = structuredClone(saved);
-    Reflect.set(persistedGameStateView(expectedSave), "turn_number", "invalid saved turn");
+    Reflect.set(persistedGameStateView(expectedSave), "activated_abilities_this_turn", { [invalidAbilityKey]: 1 });
     await saveResumableGameStrict(gameId, expectedSave);
-  } else {
+  } else if (failure !== "card-data") {
     IDBObjectStore.prototype.get = function (this: IDBObjectStore, key) {
       if (key === GAME_KEY_PREFIX + gameId) throw new Error("Saved game temporarily unavailable");
       return read.call(this, key);
@@ -242,7 +258,8 @@ Reflect.set(globalThis, "openLocalResumeProof", async (failure: "engine" | "stor
     return initialize(...args);
   };
 
-  history.replaceState(null, "", `/game/${gameId}?mode=local`);
+  const format = failure === "missing" ? "&format=Standard" : "";
+  history.replaceState(null, "", `/game/${gameId}?mode=local${format}`);
   const container = document.createElement("div");
   document.body.append(container);
   createRoot(container).render(createElement(BrowserRouter, { useTransitions: false },
@@ -266,6 +283,7 @@ Reflect.set(globalThis, "openLocalResumeProof", async (failure: "engine" | "stor
         installedGame: useGameStore.getState().gameId,
       };
       if (failure === "engine") await saveResumableGameStrict(gameId, saved);
+      if (failure === "missing") await clearGameStrict(gameId);
       return preserved;
     },
     installed: () => {

@@ -1582,9 +1582,12 @@
       "concedeDiscardFailed": "No se pudo eliminar la partida concedida. Intenta salir de nuevo.",
       "localSaveFailed": "No se pudo guardar la partida actual."
     },
-    "resumeReset": {
+    "resumeFailure": {
       "restoreFailed": "No se pudo restaurar la partida guardada: {{error}}",
-      "saveMissing": "Esta partida guardada ya no está disponible."
+      "saveMissing": "Esta partida guardada ya no está disponible.",
+      "saveUnreadable": "No se pudo leer la partida guardada.",
+      "restoreUnavailable": "No se pudo restaurar la partida guardada.",
+      "cardDataUnavailable": "No se pudieron cargar los datos de cartas necesarios para restaurar esta partida."
     },
     "notification": {
       "title": "El oponente se unió",

@@ -31,6 +31,7 @@ import type {
   WaitingFor,
 } from "../types";
 import { AdapterError, AdapterErrorCode } from "../types";
+import { EngineRestoreRefusal } from "../restore-refusal";
 import {
   STATE_CODEC_DECODE_TIMEOUT_MS,
   StateCodecLifecycleError,
@@ -1543,7 +1544,7 @@ describe("WasmAdapter", () => {
       await expect(adapter.restoreState(state)).rejects.toMatchObject(refusal);
 
       restoreGameStateJs.mockImplementationOnce(() => { throw message; });
-      await expect(adapter.resumeLocalGame(state, [], () => true)).rejects.not.toHaveProperty("code");
+      await expect(adapter.resumeLocalGame(state, [], () => true)).rejects.toBeInstanceOf(EngineRestoreRefusal);
     });
 
     it("checks the proven fallback installation in the reset queue before clearing", async () => {

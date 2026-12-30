@@ -403,7 +403,7 @@ describe("local GameProvider resume with usable installed state", () => {
     const app = render(<GameProvider gameId={gameId} mode="local" onLocalResumeFailed={onLocalResumeFailed}><div /></GameProvider>);
 
     await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(
-      "Could not restore saved game: Could not post resume",
+      "The saved game could not be restored.",
     ));
     expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "resumeLocalGame" }));
     expect(worker.commands("resumeLocalGame")).toHaveLength(0);
@@ -463,7 +463,7 @@ describe("local GameProvider resume with usable installed state", () => {
         expect(onLocalResumeFailed).not.toHaveBeenCalled();
       } else {
         await expect(invocation.mock.results[0]?.value).rejects.toMatchObject({ code: AdapterErrorCode.ENGINE_OCCUPIED, message: refusal });
-        expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(refusal);
+        expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(`Could not restore saved game: ${refusal}`);
         app.unmount();
         expect(currentEngineClaim()).toBe(claim);
       }
@@ -499,7 +499,7 @@ describe("local GameProvider resume with usable installed state", () => {
     await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
     await act(async () => { worker.refuseRestore(worker.commands("resumeLocalGame")[0], refusal, true); });
     await expect(invocation.mock.results[0]?.value).rejects.toMatchObject({ code: AdapterErrorCode.RESTORE_INCOMPATIBLE, message: refusal });
-    await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(refusal));
+    await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(`Could not restore saved game: ${refusal}`));
     await nextTimerTurn();
     expect(io.records.get(savedKey)).toBe(saved);
     expect(io.records.get(checkpointsKey)).toBe(checkpoints);
@@ -508,7 +508,7 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(io.controllerStart).not.toHaveBeenCalled();
   });
 
-  it("reports a generic restore error for a worker reply without an incompatibility flag", async () => {
+  it("reports a generic restore error without quoting an unclassified worker failure", async () => {
     const gameId = "unflagged-refusal";
     const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
     const { worker, admitted } = installWorkerBackend();
@@ -518,7 +518,7 @@ describe("local GameProvider resume with usable installed state", () => {
 
     await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
     await act(async () => { worker.refuseRestore(worker.commands("resumeLocalGame")[0], refusal, false); });
-    await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(`Could not restore saved game: ${refusal}`));
+    await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith("The saved game could not be restored."));
     await nextTimerTurn();
     expect(io.records.get(savedKey)).toBe(saved);
     expect(io.records.get(checkpointsKey)).toBe(checkpoints);

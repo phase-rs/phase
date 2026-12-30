@@ -1667,7 +1667,7 @@ describe("GameProvider native AI routing", () => {
           "refused-probe", expect.anything(), saved, expect.anything(),
         ));
       } else {
-        await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(refused.message));
+        await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
         expect(gameStoreState.resumeGame).not.toHaveBeenCalled();
       }
       expect(gameStoreState.initGame).not.toHaveBeenCalled();

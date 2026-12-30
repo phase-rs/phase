@@ -1582,9 +1582,12 @@
       "concedeDiscardFailed": "Das aufgegebene Spiel konnte nicht gelöscht werden. Versuche erneut, das Spiel zu verlassen.",
       "localSaveFailed": "Das aktuelle Spiel konnte nicht gespeichert werden."
     },
-    "resumeReset": {
+    "resumeFailure": {
       "restoreFailed": "Gespeichertes Spiel konnte nicht wiederhergestellt werden: {{error}}",
-      "saveMissing": "Dieses gespeicherte Spiel ist nicht mehr verfügbar."
+      "saveMissing": "Dieses gespeicherte Spiel ist nicht mehr verfügbar.",
+      "saveUnreadable": "Das gespeicherte Spiel konnte nicht gelesen werden.",
+      "restoreUnavailable": "Das gespeicherte Spiel konnte nicht wiederhergestellt werden.",
+      "cardDataUnavailable": "Die zur Wiederherstellung dieses Spiels benötigten Kartendaten konnten nicht geladen werden."
     },
     "notification": {
       "title": "Gegner beigetreten",

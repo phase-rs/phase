@@ -1582,9 +1582,12 @@
       "concedeDiscardFailed": "Não foi possível excluir a partida abandonada. Tente sair novamente.",
       "localSaveFailed": "Não foi possível salvar a partida atual."
     },
-    "resumeReset": {
+    "resumeFailure": {
       "restoreFailed": "Não foi possível restaurar o jogo salvo: {{error}}",
-      "saveMissing": "Este jogo salvo não está mais disponível."
+      "saveMissing": "Este jogo salvo não está mais disponível.",
+      "saveUnreadable": "Não foi possível ler o jogo salvo.",
+      "restoreUnavailable": "Não foi possível restaurar o jogo salvo.",
+      "cardDataUnavailable": "Não foi possível carregar os dados das cartas necessários para restaurar este jogo."
     },
     "notification": {
       "title": "Oponente entrou",

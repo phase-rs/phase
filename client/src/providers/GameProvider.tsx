@@ -14,6 +14,7 @@ import {
   type PersistedGameState,
 } from "../adapter/types";
 import { AdapterError, AdapterErrorCode } from "../adapter/types";
+import { EngineRestoreRefusal } from "../adapter/restore-refusal";
 import { P2PHostAdapter, P2PGuestAdapter } from "../adapter/p2p-adapter";
 import type { P2PAdapterEvent } from "../adapter/p2p-adapter";
 import { WasmAdapter, getSharedAdapter } from "../adapter/wasm-adapter";
@@ -2036,12 +2037,20 @@ export function GameProvider({
       }
       await setup();
     };
-    const reportLocalResumeError = (error: unknown) => {
+    const reportLocalResumeError = (error: unknown, fallback: "saveUnreadable" | "restoreUnavailable") => {
       if (cancelled) return;
-      if (error instanceof GameDiscarded) return onNoDeckRef.current?.();
-      onLocalResumeFailedRef.current?.(error instanceof CheckpointHistoryUnavailable
-        ? tRef.current("gameProvider.toasts.turnHistoryUnavailable")
-        : error instanceof Error ? error.message : String(error));
+      if (error instanceof GameDiscarded && !retryLocalResume) return onNoDeckRef.current?.();
+      const translate = tRef.current;
+      const code = error instanceof AdapterError ? error.code : undefined;
+      onLocalResumeFailedRef.current?.(
+        error instanceof GameDiscarded ? translate("gameProvider.resumeFailure.saveMissing")
+          : error instanceof CheckpointHistoryUnavailable ? translate("gameProvider.toasts.turnHistoryUnavailable")
+          : code === AdapterErrorCode.CARD_DATABASE_UNAVAILABLE ? translate("gameProvider.resumeFailure.cardDataUnavailable")
+          : error instanceof EngineRestoreRefusal || (error instanceof AdapterError
+            && (code === AdapterErrorCode.ENGINE_OCCUPIED || code === AdapterErrorCode.RESTORE_INCOMPATIBLE))
+            ? translate("gameProvider.resumeFailure.restoreFailed", { error: error.message })
+            : translate(`gameProvider.resumeFailure.${fallback}`),
+      );
     };
     const setupLocal = async (preparedDeckList?: DeckListPayload, verifiedSave?: PersistedGameState) => {
       if (cancelled) return;
@@ -2146,12 +2155,13 @@ export function GameProvider({
       try {
         savedState = verifiedSave ?? (fresh ? null : await loadGameStrict(gameId));
       } catch (error) {
-        (soloDraft ? reportLocalSetupError : reportLocalResumeError)(error);
+        if (soloDraft) reportLocalSetupError(error);
+        else reportLocalResumeError(error, "saveUnreadable");
         return;
       }
       if (cancelled) return;
       if (retryLocalResume && !savedState) {
-        onLocalResumeFailedRef.current?.(tRef.current("gameProvider.resumeReset.saveMissing"));
+        onLocalResumeFailedRef.current?.(tRef.current("gameProvider.resumeFailure.saveMissing"));
         return;
       }
 
@@ -2243,18 +2253,10 @@ export function GameProvider({
           });
           controller.start();
           audioManager.setContext("battlefield");
-        } catch (err) {
+        } catch (error) {
           if (cancelled) return;
-          if (err instanceof CheckpointHistoryUnavailable || err instanceof GameDiscarded
-            || (err instanceof AdapterError && (err.code === AdapterErrorCode.ENGINE_OCCUPIED
-              || err.code === AdapterErrorCode.RESTORE_INCOMPATIBLE))) {
-            reportLocalResumeError(err);
-            return;
-          }
-          console.warn("Failed to resume saved game:", err);
-          onLocalResumeFailedRef.current?.(tRef.current("gameProvider.resumeReset.restoreFailed", {
-            error: err instanceof Error ? err.message : String(err),
-          }));
+          console.warn("Failed to resume saved game:", error);
+          reportLocalResumeError(error, "restoreUnavailable");
         }
         return;
       }
@@ -2427,7 +2429,7 @@ export function GameProvider({
             try {
               saved = await loadGameStrict(gameId);
             } catch (error) {
-              reportLocalResumeError(error);
+              reportLocalResumeError(error, "saveUnreadable");
               return;
             }
           }

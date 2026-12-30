@@ -956,6 +956,7 @@ export function GamePage() {
         onConfirm={() => setResumeAttempt({ routeKey: location.key, retry: true, error: null })}
         cancelLabel={t("menu:nav.home")}
         onCancel={() => navigate("/")}
+        dismissible={false}
         tone="primary"
       />
     );
