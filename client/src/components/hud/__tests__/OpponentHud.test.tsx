@@ -1,5 +1,6 @@
 import { act } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import i18n from "i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, LifeProjection, LifeTier, TargetRef, WaitingFor } from "../../../adapter/types.ts";
@@ -25,6 +26,7 @@ import {
   buildTargetSelectionWaitingFor,
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
+import japanese from "../../../i18n/locales/ja/game.json";
 
 const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
@@ -107,15 +109,28 @@ describe("OpponentHud", () => {
     expect(screen.getByTitle("This player's turn is next.")).toHaveTextContent("Next Up");
   });
 
-  it("describes the designations on the holder's board tab without changing its action label", () => {
+  it("describes the designations on the holder's board tab without changing its action label", async () => {
     const { playerNames } = useMultiplayerStore.getState();
     useMultiplayerStore.setState({ playerNames: new Map([[1, "Ada"], [2, "Lin"]]) });
     useGameStore.setState({ gameState: createGameState({ monarch: 1, initiative: 1 }) });
+    i18n.addResourceBundle("ja", "game", japanese, true, true);
     try {
+      await i18n.changeLanguage("ja");
       render(<OpponentHud />);
-      expect(screen.getByRole("button", { name: "View Ada's board" })).toHaveAccessibleDescription("Monarch, Initiative");
-      expect(screen.getByRole("button", { name: "View Lin's board" })).not.toHaveAccessibleDescription(/Monarch|Initiative/);
+      expect(screen.getByRole("button", { name: "Adaの盤面を表示" }))
+        .toHaveAccessibleDescription("統治者、イニシアチブ");
+      expect(screen.getByRole("button", { name: "Linの盤面を表示" }))
+        .not.toHaveAccessibleDescription(/統治者|イニシアチブ/);
+
+      await act(async () => { await i18n.changeLanguage("en"); });
+      expect(screen.getByRole("button", { name: "View Ada's board" }))
+        .toHaveAccessibleDescription("Monarch and Initiative");
+      expect(screen.getByRole("button", { name: "View Lin's board" }))
+        .not.toHaveAccessibleDescription(/Monarch|Initiative/);
     } finally {
+      cleanup();
+      await i18n.changeLanguage("en");
+      i18n.removeResourceBundle("ja", "game");
       useMultiplayerStore.setState({ playerNames });
     }
   });

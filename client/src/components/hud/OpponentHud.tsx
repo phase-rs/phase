@@ -35,6 +35,7 @@ import {
   isTeammateSeat,
   resolveFocusedOpponent,
 } from "../../viewmodel/gameStateView.ts";
+import { joinSeatNames } from "../../viewmodel/seatList.ts";
 import { HordeClockReadout } from "../controls/HordeClockReadout.tsx";
 import { LifeBarTrack } from "../controls/LifeBar.tsx";
 import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
@@ -635,7 +636,7 @@ function OpponentTab({
   onTargetPlayer,
   onKick,
 }: OpponentTabProps) {
-  const { t } = useTranslation("game");
+  const { t, i18n } = useTranslation("game");
   const isMobile = useIsMobile();
   const gameState = useGameStore((s) => s.gameState);
   const hordeMeta = useHordeDeckMeta();
@@ -967,10 +968,10 @@ function OpponentTab({
       onClick={onTabClick}
       disabled={isEliminated}
       aria-label={ariaLabel}
-      aria-description={[
-        designations.isMonarch ? t("badges.monarch") : null,
-        designations.hasInitiative ? t("badges.initiative") : null,
-      ].filter(Boolean).join(", ") || undefined}
+      aria-description={joinSeatNames([
+        designations.isMonarch ? t("badges.monarch") : "",
+        designations.hasInitiative ? t("badges.initiative") : "",
+      ].filter(Boolean), i18n.language) || undefined}
       title={titleTooltip}
       data-player-hud={String(playerId)}
       data-phased-out={isPhasedOut ? "true" : undefined}
