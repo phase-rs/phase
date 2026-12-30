@@ -11,6 +11,7 @@ use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
 use crate::parser::oracle_effect::parse_effect_chain_with_context_ability_root;
+use crate::parser::oracle_keyword::TargetingProhibition;
 use crate::parser::oracle_nom::defender_exception;
 use crate::parser::oracle_nom::defender_exception::DefenderExceptionSegment;
 use crate::types::ability::spell_history_filter_is_evaluable;
@@ -1290,40 +1291,33 @@ pub(crate) fn parse_enchanted_equipped_predicate(
         );
     }
 
-    // --- "can't be the target of ..." with a source-kind / quality qualifier ---
-    // CR 115.1: not expressible by `CantBeTargeted { who }`; fail closed.
-    if crate::parser::oracle_keyword::is_source_qualified_cant_be_targeted(body_lower) {
-        return vec![super::evasion::source_qualified_cant_be_targeted_gap(
-            affected,
-            description,
-        )];
-    }
-
-    // --- "can't be the target of spells or abilities [your opponents control]" ---
+    // --- "can't be the target of ..." ---
     // CR 702.18a / CR 702.11b / CR 109.5: Descriptive targeting prohibition.
-    if let Some(scope) = crate::parser::oracle_keyword::classify_cant_be_targeted(body_lower) {
-        let who = match scope {
-            crate::parser::oracle_keyword::CantBeTargetedScope::AnyPlayer => {
-                crate::types::statics::ProhibitionScope::AllPlayers
+    match crate::parser::oracle_keyword::static_targeting_prohibition(body_lower) {
+        Some(TargetingProhibition::Modeled(mode)) => {
+            let mut def = StaticDefinition::new(*mode)
+                .affected(affected.clone())
+                .description(description.to_string());
+            if let Some(condition) = &suffix_condition {
+                attach_gated_condition(&mut def, condition.clone(), &gap_text);
             }
-            crate::parser::oracle_keyword::CantBeTargetedScope::OpponentsOnly => {
-                crate::types::statics::ProhibitionScope::Opponents
-            }
-        };
-        let mut def = StaticDefinition::new(StaticMode::CantBeTargeted { who })
-            .affected(affected.clone())
-            .description(description.to_string());
-        if let Some(condition) = &suffix_condition {
-            attach_gated_condition(&mut def, condition.clone(), &gap_text);
+            let companion_condition = def.condition.clone();
+            return with_keyword_companion(
+                def,
+                body_tp.original,
+                &affected,
+                description,
+                companion_condition.as_ref(),
+            );
         }
-        let companion_condition = def.condition.clone();
-        return with_keyword_companion(
-            def,
-            body_tp.original,
-            &affected,
-            description,
-            companion_condition.as_ref(),
-        );
+        // CR 115.1: a source qualifier the mode can't carry fails closed.
+        Some(TargetingProhibition::Unmodeled) => {
+            return vec![super::evasion::source_qualified_cant_be_targeted_gap(
+                affected,
+                description,
+            )];
+        }
+        None => {}
     }
 
     // --- Conditional grants: split "as long as" before passing to continuous parser ---
@@ -3224,6 +3218,7 @@ mod tests {
             parse_restriction_modes(plax),
             Some(vec![StaticMode::CantBeTargeted {
                 who: ProhibitionScope::Opponents,
+                by: None,
             }]),
             "reach guard: the targeting prohibition parses"
         );

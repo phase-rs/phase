@@ -9568,6 +9568,7 @@ pub(crate) fn cant_be_targeted_effect_grant(
             ContinuousModification::AddStaticMode {
                 mode: StaticMode::CantBeTargeted {
                     who: crate::types::statics::ProhibitionScope::Opponents,
+                    by: None,
                 },
             }
         }
@@ -9867,7 +9868,7 @@ pub(crate) fn parse_restriction_modes(lower: &str) -> Option<Vec<StaticMode>> {
                 crate::types::statics::ProhibitionScope::Opponents
             }
         };
-        return Some(vec![StaticMode::CantBeTargeted { who }]);
+        return Some(vec![StaticMode::CantBeTargeted { who, by: None }]);
     }
     // CR 119.7: "can't gain life" — a player can't make their life total increase.
     if all_consuming(alt((

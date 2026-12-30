@@ -39074,6 +39074,7 @@ mod tests {
         state.objects.get_mut(&b).unwrap().static_definitions =
             vec![StaticDefinition::new(StaticMode::CantBeTargeted {
                 who: crate::types::statics::ProhibitionScope::AllPlayers,
+                by: None,
             })]
             .into();
         // Phased-out permanent carrying a Shroud static — CR 702.26b excludes it from

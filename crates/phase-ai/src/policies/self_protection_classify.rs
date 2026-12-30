@@ -369,7 +369,9 @@ fn static_definition_affects_self_grant(
 
 fn grant_from_static_mode(mode: &StaticMode, anchor: PlayerId) -> Vec<DefensiveGrant> {
     match mode {
-        StaticMode::CantBeTargeted { who } => vec![DefensiveGrant::CantBeTargeted {
+        // A source-quality limit (Species 8472) is not blanket protection, so it
+        // yields no grant.
+        StaticMode::CantBeTargeted { who, by: None } => vec![DefensiveGrant::CantBeTargeted {
             who: who.clone(),
             anchor,
         }],
@@ -2533,6 +2535,7 @@ mod tests {
         let grant = grant_from_static_mode(
             &StaticMode::CantBeTargeted {
                 who: ProhibitionScope::Opponents,
+                by: None,
             },
             PlayerId(0),
         );
@@ -2564,6 +2567,30 @@ mod tests {
             PlayerId(0),
             &[shroud_grant(PlayerId(0))]
         ));
+    }
+
+    /// CR 115.1: a prohibition limited to nongreen sources (Gaea's Revenge) is not
+    /// blanket protection, so it answers no threat.
+    #[test]
+    fn source_qualified_cant_be_targeted_yields_no_grant() {
+        use engine::types::mana::ManaColor;
+        let grants = |by| {
+            grant_from_static_mode(
+                &StaticMode::CantBeTargeted {
+                    who: ProhibitionScope::AllPlayers,
+                    by,
+                },
+                PlayerId(0),
+            )
+        };
+        let nongreen =
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::NotColor {
+                    color: ManaColor::Green,
+                }]),
+            );
+        assert!(grants(Some(nongreen)).is_empty());
+        assert_eq!(grants(None).len(), 1);
     }
 
     /// CR 611.2c + CR 109.5 + CR 102.3: after the real Vines of Vastwood resolves

@@ -1,6 +1,6 @@
 use crate::game::combat::{AttackTarget, DamageAssignment, DamageTarget, TrampleKind};
 use crate::game::object_reads::Reader;
-use crate::types::ability::{CostPaidObjectSnapshot, TargetRef, TriggerDefinitionRef};
+use crate::types::ability::{CostPaidObjectSnapshot, TriggerDefinitionRef};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     CombatDamageAssignmentMode, CombatTaxContext, CombatTaxPending, DamageSlot, GameState,
@@ -356,25 +356,25 @@ fn enlist_eligible_targets(state: &GameState, attacker: ObjectId) -> Vec<ObjectI
     let Some(attacker_obj) = state.objects.get(&attacker) else {
         return Vec::new();
     };
-    super::targeting::find_legal_targets(
-        state,
-        &crate::database::synthesis::enlist_tap_target_filter(),
-        attacker_obj.controller,
+    // CR 115.10a + CR 702.154a: enlist chooses a creature to tap and never says
+    // "target", so shroud, protection and "can't be the target of" don't apply.
+    let filter = crate::database::synthesis::enlist_tap_target_filter();
+    let ctx = super::filter::FilterContext::from_source_with_controller(
         attacker,
-    )
-    .into_iter()
-    .filter_map(|target| match target {
-        TargetRef::Object(id) => Some(id),
-        TargetRef::Player(_) => None,
-    })
-    // CR 508.1g + CR 702.154b + CR 701.26a: enlisting taps a non-attacking
-    // creature to pay an optional attack cost, so a "can't become tapped"
-    // creature (e.g. one goaded by Ood Sphere's Red-Eye) is ineligible. Unlike
-    // the attacker-declaration tap (CR 508.1f), this tap IS a cost, so the
-    // declaration exemption does not apply. Mirrors the convoke/crew auto-tap
-    // gate — the single `object_cant_tap` authority filters at the offer layer.
-    .filter(|&id| !super::restrictions::object_cant_tap(state, id))
-    .collect()
+        attacker_obj.controller,
+    );
+    state
+        .battlefield_phased_in_ids()
+        .into_iter()
+        .filter(|&id| super::filter::matches_target_filter(state, id, &filter, &ctx))
+        // CR 508.1g + CR 702.154b + CR 701.26a: enlisting taps a non-attacking
+        // creature to pay an optional attack cost, so a "can't become tapped"
+        // creature (e.g. one goaded by Ood Sphere's Red-Eye) is ineligible. Unlike
+        // the attacker-declaration tap (CR 508.1f), this tap IS a cost, so the
+        // declaration exemption does not apply. Mirrors the convoke/crew auto-tap
+        // gate — the single `object_cant_tap` authority filters at the offer layer.
+        .filter(|&id| !super::restrictions::object_cant_tap(state, id))
+        .collect()
 }
 
 /// CR 701.43a + CR 701.43d: Pay the optional exert cost for an attacking

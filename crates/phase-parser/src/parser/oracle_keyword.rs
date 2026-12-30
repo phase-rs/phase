@@ -4,7 +4,7 @@ use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_till, take_until};
 use nom::character::complete::{alpha1, alphanumeric1, space0, space1};
-use nom::combinator::{all_consuming, eof, map, not, opt, peek, recognize, value};
+use nom::combinator::{all_consuming, eof, map, map_opt, not, opt, peek, recognize, value, verify};
 use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
@@ -15,13 +15,15 @@ use super::oracle_cost::{
 use super::oracle_modal::split_short_label_prefix;
 use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::primitives::{scan_at_word_boundaries, scan_contains, split_once_on};
+use super::oracle_nom::target::parse_type_filter_word;
 use super::oracle_quantity::parse_cda_quantity;
 use super::oracle_target::parse_type_phrase_folding;
 use super::oracle_util::{canonicalize_subtype_name, strip_reminder_text, strip_where_x_is_clause};
 use crate::types::ability::{
-    AbilityCost, ActivationRestriction, AdditionalCost, BlightCount, CostObjectCount,
-    CostReduction, DiscardSelfScope, Effect, EffectScope, QuantityExpr, SacrificeRequirement,
-    TapCreaturesRequirement, TapStateChange, TargetFilter, TypeFilter, TypedFilter,
+    AbilityCost, ActivationRestriction, AdditionalCost, BlightCount, ControllerRef,
+    CostObjectCount, CostReduction, DiscardSelfScope, Effect, EffectScope, FilterProp,
+    QuantityExpr, SacrificeRequirement, TapCreaturesRequirement, TapStateChange, TargetFilter,
+    TypeFilter, TypedFilter,
 };
 use crate::types::keywords::{
     normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CompanionCondition,
@@ -30,6 +32,7 @@ use crate::types::keywords::{
     WardCost,
 };
 use crate::types::mana::{ManaCost, ManaCostShard};
+use crate::types::statics::{targeting_source_quality, ProhibitionScope, StaticMode};
 use crate::types::text_grammar::{
     craft_materials_from_typed_filter, parse_companion_creature_restriction, parse_dash_separator,
     parse_typecycling_card_type_phrase,
@@ -1456,23 +1459,114 @@ pub(crate) enum CantBeTargetedScope {
 }
 
 /// How a "can't be the target[ed]" prohibition's source qualifier reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum CantBeTargetedShape {
     /// The prohibition covers every spell and ability, optionally limited to those
-    /// an opponent controls: the only shape `StaticMode::CantBeTargeted { who }`
-    /// can express.
+    /// an opponent controls.
     Supported(CantBeTargetedScope),
-    /// The prohibition carries a source-kind or source-quality qualifier
-    /// ("of spells", "of abilities", "of black or red spells your opponents
-    /// control", "... from nongreen sources"). `CantBeTargeted` has no axis for the
-    /// prohibited sources, so modeling it would over-block (CR 115.1a spells vs.
-    /// CR 115.1c activated abilities); the caller must decline instead.
+    /// The prohibition names one source quality `StaticMode::CantBeTargeted::by`
+    /// can carry ("of abilities from artifact sources", Artifact Ward).
+    SourceQuality(TargetFilter),
+    /// The prohibition carries any other source qualifier ("of spells", "of
+    /// abilities", "of black or red spells your opponents control"). Modeling it
+    /// would over-block (CR 115.1a spells vs. CR 115.1c activated abilities); the
+    /// caller must decline instead.
     SourceQualified,
 }
 
+/// A targeting prohibition as the static routes read it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TargetingProhibition {
+    /// The finished `StaticMode::CantBeTargeted`.
+    Modeled(Box<StaticMode>),
+    /// A qualifier the engine cannot model; the caller must build a gap.
+    Unmodeled,
+}
+
+/// CR 109.5: "your opponents control" anchors to the controller of the prohibited
+/// spell, ability or source.
+fn parse_opponents_control(input: &str) -> OracleResult<'_, Option<ControllerRef>> {
+    opt(value(
+        ControllerRef::Opponent,
+        alt((
+            tag(" your opponents control"),
+            tag(" an opponent controls"),
+            tag(" opponents control"),
+        )),
+    ))
+    .parse(input)
+}
+
+/// CR 115.1 + CR 113.7: "abilities from <quality> sources" (Species 8472) or
+/// "<quality> spells or abilities from <quality> sources" (Gaea's Revenge), each leg
+/// optionally "your opponents control" (Thrun, Breaker of Silence), as the
+/// `StaticMode::CantBeTargeted::by` filter. Both legs must name the same quality and
+/// the same controllers, and the phrase must end the text, so nothing is dropped.
+fn parse_targeting_source_quality(input: &str) -> OracleResult<'_, TargetFilter> {
+    fn quality(i: &str) -> OracleResult<'_, TypedFilter> {
+        alt((
+            map(preceded(tag("non"), nom_primitives::parse_color), |color| {
+                TypedFilter::default().properties(vec![FilterProp::NotColor { color }])
+            }),
+            map(nom_primitives::parse_color, |color| {
+                TypedFilter::default().properties(vec![FilterProp::HasColor { color }])
+            }),
+            map(parse_type_filter_word, TypedFilter::new),
+        ))
+        .parse(i)
+    }
+    fn spell_leg(i: &str) -> OracleResult<'_, TypedFilter> {
+        map(
+            (quality, preceded(tag(" spells"), parse_opponents_control)),
+            |(quality, controller)| TypedFilter {
+                controller,
+                ..quality
+            },
+        )
+        .parse(i)
+    }
+    fn source_leg(i: &str) -> OracleResult<'_, TypedFilter> {
+        map(
+            (
+                preceded(tag("abilities from "), quality),
+                preceded(tag(" sources"), parse_opponents_control),
+            ),
+            |(quality, controller)| TypedFilter {
+                controller,
+                ..quality
+            },
+        )
+        .parse(i)
+    }
+    verify(
+        terminated(
+            alt((
+                map(source_leg, |sources| TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::StackAbility {
+                            controller: None,
+                            tag: None,
+                            kind: None,
+                        },
+                        TargetFilter::Typed(sources),
+                    ],
+                }),
+                map_opt(
+                    (spell_leg, preceded(tag(" or "), source_leg)),
+                    |(spells, sources)| (spells == sources).then_some(TargetFilter::Typed(sources)),
+                ),
+            )),
+            (opt(tag(".")), eof),
+        ),
+        |by: &TargetFilter| targeting_source_quality(by).is_some(),
+    )
+    .parse(input)
+}
+
 /// CR 115.1 + CR 702.18a: parse what follows a targeting-prohibition phrase.
-/// Only the bare form and the unqualified "spells or abilities [your opponents
-/// control]" form are supported; any other source qualifier is `SourceQualified`.
+/// The bare form and the unqualified "spells or abilities [your opponents control]"
+/// form are `Supported`, a single readable source quality is `SourceQuality`; any
+/// other source qualifier is `SourceQualified`.
 fn parse_cant_be_targeted_shape(input: &str) -> OracleResult<'_, CantBeTargetedShape> {
     // The clause ends here: end of text, punctuation, or a duration / condition /
     // conjunction that continues the sentence rather than the source phrase.
@@ -1505,13 +1599,7 @@ fn parse_cant_be_targeted_shape(input: &str) -> OracleResult<'_, CantBeTargetedS
                         tag("spell or ability"),
                         tag("spells and abilities"),
                     )),
-                    // CR 109.5: "your opponents control" anchors to the controller
-                    // of the prohibited source.
-                    opt(alt((
-                        tag(" your opponents control"),
-                        tag(" an opponent controls"),
-                        tag(" opponents control"),
-                    ))),
+                    parse_opponents_control,
                 ),
                 clause_end,
             ),
@@ -1527,6 +1615,13 @@ fn parse_cant_be_targeted_shape(input: &str) -> OracleResult<'_, CantBeTargetedS
         value(
             CantBeTargetedShape::Supported(CantBeTargetedScope::AnyPlayer),
             clause_end,
+        ),
+        map(
+            preceded(
+                alt((tag(" of "), tag(" by "))),
+                parse_targeting_source_quality,
+            ),
+            CantBeTargetedShape::SourceQuality,
         ),
         // Anything else names a source kind or quality.
         value(CantBeTargetedShape::SourceQualified, nom::combinator::rest),
@@ -1556,24 +1651,37 @@ fn analyze_cant_be_targeted(predicate_lower: &str) -> Option<CantBeTargetedShape
         .map(|(_, shape)| shape)
 }
 
-/// Classify a predicate carrying a "can't be the target[ed]" prohibition.
+/// Classify an effect predicate carrying a "can't be the target[ed]" prohibition.
 ///
-/// Returns `None` when no such prohibition is present, or when its source
-/// qualifier is one `StaticMode::CantBeTargeted { who }` cannot express (a
-/// specific spell kind, abilities only, a source quality). A caller therefore
-/// never collapses a qualified restriction into a blanket one; it consults
-/// [`is_source_qualified_cant_be_targeted`] to fail closed instead.
+/// Returns `None` when no such prohibition is present, or when it names a source
+/// kind or quality, so a caller never collapses a qualified restriction into a
+/// blanket one. The static routes, which can carry a source quality, read
+/// [`static_targeting_prohibition`] instead.
 pub(crate) fn classify_cant_be_targeted(predicate_lower: &str) -> Option<CantBeTargetedScope> {
     match analyze_cant_be_targeted(predicate_lower)? {
         CantBeTargetedShape::Supported(scope) => Some(scope),
-        CantBeTargetedShape::SourceQualified => None,
+        CantBeTargetedShape::SourceQuality(_) | CantBeTargetedShape::SourceQualified => None,
     }
 }
 
-/// True when the predicate is a targeting prohibition whose source-kind or
-/// source-quality qualifier the engine cannot model (see [`CantBeTargetedShape`]).
-pub(crate) fn is_source_qualified_cant_be_targeted(predicate_lower: &str) -> bool {
-    analyze_cant_be_targeted(predicate_lower) == Some(CantBeTargetedShape::SourceQualified)
+/// CR 115.1 + CR 702.18a + CR 702.11b: read a static predicate carrying a "can't be
+/// the target[ed]" prohibition into its finished mode. `None` when none is present.
+/// `who` stays `AllPlayers` beside a source quality: "sources your opponents control"
+/// is about the source's controller, which `by` carries.
+pub(crate) fn static_targeting_prohibition(predicate_lower: &str) -> Option<TargetingProhibition> {
+    let (who, by) = match analyze_cant_be_targeted(predicate_lower)? {
+        CantBeTargetedShape::Supported(CantBeTargetedScope::AnyPlayer) => {
+            (ProhibitionScope::AllPlayers, None)
+        }
+        CantBeTargetedShape::Supported(CantBeTargetedScope::OpponentsOnly) => {
+            (ProhibitionScope::Opponents, None)
+        }
+        CantBeTargetedShape::SourceQuality(by) => (ProhibitionScope::AllPlayers, Some(by)),
+        CantBeTargetedShape::SourceQualified => return Some(TargetingProhibition::Unmodeled),
+    };
+    Some(TargetingProhibition::Modeled(Box::new(
+        StaticMode::CantBeTargeted { who, by },
+    )))
 }
 
 /// CR 702.168d + CR 118.7a: Parse a disguise line with a trailing generic

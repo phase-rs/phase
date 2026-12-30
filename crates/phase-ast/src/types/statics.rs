@@ -7,8 +7,8 @@ use strum::EnumCount;
 
 use super::ability::{
     AbilityCost, AbilityTag, CardPlayMode, CastTimingPermission, CombatDamageScope, ControllerRef,
-    CostCategory, ManaSpendPermission, PlayerFilter, QuantityExpr, QuantityRef, TargetFilter,
-    TypeFilter, TypedFilter,
+    CostCategory, ManaSpendPermission, PlayerFilter, ProtectionSourceRead, QuantityExpr,
+    QuantityRef, TargetFilter, TypeFilter, TypedFilter,
 };
 use super::event_kinds::ActivatedAbilityKind;
 use super::identifiers::ObjectIncarnationRef;
@@ -37,6 +37,42 @@ pub enum ProhibitionScope {
     /// "enchanted creature's controller" — the controller of the creature this aura enchants.
     /// CR 303.4e: Used by auras that restrict the enchanted creature's controller.
     EnchantedCreatureController,
+}
+
+/// CR 112.1 + CR 113.3b-c: which targeting objects a source-quality targeting
+/// prohibition names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProhibitedTargeter {
+    /// "nongreen spells or abilities from nongreen sources" (Gaea's Revenge).
+    SpellsAndAbilities,
+    /// "abilities from artifact sources" (Species 8472, Artifact Ward).
+    AbilitiesOnly,
+}
+
+/// The one reading of `StaticMode::CantBeTargeted::by`, shared by the parser, the
+/// coverage fence and the targeting check so they can't drift. The quality's
+/// `controller` is `None` or `Opponent` ("sources your opponents control"); the rest
+/// is read from the source alone. `None` when the targeting check can't decide `by`.
+pub fn targeting_source_quality(by: &TargetFilter) -> Option<(ProhibitedTargeter, &TypedFilter)> {
+    let (targeter, quality) = match by {
+        TargetFilter::Typed(quality) => (ProhibitedTargeter::SpellsAndAbilities, quality),
+        TargetFilter::And { filters } => match filters.as_slice() {
+            [TargetFilter::StackAbility {
+                controller: None,
+                tag: None,
+                kind: None,
+            }, TargetFilter::Typed(quality)] => (ProhibitedTargeter::AbilitiesOnly, quality),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let source_only = TypedFilter {
+        controller: None,
+        ..quality.clone()
+    };
+    (matches!(quality.controller, None | Some(ControllerRef::Opponent))
+        && source_only.protection_source_read() == ProtectionSourceRead::SourceIntrinsic)
+        .then_some((targeter, quality))
 }
 
 /// CR 701.23 + CR 608.2c: Which participant the search prohibition scopes.
@@ -1465,6 +1501,11 @@ pub enum StaticMode {
         // regenerated card data, not by this default.
         #[serde(default = "default_prohibition_all_players")]
         who: ProhibitionScope,
+        /// CR 115.1 + CR 113.7: the quality a spell, or an ability's source, must have for
+        /// the prohibition to apply (Species 8472, Gaea's Revenge); `None` = every spell and
+        /// ability. The only shapes are those [`targeting_source_quality`] reads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<TargetFilter>,
     },
     /// CR 101.2: Blanket casting prohibition — prevents the scoped player(s) from casting spells.
     /// E.g., Steel Golem: "You can't cast creature spells." (Controller scope + creature filter)
@@ -3527,6 +3568,7 @@ impl Hash for StaticMode {
             },
             StaticMode::CantBeBlockedBy { .. } => {} // TargetFilter does not implement Hash; discriminant only
             StaticMode::MustBeBlocked { .. } => {} // optional TargetFilter does not implement Hash; discriminant only
+            StaticMode::CantBeTargeted { .. } => {} // optional TargetFilter does not implement Hash; discriminant only
             StaticMode::MustBeBlockedByAll { .. } => {} // optional TargetFilter does not implement Hash; discriminant only
             StaticMode::BlockRestriction { .. } => {} // TargetFilter does not implement Hash; discriminant only
             StaticMode::AttachmentRestriction { .. } => {} // TargetFilter does not implement Hash; discriminant only
@@ -3867,10 +3909,15 @@ impl fmt::Display for StaticMode {
             StaticMode::MaxBlockersEachCombat { max } => {
                 write!(f, "MaxBlockersEachCombat({max})")
             }
-            StaticMode::CantBeTargeted { who } => match who {
+            StaticMode::CantBeTargeted { who, by: None } => match who {
                 ProhibitionScope::AllPlayers => write!(f, "CantBeTargeted"),
                 _ => write!(f, "CantBeTargeted({who})"),
             },
+            // TargetFilter has no parseable string form: one-way Debug format
+            // (mirrors MustBeBlocked).
+            StaticMode::CantBeTargeted { who, by: Some(by) } => {
+                write!(f, "CantBeTargeted:By({who},{by:?})")
+            }
             StaticMode::CantBeCast { who } => write!(f, "CantBeCast({who})"),
             StaticMode::CantBeActivated { who, .. } => write!(f, "CantBeActivated({who})"),
             StaticMode::CantSearchLibrary { cause, subject } => match subject {
@@ -4406,6 +4453,7 @@ impl FromStr for StaticMode {
             "CantBeBlockedUnlessAllBlock" => StaticMode::CantBeBlockedUnlessAllBlock,
             "CantBeTargeted" => StaticMode::CantBeTargeted {
                 who: ProhibitionScope::AllPlayers,
+                by: None,
             },
             "CantBeCast" => StaticMode::CantBeCast {
                 who: ProhibitionScope::Controller,
@@ -4922,7 +4970,7 @@ impl FromStr for StaticMode {
                     // An unknown scope is preserved as `Other` rather than
                     // widened to the strongest (`AllPlayers`) rule.
                     if let Ok(who) = ProhibitionScope::from_str(inner) {
-                        return Ok(StaticMode::CantBeTargeted { who });
+                        return Ok(StaticMode::CantBeTargeted { who, by: None });
                     }
                     return Ok(StaticMode::Other(other.to_string()));
                 } else if let Some(inner) = other
@@ -5276,6 +5324,7 @@ where
             if s == "CantBeTargeted" {
                 return Ok(StaticMode::CantBeTargeted {
                     who: ProhibitionScope::AllPlayers,
+                    by: None,
                 });
             }
             // Legacy definitions/saves persisted the two SBA-exemption modes as bare
@@ -5677,6 +5726,7 @@ mod tests {
             def.mode,
             StaticMode::CantBeTargeted {
                 who: ProhibitionScope::AllPlayers,
+                by: None,
             }
         );
         assert_eq!(def.affected, Some(TargetFilter::SelfRef));
@@ -6126,14 +6176,15 @@ mod tests {
             ProhibitionScope::Controller,
             ProhibitionScope::EnchantedCreatureController,
         ] {
-            let mode = StaticMode::CantBeTargeted { who };
+            let mode = StaticMode::CantBeTargeted { who, by: None };
             assert_eq!(StaticMode::from_str(&mode.to_string()).unwrap(), mode);
         }
         // Bare form stays the explicit AllPlayers rule.
         assert_eq!(
             StaticMode::from_str("CantBeTargeted").unwrap(),
             StaticMode::CantBeTargeted {
-                who: ProhibitionScope::AllPlayers
+                who: ProhibitionScope::AllPlayers,
+                by: None,
             }
         );
         // An unknown scope must not be widened to AllPlayers.
@@ -6143,15 +6194,68 @@ mod tests {
         );
     }
 
+    /// The source-quality axis round-trips, and today's `by`-less JSON is unchanged.
+    #[test]
+    fn cant_be_targeted_source_quality_serialization() {
+        use super::super::ability::FilterProp;
+
+        let artifact = TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::Opponent);
+        let nongreen = TypedFilter::default().properties(vec![FilterProp::NotColor {
+            color: ManaColor::Green,
+        }]);
+        for (by, targeter) in [
+            // Species 8472.
+            (
+                TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::StackAbility {
+                            controller: None,
+                            tag: None,
+                            kind: None,
+                        },
+                        TargetFilter::Typed(artifact),
+                    ],
+                },
+                ProhibitedTargeter::AbilitiesOnly,
+            ),
+            // Gaea's Revenge.
+            (
+                TargetFilter::Typed(nongreen),
+                ProhibitedTargeter::SpellsAndAbilities,
+            ),
+        ] {
+            assert_eq!(targeting_source_quality(&by).unwrap().0, targeter);
+            let mode = StaticMode::CantBeTargeted {
+                who: ProhibitionScope::AllPlayers,
+                by: Some(by),
+            };
+            let json = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<StaticMode>(&json).unwrap(), mode);
+        }
+
+        let unqualified = StaticMode::CantBeTargeted {
+            who: ProhibitionScope::Opponents,
+            by: None,
+        };
+        let old_json = r#"{"CantBeTargeted":{"who":"Opponents"}}"#;
+        assert_eq!(serde_json::to_string(&unqualified).unwrap(), old_json);
+        assert_eq!(
+            serde_json::from_str::<StaticMode>(old_json).unwrap(),
+            unqualified
+        );
+    }
+
     #[test]
     fn serde_roundtrip() {
         let modes = vec![
             StaticMode::Continuous,
             StaticMode::CantBeTargeted {
                 who: ProhibitionScope::AllPlayers,
+                by: None,
             },
             StaticMode::CantBeTargeted {
                 who: ProhibitionScope::Opponents,
+                by: None,
             },
             StaticMode::CantBeBlocked,
             StaticMode::Flying,

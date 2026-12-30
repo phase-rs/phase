@@ -8,6 +8,7 @@
 //! When this Aura enters, draw a card.
 //! Enchanted creature can't be the target of spells or abilities your opponents control."
 
+use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
 use engine::game::keywords::has_keyword;
@@ -16,11 +17,12 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{FilterProp, StaticDefinition, TargetFilter};
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::game_state::{
     CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::{ProhibitionScope, StaticMode};
@@ -52,7 +54,8 @@ fn is_enchanted_creature_opponent_restriction(def: &StaticDefinition) -> bool {
     matches!(
         def.mode,
         StaticMode::CantBeTargeted {
-            who: ProhibitionScope::Opponents
+            who: ProhibitionScope::Opponents,
+            by: None,
         }
     ) && matches!(
         &def.affected,
@@ -1217,7 +1220,8 @@ fn gated_attached_targeting_allows_after_the_condition_ceases() {
             .any(|def| matches!(
                 def.mode,
                 StaticMode::CantBeTargeted {
-                    who: ProhibitionScope::Opponents
+                    who: ProhibitionScope::Opponents,
+                    by: None,
                 }
             ) && def.condition.is_some()),
         "the actual cast Aura must carry the conditional scoped restriction"
@@ -1314,7 +1318,8 @@ Target creature can't be the target of spells or abilities your opponents contro
                     m,
                     engine::types::ability::ContinuousModification::AddStaticMode {
                         mode: StaticMode::CantBeTargeted {
-                            who: ProhibitionScope::Opponents
+                            who: ProhibitionScope::Opponents,
+                            by: None,
                         }
                     }
                 ))),
@@ -2081,7 +2086,8 @@ fn released_save_of_mirrorworks_copy_restores_executable_restriction() {
             .any(|def| matches!(
                 def.mode,
                 StaticMode::CantBeTargeted {
-                    who: ProhibitionScope::AllPlayers
+                    who: ProhibitionScope::AllPlayers,
+                    by: None,
                 }
             ) && def.affected == Some(TargetFilter::SelfRef)),
         "unit-form mode restores executable; historical subject preserved: {:?}",
@@ -2106,4 +2112,675 @@ fn released_save_of_mirrorworks_copy_restores_executable_restriction() {
         graveyard_legal.contains(&dead_bear),
         "historical filter is not re-derived: graveyard cards stay targetable: {graveyard_legal:?}"
     );
+}
+
+const SPECIES_8472: &str = "Strange new worlds — When this creature enters, you gain life equal to the number of differently named lands you control.\nThis creature can't be blocked by artifact creatures.\nThis creature can't be the target of abilities from artifact sources your opponents control.";
+const ARTIFACT_WARD: &str = "Enchant creature\nEnchanted creature can't be blocked by artifact creatures.\nPrevent all damage that would be dealt to enchanted creature by artifact sources.\nEnchanted creature can't be the target of abilities from artifact sources.";
+const MERCENARY_INFORMER: &str = "This creature can't be the target of black spells or abilities from black sources.\n{2}{W}: Put target nontoken Mercenary on the bottom of its owner's library.";
+const REBEL_INFORMER: &str = "This creature can't be the target of white spells or abilities from white sources.\n{3}: Put target nontoken Rebel on the bottom of its owner's library.";
+const SUQATA_FIREWALKER: &str = "This creature can't be the target of red spells or abilities from red sources.\n{T}: This creature deals 1 damage to any target.";
+const GAEAS_REVENGE: &str = "This spell can't be countered.\nHaste\nThis creature can't be the target of nongreen spells or abilities from nongreen sources.";
+const SPELLBANE_CENTAUR: &str =
+    "Creatures you control can't be the targets of blue spells or abilities from blue sources.";
+const THRUN_BREAKER: &str = "This spell can't be countered.\nTrample\nThrun can't be the target of nongreen spells your opponents control or abilities from nongreen sources your opponents control.\nDuring your turn, Thrun has indestructible.";
+
+const ICY_MANIPULATOR: &str = "{1}, {T}: Tap target artifact, creature, or land.";
+const PINGER: &str = "{T}: This creature deals 1 damage to any target.";
+const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const SHORT_SWORD: &str = "Equipped creature gets +1/+1.\nEquip {1} ({1}: Attach to target creature you control. Equip only as a sorcery.)";
+const LOCUTUS: &str = "Artifact creatures you control get +1/+1.\n{W}{B}, Discard this card: It deals 2 damage to target creature. You gain 2 life.";
+const WORD_OF_SEIZING: &str = "Split second (As long as this spell is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)\nUntap target permanent and gain control of it until end of turn. It gains haste until end of turn.";
+
+fn fund(scenario: &mut GameScenario, player: PlayerId, mana: &[ManaType]) {
+    scenario.with_mana_pool(
+        player,
+        mana.iter()
+            .map(|&ty| ManaUnit::new(ty, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+}
+
+fn free_instant(
+    scenario: &mut GameScenario,
+    player: PlayerId,
+    name: &str,
+    color: ManaColor,
+    text: &str,
+) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(player, name, true, text)
+        .with_mana_cost(ManaCost::generic(0))
+        .with_color(vec![color])
+        .id()
+}
+
+fn word_of_seizing(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_spell_to_hand(player, "Word of Seizing", true)
+        .with_mana_cost(ManaCost::generic(0))
+        .from_oracle_text_with_keywords(&["Split second"], WORD_OF_SEIZING)
+        .with_color(vec![ManaColor::Red])
+        .id()
+}
+
+fn free_aura(scenario: &mut GameScenario, player: PlayerId, name: &str, text: &str) -> ObjectId {
+    scenario
+        .add_spell_to_hand(player, name, false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .with_mana_cost(ManaCost::generic(0))
+        .from_oracle_text_with_keywords(&["Enchant"], text)
+        .with_color(vec![ManaColor::White])
+        .id()
+}
+
+fn species(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(player, "Species 8472", 7, 5, SPECIES_8472)
+        .with_color(vec![ManaColor::Green])
+        .id()
+}
+
+fn short_sword(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_artifact_from_oracle(player, "Short Sword", SHORT_SWORD)
+        .with_subtypes(vec!["Equipment"])
+        .from_oracle_text_with_keywords(&["Equip"], SHORT_SWORD)
+        .id()
+}
+
+fn activate_action(source_id: ObjectId, ability_index: usize) -> GameAction {
+    GameAction::ActivateAbility {
+        source_id,
+        ability_index,
+        payment_mode: CastPaymentMode::Auto,
+    }
+}
+
+fn equip_action(runner: &GameRunner, equipment: ObjectId) -> GameAction {
+    let index = runner.state().objects[&equipment]
+        .abilities
+        .iter()
+        .position(|a| {
+            a.description
+                .as_deref()
+                .is_some_and(|d| d.contains("Equip"))
+        })
+        .expect("the Equipment has an equip ability");
+    activate_action(equipment, index)
+}
+
+/// `player` activates `source`'s first ability targeting `target` and passes, so
+/// the other player holds priority with the ability on the stack.
+fn activate_and_pass(
+    runner: &mut GameRunner,
+    player: PlayerId,
+    source: ObjectId,
+    target: ObjectId,
+) {
+    runner.state_mut().active_player = player;
+    runner.state_mut().priority_player = player;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player };
+    runner
+        .act(activate_action(source, 0))
+        .expect("the ability can be activated");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("the target is legal on announcement");
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.act(GameAction::PassPriority).unwrap();
+}
+
+/// CR 113.7 + CR 115.1: Species 8472 stops only abilities, only from artifact
+/// sources, and only those an opponent controls.
+#[test]
+fn species_8472_stops_abilities_of_opponents_artifacts() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P0, &[ManaType::Colorless]);
+    fund(&mut scenario, P1, &[ManaType::Colorless]);
+    let species = species(&mut scenario, P0);
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    let own_icy = scenario
+        .add_artifact_from_oracle(P0, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let icy = scenario
+        .add_artifact_from_oracle(P1, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let sorcerer = scenario
+        .add_creature_from_oracle(P1, "Prodigal Sorcerer", 1, 1, PINGER)
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    let bolt = free_instant(
+        &mut scenario,
+        P1,
+        "Lightning Bolt",
+        ManaColor::Red,
+        LIGHTNING_BOLT,
+    );
+    let mut runner = scenario.build();
+
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(icy, 0));
+    assert!(legal.contains(&decoy), "{legal:?}");
+    assert!(!legal.contains(&species), "{legal:?}");
+
+    let bolt = cast_action(&runner, bolt);
+    for (player, action) in [
+        (P0, activate_action(own_icy, 0)),
+        (P1, activate_action(sorcerer, 0)),
+        (P1, bolt),
+    ] {
+        let legal = announced_legal_targets(&mut runner, player, action.clone());
+        assert!(legal.contains(&species), "{action:?}: {legal:?}");
+    }
+}
+
+fn add_locutus(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand_from_oracle(P1, "Locutus, the One Who Speaks", 1, 1, LOCUTUS)
+        .as_artifact_creature()
+        .with_color(vec![ManaColor::White, ManaColor::Black])
+        .id()
+}
+
+/// CR 113.7a: Locutus's ability is activated by discarding it, so an artifact
+/// card that was never a permanent is the source.
+#[test]
+fn species_8472_stops_an_ability_of_a_discarded_artifact_card() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P1, &[ManaType::White, ManaType::Black]);
+    let species = species(&mut scenario, P0);
+    let decoys = [
+        scenario.add_creature(P0, "Decoy", 2, 2).id(),
+        scenario.add_creature(P0, "Decoy", 2, 2).id(),
+    ];
+    let locutus = add_locutus(&mut scenario);
+    let mut runner = scenario.build();
+
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(locutus, 0));
+    assert!(decoys.iter().all(|d| legal.contains(d)), "{legal:?}");
+    assert!(!legal.contains(&species), "{legal:?}");
+}
+
+/// P1 targets their own Species 8472 with Locutus's discard ability; P0 may take
+/// Species with Word of Seizing in response. Returns the damage dealt to Species.
+fn locutus_damage_to_species(respond: bool) -> u32 {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P1, &[ManaType::White, ManaType::Black]);
+    let species = species(&mut scenario, P1);
+    scenario.add_creature(P0, "Decoy", 2, 2);
+    let locutus = add_locutus(&mut scenario);
+    let word = word_of_seizing(&mut scenario, P0);
+    let mut runner = scenario.build();
+
+    activate_and_pass(&mut runner, P1, locutus, species);
+    assert_eq!(runner.state().objects[&locutus].zone, Zone::Graveyard);
+    if respond {
+        runner.cast(word).target_object(species).commit();
+        runner.resolve_top();
+        assert_eq!(runner.state().objects[&species].controller, P0);
+    }
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    runner.state().objects[&species].damage_marked(Reader::Outside)
+}
+
+/// CR 608.2b: the prohibition is checked again as the ability resolves.
+#[test]
+fn species_8472_is_rechecked_when_a_discard_ability_resolves() {
+    assert_eq!(locutus_damage_to_species(false), 2);
+    assert_eq!(locutus_damage_to_species(true), 0);
+}
+
+/// P1 sacrifices Mogg Fanatic targeting their own Species 8472, and P0 takes
+/// Species with Word of Seizing. Returns the damage dealt to Species.
+fn fanatic_damage_to_species(fanatic_is_an_artifact: bool) -> u32 {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let species = species(&mut scenario, P1);
+    let fanatic = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Mogg Fanatic",
+            1,
+            1,
+            "Sacrifice this creature: It deals 1 damage to any target.",
+        )
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let coating = scenario
+        .add_artifact_from_oracle(
+            P1,
+            "Liquimetal Coating",
+            "{T}: Target permanent becomes an artifact in addition to its other types until end of turn.",
+        )
+        .id();
+    let word = word_of_seizing(&mut scenario, P0);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+    if fanatic_is_an_artifact {
+        runner.activate(coating, 0).target_object(fanatic).resolve();
+        assert!(runner.state().objects[&fanatic]
+            .card_types
+            .core_types
+            .contains(&CoreType::Artifact));
+    }
+    activate_and_pass(&mut runner, P1, fanatic, species);
+    assert_eq!(runner.state().objects[&fanatic].zone, Zone::Graveyard);
+    runner.cast(word).target_object(species).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&species].controller, P0);
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    runner.state().objects[&species].damage_marked(Reader::Outside)
+}
+
+/// CR 113.7a: a source that left the battlefield is read as it last existed there,
+/// not as the card now in the graveyard.
+#[test]
+fn species_8472_reads_a_sacrificed_source_as_it_last_existed() {
+    assert_eq!(fanatic_damage_to_species(false), 1);
+    assert_eq!(fanatic_damage_to_species(true), 0);
+}
+
+/// The objects P1's dies trigger may target after P1 destroys its source, with
+/// Species 8472 and a decoy on P0's side: `(legal, species, decoy)`.
+fn dies_trigger_targets(
+    name: &str,
+    text: &str,
+    is_artifact: bool,
+) -> (Vec<ObjectId>, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let species = species(&mut scenario, P0);
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    let mut builder = scenario.add_creature_from_oracle(P1, name, 1, 1, text);
+    if is_artifact {
+        builder.as_artifact_creature();
+    }
+    let dying = builder.id();
+    let murder = free_instant(&mut scenario, P1, "Murder", ManaColor::Black, MURDER);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+    runner.cast(murder).target_object(dying).commit();
+    runner.resolve_top();
+    let WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected {name}'s target prompt, got {:?}",
+            runner.state().waiting_for
+        )
+    };
+    let legal = target_slots[0]
+        .legal_targets
+        .iter()
+        .filter_map(|t| match t {
+            TargetRef::Object(id) => Some(*id),
+            TargetRef::Player(_) => None,
+        })
+        .collect();
+    (legal, species, decoy)
+}
+
+/// CR 113.3c: a triggered ability of an artifact is an ability from an artifact source.
+#[test]
+fn species_8472_stops_an_artifact_dies_trigger() {
+    let (legal, species, decoy) = dies_trigger_targets(
+        "Perilous Myr",
+        "When this creature dies, it deals 2 damage to any target.",
+        true,
+    );
+    assert!(legal.contains(&decoy), "{legal:?}");
+    assert!(!legal.contains(&species), "{legal:?}");
+
+    let (legal, species, _) = dies_trigger_targets(
+        "Mudbutton Torchrunner",
+        "When this creature dies, it deals 3 damage to any target.",
+        false,
+    );
+    assert!(legal.contains(&species), "{legal:?}");
+}
+
+/// Artifact Ward names no controller, so it also stops its controller's own
+/// artifacts, including an equip ability.
+#[test]
+fn artifact_ward_stops_every_players_artifact_abilities() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P0, &[ManaType::Colorless]);
+    fund(&mut scenario, P1, &[ManaType::Colorless]);
+    let warded = scenario.add_creature(P0, "Warded", 2, 2).id();
+    // Two decoys, so equip still prompts.
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    scenario.add_creature(P0, "Decoy", 2, 2);
+    let own_icy = scenario
+        .add_artifact_from_oracle(P0, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let sword = short_sword(&mut scenario, P0);
+    let icy = scenario
+        .add_artifact_from_oracle(P1, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let sorcerer = scenario
+        .add_creature_from_oracle(P1, "Prodigal Sorcerer", 1, 1, PINGER)
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    let ward = free_aura(&mut scenario, P0, "Artifact Ward", ARTIFACT_WARD);
+    let mut runner = scenario.build();
+    runner.cast(ward).target_object(warded).resolve();
+
+    let equip = equip_action(&runner, sword);
+    for (player, action) in [
+        (P0, activate_action(own_icy, 0)),
+        (P0, equip),
+        (P1, activate_action(icy, 0)),
+    ] {
+        let legal = announced_legal_targets(&mut runner, player, action.clone());
+        assert!(legal.contains(&decoy), "{action:?}: {legal:?}");
+        assert!(!legal.contains(&warded), "{action:?}: {legal:?}");
+    }
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(sorcerer, 0));
+    assert!(legal.contains(&warded), "{legal:?}");
+}
+
+/// CR 112.1: an artifact spell is not an ability from an artifact source. Under
+/// Encroaching Mycosynth, P1's Pacifism is an artifact Aura spell.
+#[test]
+fn species_8472_can_be_targeted_by_an_artifact_spell() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P1, &[ManaType::Colorless]);
+    let species = species(&mut scenario, P0);
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    scenario.add_artifact_from_oracle(
+        P1,
+        "Encroaching Mycosynth",
+        "Nonland permanents you control are artifacts in addition to their other types. The same is true for permanent spells you control and nonland permanent cards you own that aren't on the battlefield.",
+    );
+    let icy = scenario
+        .add_artifact_from_oracle(P1, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let pacifism = free_aura(
+        &mut scenario,
+        P1,
+        "Pacifism",
+        "Enchant creature\nEnchanted creature can't attack or block.",
+    );
+    let mut runner = scenario.build();
+
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(icy, 0));
+    assert!(legal.contains(&decoy), "{legal:?}");
+    assert!(!legal.contains(&species), "{legal:?}");
+
+    runner.cast(pacifism).target_object(species).commit();
+    let spell = &runner.state().objects[&pacifism];
+    assert_eq!(spell.zone, Zone::Stack);
+    assert!(
+        spell.card_types.core_types.contains(&CoreType::Artifact),
+        "Pacifism must be an artifact spell: {:?}",
+        spell.card_types
+    );
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().objects[&pacifism].attached_to,
+        Some(AttachTarget::Object(species))
+    );
+}
+
+/// "[color] spells or abilities from [color] sources", for the printed cards with it
+/// except Raiding Party, whose clause only the parser test reads: P1 announces one
+/// spell and one creature ability of each color.
+#[test]
+fn color_limited_targeting_prohibitions_cover_both_spells_and_abilities() {
+    use ManaColor::{Black, Blue, Green, Red, White};
+    let nongreen = [White, Blue, Black, Red];
+    let cards: [(&str, &str, &[ManaColor]); 6] = [
+        ("Mercenary Informer", MERCENARY_INFORMER, &[Black]),
+        ("Rebel Informer", REBEL_INFORMER, &[White]),
+        ("Suq'Ata Firewalker", SUQATA_FIREWALKER, &[Red]),
+        ("Gaea's Revenge", GAEAS_REVENGE, &nongreen),
+        ("Spellbane Centaur", SPELLBANE_CENTAUR, &[Blue]),
+        ("Thrun, Breaker of Silence", THRUN_BREAKER, &nongreen),
+    ];
+    for (name, text, stopped) in cards {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        fund(
+            &mut scenario,
+            P1,
+            &[ManaType::Colorless, ManaType::Colorless, ManaType::Green],
+        );
+        let protected = scenario.add_creature_from_oracle(P0, name, 3, 5, text).id();
+        let ally = scenario.add_creature(P0, "Ally", 2, 2).id();
+        let decoys = [
+            scenario.add_creature(P1, "Decoy", 2, 2).id(),
+            scenario.add_creature(P1, "Decoy", 2, 2).id(),
+        ];
+        let mut sources = Vec::new();
+        for (color, spell, spell_text, creature, ability) in [
+            (
+                White,
+                "Swords to Plowshares",
+                "Exile target creature. Its controller gains life equal to its power.",
+                "Samite Healer",
+                "{T}: Prevent the next 1 damage that would be dealt to any target this turn.",
+            ),
+            (Blue, "Unsummon", UNSUMMON, "Prodigal Sorcerer", PINGER),
+            (
+                Black,
+                "Murder",
+                MURDER,
+                "Royal Assassin",
+                "{T}: Destroy target tapped creature.",
+            ),
+            (
+                Red,
+                "Lightning Bolt",
+                LIGHTNING_BOLT,
+                "Prodigal Pyromancer",
+                PINGER,
+            ),
+            (
+                Green,
+                "Giant Growth",
+                "Target creature gets +3/+3 until end of turn.",
+                "Nantuko Mentor",
+                "{2}{G}, {T}: Target creature gets +X/+X until end of turn, where X is that creature's power.",
+            ),
+        ] {
+            let spell = free_instant(&mut scenario, P1, spell, color, spell_text);
+            let creature = scenario
+                .add_creature_from_oracle(P1, creature, 1, 1, ability)
+                .with_color(vec![color])
+                .id();
+            sources.push((color, spell, creature));
+        }
+        let mut runner = scenario.build();
+        // Royal Assassin targets only tapped creatures.
+        for id in [protected, ally, decoys[0], decoys[1]] {
+            tap_object(&mut runner, id);
+        }
+
+        for (color, spell, creature) in sources {
+            let stopped = stopped.contains(&color);
+            let spell = cast_action(&runner, spell);
+            for action in [spell, activate_action(creature, 0)] {
+                let legal = announced_legal_targets(&mut runner, P1, action.clone());
+                let context = format!("{name} vs {color:?} {action:?}: {legal:?}");
+                assert!(legal.contains(&decoys[0]), "{context}");
+                assert_eq!(legal.contains(&protected), !stopped, "{context}");
+                // Only Spellbane Centaur protects its controller's other creatures.
+                let ally_stopped = stopped && name == "Spellbane Centaur";
+                assert_eq!(legal.contains(&ally), !ally_stopped, "{context}");
+            }
+        }
+    }
+}
+
+/// Gaea's Revenge limits every player, a green multicolored spell is not nongreen,
+/// and "this creature" doesn't protect the spell on the stack.
+#[test]
+fn gaeas_revenge_stops_its_controllers_nongreen_sources() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P0, &[ManaType::Colorless]);
+    let revenge = scenario
+        .add_creature_from_oracle(P0, "Gaea's Revenge", 8, 5, GAEAS_REVENGE)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    // Two decoys, so equip still prompts.
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    scenario.add_creature(P0, "Decoy", 2, 2);
+    let sword = short_sword(&mut scenario, P0);
+    let charm = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Selesnya Charm",
+            true,
+            "Choose one —\n• Target creature gets +2/+2 and gains trample until end of turn.\n• Exile target creature with power 5 or greater.\n• Create a 2/2 white Knight creature token with vigilance.",
+        )
+        .with_mana_cost(ManaCost::generic(0))
+        .with_color(vec![ManaColor::Green, ManaColor::White])
+        .id();
+    let second_revenge = scenario
+        .add_creature_to_hand_from_oracle(P0, "Gaea's Revenge", 8, 5, GAEAS_REVENGE)
+        .with_mana_cost(ManaCost::generic(0))
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let counterspell = free_instant(
+        &mut scenario,
+        P1,
+        "Counterspell",
+        ManaColor::Blue,
+        "Counter target spell.",
+    );
+    let mut runner = scenario.build();
+
+    let equip = equip_action(&runner, sword);
+    let legal = announced_legal_targets(&mut runner, P0, equip);
+    assert!(legal.contains(&decoy), "{legal:?}");
+    assert!(!legal.contains(&revenge), "{legal:?}");
+
+    let outcome = runner
+        .cast(charm)
+        .modes(&[0])
+        .target_object(revenge)
+        .resolve();
+    outcome.assert_power_toughness(revenge, 10, 7);
+
+    runner.cast(second_revenge).commit();
+    let legal = cast_legal_targets(&mut runner, P1, counterspell);
+    assert_eq!(legal, vec![second_revenge]);
+}
+
+/// Thrun limits only opponents' spells and sources.
+#[test]
+fn thrun_can_be_targeted_by_its_controllers_nongreen_spell() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let thrun = scenario
+        .add_creature_from_oracle(P0, "Thrun, Breaker of Silence", 5, 5, THRUN_BREAKER)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    scenario.add_creature(P0, "Decoy", 2, 2);
+    let unsummon = free_instant(&mut scenario, P0, "Unsummon", ManaColor::Blue, UNSUMMON);
+    let mut runner = scenario.build();
+    let action = cast_action(&runner, unsummon);
+    let legal = announced_legal_targets(&mut runner, P0, action);
+    assert!(legal.contains(&thrun), "{legal:?}");
+}
+
+/// P0 activates their own Icy Manipulator on their own Species 8472; P1 may take
+/// the Icy with Word of Seizing in response. Returns whether Species got tapped.
+fn icy_taps_species(respond: bool) -> bool {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P0, &[ManaType::Colorless]);
+    let species = species(&mut scenario, P0);
+    let icy = scenario
+        .add_artifact_from_oracle(P0, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let word = word_of_seizing(&mut scenario, P1);
+    let mut runner = scenario.build();
+
+    activate_and_pass(&mut runner, P0, icy, species);
+    if respond {
+        runner.cast(word).target_object(icy).commit();
+        runner.resolve_top();
+        assert_eq!(runner.state().objects[&icy].controller, P1);
+    }
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    runner.state().objects[&species].tapped
+}
+
+/// CR 113.8 + CR 608.2b: "sources your opponents control" reads the source's
+/// controller, not the ability's, and reads it again on resolution.
+#[test]
+fn species_8472_rereads_the_sources_controller_on_resolution() {
+    assert!(icy_taps_species(false));
+    assert!(!icy_taps_species(true));
+}
+
+/// CR 702.154a + CR 115.10a: enlist chooses a creature without targeting it, so a
+/// targeting prohibition or shroud doesn't stop the choice.
+#[test]
+fn enlist_can_choose_a_creature_that_cant_be_targeted() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let skyknight = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Coalition Skyknight",
+            2,
+            2,
+            "Flying\nEnlist (As this creature attacks, you may tap a nonattacking creature you control without summoning sickness. When you do, add its power to this creature's until end of turn.)",
+        )
+        .with_color(vec![ManaColor::White])
+        .id();
+    let revenge = scenario
+        .add_creature_from_oracle(P0, "Gaea's Revenge", 8, 5, GAEAS_REVENGE)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let insect = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Deadly Insect",
+            6,
+            1,
+            "Shroud (This creature can't be the target of spells or abilities.)",
+        )
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let opposing = scenario.add_creature(P1, "Opposing Creature", 2, 2).id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(skyknight, AttackTarget::Player(P1))])
+        .expect("Coalition Skyknight attacks");
+    let WaitingFor::EnlistChoice { eligible, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected the enlist choice, got {:?}",
+            runner.state().waiting_for
+        )
+    };
+    assert!(eligible.contains(&revenge), "{eligible:?}");
+    assert!(eligible.contains(&insect), "{eligible:?}");
+    assert!(!eligible.contains(&opposing), "{eligible:?}");
+    runner
+        .act(GameAction::ChooseEnlist {
+            target: Some(insect),
+        })
+        .expect("Deadly Insect can be enlisted");
+    assert!(runner.state().objects[&insect].tapped);
 }

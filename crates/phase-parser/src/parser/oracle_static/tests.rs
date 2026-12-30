@@ -6,7 +6,8 @@ use super::support::*;
 use super::test_helpers::P3_SEG;
 use super::*;
 use crate::parser::oracle_keyword::{
-    classify_cant_be_targeted, is_source_qualified_cant_be_targeted, CantBeTargetedScope,
+    classify_cant_be_targeted, static_targeting_prohibition, CantBeTargetedScope,
+    TargetingProhibition,
 };
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
@@ -3838,7 +3839,8 @@ fn cant_be_targeted_unqualified_spells_or_abilities_splits_from_grant() {
             matches!(
                 d.mode,
                 StaticMode::CantBeTargeted {
-                    who: ProhibitionScope::AllPlayers
+                    who: ProhibitionScope::AllPlayers,
+                    by: None,
                 }
             )
         })
@@ -3871,7 +3873,8 @@ fn cant_be_targeted_opponents_scope_splits_as_opponents_restriction() {
         defs.iter().any(|d| matches!(
             d.mode,
             StaticMode::CantBeTargeted {
-                who: ProhibitionScope::Opponents
+                who: ProhibitionScope::Opponents,
+                by: None,
             }
         )),
         "expected a CantBeTargeted(Opponents) static companion"
@@ -3938,12 +3941,107 @@ fn classify_cant_be_targeted_separates_qualified_from_unqualified() {
         "can't be the target of spells or abilities from nongreen sources",
     ] {
         assert_eq!(classify_cant_be_targeted(qualified), None, "{qualified}");
-        assert!(
-            is_source_qualified_cant_be_targeted(qualified),
+        assert_eq!(
+            static_targeting_prohibition(qualified),
+            Some(TargetingProhibition::Unmodeled),
             "{qualified}"
         );
     }
-    assert!(!is_source_qualified_cant_be_targeted("flying"));
+    assert_eq!(static_targeting_prohibition("flying"), None);
+}
+
+fn abilities_from(sources: TypedFilter) -> TargetFilter {
+    TargetFilter::And {
+        filters: vec![
+            TargetFilter::StackAbility {
+                controller: None,
+                tag: None,
+                kind: None,
+            },
+            TargetFilter::Typed(sources),
+        ],
+    }
+}
+
+/// CR 115.1 + CR 113.7: a prohibition that names one source quality keeps it.
+#[test]
+fn source_quality_targeting_prohibitions_carry_the_quality() {
+    let artifact = || TypedFilter::new(TypeFilter::Artifact);
+    let nongreen = || {
+        TypedFilter::default().properties(vec![FilterProp::NotColor {
+            color: ManaColor::Green,
+        }])
+    };
+    let white = TypedFilter::default().properties(vec![FilterProp::HasColor {
+        color: ManaColor::White,
+    }]);
+    let enchanted =
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EnchantedBy]));
+    for (text, affected, by) in [
+        // Species 8472.
+        (
+            "This creature can't be the target of abilities from artifact sources your opponents control.",
+            TargetFilter::SelfRef,
+            abilities_from(artifact().controller(ControllerRef::Opponent)),
+        ),
+        // Artifact Ward.
+        (
+            "Enchanted creature can't be the target of abilities from artifact sources.",
+            enchanted,
+            abilities_from(artifact()),
+        ),
+        // Gaea's Revenge.
+        (
+            "This creature can't be the target of nongreen spells or abilities from nongreen sources.",
+            TargetFilter::SelfRef,
+            TargetFilter::Typed(nongreen()),
+        ),
+        // Thrun, Breaker of Silence.
+        (
+            "~ can't be the target of nongreen spells your opponents control or abilities from nongreen sources your opponents control.",
+            TargetFilter::SelfRef,
+            TargetFilter::Typed(nongreen().controller(ControllerRef::Opponent)),
+        ),
+        // Raiding Party.
+        (
+            "This enchantment can't be the target of white spells or abilities from white sources.",
+            TargetFilter::SelfRef,
+            TargetFilter::Typed(white),
+        ),
+    ] {
+        let defs = parse_static_line_multi(text);
+        assert_eq!(defs.len(), 1, "{text}: {defs:?}");
+        assert_eq!(
+            defs[0].mode,
+            StaticMode::CantBeTargeted {
+                who: ProhibitionScope::AllPlayers,
+                by: Some(by),
+            },
+            "{text}"
+        );
+        assert_eq!(defs[0].affected, Some(affected), "{text}");
+        assert!(defs[0].condition.is_none(), "{text}");
+    }
+}
+
+/// CR 115.1: a tail after the quality, two different qualities, or an opponents
+/// limit on one leg only is not the modeled shape, so it stays a gap.
+#[test]
+fn unreadable_source_quality_targeting_prohibitions_stay_unmodeled() {
+    for text in [
+        "can't be the target of abilities from artifact sources and has flying",
+        "can't be the target of abilities from artifact sources unless it attacked this turn",
+        "can't be the target of abilities from artifact sources this turn",
+        "can't be the target of red spells or abilities from blue sources",
+        "can't be the target of red spells or abilities from red sources your opponents control",
+        "can't be the target of red spells your opponents control or abilities from red sources",
+    ] {
+        assert_eq!(
+            static_targeting_prohibition(text),
+            Some(TargetingProhibition::Unmodeled),
+            "{text}"
+        );
+    }
 }
 
 /// CR 602.5: Viper's Kiss — "Enchanted creature gets -1/-1, and its activated
@@ -10488,7 +10586,8 @@ fn static_cant_be_the_target() {
     assert_eq!(
         def.mode,
         StaticMode::CantBeTargeted {
-            who: ProhibitionScope::Opponents
+            who: ProhibitionScope::Opponents,
+            by: None,
         }
     );
     assert_eq!(def.affected, Some(TargetFilter::SelfRef));
@@ -10506,7 +10605,8 @@ fn static_enchanted_creature_cant_be_targeted_by_opponents() {
     assert_eq!(
         def.mode,
         StaticMode::CantBeTargeted {
-            who: ProhibitionScope::Opponents
+            who: ProhibitionScope::Opponents,
+            by: None,
         }
     );
     let expected_filter =
@@ -10534,7 +10634,8 @@ fn static_enchanted_creature_gets_pt_and_cant_be_targeted_by_opponents() {
     assert_eq!(
         defs[1].mode,
         StaticMode::CantBeTargeted {
-            who: ProhibitionScope::Opponents
+            who: ProhibitionScope::Opponents,
+            by: None,
         }
     );
     assert_eq!(defs[1].affected, Some(expected_filter));
@@ -10550,7 +10651,8 @@ fn static_cant_be_targeted_blanket_is_shroud_static() {
     assert_eq!(
         def.mode,
         StaticMode::CantBeTargeted {
-            who: ProhibitionScope::AllPlayers
+            who: ProhibitionScope::AllPlayers,
+            by: None,
         }
     );
 }
@@ -10575,7 +10677,8 @@ fn attached_targeting_restrictions_retain_conditions_and_companions() {
         assert_eq!(
             plain.mode,
             StaticMode::CantBeTargeted {
-                who: ProhibitionScope::Opponents
+                who: ProhibitionScope::Opponents,
+                by: None,
             }
         );
         assert_eq!(plain.affected, Some(affected.clone()));
@@ -48319,7 +48422,8 @@ fn cant_be_targeted_non_self_subject_uses_parsed_filter() {
     assert_eq!(
         def.mode,
         StaticMode::CantBeTargeted {
-            who: ProhibitionScope::Opponents
+            who: ProhibitionScope::Opponents,
+            by: None,
         }
     );
     assert_eq!(
@@ -48341,7 +48445,8 @@ fn cant_be_targeted_self_subject_stays_self_ref() {
         assert_eq!(
             def.mode,
             StaticMode::CantBeTargeted {
-                who: ProhibitionScope::Opponents
+                who: ProhibitionScope::Opponents,
+                by: None,
             },
             "{line}"
         );

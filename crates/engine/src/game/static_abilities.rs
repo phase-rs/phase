@@ -1411,11 +1411,14 @@ pub(crate) fn transient_cant_be_countered_prohibits(
     transient_object_rule_applies(state, object_id, &StaticMode::CantBeCountered)
 }
 
-/// A live transient effect granting `StaticMode::CantBeTargeted`, with its `who`.
+/// A live transient effect granting an unqualified `StaticMode::CantBeTargeted`, with
+/// its `who`.
 pub(crate) type CantBeTargetedGrant<'a> = (&'a TransientContinuousEffect, &'a ProhibitionScope);
 
 /// The live transient `CantBeTargeted` grants: the target-invariant half of
 /// [`transient_cant_be_targeted_prohibits`], collected once per target enumeration.
+/// No parsed effect creates a source-qualified (`by: Some`) grant; one that does must
+/// extend this reader first, or the rule would silently not apply.
 pub(crate) fn cant_be_targeted_grants(state: &GameState) -> Vec<CantBeTargetedGrant<'_>> {
     state
         .transient_continuous_effects
@@ -1423,7 +1426,7 @@ pub(crate) fn cant_be_targeted_grants(state: &GameState) -> Vec<CantBeTargetedGr
         .filter_map(|tce| {
             let who = tce.modifications.iter().find_map(|m| match m {
                 ContinuousModification::AddStaticMode {
-                    mode: StaticMode::CantBeTargeted { who },
+                    mode: StaticMode::CantBeTargeted { who, by: None },
                 } => Some(who),
                 _ => None,
             })?;

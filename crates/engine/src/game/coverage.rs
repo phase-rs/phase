@@ -62,7 +62,8 @@ use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::statics::{
-    CostModifyMode, CostReductionReach, RuleModExemptionAction, StaticMode,
+    targeting_source_quality, CostModifyMode, CostReductionReach, RuleModExemptionAction,
+    StaticMode,
 };
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::{EtbTapState, Zone};
@@ -84,6 +85,13 @@ const TOKEN_BODY_DYNAMIC_OR_SOURCE_DEFINED_POWER_TOUGHNESS_LABEL: &str =
 /// Data-carrying static mode variants that are supported but can't be registered
 /// by exact key in the static registry (because the key includes runtime data).
 pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
+    // CR 115.1: enforced in game/targeting.rs, which applies a source quality only
+    // when `targeting_source_quality` can read it.
+    if let StaticMode::CantBeTargeted { by, .. } = mode {
+        return by
+            .as_ref()
+            .is_none_or(|by| targeting_source_quality(by).is_some());
+    }
     matches!(
         mode,
         // CR 514.2: nullary marker static — runtime enforcement is the cleanup
@@ -129,7 +137,6 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
             // static_abilities.rs::player_cant_sacrifice, consulted by the
             // sacrifice-effect choice and the sacrifice-cost authority.
             | StaticMode::CantSacrifice { .. }
-            | StaticMode::CantBeTargeted { .. }
             | StaticMode::CantBeCast { .. }
             // CR 601.3 + CR 109.5: CantCastFrom carries `who`; the prohibited-zone
             // list rides `affected`. Runtime enforcement is in
@@ -31821,6 +31828,37 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             card_face_gaps(&face).is_empty(),
             "CantHaveKeyword(Flying) should be covered by is_data_carrying_static()"
         );
+    }
+
+    /// CR 115.1: a targeting prohibition is supported only with a source quality the
+    /// targeting check can read.
+    #[test]
+    fn cant_be_targeted_is_covered_only_with_a_readable_source_quality() {
+        let covered = |by: Option<TargetFilter>| {
+            is_data_carrying_static(&StaticMode::CantBeTargeted {
+                who: ProhibitionScope::AllPlayers,
+                by,
+            })
+        };
+        // Species 8472: "abilities from artifact sources your opponents control".
+        let species = TargetFilter::And {
+            filters: vec![
+                TargetFilter::StackAbility {
+                    controller: None,
+                    tag: None,
+                    kind: None,
+                },
+                TargetFilter::Typed(
+                    TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::Opponent),
+                ),
+            ],
+        };
+        assert!(covered(None));
+        assert!(covered(Some(species)));
+        assert!(!covered(Some(TargetFilter::StackSpell)));
+        assert!(!covered(Some(TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Artifact).properties(vec![FilterProp::Tapped])
+        ))));
     }
 
     /// CR 701.21a: a player-scoped "can't sacrifice <filter>" static parses to

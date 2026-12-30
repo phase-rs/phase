@@ -15252,7 +15252,9 @@ fn static_mode_reads_filter_population(
         },
         StaticMode::CantBeBlockedBy { filter } => has_filter(filter),
         StaticMode::AttachmentRestriction { filter } => has_filter(filter),
-        StaticMode::MustBeBlocked { by } => by.as_ref().is_some_and(has_filter),
+        StaticMode::MustBeBlocked { by } | StaticMode::CantBeTargeted { by, .. } => {
+            by.as_ref().is_some_and(has_filter)
+        }
         StaticMode::MustBeBlockedByAll { blockers } => blockers.as_ref().is_some_and(has_filter),
         StaticMode::BlockRestriction { filter } => has_filter(filter),
         StaticMode::MaximumHandSize { modification } => match modification {
@@ -15283,7 +15285,6 @@ fn static_mode_reads_filter_population(
         | StaticMode::CantBeAttacked
         | StaticMode::MaxAttackersEachCombat { .. }
         | StaticMode::MaxBlockersEachCombat { .. }
-        | StaticMode::CantBeTargeted { .. }
         | StaticMode::CantBeCast { .. }
         | StaticMode::CantSearchLibrary { .. }
         | StaticMode::RestrictLibrarySearchToTop { .. }
@@ -35587,17 +35588,26 @@ fn resolve_chain_body(
         if let Some(filter) = ability.effect.target_filter() {
             if let Some(index) = crate::game::ability_utils::filter_chosen_player_index(filter) {
                 if let Some(&chosen) = ability.chosen_players.get(index as usize) {
-                    // Rewrite `ChosenPlayer → You` and enumerate against the
-                    // chosen player so `find_legal_targets`' source-controller
-                    // plumbing yields objects that player controls.
-                    let enum_filter =
-                        crate::game::ability_utils::rewrite_chosen_player_to_you(filter);
-                    let mut legal = crate::game::targeting::find_legal_targets(
-                        state,
-                        &enum_filter,
-                        chosen,
-                        ability.source_id,
-                    );
+                    let mut legal: Vec<TargetRef> = if filter.denotes_battlefield_objects() {
+                        // CR 115.10a: "a creature they control" (Gluntch, the
+                        // Bestower) is chosen, not targeted.
+                        resolution_choice_candidates(state, ability, filter, |_| true)
+                            .into_iter()
+                            .map(TargetRef::Object)
+                            .collect()
+                    } else {
+                        // Rewrite `ChosenPlayer → You` and enumerate against the
+                        // chosen player so `find_legal_targets`' source-controller
+                        // plumbing yields objects that player controls.
+                        let enum_filter =
+                            crate::game::ability_utils::rewrite_chosen_player_to_you(filter);
+                        crate::game::targeting::find_legal_targets(
+                            state,
+                            &enum_filter,
+                            chosen,
+                            ability.source_id,
+                        )
+                    };
                     match legal.len() {
                         0 => {}
                         1 => {
@@ -52122,6 +52132,7 @@ mod tests {
         assert!(!static_mode_names_no_referent(
             &StaticMode::CantBeTargeted {
                 who: crate::types::statics::ProhibitionScope::AllPlayers,
+                by: None,
             }
         ));
     }
