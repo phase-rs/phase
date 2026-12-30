@@ -1934,14 +1934,15 @@ fn zone_choice_departure_refresh(
 /// An open `ChangeZone` `EffectZoneChoice` is refreshed by
 /// [`settle_zone_pick_candidates_after_departure`].
 ///
-/// Every other `ChooseFromZoneChoice` is left alone. A per-player iteration and an untargeted
+/// A per-player iteration and an untargeted
 /// `TargetOnly` object choice have their own departure handling (see
 /// [`effects::choose_from_zone::reconcile_per_player_choice_after_departure`]
-/// and [`settle_resolution_object_choice_after_departure`]). A per-category
-/// iteration, a reciprocal pair, a resolution-time choice of a counter
-/// recipient, counter kind or sticker recipient, and a producer that parks its
-/// own single-pick finalizer (Heist, augment hosts, a chosen player's object
-/// choice) have none. Reports whether it settled, so a departed controller's
+/// and [`settle_resolution_object_choice_after_departure`]). Every other
+/// `ChooseFromZoneChoice` (a per-category iteration, a reciprocal pair, a
+/// resolution-time choice of a counter recipient, counter kind or sticker
+/// recipient, and a producer that parks its own single-pick finalizer: Heist,
+/// augment hosts, a chosen player's object choice) is left to
+/// [`settle_departed_candidates_after_departure`]. Reports whether it settled, so a departed controller's
 /// spell it continued is not retired as eliminated. `departure_sweep` is the
 /// span of `events` the departure's own CR 800.4a object sweep produced, so an
 /// object an earlier settlement moved and then offered in a new prompt stays
@@ -2049,9 +2050,192 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+/// CR 800.4a + CR 608.2d: an open choice that lists what can be chosen loses what left with the
+/// departing players (`departed`): "The player can't choose an option that's illegal or
+/// impossible". It goes on with the rest. If nothing is left, no answer could name anything, so a
+/// choice that has to name something is skipped (CR 609.3), and the instruction it belongs to does
+/// as much as possible without it.
+///
+/// This covers the choice of what to copy (Clone), of a card in a revealed hand (Duress), of cards in
+/// a zone (Author of Shadows), of a source of damage (Harm's Way) and of permanents that aren't
+/// targets (Zenos yae Galvus). A vote, a player choice, an unless cost and the zone choices of
+/// [`ZoneChoiceDepartureRefresh`] have settlements of their own.
+pub(crate) fn settle_departed_candidates_after_departure(
+    state: &mut GameState,
+    departed: &HashSet<ObjectId>,
+    events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let remains =
+        |state: &GameState, id: &ObjectId| state.objects.contains_key(id) && !departed.contains(id);
+    match &state.waiting_for {
+        WaitingFor::CopyTargetChoice { .. } => {
+            super::engine_replacement::settle_copy_choice_after_departure(state, departed, events)
+        }
+        WaitingFor::RevealChoice { player, cards, .. } => {
+            let player = *player;
+            let remaining: Vec<ObjectId> = cards
+                .iter()
+                .copied()
+                .filter(|id| remains(state, id))
+                .collect();
+            if remaining == *cards || !super::players::is_alive(state, player) {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            let none_remain = remaining.is_empty();
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::RevealChoice {
+                    cards, cardinality, ..
+                } = waiting
+                {
+                    *cardinality =
+                        effects::reveal_hand::achievable_cardinality(*cardinality, remaining.len());
+                    *cards = remaining;
+                }
+            });
+            // A "you may" choice can still be declined.
+            if !none_remain
+                || matches!(
+                    state.waiting_for,
+                    WaitingFor::RevealChoice { optional: true, .. }
+                )
+            {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            // CR 608.2c: "that card" names no object, as after a reveal with nothing to choose.
+            if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                frame.pending.chain.parent_target_missing_reason =
+                    Some(ParentTargetMissingReason::RevealHandChoice);
+            }
+            answer_with_nothing_after_departure(state, events, departure_triggers, player)
+        }
+        // The continuations `settle_zone_choice_candidates_after_departure` knows were settled
+        // before this. The others were left alone while a leaver's cards lay in exile.
+        WaitingFor::ChooseFromZoneChoice {
+            player,
+            cards,
+            reciprocal_role,
+            ..
+        } => {
+            let player = *player;
+            let first_of_two = matches!(reciprocal_role, Some(ReciprocalZoneChoiceRole::Produce));
+            let remaining: Vec<ObjectId> = cards
+                .iter()
+                .copied()
+                .filter(|id| remains(state, id))
+                .collect();
+            if remaining == *cards || !super::players::is_alive(state, player) {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            let none_remain = remaining.is_empty();
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::ChooseFromZoneChoice { cards, count, .. } = waiting {
+                    *count = (*count).min(remaining.len());
+                    *cards = remaining;
+                }
+            });
+            if !none_remain {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            if first_of_two {
+                let event_start = events.len();
+                effects::skip_reciprocal_producer(state, events)
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+                resume_departure_instructions_and_collect_span(state, events, event_start)?;
+                return Ok(DepartureSettlement::Settled);
+            }
+            // CR 608.2c: as in the resolver, when there is no card to choose from.
+            if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                frame.pending.chain.parent_target_missing_reason =
+                    Some(ParentTargetMissingReason::ChooseFromZone);
+            }
+            answer_with_nothing_after_departure(state, events, departure_triggers, player)
+        }
+        WaitingFor::DamageSourceChoice {
+            player, options, ..
+        } => {
+            let player = *player;
+            let remaining: Vec<ObjectId> = options
+                .iter()
+                .copied()
+                .filter(|id| remains(state, id))
+                .collect();
+            if remaining == *options || !super::players::is_alive(state, player) {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            if !remaining.is_empty() {
+                state.edit_waiting_for(|waiting| {
+                    if let WaitingFor::DamageSourceChoice { options, .. } = waiting {
+                        *options = remaining;
+                    }
+                });
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            // CR 609.7a: without a source to choose, the parked instruction does nothing.
+            set_priority(state, player);
+            resume_instructions_after_departure(state, events)?;
+            Ok(DepartureSettlement::Settled)
+        }
+        WaitingFor::ChooseObjectsSelection { eligible, .. } => {
+            let remaining: Vec<TargetRef> = eligible
+                .iter()
+                .filter(|target| match target {
+                    TargetRef::Object(id) => remains(state, id),
+                    TargetRef::Player(player) => super::players::is_alive(state, *player),
+                })
+                .cloned()
+                .collect();
+            if remaining != *eligible {
+                // The resolver also asks when nothing can be chosen, and takes the empty answer.
+                state.edit_waiting_for(|waiting| {
+                    if let WaitingFor::ChooseObjectsSelection {
+                        eligible, min, max, ..
+                    } = waiting
+                    {
+                        let available = u32::try_from(remaining.len()).unwrap_or(u32::MAX);
+                        *min = (*min).min(available);
+                        *max = max.map(|max| max.min(available));
+                        *eligible = remaining;
+                    }
+                });
+            }
+            Ok(DepartureSettlement::NotSettled)
+        }
+        _ => Ok(DepartureSettlement::NotSettled),
+    }
+}
+
+/// CR 609.3: `chooser` has nothing left to choose, so the open choice of cards is answered with
+/// nothing and the resolution goes on (CR 608.2m). It can be one of a player who left (their Emergent
+/// Ultimatum has an opponent choose one of their cards). They don't take up a "you may" that follows.
+fn answer_with_nothing_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
+    chooser: crate::types::player::PlayerId,
+) -> Result<DepartureSettlement, EngineError> {
+    answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new())?;
+    while matches!(
+        state.waiting_for,
+        WaitingFor::OptionalEffectChoice { player, .. } if !super::players::is_alive(state, player)
+    ) {
+        let event_start = events.len();
+        let waiting_for =
+            super::engine_payment_choices::handle_optional_effect_choice(state, false, events)?;
+        adopt_answer_after_departure(
+            state,
+            events,
+            departure_triggers,
+            event_start,
+            ResolutionChoiceOutcome::WaitingFor(waiting_for),
+        );
+    }
+    Ok(DepartureSettlement::Settled)
+}
+
 /// CR 800.4a + CR 400.7: Object IDs in the departure sweep's zone-change records are stale for
 /// the pending choice.
-fn moved_by_departure(events: &[GameEvent]) -> HashSet<ObjectId> {
+pub(super) fn moved_by_departure(events: &[GameEvent]) -> HashSet<ObjectId> {
     events
         .iter()
         .filter_map(|event| match event {

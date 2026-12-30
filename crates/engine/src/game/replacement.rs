@@ -26295,11 +26295,12 @@ pub(crate) enum ReplacementResume {
 }
 
 /// CR 614.6: the answer an accepted token substitute's decider gives: a branch
-/// (Jinnie Fay), or the creature its tokens copy (Esix, Fractal Bloom).
+/// (Jinnie Fay), or the creature its tokens copy (Esix, Fractal Bloom), `None` if none was left to
+/// choose.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum TokenSubstituteAnswer {
     Branch(usize),
-    CopySource(ObjectId),
+    CopySource(Option<ObjectId>),
 }
 
 /// CR 614.6: build the substitute of a choice-free copy replacement (Moonlit
@@ -26543,7 +26544,11 @@ fn continue_token_substitute(
                 }
             }
         }
-        (TokenSubstituteChoice::CopySource, TokenSubstituteAnswer::CopySource(id)) => {
+        // CR 609.3: "choose a creature" is impossible, so the substitute creates nothing.
+        (TokenSubstituteChoice::CopySource, TokenSubstituteAnswer::CopySource(None)) => {
+            TokenSubstitute::Nothing
+        }
+        (TokenSubstituteChoice::CopySource, TokenSubstituteAnswer::CopySource(Some(id))) => {
             let tail = match shape {
                 Some(TokenSubstituteShape::CopySource { tail, .. }) => tail,
                 _ => {

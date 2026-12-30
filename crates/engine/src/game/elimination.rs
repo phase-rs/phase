@@ -293,14 +293,17 @@ fn abandon_pending_casts(
             continue;
         }
         let object_id = pending.object_id;
-        dilemma_chooser = dilemma_chooser.or(pending.ability.context.mode_chooser);
+        let caster_stays = players::is_alive(state, pending.ability.controller);
+        if !caster_stays {
+            dilemma_chooser = dilemma_chooser.or(pending.ability.context.mode_chooser);
+        }
         // CR 800.4a + CR 601.2h: a payment of this cast's cost that is still
         // waiting on a replacement choice goes with the cast. What it would use
         // may survive a caster who left, and both may survive the owner of the
         // spell's card.
         let cancels_payment = replacement_choice_holds_payment(state, owner, pending);
-        caster_returned |= players::is_alive(state, pending.ability.controller)
-            && (cancels_payment || state.prompt_is_announcement_step(owner));
+        caster_returned |=
+            caster_stays && (cancels_payment || state.prompt_is_announcement_step(owner));
         if cancels_payment {
             state.pending_replacement = None;
             state.pending_single_discard = None;
@@ -320,6 +323,7 @@ fn abandon_pending_casts(
     // CR 104.3a + CR 800.4a + CR 603.2: the departure is not an undone action
     // (CR 734.1), so the surviving chooser still faced a dilemma by choosing
     // modes for the abandoned announcement (CR 700.2e); placement never records it.
+    // A caster who stays can't complete their cast, and that one is undone.
     if let Some(chooser) = dilemma_chooser {
         super::ability_utils::record_face_dilemma_history(state, chooser);
     }
@@ -685,12 +689,64 @@ pub(crate) fn concede(
     player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> DepartureOutcome {
+    reverse_paid_cast_of_leaving_card(state, player, events);
     eliminate_players(
         state,
         &BTreeMap::from([(player, BTreeSet::from([LossReason::Conceded]))]),
         DepartureTriggers::CollectedByDeparture,
         events,
     )
+}
+
+/// CR 800.4a + CR 734.1: what another player already paid to cast a card that `player` is about to
+/// take out of the game is given back first
+/// (`engine_casting::reverse_cast_of_departing_card`). Only a concession can come during a cast:
+/// state-based actions aren't checked until a player would receive priority (CR 704.3).
+fn reverse_paid_cast_of_leaving_card(
+    state: &mut GameState,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) {
+    if state.departed_owned_objects_rules != DepartedOwnedObjectsRules::LeaveTheGame
+        || ObjectDeparture::for_game(state) != ObjectDeparture::LeaveTheGame
+        || state.spell_cast_reversal.is_none()
+    {
+        return;
+    }
+    let leaving: HashSet<PlayerId> = living_loss_departure_seats(state, player).collect();
+    let reversed = attempt_or_restore(state, events, |state, events| {
+        super::engine_casting::reverse_cast_of_departing_card(state, &leaving, events)
+    });
+    if let Err(error) = reversed {
+        // CR 104.3a: the concession stands. The departure abandons the cast without giving back
+        // what was paid.
+        tracing::error!(%error, "a cast was not reversed before its card left the game");
+        debug_assert!(
+            false,
+            "a cast was not reversed before its card left the game: {error}"
+        );
+    }
+}
+
+/// Runs `attempt` in an action frame of its own and undoes everything it did if it fails.
+fn attempt_or_restore<T>(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    attempt: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let events_from = events.len();
+    let snapshot = state.clone();
+    let lifecycle = super::lifecycle::enter_action_frame();
+    let outcome = attempt(state, events);
+    match &outcome {
+        Ok(_) => lifecycle.commit_into_parent(),
+        Err(_) => {
+            lifecycle.discard();
+            *state = snapshot;
+            events.truncate(events_from);
+        }
+    }
+    outcome
 }
 
 /// CR 117.2e + CR 608.2c: what a departure leaves owed to the action that
@@ -1771,24 +1827,39 @@ pub(crate) fn eliminate_players(
                 }
             };
 
-        // CR 707.2 + CR 800.4a: an object that left with its owner can't be copied any more
-        // (Clone). The prompt has no answer for "nothing", so if none is left it stays as it is,
-        // and naming the departed object copies nothing.
-        if state.departed_owned_objects_rules == DepartedOwnedObjectsRules::LeaveTheGame {
-            if let WaitingFor::CopyTargetChoice { valid_targets, .. } = &state.waiting_for {
-                let left: Vec<_> = valid_targets
-                    .iter()
-                    .copied()
-                    .filter(|id| state.objects.contains_key(id))
-                    .collect();
-                if !left.is_empty() && left != *valid_targets {
-                    state.edit_waiting_for(|waiting| {
-                        if let WaitingFor::CopyTargetChoice { valid_targets, .. } = waiting {
-                            *valid_targets = left;
-                        }
-                    });
+        // CR 800.4a + CR 608.2d: an open choice among listed objects (what to copy, a card in a
+        // revealed hand) loses those that left with their owner, and is skipped if none is left.
+        let departed_candidates =
+            if state.departed_owned_objects_rules == DepartedOwnedObjectsRules::LeaveTheGame {
+                let departed = super::engine_resolution_choices::moved_by_departure(
+                    &events[first_event..sweep_end],
+                );
+                match super::engine_resolution_choices::settle_departed_candidates_after_departure(
+                    state,
+                    &departed,
+                    events,
+                    departure_triggers,
+                ) {
+                    Ok(settlement) => settlement,
+                    Err(error) => {
+                        tracing::error!(%error, "a choice was not reconciled after a departure");
+                        debug_assert!(
+                            false,
+                            "a choice was not reconciled after a departure: {error}"
+                        );
+                        super::engine_resolution_choices::DepartureSettlement::NotSettled
+                    }
                 }
-            }
+            } else {
+                super::engine_resolution_choices::DepartureSettlement::NotSettled
+            };
+        // CR 117.2e + CR 117.5: state-based actions and the abilities that triggered on what went on
+        // are owed before any player has priority, also if no resolution was under way (a land
+        // that enters as a copy).
+        if departed_candidates == super::engine_resolution_choices::DepartureSettlement::Settled
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            resume = DepartureResume::ResolutionTail;
         }
 
         // CR 118.3 + CR 800.4a: an open choice of what to sacrifice or return for an unless
@@ -2360,6 +2431,10 @@ pub(crate) fn eliminate_players(
                 )
                 && matches!(
                     zone_choice_candidates,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
+                    departed_candidates,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
@@ -3505,20 +3580,11 @@ fn try_departure_announcement_tail(
     // CR 117.5 + CR 704.3 + CR 603.3b: the completion's own events are the
     // unclaimed suffix an announcement tail hands to the settlement pipeline.
     let events_from = events.len();
-    let snapshot = state.clone();
-    let lifecycle = super::lifecycle::enter_action_frame();
-    match complete(state, events) {
-        Ok(waiting_for) => {
-            state.set_waiting_for(waiting_for);
-            lifecycle.commit_into_parent();
-        }
-        Err(error) => {
-            lifecycle.discard();
-            *state = snapshot;
-            events.truncate(events_from);
-            return Err(error);
-        }
-    }
+    attempt_or_restore(state, events, |state, events| {
+        let waiting_for = complete(state, events)?;
+        state.set_waiting_for(waiting_for);
+        Ok(())
+    })?;
     // CR 117.5 + CR 704.3 + CR 603.3b: the completion left the caster a plain
     // `Priority`, so the caller still owes the boundary this action's ordinary
     // route performs. CR 104.1 + CR 601.2g: a finished game owes none, and an

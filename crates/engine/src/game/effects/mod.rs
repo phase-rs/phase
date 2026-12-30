@@ -23715,11 +23715,43 @@ fn drive_empty_reciprocal_producer(
             "reciprocal producer's immediate successor is not its consumer".to_string(),
         ));
     }
-    let opponents = crate::game::players::choosable_opponents(state, ability.controller);
+    drive_reciprocal_consumer_without_producer(state, ability.controller, consumer, events, depth)
+        .map(Some)
+}
+
+/// CR 800.4a + CR 609.3: every card the open first choice of a reciprocal pair could name left the
+/// game with its owner. Nothing is chosen, and the second choice follows as when there was no such
+/// card from the start.
+pub(super) fn skip_reciprocal_producer(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let consumer = state
+        .take_active_ability_continuation()
+        .ok()
+        .flatten()
+        .map(|frame| frame.pending.chain)
+        .ok_or_else(|| {
+            EffectError::MissingParam("reciprocal producer parked no consumer".to_string())
+        })?;
+    let controller = consumer.controller;
+    state.set_waiting_for(WaitingFor::Priority { player: controller });
+    drive_reciprocal_consumer_without_producer(state, controller, &consumer, events, 0).map(drop)
+}
+
+/// The second choice of a reciprocal pair whose first chose nothing.
+fn drive_reciprocal_consumer_without_producer(
+    state: &mut GameState,
+    controller: PlayerId,
+    consumer: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    depth: u32,
+) -> Result<ResolutionProgress, EffectError> {
+    let opponents = crate::game::players::choosable_opponents(state, controller);
     match opponents.as_slice() {
         [] => {
             if let Some(tail) = consumer.sub_ability.as_deref() {
-                return resolve_ability_chain_step(state, tail, events, depth + 1).map(Some);
+                return resolve_ability_chain_step(state, tail, events, depth + 1);
             }
         }
         [opponent] => {
@@ -23738,23 +23770,23 @@ fn drive_empty_reciprocal_producer(
                     .clone();
                 choose_from_zone::resolve_with_choosing_player(state, &bound, *opponent, events)
             })?;
-            return Ok(Some(progress));
+            return Ok(progress);
         }
         _ => {
             prepend_to_pending_continuation(state, consumer.clone());
             state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 prior_choices: Default::default(),
-                player: ability.controller,
+                player: controller,
                 candidates: opponents,
                 ability: Box::new(consumer.clone()),
                 purpose: ZoneOpponentChooserPurpose::BindReciprocalConsume,
                 outside_game_subset: None,
                 suspended_vote: None,
             });
-            return Ok(Some(ResolutionProgress::Waiting));
+            return Ok(ResolutionProgress::Waiting);
         }
     }
-    Ok(Some(ResolutionProgress::Complete))
+    Ok(ResolutionProgress::Complete)
 }
 
 /// CR 608.2c + CR 701.62a (#7467): publish `object_id` as the chain's fresh

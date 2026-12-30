@@ -14057,9 +14057,10 @@ pub struct PendingResolutionCompletion {
     pub final_cast: Option<ObjectId>,
 }
 
-/// CR 800.4a: a cast whose card left the game with its owner, while its caster plays on. If a
-/// question outlives the cast (the mana ability being activated for it, CR 605.3b, or what a
-/// replacement effect does with an object that paid for it), this waits until that is done.
+/// CR 800.4a: a cast whose card left the game with its owner, while its caster plays on. What was
+/// paid for it is given back (CR 734.1). If a question outlives the cast (the mana ability being
+/// activated for it, CR 605.3b, or, for a payment that can't be taken back, what a replacement effect
+/// does with it), this waits until that is done.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbandonedCast {
     pub caster: PlayerId,

@@ -1175,26 +1175,6 @@ const P2S_TOKENS: &[&str] = &[
     "Divine Visitation",
 ];
 
-/// P0 sacrifices the Bear to P1's Village Rites, and P1 leaves. The sacrifice was made, so what the
-/// replacement effects do with it outlives the spell.
-fn p1_leaves_while_p2_orders_their_tokens(runner: &mut GameRunner, bear: ObjectId) {
-    runner
-        .act(GameAction::SelectCards { cards: vec![bear] })
-        .expect("P0 may sacrifice the Bear");
-    runner
-        .act(GameAction::Concede { player_id: P1 })
-        .expect("a player may concede at any time");
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { player: P2, .. }
-        ),
-        "P2 is still asked, got {:?}",
-        runner.state().waiting_for
-    );
-    assert_eq!(runner.state().objects[&bear].zone, Zone::Exile, "reach");
-}
-
 fn p2s_tokens(state: &GameState) -> usize {
     state
         .objects
@@ -1203,9 +1183,37 @@ fn p2s_tokens(state: &GameState) -> usize {
         .count()
 }
 
-/// CR 608.2g: Etali's ability goes on once P2 has the tokens.
+/// P0 sacrificed the Bear to P1's Village Rites, and P2 is asked about the tokens Kalitas gives
+/// them for it. P1 leaves, so P0 can't complete the cast. CR 734.1: "the entire action is reversed
+/// and any payments already made are canceled. No abilities trigger and no effects apply as a result
+/// of an undone action." The Bear was never sacrificed, and P2 creates nothing.
+fn p1_leaves_after_the_sacrifice(runner: &mut GameRunner, rites: ObjectId, bear: ObjectId) {
+    runner
+        .act(GameAction::SelectCards { cards: vec![bear] })
+        .expect("P0 may sacrifice the Bear");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P2, .. }
+        ),
+        "reach: P2 is asked, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Exile, "reach");
+    *runner = saved_and_restored(runner);
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time");
+    let state = runner.state();
+    assert!(left_the_game(state, rites));
+    assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
+    assert!(state.battlefield.contains(&bear));
+    assert_eq!(p2s_tokens(state), 0);
+}
+
+/// CR 608.2g: Etali's ability goes on at once.
 #[test]
-fn the_offer_goes_on_after_a_replacement_effect_is_done() {
+fn the_offer_goes_on_after_the_abandoned_spells_sacrifice_is_taken_back() {
     let EtalisOffer {
         mut runner,
         spell: rites,
@@ -1215,12 +1223,7 @@ fn the_offer_goes_on_after_a_replacement_effect_is_done() {
     runner
         .act(cast_offered(rites))
         .expect("P0 may cast Village Rites");
-    p1_leaves_while_p2_orders_their_tokens(&mut runner, permanents[0]);
-    let mut runner = saved_and_restored(&runner);
-    runner
-        .act(GameAction::ChooseReplacement { index: 0 })
-        .expect("P2 orders the replacement effects");
-    assert_eq!(p2s_tokens(runner.state()), 2);
+    p1_leaves_after_the_sacrifice(&mut runner, rites, permanents[0]);
     the_dragon_can_still_be_cast(&runner, rites, dragon);
 }
 
@@ -1263,75 +1266,128 @@ fn the_offer_goes_on_when_the_abandoned_spells_blight_is_not_paid() {
 }
 
 /// CR 601.2g-h: P0 pays Thalia's tax for Tormenting Voice ("As an additional cost to cast this
-/// spell, discard a card.") first and chooses the discard afterwards. P1 leaves in between. The
-/// mana is spent, the rest of the cost is not paid, and the offer goes on at once.
+/// spell, discard a card.") first and chooses the discard afterwards. P1 leaves in between, so the
+/// cast can't be completed. "Partial payments are not allowed" (CR 601.2h), and "any payments
+/// already made are canceled" (CR 734.1): P0 has the mana again. If the payment itself tapped the
+/// Mountain for it, that is reversed too. The offer goes on at once.
 #[test]
-fn the_offer_goes_on_when_the_abandoned_spells_mana_is_paid_but_not_its_discard() {
+fn the_offer_goes_on_and_the_abandoned_spells_mana_is_given_back() {
     let db = shared_card_db().expect("the integration card fixture is committed");
-    let mut in_hand = Vec::new();
-    let EtalisOffer {
-        mut runner,
-        spell: voice,
-        dragon,
-        permanents,
-    } = etali_offers_with(
-        3,
-        "Tormenting Voice",
-        &["Mountain"],
-        &["Thalia, Guardian of Thraben"],
-        |scenario| {
-            in_hand = ["Hill Giant", "Runeclaw Bear"]
-                .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db))
-                .to_vec();
-        },
-    );
-    runner
-        .act(cast_offered(voice))
-        .expect("P0 may cast Tormenting Voice");
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::PayCost { player: P0, .. }
-        ),
-        "reach: P0 is asked for the discard, got {:?}",
-        runner.state().waiting_for
-    );
-    assert!(
-        runner.state().objects[&permanents[0]].tapped
-            && runner.state().players[usize::from(P0.0)].mana_pool.total() == 0,
-        "reach: the tax is paid already"
-    );
-    let mut runner = saved_and_restored(&runner);
-    runner
-        .act(GameAction::Concede { player_id: P1 })
-        .expect("a player may concede at any time");
-    assert!(in_hand
-        .iter()
-        .all(|card| runner.state().objects[card].zone == Zone::Hand));
-    assert!(runner.state().objects[&permanents[0]].tapped);
-    the_dragon_can_still_be_cast(&runner, voice, dragon);
+    for in_pool_already in [true, false] {
+        let mut in_hand = Vec::new();
+        let EtalisOffer {
+            runner,
+            spell: voice,
+            dragon,
+            permanents,
+        } = etali_offers_with(
+            3,
+            "Tormenting Voice",
+            if in_pool_already { &[] } else { &["Mountain"] },
+            &["Thalia, Guardian of Thraben"],
+            |scenario| {
+                if in_pool_already {
+                    // Left over when Etali is cast.
+                    let red = ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]);
+                    scenario.with_mana_pool(P0, vec![red]);
+                }
+                in_hand = ["Hill Giant", "Runeclaw Bear"]
+                    .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db))
+                    .to_vec();
+            },
+        );
+        let p0s_mana = |state: &GameState| {
+            (
+                state.players[usize::from(P0.0)].mana_pool.total(),
+                permanents
+                    .iter()
+                    .filter(|id| !state.objects[id].tapped)
+                    .count(),
+            )
+        };
+        let before = p0s_mana(runner.state());
+        assert_eq!(
+            before,
+            if in_pool_already { (1, 0) } else { (0, 1) },
+            "reach"
+        );
+        let mut runner = runner;
+        runner
+            .act(cast_offered(voice))
+            .expect("P0 may cast Tormenting Voice");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::PayCost { player: P0, .. }
+            ),
+            "reach: P0 is asked for the discard, got {:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(p0s_mana(runner.state()), (0, 0), "reach: the tax is paid");
+        let mut runner = saved_and_restored(&runner);
+        runner
+            .act(GameAction::Concede { player_id: P1 })
+            .expect("a player may concede at any time");
+        assert_eq!(p0s_mana(runner.state()), before);
+        assert!(in_hand
+            .iter()
+            .all(|card| runner.state().objects[card].zone == Zone::Hand));
+        the_dragon_can_still_be_cast(&runner, voice, dragon);
+    }
 }
 
-/// CR 117.3c: P0 cast P1's card from priority in P2's turn. After whatever outlived the cast, P0
-/// has priority again, not the active player.
+/// CR 117.3c + CR 734.2: P0 cast P1's card from priority in P2's turn, and tapped a Swamp for it.
+/// What P0 paid is given back, and P0 has priority again, not the active player.
 #[test]
-fn p0_has_priority_after_what_outlived_the_cast() {
+fn p0_has_priority_and_what_they_paid_after_the_cast_is_undone() {
     let (mut runner, rites, permanents, _) =
         p0_may_cast_p1s_card("Village Rites", P2, &["Runeclaw Bear"], P2S_TOKENS);
+    let untapped = |state: &GameState| {
+        state
+            .battlefield
+            .iter()
+            .filter(|id| state.objects[id].controller == P0 && !state.objects[id].tapped)
+            .count()
+    };
+    let before = untapped(runner.state());
     announce(&mut runner, rites, CastPaymentMode::Auto);
-    p1_leaves_while_p2_orders_their_tokens(&mut runner, permanents[0]);
-    let mut runner = saved_and_restored(&runner);
-    runner
-        .act(GameAction::ChooseReplacement { index: 0 })
-        .expect("P2 orders the replacement effects");
-    assert_eq!(p2s_tokens(runner.state()), 2);
+    p1_leaves_after_the_sacrifice(&mut runner, rites, permanents[0]);
     let state = runner.state();
+    assert_eq!(untapped(state), before);
+    assert_eq!(state.players[usize::from(P0.0)].mana_pool.total(), 0);
     assert!(state.stack.is_empty());
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     assert_eq!(state.priority_player, P0);
+    let mut runner = saved_and_restored(&runner);
     runner
         .act(GameAction::PassPriority)
         .expect("P0 has priority");
+}
+
+/// An ordinary cast of P0's own card is not undone when somebody else leaves.
+#[test]
+fn a_departure_does_not_undo_the_cast_of_a_card_that_stays() {
+    let db = shared_card_db().expect("the integration card fixture is committed");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let voice = scenario.add_real_card(P0, "Tormenting Voice", Zone::Hand, db);
+    let discarded = scenario.add_real_card(P0, "Hill Giant", Zone::Hand, db);
+    scenario.add_real_card(P0, "Runeclaw Bear", Zone::Hand, db);
+    let lands = [0, 1].map(|_| scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db));
+    let mut runner = scenario.build();
+    announce(&mut runner, voice, CastPaymentMode::Auto);
+    let asked = runner.state().waiting_for.clone();
+    assert!(matches!(asked, WaitingFor::PayCost { .. }), "got {asked:?}");
+    p1_leaves(&mut runner);
+    assert_eq!(runner.state().waiting_for, asked);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![discarded],
+        })
+        .expect("P0 goes on paying");
+    let state = runner.state();
+    assert_eq!(state.objects[&voice].zone, Zone::Stack);
+    assert!(lands.iter().all(|land| state.objects[land].tapped));
 }
 
 /// Whoever else leaves before the mana ability is finished, the game goes on. The caster takes the
@@ -2026,53 +2082,510 @@ fn p0_agrees_to_pay(runner: &mut GameRunner) {
     }
 }
 
+/// What P0 does to be asked which object to copy.
+#[derive(Clone, Copy)]
+enum Copying {
+    Cast { on: Option<&'static str> },
+    PlayLand,
+    Embalm,
+}
+
+/// P0 has `card`, and P1 and P2 have the objects in `donors`, each with its zone. P0 plays `card` up
+/// to the choice of what to copy. Returns the game, P0's card and the donors.
+fn p0_chooses_what_to_copy(
+    card: &str,
+    how: Copying,
+    p0_controls: &[&str],
+    donors: &[(PlayerId, &'static str, Zone)],
+) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the integration card fixture is committed");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let zone = match how {
+        Copying::Embalm => Zone::Graveyard,
+        Copying::Cast { .. } | Copying::PlayLand => Zone::Hand,
+    };
+    let played = scenario.add_real_card(P0, card, zone, db);
+    let pool = [ManaType::Blue, ManaType::White, ManaType::Colorless]
+        .into_iter()
+        .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 4])
+        .collect();
+    scenario.with_mana_pool(P0, pool);
+    for name in p0_controls {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let donors: Vec<_> = donors
+        .iter()
+        .map(|&(player, name, zone)| scenario.add_real_card(player, name, zone, db))
+        .collect();
+    let mut runner = scenario.build();
+    match how {
+        Copying::Cast { .. } => announce(&mut runner, played, CastPaymentMode::Auto),
+        Copying::PlayLand => {
+            let card_id = runner.state().objects[&played].card_id;
+            runner
+                .act(GameAction::PlayLand {
+                    object_id: played,
+                    card_id,
+                })
+                .expect("P0 may play a land");
+        }
+        Copying::Embalm => {
+            let embalm = legal_actions_full(runner.state())
+                .2
+                .remove(&played)
+                .into_iter()
+                .flatten()
+                .find(|action| matches!(action, GameAction::ActivateAbility { .. }))
+                .expect("P0 may embalm the card");
+            runner.act(embalm).expect("P0 embalms the card");
+        }
+    }
+    for _ in 0..12 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            WaitingFor::TargetSelection { .. } => {
+                let Copying::Cast { on: Some(host) } = how else {
+                    panic!("{card} needs a target");
+                };
+                let host = donors
+                    .iter()
+                    .copied()
+                    .find(|id| runner.state().objects[id].name == host);
+                GameAction::ChooseTarget {
+                    target: host.map(TargetRef::Object),
+                }
+            }
+            _ => break,
+        };
+        runner.act(action).expect("the answer is legal");
+    }
+    (runner, played, donors)
+}
+
+fn offered_donors(state: &GameState) -> Vec<ObjectId> {
+    match &state.waiting_for {
+        WaitingFor::CopyTargetChoice {
+            player: P0,
+            valid_targets,
+            ..
+        } => {
+            let mut offered = valid_targets.clone();
+            offered.sort();
+            offered
+        }
+        other => panic!("P0 chooses what to copy: {other:?}"),
+    }
+}
+
 /// Clone: "You may have this creature enter as a copy of any creature on the battlefield." P1 leaves
-/// while P0 chooses the creature. P1's is no longer offered if there is another. If it was the only
-/// one, there is nothing to copy.
+/// while P0 chooses the creature. If P2 has one too, only that one is still offered, and P0 can
+/// choose it.
 #[test]
 fn a_departed_players_creature_is_no_longer_offered_to_clone() {
+    let (mut runner, clone, donors) = p0_chooses_what_to_copy(
+        "Clone",
+        Copying::Cast { on: None },
+        &[],
+        &[
+            (P1, "Runeclaw Bear", Zone::Battlefield),
+            (P2, "Serra Angel", Zone::Battlefield),
+        ],
+    );
+    assert_eq!(offered_donors(runner.state()), donors, "reach");
+    p1_leaves(&mut runner);
+    assert_eq!(offered_donors(runner.state()), donors[1..]);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(donors[1])),
+        })
+        .expect("P0 answers");
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.objects[&clone].name, "Serra Angel");
+}
+
+/// CR 800.4a + CR 609.3: if P1 owned everything that could be copied, there is nothing left to
+/// choose, and P0 isn't asked again. What was to be a copy goes on without one, whichever way it
+/// enters: as a resolving spell (Clone, Body Double, Copy Enchantment), a played land (Echoing
+/// Deeps), a token (Vizier of Many Faces, embalmed), or an Aura that chooses for the creature it
+/// enchants (Metamorphic Alteration). A 0/0 is put into the graveyard (CR 704.5f), and so is an Aura
+/// whose creature left (CR 704.5m).
+#[test]
+fn nothing_is_copied_if_every_donor_left_with_p1() {
+    let bear = (P1, "Runeclaw Bear", Zone::Battlefield);
+    let cast = Copying::Cast { on: None };
+    for (card, how, donor, ends_in) in [
+        ("Clone", cast, bear, Zone::Graveyard),
+        (
+            "Body Double",
+            cast,
+            (P1, "Craw Wurm", Zone::Graveyard),
+            Zone::Graveyard,
+        ),
+        (
+            "Copy Enchantment",
+            cast,
+            (P1, "Glorious Anthem", Zone::Battlefield),
+            Zone::Battlefield,
+        ),
+        (
+            "Echoing Deeps",
+            Copying::PlayLand,
+            (P1, "Forest", Zone::Graveyard),
+            Zone::Battlefield,
+        ),
+        ("Vizier of Many Faces", Copying::Embalm, bear, Zone::Exile),
+        (
+            "Metamorphic Alteration",
+            Copying::Cast {
+                on: Some("Runeclaw Bear"),
+            },
+            bear,
+            Zone::Graveyard,
+        ),
+    ] {
+        let (mut runner, played, donors) = p0_chooses_what_to_copy(card, how, &[], &[donor]);
+        assert_eq!(offered_donors(runner.state()), donors, "reach: {card}");
+        let mut runner = {
+            p1_leaves(&mut runner);
+            saved_and_restored(&runner)
+        };
+        let state = runner.state();
+        assert!(left_the_game(state, donors[0]), "{card}");
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 },
+            "{card}"
+        );
+        assert!(state.stack.is_empty() && state.resolution_stack.is_empty());
+        assert_eq!(state.objects[&played].zone, ends_in, "{card}");
+        assert_eq!(state.objects[&played].name, card);
+        assert!(
+            state.objects.values().all(|object| !object.is_token),
+            "{card}: an uncopied 0/0 token is gone"
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 has priority");
+    }
+}
+
+/// Esix, Fractal Bloom: "… you may instead choose a creature other than Esix and create that many
+/// tokens that are copies of that creature." P0 said yes for Raise the Alarm's two Soldiers, and P1
+/// leaves with the only other creature. Creating the Soldiers was already replaced (CR 614.6), so no
+/// token is created.
+#[test]
+fn esix_creates_nothing_if_every_donor_left_with_p1() {
+    let (mut runner, alarm, donors) = p0_chooses_what_to_copy(
+        "Raise the Alarm",
+        Copying::Cast { on: None },
+        &["Esix, Fractal Bloom"],
+        &[(P1, "Runeclaw Bear", Zone::Battlefield)],
+    );
+    assert_eq!(offered_donors(runner.state()), donors, "reach");
+    p1_leaves(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.objects[&alarm].zone, Zone::Graveyard);
+    assert!(state.objects.values().all(|object| !object.is_token));
+}
+
+/// Metamorphic Alteration enchants P1's Bear, and P2's Angel can be copied too. P1 leaves with the
+/// Bear. P0 still chooses, but no enchanted creature is left to become the copy.
+#[test]
+fn metamorphic_alteration_can_be_answered_after_its_creature_left() {
+    let (mut runner, aura, donors) = p0_chooses_what_to_copy(
+        "Metamorphic Alteration",
+        Copying::Cast {
+            on: Some("Runeclaw Bear"),
+        },
+        &[],
+        &[
+            (P1, "Runeclaw Bear", Zone::Battlefield),
+            (P2, "Serra Angel", Zone::Battlefield),
+        ],
+    );
+    assert_eq!(offered_donors(runner.state()), donors, "reach");
+    p1_leaves(&mut runner);
+    assert_eq!(offered_donors(runner.state()), donors[1..]);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(donors[1])),
+        })
+        .expect("P0 answers");
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.objects[&aura].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&donors[1]].name, "Serra Angel");
+}
+
+/// P0 casts `spell` with `target` and plays on until asked for `prompt`. P0 controls Serra Angel,
+/// and each of `foes` holds Shivan Dragon and Shock and controls Runeclaw Bear.
+fn p0_is_asked(
+    spell: &str,
+    target: Option<PlayerId>,
+    foes: &[PlayerId],
+    prompt: &str,
+) -> GameRunner {
     let db = shared_card_db().expect("the integration card fixture is committed");
-    for another in [true, false] {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario.add_real_card(P0, spell, Zone::Hand, db);
+    scenario.add_real_card(P0, "Serra Angel", Zone::Battlefield, db);
+    for &foe in foes {
+        for name in ["Shivan Dragon", "Shock"] {
+            scenario.add_real_card(foe, name, Zone::Hand, db);
+        }
+        scenario.add_real_card(foe, "Runeclaw Bear", Zone::Battlefield, db);
+    }
+    for player in [P0, P1, P2] {
+        scenario.add_real_card(player, "Forest", Zone::Library, db);
+    }
+    let pool = [ManaType::White, ManaType::Black, ManaType::Colorless]
+        .into_iter()
+        .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 5])
+        .collect();
+    scenario.with_mana_pool(P0, pool);
+    let mut runner = scenario.build();
+    announce(&mut runner, spell, CastPaymentMode::Auto);
+    for _ in 0..12 {
+        let state = runner.state();
+        if state.waiting_for.variant_name() == prompt {
+            break;
+        }
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                GameAction::ChooseTarget {
+                    target: target.map(TargetRef::Player),
+                }
+            }
+            _ => legal_actions(state)
+                .into_iter()
+                .find(|action| *action != GameAction::CancelCast)
+                .expect("P0 can answer"),
+        };
+        runner.act(action).expect("the answer is legal");
+    }
+    assert_eq!(runner.state().waiting_for.variant_name(), prompt, "reach");
+    runner
+}
+
+/// Harsh Scrutiny: "Target opponent reveals their hand. You choose a creature card from it. That
+/// player discards that card. Scry 1." P1 leaves with their hand while P0 is choosing. There is no
+/// card left to choose, so P0 isn't asked for one again (CR 609.3), and scries. Duress has nothing
+/// left to do.
+#[test]
+fn no_card_is_chosen_from_a_departed_players_hand() {
+    for (spell, then) in [("Harsh Scrutiny", "ScryChoice"), ("Duress", "Priority")] {
+        let mut runner = p0_is_asked(spell, Some(P1), &[P1], "RevealChoice");
+        p1_leaves(&mut runner);
+        let mut runner = saved_and_restored(&runner);
+        let state = runner.state();
+        assert_eq!(state.waiting_for.variant_name(), then, "{spell}");
+        assert_eq!(state.waiting_for.acting_player(), Some(P0));
+        if then == "ScryChoice" {
+            let WaitingFor::ScryChoice { cards, .. } = state.waiting_for.clone() else {
+                unreachable!("checked above")
+            };
+            runner
+                .act(GameAction::SelectCards { cards })
+                .expect("P0 scries");
+        }
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 },
+            "{spell}"
+        );
+        assert!(runner.state().stack.is_empty());
+    }
+}
+
+/// Invasion of Gobakhan: "When this Siege enters, look at target opponent's hand. You may exile a
+/// nonland card from it." P1 leaves with their hand. Nothing is offered any more, and P0 can still
+/// say no.
+#[test]
+fn an_offer_from_a_departed_players_hand_can_only_be_declined() {
+    let mut runner = p0_is_asked("Invasion of Gobakhan", Some(P1), &[P1], "RevealChoice");
+    p1_leaves(&mut runner);
+    let WaitingFor::RevealChoice {
+        cards, optional, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("P0 is still asked: {:?}", runner.state().waiting_for);
+    };
+    assert!(cards.is_empty() && *optional);
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("P0 declines");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+}
+
+/// Zenos yae Galvus: "When Zenos yae Galvus enters, choose a creature an opponent controls. Until end
+/// of turn, creatures other than Zenos yae Galvus and the chosen creature get -2/-2." P1 leaves with
+/// their Bear. P0 chooses P2's, or nothing if P2 has none, and the rest happens.
+#[test]
+fn zenos_chooses_among_the_creatures_that_are_left() {
+    for foes in [&[P1, P2][..], &[P1][..]] {
+        let mut runner = p0_is_asked("Zenos yae Galvus", None, foes, "ChooseObjectsSelection");
+        p1_leaves(&mut runner);
+        let (offered, least) = match &runner.state().waiting_for {
+            WaitingFor::ChooseObjectsSelection { eligible, min, .. } => (eligible.clone(), *min),
+            other => panic!("P0 is still asked: {other:?}"),
+        };
+        assert_eq!(offered.len(), foes.len() - 1);
+        assert_eq!(usize::try_from(least), Ok(offered.len()));
+        assert!(offered.iter().all(|target| matches!(
+            target,
+            TargetRef::Object(id) if runner.state().objects[id].owner == P2
+        )));
+        runner
+            .act(GameAction::SelectTargets {
+                targets: offered.clone(),
+            })
+            .expect("P0 chooses what is left");
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        let toughness = |name: &str| {
+            state
+                .battlefield
+                .iter()
+                .map(|id| &state.objects[id])
+                .find(|object| object.name == name)
+                .and_then(|object| object.toughness(Reader::Outside))
+        };
+        assert_eq!(toughness("Serra Angel"), Some(2), "it got -2/-2");
+        assert_eq!(
+            toughness("Runeclaw Bear"),
+            (!offered.is_empty()).then_some(2),
+            "the chosen Bear did not"
+        );
+    }
+}
+
+/// The other choices among P1's cards that P0 may be making when P1 leaves. Nothing can be chosen any
+/// more, P0 isn't asked again, and the spell or ability is done.
+///
+/// - Author of Shadows: "When this creature enters, exile all opponents' graveyards. Choose a nonland
+///   card exiled this way."
+/// - Grenzo, Crooked Jailer: "When Grenzo enters …, heist target opponent's library."
+/// - Harm's Way: "The next 2 damage that a source of your choice would deal to you … is dealt to any
+///   target instead." P0 has no source themselves.
+#[test]
+fn no_choice_is_left_stranded_when_every_candidate_left_with_p1() {
+    let db = shared_card_db().expect("the integration card fixture is committed");
+    for (name, target, prompt) in [
+        ("Author of Shadows", None, "ChooseFromZoneChoice"),
+        ("Grenzo, Crooked Jailer", Some(P1), "ChooseFromZoneChoice"),
+        ("Harm's Way", Some(P2), "DamageSourceChoice"),
+    ] {
         let mut scenario = GameScenario::new_n_player(3, 42);
         scenario.at_phase(Phase::PreCombatMain);
-        let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, db);
-        for _ in 0..4 {
-            scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+        let card = scenario.add_real_card(P0, name, Zone::Hand, db);
+        scenario.add_real_card(P1, "Runeclaw Bear", Zone::Battlefield, db);
+        for card in ["Craw Wurm", "Shock"] {
+            scenario.add_real_card(P1, card, Zone::Graveyard, db);
         }
-        let taken = scenario.add_real_card(P1, "Runeclaw Bear", Zone::Battlefield, db);
-        let left =
-            another.then(|| scenario.add_real_card(P2, "Serra Angel", Zone::Battlefield, db));
+        for card in ["Shivan Dragon", "Shock", "Serra Angel", "Forest"] {
+            scenario.add_real_card(P1, card, Zone::Library, db);
+        }
+        let pool = [ManaType::White, ManaType::Black, ManaType::Red]
+            .into_iter()
+            .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 5])
+            .collect();
+        scenario.with_mana_pool(P0, pool);
         let mut runner = scenario.build();
-        announce(&mut runner, clone, CastPaymentMode::Auto);
+        announce(&mut runner, card, CastPaymentMode::Auto);
         for _ in 0..8 {
             let action = match &runner.state().waiting_for {
                 WaitingFor::Priority { .. } => GameAction::PassPriority,
-                WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+                WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                    GameAction::ChooseTarget {
+                        target: target.map(TargetRef::Player),
+                    }
+                }
                 _ => break,
             };
             runner.act(action).expect("the answer is legal");
         }
-        let offered = |state: &GameState| match &state.waiting_for {
-            WaitingFor::CopyTargetChoice { valid_targets, .. } => valid_targets.clone(),
-            other => panic!("P0 chooses a creature to copy: {other:?}"),
-        };
-        assert!(offered(runner.state()).contains(&taken), "reach");
+        assert_eq!(
+            runner.state().waiting_for.variant_name(),
+            prompt,
+            "reach: {name}"
+        );
         p1_leaves(&mut runner);
-        let answer = left.unwrap_or(taken);
-        assert_eq!(offered(runner.state()), [answer]);
-        runner
-            .act(GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(answer)),
-            })
-            .expect("P0 answers");
+        let mut runner = saved_and_restored(&runner);
         let state = runner.state();
-        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
-        if another {
-            assert_eq!(state.objects[&clone].name, "Serra Angel");
-        } else {
-            assert_eq!(state.objects[&clone].zone, Zone::Graveyard, "a 0/0 dies");
-        }
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 },
+            "{name}"
+        );
+        assert!(state.stack.is_empty() && state.resolution_stack.is_empty());
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 has priority");
     }
+}
+
+/// P1's Emergent Ultimatum: "Search your library for up to three monocolored cards with different
+/// names and exile them. An opponent chooses one of those cards. Shuffle that card into your
+/// library. You may cast the other cards …" P1 leaves with all three while P0 is choosing. The
+/// spell goes on resolving (CR 608.2m) without a chosen card, and P1 casts nothing.
+#[test]
+fn an_opponent_no_longer_chooses_among_a_departed_casters_cards() {
+    let db = shared_card_db().expect("the integration card fixture is committed");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let ultimatum = scenario.add_real_card(P1, "Emergent Ultimatum", Zone::Hand, db);
+    let found = ["Shivan Dragon", "Shock", "Serra Angel"]
+        .map(|name| scenario.add_real_card(P1, name, Zone::Library, db));
+    let pool = [ManaType::Black, ManaType::Green, ManaType::Blue]
+        .into_iter()
+        .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 4])
+        .collect();
+    scenario.with_mana_pool(P1, pool);
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    announce(&mut runner, ultimatum, CastPaymentMode::Auto);
+    for _ in 0..12 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::ChooseFromZoneChoice { player, .. } if *player != P1 => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::SearchChoice { .. } => GameAction::SelectCards {
+                cards: found.to_vec(),
+            },
+            _ => legal_actions(runner.state())
+                .pop()
+                .expect("there is a legal answer"),
+        };
+        runner.act(action).expect("the answer is legal");
+    }
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice { cards, .. } if cards.len() == 3
+        ),
+        "reach: an opponent chooses, got {:?}",
+        runner.state().waiting_for
+    );
+    p1_leaves(&mut runner);
+    let runner = saved_and_restored(&runner);
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player != P1),
+        "got {:?}",
+        state.waiting_for
+    );
+    assert!(state.stack.is_empty() && state.resolution_stack.is_empty());
 }
 
 mod replay_compatibility {

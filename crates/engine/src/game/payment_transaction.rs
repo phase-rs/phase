@@ -1603,22 +1603,6 @@ mod tests {
         );
     }
 
-    /// CR 800.4a: a payment shadow of a replayed game also applies the recording's rule for
-    /// objects owned by a leaving player.
-    #[test]
-    fn a_shadow_takes_the_live_departed_owned_objects_rule() {
-        use crate::types::game_state::DepartedOwnedObjectsRules;
-
-        let mut live = GameState::new_two_player(7);
-        let mut shadow = live.clone();
-        live.departed_owned_objects_rules = DepartedOwnedObjectsRules::RetainedInExile;
-        hydrate_runtime_authorities(&mut shadow, &live);
-        assert_eq!(
-            shadow.departed_owned_objects_rules,
-            DepartedOwnedObjectsRules::RetainedInExile
-        );
-    }
-
     /// CR 104.3a + CR 118.12: a payment shadow runs in the live action's
     /// ingress window, keeps a failure it already recorded in this action
     /// (replaying the accepted prefix), and a stored checkpoint carries no

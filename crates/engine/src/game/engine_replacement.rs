@@ -4930,7 +4930,7 @@ fn handle_entry_copy_choice(
     state: &mut GameState,
     source_id: ObjectId,
     player: PlayerId,
-    target_id: ObjectId,
+    donor: Option<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     let (rid, co_entrants) = {
@@ -4956,25 +4956,28 @@ fn handle_entry_copy_choice(
             }) => (duration.clone(), additional_modifications.clone()),
             _ => (None, Vec::new()),
         };
-    // CR 609.3: if the chosen donor vanished before the answer arrived, there
-    // are no copiable values to install — the card enters uncopied with none
-    // of the copy's exception counters or "if you do" riders.
-    let resolved_copy = match super::replacement::pre_event_copy_source_for_entry(
-        state,
-        source_id,
-        target_id,
-        co_entrants.as_deref(),
-    ) {
-        Some(source) => Some((source.values, source.display, Some(source.incarnation))),
-        None => state.objects.get(&target_id).and_then(|target| {
-            let values = super::layers::compute_current_copiable_values(state, target_id)?;
-            Some((
-                values,
-                target.display_identity(),
-                Some(ObjectIncarnationRef::from_object(target)),
-            ))
-        }),
-    };
+    // CR 609.3: if nothing could be chosen, or the chosen donor vanished before
+    // the answer arrived, there are no copiable values to install — the card
+    // enters uncopied with none of the copy's exception counters or "if you do"
+    // riders.
+    let resolved_copy = donor.and_then(|donor| {
+        match super::replacement::pre_event_copy_source_for_entry(
+            state,
+            source_id,
+            donor,
+            co_entrants.as_deref(),
+        ) {
+            Some(source) => Some((source.values, source.display, Some(source.incarnation))),
+            None => state.objects.get(&donor).and_then(|target| {
+                let values = super::layers::compute_current_copiable_values(state, donor)?;
+                Some((
+                    values,
+                    target.display_identity(),
+                    Some(ObjectIncarnationRef::from_object(target)),
+                ))
+            }),
+        }
+    });
     let pending = state
         .pending_replacement
         .as_mut()
@@ -5236,14 +5239,28 @@ fn handle_persist_chosen_attribute_choice(
     state: &mut GameState,
     source_id: ObjectId,
     controller: PlayerId,
-    donor_id: ObjectId,
+    donor: Option<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     // CR 707.2c: copiable values are determined at the moment the effect first
     // starts to apply — snapshot the donor now.
-    let values = crate::game::layers::compute_current_copiable_values(state, donor_id).ok_or(
-        EngineError::InvalidAction("Chosen copy source no longer exists".to_string()),
-    )?;
+    let Some((donor_id, values)) = donor.and_then(|donor| {
+        crate::game::layers::compute_current_copiable_values(state, donor)
+            .map(|values| (donor, values))
+    }) else {
+        // CR 800.4a + CR 609.3: the last creature that could be chosen left the game with its
+        // owner. Nothing is chosen, so nothing is copied, and the Aura has entered.
+        if state
+            .active_spell_resolution()
+            .is_some_and(|ctx| ctx.object_id == source_id)
+        {
+            let ctx = state
+                .take_active_spell_resolution()
+                .expect("active spell-resolution frame checked above");
+            apply_pending_spell_resolution(state, &ctx, events);
+        }
+        return finish_persist_chosen_attribute_entry(state, source_id, events);
+    };
     // CR 111.1 + CR 707.2: art routing follows the copy (token vs printed
     // source), captured alongside the values — NOT a copiable value itself.
     let display = state
@@ -5329,7 +5346,7 @@ fn handle_persist_chosen_attribute_choice(
     // CR 303.4 + CR 702.5: the Aura enchants a creature — its host is the
     // recipient of the copy effect. Prefer the spell-target host established
     // above (spell-cast path), then the live attachment (non-spell / after
-    // attach). Never silently no-op if the host is missing.
+    // attach). An Aura that entered with no host at all is an error.
     let host_id = host_from_spell
         .or_else(|| {
             state
@@ -5345,14 +5362,16 @@ fn handle_persist_chosen_attribute_choice(
                     .to_string(),
             )
         })?;
-    let duration_subject = crate::types::identifiers::ObjectIncarnationRef::from_object(
-        state.objects.get(&host_id).ok_or_else(|| {
-            EngineError::InvalidAction(
-                "PersistChosenAttribute copy choice resolved after its Aura host left the game"
-                    .to_string(),
-            )
-        })?,
-    );
+    let Some(duration_subject) = state
+        .objects
+        .get(&host_id)
+        .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+    else {
+        // CR 800.4a + CR 609.3: the host left the game with its owner during the choice, so no
+        // enchanted creature becomes a copy. The Aura is put into its owner's graveyard the next
+        // time state-based actions are checked (CR 704.5m).
+        return finish_persist_chosen_attribute_entry(state, source_id, events);
+    };
 
     // CR 707.2c + CR 613.1a + CR 611.2a: install the copy as a transient
     // continuous effect sourced from the Aura, applied to the host, ending
@@ -5381,6 +5400,16 @@ fn handle_persist_chosen_attribute_choice(
         "the Aura must remain attached after installing the host copy"
     );
 
+    finish_persist_chosen_attribute_entry(state, source_id, events)
+}
+
+/// CR 614.12a + CR 603.2: the end of an "as this Aura enters, choose a creature" answer: retire the
+/// answered prompt and its paused continuation, then publish the Aura's entry.
+fn finish_persist_chosen_attribute_entry(
+    state: &mut GameState,
+    source_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
     // CR 615.5 + CR 614.12a: PersistChosenAttribute's ChoosePermanent work is
     // complete once the host copy is installed. Retire the paused post-
     // replacement drain BEFORE replaying deferred entry events — otherwise a
@@ -5485,7 +5514,7 @@ fn handle_copy_token_source_choice(
     state: &mut GameState,
     source_id: ObjectId,
     player: PlayerId,
-    target_id: ObjectId,
+    donor: Option<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     let Some(tail) = copy_token_tail_for_source(state, source_id) else {
@@ -5509,14 +5538,17 @@ fn handle_copy_token_source_choice(
     // reads the ordinary cascade. Resolving BEFORE the retire step below is
     // load-bearing: the retire can clear the pause, and the transients it
     // clears must still be live here.
-    let ability = build_resolved_from_def_with_targets(
-        &tail,
-        source_id,
-        player,
-        vec![TargetRef::Object(target_id)],
-    );
-    effects::resolve_ability_chain(state, &ability, events, 0)
-        .map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
+    // CR 609.3: with nothing to choose, no token is created.
+    if let Some(donor) = donor {
+        let ability = build_resolved_from_def_with_targets(
+            &tail,
+            source_id,
+            player,
+            vec![TargetRef::Object(donor)],
+        );
+        effects::resolve_ability_chain(state, &ability, events, 0)
+            .map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
+    }
 
     // CR 614.5: a replacement effect gets only one opportunity to affect an
     // event. `Effect::ChoosePermanent` IS the post-replacement
@@ -5564,17 +5596,84 @@ fn handle_copy_token_source_choice(
     Ok(state.waiting_for.clone())
 }
 
-/// CR 707.5 + CR 603.6a: the copy-choice answer, plus the same entry park as
-/// [`handle_replacement_choice`]. Answering can publish the entrant and then
-/// stop on a co-entrant's prompt; that entry leaves with this answer's buffer.
+/// CR 800.4a + CR 707.2: an object that left with a departing player can't be chosen to be copied any
+/// more, so an open choice of what to copy (Clone, Metamorphic Alteration, Esix, Fractal Bloom) goes
+/// on with the objects that are left. If none is, the choice is impossible and is skipped (CR 609.3),
+/// and what it was made for goes on without a copy: a Clone enters as itself. `departed`
+/// holds what the departure moved.
+pub(crate) fn settle_copy_choice_after_departure(
+    state: &mut GameState,
+    departed: &HashSet<ObjectId>,
+    events: &mut Vec<GameEvent>,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::CopyTargetChoice {
+        player,
+        valid_targets,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    if !super::players::is_alive(state, *player) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let remaining: Vec<ObjectId> = valid_targets
+        .iter()
+        .copied()
+        .filter(|id| state.objects.contains_key(id) && !departed.contains(id))
+        .collect();
+    if remaining == *valid_targets {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    if !remaining.is_empty() {
+        state.edit_waiting_for(|waiting| {
+            if let WaitingFor::CopyTargetChoice { valid_targets, .. } = waiting {
+                *valid_targets = remaining;
+            }
+        });
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let waiting_for = state.waiting_for.clone();
+    let mut resumed = Vec::new();
+    let settled = settle_copy_choice(state, waiting_for, None, &mut resumed);
+    collect_resumed_instruction_events(state, resumed, events);
+    settled.map(|_| replacement_departure_settlement(state))
+}
+
+/// CR 707.5: the answer to an open choice of what to copy.
 pub(super) fn handle_copy_target_choice(
     state: &mut GameState,
     waiting_for: WaitingFor,
     target: Option<TargetRef>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    match (&waiting_for, target) {
+        (WaitingFor::CopyTargetChoice { valid_targets, .. }, Some(TargetRef::Object(id)))
+            if valid_targets.contains(&id) =>
+        {
+            settle_copy_choice(state, waiting_for, Some(id), events)
+        }
+        (WaitingFor::CopyTargetChoice { .. }, _) => Err(EngineError::InvalidAction(
+            "Invalid copy target".to_string(),
+        )),
+        _ => Err(EngineError::InvalidAction(
+            "Not waiting for copy target choice".to_string(),
+        )),
+    }
+}
+
+/// CR 707.5 + CR 603.6a: carry out the copy choice, plus the same entry park as
+/// [`handle_replacement_choice`]. `donor` is `None` only if nothing could be chosen (CR 609.3).
+/// Settling it can publish the entrant and then stop on a co-entrant's prompt; that entry leaves
+/// with this buffer.
+fn settle_copy_choice(
+    state: &mut GameState,
+    waiting_for: WaitingFor,
+    donor: Option<ObjectId>,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
     let action_event_start = events.len();
-    let waiting_for = apply_copy_target_choice(state, waiting_for, target, events)?;
+    let waiting_for = apply_copy_target_choice(state, waiting_for, donor, events)?;
     state.set_waiting_for(waiting_for);
     // CR 117.2e + CR 608.2c: every successful copy answer shares this boundary.
     // A settled liminal batch can expose an enclosing copy owner or replacement
@@ -5958,6 +6057,8 @@ fn complete_token_entry_after_copy(
             // chain walker would have bound it.
             let _ = effects::resolve_rider_with_parent_context(state, ability, events);
         }
+        // CR 609.3: there was nothing to choose, so the copy effect and its rider do nothing.
+        _ if ability.targets.is_empty() => {}
         _ => {
             let _ = effects::resolve_ability_chain(state, ability, events, 0);
         }
@@ -6049,13 +6150,12 @@ fn resume_token_copy_settlement(
 fn apply_copy_target_choice(
     state: &mut GameState,
     waiting_for: WaitingFor,
-    target: Option<TargetRef>,
+    donor: Option<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     let WaitingFor::CopyTargetChoice {
         player,
         source_id,
-        valid_targets,
         purpose,
         ..
     } = waiting_for
@@ -6065,15 +6165,6 @@ fn apply_copy_target_choice(
         ));
     };
 
-    let target_id = match target {
-        Some(TargetRef::Object(id)) if valid_targets.contains(&id) => id,
-        _ => {
-            return Err(EngineError::InvalidAction(
-                "Invalid copy target".to_string(),
-            ))
-        }
-    };
-
     // CR 707.2c + CR 614.12a: Metamorphic Alteration — the chosen creature's
     // copiable values are latched onto the source Aura and installed as a
     // Layer-1 copy effect on the Aura's enchanted host. The entering Aura is
@@ -6081,9 +6172,7 @@ fn apply_copy_target_choice(
     // the enter-as-a-copy / copy-token completion tail below.
     match purpose {
         CopyTargetPurpose::PersistChosenAttribute => {
-            return handle_persist_chosen_attribute_choice(
-                state, source_id, player, target_id, events,
-            );
+            return handle_persist_chosen_attribute_choice(state, source_id, player, donor, events);
         }
         // CR 707.1: Esix, Fractal Bloom — the chosen permanent is the copy
         // SOURCE for a `CreateToken` substitution, not a donor of copiable
@@ -6098,11 +6187,11 @@ fn apply_copy_target_choice(
             ) {
                 return resume_token_substitute(
                     state,
-                    TokenSubstituteAnswer::CopySource(target_id),
+                    TokenSubstituteAnswer::CopySource(donor),
                     events,
                 );
             }
-            return handle_copy_token_source_choice(state, source_id, player, target_id, events);
+            return handle_copy_token_source_choice(state, source_id, player, donor, events);
         }
         // Exhaustive on purpose: falling through to the enter-as-a-copy tail
         // below is correct ONLY for `BecomeCopy`. A wildcard here would silently
@@ -6111,10 +6200,12 @@ fn apply_copy_target_choice(
         // transforms the source.
         CopyTargetPurpose::BecomeCopy => {
             if super::replacement::pending_entry_copy_choice_is_live(state) {
-                return handle_entry_copy_choice(state, source_id, player, target_id, events);
+                return handle_entry_copy_choice(state, source_id, player, donor, events);
             }
         }
     }
+    // CR 609.3: with nothing to choose, the copy effect has no object to copy and does nothing.
+    let copied: Vec<TargetRef> = donor.map(TargetRef::Object).into_iter().collect();
 
     if state.liminal_entries.contains_key(&source_id) {
         if let Some(crate::types::game_state::PendingLiminalEntryResume::OutsideGameCard {
@@ -6138,30 +6229,29 @@ fn apply_copy_target_choice(
                 }) => (duration.clone(), additional_modifications.clone()),
                 _ => (None, Vec::new()),
             };
-            let target = state.objects.get(&target_id).ok_or_else(|| {
-                EngineError::InvalidAction("Copy target is no longer available".into())
-            })?;
-            let values = super::layers::compute_current_copiable_values(state, target_id)
-                .ok_or_else(|| {
-                    EngineError::InvalidAction("Copy target has no copiable values".into())
-                })?;
-            let copy = crate::types::proposed_event::CopyTokenSpec {
-                required_attack: None,
-                blocking_attacker: None,
-                blocking_choice: Default::default(),
-                values: Box::new(values),
-                display: target.display_identity(),
-                extra_keywords: Vec::new(),
-                additional_modifications: modifications,
-                tapped: false,
-                enters_attacking: false,
-                attack_request: Default::default(),
-                sacrifice_at: duration,
-                source_id,
-                controller: player,
-                donor: Some(ObjectIncarnationRef::from_object(target)),
-                double_faced: None,
-            };
+            // CR 609.3: with nothing to choose, the card enters uncopied.
+            let copy = donor.and_then(|donor| {
+                let target = state.objects.get(&donor)?;
+                Some(crate::types::proposed_event::CopyTokenSpec {
+                    required_attack: None,
+                    blocking_attacker: None,
+                    blocking_choice: Default::default(),
+                    values: Box::new(super::layers::compute_current_copiable_values(
+                        state, donor,
+                    )?),
+                    display: target.display_identity(),
+                    extra_keywords: Vec::new(),
+                    additional_modifications: modifications,
+                    tapped: false,
+                    enters_attacking: false,
+                    attack_request: Default::default(),
+                    sacrifice_at: duration,
+                    source_id,
+                    controller: player,
+                    donor: Some(ObjectIncarnationRef::from_object(target)),
+                    double_faced: None,
+                })
+            });
             let Some(crate::types::game_state::PendingLiminalEntryResume::OutsideGameCard {
                 mut event,
                 ..
@@ -6178,14 +6268,16 @@ fn apply_copy_target_choice(
             else {
                 unreachable!()
             };
-            super::zone_pipeline::stage_outside_game_entry_copy(state, source_id, &copy);
-            super::replacement::retarget_intrinsic_entry_counters_to_copy(
-                enter_with_counters,
-                &copy,
-                crate::types::proposed_event::EntrantAbilities::of(None),
-            );
-            *enter_with_choices = None;
-            *enter_as_copy = Some(Box::new(copy));
+            if let Some(copy) = copy {
+                super::zone_pipeline::stage_outside_game_entry_copy(state, source_id, &copy);
+                super::replacement::retarget_intrinsic_entry_counters_to_copy(
+                    enter_with_counters,
+                    &copy,
+                    crate::types::proposed_event::EntrantAbilities::of(None),
+                );
+                *enter_with_choices = None;
+                *enter_as_copy = Some(Box::new(copy));
+            }
             state.set_waiting_for(WaitingFor::Priority {
                 player: state.active_player,
             });
@@ -6246,12 +6338,7 @@ fn apply_copy_target_choice(
         });
         let mut ability = copy_effect_for_source(state, source_id)
             .map(|effect_def| {
-                build_resolved_from_def_with_targets(
-                    effect_def,
-                    source_id,
-                    player,
-                    vec![TargetRef::Object(target_id)],
-                )
+                build_resolved_from_def_with_targets(effect_def, source_id, player, copied.clone())
             })
             .unwrap_or_else(|| {
                 ResolvedAbility::new(
@@ -6262,7 +6349,7 @@ fn apply_copy_target_choice(
                         mana_value_limit: None,
                         additional_modifications: Vec::new(),
                     },
-                    vec![TargetRef::Object(target_id)],
+                    copied.clone(),
                     source_id,
                     player,
                 )
@@ -6290,7 +6377,9 @@ fn apply_copy_target_choice(
             // CR 707.9: the copy effect is installed after the meld result's
             // layer-1 identity, so its later timestamp determines the entering
             // permanent's copiable values.
-            let _ = effects::resolve_ability_chain(state, &ability, events, 0);
+            if donor.is_some() {
+                let _ = effects::resolve_ability_chain(state, &ability, events, 0);
+            }
             let post_actions = vec![PendingCounterPostAction::FinishMeldEntry {
                 context: context.clone(),
             }];
@@ -6369,15 +6458,18 @@ fn apply_copy_target_choice(
             *additional_modifications = remaining;
             entry_counter_exceptions = held;
         }
-        let step = settle_token_entry_after_copy(
-            state,
-            source_id,
-            target_id,
-            &ability,
-            &entry_counter_exceptions,
-            resume_event,
-            events,
-        );
+        let step = match donor {
+            Some(donor) => settle_token_entry_after_copy(
+                state,
+                source_id,
+                donor,
+                &ability,
+                &entry_counter_exceptions,
+                resume_event,
+                events,
+            ),
+            None => SettleStep::Unsettled(resume_event),
+        };
         return complete_token_entry_after_copy(
             state,
             source_id,
@@ -6391,12 +6483,7 @@ fn apply_copy_target_choice(
 
     let mut ability = copy_effect_for_source(state, source_id)
         .map(|effect_def| {
-            build_resolved_from_def_with_targets(
-                effect_def,
-                source_id,
-                player,
-                vec![TargetRef::Object(target_id)],
-            )
+            build_resolved_from_def_with_targets(effect_def, source_id, player, copied.clone())
         })
         .unwrap_or_else(|| {
             ResolvedAbility::new(
@@ -6407,7 +6494,7 @@ fn apply_copy_target_choice(
                     mana_value_limit: None,
                     additional_modifications: Vec::new(),
                 },
-                vec![TargetRef::Object(target_id)],
+                copied.clone(),
                 source_id,
                 player,
             )
@@ -6437,7 +6524,8 @@ fn apply_copy_target_choice(
     // or a co-entrant's continuous effect changed it live, the live read
     // would copy the wrong values — install the pre-event snapshot instead,
     // through the same apply+rider authority the liminal captured path uses.
-    match super::replacement::pre_event_copy_source(state, source_id, target_id) {
+    match donor.and_then(|donor| super::replacement::pre_event_copy_source(state, source_id, donor))
+    {
         Some(source) => {
             let (duration, additional_modifications) = match &ability.effect {
                 Effect::BecomeCopy {
@@ -6470,9 +6558,10 @@ fn apply_copy_target_choice(
             );
             let _ = effects::resolve_rider_with_parent_context(state, &ability, events);
         }
-        None => {
+        None if donor.is_some() => {
             let _ = effects::resolve_ability_chain(state, &ability, events, 0);
         }
+        None => {}
     }
     // CR 707.9f: the held exceptions' type gates read the realized copy. When
     // the copy effect did not apply (its source is gone), the entrant is still
