@@ -34759,8 +34759,8 @@ pub enum WaitingFor {
         legal_new_targets: Vec<TargetRef>,
         /// CR 115.7a + CR 608.2d: how the instruction describes the new target
         /// ("change that spell's target to another creature" — Meddle). `slot_pools`
-        /// already leaves out what doesn't match. Read only by
-        /// `change_targets::retarget_prompt`, which builds the pools again after a
+        /// already leaves out what doesn't match. Kept so that
+        /// `change_targets::retarget_prompt` can build the pools again after a
         /// restore or a player leaving. Absent when the instruction doesn't describe
         /// the new target.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35568,8 +35568,8 @@ pub struct RetargetSlotAddress {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewTargetRestriction {
     pub filter: TargetFilter,
-    /// The object whose spell or ability changes the target. "Another" and "this
-    /// creature" in `filter` are read relative to it.
+    /// The object whose spell or ability changes the target. "Another" in
+    /// `filter` is read relative to it.
     pub source_id: ObjectId,
 }
 
