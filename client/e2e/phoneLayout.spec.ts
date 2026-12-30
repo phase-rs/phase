@@ -603,22 +603,43 @@ for (const { width, height } of PHONES) {
       });
     }
 
-    test("on the target screen a tap on the phase button just above the choices opens its sheet and picks no target", async ({ page }) => {
+    test("the phase button, legal board targets, and choices all take taps on the target screen", async ({ page }) => {
       await openScene(page, "target", 4);
+      const choices = page.locator("[data-board-choice-actions] > button");
+      await expect(choices).toHaveCount(5);
       await settled(page);
-      const chip = page.getByRole("button", { name: /^Current phase:/ }).filter({ visible: true }).first();
-      const box = (await chip.boundingBox())!;
-      // The lowest point of the chip's face that no choice's face lies over (on a phone on its side
-      // a choice's face already lies over the chip's foot, as on main): where a choice's tap area
-      // would grow over it.
-      const y = await page.evaluate(({ x, top, bottom }) => Math.min(bottom, ...Array.from(
-        document.querySelectorAll("[data-board-choice-actions] > button"), (choice) => choice.getBoundingClientRect(),
-      ).filter((face) => face.left <= x && face.right >= x && face.top > top && face.top < bottom).map((face) => face.top)) - 1,
-      { x: box.x + box.width / 2, top: box.y, bottom: box.y + box.height });
-      await page.touchscreen.tap(box.x + box.width / 2, y);
+      const chip = page.getByRole("button", { name: /^Current phase:/ }).filter({ visible: true });
+      const box = await expectOnScreen(page, chip, "phase button");
+      // Include the part of the face that used to pick Jace or Cancel.
+      const blocked = await chip.evaluate((button) => {
+        const { left, right, top, bottom } = button.getBoundingClientRect();
+        const x = (left + right) / 2;
+        const misses = (x: number, y: number) => {
+          const hit = document.elementFromPoint(x, y);
+          return button.contains(hit) ? [] : [{ x, y, hit: hit?.textContent }];
+        };
+        return [
+          ...[left + 5, x, right - 5].flatMap((x) =>
+            [top + 5, (top + bottom) / 2, bottom - 5].flatMap((y) => misses(x, y))),
+          ...misses(x, bottom - 1),
+        ];
+      });
+      expect(blocked).toEqual([]);
+      // The scene offers all four players and the local Island, Forest and Mountain.
+      const targets = choices.or(page.locator(":is([data-permanent-card='100'], [data-permanent-card='101'], [data-permanent-card='102'])"));
+      await expect(targets).toHaveCount(8);
+      for (const target of await targets.all()) {
+        const name = (await target.textContent()) ?? "target";
+        await expectOnScreen(page, target, name);
+        expect(await target.evaluate((element) => {
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }), `${name} receives its own tap`).toBe(true);
+      }
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
       await expect(chip).toHaveAttribute("aria-expanded", "true");
-      // Still choosing: no target was picked.
-      await expect(page.locator("[data-board-choice-actions] > button").first()).toBeVisible();
+      // Still choosing: opening phase stops neither picks a target nor cancels.
+      await expect(choices).toHaveCount(5);
     });
 
     test("a dialog's Close button is not covered by its move-out-of-the-way tab", async ({ page }) => {
