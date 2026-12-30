@@ -6755,6 +6755,7 @@ impl BattlefieldEntrantProjection {
     pub(crate) fn for_battlefield_entry(state: &GameState, event: &ProposedEvent) -> Option<Self> {
         let ProposedEvent::ZoneChange {
             object_id,
+            from,
             with_entry_effect,
             co_entrants,
             ..
@@ -6768,8 +6769,17 @@ impl BattlefieldEntrantProjection {
         // CR 614.12 + CR 614.4: the continuous effects that "already exist" are those of the
         // board before the event; a member of this event delivered earlier is not on it.
         let pre_event = Self::pre_event_board(state, co_entrants.as_deref())?;
-        let (scratch, origin, _) =
+        let (mut scratch, origin, _) =
             Self::place(Cow::Borrowed(pre_event.as_ref()), *object_id, &staging)?;
+        // CR 608.3a + CR 614.12: the resolving spell becomes this permanent, so Containment
+        // Priest's "wasn't cast" reads the spell's cast facts, kept here as delivery keeps them.
+        if *from == Zone::Stack {
+            if let Some(link) =
+                crate::game::zone_pipeline::CastLinkSnapshot::capture(state, *object_id)
+            {
+                link.restore(&mut scratch, *object_id);
+            }
+        }
         Some(Self::finish(
             scratch,
             Some((&*pre_event, Some(origin))),
@@ -7637,14 +7647,56 @@ fn entry_filter_matches_staged(
     )
 }
 
+/// CR 614.12: whether a continuous effect that already exists could change `filter`'s answer
+/// for `entrant` once it is on the battlefield: it writes a part of the type line
+/// (CR 613.1d) or the color (CR 613.1e) that the filter reads, and it isn't fixed by id to
+/// another object. Other effects that can't reach the entrant (an Aura's "enchanted creature
+/// is") only cost a projection. Ability writes don't count, although a subtype filter reads
+/// Changeling: they apply in a later layer (CR 613.1f), and Bramblewood Paragon's own trample
+/// grant would otherwise project every entry beside it. So a granted Changeling (Everyone's
+/// an Impostor, a playtest card) doesn't open the gate.
+fn existing_effect_can_change_entry_match(
+    state: &GameState,
+    entrant: ObjectId,
+    filter: &TargetFilter,
+) -> bool {
+    const TYPE_OR_COLOR: CharacteristicKinds =
+        CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::COLOR);
+    fn writes_type_or_color(modification: &ContinuousModification) -> bool {
+        crate::game::layers::modification_characteristic_writes(modification)
+            .intersects(TYPE_OR_COLOR)
+    }
+    let reads = target_filter_characteristic_reads(filter).intersection(TYPE_OR_COLOR);
+    if reads.is_empty() {
+        return false;
+    }
+    let (effects, _) = crate::game::layers::collect_shared_active_continuous_effects_matching(
+        state,
+        writes_type_or_color,
+    );
+    effects.iter().any(|effect| {
+        let bound_to_another = match &effect.affected_filter {
+            TargetFilter::SelfRef => effect.source_id != entrant,
+            TargetFilter::SpecificObject { id } => *id != entrant,
+            _ => false,
+        };
+        !bound_to_another
+            && crate::game::layers::modification_characteristic_writes(&effect.modification)
+                .intersects(reads)
+    })
+}
+
 /// CR 614.12: an entry replacement of ANOTHER source (Hallowed Moonlight, Containment
 /// Priest) applies according to the entrant as it would exist on the battlefield, with the
 /// continuous effects that already exist applied (Opalescence makes an Enchantment token a
-/// creature). The single authority for that reading of a token entry: a liminal `TokenEntry`
+/// creature). The single authority for that reading: a liminal `TokenEntry`
 /// is projected on the board without the tokens entering in the same event, and a `CreateToken`
-/// batch view on the board as it is. Every other entry, a reference to the replacement's own
-/// source, and every entry replacement of the entrant's own (whose retention is checked through
-/// the same projection) read [`matches_target_filter_on_battlefield_entry`] unchanged.
+/// batch view on the board as it is. A zone change is projected on the board before its event
+/// when an existing effect could change the answer (`existing_effect_can_change_entry_match`);
+/// a transformed or melded entrant can't be placed and keeps its liminal read. Every other
+/// entry, a reference to the replacement's own source, and every entry replacement of the
+/// entrant's own (whose retention is checked through the same projection) read
+/// [`matches_target_filter_on_battlefield_entry`] unchanged.
 pub(crate) fn matches_target_filter_on_projected_battlefield_entry(
     state: &GameState,
     event: &ProposedEvent,
@@ -7695,6 +7747,19 @@ pub(crate) fn matches_target_filter_on_projected_battlefield_entry(
                 pre_entry_board(state, &co_entrants),
                 &obj,
             ) {
+                return projection.matches(filter, ctx);
+            }
+        }
+        // CR 614.12: Xenograft naming Warrior makes an entering Runeclaw Bear a Warrior for
+        // Bramblewood Paragon.
+        ProposedEvent::ZoneChange {
+            object_id,
+            to: Zone::Battlefield,
+            ..
+        } if existing_effect_can_change_entry_match(state, *object_id, filter) => {
+            if let Some(projection) =
+                BattlefieldEntrantProjection::for_battlefield_entry(state, event)
+            {
                 return projection.matches(filter, ctx);
             }
         }
