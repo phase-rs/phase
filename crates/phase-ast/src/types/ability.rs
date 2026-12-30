@@ -24513,6 +24513,10 @@ pub enum DamageSource {
     Referent {
         object: Option<ObjectIncarnationRef>,
     },
+    /// CR 120.1 + CR 303.4b + CR 301.5a + CR 608.2h: the object the ability's
+    /// source is attached to ("enchanted creature deals ...") deals the damage:
+    /// its current host, or the host as it last existed.
+    AttachedHost,
     /// CR 120.1 + CR 601.2c: Every leading object target is an independent
     /// damage source; each deals damage to the shared recipient (the final
     /// object target). The amount (`QuantityExpr::Power { scope: Target }`) is
@@ -31309,7 +31313,9 @@ impl<'a> DamageReplacementTargetRole<'a> {
 }
 
 /// CR 115.4: "any target" or "any other target" in damage effects denotes a creature, player,
-/// planeswalker or battle.
+/// planeswalker or battle. When the clause's subject is the source's attachment host
+/// ("enchanted creature deals ... to any other target"), "other" also excludes that host
+/// (CR 303.4b + CR 301.5a).
 pub fn is_any_target_filter(filter: &TargetFilter) -> bool {
     matches!(filter, TargetFilter::Any)
         || matches!(
@@ -31317,10 +31323,14 @@ pub fn is_any_target_filter(filter: &TargetFilter) -> bool {
             TargetFilter::Typed(tf)
                 if tf.type_filters.is_empty()
                     && tf.controller.is_none()
-                    && matches!(
-                        tf.properties.as_slice(),
-                        [FilterProp::Another | FilterProp::OtherThanEarlierTargets]
-                    )
+                    && match tf.properties.as_slice() {
+                        [FilterProp::Another | FilterProp::OtherThanEarlierTargets] => true,
+                        [FilterProp::Another, FilterProp::Not { prop }] => matches!(
+                            prop.as_ref(),
+                            FilterProp::EnchantedBy | FilterProp::EquippedBy
+                        ),
+                        _ => false,
+                    }
         )
 }
 
@@ -62874,6 +62884,46 @@ mod single_damage_source_serde_tests {
             serde_json::from_str::<Effect>(&encoded).expect("EventTarget deserializes"),
             event_target
         );
+    }
+}
+
+#[cfg(test)]
+mod any_target_shape_tests {
+    use super::*;
+
+    fn typed(type_filters: Vec<TypeFilter>, properties: Vec<FilterProp>) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters,
+            properties,
+            ..TypedFilter::default()
+        })
+    }
+
+    fn not(prop: FilterProp) -> FilterProp {
+        FilterProp::Not {
+            prop: Box::new(prop),
+        }
+    }
+
+    /// CR 115.4 + CR 303.4b + CR 301.5a: "any other target" stays the any-target domain
+    /// when its "other" also excludes the source's attachment host, and only then.
+    #[test]
+    fn other_than_the_attachment_host_is_any_target() {
+        for host in [FilterProp::EnchantedBy, FilterProp::EquippedBy] {
+            assert!(is_any_target_filter(&typed(
+                vec![],
+                vec![FilterProp::Another, not(host.clone())]
+            )));
+            assert!(!is_any_target_filter(&typed(
+                vec![TypeFilter::Creature],
+                vec![FilterProp::Another, not(host.clone())]
+            )));
+            assert!(!is_any_target_filter(&typed(vec![], vec![not(host)])));
+        }
+        assert!(!is_any_target_filter(&typed(
+            vec![],
+            vec![FilterProp::Another, not(FilterProp::Token)]
+        )));
     }
 }
 

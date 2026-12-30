@@ -24640,6 +24640,8 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                     None => false,
                 },
                 DamageSource::Target => has_object_target,
+                // The dealer is read from the source's own attachment, not the event.
+                DamageSource::AttachedHost => true,
                 DamageSource::EachTarget | DamageSource::Referent { .. } => {
                     return Err(format!(
                         "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted damage trigger cannot carry DamageSource::{expected:?}"

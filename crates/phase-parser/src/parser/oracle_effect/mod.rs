@@ -114,16 +114,16 @@ use super::oracle_quantity::{
     parse_for_each_object_filter_clause_with_context,
 };
 use super::oracle_target::{
-    exiled_caused_tracked_set, exiled_caused_tracked_set_matching, history_clause_subject,
-    parse_anaphoric_target_ref, parse_block_history_clause, parse_chosen_target_with_ctx,
-    parse_definite_anaphor, parse_definite_parent_reference, parse_event_context_ref,
-    parse_exiled_card_anaphor, parse_fight_target, parse_parent_target_controller_population,
-    parse_return_target_with_syntax, parse_target, parse_target_with_ctx,
-    parse_target_with_disjunctive_restriction, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, parse_your_hand_or_graveyard_origin,
-    population_drops_block_history_clause, resolve_demonstrative_target,
-    resolve_singular_exiled_card_target, strip_block_history_clauses, unique_slot_for_anaphor,
-    AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
+    exclude_attachment_host_from_others, exiled_caused_tracked_set,
+    exiled_caused_tracked_set_matching, history_clause_subject, parse_anaphoric_target_ref,
+    parse_block_history_clause, parse_chosen_target_with_ctx, parse_definite_anaphor,
+    parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
+    parse_fight_target, parse_parent_target_controller_population, parse_return_target_with_syntax,
+    parse_target, parse_target_with_ctx, parse_target_with_disjunctive_restriction,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    parse_your_hand_or_graveyard_origin, population_drops_block_history_clause,
+    resolve_demonstrative_target, resolve_singular_exiled_card_target, strip_block_history_clauses,
+    unique_slot_for_anaphor, AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
 };
 use super::oracle_util::{
     contains_possessive, first_sentence, has_unconsumed_conditional, parse_count_expr,
@@ -41503,6 +41503,34 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
     if matches!(subject_filter, TargetFilter::EventTarget)
         && set_damage_clause_source_only(effect, DamageSource::EventTarget)
     {
+        return;
+    }
+    // CR 120.1 + CR 303.4b + CR 301.5a + CR 608.2h: "enchanted/equipped creature
+    // deals ..." names the source's attachment host as the dealer, not the Aura or
+    // Equipment. "Its power" stays anaphoric: resolution reads it from that dealer.
+    // A clause that already names a dealer keeps it.
+    if subject.target.is_none()
+        && subject_filter.contains_source_attachment_host()
+        && matches!(
+            effect,
+            Effect::DealDamage {
+                damage_source: None,
+                ..
+            } | Effect::DamageAll {
+                damage_source: None,
+                ..
+            } | Effect::DamageEachPlayer {
+                damage_source: None,
+                ..
+            }
+        )
+        && set_damage_clause_source_only(effect, DamageSource::AttachedHost)
+    {
+        // CR 115.4: the declared recipient's "other" excludes the dealer.
+        // `DamageAll`'s population is rebound to its dealer at resolution.
+        if let Effect::DealDamage { target, .. } = effect {
+            exclude_attachment_host_from_others(target, &subject_filter);
+        }
         return;
     }
 

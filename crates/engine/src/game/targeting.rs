@@ -5,8 +5,8 @@ use crate::game::static_abilities::{
 };
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    ChosenGroupId, ControllerRef, FilterProp, ResolvedAbility, TargetChoiceTiming, TargetFilter,
-    TargetRef, TriggerCondition, TypeFilter, TypedFilter,
+    is_any_target_filter, ChosenGroupId, ControllerRef, FilterProp, ResolvedAbility,
+    TargetChoiceTiming, TargetFilter, TargetRef, TriggerCondition, TypeFilter, TypedFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -594,17 +594,10 @@ fn find_legal_targets_with_context(
     // existing `Any` breadth) but exclude the source; the object loop's
     // `matches_target_filter` honors `FilterProp::Another` (CR 109.1) to drop the
     // source. This is what lets Screaming Nemesis redirect "to any other target"
-    // hit a creature, not just a player.
-    let is_any_other_target = matches!(
-        filter,
-        TargetFilter::Typed(tf)
-            if tf.type_filters.is_empty()
-                && tf.controller.is_none()
-                && matches!(
-                    tf.properties.as_slice(),
-                    [FilterProp::Another | FilterProp::OtherThanEarlierTargets]
-                )
-    );
+    // hit a creature, not just a player. `is_any_target_filter` is the shape
+    // authority; it also covers "other" that excludes the source's attachment host
+    // (`[Another, Not { EnchantedBy }]`, Pain for All).
+    let is_any_other_target = !matches!(filter, TargetFilter::Any) && is_any_target_filter(filter);
 
     // Check if filter could match players
     if matches!(filter, TargetFilter::Any | TargetFilter::Player) || is_any_other_target {

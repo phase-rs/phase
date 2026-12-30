@@ -12510,6 +12510,32 @@ fn attached_to_source_referent(
     )
 }
 
+/// CR 608.2h: the ability in scope whose own trigger source has left, so its
+/// "enchanted/equipped X" is read from last known information. `None` while the
+/// source is live (its attachment edge is the answer) and where no ability is in
+/// scope: a trigger-event match looks back at the relation as the event happened
+/// (CR 603.10a), which is the latched attachment.
+fn departed_source_ability<'a>(
+    state: &GameState,
+    source: &SourceContext<'a>,
+) -> Option<&'a ResolvedAbility> {
+    let ability = source.ability?;
+    matches!(
+        source.trigger_source?.source_read(state),
+        crate::types::game_state::TriggerSourceRead::Latched(_)
+    )
+    .then_some(ability)
+}
+
+/// CR 303.4b + CR 301.5a + CR 400.7 + CR 608.2h: is `obj` the very object the
+/// ability's departed source was attached to as it left? The attachment latched when
+/// the trigger was created can be stale (the source moved since) and names a storage
+/// id, which a returned host shares, so the host authority answers.
+fn is_departed_source_host(state: &GameState, ability: &ResolvedAbility, obj: &GameObject) -> bool {
+    crate::game::targeting::source_attachment_host(state, ability)
+        == Some(ObjectIncarnationRef::from_object(obj))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn source_context_from_filter<'a>(
     state: &GameState,
@@ -14080,7 +14106,11 @@ fn matches_filter_prop(
         // dies"), `FilterProp` means "has at least one Aura attached". An Aura
         // that exists but is unattached matches nothing.
         FilterProp::EnchantedBy => {
-            if source.attached_to.is_some() {
+            if let Some(ability) = departed_source_ability(state, source)
+                .filter(|_| source.attached_to.is_some() || source.source_is_aura)
+            {
+                is_departed_source_host(state, ability, obj)
+            } else if source.attached_to.is_some() {
                 // CR 303.4: An Aura attached to a player never matches an object
                 // filter ("enchanted creature"); only Object hosts qualify.
                 source.attached_to.and_then(|t| t.as_object()) == Some(object_id)
@@ -14097,7 +14127,11 @@ fn matches_filter_prop(
         // attached" for non-Equipment trigger sources. Unattached Equipment
         // matches nothing.
         FilterProp::EquippedBy => {
-            if source.attached_to.is_some() {
+            if let Some(ability) = departed_source_ability(state, source)
+                .filter(|_| source.attached_to.is_some() || source.source_is_equipment)
+            {
+                is_departed_source_host(state, ability, obj)
+            } else if source.attached_to.is_some() {
                 // CR 301.5: Equipment can attach only to creatures (objects), so
                 // a Player host is structurally impossible here — but routing
                 // through `as_object` is the typed way to express that.

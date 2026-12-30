@@ -136313,3 +136313,119 @@ fn damage_anaphor_slot_binding_is_limited_to_spell_instructions() {
         );
     }
 }
+
+/// The dealer and recipient of every `DealDamage` in `text`.
+fn deal_damage_clauses(
+    text: &str,
+    name: &str,
+    keywords: &[&str],
+    types: &[&str],
+) -> Vec<(Option<DamageSource>, TargetFilter)> {
+    let parsed = parse_card(text, name, keywords, types);
+    all_ability_defs(&parsed)
+        .into_iter()
+        .filter_map(|def| match def.effect.as_ref() {
+            Effect::DealDamage {
+                damage_source,
+                target,
+                ..
+            } => Some((*damage_source, target.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 303.4b + CR 301.5a + CR 608.2h + CR 115.4: "enchanted/equipped creature deals ..."
+/// names the source's host as the dealer, "any other target" excludes that host, and a
+/// recipient without "other" is left as parsed.
+#[test]
+fn attachment_host_subject_deals_the_damage() {
+    let other_than = |host: FilterProp| {
+        TargetFilter::Typed(TypedFilter::default().properties(vec![
+            FilterProp::Another,
+            FilterProp::Not {
+                prop: Box::new(host),
+            },
+        ]))
+    };
+    let pain_for_all = "Enchant creature you control\n\
+        When this Aura enters, enchanted creature deals damage equal to its power to any other target.\n\
+        Whenever enchanted creature is dealt damage, it deals that much damage to each opponent.";
+    assert_eq!(
+        deal_damage_clauses(pain_for_all, "Pain for All", &["Enchant"], &["Enchantment"]),
+        vec![(
+            Some(DamageSource::AttachedHost),
+            other_than(FilterProp::EnchantedBy)
+        )]
+    );
+    // The Equipment wording of the same clause.
+    assert_eq!(
+        deal_damage_clauses(
+            "When this Equipment enters, equipped creature deals damage equal to its power to any other target.",
+            "Equipment wording",
+            &[],
+            &["Artifact"]
+        ),
+        vec![(
+            Some(DamageSource::AttachedHost),
+            other_than(FilterProp::EquippedBy)
+        )]
+    );
+
+    let gaze = deal_damage_clauses(
+        "Enchant creature you control\n{R}: Enchanted creature deals 1 damage to target creature with flying.",
+        "Dizzying Gaze",
+        &["Enchant"],
+        &["Enchantment"],
+    );
+    assert_eq!(gaze.len(), 1);
+    assert_eq!(gaze[0].0, Some(DamageSource::AttachedHost));
+    assert!(
+        matches!(&gaze[0].1, TargetFilter::Typed(typed)
+            if !typed.properties.iter().any(|prop| matches!(prop, FilterProp::Not { .. }))),
+        "{gaze:?}"
+    );
+    assert_eq!(
+        deal_damage_clauses(
+            "Enchant creature\nYou control enchanted creature.\nAt the beginning of your upkeep, enchanted creature deals 1 damage to its owner.",
+            "Enslave",
+            &["Enchant"],
+            &["Enchantment"],
+        ),
+        vec![(
+            Some(DamageSource::AttachedHost),
+            TargetFilter::ParentTargetOwner
+        )]
+    );
+}
+
+/// CR 120.1: other subjects keep their dealer, and their "other" excludes the source.
+#[test]
+fn attachment_host_dealer_leaves_other_subjects_alone() {
+    assert_eq!(
+        deal_damage_clauses(
+            "{R}, {T}, Exile two cards from your graveyard: Matoc deals 2 damage to any other target.",
+            "Matoc, Lavamancer",
+            &[],
+            &["Creature"],
+        ),
+        vec![(
+            None,
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Another]))
+        )]
+    );
+    let ingris = parse_card(
+        "Whenever a creature you control attacks, that creature deals 1 damage to each opponent.",
+        "Ingris Stingerquill",
+        &[],
+        &["Creature"],
+    );
+    let dealers: Vec<_> = all_ability_defs(&ingris)
+        .into_iter()
+        .filter_map(|def| match def.effect.as_ref() {
+            Effect::DamageEachPlayer { damage_source, .. } => Some(*damage_source),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dealers, vec![Some(DamageSource::TriggeringSource)]);
+}

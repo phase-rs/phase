@@ -4005,6 +4005,52 @@ pub(crate) fn exclude_last_created_from_others(filter: &mut TargetFilter) {
     rewrite_other_as_exclusion(filter, &TargetFilter::LastCreated, &|_| true);
 }
 
+/// CR 303.4b + CR 301.5a + CR 115.4: "enchanted/equipped creature deals ... to any
+/// other target": "other" excludes the clause's subject, the object `host` names
+/// through the source's attachment. Every typed leg's `Another` keeps excluding the
+/// source and gains that exclusion. No-op when `host` names no attachment host.
+pub(crate) fn exclude_attachment_host_from_others(filter: &mut TargetFilter, host: &TargetFilter) {
+    if let Some(host_prop) = source_attachment_host_prop(host) {
+        add_exclusion_to_others(filter, host_prop);
+    }
+}
+
+/// The property through which `host` names the source's attachment host. Covers the
+/// shapes `TargetFilter::contains_source_attachment_host` does.
+fn source_attachment_host_prop(host: &TargetFilter) -> Option<&FilterProp> {
+    match host {
+        TargetFilter::Typed(typed) => typed
+            .properties
+            .iter()
+            .find(|prop| matches!(prop, FilterProp::EnchantedBy | FilterProp::EquippedBy)),
+        TargetFilter::And { filters } => filters.iter().find_map(source_attachment_host_prop),
+        _ => None,
+    }
+}
+
+fn add_exclusion_to_others(filter: &mut TargetFilter, excluded: &FilterProp) {
+    match filter {
+        TargetFilter::Typed(typed) => {
+            if let Some(index) = typed
+                .properties
+                .iter()
+                .position(|prop| matches!(prop, FilterProp::Another))
+            {
+                typed.properties.insert(
+                    index + 1,
+                    FilterProp::Not {
+                        prop: Box::new(excluded.clone()),
+                    },
+                );
+            }
+        }
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => filters
+            .iter_mut()
+            .for_each(|leg| add_exclusion_to_others(leg, excluded)),
+        _ => {}
+    }
+}
+
 fn rewrite_other_as_exclusion(
     filter: &mut TargetFilter,
     excluded: &TargetFilter,

@@ -15,13 +15,14 @@ use crate::game::effects::player_counter;
 use crate::game::effects::{append_to_pending_continuation, mark_pending_continuation_parent};
 use crate::game::engine::{self, EngineError};
 use crate::game::filter;
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::game::keywords;
 use crate::game::quantity::{
     resolve_amount_with_targets, resolve_quantity_with_targets,
     resolve_quantity_with_targets_and_recipient, resolve_quantity_with_targets_slice,
 };
 use crate::game::replacement::{self, ReplacementResult};
+use crate::game::targeting::{source_attachment_host_provenance, HostProvenance};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     names_resolution_chosen_recipient, quantity_expr_uses_recipient, AwaitedDamageRecipient,
@@ -42,7 +43,7 @@ use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
     prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
-    DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
+    DrainStatus, EventLosses, GameState, HeldBatchRider, LKISnapshot, PendingContinuation,
     PendingDamagePostCounter, PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion,
     PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind,
     TriggerSourceRead, WaitingFor,
@@ -143,6 +144,40 @@ fn player_context_target(
     bound_player_context_target(state, ability, target_filter).map(PlayerRecipient::Bound)
 }
 
+/// CR 108.3 + CR 109.4 + CR 608.2h: in "enchanted creature deals 1 damage to its
+/// owner", "its" is the clause's subject, so the recipient is read from the same
+/// incarnation that deals the damage. `None` when the clause has another dealer or
+/// another recipient.
+fn attached_dealer_player(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: &TargetFilter,
+) -> Option<PlayerRecipient> {
+    if named_damage_dealer(&ability.effect) != Some(Some(DamageSource::AttachedHost)) {
+        return None;
+    }
+    let read = |live: fn(&GameObject) -> PlayerId, departed: fn(&LKISnapshot) -> PlayerId| {
+        attached_damage_dealer(state, ability).and_then(|pin| {
+            filter::read_pinned_permanent(
+                state,
+                pin,
+                |object| Some(live(object)),
+                |lki| Some(departed(lki)),
+            )
+        })
+    };
+    let player = match target_filter {
+        TargetFilter::ParentTargetOwner => read(|object| object.owner, |lki| lki.owner),
+        TargetFilter::ParentTargetController => {
+            read(|object| object.controller, |lki| lki.controller)
+        }
+        _ => return None,
+    };
+    Some(player.map_or(PlayerRecipient::NoReferent, |player| {
+        PlayerRecipient::Bound(TargetRef::Player(player))
+    }))
+}
+
 fn bound_player_context_target(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -166,8 +201,9 @@ fn bound_player_context_target(
     // source's own controller. The normal (target-chosen) path is unchanged:
     // `resolve_player_for_context_ref` already resolves this case via
     // `parent_target_controller` first. `ParentTargetOwner` is intentionally NOT
-    // routed here — it relies on its AttachedTo fallback for Aura phase triggers
-    // (Enslave's "enchanted creature deals 1 damage to its owner").
+    // routed here — it relies on its AttachedTo fallback for Aura phase triggers.
+    // A clause whose dealer is the attachment host (Enslave's "enchanted creature
+    // deals 1 damage to its owner") never gets here: see `attached_dealer_player`.
     if matches!(target_filter, TargetFilter::ParentTargetController) {
         return crate::game::ability_utils::parent_target_controller(ability, state)
             .map(TargetRef::Player);
@@ -252,6 +288,12 @@ fn resolve_effect_recipients(
             .post_replacement_event_source()
             .map(|id| vec![TargetRef::Object(id)])
             .unwrap_or_default();
+    }
+    if let Some(recipient) = attached_dealer_player(state, ability, target_filter) {
+        return match recipient {
+            PlayerRecipient::Bound(target) => vec![target],
+            PlayerRecipient::NoReferent => Vec::new(),
+        };
     }
     match player_context_target(state, ability, target_filter) {
         Some(PlayerRecipient::Bound(target)) => return vec![target],
@@ -1577,7 +1619,8 @@ pub(super) fn bound_stack_damage_source(
         | Some(
             DamageSource::TriggeringSource
             | DamageSource::EventTarget
-            | DamageSource::Referent { .. },
+            | DamageSource::Referent { .. }
+            | DamageSource::AttachedHost,
         ) => single_damage_source(state, ability, *damage_source),
     }?;
     Some(DamageContextSnapshot::from(&context))
@@ -7107,12 +7150,41 @@ fn keep_chain_identity(
 /// CR 120.2b: the one object a damage node names as the dealer: `Some(None)` for the
 /// spell or ability itself. `None` for any other effect, and for a node with several
 /// sources.
-fn named_damage_dealer(effect: &Effect) -> Option<Option<DamageSource>> {
+pub(crate) fn named_damage_dealer(effect: &Effect) -> Option<Option<DamageSource>> {
     match effect {
         Effect::DealDamage { damage_source, .. }
         | Effect::DamageAll { damage_source, .. }
         | Effect::DamageEachPlayer { damage_source, .. } => Some(*damage_source),
         _ => None,
+    }
+}
+
+/// CR 120.1 + CR 303.4b + CR 301.5a + CR 608.2h: the exact incarnation that deals an
+/// `AttachedHost` clause's damage ("enchanted creature deals ..."): the source's
+/// current host, or the host as it most recently existed once it has left.
+///
+/// `None` when the effect names another dealer, when no host is provable, and when
+/// the host is phased out (CR 702.26b: it can't affect anything). The caller must
+/// then deal no damage; the attachment itself never deals it.
+pub fn attached_damage_dealer(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<ObjectIncarnationRef> {
+    if named_damage_dealer(&ability.effect) != Some(Some(DamageSource::AttachedHost)) {
+        return None;
+    }
+    match source_attachment_host_provenance(state, ability) {
+        HostProvenance::Live(host) => state
+            .objects
+            .get(&host.object_id)
+            .is_some_and(|object| object.is_phased_in())
+            .then_some(host),
+        HostProvenance::Departed { record, .. } => state
+            .zone_changes_this_turn
+            .get(record)?
+            .trigger_source_context()
+            .map(|context| context.identity.reference),
+        HostProvenance::Unknown => None,
     }
 }
 
@@ -8254,6 +8326,17 @@ fn departed_identified_sources(
         .collect()
 }
 
+/// CR 400.7 + CR 608.2h: the exact incarnation `pin` names as a damage dealer, live
+/// or as it last existed.
+fn pinned_damage_context(state: &GameState, pin: ObjectIncarnationRef) -> Option<DamageContext> {
+    filter::read_pinned_permanent(
+        state,
+        pin,
+        |live| Some(exact_live_damage_context(state, live)),
+        |lki| Some(latched_damage_context(pin.object_id, pin.incarnation, lki)),
+    )
+}
+
 /// CR 120.2b: the object that deals a single-source `DealDamage` node's damage,
 /// or `None` where no object deals it.
 fn single_damage_source(
@@ -8320,14 +8403,14 @@ fn single_damage_source(
                 })
                 .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
         ),
-        Some(DamageSource::Referent { object }) => object.and_then(|pin| {
-            filter::read_pinned_permanent(
-                state,
-                pin,
-                |live| Some(exact_live_damage_context(state, live)),
-                |lki| Some(latched_damage_context(pin.object_id, pin.incarnation, lki)),
-            )
-        }),
+        Some(DamageSource::Referent { object }) => {
+            object.and_then(|pin| pinned_damage_context(state, pin))
+        }
+        // CR 120.1 + CR 608.2h: the enchanted/equipped object deals the damage. No
+        // host means no damage; the attachment is never the fallback dealer.
+        Some(DamageSource::AttachedHost) => {
+            attached_damage_dealer(state, ability).and_then(|pin| pinned_damage_context(state, pin))
+        }
         None => Some(damage_context_from_ability(state, ability)),
         // CR 120.1: multi-source per-power damage is dispatched to
         // `resolve_each_target_power_damage` (each source has its own

@@ -48,7 +48,9 @@ use std::borrow::Cow;
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::casting::effects_currently_carried_out;
-use engine::game::effects::deal_damage::{CreatureDamageForecast, DivisionDamage};
+use engine::game::effects::deal_damage::{
+    attached_damage_dealer, CreatureDamageForecast, DivisionDamage,
+};
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
@@ -66,6 +68,7 @@ use engine::types::card_type::CoreType;
 use engine::types::game_state::{DistributionUnit, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
+use engine::types::zones::Zone;
 
 use super::context::{collect_resolved_abilities, PolicyContext, PolicySweep};
 use super::effect_classify::{
@@ -144,6 +147,19 @@ fn effect_damage_source(
             })
             .map_or(EffectDamageSource::Unresolved, |object| {
                 EffectDamageSource::Object(object.id)
+            }),
+        // CR 120.1 + CR 608.2h: "enchanted creature deals ...": the source's host,
+        // by the engine's own dealer authority. A departed host has no live object
+        // to model.
+        Some(DamageSource::AttachedHost) => announced_ability(ctx)
+            .and_then(|ability| attached_damage_dealer(ctx.state, ability))
+            .filter(|pin| {
+                ctx.state.objects.get(&pin.object_id).is_some_and(|object| {
+                    object.zone == Zone::Battlefield && object.incarnation == pin.incarnation
+                })
+            })
+            .map_or(EffectDamageSource::Unresolved, |pin| {
+                EffectDamageSource::Object(pin.object_id)
             }),
         // CR 120.1 (EachTarget) / triggering-event source or recipient: the
         // source is not resolvable from interactive target selection — see the
@@ -253,7 +269,9 @@ fn announced_ability<'a>(ctx: &PolicyContext<'a>) -> Option<&'a ResolvedAbility>
 /// `resolve_quantity_with_targets_slice` resolves `QuantityRef::Power { scope:
 /// Target }` against the first entry of the passed slice, which is the declared
 /// source already bound in `selection.selected_slots[0]`. An amount that reads X
-/// resolves against the [`announced_ability`] that carries it. All other sources
+/// resolves against the [`announced_ability`] that carries it, and so does an
+/// attached host's amount ("equal to its power"), whose "its" is found through that
+/// ability's source. All other sources
 /// resolve the amount against the source object (CR 120.3 default) or a fixed
 /// value.
 ///
@@ -274,7 +292,9 @@ fn resolve_damage_amount(
             source_id,
             &bound_target_slice(ctx),
         )
-    } else if let Some(ability) = announced_ability(ctx).filter(|_| amount.contains_x()) {
+    } else if let Some(ability) = announced_ability(ctx).filter(|_| {
+        amount.contains_x() || matches!(damage_source, Some(DamageSource::AttachedHost))
+    }) {
         resolve_quantity_with_targets(ctx.state, amount, ability)
     } else {
         resolve_quantity(ctx.state, amount, ctx.ai_player, source_id)

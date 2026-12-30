@@ -14,6 +14,8 @@
 use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
 use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::create_object;
 use engine::types::ability::{
     DamageContextSnapshot, DamageSource, EachDamageRecipient, Effect, EffectKind, ObjectScope,
@@ -23,12 +25,13 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    GameState, PendingCast, TargetEffectDetail, TargetSelectionProgress, TargetSelectionSlot,
-    WaitingFor,
+    CastPaymentMode, GameState, PendingCast, TargetEffectDetail, TargetSelectionProgress,
+    TargetSelectionSlot, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
@@ -36,6 +39,7 @@ use crate::config::AiConfig;
 use crate::context::AiContext;
 use crate::policies::context::{PolicyContext, SearchDepth};
 use crate::policies::removal_lethality::*;
+use crate::test_support::shared_integration_card_db;
 
 const AI: PlayerId = PlayerId(0);
 const OPP: PlayerId = PlayerId(1);
@@ -884,5 +888,103 @@ fn batch_damage_effects_stay_neutral() {
             0.0,
             "{name} must leave the target ranking untouched"
         );
+    }
+}
+
+/// What the pending decision of `runner` does to `target`, and its lethality bonus.
+fn pending_on(runner: &GameRunner, target: ObjectId) -> (PendingDamage, f64) {
+    let state = runner.state();
+    let decision = AiDecisionContext {
+        waiting_for: state.waiting_for.clone(),
+        candidates: Vec::new(),
+    };
+    let candidate = CandidateAction {
+        action: GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        },
+        metadata: ActionMetadata::for_actor(Some(AI), TacticalClass::Target),
+    };
+    let config = AiConfig::default();
+    let context = AiContext::empty(&config.weights);
+    let ctx = PolicyContext {
+        state,
+        decision: &decision,
+        candidate: &candidate,
+        ai_player: AI,
+        config: &config,
+        context: &context,
+        cast_facts: None,
+        search_depth: SearchDepth::Root,
+    };
+    (
+        pending_damage_to_object(&ctx, target),
+        lethality_bonus(&ctx, target, &state.objects[&target]),
+    )
+}
+
+/// The AI's `aura` cast on its `host`, with two opposing Wind Drakes in play.
+fn aura_on_host(aura: &str, host: &str) -> (GameRunner, ObjectId, ObjectId) {
+    let db = shared_integration_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let host = scenario.add_real_card(AI, host, Zone::Battlefield, db);
+    let drake = scenario.add_real_card(OPP, "Wind Drake", Zone::Battlefield, db);
+    scenario.add_real_card(OPP, "Wind Drake", Zone::Battlefield, db);
+    let aura = scenario.add_real_card(AI, aura, Zone::Hand, db);
+    scenario.with_mana_pool(
+        AI,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    runner.cast(aura).target_object(host).commit();
+    runner.resolve_top();
+    (runner, aura, drake)
+}
+
+/// CR 120.1 + CR 702.2b: Dizzying Gaze's damage is dealt by the enchanted creature, so
+/// Gifted Aetherborn's deathtouch makes 1 damage kill Wind Drake and Memnite's doesn't.
+#[test]
+fn dizzying_gaze_reads_the_enchanted_creatures_deathtouch() {
+    for (host, deathtouch) in [("Gifted Aetherborn", true), ("Memnite", false)] {
+        let (mut runner, gaze, drake) = aura_on_host("Dizzying Gaze", host);
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: gaze,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate Dizzying Gaze");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        let (pending, bonus) = pending_on(&runner, drake);
+        assert_eq!(
+            pending,
+            PendingDamage::Dealt(DamageOutcome {
+                marked: 1,
+                minus_counters: 0,
+                deathtouch,
+            }),
+            "{host}"
+        );
+        assert_eq!(bonus > 0.0, deathtouch, "{host}: {bonus}");
+    }
+}
+
+/// CR 208.1 + CR 608.2h: Pain for All's amount is the enchanted creature's power.
+#[test]
+fn pain_for_all_amount_is_the_enchanted_creatures_power() {
+    for (host, power) in [("Hill Giant", 3), ("Memnite", 1)] {
+        let (runner, _, drake) = aura_on_host("Pain for All", host);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ));
+        let (pending, bonus) = pending_on(&runner, drake);
+        assert_eq!(pending, PendingDamage::Dealt(marked(power)), "{host}");
+        assert_eq!(bonus > 0.0, power >= 2, "{host}: {bonus}");
     }
 }
