@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use engine::database::{CardDatabase, ComboTable};
+use engine::game::derived_views::derive_views;
 use engine::game::engine::apply;
 use engine::game::replay::{reconstruct_initial_state, ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -157,10 +158,14 @@ fn illicit_auction_is_refused_at_the_cast_with_one_creature() {
 #[test]
 fn illicit_auction_is_refused_at_the_cast_without_a_creature() {
     let (mut current, cast) = changed_cast(NO_CREATURE);
-    let error = current.seek(cast + 1).expect_err("no creature to target");
+    assert_no_legal_target(&mut current, cast);
+}
+
+fn assert_no_legal_target(current: &mut ReplayPlayer, cast: u32) {
+    let error = current.seek(cast + 1).expect_err("no legal target");
     assert!(
         matches!(&error, ReplayError::Desync { index, message }
-        if *index == cast && message.to_lowercase().contains("target") && !message.contains("needed no target")),
+        if *index == cast && message.to_lowercase().contains("no legal target")),
         "{error:?}"
     );
 }
@@ -300,6 +305,7 @@ fn auto_pass_refuses_only_a_changed_response_window() {
             scenario.add_real_card(P1, "Mountain", Zone::Battlefield, cards);
         }
         scenario.add_real_card(P1, "Mages' Contest", zone, db());
+        scenario.add_real_card(P1, "Hidetsugu's Second Rite", Zone::Library, cards);
         let source = scenario.add_real_card(P0, "Prodigal Pyromancer", Zone::Battlefield, cards);
         let mut runner = scenario.build();
         runner
@@ -327,16 +333,21 @@ fn auto_pass_refuses_only_a_changed_response_window() {
         assert!(after.stack.is_empty());
         // CR 117.4: with no spell to answer, both players pass and the ability resolves.
         assert_eq!(after.players[1].life, 19);
-        let mut older = recorded_from(board, &actions, STACK_EXIT_EXILE_FORMAT_VERSION);
-        if zone == Zone::Hand {
-            refused(
-                &mut older,
-                0,
-                LIFE_AUCTION_FORMAT_VERSION,
-                "needed no target",
-            );
-        } else {
-            assert_eq!(older.seek(1).unwrap().players[1].life, 19);
+        for version in [
+            TARGET_LIFE_CHECK_FORMAT_VERSION - 1,
+            STACK_EXIT_EXILE_FORMAT_VERSION,
+        ] {
+            let mut older = recorded_from(board, &actions, version);
+            if zone == Zone::Hand {
+                refused(
+                    &mut older,
+                    0,
+                    LIFE_AUCTION_FORMAT_VERSION,
+                    "needed no target",
+                );
+            } else {
+                assert_eq!(older.seek(1).unwrap().players[1].life, 19);
+            }
         }
     }
 }
@@ -368,6 +379,9 @@ fn mixed_games_report_the_version_of_the_spell_cast() {
     ));
 
     let actions = [(P0, cast(board, contest))];
+    assert!(board.stack.is_empty());
+    let mut current = recorded_from(board, &actions, REPLAY_FORMAT_VERSION);
+    assert_no_legal_target(&mut current, 0);
     for version in [
         TARGET_LIFE_CHECK_FORMAT_VERSION - 1,
         TARGET_LIFE_CHECK_FORMAT_VERSION,
@@ -379,5 +393,121 @@ fn mixed_games_report_the_version_of_the_spell_cast() {
             LIFE_AUCTION_FORMAT_VERSION,
             "needed no target",
         );
+    }
+}
+
+#[test]
+fn manual_payment_reports_second_rites_version_with_contest_in_the_library() {
+    let cards = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, cards);
+    }
+    scenario.add_real_card(P1, "Aegis of the Gods", Zone::Battlefield, cards);
+    scenario.add_real_card(P0, "Mages' Contest", Zone::Library, db());
+    let rite = scenario.add_real_card(P0, "Hidetsugu's Second Rite", Zone::Hand, cards);
+    let runner = scenario.build();
+    let board = runner.state();
+    let actions = [(
+        P0,
+        GameAction::CastSpell {
+            object_id: rite,
+            card_id: board.objects[&rite].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )];
+    // CR 601.2c + CR 601.2h: the only legal target is visible before payment.
+    let mut current = recorded_from(board, &actions, REPLAY_FORMAT_VERSION);
+    let after = current.seek(1).unwrap();
+    assert!(matches!(
+        after.waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let stack = derive_views(after, Some(P0)).stack_entry_details;
+    let shown: Vec<_> = stack
+        .values()
+        .flat_map(|entry| &entry.targets)
+        .map(|shown| &shown.target)
+        .collect();
+    assert_eq!(shown, [&TargetRef::Player(P0)]);
+    let mut older = recorded_from(board, &actions, TARGET_LIFE_CHECK_FORMAT_VERSION - 1);
+    refused(
+        &mut older,
+        0,
+        TARGET_LIFE_CHECK_FORMAT_VERSION,
+        "needed no target",
+    );
+}
+
+#[test]
+fn auto_pass_after_bouncing_a_manifested_contest_refuses_only_a_changed_stop() {
+    let cards = shared_card_db().unwrap();
+    for mountains in [2, 3] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..mountains {
+            scenario.add_real_card(P0, "Mountain", Zone::Battlefield, cards);
+        }
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Island", Zone::Battlefield, cards);
+        }
+        let [first, second] = [(); 2]
+            .map(|()| scenario.add_real_card(P0, "Scroll of Fate", Zone::Battlefield, cards));
+        let contest = scenario.add_real_card(P0, "Mages' Contest", Zone::Hand, db());
+        let bounce = scenario.add_real_card(P0, "Boomerang", Zone::Hand, cards);
+        let land = scenario.add_real_card(P0, "Island", Zone::Hand, cards);
+        let mut runner = scenario.build();
+        runner.activate(first, 0).resolve();
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. } if cards.contains(&contest))
+        );
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![contest],
+            })
+            .unwrap();
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: second,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        runner.cast(bounce).target_object(contest).commit();
+        let board = runner.state();
+        assert_eq!(board.stack.len(), 2);
+        assert!(board.objects[&contest].face_down);
+        let actions = [
+            (P0, GameAction::PassPriority),
+            (
+                P1,
+                GameAction::SetAutoPass {
+                    mode: AutoPassRequest::UntilStackEmpty,
+                },
+            ),
+            (P0, GameAction::PassPriority),
+        ];
+        // CR 117.3b: after Boomerang resolves P0 gets priority, but the remaining
+        // Scroll ability is not a spell Contest can target.
+        let mut current = recorded_from(board, &actions[..2], REPLAY_FORMAT_VERSION);
+        let after = current.seek(2).unwrap();
+        assert_eq!(after.objects[&contest].zone, Zone::Hand);
+        assert!(
+            matches!(&after.waiting_for, WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. } if cards.contains(&contest) && cards.contains(&land))
+        );
+        if mountains == 3 {
+            let mut older = recorded_from(board, &actions, STACK_EXIT_EXILE_FORMAT_VERSION);
+            refused(
+                &mut older,
+                1,
+                LIFE_AUCTION_FORMAT_VERSION,
+                "needed no target",
+            );
+        } else {
+            let mut older = recorded_from(board, &actions[..2], STACK_EXIT_EXILE_FORMAT_VERSION);
+            assert_eq!(older.seek(2).unwrap().waiting_for, after.waiting_for);
+        }
     }
 }
