@@ -1073,3 +1073,149 @@ fn jeleva_face_up_offer_stays_visible_to_opponents() {
         );
     }
 }
+
+/// F2 (round 3): CR 400.7 + CR 607.2a — a card exiled with Jeleva that leaves
+/// exile and returns under the same `ObjectId` (via Pull from Eternity +
+/// Cremate, advancing its incarnation) is a new object and MUST be excluded from
+/// Jeleva's attack offer, while a spell that stayed in Jeleva's exile remains
+/// offered.
+#[test]
+fn jeleva_excludes_reexiled_card_from_linked_offer() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // Real Jeleva {1}{U}{B}{R} (X = 4 mana spent): exiles top 4 from each library.
+    let jeleva = scenario.add_real_card(P0, "Jeleva, Nephalia's Scourge", Zone::Hand, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    let mut p0_fill = Vec::new();
+    for i in 0..4 {
+        p0_fill.push(
+            scenario
+                .add_land_to_library_top(P0, &format!("F2 P0 Fill {i}"))
+                .id(),
+        );
+    }
+    for i in 0..6 {
+        scenario.add_land_to_library_top(P1, &format!("F2 P1 Fill {i}"));
+    }
+    let pull = scenario.add_real_card(P0, "Pull from Eternity", Zone::Hand, db);
+    let cremate = scenario.add_real_card(P0, "Cremate", Zone::Hand, db);
+    scenario.add_land_from_oracle(P0, "F2 Plains", "{T}: Add {W}.");
+    scenario.add_land_from_oracle(P0, "F2 Swamp", "{T}: Add {B}.");
+    // {1}{U}{B}{R} for Jeleva (spent in PreCombatMain; Plains/Swamp pay {W}/{B} in combat).
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Put [Bolt, Shock, p0_fill...] on top of P0's library so X=4 exiles both.
+    {
+        let lib = &mut runner.state_mut().players[0].library;
+        lib.retain(|id| *id != bolt && *id != shock);
+        lib.push_front(shock);
+        lib.push_front(bolt);
+    }
+
+    // Cast Jeleva and resolve her ETB trigger so both Bolt and Shock link under her.
+    runner.cast(jeleva).commit();
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty()
+                    && runner.state().objects[&jeleva].zone == Zone::Battlefield
+                {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while resolving Jeleva: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&shock].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&jeleva].zone, Zone::Battlefield);
+
+    // Attack with Jeleva: stop while her attack trigger sits on the stack.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&jeleva)
+        .unwrap()
+        .summoning_sick = false;
+    run_combat(&mut runner, vec![jeleva], vec![]);
+    assert!(
+        !runner.state().stack.is_empty(),
+        "Jeleva's attack trigger waits on the stack"
+    );
+
+    // CR 400.7 public-action witness: Pull from Eternity + Cremate move Bolt
+    // out of exile and back under the same ObjectId, advancing incarnation.
+    let before_incarnation = runner.state().objects[&bolt].incarnation;
+    runner.cast(pull).target_object(bolt).commit();
+    for _ in 0..8 {
+        if runner.state().objects[&bolt].zone == Zone::Graveyard {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("resolve Pull");
+    }
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    runner.cast(cremate).target_object(bolt).commit();
+    for _ in 0..8 {
+        if runner.state().objects[&bolt].zone == Zone::Exile {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve Cremate");
+    }
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert!(
+        runner.state().objects[&bolt].incarnation > before_incarnation,
+        "CR 400.7: returning Bolt to exile must advance its incarnation"
+    );
+
+    // Now resolve Jeleva's attack trigger: Shock is offered, returned Bolt is NOT.
+    accept_attack_offer(&mut runner, P0, jeleva);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(
+        cards.contains(&shock),
+        "Shock stayed in Jeleva's exile and must be offered, got {cards:?}"
+    );
+    assert!(
+        !cards.contains(&bolt),
+        "returned Bolt is a new object (CR 400.7) and must NOT be offered, got {cards:?}"
+    );
+
+    // Prove the offer functions: cast Shock at P1.
+    runner
+        .act(GameAction::SelectCards { cards: vec![shock] })
+        .expect("pick Shock");
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    assert!(
+        runner.state().stack.iter().any(|entry| entry.id == shock),
+        "Shock is on the stack"
+    );
+}

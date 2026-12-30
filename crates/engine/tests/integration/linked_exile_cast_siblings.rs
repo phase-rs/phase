@@ -1695,25 +1695,33 @@ fn smugglers_buggy_doubled_hideaway_window_hides_count_from_opponents() {
                 .id(),
         );
     }
-    // An artifact creature: "this artifact enters" fires on the cast, and
-    // it attacks natively (no Crew needed — N9a precedent).
-    let buggy = scenario
-        .add_creature_to_hand_from_oracle(P0, "Smuggler's Buggy", 5, 5, BUGGY_ORACLE)
-        .as_artifact_creature()
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    // Cast the real printed Smuggler's Buggy ({4}, Vehicle, Crew 2), with
+    // Grizzly Bears ready to crew it next turn and draw-fillers for both seats.
+    let buggy = scenario.add_real_card(P0, "Smuggler's Buggy", Zone::Hand, db);
+    let crewer = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let p0_draw = scenario.add_land_to_library_top(P0, "F2 P0 Turn Draw").id();
+    scenario.add_land_to_library_top(P1, "F2 P1 Turn Draw");
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
     scenario.add_artifact_from_oracle(P0, "Panharmonicon", F2_PANHARMONICON);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
-    // Setup scaffolding: exact top-first order — the first Hideaway sees
-    // [Bolt, L0..L2] and the second sees [Shock, L3..L5] (the first
+    // Setup scaffolding: exact top-first order — P0's turn draw sits above
+    // the two Hideaway slices: [Bolt, L0..L2] and [Shock, L3..L5] (the first
     // trigger's rest goes to the bottom).
     {
         let library = &mut runner.state_mut().players[0].library;
         library.clear();
         library.extend([
-            bolt, lands[0], lands[1], lands[2], shock, lands[3], lands[4], lands[5],
+            bolt, lands[0], lands[1], lands[2], shock, lands[3], lands[4], lands[5], p0_draw,
         ]);
     }
     let top_four: Vec<ObjectId> = runner
@@ -1799,14 +1807,26 @@ fn smugglers_buggy_doubled_hideaway_window_hides_count_from_opponents() {
         );
     }
 
-    // Attack: the combat trigger opens the window over both face-down
-    // cards.
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&buggy)
-        .unwrap()
-        .summoning_sick = false;
+    // Move to P0's next turn so summoning sickness clears naturally, crew the
+    // printed Vehicle with Grizzly Bears (Crew 2), and attack through public
+    // actions to open the window over both face-down cards.
+    to_next_p0_precombat_main(&mut runner);
+    for creature_ids in [vec![], vec![crewer]] {
+        runner
+            .act(GameAction::CrewVehicle {
+                vehicle_id: buggy,
+                creature_ids,
+            })
+            .expect("crew Smuggler's Buggy");
+    }
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().objects[&buggy]
+            .card_types
+            .core_types
+            .contains(&engine::types::card_type::CoreType::Creature),
+        "crewed Smuggler's Buggy is a creature"
+    );
     run_combat(&mut runner, vec![buggy], vec![]);
     accept_attack_offer(&mut runner, P0, buggy);
     let WaitingFor::CastOffer { player, kind } = runner.state().waiting_for.clone() else {
@@ -1888,6 +1908,25 @@ fn smugglers_buggy_doubled_hideaway_window_hides_count_from_opponents() {
         foe_pool.is_empty(),
         "the opponent sees no member pool, got {foe_pool:?}"
     );
+    // Unseated observers also see neither ids nor count in either vector.
+    let unseated_view = engine::game::visibility::filter_state_for_unseated_viewer(runner.state());
+    let WaitingFor::CastOffer {
+        kind:
+            CastOfferKind::FreeCastWindow {
+                candidates: unseated_candidates,
+                member_pool: unseated_pool,
+                ..
+            },
+        ..
+    } = unseated_view.waiting_for.clone()
+    else {
+        panic!(
+            "unseated viewer sees a free-cast window, got {:?}",
+            unseated_view.waiting_for
+        );
+    };
+    assert!(unseated_candidates.is_empty());
+    assert!(unseated_pool.is_empty());
 
     // The window functions: cast Bolt at P1, close the re-offer, settle.
     runner
@@ -2203,6 +2242,180 @@ fn smirking_spelljacker_window_casts_both_during_one_resolution() {
         runner.life(P1),
         17,
         "Bolt resolved for 3 (combat damage still pending)"
+    );
+}
+
+/// F5 (round 3): CR 607.3 — doubled enters triggers produced by real
+/// Panharmonicon + printed Smirking Spelljacker feed both exiled cards into
+/// the attack window (zero hand-seeded links). Attack 1 closes with none cast;
+/// Attack 2 casts one and closes; Attack 3's fresh doubled-ETB board casts both
+/// during a single attack-trigger resolution.
+#[test]
+fn smirking_spelljacker_panharmonicon_etb_casts_none_one_or_both() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let build_doubled_board = || {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // P0 draws on turn advance + up to 2 from Divination.
+        for i in 0..4 {
+            scenario.add_land_to_library_top(P0, &format!("F5 P0 Draw {i}"));
+        }
+        scenario.add_land_to_library_top(P1, "F5 P1 Draw 1");
+        scenario.add_land_to_library_top(P1, "F5 P1 Draw 2");
+        let divination = scenario.add_real_card(P1, "Divination", Zone::Hand, db);
+        let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+        scenario.add_artifact_from_oracle(P0, "Panharmonicon", F2_PANHARMONICON);
+        // Printed Smirking Spelljacker ({4}{U}, Flash, 3/3).
+        let jacker = scenario
+            .add_creature_to_hand_from_oracle(P0, "Smirking Spelljacker", 3, 3, SPELLJACKER_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![engine::types::mana::ManaCostShard::Blue],
+                generic: 4,
+            })
+            .id();
+        scenario.with_mana_pool(
+            P1,
+            vec![
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ],
+        );
+        scenario.with_mana_pool(
+            P0,
+            vec![
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ],
+        );
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+        // Give P1 the active turn so P1 holds priority to cast Divination + Bolt,
+        // and P0 flashes in Spelljacker in response.
+        runner.state_mut().active_player = P1;
+        runner.state_mut().priority_player = P1;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+        runner.cast(divination).commit();
+        // P1 retains priority to cast Bolt? Pass? Wait: Divination is a sorcery,
+        // so cast Bolt (instant) while Divination is on the stack!
+        runner.cast(bolt).target_player(P0).commit();
+        assert_eq!(
+            runner.state().stack.len(),
+            2,
+            "P1 has two spells on the stack"
+        );
+
+        // P1 passes priority to P0; P0 flashes in Smirking Spelljacker!
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1 passes priority");
+        runner.cast(jacker).commit();
+        // Resolve Spelljacker: Panharmonicon puts two ETB triggers on the stack.
+        let mut target_picks = vec![divination, bolt];
+        for _ in 0..32 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::OrderTriggers { .. } => {
+                    drain_order_triggers_with_identity(runner.state_mut());
+                }
+                WaitingFor::TriggerTargetSelection { .. } => {
+                    let pick = target_picks.remove(0);
+                    runner
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(pick)),
+                        })
+                        .expect("target P1 spell on stack");
+                }
+                WaitingFor::Priority { .. } => {
+                    if runner.state().stack.is_empty() {
+                        break;
+                    }
+                    runner.act(GameAction::PassPriority).expect("pass priority");
+                }
+                other => panic!("unexpected prompt during doubled Spelljacker ETB: {other:?}"),
+            }
+        }
+        assert!(target_picks.is_empty(), "both ETB triggers picked a target");
+        assert_eq!(runner.state().objects[&jacker].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&divination].zone, Zone::Exile);
+        assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+        assert_eq!(
+            live_linked_exile_count(runner.state(), jacker),
+            2,
+            "both links were produced by the real doubled ETB trigger"
+        );
+        (runner, jacker, divination, bolt)
+    };
+
+    // Case 1: none, then one.
+    let (mut runner, jacker, divination, bolt) = build_doubled_board();
+    to_next_p0_precombat_main(&mut runner);
+    run_combat(&mut runner, vec![jacker], vec![]);
+    accept_attack_offer(&mut runner, P0, jacker);
+    let WaitingFor::CastOffer {
+        kind: CastOfferKind::FreeCastWindow { candidates, .. },
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!("expected cast window, got {:?}", runner.state().waiting_for);
+    };
+    assert!(candidates.contains(&divination) && candidates.contains(&bolt));
+    runner
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("decline both");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&divination].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+
+    to_next_p0_precombat_main(&mut runner);
+    run_combat(&mut runner, vec![jacker], vec![]);
+    accept_attack_offer(&mut runner, P0, jacker);
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("cast Divination");
+    runner
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("decline Bolt");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&divination].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+
+    // Case 2: both during one resolution.
+    let (mut runner, jacker, divination, bolt) = build_doubled_board();
+    to_next_p0_precombat_main(&mut runner);
+    run_combat(&mut runner, vec![jacker], vec![]);
+    accept_attack_offer(&mut runner, P0, jacker);
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("cast Divination");
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(bolt),
+        })
+        .expect("cast Bolt");
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&divination].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.life(P1),
+        17,
+        "Bolt resolved for 3 during attack trigger"
     );
 }
 
@@ -2805,6 +3018,51 @@ fn allure_of_the_unknown_full_chain_leaves_window_unfired() {
         6,
         "Bolt + Shock + 4 lands fill the library"
     );
+
+    // F7: assert the exact claimed full-Oracle tail (driver + ExiledBySource
+    // binding) directly on the parsed Allure card — removing or altering the
+    // cast tail fails this test even though the wrong_zone middle keeps the
+    // runtime tail silent.
+    {
+        let mut cursor = Some(&runner.state().objects[&allure].abilities[0]);
+        let mut found_tail = None;
+        while let Some(def) = cursor {
+            if let Effect::CastFromZone {
+                target,
+                without_paying_mana_cost,
+                mode,
+                driver,
+                ..
+            } = &*def.effect
+            {
+                found_tail = Some((target.clone(), *without_paying_mana_cost, *mode, *driver));
+                break;
+            }
+            cursor = def.sub_ability.as_deref();
+        }
+        let (target, without_paying, mode, driver) =
+            found_tail.expect("Allure's parsed chain must end with the CastFromZone tail");
+        assert_eq!(
+            target,
+            engine::types::ability::TargetFilter::ExiledBySource,
+            "Allure tail must bind ExiledBySource"
+        );
+        assert!(
+            without_paying,
+            "Allure tail must cast without paying mana cost"
+        );
+        assert_eq!(mode, engine::types::ability::CardPlayMode::Cast);
+        assert_eq!(
+            driver,
+            engine::types::ability::CastFromZoneDriver::ResolutionWindow {
+                bounds: engine::types::ability::ResolutionCastWindow {
+                    pool: engine::types::ability::ResolutionCastPool::SourceLinked,
+                    ..Default::default()
+                },
+            },
+            "Allure tail must carry the SourceLinked ResolutionWindow driver"
+        );
+    }
 
     // Cast Allure (target-free) and resolve: RevealTop 6 runs automatically.
     runner.cast(allure).commit();

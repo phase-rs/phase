@@ -578,23 +578,21 @@ pub(crate) fn pair_compatible(
     }
 }
 
-/// CR 607.2a + CR 607.1a: pairing for a triggerless (activated) linked-exile
-/// read. A characteristic reader admits only its own pair — the printed-pair
-/// selection — while an unknown or granted reader fails open. The granting
-/// effect is unknown, and the engine does not model the printed self-grant
-/// exception (CR 607.1a), so a quoted `This ~ has ...` reader — really its
-/// object's own pair — must not refuse that pair's exiles. A side effect of
-/// the fail-open: a truly foreign granted reader also admits paired
-/// suppliers, which the trigger path's strict `pair_compatible` treatment
-/// (kept) refuses; narrowing that needs the 607.1a model, so the activated
-/// read stays conservative here.
+/// CR 607.2a + CR 607.5: pairing for a triggerless (activated) linked-exile
+/// read. A characteristic reader (including a printed self-grant resolved to
+/// its object's characteristic pair per CR 607.1a at the call site) admits only
+/// its own pair. A foreign granted reader (`Granted`) is linked to nothing
+/// and refuses all suppliers (CR 607.5: linked abilities can't be linked to
+/// any other ability). Unknown provenance (`None`) keeps the legacy fail-open
+/// behavior for unannounced fixtures.
 pub(crate) fn activated_pair_compatible(
     supplier: Option<ExileSupplier>,
     reader: Option<ExileSupplier>,
 ) -> bool {
     match reader {
         Some(ExileSupplier::Paired(_)) => pair_compatible(supplier, reader),
-        _ => true,
+        Some(ExileSupplier::Granted) => false,
+        None => true,
     }
 }
 

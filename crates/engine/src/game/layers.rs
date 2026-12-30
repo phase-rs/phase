@@ -4276,6 +4276,7 @@ fn reset_ability_characteristics_to_base(object: &mut crate::game::game_object::
     // CR 613.1a + CR 613.1f: the ability-slot provenance is layer-derived with
     // `abilities`; layer 1 and layer 6 re-establish it this pass.
     object.granted_abilities_from = None;
+    object.self_granted_ability_slots.clear();
     object.materialize_base_trigger_definitions();
     // CR 611.2c + CR 613.1: reseed the printed baseline, carrying resolution-created
     // continuous effects across the reset. See
@@ -15846,6 +15847,7 @@ fn apply_continuous_effect_filtered(
                 Arc::make_mut(&mut obj.abilities).clear();
                 // CR 613.1f: every ability added after this removal is granted.
                 obj.granted_abilities_from = Some(0);
+                obj.self_granted_ability_slots.clear();
                 obj.trigger_definitions.clear();
                 // CR 613.1f + CR 611.2c: Layer 6 removes the object's ABILITIES.
                 // A rule effect that a resolved spell or ability stored here as a
@@ -15950,7 +15952,21 @@ fn apply_continuous_effect_filtered(
                         })
                         .unwrap_or(0);
                     // CR 113.10b: remove ALL instances of the ability.
-                    Arc::make_mut(&mut obj.abilities).retain(|candidate| !is_instance(candidate));
+                    let mut retained_self_grants = std::collections::BTreeSet::new();
+                    let mut old_index = 0usize;
+                    let mut next_index = 0usize;
+                    Arc::make_mut(&mut obj.abilities).retain(|candidate| {
+                        let keep = !is_instance(candidate);
+                        if keep {
+                            if obj.self_granted_ability_slots.contains(&old_index) {
+                                retained_self_grants.insert(next_index);
+                            }
+                            next_index += 1;
+                        }
+                        old_index += 1;
+                        keep
+                    });
+                    obj.self_granted_ability_slots = retained_self_grants;
                     // CR 613.1f: the characteristic/granted boundary is an index
                     // into the same live vector, so it shifts down by the number
                     // of characteristic slots removed in front of it.
@@ -16136,8 +16152,19 @@ fn apply_continuous_effect_filtered(
                 if !grant_ability_is_duplicate(obj, &granted) {
                     // CR 613.1f + CR 607.1: layer-6 grants follow the
                     // characteristic prefix; the first one marks its end.
-                    obj.granted_abilities_from
-                        .get_or_insert(obj.abilities.len());
+                    let slot = obj.abilities.len();
+                    obj.granted_abilities_from.get_or_insert(slot);
+                    // CR 607.1a + CR 607.5: only a grant emitted by this
+                    // object's own printed static ability (never a foreign
+                    // source, re-donated provider ability, granted static, or
+                    // transient effect) qualifies as a printed self-grant.
+                    if effect.source_id == obj.id
+                        && effect.def_index.is_some()
+                        && effect.transient_id.is_none()
+                        && granted.granting_object.is_none()
+                    {
+                        obj.self_granted_ability_slots.insert(slot);
+                    }
                     Arc::make_mut(&mut obj.abilities).push(granted);
                 }
             }

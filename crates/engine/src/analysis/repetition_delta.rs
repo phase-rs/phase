@@ -4520,6 +4520,7 @@ impl AdvanceOperands for SpellContext {
             target_damage_source: _,
             triggering_spell,
             source_ability_provenance: _,
+            self_granted_linked_pair,
             announced_this_ability: _,
             copied_face: _,
             linked_exile_reader,
@@ -4545,6 +4546,7 @@ impl AdvanceOperands for SpellContext {
         chain_root_targets.operands(f);
         triggering_spell.operands(f);
         linked_exile_reader.operands(f);
+        self_granted_linked_pair.operands(f);
         pending_choice_member.operands(f);
         for tapped in cost_tapped_permanents.iter_mut().flatten() {
             tapped.operands(f);

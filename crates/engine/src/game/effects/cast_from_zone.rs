@@ -868,15 +868,30 @@ fn linked_exile_cast_stash_and_pool(
     let pile: Vec<ObjectId> = match &ability.trigger_source {
         Some(trigger) => crate::game::players::linked_exile_pile(state, trigger)
             .into_iter()
+            // CR 400.7 + CR 607.2a: leaving exile and returning under the same
+            // ObjectId advances incarnation; only the snapshotted object stays linked.
+            .filter(|snap| snap.is_still_exiled(state))
             .map(|snap| snap.exiled_id)
             .collect(),
         None => {
             let reader =
                 crate::game::exile_links::resolving_exile_supplier(state, ability.source_id);
+            let effective_reader = match reader {
+                Some(crate::game::game_object::ExileSupplier::Granted) => ability
+                    .context
+                    .self_granted_linked_pair
+                    .map(|pair| crate::game::game_object::ExileSupplier::Paired(pair.into()))
+                    .or(reader),
+                other => other,
+            };
             crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
                 .into_iter()
                 .filter(|link| {
-                    crate::game::players::activated_pair_compatible(link.supplier, reader)
+                    link.is_still_exiled(state)
+                        && crate::game::players::activated_pair_compatible(
+                            link.supplier,
+                            effective_reader,
+                        )
                 })
                 .map(|link| link.exiled_id)
                 .collect()
@@ -1219,18 +1234,29 @@ pub fn resolve(
                     if let ExiledBySourceBinding::LinkedExile(ids) =
                         exiled_by_source_fallback_binding(state, ability, target_filter)
                     {
-                        // CR 607.2a: a triggerless (activated) SourceLinked read
-                        // screens the live ledger by the resolving ability's own
-                        // provenance — the same screen the during-resolution
-                        // pool applies — so a granted activation's exile is not
-                        // offered. Trigger reads arrive pre-latched from the
-                        // binding above; unknown and granted readers stay
+                        // CR 607.2a + CR 607.1a + CR 607.5: a triggerless (activated)
+                        // SourceLinked read screens the live ledger by the resolving
+                        // ability's own provenance — the same screen the
+                        // during-resolution pool applies — so a foreign granted
+                        // activation reads nothing while a printed self-grant reads
+                        // its object's characteristic pair. Trigger reads arrive
+                        // pre-latched from the binding above; unknown readers stay
                         // fail-open per `activated_pair_compatible`.
                         target_ids = if ability.trigger_source.is_none() {
                             let reader = crate::game::exile_links::resolving_exile_supplier(
                                 state,
                                 ability.source_id,
                             );
+                            let effective_reader = match reader {
+                                Some(crate::game::game_object::ExileSupplier::Granted) => ability
+                                    .context
+                                    .self_granted_linked_pair
+                                    .map(|pair| {
+                                        crate::game::game_object::ExileSupplier::Paired(pair.into())
+                                    })
+                                    .or(reader),
+                                other => other,
+                            };
                             let live = crate::game::players::linked_exile_cards_for_source(
                                 state,
                                 ability.source_id,
@@ -1239,10 +1265,11 @@ pub fn resolve(
                                 .filter(|id| {
                                     live.iter().find(|link| link.exiled_id == *id).is_none_or(
                                         |link| {
-                                            crate::game::players::activated_pair_compatible(
-                                                link.supplier,
-                                                reader,
-                                            )
+                                            link.is_still_exiled(state)
+                                                && crate::game::players::activated_pair_compatible(
+                                                    link.supplier,
+                                                    effective_reader,
+                                                )
                                         },
                                     )
                                 })
@@ -1961,6 +1988,7 @@ pub(crate) fn exiled_by_source_fallback_binding(
             let latched: HashSet<_> =
                 crate::game::players::linked_exile_pile_as_latched(state, source)
                     .into_iter()
+                    .filter(|snap| snap.is_still_exiled(state))
                     .map(|snap| snap.exiled_id)
                     .collect();
             linked_ids

@@ -2899,6 +2899,13 @@ pub struct SpellContext {
     /// batch-run context equality is unaffected. Not redacted from viewer states.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ability_provenance: Option<AbilityProvenance>,
+    /// CR 607.1a + CR 602.2a: for an activated ability granted to its source by
+    /// one of that source's own printed static abilities, the characteristic pair
+    /// it links with on that incarnation. `None` for printed/copied abilities
+    /// (which carry `AbilityProvenance::Characteristic`) and for foreign grants
+    /// (which stay fail-closed per CR 607.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_granted_linked_pair: Option<crate::game::game_object::LinkedAbilitySource>,
     /// CR 602.2a + CR 607.2a: the exact supplier captured by this activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_exile_reader: Option<crate::game::game_object::PairedExileSupplier>,
@@ -6691,6 +6698,18 @@ impl ResolvedAbility {
         self.context.source_ability_provenance = provenance;
         for (_, child) in self.child_links_mut() {
             child.set_source_ability_provenance_recursive(provenance);
+        }
+    }
+
+    /// CR 607.1a + CR 602.2a: Propagate a printed self-grant's linked pair
+    /// through every branch of the activated ability.
+    pub fn set_self_granted_linked_pair_recursive(
+        &mut self,
+        pair: Option<crate::game::game_object::LinkedAbilitySource>,
+    ) {
+        self.context.self_granted_linked_pair = pair;
+        for (_, child) in self.child_links_mut() {
+            child.set_self_granted_linked_pair_recursive(pair);
         }
     }
 

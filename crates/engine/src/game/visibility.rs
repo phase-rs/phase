@@ -4497,6 +4497,30 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
+    // CR 406.3 + CR 400.2: A pending `ModalFaceChoice` names the card whose
+    // faces are being chosen. For a card that is still hidden to this viewer
+    // (such as a face-down exiled card before announcement moves it to the
+    // stack), redact both its object id and card id while keeping the public
+    // chooser and payment metadata. The authorized chooser/looker keeps both.
+    if let WaitingFor::ModalFaceChoice {
+        player,
+        object_id,
+        card_id: _,
+        payment_mode,
+        ref resolution_additional_cost,
+    } = state.waiting_for
+    {
+        if !interaction_object_identity_is_visible(&filtered, object_id) {
+            filtered.waiting_for = WaitingFor::ModalFaceChoice {
+                player,
+                object_id: ObjectId(0),
+                card_id: CardId(0),
+                payment_mode,
+                resolution_additional_cost: resolution_additional_cost.clone(),
+            };
+        }
+    }
+
     // CR 400.2 + CR 701.4a: A pending `BeholdChoice` carries the choosing player's
     // mixed-zone candidate set (battlefield-you-control ∪ HAND). The hand leg is a
     // hidden zone — exposing the raw candidate ids to an opponent would leak which

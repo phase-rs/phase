@@ -2191,6 +2191,14 @@ pub struct GameObject {
     /// every live slot is characteristic. Layer-derived: reset with `abilities`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted_abilities_from: Option<usize>,
+    /// CR 607.1a + CR 607.5 + CR 613.1f: live `abilities` slots installed by
+    /// this object's own printed static abilities (not foreign grants,
+    /// re-donated abilities, or transient effects). Layer-derived: reset with
+    /// `abilities` and cleared/shifted with `granted_abilities_from`. Kept
+    /// separate from [`Self::activated_ability_provenance`] so emblem
+    /// attribution (CR 607.1d) stays fail-closed for all layer-6 grants.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub self_granted_ability_slots: std::collections::BTreeSet<usize>,
     /// CR 613.1a + CR 607.5: the winning layer-1 copy effect whose copiable values
     /// supplied the characteristic `abilities` this pass; `None` = the object's
     /// own. Layer-derived: set by the layer-1 `CopyValues` arm, cleared by the
@@ -2595,6 +2603,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         copied_solve_condition: _,
         layer1_name_origin: _,
         granted_abilities_from: _,
+        self_granted_ability_slots: _,
         layer1_copy_effect: _,
         base_name_origin: _,
         class_level: _,
@@ -4459,6 +4468,7 @@ impl GameObject {
             copied_solve_condition: None,
             layer1_name_origin: None,
             granted_abilities_from: None,
+            self_granted_ability_slots: std::collections::BTreeSet::new(),
             layer1_copy_effect: None,
             base_name_origin: None,
             class_level: None,
@@ -4926,6 +4936,13 @@ impl GameObject {
         })
     }
 
+    /// CR 607.1a + CR 607.5 + CR 613.1f: whether the live activated-ability slot
+    /// `index` was granted to this object by one of its own printed static
+    /// abilities (not a foreign grant, re-donated ability, or transient effect).
+    pub fn is_printed_self_granted_ability(&self, index: usize) -> bool {
+        self.self_granted_ability_slots.contains(&index)
+    }
+
     /// CR 607.1 + CR 607.5 + CR 613.1f: whether the live activated-ability slot
     /// `index` is one of this object's characteristic abilities (of its current
     /// copiable-value set) or one gained in layer 6. An index past the live
@@ -5165,6 +5182,7 @@ impl GameObject {
         self.reset_keywords_to_base();
         self.abilities = Arc::clone(&self.base_abilities);
         self.granted_abilities_from = None;
+        self.self_granted_ability_slots.clear();
         self.layer1_copy_effect = None;
         self.copied_prepare_face = None;
         self.copied_solve_condition = None;

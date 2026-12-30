@@ -1218,3 +1218,158 @@ fn kaho_activation_does_not_offer_a_granted_ability_exile() {
         "the offer writes no grants on the unoffered Bolt"
     );
 }
+
+/// F3 (round 3): CR 607.5 — Agatha's Soul Cauldron exiles Kaho and puts a
+/// +1/+1 counter on Jeleva, whose own ETB previously exiled Lightning Bolt
+/// (MV 1). Activating the *granted* Kaho `{X}, {T}` ability on Jeleva for X=1
+/// must NOT offer Jeleva's Bolt (foreign grants are linked to nothing).
+#[test]
+fn granted_kaho_activation_excludes_jelevas_exile() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let jeleva = scenario.add_real_card(P0, "Jeleva, Nephalia's Scourge", Zone::Hand, db);
+    let kaho = scenario.add_real_card(P0, "Kaho, Minamo Historian", Zone::Graveyard, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    for i in 0..4 {
+        scenario.add_land_to_library_top(P0, &format!("F3r3 P0 Fill {i}"));
+    }
+    for i in 0..4 {
+        scenario.add_land_to_library_top(P1, &format!("F3r3 P1 Fill {i}"));
+    }
+    let cauldron = scenario
+        .add_artifact_from_oracle(P0, "Agatha's Soul Cauldron", KAHO_F3_CAULDRON)
+        .as_legendary()
+        .id();
+    scenario.add_land_from_oracle(P0, "F3r3 Island", "{T}: Add {U}.");
+    // {1}{U}{B}{R} to cast Jeleva so X=4 exiles Bolt.
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Put Bolt on top of P0's library so Jeleva's ETB exiles it.
+    {
+        let lib = &mut runner.state_mut().players[0].library;
+        lib.retain(|id| *id != bolt);
+        lib.push_front(bolt);
+    }
+    runner.cast(jeleva).commit();
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty()
+                    && runner.state().objects[&jeleva].zone == Zone::Battlefield
+                {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt resolving Jeleva: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert!(
+        runner
+            .state()
+            .exile_links
+            .iter()
+            .any(|link| link.exiled_id == bolt && link.source_id == jeleva),
+        "Bolt is linked to Jeleva"
+    );
+
+    // Cauldron exiles Kaho and puts a +1/+1 counter on Jeleva, granting Kaho's
+    // `{X}, {T}` cast-from-exile activation to Jeleva.
+    let cauldron_exile = runner.state().objects[&cauldron]
+        .abilities
+        .iter()
+        .position(|def| kaho_f3_is_exile(&def.effect))
+        .expect("Cauldron has an exile ability");
+    kaho_f3_activate_on_stack(&mut runner, cauldron, cauldron_exile, kaho);
+    kaho_f3_resolve_one(&mut runner);
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected Cauldron reflexive trigger, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(target_slots[selection.current_slot]
+        .legal_targets
+        .contains(&TargetRef::Object(jeleva)));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(jeleva)),
+        })
+        .expect("target Jeleva");
+    kaho_f3_resolve_one(&mut runner);
+
+    let granted_kaho_idx = (0..runner.state().objects[&jeleva].abilities.len())
+        .find(|&i| {
+            let obj = &runner.state().objects[&jeleva];
+            obj.activated_ability_provenance(i) == AbilityProvenance::Granted
+                && matches!(&*obj.abilities[i].effect, Effect::CastFromZone { .. })
+        })
+        .expect("Jeleva gained Kaho's CastFromZone activation");
+
+    // Activate the granted Kaho ability for X=1: must NOT offer Jeleva's Bolt.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&jeleva)
+        .unwrap()
+        .summoning_sick = false;
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: jeleva,
+            ability_index: granted_kaho_idx,
+            payment_mode: Default::default(),
+        })
+        .expect("activate granted Kaho ability");
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ChooseXValue { .. } => {
+                runner
+                    .act(GameAction::ChooseX { value: 1 })
+                    .expect("choose X=1");
+            }
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("tap Island for X=1");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                panic!("granted Kaho activation must NOT offer Jeleva's Bolt");
+            }
+            WaitingFor::EffectZoneChoice { cards, .. } => {
+                panic!("granted Kaho activation must NOT offer Jeleva's Bolt, got {cards:?}");
+            }
+            other => panic!("unexpected prompt resolving granted Kaho ability: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert!(runner.state().objects[&bolt].casting_permissions.is_empty());
+}

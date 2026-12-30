@@ -1550,3 +1550,334 @@ fn scarlet_cast_offer_excludes_face_down_non_hero_creature() {
     );
     assert_eq!(runner.life(P1), 14, "Bolt resolved for 3 after 3 combat");
 }
+
+/// F1 (round 3): CR 406.3 — a pending `ModalFaceChoice` for a face-down
+/// exiled split card (`Fire // Ice`) keeps its object id and card id for the
+/// authorized chooser (P0), and redacts both to opaque zeros for opponents
+/// (P1) and unseated viewers through both direct filters and
+/// `ClientGameStateRef::wrap`.
+#[test]
+fn scarlet_modal_face_choice_redacts_hidden_card_for_opponents_and_unseated() {
+    use engine::game::derived_views::ClientGameStateRef;
+    use engine::game::visibility::filter_state_for_unseated_viewer;
+    use engine::types::identifiers::CardId;
+
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let fire_ice = scenario.add_real_card(P0, "Fire", Zone::Library, db);
+    let land = scenario.add_land_to_library_top(P0, "F1r3 Fill").id();
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    reseat_library_top(&mut runner, P0, &[fire_ice, land]);
+
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!("expected cast offer, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(cards, vec![fire_ice]);
+
+    // Selecting Fire // Ice opens ModalFaceChoice while it is still face down in exile.
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![fire_ice],
+        })
+        .expect("pick Fire // Ice");
+    let WaitingFor::ModalFaceChoice {
+        object_id: raw_id,
+        card_id: raw_card_id,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected ModalFaceChoice for Fire // Ice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(raw_id, fire_ice);
+    assert_ne!(raw_card_id, CardId(0));
+
+    // Authorized chooser keeps real object_id and card_id.
+    for view in [
+        filter_state_for_viewer(runner.state(), P0),
+        ClientGameStateRef::wrap(runner.state(), Some(P0))
+            .state()
+            .clone(),
+    ] {
+        let WaitingFor::ModalFaceChoice {
+            object_id, card_id, ..
+        } = view.waiting_for
+        else {
+            panic!("chooser keeps ModalFaceChoice, got {:?}", view.waiting_for);
+        };
+        assert_eq!(object_id, fire_ice);
+        assert_eq!(card_id, raw_card_id);
+    }
+
+    // Opponent and unseated projections hide both object_id and card_id.
+    for view in [
+        filter_state_for_viewer(runner.state(), P1),
+        filter_state_for_unseated_viewer(runner.state()),
+        ClientGameStateRef::wrap(runner.state(), Some(P1))
+            .state()
+            .clone(),
+        ClientGameStateRef::wrap(runner.state(), None)
+            .state()
+            .clone(),
+    ] {
+        let WaitingFor::ModalFaceChoice {
+            object_id, card_id, ..
+        } = view.waiting_for
+        else {
+            panic!(
+                "observer keeps ModalFaceChoice shape, got {:?}",
+                view.waiting_for
+            );
+        };
+        assert_eq!(
+            object_id,
+            ObjectId(0),
+            "hidden card object_id must be redacted"
+        );
+        assert_eq!(card_id, CardId(0), "hidden card card_id must be redacted");
+    }
+
+    // Chooser can still elect a face and resolve Fire.
+    runner
+        .act(GameAction::ChooseModalFace { back_face: false })
+        .expect("choose Fire");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!("Fire needs target(s), got {:?}", runner.state().waiting_for);
+    };
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("target P1 with Fire (slot 0)");
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("decline optional second target for Fire (slot 1)");
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: vec![(TargetRef::Player(P1), 2)],
+        })
+        .expect("distribute 2 damage to P1 with Fire");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.life(P1), 15, "Fire dealt 2 after 3 combat");
+}
+
+/// F6 (round 3): CR 406.3b + CR 607.2a — Scarlet Witch offers both a printed
+/// Hero creature (`Agent 13, Sharon Carter`) and a legal noncreature
+/// (`Lightning Bolt`) from her own pile, while excluding a non-Hero creature
+/// (`Grizzly Bears`) and an unrelated same-source exile (Agatha's Soul
+/// Cauldron granting Intrepid Paleontologist's exile ability to Scarlet Witch).
+#[test]
+fn scarlet_offers_hero_and_noncreature_excludes_bear_and_same_source_grant() {
+    use engine::game::game_object::ExileSupplier;
+    use engine::types::ability::{AbilityProvenance, Effect};
+    use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+
+    const PALEONTOLOGIST_ORACLE: &str = "{T}: Add one mana of any color.\n\
+        {2}: Exile target card from a graveyard.\n\
+        You may cast Dinosaur creature spells from among cards you own exiled with this creature.";
+    const CAULDRON_ORACLE: &str =
+        "You may spend mana as though it were mana of any color to activate abilities of creatures you control.\n\
+        Creatures you control with +1/+1 counters on them have all activated abilities of all creature cards exiled with Agatha's Soul Cauldron.\n\
+        {T}: Exile target card from a graveyard. When a creature card is exiled this way, put a +1/+1 counter on target creature you control.";
+
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let hero = scenario.add_real_card(P0, "Agent 13, Sharon Carter", Zone::Library, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let p0_draw_fill = scenario.add_land_to_library_top(P0, "F6 P0 Turn Draw").id();
+    let filler_land = scenario.add_land_to_library_top(P0, "F6 Filler Land").id();
+    scenario.add_land_to_library_top(P1, "F6 P1 Turn Draw");
+    let granted_shock = scenario.add_real_card(P1, "Shock", Zone::Graveyard, db);
+    let donor = scenario
+        .add_creature_to_graveyard(P0, "Intrepid Paleontologist", 2, 2)
+        .with_subtypes(vec!["Human", "Druid"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .from_oracle_text(PALEONTOLOGIST_ORACLE)
+        .id();
+    let cauldron = scenario
+        .add_artifact_from_oracle(P0, "Agatha's Soul Cauldron", CAULDRON_ORACLE)
+        .as_legendary()
+        .id();
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Cauldron exiles donor and grants its exile ability to Scarlet Witch.
+    let is_exile = |effect: &Effect| {
+        matches!(
+            effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        )
+    };
+    let cauldron_exile = runner.state().objects[&cauldron]
+        .abilities
+        .iter()
+        .position(|def| is_exile(&def.effect))
+        .expect("Cauldron exile ability");
+    let activate_target =
+        |runner: &mut GameRunner, source: ObjectId, idx: usize, target: ObjectId| {
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: source,
+                    ability_index: idx,
+                    payment_mode: Default::default(),
+                })
+                .expect("activate");
+            for _ in 0..8 {
+                match runner.state().waiting_for.clone() {
+                    WaitingFor::TargetSelection { .. } => {
+                        runner
+                            .act(GameAction::ChooseTarget {
+                                target: Some(TargetRef::Object(target)),
+                            })
+                            .expect("target");
+                    }
+                    WaitingFor::Priority { .. } => break,
+                    other => panic!("unexpected prompt activating: {other:?}"),
+                }
+            }
+            let top = runner.state().stack.back().expect("stack entry").id;
+            for _ in 0..6 {
+                if !runner.state().stack.iter().any(|e| e.id == top) {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("resolve");
+            }
+        };
+    activate_target(&mut runner, cauldron, cauldron_exile, donor);
+    let WaitingFor::TriggerTargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected reflexive trigger, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(scarlet)),
+        })
+        .expect("target Scarlet");
+    let top = runner
+        .state()
+        .stack
+        .back()
+        .expect("reflexive stack entry")
+        .id;
+    for _ in 0..6 {
+        if !runner.state().stack.iter().any(|e| e.id == top) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve reflexive");
+    }
+    let granted_idx = (0..runner.state().objects[&scarlet].abilities.len())
+        .find(|&i| {
+            let obj = &runner.state().objects[&scarlet];
+            is_exile(&obj.abilities[i].effect)
+                && obj.activated_ability_provenance(i) == AbilityProvenance::Granted
+        })
+        .expect("Scarlet carries granted exile ability");
+    activate_target(&mut runner, scarlet, granted_idx, granted_shock);
+    assert_eq!(runner.state().objects[&granted_shock].zone, Zone::Exile);
+    assert!(
+        runner.state().exile_links.iter().any(|link| {
+            link.exiled_id == granted_shock
+                && link.source_id == scarlet
+                && matches!(link.supplier, Some(ExileSupplier::Granted))
+        }),
+        "same-source granted Shock sits on Scarlet's ledger with Granted supplier"
+    );
+
+    // Hit 1: [Hero, Bears] exiled face down -> offers {Hero}, excludes Bears & granted Shock.
+    reseat_library_top(
+        &mut runner,
+        P0,
+        &[hero, bears, p0_draw_fill, bolt, filler_land],
+    );
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected cast offer on hit 1, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards, vec![hero], "hit 1 offers only the Hero creature");
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("decline hit 1");
+    runner.advance_until_stack_empty();
+
+    // Advance to next P0 main; Hit 2: [Bolt, filler_land] exiled face down ->
+    // Scarlet's own pile now holds {Hero, Bears, Bolt, filler_land}, offering
+    // {Hero, Bolt} while excluding Bears and same-source granted Shock.
+    runner.state_mut().active_player = P0;
+    runner.state_mut().phase = Phase::End;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner.advance_to_phase(Phase::PreCombatMain);
+    runner.pass_both_players();
+    for _ in 0..4 {
+        runner.advance_to_phase(Phase::PreCombatMain);
+        if runner.state().active_player == P0 && runner.state().phase == Phase::PreCombatMain {
+            break;
+        }
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            runner.declare_attackers(&[]).expect("P1 does not attack");
+        }
+    }
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected cast offer on hit 2, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 2, "hit 2 offers Hero + Bolt, got {cards:?}");
+    assert!(
+        cards.contains(&hero) && cards.contains(&bolt),
+        "hit 2 offers both Hero and Bolt, got {cards:?}"
+    );
+    assert!(!cards.contains(&bears), "non-Hero Bears stays excluded");
+    assert!(
+        !cards.contains(&granted_shock),
+        "same-source granted Shock stays excluded"
+    );
+}
