@@ -23,7 +23,7 @@ use crate::game::replacement::departed_choice_sits_in_surviving_work;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AbilityProvenance, AbilityTag,
     CharacteristicSetRef, ChoiceType, Comparator, ContinuousModification, Effect, EffectKind,
-    PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
+    PlayerFilter, PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::events::{
@@ -50,6 +50,7 @@ use crate::types::replay::{
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
+    TARGET_SWEEP_DAMAGE_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -568,6 +569,7 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded.seq,
             )?;
+            reject_pre_target_sweep_recording(self.log.format_version, &state, recorded.seq)?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -647,6 +649,7 @@ impl ReplayPlayer {
                     &fast_forward.events,
                     recorded.seq,
                 )?;
+                reject_pre_target_sweep_recording(self.log.format_version, &state, recorded.seq)?;
             }
         }
         Ok(state)
@@ -1186,6 +1189,46 @@ fn spell_effects(object: &GameObject) -> impl Iterator<Item = &Effect> {
             std::iter::successors(Some(ability), |node| node.sub_ability.as_deref())
                 .map(|node| node.effect.as_ref())
         })
+}
+
+/// CR 608.2f: earlier formats dealt the damage of Flame Wave ("4 damage to target player or
+/// planeswalker and each creature that player or that planeswalker's controller controls") in
+/// two events. Such a recording is refused once the spell or ability is on the stack, before
+/// either reading of it can change the game.
+fn reject_pre_target_sweep_recording(
+    format_version: Option<u32>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_none_or(|version| version >= TARGET_SWEEP_DAMAGE_FORMAT_VERSION) {
+        return Ok(());
+    }
+    let sweeps_target_player = |ability: &ResolvedAbility| {
+        std::iter::successors(Some(ability), |node| node.sub_ability.as_deref()).any(|node| {
+            matches!(
+                node.effect,
+                Effect::DamageAll {
+                    player_filter: Some(PlayerFilter::TargetPlayer),
+                    ..
+                }
+            )
+        })
+    };
+    if !state
+        .stack
+        .iter()
+        .chain(state.resolving_stack_entry.as_ref())
+        .filter_map(|entry| entry.ability())
+        .any(sweeps_target_player)
+    {
+        return Ok(());
+    }
+    Err(ReplayError::Desync {
+        index,
+        message: format!(
+            "recording predates replay format version {TARGET_SWEEP_DAMAGE_FORMAT_VERSION}: damage to a target player or planeswalker and that side's permanents was dealt in two events (CR 608.2f)"
+        ),
+    })
 }
 
 struct StackExitReplayStep {

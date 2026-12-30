@@ -12477,6 +12477,76 @@ mod tests {
         });
     }
 
+    /// CR 608.2f + CR 120.3c + CR 120.3e: Flame Wave deals 4 damage once to Chandra, Torch of
+    /// Defiance as a 4/4 artifact creature with five loyalty. She keeps one loyalty, so Giant
+    /// Growth saves her (CR 704.5g), and the AI doesn't reject it on the opponent's main phase.
+    #[test]
+    fn issued_giant_growth_saves_a_creature_planeswalker_from_flame_wave() {
+        use engine::game::effects::stack_reach::stack_entry_node_reach;
+
+        let db = crate::test_support::shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let chandra =
+            scenario.add_real_card(P0, "Chandra, Torch of Defiance", Zone::Battlefield, db);
+        let bystander = scenario.add_vanilla(P0, 2, 2);
+        let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        let coating = scenario.add_real_card(P1, "Liquimetal Coating", Zone::Battlefield, db);
+        let karn = scenario.add_real_card(P1, "Karn, Silver Golem", Zone::Battlefield, db);
+        let flame_wave = scenario.add_real_card(P1, "Flame Wave", Zone::Hand, db);
+        scenario.with_mana_pool(P0, pooled_mana(ManaType::Green, 1));
+        scenario.with_mana_pool(P1, pooled_mana(ManaType::Red, 8));
+        let mut runner = scenario.build();
+        // "+1: Add {R}{R}." takes her from four loyalty to five.
+        runner.activate(chandra, 1).resolve();
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        runner.activate(coating, 0).target_object(chandra).resolve();
+        runner.activate(karn, 0).target_object(chandra).resolve();
+        runner.cast(flame_wave).target_object(chandra).commit();
+        runner
+            .pass_holding_team()
+            .expect("P1 passes so P0 can respond");
+
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(state.objects[&chandra].loyalty(Reader::Outside), Some(5));
+        let entry = state.stack.back().expect("Flame Wave on the stack");
+        for hit in [chandra, bystander] {
+            let hit = TargetRef::Object(hit);
+            let amounts: Vec<_> = stack_entry_node_reach(state, entry)
+                .iter()
+                .filter(|reach| reach.acted_on.contains(&hit))
+                .map(|reach| reach.damage_to(&hit))
+                .collect();
+            assert_eq!(amounts, [Some(4)], "one hit of 4 on {hit:?}");
+        }
+        assert!(pump_can_save_from_hostile_stack(state, P0, 3));
+        assert!(cast_is_retained_from_issued(
+            state,
+            growth,
+            engine::ai_support::candidate_actions(state)
+        ));
+
+        for pumped in [false, true] {
+            let mut branch = GameRunner::from_state(state.clone());
+            if pumped {
+                branch.cast(growth).target_object(chandra).commit();
+            }
+            branch.advance_until_stack_empty();
+            let object = &branch.state().objects[&chandra];
+            if pumped {
+                assert_eq!(object.zone, Zone::Battlefield);
+                assert_eq!(object.loyalty(Reader::Outside), Some(1));
+                assert_eq!(object.damage_marked(Reader::Outside), 4);
+            } else {
+                assert_eq!(object.zone, Zone::Graveyard);
+            }
+        }
+    }
+
     /// CR 704.5g + CR 120.3d + CR 704.5f: the last ping is lethal, whether
     /// the hits mark damage or Torment turns them into -1/-1 counters.
     #[test]

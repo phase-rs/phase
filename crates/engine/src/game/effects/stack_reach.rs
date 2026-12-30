@@ -15,8 +15,8 @@ use crate::game::replacement::{
 use crate::game::{stack, targeting};
 use crate::types::ability::{
     AbilityCondition, AbilityTag, DamageContextSnapshot, Effect, EffectOutcomeSignal, EffectScope,
-    FilterProp, ObjectScope, ReplacementDefinition, ResolvedAbility, TapStateChange, TargetFilter,
-    TargetRef, TypedFilter,
+    FilterProp, ObjectScope, PlayerFilter, ReplacementDefinition, ResolvedAbility, TapStateChange,
+    TargetFilter, TargetRef, TypedFilter,
 };
 use crate::types::counter::CounterType;
 use crate::types::game_state::{GameState, StackEntry, StackEntryKind};
@@ -574,7 +574,9 @@ fn instruction_writes(
         // CR 120.3: damage marks damage, adds or removes counters and changes
         // life totals. A damage node is answered only where
         // `replacement_may_apply` finds no replacement effect for its damage.
-        Effect::DealDamage { .. } if !acted_on.is_empty() => Some(Written::changed()),
+        Effect::DealDamage { .. } | Effect::DamageAll { .. } if !acted_on.is_empty() => {
+            Some(Written::changed())
+        }
         // CR 701.19a: regeneration creates a replacement effect for its
         // permanent's next destruction.
         Effect::Regenerate { .. } => Some(Written {
@@ -1035,14 +1037,16 @@ fn proposed_events(
     match &bound.effect {
         // Damage from each object the resolver deals it from to each
         // recipient, the object itself among them ("and X damage to itself").
-        Effect::DealDamage { .. } => super::deal_damage::damage_sources(board, bound)
-            .into_iter()
-            .flat_map(|source_id| {
-                acted_on
-                    .iter()
-                    .map(move |target| damage(source_id, target.clone()))
-            })
-            .collect(),
+        Effect::DealDamage { .. } | Effect::DamageAll { .. } => {
+            super::deal_damage::damage_sources(board, bound)
+                .into_iter()
+                .flat_map(|source_id| {
+                    acted_on
+                        .iter()
+                        .map(move |target| damage(source_id, target.clone()))
+                })
+                .collect()
+        }
         // CR 701.14a + CR 701.14c: each fighter deals damage to the other, and
         // a creature that fights itself deals damage to itself.
         Effect::Fight { .. } => super::fight::resolve_fight_fighters(board, bound)
@@ -1199,7 +1203,8 @@ fn objects(ids: Vec<ObjectId>) -> Vec<TargetRef> {
 /// before any targets are handed to it.
 ///
 /// NOTE: the `_` arm answers nothing. It covers every effect without an arm
-/// here, the mass-population family among them. An effect a stack reader
+/// here, the mass-population family among them, except a `DamageAll` that also
+/// hits its ability's target player. An effect a stack reader
 /// inspects must be given an arm that calls its resolver's binding.
 fn node_acted_on(
     state: &GameState,
@@ -1213,6 +1218,12 @@ fn node_acted_on(
             .map(|(subject, fought)| vec![TargetRef::Object(subject), TargetRef::Object(fought)])
             .unwrap_or_default(),
         Effect::DealDamage { .. } => super::deal_damage::damage_recipients(state, bound),
+        // CR 608.2f: damage to the ability's target player or planeswalker and to that
+        // side's permanents is one event (Flame Wave), so its target is dealt it once.
+        Effect::DamageAll {
+            player_filter: Some(PlayerFilter::TargetPlayer),
+            ..
+        } => super::deal_damage::mass_damage_recipients(state, bound),
         Effect::Counter { .. } => super::counter::countered_targets(state, bound),
         Effect::Destroy { .. } => super::destroy::destroyed_targets(state, bound),
         Effect::Bounce { target, .. } => targeting::resolved_targets(bound, target, state)

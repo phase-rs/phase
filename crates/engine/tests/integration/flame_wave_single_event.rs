@@ -14,17 +14,22 @@ use crate::support::shared_card_db;
 use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::effects::search_library::is_zone_choice;
 use engine::game::object_reads::Reader;
+use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{CastOutcome, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::replay::{
+    ReplayHeader, ReplayLog, REPLAY_FORMAT_VERSION, SOLVED_TRIGGER_FORMAT_VERSION,
+    STACK_EXIT_EXILE_FORMAT_VERSION, TARGET_SWEEP_DAMAGE_FORMAT_VERSION,
+};
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
@@ -398,4 +403,87 @@ fn chandras_flame_wave_with_an_illegal_player_does_nothing() {
         WaitingFor::Priority { .. }
     ));
     outcome.assert_zone(&[fury], Zone::Library);
+}
+
+/// CR 608.2f: earlier formats dealt Flame Wave's damage in two events, which killed Chandra as an
+/// artifact creature. A recording from one is refused where Flame Wave goes onto the stack.
+#[test]
+fn older_recordings_are_refused_when_flame_wave_goes_onto_the_stack() {
+    let db = shared_card_db().expect("integration card fixture");
+    let (mut scenario, spell) = flame_wave(8);
+    let coating = scenario.add_real_card(P0, "Liquimetal Coating", Zone::Battlefield, db);
+    let karn = scenario.add_real_card(P0, "Karn, Silver Golem", Zone::Battlefield, db);
+    let chandra = scenario.add_real_card(P1, "Chandra Nalaar", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    runner.activate(coating, 0).target_object(chandra).resolve();
+    runner.activate(karn, 0).target_object(chandra).resolve();
+
+    let initial = runner.state().clone();
+    let mut log = ReplayLog::new(ReplayHeader {
+        format_config: initial.format_config.clone(),
+        match_config: initial.match_config,
+        player_count: 3,
+        first_player: Some(0),
+        seed: initial.rng_seed,
+        deck_data: None,
+        accepted_registrations: None,
+    });
+    let mut cast_at = None;
+    let mut action = GameAction::CastSpell {
+        object_id: spell,
+        card_id: initial.objects[&spell].card_id,
+        targets: Vec::new(),
+        payment_mode: CastPaymentMode::Auto,
+    };
+    loop {
+        let actor = runner
+            .state()
+            .waiting_for
+            .acting_player()
+            .expect("a recorded actor");
+        let result = runner.act(action.clone()).expect("a legal recorded action");
+        log.push_action_with_events(actor, action, &result.events);
+        if cast_at.is_none() && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            cast_at = Some(log.actions.len() as u32 - 1);
+        }
+        action = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(chandra)),
+            },
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                GameAction::PassPriority
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+    }
+    let cast_at = cast_at.expect("Flame Wave went onto the stack");
+    assert_eq!(loyalty(runner.state(), chandra), Some(2));
+
+    for version in [
+        SOLVED_TRIGGER_FORMAT_VERSION,
+        STACK_EXIT_EXILE_FORMAT_VERSION,
+        REPLAY_FORMAT_VERSION,
+    ] {
+        let mut log = log.clone();
+        log.format_version = Some(version);
+        let mut player = ReplayPlayer::from_test_checkpoint(log, initial.clone());
+        if version == REPLAY_FORMAT_VERSION {
+            let replayed = player.seek(player.len()).expect("a current recording");
+            assert_eq!(replayed.objects[&chandra].zone, Zone::Battlefield);
+            assert_eq!(loyalty(replayed, chandra), Some(2));
+            continue;
+        }
+        player
+            .seek(cast_at)
+            .expect("the actions before Flame Wave replay");
+        let Err(ReplayError::Desync { index, message }) = player.seek(cast_at + 1) else {
+            panic!("format {version} should stop at Flame Wave");
+        };
+        assert_eq!(index, cast_at);
+        assert!(
+            message.contains(&format!("version {TARGET_SWEEP_DAMAGE_FORMAT_VERSION}")),
+            "{message}"
+        );
+    }
 }

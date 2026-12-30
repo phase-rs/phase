@@ -760,8 +760,14 @@ pub(crate) fn residual_effects_at_x_zero(
     effects: &[&Effect],
 ) -> ResidualVerdict {
     let mut verdict = ResidualVerdict::TrivialAtXZero;
-    for (_, _, triviality) in classify_effects(stack, ai_player, source_id, ability, effects, None)
+    for (effect, _, triviality) in
+        classify_effects(stack, ai_player, source_id, ability, effects, None)
     {
+        // CR 115.1: a `TargetOnly` only declares the target that a later instruction acts on
+        // (Bonfire of the Damned), so it adds nothing of its own.
+        if matches!(effect, Effect::TargetOnly { .. }) {
+            continue;
+        }
         match triviality {
             EffectTriviality::Trivial => {}
             EffectTriviality::Unmodeled => return ResidualVerdict::Unknown,

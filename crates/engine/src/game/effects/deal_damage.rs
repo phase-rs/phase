@@ -1548,7 +1548,9 @@ pub(super) fn bound_stack_damage_source(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<DamageContextSnapshot> {
-    let Effect::DealDamage { damage_source, .. } = &ability.effect else {
+    let (Effect::DealDamage { damage_source, .. } | Effect::DamageAll { damage_source, .. }) =
+        &ability.effect
+    else {
         return None;
     };
     let context = match damage_source {
@@ -7905,7 +7907,8 @@ pub(super) fn pending_damage_shares(
     ability: &ResolvedAbility,
     recipients: &[TargetRef],
 ) -> Vec<(TargetRef, u32)> {
-    let Effect::DealDamage { amount, .. } = &ability.effect else {
+    let (Effect::DealDamage { amount, .. } | Effect::DamageAll { amount, .. }) = &ability.effect
+    else {
         return Vec::new();
     };
     if recipients.is_empty() {
@@ -8844,28 +8847,49 @@ pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionSco
         .is_some_and(|source| source.has_deathtouch)
 }
 
-/// CR 120.2b: the objects that may deal a `DealDamage` node's damage: the one
-/// `resolve` binds for a single-source node, and every source target of a
-/// multi-source one. Shared with `stack_reach`, which proposes the node's
+/// CR 120.2b: the objects that may deal a `DealDamage` or `DamageAll` node's damage:
+/// the one its resolver binds for a single-source node, and every source target of
+/// a multi-source `DealDamage`. Shared with `stack_reach`, which proposes the node's
 /// damage events from them.
 pub(super) fn damage_sources(state: &GameState, ability: &ResolvedAbility) -> Vec<ObjectId> {
-    let Effect::DealDamage {
-        damage_source,
-        target: target_filter,
-        ..
-    } = &ability.effect
-    else {
-        return Vec::new();
+    let damage_source = match &ability.effect {
+        Effect::DealDamage {
+            damage_source: Some(DamageSource::EachTarget),
+            target,
+            ..
+        } => {
+            return each_target_damage_split(state, ability, target)
+                .map(|(_, sources)| sources)
+                .unwrap_or_default();
+        }
+        Effect::DealDamage { damage_source, .. } | Effect::DamageAll { damage_source, .. } => {
+            damage_source
+        }
+        _ => return Vec::new(),
     };
-    if matches!(damage_source, Some(DamageSource::EachTarget)) {
-        return each_target_damage_split(state, ability, target_filter)
-            .map(|(_, sources)| sources)
-            .unwrap_or_default();
-    }
     single_damage_source(state, ability, *damage_source)
         .map(|ctx| ctx.source_id)
         .into_iter()
         .collect()
+}
+
+/// CR 608.2f: everything a `DamageAll` node deals damage to in its one event, as
+/// `resolve_all` collects it. Shared with `stack_reach`.
+pub(super) fn mass_damage_recipients(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Vec<TargetRef> {
+    collect_all_damage(state, ability)
+        .ok()
+        .flatten()
+        .map(|collected| {
+            collected
+                .recipient_amounts
+                .into_iter()
+                .map(|(target, _)| target)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// CR 120.3: the recipients of a `DealDamage` node. Shared by `resolve` and
