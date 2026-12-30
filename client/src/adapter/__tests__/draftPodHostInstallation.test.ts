@@ -2021,11 +2021,13 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       await pod.dispose({ preserveSession: true });
     });
 
-    it("reports a start's own failure when the host closed while the start was saving", async () => {
+    it.each([
+      ["closed", (pod: DraftPodHostAdapter) => { void internalHost(pod).dispose(); }],
+      ["lost the engine to another draft", () => takeEngine()],
+    ] as const)("reports a start's own failure when the host %s while the start was saving", async (_end, end) => {
       const pod = await openPod("start-closed", "STRT3");
-      const host = internalHost(pod);
       idbState.setHook = async () => {
-        void host.dispose();
+        await end(pod);
         throw new Error("disk full");
       };
       await expect(pod.startDraft()).rejects.toThrow("disk full");
@@ -2065,13 +2067,15 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
     );
   });
 
-  it("does not write a pod's record back when the pod ends while its replacement captures it", async () => {
+  it.each(["lobby", "drafting"] as const)("does not write a %s pod's record back when the pod ends while its replacement captures it", async (phase) => {
     const pod = await openPod("ended-capture", "ENDC2");
-    await pod.startDraft();
+    if (phase === "drafting") await pod.startDraft();
     failHostWrites("ended-capture");
-    await expect(pod.submitPick(["card-1"])).rejects.toThrow("disk full");
+    if (phase === "drafting") await expect(pod.submitPick(["card-1"])).rejects.toThrow("disk full");
+    else pod.kickPlayer(1);
+    await expect(pod.getHostView()).rejects.toThrow("disk full");
 
-    // The pick is still unsaved, so the replacement's capture saves it first.
+    // That change is still unsaved, so the replacement's capture saves it first.
     const saveEntered = deferred();
     const saveGate = deferred();
     const writes: string[] = [];
@@ -2098,7 +2102,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
     saveGate.resolve();
 
     await ended;
-    await replacement;
+    const outcome = await replacement;
     idbState.setHook = null;
     idbState.delHook = null;
     // Reach guard: the end deleted the record behind the capture's save.
@@ -2107,6 +2111,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       "delete phase-draft-host:ended-capture",
     ]);
     expect(storedPod("ended-capture")).toBeUndefined();
+    expect(outcome).toContain("Draft host is not quiesced for capture");
   });
 
   it("does not write a pod's record back when the pod ends while its replacement exports it", async () => {
@@ -2118,16 +2123,17 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       return fallback();
     };
 
-    await new DraftPodHostAdapter().initialize(
+    const outcome = await new DraftPodHostAdapter().initialize(
       makeConfig({ persistenceId: "export-next", preferredRoomCode: "ENDE3" }),
       makeInstallation({ predecessor: pod, persistenceId: "export-next" }).installation,
-    ).then(() => undefined, () => undefined);
+    ).then(() => "installed", (error: unknown) => String(error));
 
     wasmState.exportHook = null;
     // Reach guard: the capture's own export ended the pod.
     expect(ended).toBeDefined();
     await ended;
     expect(storedPod("ended-export")).toBeUndefined();
+    expect(outcome).toContain("Draft host is not quiesced for capture");
   });
 
   it("saves a pick left unsaved by a failed capture once the pod resumes", async () => {
