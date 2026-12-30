@@ -1164,10 +1164,22 @@ fn vm10_role_reversal_same_controller_pair_is_legal_and_no_ops() {
     choose(&mut runner, p0_a);
     assert_offers(&runner, 1, &[p0_b], false);
     choose(&mut runner, p0_b);
+    let spell_entry = runner.state().stack[0].id;
     let events = resolve_stack_collecting_events(&mut runner);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            GameEvent::StackResolved {
+                object_id,
+                outcome: StackResolutionOutcome::Resolved,
+            } if *object_id == spell_entry
+        )),
+        "CR 701.12b: Role Reversal must resolve as a no-op, not fizzle; events={events:?}"
+    );
     assert_eq!(controller_changed_count(&events), 0);
     assert_eq!(controller_of(&runner, p0_a), P0);
     assert_eq!(controller_of(&runner, p0_b), P0);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
 }
 
 /// VM-11 (CR 701.12b): After Role Reversal exchanges control of a creature and
