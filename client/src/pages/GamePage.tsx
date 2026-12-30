@@ -3373,13 +3373,14 @@ function MulliganPanel({
   );
 }
 
-/** Decorative fade and chevron over a card row edge: no pointer events, no focus stop. */
+/** Decorative fade and chevron over a card row edge: no pointer events, no focus stop.
+ *  Kept below the selected (z-40) and hovered (z-50) cards so the selection badge stays clear. */
 function RowEdgeHint({ side }: { side: "left" | "right" }) {
   return (
     <div
       aria-hidden="true"
       data-card-row-edge={side}
-      className={`pointer-events-none absolute inset-y-0 z-[60] hidden w-10 items-center touch-phone:flex ${
+      className={`pointer-events-none absolute inset-y-0 z-30 hidden w-10 items-center touch-phone:flex ${
         side === "left"
           ? "left-0 justify-start bg-gradient-to-r from-[#0b1020] to-transparent pl-1"
           : "right-0 justify-end bg-gradient-to-l from-[#0b1020] to-transparent pr-1"

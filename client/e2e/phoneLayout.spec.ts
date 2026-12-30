@@ -776,6 +776,74 @@ test.describe("phone 1024x600", () => {
       bottom: expect.closeTo(0, 0),
     });
   });
+
+  test("the selected bottom card's order badge stays above the active left edge cue", async ({ page }) => {
+    await openScene(page, "bottom", 2);
+    const picked = page.locator("button:has(.mulligan-card-bottom)").first();
+    await picked.tap();
+    await expect(picked).toHaveClass(/ring-cyan-300/);
+    await expect(page.locator("button.ring-cyan-300:has(.mulligan-card-bottom)")).toHaveCount(1);
+    // One selected card has no separate order strip, so the card badge is the selection indicator.
+    await expect(page.getByRole("region", { name: "Placement order" })).toHaveCount(0);
+    const badge = picked.locator("xpath=./span");
+    await expect(badge).toHaveText("1");
+
+    const scrolled = await picked.evaluate((button) => {
+      const badge = button.querySelector(":scope > span") as HTMLElement;
+      const scroller = button.parentElement!.parentElement!;
+      const strip = scroller.getBoundingClientRect();
+      // Put the badge wholly inside the scroll viewport, in the left cue's 40px strip.
+      scroller.scrollLeft += badge.getBoundingClientRect().left - (strip.left + 4);
+      return { overflow: scroller.scrollWidth - scroller.clientWidth, scrollLeft: scroller.scrollLeft };
+    });
+    expect(scrolled.overflow).toBeGreaterThan(0);
+    expect(scrolled.scrollLeft).toBeGreaterThan(0);
+    const leftHint = page.locator('[data-card-row-edge="left"]');
+    await expect(leftHint).toBeVisible();
+
+    const reading = await page.evaluate(() => {
+      const button = document.querySelector("button.ring-cyan-300:has(.mulligan-card-bottom)") as HTMLElement;
+      const badge = button.querySelector(":scope > span") as HTMLElement;
+      const hint = document.querySelector('[data-card-row-edge="left"]') as HTMLElement;
+      const scroller = button.parentElement!.parentElement!;
+      const badgeBox = badge.getBoundingClientRect();
+      const hintBox = hint.getBoundingClientRect();
+      const viewport = scroller.getBoundingClientRect();
+      // Both decorations ignore the pointer; make them hit-testable so elementFromPoint reports which paints on top.
+      const [badgePointer, hintPointer] = [badge.style.pointerEvents, hint.style.pointerEvents];
+      badge.style.pointerEvents = "auto";
+      hint.style.pointerEvents = "auto";
+      const hit = document.elementFromPoint(badgeBox.left + badgeBox.width / 2, badgeBox.top + badgeBox.height / 2);
+      badge.style.pointerEvents = badgePointer;
+      hint.style.pointerEvents = hintPointer;
+      return {
+        badgeInsideViewport: badgeBox.left >= viewport.left && badgeBox.right <= viewport.right
+          && badgeBox.top >= viewport.top && badgeBox.bottom <= viewport.bottom,
+        badgeInsideCue: badgeBox.left >= hintBox.left && badgeBox.right <= hintBox.right
+          && badgeBox.top >= hintBox.top && badgeBox.bottom <= hintBox.bottom,
+        badgeOnTop: hit === badge || badge.contains(hit),
+      };
+    });
+    expect(reading).toEqual({ badgeInsideViewport: true, badgeInsideCue: true, badgeOnTop: true });
+  });
+});
+
+test.describe("not a phone: mouse 1024x600", () => {
+  test.use({ viewport: { width: 1024, height: 600 }, hasTouch: false, isMobile: false, deviceScaleFactor: 1 });
+
+  test("the bottom-card row overflows without a phone edge cue", async ({ page }) => {
+    await openScene(page, "bottom", 2);
+    const cards = page.locator("button:has(.mulligan-card-bottom)");
+    await expect(cards).toHaveCount(7);
+    const overflow = await cards.first().evaluate((button) => {
+      const scroller = button.parentElement!.parentElement!;
+      return scroller.scrollWidth - scroller.clientWidth;
+    });
+    expect(overflow).toBeGreaterThan(0);
+    // The overflow is seen, but the cue stays hidden without a coarse pointer.
+    await expect(page.locator('[data-card-row-edge="right"]')).toHaveCount(1);
+    await expect(page.locator("[data-card-row-edge]:visible")).toHaveCount(0);
+  });
 });
 
 // Tablets and desktops keep what they have: the phone-only rules never apply to a screen over 700px each way.
