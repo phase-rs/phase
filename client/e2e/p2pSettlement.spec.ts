@@ -70,6 +70,13 @@ for (const { failure, result } of [
       await expect(dialog).toHaveAccessibleDescription(
         new RegExp(`^Could not restore saved game: Failed to deserialize GameState: invalid ability usage key: ${invalidAbilityKey}`),
       );
+      // It opens at its top, not scrolled down to the buttons.
+      const reason = dialog.locator("p");
+      await expect(dialog).toBeFocused();
+      expect(await dialog.evaluate((el) => el.scrollTop)).toBe(0);
+      await expect(dialog.getByRole("heading")).toBeInViewport({ ratio: 1 });
+      await expect(reason).toBeInViewport();
+      await page.keyboard.press("Tab");
       await expect(home).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(retry).toBeFocused();
@@ -77,10 +84,9 @@ for (const { failure, result } of [
       await page.mouse.click(4, 4);
       await expect(page).toHaveURL(gameUrl);
       await expect(dialog).toBeVisible();
+      await expect(retry).toBeFocused();
 
-      const reason = dialog.locator("p");
       await dialog.evaluate((el) => { el.scrollTop = 0; });
-      await expect(reason).toBeInViewport();
       await dialog.hover();
       await page.mouse.wheel(0, 1000);
       await expect.poll(() => dialog.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1);

@@ -61,7 +61,8 @@ export function ConfirmDialog({
       active={open}
       containerRef={dialogRef}
       ownerRef={overlayRef}
-      initialFocusRef={cancelRef}
+      // A dialog that must be read starts at its top; its message can be longer than a short screen.
+      initialFocusRef={dismissible ? cancelRef : dialogRef}
       returnFocusRef={returnFocusRef}
       onEscape={() => { if (dismissible) onCancel(); }}
     >
@@ -86,7 +87,10 @@ export function ConfirmDialog({
                     onClick={onCancel}
                     aria-label={t("actions.closeNamed", { name: title })}
                   />
-                ) : <div className="absolute inset-0 bg-black/68" />}
+                ) : (
+                  // A press here does nothing; keep it from taking focus out of the dialog.
+                  <div className="absolute inset-0 bg-black/68" onMouseDown={(event) => event.preventDefault()} />
+                )}
 
                 <motion.div
                   ref={dialogRef}
@@ -95,7 +99,7 @@ export function ConfirmDialog({
                   aria-labelledby={titleId}
                   aria-describedby={messageId}
                   tabIndex={-1}
-                  className={`relative z-10 w-full max-w-md rounded-[10px] border border-white/10 bg-[#0b1020] p-6 shadow-[0_18px_48px_rgba(0,0,0,0.48)] ${dismissible ? "overflow-hidden" : "max-h-full overflow-y-auto [overflow-wrap:anywhere]"}`}
+                  className={`relative z-10 w-full max-w-md rounded-[10px] border border-white/10 bg-[#0b1020] p-6 shadow-[0_18px_48px_rgba(0,0,0,0.48)] ${dismissible ? "overflow-hidden" : "max-h-full overflow-y-auto outline-none [overflow-wrap:anywhere]"}`}
                   initial={{ scale: 0.97, opacity: 0, y: 10 }}
                   animate={{ scale: 1, opacity: 1, y: 0 }}
                   exit={{ scale: 0.97, opacity: 0, y: 10 }}
@@ -107,7 +111,6 @@ export function ConfirmDialog({
                   </h2>
                   <p
                     id={messageId}
-                    tabIndex={dismissible ? undefined : 0}
                     className="mt-2 text-sm leading-relaxed text-slate-400"
                   >
                     {message}
