@@ -2893,6 +2893,9 @@ pub struct SpellContext {
     /// `targeting::triggering_spell`. `None` for a non-spell-cast trigger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triggering_spell: Option<ObjectIncarnationRef>,
+    /// CR 608.2k: The object named by the cast condition, even after retargeting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggering_spell_target: Option<ObjectIncarnationRef>,
     /// CR 602.2a + CR 607.1 + CR 613.1f: provenance of the activated ability this
     /// stack object came from on its source, bound at announcement
     /// (`casting::record_activation_announcement`). Never set for triggered
@@ -6298,6 +6301,7 @@ impl ResolvedAbility {
             .iter_mut()
             .chain(self.target_pins.iter_mut().flatten())
             .chain(self.context.delayed_watch_incarnation.iter_mut())
+            .chain(self.context.triggering_spell_target.iter_mut())
             .chain(self.force_block_attacker.iter_mut())
             .chain(self.context.granting_object.iter_mut())
             .chain(
