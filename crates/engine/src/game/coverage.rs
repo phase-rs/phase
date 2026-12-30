@@ -13740,8 +13740,9 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::SourceIsAttacking => ("SourceIsAttacking", Handled),
         StaticCondition::SourceIsBlocking => ("SourceIsBlocking", Handled),
         StaticCondition::SourceIsBlocked => ("SourceIsBlocked", Handled),
-        // CR 726.1: Controller binds at every mode; RecipientController binds
-        // at CantUntap (CR 502.3 + CR 303.4m). A mode that cannot bind this
+        // CR 725.1: Controller binds at every mode; RecipientController binds
+        // at CantUntap (CR 502.3 + CR 303.4m) and BlockRestriction (CR 509.1b,
+        // the blocker's controller). A mode that cannot bind this
         // subject is replaced by `gate_static_condition`'s gap marker before
         // reaching coverage, and export integrity checks that gate again.
         StaticCondition::IsMonarch {
@@ -31134,6 +31135,11 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     fn monarch_scope_handled_set_matches_its_justifying_mode() {
         use crate::types::statics::StaticMode;
 
+        let block_restriction = || StaticMode::BlockRestriction {
+            filter: TargetFilter::Not {
+                filter: Box::new(TargetFilter::SelfRef),
+            },
+        };
         for scope in [PlayerScope::Controller, PlayerScope::RecipientController] {
             assert_eq!(
                 static_condition_feature(&StaticCondition::IsMonarch {
@@ -31142,9 +31148,13 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 .1,
                 FeatureSupport::Handled,
             );
-            let mode = StaticMode::CantUntap;
-            assert!(mode.binds_designation_scope(&scope));
+            for mode in [StaticMode::CantUntap, block_restriction()] {
+                assert!(mode.binds_designation_scope(&scope), "{mode:?} {scope:?}");
+            }
         }
+        // Reach guard: CantAttack binds a designation at all, but no recipient.
+        assert!(StaticMode::CantAttack.binds_designation_scope(&PlayerScope::Controller));
+        assert!(!StaticMode::CantAttack.binds_designation_scope(&PlayerScope::RecipientController));
         for scope in [
             PlayerScope::ScopedPlayer,
             PlayerScope::DefendingPlayer {
@@ -31165,7 +31175,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 .1,
                 FeatureSupport::Unhandled,
             );
-            assert!(!StaticMode::CantUntap.binds_designation_scope(&scope));
+            for mode in [StaticMode::CantUntap, block_restriction()] {
+                assert!(!mode.binds_designation_scope(&scope), "{mode:?} {scope:?}");
+            }
         }
     }
 

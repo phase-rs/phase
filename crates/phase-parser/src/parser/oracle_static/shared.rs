@@ -6535,7 +6535,8 @@ fn parse_static_controller_suffix(input: &str) -> OracleResult<'_, ControllerRef
                 nom_target::ControllerTense::Present,
             ) => admits_static_subject_controller(&controller, phrase.form).then_some(controller),
             (nom_target::ControllerSubject::Direct(_), nom_target::ControllerTense::Past)
-            | (nom_target::ControllerSubject::Anaphoric(_), _) => None,
+            | (nom_target::ControllerSubject::Anaphoric(_), _)
+            | (nom_target::ControllerSubject::Designation(_), _) => None,
         }
     })
     .parse(input)

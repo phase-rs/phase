@@ -725,7 +725,7 @@ fn parse_quantity_controller_suffix(input: &str) -> OracleResult<'_, ControllerR
                     admits_quantity_controller(&controller, phrase.form).then_some(controller)
                 }
                 (ControllerSubject::Direct(_), ControllerTense::Past)
-                | (ControllerSubject::Anaphoric(_), _) => None,
+                | (ControllerSubject::Anaphoric(_) | ControllerSubject::Designation(_), _) => None,
             }
         }),
     )
@@ -775,7 +775,9 @@ fn controller_you_or_they<'a>(
             (ControllerSubject::Anaphoric(PlayerAnaphor::They), ControllerTense::Present) => {
                 bind_controller_phrase(&phrase, antecedents)
             }
-            (ControllerSubject::Direct(_), _) | (ControllerSubject::Anaphoric(_), _) => None,
+            (ControllerSubject::Direct(_), _)
+            | (ControllerSubject::Anaphoric(_), _)
+            | (ControllerSubject::Designation(_), _) => None,
         }
     })
     .parse(input)

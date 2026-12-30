@@ -1588,6 +1588,12 @@ fn chaos_mutation_census_row_is_retired() {
     assert_released_census_row_retired("chaos mutation", MisparseClass::WrongZone);
 }
 
+/// Runtime witnesses live in `azure_fleet_admiral_monarch_blockers.rs`.
+#[test]
+fn azure_fleet_admiral_census_row_is_retired() {
+    assert_released_census_row_retired("azure fleet admiral", MisparseClass::DroppedQualifier);
+}
+
 /// Runtime witnesses live in `census_release_counter_cards.rs`.
 #[test]
 fn counter_card_census_rows_are_retired() {

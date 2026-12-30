@@ -19529,14 +19529,18 @@ impl StaticMode {
 
     /// Which designation subject this mode's enforcement point can bind.
     /// Controller is supplied by every source (CR 109.5). CantUntap supplies
-    /// the affected permanent (CR 502.3 + CR 303.4m + CR 611.3a); attack
+    /// the affected permanent (CR 502.3 + CR 303.4m + CR 611.3a);
+    /// BlockRestriction supplies the blocking creature (CR 509.1b); attack
     /// declaration can supply a defender (CR 508.1c + CR 508.5), but no
     /// designation resolver binds it here yet. A new mode must be paired with
     /// a printed card and an enforcement-path test before joining a row.
     pub fn binds_designation_scope(&self, scope: &PlayerScope) -> bool {
         match scope {
             PlayerScope::Controller => true,
-            PlayerScope::RecipientController => matches!(self, StaticMode::CantUntap),
+            PlayerScope::RecipientController => matches!(
+                self,
+                StaticMode::CantUntap | StaticMode::BlockRestriction { .. }
+            ),
             PlayerScope::DefendingPlayer { .. } => false,
             // Engine limitation, not CR-mandated: these scopes have no binding
             // authority in this static enforcement context.
@@ -19743,7 +19747,8 @@ pub enum StaticCondition {
     /// - [`PlayerScope::ScopedPlayer`] ← "that player is the monarch" (an
     ///   anaphor to the player named by the triggering event)
     /// - [`PlayerScope::RecipientController`] ← the enchanted creature's
-    ///   controller in an untap-step clause (CR 303.4m + CR 502.3)
+    ///   controller in an untap-step clause (CR 303.4m + CR 502.3), or the
+    ///   blocking creature's controller on a block restriction (CR 509.1b)
     /// - [`PlayerScope::DefendingPlayer`] (`AsDeclared` reading) ← the same anaphor once an attack
     ///   trigger's clause has bound it to the player the attack declared
     ///   (CR 508.7a; see
@@ -61411,9 +61416,10 @@ mod static_condition_traversal_tests {
         );
     }
 
-    /// Engine limitation, not CR-mandated. CR 726.1 designation leaves carry a
+    /// Engine limitation, not CR-mandated. CR 725.1 designation leaves carry a
     /// [`PlayerScope`]; `Controller` binds at every mode and
-    /// `RecipientController` binds at CantUntap (CR 502.3 + CR 303.4m).
+    /// `RecipientController` binds at CantUntap (CR 502.3 + CR 303.4m) and
+    /// BlockRestriction (CR 509.1b).
     #[test]
     fn static_condition_designation_anchor_view_recurses_to_full_depth() {
         let unbindable = nested_at_depth(StaticCondition::IsMonarch {

@@ -6,10 +6,13 @@ use super::support::*;
 use crate::parser::oracle_ir::ast::AnaphorNumber;
 use crate::parser::oracle_nom::defender_exception;
 use crate::parser::oracle_nom::defender_exception::DefenderExceptionSegment;
-use crate::parser::oracle_nom::target::{controller_phrase_among_mixed_case, ControllerPhrase};
+use crate::parser::oracle_nom::target::{
+    controller_phrase_among_mixed_case, ControllerPhrase, ControllerSubject, ControllerTense,
+};
 use crate::parser::oracle_target::scope_target_spell_phrase;
 #[allow(unused_imports)]
-use crate::types::ability::{AttachmentReferent, DamageAssignmentBasis};
+use crate::types::ability::{AttachmentReferent, DamageAssignmentBasis, Designation, PlayerScope};
+use nom::combinator::map_opt;
 
 /// CR 509.1b / CR 702.111b: "<N> or more creatures" minimum-blocker phrase.
 /// Composed from `parse_number` + `tag(" or more creatures")`.
@@ -2534,6 +2537,50 @@ pub(crate) fn parse_attached_creature_assign_damage_as_though_unblocked(
     )
 }
 
+/// CR 509.1b + CR 725.1: "<subject> can't be blocked by <blockers> the monarch
+/// controls" restricts the blockers: each of <blockers> whose controller holds
+/// the designation can block only creatures other than the subject. The
+/// designation is a condition on the BLOCKER's controller, read as blocks are
+/// declared. CR 725.5: while no player is the monarch the condition fails and
+/// nothing is restricted.
+///
+/// `clause` is the lowercased predicate without its terminal period. `None` for
+/// any other "can't be blocked by" phrase, which `cant_be_blocked_mode` reads.
+fn parse_cant_be_blocked_by_designated_players_creatures(
+    clause: &str,
+    subject: &TargetFilter,
+    description: &str,
+) -> Option<StaticDefinition> {
+    let clause = clause.replace('\u{2019}', "'");
+    let blockers = nom_tag_lower(&clause, &clause, "can't be blocked by ")?;
+    let BlockFilterPhrase::Filter { filter, tail } = parse_block_filter_phrase(blockers) else {
+        return None;
+    };
+    let (_, designation) =
+        all_consuming(map_opt(
+            nom_target::parse_controller_phrase,
+            |phrase| match (phrase.subject, phrase.tense) {
+                (ControllerSubject::Designation(designation), ControllerTense::Present) => {
+                    Some(designation)
+                }
+                (ControllerSubject::Designation(_), ControllerTense::Past)
+                | (ControllerSubject::Direct(_) | ControllerSubject::Anaphoric(_), _) => None,
+            },
+        ))
+        .parse(tail.trim_start())
+        .ok()?;
+    let condition = match designation {
+        Designation::Monarch => StaticCondition::IsMonarch {
+            player: PlayerScope::RecipientController,
+        },
+    };
+    let mut def = StaticDefinition::new(super::cant_block_object_mode(subject.clone()))
+        .affected(filter)
+        .description(description.to_string());
+    attach_gated_condition(&mut def, condition, &clause);
+    Some(def)
+}
+
 pub(crate) fn parse_subject_rule_static(text: &str) -> Option<StaticDefinition> {
     let lower = text.to_lowercase();
     let tp = TextPair::new(text, &lower);
@@ -2573,6 +2620,12 @@ pub(crate) fn parse_subject_rule_static(text: &str) -> Option<StaticDefinition> 
     // `strip_rule_static_subject` already matched the bare evasion marker.
     if !nom_primitives::scan_contains(&pred_lower, "except by") {
         let clause = pred_lower.trim().trim_end_matches('.');
+        // Before `cant_be_blocked_mode`, which drops the controller phrase.
+        if let Some(def) =
+            parse_cant_be_blocked_by_designated_players_creatures(clause, &affected, text)
+        {
+            return Some(def);
+        }
         if let Some((mode, condition)) = cant_be_blocked_mode(clause) {
             let mut def = StaticDefinition::new(mode)
                 .affected(affected.clone())
