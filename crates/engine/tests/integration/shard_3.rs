@@ -367,6 +367,7 @@ mod gifts_ungiven_duplicate_candidates_8135;
 mod ginger_queen_of_sweets;
 mod gix_yawgmoth_praetor_play_cast_6963;
 mod glen_elendras_answer_counter_all_conjunction;
+mod glittering_wish_multicolored;
 mod gluntch_choose_player_chain;
 mod goad_badge_defender_gated_anchor;
 mod goblin_charbelcher;

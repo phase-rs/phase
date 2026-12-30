@@ -5383,7 +5383,16 @@ fn parse_search_outside_game_ast(
 
     let (_, (filter_text, count, up_to, destination, source_pool, reveal, selection_constraint)) =
         parse_clause(lower).ok()?;
-    let filter = super::search::parse_search_filter(filter_text, ctx);
+    // A quality is read together with its noun: alone, "multicolored" would be
+    // taken for a subtype.
+    let filter = if filter_text.is_empty() {
+        TargetFilter::Any
+    } else {
+        super::search::parse_search_filter(
+            &super::choose_filter_search_text(filter_text.trim_end()),
+            ctx,
+        )
+    };
     Some(SearchCreationImperativeAst::SearchOutsideGame {
         filter,
         count,
@@ -25207,6 +25216,37 @@ mod tests {
                 assert_eq!(destination, Zone::Hand);
             }
             other => panic!("expected SearchOutsideGame, got {other:?}"),
+        }
+    }
+
+    /// CR 105.2b: Glittering Wish and Wizened Arbiter name a color quality, not a
+    /// subtype.
+    #[test]
+    fn parse_outside_game_color_qualities() {
+        for (text, quality) in [
+            (
+                "You may reveal a multicolored card you own from outside the game and put it into your hand. Exile ~.",
+                FilterProp::ColorCount {
+                    comparator: crate::types::ability::Comparator::GE,
+                    count: 2,
+                },
+            ),
+            (
+                "You may reveal a white card you own from outside the game. If you do, exchange that card with a card in your hand.",
+                FilterProp::HasColor {
+                    color: crate::types::mana::ManaColor::White,
+                },
+            ),
+        ] {
+            let ability = super::super::parse_effect_chain(text, AbilityKind::Spell);
+            let Effect::SearchOutsideGame { filter, .. } = &*ability.effect else {
+                panic!("{text}: {:?}", ability.effect);
+            };
+            assert_eq!(
+                *filter,
+                TargetFilter::Typed(TypedFilter::card().properties(vec![quality])),
+                "{text}"
+            );
         }
     }
 
