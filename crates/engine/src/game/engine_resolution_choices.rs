@@ -1972,21 +1972,45 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
         ..
     } = &state.waiting_for
     {
-        let chooser = *player;
-        if !super::players::is_alive(state, chooser) {
-            return Ok(DepartureSettlement::NotSettled);
-        }
+        let previous = *player;
         let departed = moved_by_departure(&events[departure_sweep]);
-        if !cards.iter().any(|id| departed.contains(id)) {
-            return Ok(DepartureSettlement::NotSettled);
-        }
+        let rebound = if super::players::is_alive(state, previous) {
+            if !cards.iter().any(|id| departed.contains(id)) {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            None
+        } else {
+            let Some(binding) = effects::rebind_private_hand_placement(state, previous) else {
+                return Ok(DepartureSettlement::NotSettled);
+            };
+            // CR 701.20e + CR 400.7: transfer the original look, including
+            // ineligible cards, but never an occurrence that has left the hand.
+            let mut hand = std::mem::take(&mut state.private_look_ids);
+            hand.retain(|id| {
+                !departed.contains(id)
+                    && state
+                        .objects
+                        .get(id)
+                        .is_some_and(|obj| obj.zone == Zone::Hand)
+            });
+            effects::reveal_hand::publish_private_look(state, binding.0, &hand);
+            Some(binding)
+        };
         let empty = state.edit_waiting_for(|waiting| {
             let WaitingFor::RevealChoice {
-                cards, cardinality, ..
+                player,
+                cards,
+                cardinality,
+                library_arranger,
+                ..
             } = waiting
             else {
                 unreachable!("editing the active hand choice")
             };
+            if let Some((chooser, arranger)) = rebound {
+                *player = chooser;
+                *library_arranger = arranger;
+            }
             cards.retain(|id| !departed.contains(id));
             // CR 609.3: require only as many cards as remain.
             *cardinality = effects::reveal_hand::achievable_cardinality(*cardinality, cards.len());
@@ -2001,6 +2025,7 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
             frame.pending.chain.parent_target_missing_reason =
                 Some(ParentTargetMissingReason::RevealHandChoice);
         }
+        let chooser = rebound.map_or(previous, |(chooser, _)| chooser);
         return answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new());
     }
     let WaitingFor::ChooseFromZoneChoice {

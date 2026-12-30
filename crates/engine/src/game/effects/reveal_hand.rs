@@ -43,6 +43,28 @@ fn publish_whole_hand(state: &mut GameState, ability: &ResolvedAbility, hand: Ve
     super::stamp_member_observations(state, set);
 }
 
+/// CR 701.20e + CR 109.5: only the chooser's decision audience sees the hand.
+pub(crate) fn publish_private_look(state: &mut GameState, chooser: PlayerId, hand: &[ObjectId]) {
+    state.remember_card_identities(
+        crate::game::turn_control::decision_audience_for_player(state, chooser),
+        hand,
+    );
+    state.private_look_ids = hand.to_vec();
+    state.private_look_player = Some(chooser);
+}
+
+pub(super) fn controller_arranges_hand_pick(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::ParentTarget,
+            position: LibraryPosition::Top,
+            arranger: Some(TargetFilter::Controller),
+            ..
+        }
+    )
+}
+
 /// CR 701.20a / CR 701.20e: RevealHand — reveal or privately look at a target
 /// player's hand, then optionally let the caster choose a card.
 ///
@@ -349,13 +371,7 @@ pub fn resolve(
             card_names,
         });
     } else {
-        // CR 701.20e + CR 109.5: "Look at" privately shows the hand to the printed controller (the chooser) — inside a player-scope fan-out `controller` is the iterating player.
-        state.remember_card_identities(
-            crate::game::turn_control::decision_audience_for_player(state, chooser),
-            &hand,
-        );
-        state.private_look_ids = hand.clone();
-        state.private_look_player = Some(chooser);
+        publish_private_look(state, chooser, &hand);
     }
 
     if !needs_reveal_choice {
@@ -427,15 +443,10 @@ pub fn resolve(
     // CR 101.1 + CR 401.4 + CR 608.2c: an explicit controller arrangement
     // uses this choice's order when the next instruction puts the pick on top.
     let library_arranger = (!choice_optional
-        && matches!(
-            ability.sub_ability.as_ref().map(|sub| &sub.effect),
-            Some(Effect::PutAtLibraryPosition {
-                target: TargetFilter::ParentTarget,
-                position: LibraryPosition::Top,
-                arranger: Some(TargetFilter::Controller),
-                ..
-            })
-        ))
+        && ability
+            .sub_ability
+            .as_ref()
+            .is_some_and(|sub| controller_arranges_hand_pick(&sub.effect)))
     .then_some(chooser);
     state.set_waiting_for(WaitingFor::RevealChoice {
         player: chooser,

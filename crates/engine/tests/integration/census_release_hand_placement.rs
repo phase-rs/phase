@@ -2,16 +2,16 @@
 
 use crate::support::{assert_complete, shared_card_db};
 use engine::ai_support::AiDecisionContract;
-use engine::game::filter_state_for_viewer;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::types::ability::{EffectKind, ObjectSelectionCardinality, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -217,6 +217,268 @@ fn issued_selections(r: &GameRunner) -> Vec<Vec<ObjectId>> {
             cards
         })
         .collect()
+}
+
+const P2: PlayerId = PlayerId(2);
+
+fn assert_private_placement(events: &[GameEvent], spell: ObjectId) {
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::EffectResolved {
+        source_id, kind: EffectKind::PutAtLibraryPosition, ..
+    } if *source_id == spell))
+            .count(),
+        1
+    );
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::CardsRevealed { .. })));
+}
+
+fn assert_settled(r: &GameRunner, spell: ObjectId, caster_top: ObjectId) {
+    let state = r.state();
+    assert_complete(state);
+    assert!(state.stack.is_empty());
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.active_ability_continuation().is_none());
+    assert!(state.players[0].graveyard.contains(&spell));
+    assert!(state.players[0].library.iter().eq([&caster_top]));
+    assert!(state.private_look_ids.is_empty() && state.private_look_player.is_none());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+#[test]
+fn agonizing_memories_keeps_order_private_in_events_and_state() {
+    let (mut s, spell, tops) = table(AGONIZING);
+    let [a, b, c] = ["Swamp", "Murder", "Grizzly Bears"].map(|name| hand_card(&mut s, P1, name));
+    let mut paused = s.build();
+    cast(&mut paused, spell, P1, &[a, b, c], 2);
+    // CR 401.2 + CR 401.4: only the arranger may distinguish these outcomes.
+    let [first, second] = [[c, a], [a, c]].map(|order| {
+        let mut r = GameRunner::from_state(paused.state().clone());
+        let answer = r
+            .act(GameAction::SelectCards {
+                cards: order.to_vec(),
+            })
+            .unwrap();
+        assert_private_placement(&answer.events, spell);
+        assert_settled(&r, spell, tops[0]);
+        let state = r.state();
+        assert!(state.players[1]
+            .library
+            .iter()
+            .eq(order.iter().chain([&tops[1]])));
+        assert!(state.players[1].hand.iter().eq([&b]));
+        [P1, P2, PlayerId(u8::MAX)].map(|viewer| {
+            let events = filter_events_for_viewer(&answer.events, state, viewer);
+            assert_private_placement(&events, spell);
+            let moves: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(Zone::Hand),
+                        to: Zone::Library,
+                        ..
+                    } => Some(*object_id),
+                    _ => None,
+                })
+                .collect();
+            let view = filter_state_for_viewer(state, viewer);
+            assert_eq!(view.players[1].library.len(), 3);
+            for id in view.players[1].library.iter() {
+                assert_eq!(view.objects[id].name, "Hidden Card");
+            }
+            if viewer == P1 {
+                assert_eq!(moves.len(), 2);
+                assert!(moves.contains(&a) && moves.contains(&c));
+                assert_eq!(view.objects[&b].name, "Murder");
+            } else {
+                assert!(moves.is_empty());
+            }
+            (
+                serde_json::to_value(events).unwrap(),
+                serde_json::to_value(view).unwrap(),
+            )
+        })
+    });
+    for ((events, state), (other_events, other_state)) in first.into_iter().zip(second) {
+        assert_eq!(events, other_events);
+        assert_eq!(state, other_state);
+    }
+}
+
+fn assert_private_prompt(
+    r: &GameRunner,
+    spell: ObjectId,
+    chooser: PlayerId,
+    hand: &[ObjectId],
+    count: u32,
+) {
+    let state = r.state();
+    let WaitingFor::RevealChoice {
+        player,
+        cards,
+        optional: false,
+        cardinality: ObjectSelectionCardinality::Exactly { count: actual },
+        library_arranger,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("expected hand choice, got {:?}", state.waiting_for)
+    };
+    assert_eq!(*player, chooser);
+    assert_eq!(*actual, count);
+    assert_eq!(cards, hand);
+    assert_eq!(*library_arranger, (count == 2).then_some(chooser));
+    assert_eq!(state.waiting_for.reveal_choice_is_ordered(), count == 2);
+    assert!(!state.waiting_for.is_forced_one_option_choice());
+    assert_eq!(state.objects[&spell].controller, chooser);
+    let chain = &state.active_ability_continuation().unwrap().chain;
+    assert_eq!(chain.source_id, spell);
+    assert_eq!(chain.controller, chooser);
+    assert_eq!(state.private_look_player, Some(chooser));
+    assert_eq!(state.private_look_ids, hand);
+    let view = filter_state_for_viewer(state, chooser);
+    assert!(matches!(&view.waiting_for, WaitingFor::RevealChoice { cards, .. } if cards == hand));
+    let other = filter_state_for_viewer(state, if chooser == P1 { P0 } else { P2 });
+    assert!(
+        matches!(&other.waiting_for, WaitingFor::RevealChoice { cards, .. } if cards.is_empty())
+    );
+    for id in hand {
+        assert_eq!(view.objects[id].name, state.objects[id].name);
+        if chooser == P1 {
+            assert_eq!(other.objects[id].name, "Hidden Card");
+        }
+    }
+}
+
+fn commandeer_memories(mut s: GameScenario, spell: ObjectId, target: PlayerId) -> GameRunner {
+    const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)";
+    let commandeer = s
+        .add_spell_to_hand_from_oracle(P1, "Commandeer", true, COMMANDEER)
+        .with_mana_cost(parse_mtgjson_mana_cost("{5}{U}{U}"))
+        .id();
+    for _ in 0..7 {
+        s.add_basic_land(P1, ManaColor::Blue);
+    }
+    let mut r = s.build();
+    r.cast(spell).target_player(target).commit();
+    r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    r.cast(commandeer).target_object(spell).commit();
+    let mut declined = false;
+    for _ in 0..12 {
+        let action = match r.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice {
+                player: P1,
+                source_id,
+                ..
+            } if source_id == commandeer && !declined => {
+                declined = true;
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            WaitingFor::RevealChoice { player: P1, .. } => break,
+            ref other => panic!("unexpected prompt: {other:?}"),
+        };
+        let result = r.act(action).unwrap();
+        assert!(!result
+            .events
+            .iter()
+            .any(|e| matches!(e, GameEvent::CardsRevealed { .. })));
+    }
+    assert!(declined);
+    r
+}
+
+fn chooser_concedes(card: (&str, &str, &str), count: u32, names: &[&str]) {
+    let (mut s, spell, tops) = table(card);
+    let top = s.add_land_to_library_top(P2, "Plains").id();
+    let hand: Vec<_> = names
+        .iter()
+        .map(|name| hand_card(&mut s, P2, name))
+        .collect();
+    let mut r = commandeer_memories(s, spell, P2);
+    assert_private_prompt(&r, spell, P1, &hand, count);
+    // CR 800.4a + CR 608.2c: control reverts while the spell is still resolving.
+    let departure = r.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert_private_prompt(&r, spell, P0, &hand, count);
+    assert!(!departure
+        .events
+        .iter()
+        .any(|e| matches!(e, GameEvent::CardsRevealed { .. })));
+    let chosen = if count == 2 {
+        let issued = issued_selections(&r);
+        assert!(issued.contains(&vec![hand[0], hand[1]]));
+        assert!(issued.contains(&vec![hand[1], hand[0]]));
+        vec![hand[1], hand[0]]
+    } else {
+        vec![hand[1]]
+    };
+    let answer = r
+        .act(GameAction::SelectCards {
+            cards: chosen.clone(),
+        })
+        .unwrap();
+    assert_private_placement(&answer.events, spell);
+    assert_settled(&r, spell, tops[0]);
+    let state = r.state();
+    assert!(state.players[2]
+        .library
+        .iter()
+        .eq(chosen.iter().chain([&top])));
+    let retained: Vec<_> = hand.iter().filter(|id| !chosen.contains(id)).collect();
+    assert!(state.players[2].hand.iter().eq(retained.iter().copied()));
+    let after = filter_state_for_viewer(state, P0);
+    for id in retained {
+        assert_eq!(after.objects[id].name, state.objects[id].name);
+    }
+}
+
+#[test]
+fn agonizing_memories_reissues_order_when_chooser_concedes() {
+    chooser_concedes(AGONIZING, 2, &["Swamp", "Murder"]);
+    chooser_concedes(AGONIZING, 2, &["Swamp", "Murder", "Grizzly Bears"]);
+}
+
+#[test]
+fn painful_memories_reissues_private_look_when_chooser_concedes() {
+    chooser_concedes(PAINFUL, 1, &["Swamp", "Murder"]);
+}
+
+#[test]
+fn agonizing_memories_settles_when_chooser_and_target_concede_together() {
+    let (mut s, spell, tops) = table(AGONIZING);
+    let hand = ["Swamp", "Murder"].map(|name| hand_card(&mut s, P1, name));
+    let mut r = commandeer_memories(s, spell, P1);
+    assert_private_prompt(&r, spell, P1, &hand, 2);
+    // CR 609.3: control returns, but the whole target hand has left.
+    let result = r.act(GameAction::Concede { player_id: P1 }).unwrap();
+    for id in hand {
+        assert!(result
+            .events
+            .iter()
+            .any(|e| matches!(e, GameEvent::ZoneChanged {
+            object_id, from: Some(Zone::Hand), to: Zone::Exile, ..
+        } if *object_id == id)));
+        assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+    }
+    assert_private_placement(&result.events, spell);
+    assert!(!result
+        .events
+        .iter()
+        .any(|e| matches!(e, GameEvent::ZoneChanged {
+        object_id, to: Zone::Library, ..
+    } if hand.contains(object_id) || *object_id == spell)));
+    assert_settled(&r, spell, tops[0]);
 }
 
 #[test]
