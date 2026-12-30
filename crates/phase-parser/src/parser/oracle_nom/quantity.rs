@@ -135,7 +135,7 @@ pub fn parse_for_each_clause_ref_complete_deferred(input: &str) -> OracleResult<
 }
 
 /// CR 608.2k: Collapse an unbound deferred counter anaphor back to `Source`.
-/// Mirrors `oracle_quantity::settle_deferred_counter_anaphor_ref`; both exist so
+/// The context-free twin of `oracle_quantity::settle_deferred_counter_anaphor_ref`; both exist so
 /// each module settles at its own boundary rather than trusting its callers.
 pub(crate) fn settle_deferred_counter_anaphor_ref(qty: &mut QuantityRef) {
     if let QuantityRef::CountersOn { scope, .. } = qty {
@@ -5383,6 +5383,28 @@ pub(crate) fn parse_pronoun_characteristic_ref_with_scope(
         ),
     ))
     .parse(rest)
+}
+
+/// CR 122.1 + CR 608.2k: "the number of [kind] counters on it", counted on `scope`.
+/// `~` doesn't match, so it keeps naming the source.
+pub(crate) fn parse_number_of_counters_on_pronoun_with_scope(
+    input: &str,
+    scope: ObjectScope,
+) -> OracleResult<'_, QuantityRef> {
+    let (rest, counter_type) =
+        preceded(tag("the number of "), parse_counter_kind_word).parse(input)?;
+    let (rest, _) = preceded(
+        tag(" on "),
+        super::primitives::parse_object_recipient_pronoun,
+    )
+    .parse(rest)?;
+    Ok((
+        rest,
+        QuantityRef::CountersOn {
+            scope,
+            counter_type,
+        },
+    ))
 }
 
 /// CR 301.5f + CR 303.4m + CR 208.1: Parse "equipped creature's power/toughness"

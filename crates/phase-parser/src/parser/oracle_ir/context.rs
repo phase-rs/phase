@@ -151,8 +151,8 @@ pub(crate) struct PlayerAntecedents {
     pub relative_opponent: Option<RelativeOpponent>,
     /// The referent of "its controller" / "their controller".
     pub object_controller: Option<ControllerRef>,
-    /// CR 608.2k + CR 608.2c: the object a possessive-pronoun characteristic
-    /// ("its power") in a where-X definition names — the characteristic twin of
+    /// CR 608.2k + CR 608.2c: the object a pronoun names in a where-X or for-each
+    /// count ("its power", "counters on it") — the characteristic twin of
     /// `object_controller`; `None` keeps the `Source` default.
     pub characteristic_pronoun_owner: Option<ObjectScope>,
 }
@@ -1764,7 +1764,7 @@ pub struct ParseContext {
     /// Whether earlier instructions in this trigger body declared an object target.
     pub prior_trigger_body_object_target: PriorTriggerBodyTargets,
     /// CR 608.2k: the owner a possessive PRONOUN ("its"/"his"/"her"/"their")
-    /// characteristic binds to while this context is active. Set ONLY by
+    /// characteristic, or "counters on it", binds to while this context is active. Set ONLY by
     /// quantity interpreters parsing a clause whose subject position is known:
     /// the explicit owner of `parse_where_x_quantity_expression_with_owner`
     /// (boon-granted "it"/"that" perpetual tails, where the pronoun names the
@@ -1773,7 +1773,7 @@ pub struct ParseContext {
     /// trigger body whose "it" names the trigger event's object). `None` (the
     /// default every other caller carries) preserves the long-standing `Source`
     /// binding. Explicit self-references ("~'s",
-    /// "this creature's") NEVER consult this field — only the four genuinely
+    /// "this creature's") NEVER consult this field — only the genuinely
     /// anaphoric pronoun surfaces do.
     pub characteristic_pronoun_owner: Option<ObjectScope>,
 }

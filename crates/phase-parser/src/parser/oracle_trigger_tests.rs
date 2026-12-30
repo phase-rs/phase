@@ -3804,6 +3804,134 @@ fn intervening_if_fewer_than_four_plus1_ayara() {
     assert_fewer_than_put_counter(&def, CounterType::Plus1Plus1, TargetFilter::SelfRef);
 }
 
+/// Each `PutCounter` recipient and each `CountersOn` count in `execute`'s chain, in order.
+#[allow(clippy::type_complexity)]
+fn counter_recipients_and_counts(
+    execute: &AbilityDefinition,
+) -> (Vec<TargetFilter>, Vec<(ObjectScope, Option<CounterType>)>) {
+    let mut recipients = Vec::new();
+    let mut counts = Vec::new();
+    let mut link = Some(execute);
+    while let Some(ability) = link {
+        if let Effect::PutCounter { target, .. } = ability.effect.as_ref() {
+            recipients.push(target.clone());
+        }
+        let count = match ability.effect.as_ref() {
+            Effect::PutCounter { count, .. }
+            | Effect::Draw { count, .. }
+            | Effect::Surveil { count, .. }
+            | Effect::Token { count, .. } => Some(count),
+            _ => None,
+        };
+        if let Some(QuantityExpr::Ref {
+            qty:
+                QuantityRef::CountersOn {
+                    scope,
+                    counter_type,
+                },
+        }) = count
+        {
+            counts.push((*scope, counter_type.clone()));
+        }
+        link = ability.sub_ability.as_deref();
+    }
+    (recipients, counts)
+}
+
+/// SHAPE. CR 608.2k: "counters on it" are on the object the trigger is about, unless the text
+/// has just named the source. Lines are the cards' Oracle text without ability words.
+#[test]
+fn pronoun_counters_read_the_object_the_trigger_is_about() {
+    let golem = parse_trigger_line(
+        "Whenever a creature you control enters, if it has one or more oil counters on it, put an oil counter on it.",
+        "Ichorplate Golem",
+    );
+    assert_eq!(
+        golem.condition,
+        Some(TriggerCondition::ZoneChangeObjectMatchesFilter {
+            origin: None,
+            destination: Zone::Battlefield,
+            filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                FilterProp::Counters {
+                    counters: CounterMatch::OfType(CounterType::Generic("oil".to_string())),
+                    comparator: Comparator::GE,
+                    count: QuantityExpr::Fixed { value: 1 },
+                }
+            ])),
+        })
+    );
+    assert_fewer_than_put_counter(
+        &golem,
+        CounterType::Generic("oil".to_string()),
+        TargetFilter::TriggeringSource,
+    );
+
+    let event = ObjectScope::EventSource;
+    let source = ObjectScope::Source;
+    let voyage = CounterType::Generic("voyage".to_string());
+    let rally = CounterType::Generic("rally".to_string());
+    for (card, line, recipients, count) in [
+        (
+            "Spider-Man Noir",
+            "Whenever a creature you control attacks alone, put a +1/+1 counter on it. Then surveil X, where X is the number of counters on it.",
+            vec![TargetFilter::TriggeringSource],
+            (event, None),
+        ),
+        (
+            "Cleopatra, Exiled Pharaoh",
+            "Whenever a legendary creature with counters on it dies, draw a card for each counter on it. You lose 2 life.",
+            vec![],
+            (event, None),
+        ),
+        (
+            "The Ooze",
+            "Whenever a creature you control with a +1/+1 counter on it leaves the battlefield, create a Mutagen token for each +1/+1 counter on it.",
+            vec![],
+            (event, Some(CounterType::Plus1Plus1)),
+        ),
+        // The trigger that Cosima gains.
+        (
+            "Cosima, God of the Voyage",
+            "Whenever a land you control enters, if Cosima is exiled, you may put a voyage counter on it. If you don't, return Cosima to the battlefield with X +1/+1 counters on it and draw X cards, where X is the number of voyage counters on it.",
+            vec![TargetFilter::SelfRef],
+            (source, Some(voyage)),
+        ),
+        (
+            "Aligned Heart",
+            "Whenever you cast your second spell each turn, put a rally counter on this enchantment. Then create a 1/1 white Monk creature token with prowess for each rally counter on it.",
+            vec![TargetFilter::SelfRef],
+            (source, Some(rally)),
+        ),
+    ] {
+        let def = parse_trigger_line(line, card);
+        let execute = def.execute.as_deref().expect(card);
+        assert_no_unimplemented(execute);
+        assert_eq!(
+            counter_recipients_and_counts(execute),
+            (recipients, vec![count]),
+            "{card}"
+        );
+    }
+
+    // CR 608.2c: one instruction names the source and then counts "on it". The Serra Angel
+    // token is an `Unimplemented` gap, so this row checks only the counters.
+    let treizeci = parse_trigger_line(
+        "Whenever you cast a nostalgic spell, you may pay {2}. If you do, put a +1/+1 counter on Treizeci, then for each +1/+1 counter on it, create a Serra Angel token.",
+        "Treizeci, Sun of Serra",
+    );
+    let execute = treizeci
+        .execute
+        .as_deref()
+        .expect("Treizeci has a trigger body");
+    assert_eq!(
+        counter_recipients_and_counts(execute),
+        (
+            vec![TargetFilter::SelfRef],
+            vec![(source, Some(CounterType::Plus1Plus1))]
+        )
+    );
+}
+
 #[test]
 fn trigger_etb_self() {
     let def = parse_trigger_line(
