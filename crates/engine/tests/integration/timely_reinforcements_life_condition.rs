@@ -187,7 +187,7 @@ fn timely_reinforcements_life_comparison_is_strict_less_than() {
 
 #[test]
 fn timely_reinforcements_multiplayer_existential_opponent_life() {
-    // VM-R3 — CR 119 + CR 102.3 + CR 109.5: in 3-player FFA with P0=20, P1=10,
+    // VM-R3 — CR 119 + CR 102.1 + CR 806.1 + CR 109.5: in 3-player FFA with P0=20, P1=10,
     // P2=25 (and zero creatures on all three players so #10690 is not engaged),
     // "an opponent" is existential, so P0 < max(10, 25) = 25 is true and P0
     // gains 6 life. Using Min instead of Max would fail this assertion.
@@ -208,7 +208,7 @@ fn timely_reinforcements_multiplayer_existential_opponent_life() {
 
 #[test]
 fn timely_reinforcements_multiplayer_independent_bonuses() {
-    // VM-R4 — CR 119 + CR 102.3 + CR 608.2c: in 3-player FFA, one opponent can
+    // VM-R4 — CR 119 + CR 102.1 + CR 806.1 + CR 608.2c: in 3-player FFA, one opponent can
     // satisfy the life comparison (P1 at 25 > 20) while a different opponent
     // satisfies the creature comparison (P2 with 2 > 1); both bonuses apply.
     let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 13198);
