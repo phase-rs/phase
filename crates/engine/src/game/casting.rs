@@ -10537,11 +10537,7 @@ fn apply_casting_variant_characteristics(
             }
         }
         CastingVariant::Prototype => {
-            if !state
-                .objects
-                .get_mut(&object_id)
-                .is_some_and(apply_prototype_form)
-            {
+            if !elect_prototype_form(state, object_id) {
                 return Err(EngineError::InvalidAction(
                     "Prototype characteristics are unavailable for this object".to_string(),
                 ));
@@ -18710,17 +18706,20 @@ impl ResolutionSpellForm {
         }
     }
 
-    /// Give `obj` this form's characteristics and return the `CastingVariant`
+    /// Give the card this form's characteristics and return the `CastingVariant`
     /// the cast must be prepared with. A prototyped spell returns `None`: the
     /// form is a property of the object (CR 719.3b), not a casting method, so
     /// the cast keeps the method it would have as a normal spell (suspend's
     /// last-counter cast, CR 702.62a).
-    fn elect(self, obj: &mut crate::game::game_object::GameObject) -> Option<CastingVariant> {
+    fn elect(self, state: &mut GameState, object_id: ObjectId) -> Option<CastingVariant> {
         match self {
             Self::Front => None,
-            Self::Back => elect_resolution_spell_back_face(obj),
+            Self::Back => state
+                .objects
+                .get_mut(&object_id)
+                .and_then(elect_resolution_spell_back_face),
             Self::Prototyped => {
-                let applied = apply_prototype_form(obj);
+                let applied = elect_prototype_form(state, object_id);
                 debug_assert!(applied, "only an available form is elected");
                 None
             }
@@ -19118,12 +19117,12 @@ fn map_prospective_spell_faces<T>(
             return None;
         }
         let mut projected = state.clone();
+        let _ = form.elect(&mut projected, object_id);
         let zone = {
             let object = projected
                 .objects
                 .get_mut(&object_id)
                 .expect("projected object persists");
-            let _ = form.elect(object);
             object.cast_face_committed = true;
             crate::game::game_object::CastOrigin::effective(object).zone
         };
@@ -19402,16 +19401,13 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
         .map(|(form, projection)| (*form, projection));
     for (form, projected) in std::iter::once((ResolutionSpellForm::Front, state)).chain(other_forms)
     {
-        let (zone, elected_variant) = {
+        let elected_variant = form.elect(projected, object_id);
+        let zone = {
             let Some(object) = projected.objects.get_mut(&object_id) else {
                 return ResolutionSpellFaceLegality::NONE;
             };
-            let elected_variant = form.elect(object);
             object.cast_face_committed = true;
-            (
-                crate::game::game_object::CastOrigin::effective(object).zone,
-                elected_variant,
-            )
+            crate::game::game_object::CastOrigin::effective(object).zone
         };
         // CR 702.127a: a broad resolution-time permission does not make the
         // aftermath half castable from Hand, Exile, or Library.  Ask after
@@ -21568,6 +21564,21 @@ fn apply_prototype_form(obj: &mut crate::game::game_object::GameObject) -> bool 
     true
 }
 
+/// CR 719.3b + CR 613.1e: give the card its prototyped form, then recompute its
+/// characteristics, so the cast is judged and priced with the color it has after
+/// other effects (Mycosynth Lattice). `false` if the card has no such form.
+fn elect_prototype_form(state: &mut GameState, object_id: ObjectId) -> bool {
+    let applied = state
+        .objects
+        .get_mut(&object_id)
+        .is_some_and(apply_prototype_form);
+    if applied {
+        super::layers::mark_layers_full(state);
+        super::layers::flush_layers(state);
+    }
+    applied
+}
+
 /// CR 702.160a + CR 400.7: Restore printed characteristics when a prototyped
 /// cast is backed out before the object reaches a live Prototype zone, or when
 /// zone cleanup turns it into a new object.
@@ -21612,11 +21623,7 @@ pub fn handle_prototype_cost_choice_with_payment_mode(
 ) -> Result<WaitingFor, EngineError> {
     match decision {
         AlternativeCastDecision::Alternative => {
-            if !state
-                .objects
-                .get_mut(&object_id)
-                .is_some_and(apply_prototype_form)
-            {
+            if !elect_prototype_form(state, object_id) {
                 return Err(EngineError::InvalidAction(
                     "Prototype characteristics are unavailable for this object".to_string(),
                 ));
@@ -23838,12 +23845,7 @@ pub(super) fn initiate_resolution_election(
         (None, None) => ResolutionSpellForm::Prototyped,
     };
     let object_before = state.objects.get(&hit_card).cloned();
-    let elected_variant = form.elect(
-        state
-            .objects
-            .get_mut(&hit_card)
-            .expect("resolution cast card remains present"),
-    );
+    let elected_variant = form.elect(state, hit_card);
     if has_face_election {
         super::zones::stamp_cast(state, hit_card, |stamp| {
             stamp.cast_face_committed = true;
@@ -23921,10 +23923,7 @@ pub(super) fn handle_resolution_prototype_election(
         ));
     }
     let object_before = object.clone();
-    let variant_override = state
-        .objects
-        .get_mut(&object_id)
-        .and_then(|object| form.elect(object));
+    let variant_override = form.elect(state, object_id);
     let result = continue_resolution_modal_face_choice(
         state,
         player,

@@ -1138,6 +1138,51 @@ fn chandra_charges_the_mana_cost_of_the_chosen_form() {
     }
 }
 
+/// CR 601.2f + CR 613.1e: Grand Arbiter Augustin IV ("White spells you cast cost
+/// {1} less to cast.") reads the prototyped spell's color after every effect that
+/// changes it. It is white, so {1}{W}; Mycosynth Lattice makes it colorless, so
+/// {2}{W}. The same holds for a cast from hand and one made during a resolution.
+#[test]
+fn a_prototyped_spell_is_priced_by_its_color_after_other_effects() {
+    for from_hand in [true, false] {
+        for (lattice, paid) in [(false, 2), (true, 3)] {
+            let mut scenario = main_phase();
+            let [mut thresher] = library(&mut scenario, P0, ["Combat Thresher"]);
+            let chandra =
+                scenario.add_real_card(P0, "Chandra, Torch of Defiance", Zone::Battlefield, db());
+            scenario.add_real_card(P0, "Grand Arbiter Augustin IV", Zone::Battlefield, db());
+            if lattice {
+                scenario.add_real_card(P0, "Mycosynth Lattice", Zone::Battlefield, db());
+            }
+            if from_hand {
+                thresher = scenario.add_real_card(P0, "Combat Thresher", Zone::Hand, db());
+            }
+            let plains = lands(&mut scenario, ManaColor::White, 8);
+            let mut runner = scenario.build();
+            if from_hand {
+                cast_from_hand(&mut runner, thresher);
+            } else {
+                activate(&mut runner, chandra, 0);
+                run(&mut runner);
+                accept_paid_offer(&mut runner, thresher);
+            }
+            let choice = Alternative;
+            act(&mut runner, GameAction::ChooseAlternativeCast { choice });
+            if !from_hand {
+                act(&mut runner, GameAction::PassPriority);
+            }
+            run(&mut runner);
+            assert_at_rest(&runner);
+            assert!(runner.state().objects[&thresher].prototype_form.is_some());
+            let tapped = plains
+                .iter()
+                .filter(|id| runner.state().objects[*id].tapped)
+                .count();
+            assert_eq!(tapped, paid, "from hand: {from_hand}, Lattice: {lattice}");
+        }
+    }
+}
+
 /// CR 734.1: the payment of either form can be cancelled, also when it can't be
 /// paid ({7} with three lands). The card wasn't cast, so Chandra deals 2 damage.
 #[test]
