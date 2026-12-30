@@ -1,12 +1,18 @@
+use engine::analysis::resource::loop_states_equal_modulo_resources;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{AbilityResolutionKey, CastPaymentMode, WaitingFor};
+use engine::types::game_state::{
+    AbilityResolutionKey, CastPaymentMode, PersistedGameState, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::{
+    ResolvedLedgerEdit, ResolvedRulesCommand, ResolvedTurnTally,
+};
 
 fn board() -> (GameScenario, ObjectId) {
     let mut s = GameScenario::new();
@@ -263,7 +269,6 @@ fn regeneration_preserves_count() {
 // CR 732.2a: a loop sample keeps the count while a later landfall can still read it.
 #[test]
 fn loop_samples_keep_a_readable_count() {
-    use engine::analysis::resource::loop_states_equal_modulo_resources;
     let (mut s, _) = board();
     let (id, [a, ..]) = omnath(&mut s);
     let mut r = s.build();
@@ -285,7 +290,6 @@ fn loop_samples_keep_a_readable_count() {
 // CR 611.3b: the abilities return, with their counts, when Dress Down leaves.
 #[test]
 fn loop_samples_keep_a_hidden_abilitys_count() {
-    use engine::analysis::resource::loop_states_equal_modulo_resources;
     let (mut s, _) = board();
     let (omnath, [a, ..]) = omnath(&mut s);
     let ashling = ashling(&mut s);
@@ -333,7 +337,7 @@ fn loop_samples_keep_a_hidden_abilitys_count() {
 
 // CR 113.7a: the second landfall still resolves after Murder.
 #[test]
-fn released_pending_landfall() {
+fn pending_landfall_in_a_wire_35_save() {
     let (mut s, _) = board();
     let (id, [a, b, _]) = omnath(&mut s);
     let murder = s
@@ -352,8 +356,8 @@ fn released_pending_landfall() {
     assert_eq!(r.life(P0), 24);
 }
 
+// This build's save, rewritten to version 35: one shared count per ability.
 fn restore_wire_35(r: &GameRunner) -> GameRunner {
-    use engine::types::game_state::PersistedGameState;
     let mut state = r.state().clone();
     for ((key, _), count) in std::mem::take(&mut state.departed_ability_resolutions_this_turn) {
         state.ability_resolutions_this_turn.insert(key, count);
@@ -458,7 +462,6 @@ fn rings_wire_35_copy_is_the_third_resolution() {
 
 #[test]
 fn rings_loop_keeps_only_referenced_counts() {
-    use engine::analysis::resource::loop_states_equal_modulo_resources;
     let (mut r, rings, _, _) = pending_rings();
     let sample = |r: &GameRunner, count| {
         let mut state = r.state().clone();
@@ -502,7 +505,6 @@ fn current_pending_landfall_starts_at_zero() {
 }
 
 fn restore(r: &GameRunner) -> GameRunner {
-    use engine::types::game_state::PersistedGameState;
     let wire = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
     assert_eq!(
         wire["state"]
@@ -585,9 +587,6 @@ fn ashling_pending() {
 
 #[test]
 fn departed_replay() {
-    use engine::types::resolved_commands::{
-        ResolvedLedgerEdit, ResolvedRulesCommand, ResolvedTurnTally,
-    };
     let (mut r, _, _) = pending();
     let mut pre = r.state().clone();
     mana(&mut r, P0);

@@ -46,6 +46,7 @@ use crate::types::identifiers::{
 };
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
+use crate::types::resolved_commands::ResolvedTurnTally;
 use crate::types::zones::{EtbTapState, Zone};
 
 /// The complete shipped draw authority carried by one `MultiDraw` frame.
@@ -9265,7 +9266,6 @@ fn refuse_legacy_tracked_set_return(state: &GameState) -> Result<(), String> {
 
 /// CR 113.7a: preserve the shared count each pending ability would have read.
 fn migrate_shared_resolution_counts(state: &mut GameState) {
-    use crate::types::resolved_commands::ResolvedTurnTally;
     let mut departed = std::mem::take(&mut state.departed_ability_resolutions_this_turn);
     state.for_each_resolution_count_reader(state, |ability| {
         if let Some(ResolvedTurnTally::AbilityResolved {

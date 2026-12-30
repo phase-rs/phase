@@ -26,20 +26,22 @@ use crate::analysis::decision_template::{
 use crate::game::game_object::GameObject;
 use crate::types::ability::{
     AbilityDefinition, AbilityUseTally, ActivationRestriction, CastingPermission,
-    DamageModification, QuantityRef, TargetRef,
+    DamageModification, QuantityRef, ResolvedAbility, TargetRef,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, Targeter};
 use crate::types::game_state::{
-    active_trigger_ledger_bindings_equal, object_content_eq, AbilityUsageKey, DamageEventKey,
-    DamageRecord, GameState, LKISnapshot, StackEntry, StackEntryKind, TrackedMemberOrigin,
+    active_trigger_ledger_bindings_equal, object_content_eq, AbilityResolutionKey, AbilityUsageKey,
+    DamageEventKey, DamageRecord, GameState, LKISnapshot, StackEntry, StackEntryKind,
+    TrackedMemberOrigin,
 };
 use crate::types::identifiers::{CardId, ObjectId, TriggerFiring};
 use crate::types::mana::ManaType;
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
 use crate::types::player::{Player, PlayerId};
 use crate::types::replacements::ReplacementEvent;
+use crate::types::resolved_commands::ResolvedTurnTally;
 use crate::types::zones::Zone;
 
 /// The shipped probe cap, per classification run.
@@ -11102,10 +11104,6 @@ fn ability_has_per_turn_activation_gate(state: &GameState, key: &AbilityUsageKey
 /// CR 608.2c + CR 732.2a: keep each count a branch reads, capped just past the
 /// largest threshold, since every comparison answers alike beyond it.
 fn project_resolution_counts(state: &GameState, projected: &mut GameState) {
-    use crate::types::ability::ResolvedAbility;
-    use crate::types::game_state::AbilityResolutionKey;
-    use crate::types::resolved_commands::ResolvedTurnTally;
-
     fn threshold(def: &AbilityDefinition) -> Option<u32> {
         def.max_ability_use_threshold(AbilityUseTally::Resolved)
     }
