@@ -34713,7 +34713,8 @@ pub(crate) fn is_held_by_payment_probe(state: &GameState, object_id: ObjectId) -
 /// CR 118.3 + CR 601.2g-h + CR 605.3b: Whether using this mana ability would
 /// sacrifice its own source as it resolves (Gemstone Mine's last mining counter)
 /// while a payment probe holds that source for another leg of the cost. The
-/// sacrifice's own condition is judged once the ability's counters are removed.
+/// sacrifice's own condition, and whether the source can be sacrificed (CR 101.2),
+/// are judged once the ability's counters are removed.
 pub(super) fn mana_ability_would_sacrifice_held_source(
     state: &GameState,
     player: PlayerId,
@@ -34726,9 +34727,7 @@ pub(super) fn mana_ability_would_sacrifice_held_source(
     let Some(sacrifice) = super::mana_sources::source_sacrifice_on_resolution(ability) else {
         return false;
     };
-    let Some(condition) = &sacrifice.condition else {
-        return true;
-    };
+    let condition = sacrifice.condition.as_ref();
     crate::game::perf_counters::record_state_clone_for_legality();
     let mut paid = state.clone();
     if let Some(cost) = &ability.cost {
@@ -34752,7 +34751,11 @@ pub(super) fn mana_ability_would_sacrifice_held_source(
         });
     }
     let sacrifice = build_resolved_from_def(sacrifice, source_id, player);
-    super::effects::evaluate_condition(condition, &paid, &sacrifice)
+    condition
+        .is_none_or(|condition| super::effects::evaluate_condition(condition, &paid, &sacrifice))
+        && super::effects::sacrifice::can_sacrifice_for_ability(
+            &paid, &sacrifice, source_id, player,
+        )
 }
 
 /// Shared eligibility helper for hand-card cost payments — returns every card

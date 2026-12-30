@@ -25,7 +25,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::statics::{CostPaymentProhibition, ProhibitionScope, StaticMode};
 use engine::types::zones::Zone;
@@ -1576,7 +1576,7 @@ impl CounterLandBoard {
     fn assert_land(&self, counters: u32, tapped: bool) {
         let land = &self.runner.state().objects[&self.land];
         let left = land.counters(Reader::Outside).get(&self.kind).copied();
-        assert_eq!((left, land.tapped), (Some(counters), tapped));
+        assert_eq!((left.unwrap_or(0), land.tapped), (counters, tapped));
     }
 
     fn return_land(&mut self) {
@@ -1660,6 +1660,31 @@ fn gemstone_mine_whose_tap_asks_for_an_order_is_judged_by_its_own_counters() {
 
     let board = CounterLandBoard::new(MINE, 1, 0, others, frontier);
     assert!(!board.offered(), "the Mine would pay twice");
+}
+
+/// The creature equipped with Assault Suit can't be sacrificed, so the Mine
+/// stays after paying with its last counter and can be returned (CR 101.2).
+#[test]
+fn gemstone_mine_that_cannot_be_sacrificed_is_both_mana_and_the_return() {
+    let mut board = CounterLandBoard::new(MINE, 1, 2, &["Assault Suit"], COMMUNICATIONS);
+    assert!(!board.offered(), "the unequipped Mine would pay twice");
+
+    let suit = board.others[0];
+    for _ in 0..3 {
+        let mana = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+        board.runner.state_mut().add_mana_to_pool(P0, mana);
+    }
+    (board.runner.activate(suit, 0))
+        .target_object(board.land)
+        .resolve();
+    assert_attached(&board.runner, (board.land, suit));
+    assert_eq!(board.runner.state().players[0].mana_pool.total(), 0);
+
+    board.cast();
+    board.assert_land(0, true);
+    board.return_land();
+    resolve_all(&mut board.runner);
+    assert_eq!(zone(&board.runner, board.spell), Zone::Exile);
 }
 
 /// Elder Deep-Fiend's emerge cost stays {5}{U}{U} beside the sacrifice of a land.
