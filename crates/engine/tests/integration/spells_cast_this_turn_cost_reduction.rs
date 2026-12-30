@@ -545,20 +545,24 @@ fn mindbreak_trap_is_free_after_a_departed_opponents_three_spells() {
 }
 
 /// Ertai's Scorn: "This spell costs {U} less to cast if an opponent cast two or more spells this
-/// turn." Two spells from one opponent take off {U}; one each from two opponents don't.
+/// turn." Two spells from one opponent take off {U}; one each from two opponents don't, whether or
+/// not the second has left the game.
 #[test]
 fn ertais_scorn_costs_less_only_after_one_opponents_two_spells() {
     let reduced = [(Blue, 1), (Colorless, 1)];
-    let one_each = OpponentCasts {
-        p1: 1,
-        p2: 1,
-        p2_leaves: true,
-    };
-    assert_eq!(respond(SCORN, &one_each, &reduced), None);
-    assert_eq!(
-        respond(SCORN, &one_each, &[(Blue, 2), (Colorless, 1)]),
-        Some(Zone::Graveyard)
-    );
+    for p2_leaves in [false, true] {
+        let one_each = OpponentCasts {
+            p1: 1,
+            p2: 1,
+            p2_leaves,
+        };
+        assert_eq!(respond(SCORN, &one_each, &reduced), None, "{p2_leaves}");
+        assert_eq!(
+            respond(SCORN, &one_each, &[(Blue, 2), (Colorless, 1)]),
+            Some(Zone::Graveyard),
+            "{p2_leaves}"
+        );
+    }
 
     let two_from_one = OpponentCasts {
         p1: 2,
