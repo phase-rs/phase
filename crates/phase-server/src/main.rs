@@ -44110,7 +44110,6 @@ mod issue_4548_full_create_tests {
         use engine::game::scenario::{GameRunner, GameScenario};
         use engine::types::identifiers::ObjectId;
         use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
-        use std::future::Future;
         run_async_test(|| async {
             let (url, server, _dir, app) = spawn_fifo_server().await;
             timed(server, async {
