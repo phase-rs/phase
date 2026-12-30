@@ -199,7 +199,10 @@ describe("a preview shows the face its surface names", () => {
     await expectPreview(REFLECTION);
   });
 
-  it("Ctrl switches a named face to the one now up", async () => {
+  it.each([
+    ["is released", () => fireEvent.keyUp(window, { key: "Control" })],
+    ["leaves the window with Ctrl+Tab", () => fireEvent.blur(window)],
+  ])("Ctrl switches a named face to the one now up until it %s", async (_how, letGo) => {
     show(reflection());
     clickLogged(FABLE);
     await expectPreview(FABLE);
@@ -207,7 +210,7 @@ describe("a preview shows the face its surface names", () => {
 
     fireEvent.keyDown(window, { key: "Control" });
     await expectPreview(REFLECTION);
-    fireEvent.keyUp(window, { key: "Control" });
+    letGo();
     await expectPreview(FABLE);
   });
 });
