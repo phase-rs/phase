@@ -16,13 +16,15 @@ use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{GameRng, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 const REDCAP_MELEE: &str = "Redcap Melee deals 4 damage to target creature or planeswalker. If a nonred permanent is dealt damage this way, you sacrifice a land.";
 
 const VENGEFUL_VILLAGERS: &str = "Whenever this creature attacks, choose target creature an opponent controls. Tap it, then you may sacrifice an artifact or creature. If you do, put a stun counter on the chosen creature. (If a permanent with a stun counter would become untapped, remove one from it instead.)";
+
+const GRAB_THE_REINS: &str = "Choose one —\n• Until end of turn, you gain control of target creature and it gains haste.\n• Sacrifice a creature. Grab the Reins deals damage equal to that creature's power to any target.\nEntwine {2}{R} (Choose both if you pay the entwine cost.)";
 
 const DARKSTEEL_RELIC: &str =
     "Indestructible (Effects that say \"destroy\" don't destroy this artifact.)";
@@ -290,4 +292,37 @@ fn hotel_of_fears_does_not_offer_the_creature_that_got_the_counters() {
     assert_eq!(zone(&runner, b), Zone::Graveyard);
     assert_eq!(zone(&runner, a), Zone::Battlefield);
     assert_eq!(counters(&runner, a, CounterType::Plus1Plus1), 1);
+}
+
+/// CR 608.2d: with both modes chosen, the sacrifice isn't limited to the stolen creature, and
+/// the damage is the sacrificed creature's power.
+#[test]
+fn grab_the_reins_can_sacrifice_a_creature_it_did_not_steal() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let own = scenario.add_vanilla(P0, 3, 3);
+    let stolen = scenario.add_vanilla(P1, 2, 2);
+    let reins = scenario
+        .add_spell_to_hand_from_oracle(P0, "Grab the Reins", true, GRAB_THE_REINS)
+        .from_oracle_text_with_keywords(&["Entwine"], GRAB_THE_REINS)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+    );
+    let mut runner = scenario.build();
+
+    runner
+        .cast(reins)
+        .modes(&[0, 1])
+        .target_object(stolen)
+        .target_player(P1)
+        .effect_zone(&[own])
+        .resolve();
+
+    assert_eq!(zone(&runner, own), Zone::Graveyard);
+    assert_eq!(zone(&runner, stolen), Zone::Battlefield);
+    assert_eq!(runner.state().objects[&stolen].controller, P0);
+    assert_eq!(runner.life(P1), 17);
 }
