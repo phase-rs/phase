@@ -24,11 +24,12 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::trigger_source_context_for_latch;
 use engine::types::ability::{
-    AbilityTag, CoinFlipResult, ControllerRef, QuantityModification, ReplacementCondition,
-    ReplacementDefinition, TargetFilter, TypedFilter,
+    AbilityTag, ChosenAttribute, CoinFlipResult, ControllerRef, QuantityModification,
+    ReplacementCondition, ReplacementDefinition, TargetFilter, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
+use engine::types::card_type::CoreType;
 use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
@@ -43,6 +44,31 @@ use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
 use engine::types::{PlayerId, TargetRef};
 use serde_json::{Map, Value};
+
+/// Turns a battlefield permanent into a Siege with `defense` defense counters,
+/// protected by `protector`.
+pub fn make_into_siege(runner: &mut GameRunner, id: ObjectId, protector: PlayerId, defense: u32) {
+    let obj = runner.state_mut().objects.get_mut(&id).unwrap();
+    obj.card_types.core_types.clear();
+    obj.card_types.core_types.push(CoreType::Battle);
+    obj.card_types.subtypes = vec!["Siege".to_string()];
+    obj.base_card_types = obj.card_types.clone();
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
+    obj.set_defense(Some(defense));
+    obj.base_defense = Some(defense);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, defense);
+    obj.chosen_attributes
+        .push(ChosenAttribute::Player(protector));
+    assert_eq!(
+        obj.protector(),
+        Some(protector),
+        "reach guard: the protector is set"
+    );
+}
 
 /// The coins a `CoinFlipKeepChoice` offers, one row per flip; `true` is a won coin.
 pub fn coin_sets(sets: &[Vec<CoinFlipResult>]) -> Vec<Vec<bool>> {

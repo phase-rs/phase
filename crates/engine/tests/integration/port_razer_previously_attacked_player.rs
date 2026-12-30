@@ -29,15 +29,15 @@ use engine::game::combat::{AttackTarget, CombatRequirement};
 use engine::game::engine::EngineError;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::ChosenAttribute;
 use engine::types::actions::GameAction;
-use engine::types::card_type::CoreType;
-use engine::types::counter::CounterType;
+use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+
+use crate::support::make_into_siege;
 
 const P2: PlayerId = PlayerId(2);
 
@@ -77,28 +77,6 @@ fn add_p1_walker(scenario: &mut GameScenario) -> ObjectId {
     scenario
         .add_planeswalker_from_oracle(P1, "Placeholder Walker", "Jace", 20, "")
         .id()
-}
-
-/// Turns a battlefield creature into a defense-10 Siege protected by P1. A copy
-/// of the helper in `defending_player_controls_combat_anchor.rs`, which another
-/// shard registers.
-fn make_into_siege(runner: &mut GameRunner, id: ObjectId) {
-    let obj = runner.state_mut().objects.get_mut(&id).unwrap();
-    obj.card_types.core_types.clear();
-    obj.card_types.core_types.push(CoreType::Battle);
-    obj.card_types.subtypes = vec!["Siege".to_string()];
-    obj.base_card_types = obj.card_types.clone();
-    obj.set_power(None);
-    obj.set_toughness(None);
-    obj.set_copiable_base_power(None);
-    obj.set_copiable_base_toughness(None);
-    obj.set_defense(Some(10));
-    obj.base_defense = Some(10);
-    obj.counters_mut(Reader::Outside)
-        .insert(CounterType::Defense, 10);
-    obj.chosen_attributes.push(ChosenAttribute::Player(P1));
-    assert_eq!(obj.controller, P0);
-    assert_eq!(obj.protector(), Some(P1), "reach guard: P1 protects it");
 }
 
 fn tap_by_hand(runner: &mut GameRunner, ids: &[ObjectId]) {
@@ -236,6 +214,14 @@ fn added_combat_offers_only_players_not_yet_attacked() {
     drive_to_declaration(&mut runner);
     assert_eq!(runner.life(P1), 20 - 4 - 2, "both attackers connected");
     assert_eq!(begin_combats(&runner), 2, "Razer's trigger added a combat");
+    assert_eq!(
+        runner
+            .state()
+            .steps_started_this_turn
+            .count(Phase::PostCombatMain),
+        0,
+        "CR 500.8: the added combat follows the current one"
+    );
     assert!(
         runner.state().extra_phases.is_empty(),
         "\"this creature\": the ally's combat damage added no combat"
@@ -264,6 +250,19 @@ fn added_combat_offers_only_players_not_yet_attacked() {
     );
     assert_refused(&mut runner, razer, P1);
     declare(&mut runner, &[(razer, AttackTarget::Player(P2))]);
+
+    // Reach guard for the zero count above: the step is counted once it begins.
+    // Razer's hit on P2 adds a third combat, which P0 leaves empty.
+    drive_to_declaration(&mut runner);
+    declare(&mut runner, &[]);
+    drive_to_postcombat_main(&mut runner);
+    assert_eq!(
+        runner
+            .state()
+            .steps_started_this_turn
+            .count(Phase::PostCombatMain),
+        1
+    );
 }
 
 /// CR 120.2b: damage Razer deals because of a spell is not combat damage, so it
@@ -331,7 +330,8 @@ fn added_combat_with_walker_and_siege() -> (GameRunner, ObjectId, ObjectId, Obje
     let walker = add_p1_walker(&mut scenario);
     let siege = scenario.add_creature(P0, "Placeholder Siege", 0, 0).id();
     let mut runner = scenario.build();
-    make_into_siege(&mut runner, siege);
+    make_into_siege(&mut runner, siege, P1, 10);
+    assert_eq!(runner.state().objects[&siege].controller, P0);
 
     drive_to_declaration(&mut runner);
     declare(&mut runner, &[(razer, AttackTarget::Player(P1))]);
@@ -403,7 +403,8 @@ fn assert_player_attackable_after_attacking(first: FirstTarget) {
     let walker = add_p1_walker(&mut scenario);
     let siege = scenario.add_creature(P0, "Placeholder Siege", 0, 0).id();
     let mut runner = scenario.build();
-    make_into_siege(&mut runner, siege);
+    make_into_siege(&mut runner, siege, P1, 10);
+    assert_eq!(runner.state().objects[&siege].controller, P0);
     let first = match first {
         FirstTarget::Walker => AttackTarget::Planeswalker(walker),
         FirstTarget::Siege => AttackTarget::Battle(siege),
@@ -534,6 +535,31 @@ fn razer_need_not_attack_in_the_added_combat() {
     assert_eq!((runner.life(P1), runner.life(P2)), (16, 20));
 }
 
+/// Ruling: "(or any other time for that matter)". Razer may decline the first
+/// combat of the turn too.
+#[test]
+fn razer_need_not_attack_in_the_first_combat() {
+    let mut scenario = three_player_scenario();
+    let razer = add_port_razer(&mut scenario);
+    let mut runner = scenario.build();
+
+    drive_to_declaration(&mut runner);
+    assert_eq!(begin_combats(&runner), 1);
+    assert_eq!(
+        offer(&runner, razer),
+        (
+            true,
+            vec![AttackTarget::Player(P1), AttackTarget::Player(P2)]
+        ),
+        "Razer could attack either player"
+    );
+
+    declare(&mut runner, &[]);
+    drive_to_postcombat_main(&mut runner);
+    assert_eq!(begin_combats(&runner), 1);
+    assert_eq!((runner.life(P1), runner.life(P2)), (20, 20));
+}
+
 /// CR 510.4: with double strike Razer deals combat damage to P1 twice in one
 /// combat, so it adds two combats. P1 stays off limits in both.
 #[test]
@@ -654,6 +680,7 @@ fn killing_the_attacked_player_still_adds_a_combat_against_the_next() {
     let mut scenario = three_player_scenario();
     scenario.with_life(P1, 4);
     let razer = add_port_razer(&mut scenario);
+    let ally = scenario.add_vanilla(P0, 2, 2);
     let mut runner = scenario.build();
 
     drive_to_declaration(&mut runner);
@@ -676,5 +703,22 @@ fn killing_the_attacked_player_still_adds_a_combat_against_the_next() {
         offer(&runner, razer),
         (true, vec![AttackTarget::Player(P2)])
     );
+    assert_eq!(
+        offer(&runner, ally),
+        (true, vec![AttackTarget::Player(P2)]),
+        "the ally never attacked P1: P1 is gone because P1 was eliminated"
+    );
     declare(&mut runner, &[(razer, AttackTarget::Player(P2))]);
+}
+
+/// Neither card has a confirmed-misparse row.
+#[test]
+fn neither_card_is_listed_as_a_confirmed_misparse() {
+    let committed = ConfirmedMisparses::committed();
+    assert!(
+        !committed.is_empty(),
+        "reach guard: committed misparse census must load"
+    );
+    assert_eq!(committed.class_of("port razer"), None);
+    assert_eq!(committed.class_of("bloodthirster"), None);
 }
