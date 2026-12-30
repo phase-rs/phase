@@ -7071,10 +7071,13 @@ impl ResolutionStack {
 /// Version 36 parks a mana ability whose mana was added while a later instruction waits
 /// (`ManaAbilityActivationStage::Produced`), which an older reader cannot decode; earlier
 /// writers never record it.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 36;
+/// Version 37 keeps a departed permanent's resolution counts apart from those of the permanent
+/// that returned; for earlier writers each pending ability takes over the shared count
+/// (`migrate_shared_resolution_counts`).
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 37;
 
 /// The last writer sharing a resolution count across source incarnations.
-const LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION: u64 = 35;
+const LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION: u64 = 36;
 
 /// The last writer whose `PhaseOut`/`PhaseIn` records omitted `scope` for both
 /// single and mass populations.
@@ -8675,6 +8678,7 @@ impl ResolutionStateWire {
             | LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION
+            | 35
             | LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
@@ -16409,7 +16413,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 36);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 37);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -16435,6 +16439,7 @@ mod tests {
             LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION,
             LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION,
             35,
+            LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -16922,7 +16927,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in 17..=35 {
+        for version in 17..=36 {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -16949,6 +16954,7 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(34, 33).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(35, 34).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(36, 35).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(37, 36).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

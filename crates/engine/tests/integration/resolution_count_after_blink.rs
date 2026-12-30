@@ -337,7 +337,7 @@ fn loop_samples_keep_a_hidden_abilitys_count() {
 
 // CR 113.7a: the second landfall still resolves after Murder.
 #[test]
-fn pending_landfall_in_a_wire_35_save() {
+fn pending_landfall_in_a_wire_36_save() {
     let (mut s, _) = board();
     let (id, [a, b, _]) = omnath(&mut s);
     let murder = s
@@ -350,21 +350,21 @@ fn pending_landfall_in_a_wire_35_save() {
     r.cast(murder).target_object(id).commit();
     r.pass_both_players();
     assert!(r.state().players[0].graveyard.contains(&id));
-    let mut r = restore_wire_35(&r);
+    let mut r = restore_wire_36(&r);
     assert_eq!(r.state().stack.back().unwrap().source_id, id);
     mana(&mut r, P0);
     assert_eq!(r.life(P0), 24);
 }
 
-// This build's save, rewritten to version 35: one shared count per ability.
-fn restore_wire_35(r: &GameRunner) -> GameRunner {
+// This build's save, rewritten to version 36: one shared count per ability.
+fn restore_wire_36(r: &GameRunner) -> GameRunner {
     let mut state = r.state().clone();
     for ((key, _), count) in std::mem::take(&mut state.departed_ability_resolutions_this_turn) {
         state.ability_resolutions_this_turn.insert(key, count);
     }
     let live = state.ability_resolutions_this_turn.clone();
     let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-    wire["state"]["resolution_state_version"] = 35.into();
+    wire["state"]["resolution_state_version"] = 36.into();
     assert!(wire["state"]
         .get("departed_ability_resolutions_this_turn")
         .is_none());
@@ -448,9 +448,9 @@ fn pending_rings() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
 
 // CR 707.10b: the copy counts as the same ability.
 #[test]
-fn rings_wire_35_copy_is_the_third_resolution() {
+fn rings_wire_36_copy_is_the_third_resolution() {
     let (r, rings, igniter, bears) = pending_rings();
-    let mut r = restore_wire_35(&r);
+    let mut r = restore_wire_36(&r);
     answer_rings(&mut r, rings, true);
     assert_eq!(r.state().players[0].mana_pool.total(), 0);
     assert_eq!(r.state().stack.len(), 1);
