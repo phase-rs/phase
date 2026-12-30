@@ -1,8 +1,10 @@
 //! Runtime witnesses for the counted private-hand exile class released from
 //! `confirmed-misparses.toml` in batch 11: Aim for the Head, Vessel of
-//! Malignity, and Witness the End. Mind Swords is NOT released and keeps its
-//! `confirmed-misparses.toml` row. Perfect Intimidation's two-mode cast is
-//! covered in `modal_deferred_choice_keeps_later_targets.rs`.
+//! Malignity, and Witness the End. Perfect Intimidation and Mind Swords are NOT
+//! released and keep their `confirmed-misparses.toml` rows. Perfect
+//! Intimidation's two-mode cast is covered in
+//! `modal_deferred_choice_keeps_later_targets.rs`; its row waits for a full
+//! card-data export to confirm the release.
 //! Mind Swords is fenced because its per-seat fan-out delivers the first seat's
 //! exile before the second seat chooses, which the review read against CR
 //! 101.4's simultaneous-choice requirement; only its counted hand pick is
@@ -259,7 +261,7 @@ fn aim_for_the_head_zombie_mode_exiles_only_the_zombie() {
 
 // CR 608.2d: the targeted opponent, not the caster, picks the two cards on resolution.
 #[test]
-fn perfect_intimidation_hand_mode_witnesses_the_count() {
+fn perfect_intimidation_hand_mode_witnesses_the_count_without_claiming() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let perfect = card(&mut scenario, P0, "Perfect Intimidation", Zone::Hand);

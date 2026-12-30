@@ -249,6 +249,52 @@ fn perfect_intimidation_exiles_two_cards_and_removes_counters() {
     assert_eq!(plus_counters(state, other_courser), 3);
 }
 
+/// CR 608.2b + CR 702.11c: the opponent gains hexproof in response, so the first
+/// mode has no legal target and does nothing. The second mode still resolves.
+#[test]
+fn perfect_intimidation_skips_a_player_who_became_hexproof() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let intimidation = card(&mut scenario, P0, "Perfect Intimidation", Zone::Hand);
+    let hands = [P0, P1, P2].map(|player| {
+        ["Grizzly Bears", "Savannah Lions", "Walking Corpse"]
+            .map(|name| card(&mut scenario, player, name, Zone::Hand))
+    });
+    let surge = card(&mut scenario, P1, "Surge of Salvation", Zone::Hand);
+    let courser = card(&mut scenario, P2, "Centaur Courser", Zone::Battlefield);
+    scenario.with_counter(courser, CounterType::Plus1Plus1, 3);
+    fund(&mut scenario, ManaType::Black, 4);
+    let white = ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P1, vec![white]);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(intimidation)
+        .modes(&[0, 1])
+        .target_player(P1)
+        .target_object(courser)
+        .commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes, so P1 may respond");
+    runner.cast(surge).commit();
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "the response is on the stack"
+    );
+    runner.advance_until_stack_empty();
+
+    let state = runner.state();
+    assert_resolved(state);
+    assert_eq!(zone(state, surge), Zone::Graveyard);
+    assert_eq!(zone(state, intimidation), Zone::Graveyard);
+    for hand in hands {
+        assert_eq!(hand.map(|id| zone(state, id)), [Zone::Hand; 3]);
+    }
+    assert_eq!(plus_counters(state, courser), 0, "the second mode resolved");
+}
+
 /// CR 700.2d: a mode chosen twice targets a player each time.
 #[test]
 fn obscura_confluence_returns_two_cards_when_the_mode_repeats() {

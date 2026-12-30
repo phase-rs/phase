@@ -1244,6 +1244,7 @@ face = [
   { key = "pentarch paladin", class = "dropped_qualifier", clauses = ["{W}{W}, {T}: Destroy target permanent of the chosen color."] },
   { key = "penumbra umbra", class = "missing_effect", clauses = ["When Penumbra Umbra is put into a graveyard from the battlefield, create a token that's a copy of enchanted creature, except the token is black."] },
   { key = "perception bobblehead", class = "wrong_object", clauses = ["You may cast a spell with mana value 3 or less from among them without paying its mana cost.", "Put the rest on the bottom of your library in a random order."] },
+  { key = "perfect intimidation", class = "wrong_count", clauses = ["Target opponent exiles two cards from their hand."] },
   { key = "perforator crocodile", class = "missing_effect", clauses = ["When Perforator Crocodile enters, for each creature your opponents control, conjure a card named Stab Wound onto the battlefield attached to that creature."] },
   { key = "perish the thought", class = "wrong_player", clauses = ["That player shuffles that card into their library."] },
   { key = "permafrost trap", class = "wrong_duration", clauses = ["Those creatures don't untap during their controller's next untap step."] },
