@@ -39,7 +39,9 @@ import { EMPTY_DRAFT_POOL_GROUPS, type DraftPlayerView } from "../draft-adapter"
 import { P2PDraftGuest, type DraftGuestConnection, type DraftGuestEvent } from "../p2p-draft-guest";
 import { Draft27IncompatibilityError, type Draft27CompatibilityError } from "../draft-compatibility";
 import { PEER_CONNECT_OPTIONS } from "../../network/connection";
-import { DRAFT_PROTOCOL_VERSION, decodeDraftWireMessage, type DraftP2PMessage } from "../../network/draftProtocol";
+import {
+  DRAFT_PROTOCOL_VERSION, decodeDraftWireMessage, type DraftP2PMessage, type DraftReceivedMessage,
+} from "../../network/draftProtocol";
 import * as protocol from "../../network/draftProtocol";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
 import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
@@ -1760,7 +1762,7 @@ describe("P2P draft guest receive ordering", () => {
     expect(warn.mock.calls
       .filter(([label]) => label === "[DraftPeerSession] decode error:")
       .map(([, error]) => String(error))).toEqual([]);
-    const received = await decode.mock.results.at(-1)!.value as DraftP2PMessage;
+    const received = await decode.mock.results.at(-1)!.value as DraftReceivedMessage;
     const carried = received.type === "draft_fifo_selection_result" && received.outcome.type === "Accepted"
       ? received.outcome.data
       : received;

@@ -45,6 +45,7 @@ import type {
   DraftRoomBinding,
   DraftFifoMessage,
   DraftP2PMessage,
+  DraftReceivedMessage,
   DraftReconnectRejectionKind,
 } from "../network/draftProtocol";
 import type { DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "./types";
@@ -2368,7 +2369,7 @@ export class P2PDraftHost {
 
   private handleGuestSessionMessage(
     seat: number,
-    msg: DraftP2PMessage,
+    msg: DraftReceivedMessage,
     session: DraftPeerSession,
   ): void {
     if (
@@ -2514,7 +2515,7 @@ export class P2PDraftHost {
 
   private async handleGuestMessage(
     seat: number,
-    msg: DraftP2PMessage,
+    msg: DraftReceivedMessage,
     originatingSession = this.guestSessions.get(seat),
   ): Promise<void> {
     // A queued message from a replaced DataChannel must never act on the seat

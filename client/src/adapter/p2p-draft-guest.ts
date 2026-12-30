@@ -42,7 +42,7 @@ import type {
   DraftFifoMessage,
   DraftMatchLaunch,
   DraftMatchSettlement,
-  DraftP2PMessage,
+  DraftReceivedMessage,
   DraftPauseReason,
 } from "../network/draftProtocol";
 import {
@@ -798,7 +798,7 @@ export class P2PDraftGuest {
     }
   }
 
-  private async handleHostMessage(msg: DraftP2PMessage, session: DraftPeerSession): Promise<void> {
+  private async handleHostMessage(msg: DraftReceivedMessage, session: DraftPeerSession): Promise<void> {
     // Classified before any effect, the version check included.
     if (isDraftFifoMessage(msg)) {
       this.refuseFifoHostMessage(msg, session);

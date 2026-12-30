@@ -28,6 +28,7 @@ import type {
   DraftCardInstance,
   DraftDelta,
   DraftKind,
+  DraftLaunchCapability,
   DraftLogPackCardView,
   DraftLogPackGroupView,
   DraftLogPickView,
@@ -35,13 +36,24 @@ import type {
   DraftLogVisibility,
   DraftPlayerView,
   DraftPlayerViewFields,
+  DraftPoolEntry,
+  DraftPoolGroup,
+  DraftPoolGroupKind,
+  DraftPoolGroups,
   DraftRarityGroupKind,
   DraftSourceView,
+  DraftStatus,
+  DraftWorkspaceLandKind,
+  FifoClock,
+  FifoPausedState,
   FifoPlayerDraftViewArm,
+  FifoPlayerView,
   FifoPromptId,
   GrantableCommanderFiller,
   LocalFifoSelection,
   PackDistribution,
+  PairingStatus,
+  PairingView,
   PickClockClassification,
   PodPolicy,
   PostDraftPlay,
@@ -53,9 +65,10 @@ import type {
   SharedStackPileView,
   SharedStackRefusal,
   SharedStackView,
+  StandingEntry,
   TournamentFormat,
 } from "../adapter/draft-adapter";
-import type { CardFinish, CardPrinting, DeckCardCount, DeckPrinting, DeckSection, FoilTreatment, MatchConfig, MatchScore } from "../adapter/types";
+import type { CardFinish, CardPrinting, DeckCardCount, DeckPrinting, DeckSection, FoilTreatment, LoopDetectionMode, MatchConfig, MatchScore, MatchType } from "../adapter/types";
 import {
   MAX_MATERIALIZED_VIRTUAL_BASICS,
   MAX_DRAFT_WORKSPACE_NETWORK_PLACEMENTS,
@@ -585,16 +598,19 @@ export interface DraftCommanderLaunch {
   draftSetCodes: string[] | null;
 }
 
+/** What a sender writes in a FIFO carrier: the seat's filtered FIFO player view. */
+export type DraftFifoSentView = { view: DraftPlayerViewFields & FifoPlayerDraftViewArm; refusal?: undefined };
+
 /**
- * What a FIFO carrier holds in its view's place. `view` is a view the strict
- * normalizer admitted, and it is the only arm a sender writes. `refusal` is the
+ * What a decoded FIFO carrier holds in its view's place. `view` is a view whose
+ * every field the codec read (`normalizeFifoPlayerView`). `refusal` is the
  * compatibility refusal the decoder leaves when a view claims FIFO and is not a
  * complete filtered one, so the receiver still gives the typed refusal and
- * never reads the view. It is no wire shape: a frame that carries one is
- * malformed.
+ * never reads the view. It is no wire shape: no sender can be handed one, and a
+ * frame that carries one is malformed.
  */
 export type DraftFifoCarriedView =
-  | { view: DraftPlayerViewFields & FifoPlayerDraftViewArm; refusal?: undefined }
+  | DraftFifoSentView
   | { view?: undefined; refusal: Draft27CompatibilityError };
 
 /**
@@ -603,10 +619,10 @@ export type DraftFifoCarriedView =
  * seat's new view and core's `SelectionAccepted` delta; `ResultUnsaved` means
  * the host could not commit the result, so nothing advanced past it.
  */
-export type DraftFifoSelectionOutcome =
+export type DraftFifoSelectionOutcome<Carried extends DraftFifoCarriedView> =
   | {
       type: "Accepted";
-      data: DraftFifoCarriedView & {
+      data: Carried & {
         selection: Extract<DraftDelta, { type: "SelectionAccepted" }>["data"];
         hostNowMs: number;
       };
@@ -617,7 +633,9 @@ export type DraftFifoSelectionOutcome =
 // ── Message Types ──────────────────────────────────────────────────────
 
 /**
- * Discriminated union of all draft-specific P2P messages.
+ * Discriminated union of all draft-specific P2P messages, by what a FIFO
+ * carrier holds in its view's place: `DraftP2PMessage` is what a sender writes,
+ * `DraftReceivedMessage` what the decoder returns.
  *
  * Flow:
  *   Guest → Host: `draft_join`, `draft_reconnect`, `draft_pick`, `draft_pick_with_draft_effect`, `draft_pile_decision`, `draft_submit_deck`,
@@ -631,7 +649,7 @@ export type DraftFifoSelectionOutcome =
  *                 `draft_commander_launch`, `draft_leave_ack`,
  *                 `draft_fifo_snapshot`, `draft_fifo_selection_result`
  */
-export type DraftP2PMessage =
+type DraftMessage<Carried extends DraftFifoCarriedView> =
   // ── Guest → Host ───────────────────────────────────────────────────
   | {
       type: "draft_join";
@@ -850,7 +868,7 @@ export type DraftP2PMessage =
       type: "draft_commander_launch";
       launch: DraftCommanderLaunch;
     }
-  | (DraftFifoCarriedView & {
+  | (Carried & {
       /** Host → Guest: the seat's filtered FIFO player view. */
       type: "draft_fifo_snapshot";
       acceptedDeckOwner?: AcceptedDraftDeckOwner;
@@ -862,7 +880,7 @@ export type DraftP2PMessage =
       type: "draft_fifo_selection_result";
       requestId: string;
       prompt_id: FifoPromptId;
-      outcome: DraftFifoSelectionOutcome;
+      outcome: DraftFifoSelectionOutcome<Carried>;
     }
   // ── Bo3 (Traditional Draft) Messages ────────────────────────��────────
   | {
@@ -946,6 +964,12 @@ export type DraftP2PMessage =
       finalScoreB: number;
     };
 
+/** A message to send. It holds no decoder outcome. */
+export type DraftP2PMessage = DraftMessage<DraftFifoSentView>;
+
+/** A decoded message: every message a sender writes, or a FIFO carrier whose view was refused. */
+export type DraftReceivedMessage = DraftMessage<DraftFifoCarriedView>;
+
 // ── Validation ─────────────────────────────────────────────────────────
 
 /**
@@ -1014,10 +1038,10 @@ type DraftFifoMessageType = {
 }[keyof typeof DRAFT_MESSAGE_FAMILY];
 
 /** The FIFO family's messages, derived from the family table. */
-export type DraftFifoMessage = Extract<DraftP2PMessage, { type: DraftFifoMessageType }>;
+export type DraftFifoMessage = Extract<DraftReceivedMessage, { type: DraftFifoMessageType }>;
 
 /** Whether a decoded message belongs to the FIFO family. */
-export function isDraftFifoMessage(msg: DraftP2PMessage): msg is DraftFifoMessage {
+export function isDraftFifoMessage(msg: DraftReceivedMessage): msg is DraftFifoMessage {
   return DRAFT_MESSAGE_FAMILY[msg.type] === "fifo";
 }
 
@@ -1791,12 +1815,12 @@ function normalizeSharedStackDecisionView(raw: unknown, context: string): Shared
 /**
  * A drafted card, checked for the two fields every consumer dereferences.
  *
- * Deliberately NOT a full field-by-field check of `DraftCardInstance`: `pool`
- * and `current_pack` have never been validated here either, so a complete one
- * belongs in a change that covers all four rather than half of them. What this
- * does buy is that the two v30 card-bearing payloads cannot deliver entries the
- * pile table and the forced-draw notice will read `undefined` off -- `key` and
- * the rendered name both come from these.
+ * Deliberately NOT a full field-by-field check of `DraftCardInstance`: a legacy
+ * carrier's `pool` and `current_pack` are not validated either, and a FIFO
+ * carrier's cards are all read whole by `readCard`. What this does buy is that
+ * the two v30 card-bearing payloads cannot deliver entries the pile table and
+ * the forced-draw notice will read `undefined` off -- `key` and the rendered
+ * name both come from these.
  */
 function normalizeDraftCardInstance(raw: unknown, context: string): unknown {
   const card = requireObject(raw, context);
@@ -2418,21 +2442,342 @@ export function normalizeDraftPlayerView(raw: unknown, flow: DraftViewFlow): Dra
 
 const FIFO_PLAYER_VIEW_REQUIRED = "Invalid draft message: a FIFO carrier requires a filtered FIFO player view";
 
+/** Reads one field's value as a `T`, or throws an error that names the field. */
+type FieldReader<T> = (value: unknown, field: string) => T;
+
+/**
+ * A reader for every key of `T`, optional keys included. A key `T` gains later
+ * does not compile here until it has a reader.
+ */
+type FieldReaders<T> = { readonly [K in keyof T]-?: FieldReader<T[K]> };
+
+/** Reads a record through its readers. A key without a reader is not carried over. */
+function readRecord<T>(readers: FieldReaders<T>): FieldReader<T> {
+  return (value, field) => {
+    const record = requireObject(value, field);
+    return Object.fromEntries((Object.keys(readers) as (keyof T & string)[])
+      .map((key) => [key, readers[key](record[key], `${field}.${key}`)] as const)
+      .filter(([, read]) => read !== undefined)) as T;
+  };
+}
+
+/** Reads a record tagged by `type`, with the readers of the arm its tag names. */
+function readTagged<T extends { type: string }>(
+  arms: { readonly [K in T["type"]]: FieldReaders<Omit<Extract<T, { type: K }>, "type">> },
+): FieldReader<T> {
+  return (value, field) => {
+    const type = readOneOf(membersOf(arms))(requireObject(value, field).type, `${field}.type`);
+    return { type, ...readRecord(arms[type])(value, field) } as unknown as T;
+  };
+}
+
+function readList<T>(read: FieldReader<T>): FieldReader<T[]> {
+  return (value, field) => {
+    if (!Array.isArray(value)) throw new Error(`Invalid draft message: ${field} must be an array`);
+    return value.map((entry, index) => read(entry, `${field}[${index}]`));
+  };
+}
+
+function readNullable<T>(read: FieldReader<T>): FieldReader<T | null> {
+  return (value, field) => (value === null ? null : read(value, field));
+}
+
+function readOptional<T>(read: FieldReader<T>): FieldReader<T | undefined> {
+  return (value, field) => (value === undefined ? undefined : read(value, field));
+}
+
+function readOneOf<T extends string>(members: Iterable<T>): FieldReader<T> {
+  const known: ReadonlySet<unknown> = new Set(members);
+  return (value, field) => {
+    if (!known.has(value)) throw new Error(`Invalid draft message: ${field} must be a known value`);
+    return value as T;
+  };
+}
+
+/** The keys of a record that must name every member of `T`. */
+function membersOf<T extends string>(members: Readonly<Record<T, unknown>>): T[] {
+  return Object.keys(members) as T[];
+}
+
+const readText: FieldReader<string> = (value, field) => {
+  if (typeof value !== "string") throw new Error(`Invalid draft message: ${field} must be a string`);
+  return value;
+};
+
+/** Reads a session or card identity under the bound every other wire identity has. */
+const readIdentity: FieldReader<string> = (value, field) => requireDraftCardInstanceId(value, "identity", field);
+
+function readBoundedText(max: number): FieldReader<string> {
+  return (value, field) => requireBoundedString(value, "text", field, max);
+}
+
+const readFlag: FieldReader<boolean> = (value, field) => {
+  if (typeof value !== "boolean") throw new Error(`Invalid draft message: ${field} must be a boolean`);
+  return value;
+};
+
+/** Reads an integer the engine declares unsigned, of at most `max`. */
+function readInteger(max: number): FieldReader<number> {
+  return (value, field) => {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) {
+      throw new Error(`Invalid draft message: ${field} must be an integer in [0, ${max}]`);
+    }
+    return value;
+  };
+}
+
+const readU8 = readInteger(U8_MAX);
+const readU32 = readInteger(U32_MAX);
+/** The engine's `usize` and `u64` fields. */
+const readCount = readInteger(Number.MAX_SAFE_INTEGER);
+
+/** A drafted card, under the bounds `normalizeDraftLogCardInstance` gives the same card in the log. */
+const readCard = readRecord<DraftCardInstance>({
+  instance_id: readIdentity,
+  name: requireCardName,
+  set_code: readBoundedText(MAX_DRAFT_PRINTING_FIELD_LENGTH),
+  collector_number: readBoundedText(MAX_DRAFT_PRINTING_FIELD_LENGTH),
+  rarity: readBoundedText(MAX_DRAFT_RARITY_LENGTH),
+  printing: readOptional(normalizeDraftCardPrinting),
+  colors: (value, field) => requireBoundedArray(value, field, MAX_DRAFT_CARD_COLORS)
+    .map((color, index) => readBoundedText(MAX_DRAFT_COLOR_TOKEN_LENGTH)(color, `${field}[${index}]`)),
+  cmc: readU8,
+  type_line: readBoundedText(MAX_DRAFT_TYPE_LINE_LENGTH),
+  land_kind: readOptional(readOneOf(membersOf<DraftWorkspaceLandKind>({ basic: true, nonbasic: true, nonland: true }))),
+  draft_effect: readOptional(readOneOf(["additional_pick"])),
+});
+
+const readPoolGroupKind = readOneOf(membersOf<DraftPoolGroupKind>({
+  white: true, blue: true, black: true, red: true, green: true, multicolor: true, colorless: true,
+  creature: true, instant: true, sorcery: true, enchantment: true, artifact: true, planeswalker: true,
+  land: true, other: true,
+  mythic: true, rare: true, uncommon: true, common: true, rarity_other: true,
+  mana_value0: true, mana_value1: true, mana_value2: true, mana_value3: true, mana_value4: true,
+  mana_value5: true, mana_value6_plus: true,
+}));
+
+const readPoolGroupList = readList(readRecord<DraftPoolGroup>({
+  kind: readPoolGroupKind,
+  total: readCount,
+  cards: readList(readRecord<DraftPoolEntry>({
+    card: readCard,
+    count: readCount,
+    instance_ids: readList(readIdentity),
+  })),
+}));
+
+const readPoolGroups = readRecord<DraftPoolGroups>({
+  color_groups: readPoolGroupList,
+  type_groups: readPoolGroupList,
+  cmc_groups: readPoolGroupList,
+  rarity_groups: readPoolGroupList,
+  type_filter_options: readList(readPoolGroupKind),
+  color_filter_options: readList(readPoolGroupKind),
+  color_counts: readRecord<DraftPoolGroups["color_counts"]>({
+    white: readCount, blue: readCount, black: readCount, red: readCount, green: readCount,
+  }),
+  workspace_capabilities: readRecord<DraftPoolGroups["workspace_capabilities"]>({
+    rarity_group_order: readNullable(readList(readOneOf(VALID_DRAFT_RARITY_GROUP_KINDS))),
+  }),
+  workspace_row_classification: readRecord<DraftPoolGroups["workspace_row_classification"]>({
+    creature_instance_ids: readList(readIdentity),
+    noncreature_instance_ids: readList(readIdentity),
+  }),
+});
+
+const readFifoProgress = readRecord<FifoPlayerView["progress"]>({
+  completed_steps: readCount,
+  round_completed_steps: readCount,
+});
+
+const readFifoRequirements = readRecord<FifoPlayerView["requirements"]>({ picks: readCount, burns: readCount });
+
+const readFifoClock = readRecord<FifoClock>({
+  target: readTagged<FifoClock["target"]>({
+    Pick: { prompt_id: requireFifoPromptId },
+    Review: { next_round: readU8 },
+  }),
+  state: readTagged<FifoClock["state"]>({
+    Running: { deadline_ms: readCount },
+    Frozen: { remaining_ms: readCount },
+  }),
+});
+
+const readFifoRecord = readRecord<FifoPlayerView>({
+  state: readRecord<FifoPlayerView["state"]>({
+    session_id: readIdentity,
+    revision: readCount,
+    paused: readNullable(readRecord<FifoPausedState>({
+      phase: readOneOf(membersOf<FifoPausedState["phase"]>({ Drafting: true, Review: true })),
+      reason: readOneOf(membersOf<FifoPausedState["reason"]>({
+        PlayerDisconnected: true, PausedByHost: true, DisconnectGraceExpired: true,
+      })),
+    })),
+    review_clock: readNullable(readFifoClock),
+  }),
+  progress: readFifoProgress,
+  queue_count: readCount,
+  head: readNullable(readRecord<NonNullable<FifoPlayerView["head"]>>({
+    pack_id: readU32,
+    opening_seat: readU8,
+    round: readU8,
+    original_size: readU8,
+  })),
+  prompt_id: readNullable(requireFifoPromptId),
+  requirements: readFifoRequirements,
+  effects: readNullable(readRecord<NonNullable<FifoPlayerView["effects"]>>({
+    card_instance_ids: readList(readIdentity),
+    requirements: readList(readFifoRequirements),
+  })),
+  clock: readNullable(readFifoClock),
+});
+
+const readSharedStack = readRecord<SharedStackView>({
+  main_stack_remaining: readCount,
+  total_cards: readCount,
+  active_seat: readU8,
+  active_pile: readU8,
+  piles: readList(readRecord<SharedStackPileView>({
+    index: readU8,
+    total: readCount,
+    revealed: readList(readCard),
+    legality: readList(normalizeSharedStackDecisionView),
+  })),
+  decisions: readU32,
+  history: readList(readRecord<SharedStackDecisionRecord>({
+    seat: readU8,
+    pile: readU8,
+    decision: readOneOf(SHARED_STACK_DECISIONS),
+    pile_size: readCount,
+  })),
+  forced_draw: readNullable(readCard),
+});
+
+const readDraftLog = readRecord<DraftLogView>({
+  visibility: normalizeDraftLogVisibility,
+  seats: readList(readRecord<SeatDraftLogView>({
+    seat_index: readU8,
+    packs: readList(normalizeDraftLogPackGroup),
+  })),
+  cards: (value, field) => Object.fromEntries(Object.entries(requireObject(value, field))
+    .map(([id, card]) => [id, readCard(card, `${field}[${id}]`)])),
+});
+
+/** Every field of a filtered FIFO player view, to the depth its type states. */
+const readFifoPlayerView = readRecord<DraftPlayerViewFields & FifoPlayerDraftViewArm>({
+  flow: readOneOf(["FifoAsync"]),
+  fifo: readFifoRecord,
+  status: readOneOf(membersOf<DraftStatus>({
+    Lobby: true, Drafting: true, Review: true, Paused: true, Deckbuilding: true, Pairing: true,
+    MatchInProgress: true, RoundComplete: true, Complete: true, Abandoned: true,
+  })),
+  kind: readOneOf(DRAFT_KINDS),
+  source: readOptional((value, field) => normalizeDraftSourceView(requireObject(value, field))),
+  launch_capability: readOneOf(membersOf<DraftLaunchCapability>({ None: true, CommanderMultiplayer: true })),
+  distribution: normalizePackDistribution,
+  commanders_required: readU8,
+  current_pack_number: readU8,
+  pick_number: readU8,
+  pass_direction: readOneOf(membersOf<DraftPlayerView["pass_direction"]>({ Left: true, Right: true })),
+  current_pack: readNullable(readList(readCard)),
+  required_pick_count: readCount,
+  pick_selection_mode: readOneOf(membersOf<DraftPlayerView["pick_selection_mode"]>({ Direct: true, Ordered: true })),
+  pool: readList(readCard),
+  submitted_companion: readOptional(readText),
+  submitted_main_deck: readOptional(readList(readText)),
+  submitted_main_printings: readOptional(readList(readRecord<DeckPrinting>({
+    section: readOneOf(membersOf<DeckSection>({
+      main_deck: true, sideboard: true, commander: true, companion: true, attraction_deck: true, planar_deck: true,
+      scheme_deck: true, contraption_deck: true, signature_spell: true, unknown: true,
+    })),
+    name: requireCardName,
+    count: readU32,
+    printing: normalizeDraftCardPrinting,
+  }))),
+  p2p_deck_submission: readOptional(readOneOf(["NamesOnly"])),
+  draft_effects: readList(readCard),
+  pool_groups: readPoolGroups,
+  sealed_packs: readOptional(readNullable(readList(readList(readCard)))),
+  seats: readList(readRecord<SeatPublicView>({
+    fifo_progress: readOptional(readFifoProgress),
+    seat_index: readU8,
+    display_name: readText,
+    is_bot: readFlag,
+    connected: readFlag,
+    has_submitted_deck: readFlag,
+    pick_status: readOneOf(PICK_STATUSES),
+    active_pack_count: readU8,
+    drafted_card_count: readCount,
+    face_up_draft_cards: readList(readCard),
+  })),
+  cards_per_pack: readU8,
+  pack_sizes: readOptional(readList(readU8)),
+  pack_set_codes: readOptional(readList(readText)),
+  pack_pick_steps: readOptional(readList(readU8)),
+  pick_steps_per_pack: readU8,
+  pack_count: readU8,
+  min_deck_size: readCount,
+  addable_cards: normalizeAddableCards,
+  grantable_commander_fillers: readOptional(normalizeGrantableCommanderFillers),
+  draft_set_codes: readOptional(readNullable(readList(readText))),
+  timer_remaining_ms: readNullable(readU32),
+  standings: readList(readRecord<StandingEntry>({
+    seat_index: readU8,
+    display_name: readText,
+    match_wins: readU8,
+    match_losses: readU8,
+    game_wins: readU8,
+    game_losses: readU8,
+  })),
+  current_round: readU8,
+  next_pairing_round: readU8,
+  tournament_format: readOneOf(membersOf<TournamentFormat>({ Swiss: true, SingleElimination: true })),
+  pod_policy: readOneOf(membersOf<PodPolicy>({ Competitive: true, Casual: true })),
+  pick_clock: readOptional(readOneOf(membersOf<PickClockClassification>({
+    Timed: true, Untimed: true, Inapplicable: true,
+  }))),
+  post_draft_play: readOptional(readOneOf(membersOf<PostDraftPlay>({
+    CompleteImmediately: true, TournamentPairings: true,
+  }))),
+  deck_submission_open: readOptional(readFlag),
+  pairings: readList(readRecord<PairingView>({
+    round: readU8,
+    table: readU8,
+    seat_a: readU8,
+    name_a: readText,
+    seat_b: readU8,
+    name_b: readText,
+    match_id: readText,
+    status: readOneOf(membersOf<PairingStatus>({ Pending: true, InProgress: true, Complete: true })),
+    winner_seat: readNullable(readU8),
+    score_a: readNullable(readU8),
+    score_b: readNullable(readU8),
+  })),
+  match_config: readRecord<MatchConfig>({
+    match_type: readOneOf(membersOf<MatchType>({ Bo1: true, Bo3: true })),
+    loop_detection: readOptional(readTagged<LoopDetectionMode>({ Off: {}, Interactive: {}, Tournament: {} })),
+  }),
+  shared_stack: readOptional(readNullable(readSharedStack)),
+  play_first_chooser: readOptional(readNullable(readU8)),
+  draft_log: readOptional(readNullable(readDraftLog)),
+});
+
 /**
  * Admits a complete FIFO player view: the arm filtered for one seat, with that
- * seat's queue, head, prompt, requirements, effects and clock. Every seat is
- * read under the FIFO flow. A spectator view, a legacy view or an incomplete
- * FIFO view is refused.
+ * seat's queue, head, prompt, requirements, effects and clock. The shared
+ * normalizer holds the rules between fields and reads every seat under the FIFO
+ * flow; the view returned is the one `readFifoPlayerView` read, so it holds no
+ * field that was not checked. A spectator view, a legacy view, or a FIFO view
+ * with a field missing or of another type is refused.
  */
 export function normalizeFifoPlayerView(raw: unknown): DraftPlayerViewFields & FifoPlayerDraftViewArm {
   if (!isPlainRecord(raw) || raw.flow !== "FifoAsync") {
     throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
   }
-  const view = normalizeDraftPlayerView(raw, "FifoAsync");
-  if (!isFifoPlayerView(view)) {
+  if (!isFifoPlayerView(normalizeDraftPlayerView(raw, "FifoAsync"))) {
     throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
   }
-  return view;
+  return readFifoPlayerView(raw, "player view");
 }
 
 /**
@@ -2482,7 +2827,7 @@ function requireDistinctIds(lists: readonly (readonly string[])[], context: stri
   }
 }
 
-function validateFifoSelectionOutcome(raw: unknown, promptId: FifoPromptId): DraftFifoSelectionOutcome {
+function validateFifoSelectionOutcome(raw: unknown, promptId: FifoPromptId): DraftFifoSelectionOutcome<DraftFifoCarriedView> {
   if (!isPlainRecord(raw)) {
     throw new Error("Invalid FIFO selection result: outcome must be a plain record");
   }
@@ -2915,8 +3260,8 @@ function validateDraftMatchStart(raw: Record<string, unknown>): DraftP2PMessage 
   return { type: "draft_match_start", launch: decoded };
 }
 
-/** Validate a parsed object as a DraftP2PMessage. Throws on malformed data. */
-export function validateDraftMessage(raw: unknown): DraftP2PMessage {
+/** Validate a parsed object as a DraftReceivedMessage. Throws on malformed data. */
+export function validateDraftMessage(raw: unknown): DraftReceivedMessage {
   if (typeof raw !== "object" || raw === null || !("type" in raw)) {
     throw new Error("Invalid draft message: missing type field");
   }
@@ -3078,7 +3423,7 @@ export async function encodeDraftWireMessage(msg: DraftP2PMessage): Promise<Uint
   return out;
 }
 
-export async function decodeDraftWireMessage(bytes: Uint8Array): Promise<DraftP2PMessage> {
+export async function decodeDraftWireMessage(bytes: Uint8Array): Promise<DraftReceivedMessage> {
   if (bytes.length < 1) throw new Error("empty draft wire message");
   const version = bytes[0];
   const payload = bytes.subarray(1);
