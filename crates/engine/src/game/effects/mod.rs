@@ -12446,6 +12446,7 @@ fn instruction_outlives_declined_gate(
         // resolves (a resolving trigger's nodes already carry `scoped_player`);
         // the printed referents are the effect's filters, audited below.
         scoped_player: _,
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         targets: _,
         source_id: _,
         cast_occurrence: _,
@@ -17632,6 +17633,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         controller: _,                   // player id
         original_controller: _,          // player id
         scoped_player: _,                // the seat's binding
+        scoped_player_target_slot: _,    // CR 608.2b which declared slot named the bound player
         kind: _,                         // AbilityKind tag
         context: _,                      // cast-time fact snapshot
         description: _,                  // display string
@@ -18779,6 +18781,18 @@ fn resolve_joined_step(
     )
 }
 
+/// CR 608.2b: "If part of the effect requires information about an illegal
+/// target, it fails to determine any such information. Any part of the effect that
+/// requires that information won't happen." True when this instruction names the
+/// player its mode announced ("a card from their graveyard") and that target was
+/// illegal as the resolution began. An instruction that announced a target of its
+/// own is left to that target's own verdict.
+fn instruction_needs_illegal_scoped_player(state: &GameState, ability: &ResolvedAbility) -> bool {
+    crate::game::targeting::scoped_player_target_is_illegal(state, ability)
+        && !crate::game::ability_utils::node_has_stack_target_declaration(ability)
+        && node_references_scoped_player(ability)
+}
+
 fn resolve_effect_node(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -18789,6 +18803,23 @@ fn resolve_effect_node(
     )>,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
+    if instruction_needs_illegal_scoped_player(state, ability) {
+        state.last_effect_count = Some(0);
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::from(&ability.effect),
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(EffectStep {
+            sacrifice: None,
+            private_look: None,
+            progress: ResolutionProgress::Complete,
+            result: None,
+            battlefield_arrivals: None,
+            parked_zone_group: None,
+            tail: TailOwnership::Caller,
+        });
+    }
     let component_bound = bind_merge_component_recipients(state, ability);
     let ability = component_bound.as_ref().unwrap_or(ability);
     match &ability.effect {
@@ -26552,23 +26583,6 @@ fn filter_uses_relative_controller_scoped(filter: &TargetFilter) -> bool {
     filter.uses_scoped_player_controller()
 }
 
-/// True when this one instruction carries a `ScopedPlayer`-scoped move-object
-/// filter; see [`ability_uses_relative_controller_scoped`] for the whole chain.
-pub(crate) fn effect_moves_scoped_filter(effect: &Effect) -> bool {
-    if effect
-        .target_filter()
-        .is_some_and(filter_uses_relative_controller_scoped)
-    {
-        return true;
-    }
-    // `Effect::target_filter()` does not surface `ChangeZoneAll`'s mass
-    // filter, so check it explicitly (the "their graveyard" leg).
-    matches!(
-        effect,
-        Effect::ChangeZoneAll { target, .. } if filter_uses_relative_controller_scoped(target)
-    )
-}
-
 /// CR 109.4 + CR 115.10a (issue #6505): True when this ability's effect — or any
 /// effect in its sub-ability / else-ability chain — carries a `ScopedPlayer`-
 /// scoped move-object filter ("a creature they control" / "their graveyard").
@@ -26576,6 +26590,20 @@ pub(crate) fn effect_moves_scoped_filter(effect: &Effect) -> bool {
 /// ability's single player target, so a "target opponent exiles a creature they
 /// control" chooser is the target opponent, not the caster.
 pub(crate) fn ability_uses_relative_controller_scoped(ability: &ResolvedAbility) -> bool {
+    fn effect_moves_scoped_filter(effect: &Effect) -> bool {
+        if effect
+            .target_filter()
+            .is_some_and(filter_uses_relative_controller_scoped)
+        {
+            return true;
+        }
+        // `Effect::target_filter()` does not surface `ChangeZoneAll`'s mass
+        // filter, so check it explicitly (the "their graveyard" leg).
+        matches!(
+            effect,
+            Effect::ChangeZoneAll { target, .. } if filter_uses_relative_controller_scoped(target)
+        )
+    }
     effect_moves_scoped_filter(&ability.effect)
         || ability
             .child_links()

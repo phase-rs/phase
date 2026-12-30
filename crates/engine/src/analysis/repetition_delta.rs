@@ -4609,6 +4609,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             controller: _,
             original_controller: _,
             scoped_player: _,
+            scoped_player_target_slot: _,
             kind: _,
             sub_ability,
             else_ability,

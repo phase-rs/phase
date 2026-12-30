@@ -10,6 +10,7 @@ use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 const DONNIE_AND_APRIL: &str = "When Donnie & April enter, choose one or both. Each mode must target a different player.\n• Target player draws two cards.\n• Target player returns an artifact, instant, or sorcery card from their graveyard to their hand.";
+const OBSCURA_CONFLUENCE: &str = "Choose three. You may choose the same mode more than once.\n• Until end of turn, target creature loses all abilities and has base power and toughness 1/1.\n• Target creature connives. (Draw a card, then discard a card. If you discarded a nonland card, put a +1/+1 counter on that creature.)\n• Target player returns a creature card from their graveyard to their hand.";
 const SURGE_OF_SALVATION: &str = "You and permanents you control gain hexproof until end of turn. Prevent all damage that black and/or red sources would deal to creatures you control this turn.";
 
 #[test]
@@ -121,4 +122,63 @@ fn donnie_and_april_return_mode_skips_a_player_with_hexproof() {
         assert!(graveyards.iter().all(|id| zone(id) == Zone::Graveyard));
         assert_eq!(zone(&surge), Zone::Graveyard, "Surge of Salvation resolved");
     }
+}
+
+/// CR 700.2d + CR 608.2b + CR 702.11c: the same mode is chosen three times, for
+/// P1, P0 and P1, and P1 gains hexproof in response. Each mode is judged by its
+/// own target, so the middle one still happens between two that do nothing.
+#[test]
+fn obscura_confluence_legal_mode_resolves_between_two_illegal_ones() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [mine, theirs] = [P0, P1].map(|player| {
+        ["Grizzly Bears", "Hill Giant"]
+            .map(|name| scenario.add_creature_to_graveyard(player, name, 2, 2).id())
+    });
+    let confluence = scenario
+        .add_spell_to_hand_from_oracle(P0, "Obscura Confluence", true, OBSCURA_CONFLUENCE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let surge = scenario
+        .add_spell_to_hand_from_oracle(P1, "Surge of Salvation", true, SURGE_OF_SALVATION)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+
+    runner
+        .cast(confluence)
+        .modes(&[2, 2, 2])
+        .target_players(&[P1, P0, P1])
+        .commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes with Obscura Confluence on the stack");
+    runner.cast(surge).commit();
+    assert_eq!(runner.state().stack.len(), 2, "Surge is above the spell");
+    runner.advance_until_stack_empty();
+
+    let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("no pick: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P0, "only the second mode asks for a card");
+    let mut offered = cards.to_vec();
+    offered.sort();
+    assert_eq!(offered, mine);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![mine[1]],
+        })
+        .expect("P0 picks a creature card");
+
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "the third mode asks nobody: {:?}",
+        state.waiting_for
+    );
+    assert!(state.stack.is_empty() && state.resolving_stack_entry.is_none());
+    let zone = |id| state.objects[&id].zone;
+    assert_eq!(mine.map(zone), [Zone::Graveyard, Zone::Hand]);
+    assert_eq!(theirs.map(zone), [Zone::Graveyard; 2]);
+    assert_eq!(zone(surge), Zone::Graveyard, "Surge of Salvation resolved");
 }

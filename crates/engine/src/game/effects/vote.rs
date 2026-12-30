@@ -820,6 +820,7 @@ fn build_per_ballot_ability(
 ) -> ResolvedAbility {
     let mut ability = build_vote_result(state, template, source_id, controller, chain_root_targets);
     ability.scoped_player = Some(voter);
+    ability.scoped_player_target_slot = None;
     ability.original_controller = Some(controller);
     ability
 }
@@ -1130,6 +1131,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -1275,6 +1277,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -1777,6 +1780,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -1979,6 +1983,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,

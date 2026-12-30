@@ -4390,6 +4390,30 @@ pub(crate) fn declared_group_player_slots(
     found
 }
 
+/// CR 601.2c + CR 608.2b: the slot number of the first player target `node`
+/// announced, as [`declared_targets_in_chain`] numbers `root`'s chain. `node` is a
+/// node of that chain; `None` when it announced no player.
+pub(crate) fn declared_player_slot_of(
+    root: &ResolvedAbility,
+    node: &ResolvedAbility,
+) -> Option<usize> {
+    let mut found = None;
+    walk_declared_slots(
+        root,
+        DeclaredNumbering::of(root),
+        &mut |visited, _, declared| {
+            if std::ptr::eq(visited, node) {
+                found = declared.and_then(|declared| {
+                    declared.slots().find_map(|(position, slot)| {
+                        matches!(visited.targets[position], TargetRef::Player(_)).then_some(slot)
+                    })
+                });
+            }
+        },
+    );
+    found
+}
+
 /// The groups declared by the nodes of `root`'s chain, first-seen order, distinct.
 pub(crate) fn declared_groups_in_chain(
     root: &ResolvedAbility,

@@ -4366,6 +4366,15 @@ pub struct ResolvedAbility {
     /// controller while the instruction affects another player.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoped_player: Option<PlayerId>,
+    /// CR 608.2b + CR 700.2: The declared target slot (numbered like
+    /// `illegal_target_slots`) that named `scoped_player`, when the resolution
+    /// bound it from this mode's one announced player ("target player returns a
+    /// card from their graveyard"). Stamped only by
+    /// `set_target_bound_player_recursive`; every other recursive binding clears
+    /// it. `targeting::scoped_player_target_is_illegal` reads that slot's verdict,
+    /// so an instruction about an illegal player does nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_player_target_slot: Option<usize>,
     /// The kind of ability this was (activated, triggered, static, etc.).
     /// Carried through from `AbilityDefinition` to allow resolution guards (e.g. skipping
     /// `BeginGame` abilities during normal stack resolution).
@@ -4874,6 +4883,7 @@ impl PartialEq for ResolvedAbility {
             controller: a_controller,
             original_controller: a_original_controller,
             scoped_player: a_scoped_player,
+            scoped_player_target_slot: a_scoped_player_target_slot,
             kind: a_kind,
             sub_ability: a_sub_ability,
             else_ability: a_else_ability,
@@ -4964,6 +4974,7 @@ impl PartialEq for ResolvedAbility {
             controller: b_controller,
             original_controller: b_original_controller,
             scoped_player: b_scoped_player,
+            scoped_player_target_slot: b_scoped_player_target_slot,
             kind: b_kind,
             sub_ability: b_sub_ability,
             else_ability: b_else_ability,
@@ -5060,6 +5071,7 @@ impl PartialEq for ResolvedAbility {
             && a_controller == b_controller
             && a_original_controller == b_original_controller
             && a_scoped_player == b_scoped_player
+            && a_scoped_player_target_slot == b_scoped_player_target_slot
             && a_kind == b_kind
             && a_sub_ability == b_sub_ability
             && a_else_ability == b_else_ability
@@ -5647,6 +5659,7 @@ impl ResolvedAbility {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             kind: AbilityKind::default(),
             sub_ability: None,
             else_ability: None,
@@ -7559,9 +7572,31 @@ impl ResolvedAbility {
     /// local ability chain. This intentionally does not change `controller`.
     pub fn set_scoped_player_recursive(&mut self, player: PlayerId) {
         self.scoped_player = Some(player);
+        self.scoped_player_target_slot = None;
         self.context.trigger_bound_player = None;
         for (_, child) in self.child_links_mut() {
             child.set_scoped_player_recursive(player);
+        }
+    }
+
+    /// CR 608.2b + CR 700.2: bind the chain to the one player its mode announced as a
+    /// target, and record the declared slot that named them (`scoped_player_target_slot`).
+    pub fn set_target_bound_player_recursive(&mut self, player: PlayerId, slot: Option<usize>) {
+        self.scoped_player = Some(player);
+        self.scoped_player_target_slot = slot;
+        self.context.trigger_bound_player = None;
+        for (_, child) in self.child_links_mut() {
+            child.set_target_bound_player_recursive(player, slot);
+        }
+    }
+
+    /// Forget which declared slot named `scoped_player` across the chain. The slot
+    /// numbers one resolution's targets, so a chain that kept its binding (a delayed
+    /// payload) must not read another resolution's verdicts through it.
+    pub fn clear_scoped_player_target_slot_recursive(&mut self) {
+        self.scoped_player_target_slot = None;
+        for (_, child) in self.child_links_mut() {
+            child.clear_scoped_player_target_slot_recursive();
         }
     }
 
@@ -7571,6 +7606,7 @@ impl ResolvedAbility {
     /// trigger's, not a `player_scope` seat leg's (`SpellContext::trigger_bound_player`).
     pub fn set_trigger_bound_player_recursive(&mut self, player: PlayerId) {
         self.scoped_player = Some(player);
+        self.scoped_player_target_slot = None;
         self.context.trigger_bound_player = Some(player);
         for (_, child) in self.child_links_mut() {
             child.set_trigger_bound_player_recursive(player);

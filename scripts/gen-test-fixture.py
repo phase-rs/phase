@@ -95,6 +95,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "loot, the anomaly",
     "moku, meandering drummer",
     "momentary blink",
+    "obscura confluence",
     "optimus prime, inspiring leader",
     "orcish captain",
     "pillar of flame",

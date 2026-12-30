@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "ResolvedAbility gains scoped_player_target_slot, the declared target that named the player a mode's instructions read; an older peer drops it and lets a mode paused behind another act on a player whose target became illegal"
+}
