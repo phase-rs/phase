@@ -114,9 +114,10 @@ fn massacre_girl_shrinks_the_board_once_for_each_death() {
     assert!(r.state().objects[&girl].has_keyword(&Keyword::Menace));
 }
 
-// CR 201.5 + CR 514.2 + CR 603.7b + CR 611.2c: every death for the rest of the turn shrinks
-// the creatures then on the battlefield; the reductions and the ability both end
-// at cleanup. "Massacre Girl" names only the source, so another one is affected.
+// CR 201.5 + CR 513.1 + CR 514.2 + CR 603.7b + CR 611.2c: the reductions and the
+// ability both last through the end step, where a death still shrinks the
+// creatures then on the battlefield, and both end at cleanup. "Massacre Girl"
+// names only the source, so another one is affected.
 #[test]
 fn massacre_girl_watches_all_turn_and_expires_at_cleanup() {
     let mut s = table();
@@ -138,7 +139,22 @@ fn massacre_girl_watches_all_turn_and_expires_at_cleanup() {
     cast(&mut r, bears);
     assert_eq!(size(&r, bears), (2, 2));
 
+    // In the end step the enters reduction is still active and she still watches.
+    let turn = r.state().turn_number;
+    r.advance_to_end_step();
+    assert_eq!((r.state().turn_number, r.state().phase), (turn, Phase::End));
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { player: P0 }),
+        "{:?}",
+        r.state().waiting_for
+    );
+    assert_eq!(size(&r, dreadmaw), (5, 5));
+    assert_eq!(size(&r, other_girl), (3, 3));
+    assert_eq!(size(&r, second_victim), (5, 3));
+    assert_eq!(size(&r, bears), (2, 2));
+
     cast_at(&mut r, first_murder, first_victim);
+    assert_eq!((r.state().turn_number, r.state().phase), (turn, Phase::End));
     assert_eq!(zone(&r, first_victim), Zone::Graveyard);
     assert_eq!(size(&r, dreadmaw), (4, 4));
     assert_eq!(size(&r, other_girl), (2, 2));
@@ -146,7 +162,6 @@ fn massacre_girl_watches_all_turn_and_expires_at_cleanup() {
     assert_eq!(size(&r, second_victim), (4, 2));
     assert_eq!(size(&r, girl), (4, 4));
 
-    let turn = r.state().turn_number;
     r.advance_to_upkeep();
     assert_eq!(r.state().turn_number, turn + 1);
     let printed = [
@@ -223,10 +238,45 @@ fn massacre_girls_own_death_shrinks_the_board() {
     assert_eq!(size(&r, dreadmaw), (3, 3));
 }
 
-// CR 400.7 + CR 603.7c: Massacre Girl returns from Cloudshift as a new object,
-// so the ability her first arrival created no longer spares her.
+// CR 201.5 + CR 400.7: "Massacre Girl" in the ability her first arrival created
+// means just that object. She returns from Cloudshift as a new object while its
+// trigger waits on the stack, so that sweep hits her.
 #[test]
 fn a_blinked_massacre_girl_is_not_spared_by_her_first_ability() {
+    let mut s = table();
+    let dreadmaw = card(&mut s, P1, "Colossal Dreadmaw", Zone::Battlefield);
+    let wurm = card(&mut s, P1, "Craw Wurm", Zone::Battlefield);
+    let girl = card(&mut s, P0, "Massacre Girl", Zone::Hand);
+    let cloudshift = card(&mut s, P0, "Cloudshift", Zone::Hand);
+    let murder = card(&mut s, P0, "Murder", Zone::Hand);
+    let mut r = s.build();
+
+    cast(&mut r, girl);
+    r.cast(murder).target_object(wurm).commit();
+    round(&mut r);
+    assert_eq!(zone(&r, wurm), Zone::Graveyard);
+    assert_eq!(r.state().stack.len(), 1, "only the first ability triggered");
+    assert_eq!(size(&r, dreadmaw), (5, 5));
+
+    r.cast(cloudshift).target_object(girl).commit();
+    round(&mut r);
+    assert_eq!(r.state().stack.len(), 2, "her new enters ability is on top");
+
+    round(&mut r);
+    assert_eq!(r.state().stack.len(), 1, "the first ability's sweep waits");
+    assert_eq!(size(&r, dreadmaw), (4, 4));
+    assert_eq!(size(&r, girl), (4, 4));
+
+    round(&mut r);
+    settled(&r);
+    assert_eq!(size(&r, dreadmaw), (3, 3));
+    assert_eq!(size(&r, girl), (3, 3));
+}
+
+// CR 603.7b: after Cloudshift both of her arrivals' abilities watch, so one death
+// sweeps the board twice; she is hit once.
+#[test]
+fn both_of_a_blinked_massacre_girls_abilities_watch() {
     let mut s = table();
     let dreadmaw = card(&mut s, P1, "Colossal Dreadmaw", Zone::Battlefield);
     let wurm = card(&mut s, P1, "Craw Wurm", Zone::Battlefield);
@@ -242,7 +292,7 @@ fn a_blinked_massacre_girl_is_not_spared_by_her_first_ability() {
     assert_eq!(size(&r, girl), (4, 4));
 
     cast_at(&mut r, murder, wurm);
-    // Two delayed abilities trigger; only the second one spares her.
+    // Two delayed abilities trigger; one of them spares her.
     assert_eq!(size(&r, dreadmaw), (2, 2));
     assert_eq!(size(&r, girl), (3, 3));
 }
