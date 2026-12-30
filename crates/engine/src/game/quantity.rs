@@ -7561,8 +7561,10 @@ fn resolve_ref_exact(
                     .sum();
                 usize_to_i32_saturating(total)
             } else {
+                // CR 800.4i: spells cast by a player who has since left the game
+                // still count.
                 usize_to_i32_saturating(
-                    scoped_players(state, scope, ctx, controller)
+                    history_scoped_players(state, scope, ctx, controller)
                         .filter_map(|player| state.spells_cast_this_turn_by_player.get(&player.id))
                         .map(|list| match filter {
                             None => list.len(),
@@ -8618,9 +8620,10 @@ fn scoped_players_matching<'a>(
         // CR 104.5 + CR 800.4 + CR 800.4a: a player who has left the game is
         // not part of the live population these two scopes range over, and
         // CR 800.4a takes their owned objects out of the game with them. So
-        // neither their player counters (CR 122.1) nor their zone and
-        // spell-cast counts may contribute to an "each player" / "each
-        // opponent" total. Match the live-player exclusion used by
+        // neither their player counters (CR 122.1) nor their zone counts may
+        // contribute to an "each player" / "each opponent" total. Their past
+        // actions still can (CR 800.4i); `history_scoped_players` reads those.
+        // Match the live-player exclusion used by
         // `resolve_per_player_scalar`; the opponent scope additionally uses
         // the shared team-aware relationship below. This does not redefine
         // the separate `PlayerScope` aggregation readers.
@@ -22882,6 +22885,55 @@ mod tests {
             0,
             "Controller scope must not count opponent spells"
         );
+    }
+
+    /// CR 800.4i: "spells cast this turn" still finds the casts of a player who has
+    /// left the game, for all players and for opponents as a group. The unfiltered
+    /// count is the one Thrasta, Tempest's Roar and Delightful Discovery read; the
+    /// creature filter is Lure of Prey's.
+    #[test]
+    fn spells_cast_this_turn_counts_a_departed_players_casts() {
+        let record = |core_type| SpellCastRecord {
+            core_types: vec![core_type],
+            ..Default::default()
+        };
+        let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 0);
+        for (player, records) in [
+            (PlayerId(1), vec![record(CoreType::Creature)]),
+            (
+                PlayerId(2),
+                vec![record(CoreType::Creature), record(CoreType::Instant)],
+            ),
+        ] {
+            state
+                .spells_cast_this_turn_by_player
+                .insert(player, crate::im::Vector::from(records));
+        }
+        crate::game::elimination::eliminate_player(
+            &mut state,
+            PlayerId(2),
+            crate::types::events::LossReason::Conceded,
+            &mut Vec::new(),
+        );
+        assert!(state.players[2].is_eliminated);
+
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        for scope in [CountScope::All, CountScope::Opponents] {
+            for (filter, expected) in [(None, 3), (Some(creature.clone()), 2)] {
+                let expr = QuantityExpr::Ref {
+                    qty: QuantityRef::SpellsCast {
+                        scope: scope.clone(),
+                        filter: filter.clone(),
+                        window: TurnWindow::ThisTurn,
+                    },
+                };
+                assert_eq!(
+                    resolve_quantity(&state, &expr, PlayerId(0), ObjectId(0)),
+                    expected,
+                    "{scope:?} {filter:?}: P1's cast plus the departed P2's"
+                );
+            }
+        }
     }
 
     // --- SpellsCast own-cast exclusion marker (CR 400.7 / CR 601.2i) ---
