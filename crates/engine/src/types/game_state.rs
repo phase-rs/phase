@@ -30123,6 +30123,10 @@ pub enum PersistedRestoreError {
     PrioritySettlementFailed(String),
     #[error("persisted per-player choice cannot be restored: {0}")]
     InvalidPerPlayerChoice(String),
+    /// CR 701.38: a ballot names an entry of the open vote's choices, which its
+    /// tallies, labels, candidates and outcomes are parallel to.
+    #[error("persisted open vote cannot be restored: its ballots, tallies, candidates or outcomes do not match its choices")]
+    InvalidVoteRound,
     #[error("RESTORE_INCOMPATIBLE_ENTRY_TOKEN_STATUS: persisted battlefield entry for {object_id:?} has no token status and cannot be aligned with a zone change from the same turn")]
     UnrecoverableBattlefieldEntryTokenStatus { object_id: ObjectId },
     /// CR 707.10c / CR 601.2c: a parked copy target walk is structurally
@@ -31032,6 +31036,7 @@ impl PersistedGameState {
         state
             .validate_restored_life_setup()
             .map_err(PersistedRestoreError::UnsupportedFormat)?;
+        state.validate_restored_vote_round()?;
         state
             .validate_payment_transaction()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
@@ -31057,6 +31062,7 @@ impl PersistedGameState {
                 .state
                 .validate_restored_life_setup()
                 .map_err(PersistedRestoreError::UnsupportedFormat)?;
+            checkpoint.state.validate_restored_vote_round()?;
             checkpoint
                 .state
                 .restore_legacy_battlefield_entry_token_status()?;
@@ -31247,6 +31253,31 @@ pub struct VoteRoundState {
     pub voter_scope: super::ability::VoterScope,
     pub candidate_filter: Option<Box<super::ability::TargetFilter>>,
     pub withdrawn_candidates: Vec<u32>,
+}
+
+impl VoteRoundState {
+    /// CR 701.38: whether every ballot names one of the choices, and the lists
+    /// parallel to the choices are complete. Only a damaged save fails this.
+    fn is_well_formed(&self) -> bool {
+        let choices = self.options.len();
+        let candidates = vote_candidate_count(&self.candidate_objects, &self.candidate_players);
+        // A vote for a player has no outcome per choice, and a winning object uses
+        // the template instead.
+        let outcomes_match = self.player_filter.is_some()
+            || match self.tally_mode {
+                super::ability::VoteTally::PerVote => false,
+                super::ability::VoteTally::TopVotes { .. } => self.outcome_template.is_some(),
+            }
+            || self.per_choice_effect.len() == choices;
+        self.option_labels.len() == choices
+            && self.tallies.len() == choices
+            && (candidates == 0 || candidates == choices)
+            && outcomes_match
+            && self
+                .ballots
+                .iter()
+                .all(|&(_, index)| (index as usize) < choices)
+    }
 }
 
 /// CR 701.38b: indexed candidates occupy exactly one domain. Named choices have none.
@@ -54553,6 +54584,15 @@ impl GameState {
         collect(root, source_id, &mut nouns);
         let (first, rest) = nouns.split_first()?;
         rest.iter().all(|noun| noun == first).then(|| first.clone())
+    }
+
+    /// CR 701.38: refuses a save whose open or suspended vote is damaged, which
+    /// would otherwise fail when the ballots are revealed or carried out.
+    fn validate_restored_vote_round(&self) -> Result<(), PersistedRestoreError> {
+        match VoteRoundState::from_waiting_for(self.waiting_for.clone()) {
+            Some(round) if !round.is_well_formed() => Err(PersistedRestoreError::InvalidVoteRound),
+            Some(_) | None => Ok(()),
+        }
     }
 
     fn validate_restored_life_setup(&self) -> Result<(), String> {

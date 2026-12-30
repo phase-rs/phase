@@ -3881,7 +3881,7 @@ impl VoteRoundState {
     /// The round an open vote carries: on its `WaitingFor::VoteChoice` prompt, or
     /// held by the election of a substitute for its departed labeling controller.
     /// `None` for any other wait.
-    fn from_waiting_for(waiting_for: WaitingFor) -> Option<Self> {
+    pub(crate) fn from_waiting_for(waiting_for: WaitingFor) -> Option<Self> {
         if let WaitingFor::ChooseFromZoneOpponentChooser { suspended_vote, .. } = waiting_for {
             return suspended_vote.map(|round| *round);
         }

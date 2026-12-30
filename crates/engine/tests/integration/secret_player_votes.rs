@@ -5,7 +5,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{PersistedRestoreError, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -417,6 +417,48 @@ fn restore_at_ballot_and_offer_preserves_the_outcome() {
     let outcome = |r: &GameRunner| (r.state().players.clone(), r.state().battlefield.clone());
     assert_eq!(outcome(&r), outcome(&mid));
     assert_eq!(outcome(&r), outcome(&at_offer));
+}
+
+#[test]
+fn a_damaged_save_of_an_open_vote_is_refused() {
+    let mut players = enter(board(2));
+    vote(&mut players, P0, 1);
+
+    let mut s = board(2);
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Truth or Consequences", false, TRUTH)
+        .id();
+    let mut named = s.build();
+    named.cast(spell).commit();
+    pass_until_prompt(&mut named);
+    let choice = "truth".into();
+    named.act(GameAction::ChooseOption { choice }).unwrap();
+
+    for (r, lists) in [
+        (
+            &players,
+            &["option_labels", "tallies", "candidate_players"][..],
+        ),
+        (&named, &["option_labels", "tallies", "per_choice_effect"]),
+    ] {
+        let saved = save(r);
+        restore(&saved).expect("an undamaged save restores");
+        let refused = |damage: &dyn Fn(&mut serde_json::Value)| {
+            let mut broken = saved.clone();
+            damage(&mut broken["state"]["waiting_for"]["data"]);
+            assert!(matches!(
+                restore(&broken),
+                Err(PersistedRestoreError::InvalidVoteRound)
+            ));
+        };
+        refused(&|vote| {
+            assert!(vote["ballots"][0][1].is_u64());
+            vote["ballots"][0][1] = 2.into();
+        });
+        for list in lists {
+            refused(&|vote| assert!(vote[list].as_array_mut().unwrap().pop().is_some()));
+        }
+    }
 }
 
 #[test]

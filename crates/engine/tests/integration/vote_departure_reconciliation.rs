@@ -2082,6 +2082,10 @@ fn a_restored_labeler_election_still_holds_the_round() {
     vote(&mut runner, P0, "friend", &mut Vec::new());
     concede(&mut runner, P0, &mut Vec::new());
     assert_eq!(substitute_election(&runner), (P1, vec![P1, P2, P3]));
+    let [mut damaged, _, _] = saves(&runner);
+    damaged["state"]["waiting_for"]["data"]["suspended_vote"]["ballots"][0][1] = 2.into();
+    let error = restore(&damaged).expect_err("the label names no choice");
+    assert!(error.contains("open vote cannot be restored"), "{error}");
     for save in saves(&runner) {
         let mut restored = GameRunner::from_state(restore(&save).expect("a current save restores"));
         assert_eq!(restored.state().waiting_for, runner.state().waiting_for);
