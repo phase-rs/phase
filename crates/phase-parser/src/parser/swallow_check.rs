@@ -9394,7 +9394,7 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     /// one of them stops.
     #[test]
     fn non_phrase_detectors_carry_no_gap() {
-        // One verbatim-Oracle corpus card per corpus-present non-phrase detector. Several
+        // One verbatim-Oracle corpus card per label in `EXPECTED_NON_PHRASE`. Several
         // also fire a phrase-bearing detector; those records are filtered out below, so a
         // card carrying both is fine.
         //
