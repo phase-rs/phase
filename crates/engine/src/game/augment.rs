@@ -92,6 +92,7 @@ pub fn resolve_combine_host(
                 constraint: None,
                 source_id: ability.source_id,
                 reciprocal_role: None,
+                entry_withheld: None,
             });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::CombineHost,
@@ -160,6 +161,7 @@ pub fn resolve_choose_augment_and_combine(
                 constraint: None,
                 source_id: ability.source_id,
                 reciprocal_role: None,
+                entry_withheld: None,
             });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::ChooseAugmentAndCombineWithHost,

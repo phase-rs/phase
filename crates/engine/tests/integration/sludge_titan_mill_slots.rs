@@ -10,18 +10,24 @@ use std::collections::HashSet;
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::replay::ReplayPlayer;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::ChooseFromZoneConstraint;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::replay::{ReplayHeader, ReplayLog};
 use engine::types::zones::Zone;
 
 use crate::support::{assert_complete, shared_card_db};
+
+const P2: PlayerId = PlayerId(2);
 
 const TITAN: &str = "Trample\nWhenever this creature enters or attacks, mill five cards. You may put a creature card and/or a land card from among them into your hand.";
 const EIVOR: &str = "Trample, haste\nWhenever Eivor deals combat damage to a player, you mill that many cards. You may put a Saga card and/or a land card from among them onto the battlefield.";
@@ -148,13 +154,21 @@ fn titan_attacks<const N: usize>(names: [&str; N]) -> Played<N> {
     }
 }
 
-/// Eivor's unblocked combat damage over a library of `names`, filled with
-/// instants to exactly the damage dealt, plus one card that stays.
+/// [`eivor_connects_in`] in a two-player game.
 fn eivor_connects<const N: usize>(
     names: [&str; N],
     setup: impl FnOnce(&mut GameScenario),
 ) -> Played<N> {
-    let mut scenario = main_phase();
+    eivor_connects_in(main_phase(), names, setup)
+}
+
+/// Eivor's unblocked combat damage over a library of `names`, filled with
+/// instants to exactly the damage dealt, plus one card that stays.
+fn eivor_connects_in<const N: usize>(
+    mut scenario: GameScenario,
+    names: [&str; N],
+    setup: impl FnOnce(&mut GameScenario),
+) -> Played<N> {
     let source = {
         let mut card = scenario.add_creature(P0, "Eivor, Wolf-Kissed", EIVOR_POWER.into(), 6);
         card.from_oracle_text_with_keywords(&["Trample", "Haste"], EIVOR);
@@ -490,12 +504,8 @@ fn eivor_does_not_offer_a_card_that_cannot_enter() {
     assert_zones(&e.runner, &e.cards, Zone::Graveyard);
 }
 
-/// CR 608.2d + CR 614.17d + CR 303.4g: Eerie Ultimatum's pool is a graveyard, not
-/// a milled set. Neither a creature card under Grafdigger's Cage nor an Aura with
-/// nothing to enchant can enter, so neither is offered.
-#[test]
-fn eerie_ultimatum_does_not_offer_a_card_that_cannot_enter() {
-    let mut scenario = main_phase();
+/// Eerie Ultimatum cast by P0 and resolved, up to its pick.
+fn eerie_ultimatum_resolves(mut scenario: GameScenario) -> GameRunner {
     let mana = [
         ManaType::White,
         ManaType::White,
@@ -507,12 +517,22 @@ fn eerie_ultimatum_does_not_offer_a_card_that_cannot_enter() {
     ]
     .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]));
     scenario.with_mana_pool(P0, mana.to_vec());
-    scenario.add_real_card(P1, "Grafdigger's Cage", Zone::Battlefield, fixture());
     let eerie = scenario.add_real_card(P0, "Eerie Ultimatum", Zone::Hand, fixture());
-    let [forest, bears, pacifism] = ["Forest", "Grizzly Bears", "Pacifism"]
-        .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, fixture()));
     let mut runner = scenario.build();
     runner.cast(eerie).resolve();
+    runner
+}
+
+/// CR 608.2d + CR 614.17d + CR 303.4g: Eerie Ultimatum's pool is a graveyard, not
+/// a milled set. Neither a creature card under Grafdigger's Cage nor an Aura with
+/// nothing to enchant can enter, so neither is offered.
+#[test]
+fn eerie_ultimatum_does_not_offer_a_card_that_cannot_enter() {
+    let mut scenario = main_phase();
+    scenario.add_real_card(P1, "Grafdigger's Cage", Zone::Battlefield, fixture());
+    let [forest, bears, pacifism] = ["Forest", "Grizzly Bears", "Pacifism"]
+        .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, fixture()));
+    let mut runner = eerie_ultimatum_resolves(scenario);
     let WaitingFor::ChooseFromZoneChoice {
         player: P0, cards, ..
     } = &runner.state().waiting_for
@@ -524,4 +544,98 @@ fn eerie_ultimatum_does_not_offer_a_card_that_cannot_enter() {
     assert_eq!(zone_of(&runner, forest), Zone::Battlefield);
     assert_zones(&runner, &[bears, pacifism], Zone::Graveyard);
     assert_complete(runner.state());
+}
+
+fn three_players() -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+/// Replays `actions` from `checkpoint` and returns the prompt after the first and
+/// the state after the last.
+fn replayed(checkpoint: GameState, actions: &[(PlayerId, GameAction)]) -> (WaitingFor, GameState) {
+    let mut log = ReplayLog::new(ReplayHeader {
+        accepted_registrations: None,
+        format_config: FormatConfig::standard(),
+        match_config: Default::default(),
+        player_count: 3,
+        first_player: Some(0),
+        seed: 42,
+        deck_data: None,
+    });
+    for (actor, action) in actions {
+        log.push_action(*actor, action.clone());
+    }
+    let mut player = ReplayPlayer::from_test_checkpoint(log, checkpoint);
+    let first = player.seek(1).expect("replays").waiting_for.clone();
+    let last = player.seek(player.len()).expect("replays").clone();
+    (first, last)
+}
+
+/// CR 104.3a + CR 800.4a + CR 608.2d: Grafdigger's Cage leaves with its owner, so the
+/// milled Dryad Arbor it kept out is offered again, also when the game is replayed.
+#[test]
+fn eivor_offers_a_milled_card_once_its_entry_ban_leaves() {
+    let mut e = eivor_connects_in(three_players(), ["Dryad Arbor", "Forest"], |scenario| {
+        scenario.add_real_card(P2, "Grafdigger's Cage", Zone::Battlefield, fixture());
+    });
+    let [arbor, forest] = e.cards;
+    assert_eq!(offered(&e.runner), (id_set(&[forest]), 1));
+    assert_refused(&mut e.runner, &[arbor]);
+
+    let checkpoint = e.runner.state().clone();
+    let actions = [
+        (P2, GameAction::Concede { player_id: P2 }),
+        (P0, GameAction::SelectCards { cards: vec![arbor] }),
+    ];
+    e.runner.act(actions[0].1.clone()).expect("concede");
+    let reoffered = e.runner.state().waiting_for.clone();
+    assert_eq!(offered(&e.runner), (id_set(&[arbor, forest]), 2));
+    assert_refused(&mut e.runner, &[arbor, forest]);
+    pick(&mut e.runner, &[arbor]);
+    assert_eq!(zone_of(&e.runner, arbor), Zone::Battlefield);
+    assert_eq!(zone_of(&e.runner, forest), Zone::Graveyard);
+    assert_complete(e.runner.state());
+
+    let (prompt, end) = replayed(checkpoint, &actions);
+    assert_eq!(prompt, reoffered);
+    assert_eq!(end.objects[&arbor].zone, Zone::Battlefield);
+    assert_eq!(end.waiting_for, e.runner.state().waiting_for);
+}
+
+/// CR 800.4a + CR 303.4g: Pacifism's only host leaves with its owner, so it is no
+/// longer offered. With nothing else to pick, the instruction finishes.
+#[test]
+fn eerie_ultimatum_drops_an_aura_whose_only_host_left() {
+    for with_forest in [true, false] {
+        let mut scenario = three_players();
+        scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, fixture());
+        let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Graveyard, fixture());
+        let forest =
+            with_forest.then(|| scenario.add_real_card(P0, "Forest", Zone::Graveyard, fixture()));
+        let mut runner = eerie_ultimatum_resolves(scenario);
+        let offer = |runner: &GameRunner| match &runner.state().waiting_for {
+            WaitingFor::ChooseFromZoneChoice { cards, .. } => Some(id_set(cards)),
+            _ => None,
+        };
+        let all: HashSet<ObjectId> = forest.into_iter().chain([pacifism]).collect();
+        assert_eq!(offer(&runner), Some(all));
+
+        let checkpoint = runner.state().clone();
+        let concede = (P2, GameAction::Concede { player_id: P2 });
+        runner.act(concede.1.clone()).expect("concede");
+        assert_eq!(offer(&runner), forest.map(|forest| id_set(&[forest])));
+        assert_eq!(
+            replayed(checkpoint, &[concede]).0,
+            runner.state().waiting_for
+        );
+        if let Some(forest) = forest {
+            assert_refused(&mut runner, &[pacifism]);
+            pick(&mut runner, &[forest]);
+            assert_eq!(zone_of(&runner, forest), Zone::Battlefield);
+        }
+        assert_eq!(zone_of(&runner, pacifism), Zone::Graveyard);
+        assert_complete(runner.state());
+    }
 }

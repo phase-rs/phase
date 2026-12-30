@@ -1864,7 +1864,8 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
 /// as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ZoneChoiceDepartureRefresh {
-    /// The stored candidates are the choice: drop the ones the departure moved.
+    /// The stored candidates are the choice: drop the ones the departure moved,
+    /// and re-judge which can enter the battlefield when the pick is put there.
     /// Expropriate's money ballot ("choose a permanent owned by the voter and
     /// gain control of it": `GainControl` of the pick) gains control of
     /// nothing when nothing is chosen (CR 609.3). Plargg and Nassari's cast
@@ -1925,10 +1926,10 @@ fn zone_choice_departure_refresh(
 ///   impossible, so nothing is chosen: the prompt is answered with no
 ///   selection through its own handler, and the resolution goes on exactly as
 ///   after an answer (the next ballot of the vote; a cast window over an empty
-///   batch that offers nothing; a move of nothing). A card withheld when the
-///   prompt was raised because it couldn't enter the battlefield is not
-///   offered again, because this prompt doesn't store it (`EffectZoneChoice`
-///   does).
+///   batch that offers nothing; a move of nothing). When the pick is put
+///   onto the battlefield, offered and entry-withheld candidates are judged
+///   again: one whose entry ban left is offered, and an Aura whose only host
+///   left is withheld (CR 303.4g).
 /// - Bolster's tie-break (CR 701.39a). The creatures tied for least toughness
 ///   are recomputed from the live battlefield. Two or more are re-offered; a
 ///   single one gets the counters as with an untied bolster; with none, the
@@ -1966,7 +1967,10 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     let WaitingFor::ChooseFromZoneChoice {
         player,
         cards,
+        count,
+        up_to,
         reciprocal_role: None,
+        entry_withheld,
         ..
     } = &state.waiting_for
     else {
@@ -1979,29 +1983,46 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     {
         return Ok(DepartureSettlement::NotSettled);
     }
-    let Some(refresh) = state
+    let Some((refresh, chain)) = state
         .active_ability_continuation()
-        .and_then(|continuation| zone_choice_departure_refresh(&continuation.chain, player))
+        .and_then(|continuation| {
+            zone_choice_departure_refresh(&continuation.chain, player)
+                .map(|refresh| (refresh, &continuation.chain))
+        })
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
-    let live: Vec<ObjectId> = match refresh {
+    let old_withheld = entry_withheld
+        .as_ref()
+        .map_or(&[][..], |w| w.cards.as_slice());
+    let (live, live_withheld): (Vec<ObjectId>, Vec<ObjectId>) = match refresh {
         ZoneChoiceDepartureRefresh::StoredCandidates => {
             let departed = moved_by_departure(&events[departure_sweep]);
-            cards
+            let candidates = cards
                 .iter()
+                .chain(old_withheld)
                 .copied()
-                .filter(|id| !departed.contains(id))
-                .collect()
+                .filter(|id| !departed.contains(id));
+            // CR 608.2d: only an optional pick is judged by what can enter.
+            let gate = up_to
+                .then(|| effects::choose_from_zone::put_entry_gate(state, chain))
+                .flatten();
+            match gate {
+                Some(mut gate) => gate.partition(candidates),
+                None => (candidates.collect(), Vec::new()),
+            }
         }
         // CR 701.39a: the bolster's controller is the chooser.
-        ZoneChoiceDepartureRefresh::BolsterTie => {
-            effects::bolster::least_toughness_creatures(state, player)
-        }
+        ZoneChoiceDepartureRefresh::BolsterTie => (
+            effects::bolster::least_toughness_creatures(state, player),
+            Vec::new(),
+        ),
     };
-    if live == *cards {
+    if live == *cards && live_withheld == old_withheld {
         return Ok(DepartureSettlement::NotSettled);
     }
+    // CR 609.3: the pick is bounded by its bounds with every withheld candidate offered.
+    let count_bound = entry_withheld.as_ref().map_or(*count, |w| w.count);
     // A Bolster with one creature left gets it without a prompt, as an untied
     // bolster does (CR 701.39a); a stored-candidate choice re-offers what is left.
     let answer = match (refresh, live.as_slice()) {
@@ -2010,10 +2031,21 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
         _ => None,
     };
     state.edit_waiting_for(|waiting| {
-        if let WaitingFor::ChooseFromZoneChoice { cards, count, .. } = waiting {
+        if let WaitingFor::ChooseFromZoneChoice {
+            cards,
+            count,
+            entry_withheld,
+            ..
+        } = waiting
+        {
             // CR 609.3: the choice asks for no more than remains to choose.
-            *count = (*count).min(live.len());
+            *count = count_bound.min(live.len());
             *cards = live;
+            *entry_withheld = (!live_withheld.is_empty()).then_some(EntryWithheldPick {
+                cards: live_withheld,
+                count: count_bound,
+                min_count: 0,
+            });
         }
     });
     let Some(answer) = answer else {

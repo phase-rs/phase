@@ -32721,6 +32721,10 @@ pub enum WaitingFor {
         /// pause. Omitted for ordinary zone choices.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reciprocal_role: Option<crate::types::ability::ReciprocalZoneChoiceRole>,
+        /// CR 608.2d + CR 800.4a: candidates left out because they can't enter the
+        /// battlefield, re-judged with the offered ones when a player leaves.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_withheld: Option<EntryWithheldPick>,
     },
     /// CR 701.4a: Behold a [quality] — the resolving player chooses which
     /// beholdable object to reveal-or-choose from a MIXED-ZONE candidate set
@@ -86289,6 +86293,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             constraint: None,
             source_id: ObjectId(100),
             reciprocal_role: None,
+            entry_withheld: None,
         }));
         variants.push(Box::new(WaitingFor::ChooseOneOfBranch {
             player: PlayerId(0),

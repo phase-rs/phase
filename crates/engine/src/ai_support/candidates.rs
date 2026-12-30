@@ -10994,6 +10994,7 @@ mod tests {
             constraint: None,
             source_id: ObjectId(100),
             reciprocal_role: None,
+            entry_withheld: None,
         };
 
         let actions = candidate_actions_broad(&state);

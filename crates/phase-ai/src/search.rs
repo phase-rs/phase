@@ -5561,8 +5561,6 @@ fn score_battlefield_entries(
 
 /// The instruction that acts on the open zone choice's pick.
 fn zone_pick_consumer(state: &GameState) -> Option<&engine::types::ability::ResolvedAbility> {
-    use engine::types::ability::{Effect, TargetFilter};
-
     let WaitingFor::ChooseFromZoneChoice { source_id, .. } = &state.waiting_for else {
         return None;
     };
@@ -5591,9 +5589,6 @@ fn zone_pick_consumer(state: &GameState) -> Option<&engine::types::ability::Reso
 /// onto, or takes off, the battlefield. Such a pick is ranked by playing out each
 /// answer, so removal takes the opponent's best permanent.
 fn choice_moves_permanents(state: &GameState) -> bool {
-    use engine::types::ability::{Effect, TargetFilter};
-    use engine::types::zones::Zone;
-
     let WaitingFor::ChooseFromZoneChoice { cards, .. } = &state.waiting_for else {
         return false;
     };
@@ -5614,9 +5609,6 @@ fn choice_moves_permanents(state: &GameState) -> bool {
 
 /// Whether `chooser` picks the cards its own ability puts into a hand.
 fn choice_fills_own_hand(state: &GameState, chooser: PlayerId) -> bool {
-    use engine::types::ability::{Effect, TargetFilter};
-    use engine::types::zones::Zone;
-
     zone_pick_consumer(state).is_some_and(|node| {
         node.controller == chooser
             && matches!(
@@ -24162,6 +24154,7 @@ mod tests {
                 constraint: None,
                 source_id: source,
                 reciprocal_role: None,
+                entry_withheld: None,
             }
         });
         push("DiscardChoice", &|state| {
@@ -24777,6 +24770,7 @@ mod tests {
             constraint: None,
             source_id: source,
             reciprocal_role: None,
+            entry_withheld: None,
         };
 
         assert_eq!(

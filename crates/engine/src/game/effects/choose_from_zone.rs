@@ -19,7 +19,7 @@ use crate::types::ability::{
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ChoiceResultBinding, GameState, InstructionResult, PendingChoiceResult,
+    ChoiceResultBinding, EntryWithheldPick, GameState, InstructionResult, PendingChoiceResult,
     PendingPerPlayerZoneChoice, ResolvingTriggerContext, StackEntryKind, WaitingFor,
     ZoneOpponentChooserPurpose,
 };
@@ -247,7 +247,7 @@ pub fn resolve(
         return advance_per_player_iteration(state, ability, cursor, events);
     }
 
-    let cards = resolve_candidate_cards(
+    let (cards, withheld) = resolve_candidate_cards(
         state,
         ability,
         zone,
@@ -275,6 +275,7 @@ pub fn resolve(
     }
 
     let clamped_count = count.min(cards.len());
+    let entry_withheld = entry_withheld_pick(withheld, cards.len(), count);
 
     // CR 608.2d: Determine who makes the choice. For `Chooser::Opponent` in a
     // multiplayer game with two or more live opponents (and no pre-targeted
@@ -332,6 +333,7 @@ pub fn resolve(
         constraint,
         choosing_player,
         reciprocal_role,
+        entry_withheld,
         events,
     )
 }
@@ -487,6 +489,7 @@ pub(crate) fn zone_choice_candidates(
         *candidate_source,
     )
     .unwrap_or_default()
+    .0
 }
 
 /// CR 608.2d: Re-entry point for the `ChooseFromZoneOpponentChooser` handler —
@@ -536,7 +539,7 @@ pub(crate) fn resolve_with_choosing_player(
             ),
             _ => return Err(EffectError::MissingParam("ChooseFromZone".to_string())),
         };
-    let cards = resolve_candidate_cards(
+    let (cards, withheld) = resolve_candidate_cards(
         state,
         ability,
         zone,
@@ -566,6 +569,7 @@ pub(crate) fn resolve_with_choosing_player(
         return Ok(());
     }
     let clamped_count = count.min(cards.len());
+    let entry_withheld = entry_withheld_pick(withheld, cards.len(), count);
     present_zone_choice(
         state,
         ability,
@@ -580,6 +584,7 @@ pub(crate) fn resolve_with_choosing_player(
             } => *reciprocal_role,
             _ => None,
         },
+        entry_withheld,
         events,
     )
 }
@@ -634,8 +639,23 @@ pub(crate) fn present_bound_reciprocal_consumer(
         constraint,
         choosing_player,
         Some(ReciprocalZoneChoiceRole::Consume),
+        None,
         events,
     )
+}
+
+/// CR 608.2d + CR 800.4a: the cards [`pick_entry_gate`] withheld, with the bounds
+/// of an optional pick of up to `count` that also offered them.
+fn entry_withheld_pick(
+    withheld: Vec<ObjectId>,
+    offered: usize,
+    count: usize,
+) -> Option<EntryWithheldPick> {
+    (!withheld.is_empty()).then(|| EntryWithheldPick {
+        count: count.min(offered + withheld.len()),
+        min_count: 0,
+        cards: withheld,
+    })
 }
 
 /// CR 608.2: Park the interactive `ChooseFromZoneChoice` prompt for
@@ -651,6 +671,7 @@ fn present_zone_choice(
     constraint: Option<ChooseFromZoneConstraint>,
     choosing_player: PlayerId,
     reciprocal_role: Option<ReciprocalZoneChoiceRole>,
+    entry_withheld: Option<EntryWithheldPick>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     // CR 608.2: An ability's resolution is a single ongoing process. This
@@ -677,6 +698,7 @@ fn present_zone_choice(
         constraint,
         source_id: ability.source_id,
         reciprocal_role,
+        entry_withheld,
     });
 
     events.push(GameEvent::EffectResolved {
@@ -813,6 +835,7 @@ fn prompt_next_category_member(
             constraint: None,
             source_id: ability.source_id,
             reciprocal_role: None,
+            entry_withheld: None,
         });
         state.push_per_category_zone_choice(
             crate::types::game_state::PendingPerCategoryZoneChoice {
@@ -1151,7 +1174,7 @@ pub(crate) fn resolve_random_in_chain(
         return true;
     }
 
-    let cards = resolve_candidate_cards(
+    let (cards, _) = resolve_candidate_cards(
         state,
         ability,
         zone,
@@ -1817,6 +1840,7 @@ fn advance_per_player_iteration(
                 constraint: spec.constraint.clone(),
                 source_id: ability.source_id,
                 reciprocal_role: None,
+                entry_withheld: None,
             });
         }
         None => {
@@ -2504,7 +2528,7 @@ fn collect_player_zone_cards(
 /// answered. Each player's pool reads the source-bound candidates through
 /// `source_bound_candidates`, narrowed to that player's zone(s).
 ///
-/// A card [`pick_entry_gate`] withholds is left out of the pool.
+/// Returns the pool and the cards [`pick_entry_gate`] withholds from it.
 fn resolve_candidate_cards(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -2513,7 +2537,7 @@ fn resolve_candidate_cards(
     zone_owner: ZoneOwner,
     filter: Option<&TargetFilter>,
     candidate_source: ZoneChoiceCandidateSource,
-) -> Result<Vec<ObjectId>, EffectError> {
+) -> Result<(Vec<ObjectId>, Vec<ObjectId>), EffectError> {
     let cards = ungated_candidate_cards(
         state,
         ability,
@@ -2524,8 +2548,8 @@ fn resolve_candidate_cards(
         candidate_source,
     )?;
     Ok(match pick_entry_gate(state, ability) {
-        Some(mut gate) => gate.partition(cards).0,
-        None => cards,
+        Some(mut gate) => gate.partition(cards),
+        None => (cards, Vec::new()),
     })
 }
 
@@ -2544,7 +2568,14 @@ fn pick_entry_gate<'a>(
     else {
         return None;
     };
-    let put = ability.sub_ability.as_deref()?;
+    put_entry_gate(state, ability.sub_ability.as_deref()?)
+}
+
+/// The gate of [`pick_entry_gate`], read from the put that moves the pick.
+pub(crate) fn put_entry_gate<'a>(
+    state: &'a GameState,
+    put: &'a ResolvedAbility,
+) -> Option<BattlefieldPickGate<'a>> {
     let Effect::ChangeZone {
         destination,
         target: TargetFilter::ParentTarget,
@@ -5550,6 +5581,7 @@ mod tests {
             filter.as_ref(),
             *candidate_source,
         )
+        .map(|(cards, _)| cards)
     }
 
     /// R10b. CR 401.2: the `LibraryTop` pool is the top `count` cards of the
