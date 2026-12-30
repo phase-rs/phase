@@ -31,21 +31,22 @@ const BLOCKERS = [100, 101, 110, 111];
 const clicked = vi.fn();
 let under: Element | null;
 
-function Board({ drawer = false }: { drawer?: boolean }) {
+function Board({ drawer }: { drawer?: "source" | "target" }) {
   const onPointerDown = useBoardAim();
   const card = (id: number, children?: React.ReactNode) => (
     <div data-testid={`card-${id}`} data-permanent-card={id} onClick={() => clicked(id)}>{children}</div>
   );
   return (
     <div onPointerDown={onPointerDown}>
-      {drawer ? <div data-battlefield-drawer="right" role="dialog">{card(100)}</div>
+      {drawer === "source" ? <div data-battlefield-drawer="right" role="dialog">{card(100)}</div>
         : card(100, <button type="button">Pick</button>)}
       {card(101, card(300))}
       <div className="permanent-count-slot">
         <div data-permanent-count-anchor="pile" data-testid="card-110" data-permanent-card={110} data-grouped-ids="110 111" />
         <PermanentCountBadge kind="pile" value={2} action={{ label: "Expand blockers", run: () => clicked("expand blockers") }} />
       </div>
-      {card(200, card(301))}
+      {drawer === "target" ? <div data-battlefield-drawer="right">{card(200, card(301))}</div>
+        : card(200, card(301))}
       {card(201)}
       {card(204)}
       <div className="permanent-count-slot">
@@ -272,7 +273,10 @@ describe("mouse blocks", () => {
     }
     fireEvent.click(badge);
     expect(clicked.mock.calls).toEqual([["expand blockers"]]);
-    rerender(<Board drawer />);
+    rerender(<Board drawer="source" />);
+    dragTo(at(100), at(200));
+    expect(blocks()).toEqual({});
+    rerender(<Board drawer="target" />);
     dragTo(at(100), at(200));
     expect(blocks()).toEqual({});
     rerender(<Board />);

@@ -357,8 +357,11 @@ describe("ArrowLayer", () => {
       expect(tip("20:100")).toEqual(lift);
       act(() => useGameStore.setState((state) => ({ gameSessionGeneration: state.gameSessionGeneration + 1 })));
       frame();
-      expect(inside(tip("20:100"), boxes.get(giant)!)).toBe(true);
-      expect(tip("20:100")).not.toEqual(lift);
+      const firstTip = tip("20:100");
+      expect(inside(firstTip, boxes.get(giant)!)).toBe(true);
+      expect(firstTip).not.toEqual(lift);
+      settle();
+      expect(firstTip).toEqual(tip("20:100"));
     });
   });
 

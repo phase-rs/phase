@@ -452,7 +452,7 @@ test("the painted blocker note owns its drop boundary only during a block aim", 
   }
 });
 
-test("a drag ending on nothing or by Escape stages nothing, and the row holds only while aiming", async ({ browser }) => {
+test("a miss, Escape or lost capture stages nothing, and resetting blocks holds the row only while aiming", async ({ browser }) => {
   const table = await Table.open(browser);
   const { page } = table;
   try {
@@ -462,16 +462,16 @@ test("a drag ending on nothing or by Escape stages nothing, and the row holds on
     // table.card runs a trial click. Reading the position during aim must not move the mouse.
     const bearsX = async () => (await bearsTile.boundingBox())!.x;
     const initialX = await bearsX();
-    const marked = page.locator(`[data-permanent-card="${LIONS}"] > [data-card-affordance-highlight][class*="ring-lime-300"]`);
+    const marked = (id: number) => page.locator(`[data-permanent-card="${id}"] > [data-card-affordance-highlight][class*="ring-lime-300"]`);
     const none = page.getByRole("button", { name: "Block with None", exact: true });
 
     await table.aim(bears, { x: bears.x + 200, y: bears.y + 10 });
-    await expect(marked).toHaveCount(1);
+    await expect(marked(LIONS)).toHaveCount(1);
     await table.lift();
-    await expect(marked).toHaveCount(0);
+    await expect(marked(LIONS)).toHaveCount(0);
     await table.aim(bears, lions);
     await page.keyboard.press("Escape");
-    await expect(marked).toHaveCount(0);
+    await expect(marked(LIONS)).toHaveCount(0);
     await table.lift();
     await expect(none).toBeVisible();
     // The cancelled lift did not pick the Bears: a click on Lions stages nothing.
@@ -481,23 +481,50 @@ test("a drag ending on nothing or by Escape stages nothing, and the row holds on
     await table.click(BEARS);
     await table.click(LIONS);
     await expect(table.confirm(1)).toBeVisible();
+    const from = await table.card(BEARS);
+    const to = await table.card(GUIDE);
     const byClick = await bearsX();
     expect(Math.abs(byClick - initialX)).toBeGreaterThan(1);
-    await page.getByRole("button", { name: "Reset Blocks", exact: true }).click();
-    await expect(none).toBeVisible();
-    const from = await table.card(BEARS);
-    const to = await table.card(LIONS);
-    const beforeDrag = await bearsX();
-    expect(beforeDrag).toBeCloseTo(initialX, 0);
+    const press = await bearsTile.evaluateHandle((tile) => {
+      const probe = { id: null as number | null, clicks: [] as string[] };
+      tile.addEventListener("gotpointercapture", (e) => { probe.id = (e as PointerEvent).pointerId; }, { once: true });
+      window.addEventListener("click", (e) => { if (e.detail > 0) probe.clicks.push("native"); }, true);
+      document.addEventListener("click", (e) => { if (e.detail > 0) probe.clicks.push("delivered"); }, true);
+      return probe;
+    });
     await table.aim(from, to);
-    const line = table.arrow("aim").locator("[data-arrow-line]");
+    const aim = table.arrow("aim");
+    const line = aim.locator("[data-arrow-line]");
     await expect(line).toBeVisible();
     await expect(line).not.toHaveAttribute("stroke-dasharray", /\S/);
-    expect(await bearsX()).toBeCloseTo(beforeDrag, 0);
-    await table.lift();
-    await expect(table.confirm(1)).toBeVisible();
-    await expect(table.arrow(`${BEARS}:${LIONS}`)).toBeVisible();
+
+    // Reset the draft without moving or lifting the mouse. The staged Bears
+    // would normally move back, but its row must keep the current order.
+    await page.getByRole("button", { name: "Reset Blocks", exact: true }).press("Enter");
+    await expect(none).toBeVisible();
+    await expect(table.arrow(`${BEARS}:${LIONS}`)).toHaveCount(0);
+    await expect(marked(GUIDE)).toHaveCount(1);
     expect(await bearsX()).toBeCloseTo(byClick, 0);
+
+    const { id } = await press.jsonValue();
+    await bearsTile.evaluate((tile, pointerId) => {
+      if (pointerId === null || !tile.hasPointerCapture(pointerId)) throw new Error("Bears did not capture the drag");
+      tile.releasePointerCapture(pointerId);
+    }, id);
+    // A real pointer move processes the pending capture loss with the button down.
+    await page.mouse.move(to.x + 1, to.y);
+    await expect(aim).toHaveCount(0);
+    await expect(marked(GUIDE)).toHaveCount(0);
+    await expect.poll(bearsX).toBeCloseTo(initialX, 0);
+    await table.lift();
+    await expect(none).toBeVisible();
+    await expect(table.arrow(`${BEARS}:${GUIDE}`)).toHaveCount(0);
+    expect((await press.jsonValue()).clicks).toEqual(["native"]);
+    await table.click(LIONS);
+    await expect(none).toBeVisible();
+    await table.click(BEARS);
+    await table.click(LIONS);
+    await expect(table.confirm(1)).toBeVisible();
   } finally {
     await table.close();
   }

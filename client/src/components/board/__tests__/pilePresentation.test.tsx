@@ -300,15 +300,19 @@ describe("folded creature row totals", () => {
     expect(within(drawer).getByRole("button", { name: "Collapse Grizzly Bears group" })).toBeVisible();
   });
 
-  it("does not advertise an aim target inside the creature drawer", () => {
-    const { container } = foldedRow();
+  it("advertises an offered creature on the live board but not inside the drawer", () => {
+    const { container, unmount } = foldedRow();
+    const offered = useGameStore.getState().gameState!.objects[6];
+    const face = `[data-permanent-card="${offered.id}"]`;
+    const ring = `${face} [data-card-affordance-highlight][class*="ring-lime-300"]`;
     fireEvent.click(container.querySelector("[data-creature-pile-launcher]")!);
     const drawer = screen.getByRole("dialog", { name: "Creatures (17)" });
-    const card = drawer.querySelector('[data-permanent-card="6"]')!;
-    expect(card).toBeInTheDocument();
-    act(() => useBoardAimStore.setState({ aim: { source: 100, objects: new Set([6]) } }));
+    expect(drawer.querySelector(face)).toBeInTheDocument();
+    act(() => useBoardAimStore.setState({ aim: { source: 100, objects: new Set([offered.id]) } }));
     try {
-      expect(card.querySelector("[data-card-affordance-highlight]")?.className ?? "").not.toContain("ring-lime-300");
+      expect(drawer.querySelector(ring)).not.toBeInTheDocument();
+      unmount();
+      expect(row([offered]).container.querySelector(ring)).toBeInTheDocument();
     } finally {
       act(() => useBoardAimStore.setState({ aim: null }));
     }

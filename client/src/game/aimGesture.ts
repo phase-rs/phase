@@ -104,6 +104,7 @@ export function startAimGesture(press: AimPress, gesture: AimGesture): (() => vo
     window.removeEventListener("pointermove", move, true);
     window.removeEventListener("pointerup", up, true);
     window.removeEventListener("pointercancel", pointerCancel, true);
+    window.removeEventListener("lostpointercapture", pointerCancel, true);
     window.removeEventListener("pointerdown", secondPointer, true);
     window.removeEventListener("blur", cancel);
     if (claimed === null) window.removeEventListener("keydown", key, true);
@@ -200,7 +201,12 @@ export function startAimGesture(press: AimPress, gesture: AimGesture): (() => vo
       try { void Promise.resolve(gesture.drop(to)).then(release, release); } catch { release(); }
     }
   };
-  const pointerCancel = (e: PointerEvent) => { if (e.pointerId === pointerId) end("lost"); };
+  const pointerCancel = (e: PointerEvent) => {
+    if (e.pointerId !== pointerId) return;
+    // Losing capture can still produce a click on lift. A normal pointerup has
+    // already detached this listener before the browser releases capture.
+    end(e.type === "pointercancel" ? "lost" : "cancelled");
+  };
   const secondPointer = (e: PointerEvent) => { if (e.pointerId !== pointerId) cancel(); };
   // Escape belongs to this drag, including its repeats, until the key comes up.
   const key = (e: KeyboardEvent) => {
@@ -241,6 +247,7 @@ export function startAimGesture(press: AimPress, gesture: AimGesture): (() => vo
   window.addEventListener("pointermove", move, { capture: true, passive: false });
   window.addEventListener("pointerup", up, true);
   window.addEventListener("pointercancel", pointerCancel, true);
+  window.addEventListener("lostpointercapture", pointerCancel, true);
   window.addEventListener("pointerdown", secondPointer, true);
   window.addEventListener("blur", cancel);
   window.addEventListener("keydown", key, true);
