@@ -5158,10 +5158,12 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
     // Shadrix Silverquill mode), the second conjunct's verb appears in the
     // singular conjugation with the player subject elided. The verb axis is
     // restricted to player-only actions: "draws N cards" (CR 121.1), "loses
-    // N life" (CR 119.3), "gains N life" (CR 119.3). These verbs never apply
-    // to non-player subjects in Magic — life is a player-only attribute (CR
-    // 119) and drawing is a player-only action (CR 121) — so the split is
-    // safe regardless of prior subject. The count+noun discriminator keeps
+    // N life" (CR 119.3), "gains N life" (CR 119.3), "discards N cards" (CR
+    // 701.9a; Gibbering Descent), "mills N cards" (CR 701.17a; Krydle of
+    // Baldur's Gate, Lich Lord of Unx). These verbs never apply to non-player
+    // subjects in Magic — life is a player-only attribute (CR 119), and only
+    // players draw (CR 121), discard (CR 701.9a) and mill (CR 701.17a) — so the
+    // split is safe regardless of prior subject. The count+noun discriminator keeps
     // conjugated continuous-modifier forms ("gains flying", "loses all
     // abilities") on the un-split path: those are never followed by a player
     // action count such as "a card" or "1 life". Sibling-clause X-binding
@@ -5172,12 +5174,29 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
         tag::<_, _, OracleError<'_>>("draws "),
         tag("loses "),
         tag("gains "),
+        tag("mills "),
+        tag("discards "),
     ))
     .parse(s)
     {
         if next_token_is_player_action_count(rest) {
             return true;
         }
+    }
+    // CR 701.20a + CR 608.2c: "reveals their hand" is the countless member of the
+    // same class (Thoughtcutter Agent: "Target player loses 1 life and reveals their
+    // hand."). Only a player has a hand, so the phrase is never a noun continuation.
+    if terminated(
+        preceded(
+            tag::<_, _, OracleError<'_>>("reveals "),
+            parse_subject_hand_owner,
+        ),
+        peek(alt((value((), eof), value((), one_of(" .,;"))))),
+    )
+    .parse(s)
+    .is_ok()
+    {
+        return true;
     }
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("get ").parse(s) {
         let rest = rest.trim_start();
@@ -5480,11 +5499,12 @@ fn next_token_is_count(s: &str) -> bool {
     false
 }
 
-/// CR 121.1 / CR 119.3: Returns true when a conjugated player-action verb is
-/// followed by a count plus the matching player-action noun (`card(s)` or
-/// `life`). Unlike the imperative `gain`/`lose` heuristic above, this accepts
-/// article counts ("draws a card") without false-splitting continuous keyword
-/// grants such as "gains flying" or "loses all abilities".
+/// CR 121.1 / CR 119.3 / CR 701.9a / CR 701.17a: Returns true when a conjugated
+/// player-action verb (draw, gain/lose life, discard, mill) is followed by a
+/// count plus the matching player-action noun (`card(s)` or `life`). Unlike the
+/// imperative `gain`/`lose` heuristic above, this accepts article counts ("draws
+/// a card") without false-splitting continuous keyword grants such as "gains
+/// flying" or "loses all abilities".
 fn next_token_is_player_action_count(s: &str) -> bool {
     let trimmed = s.trim_start();
     // CR 107.1a + CR 121.1 + CR 119.3: a fraction-led amount ("half their life")
@@ -20942,6 +20962,30 @@ mod tests {
         // Genuine noun-phrase continuation — "target land" with no CM verb.
         assert!(!starts_bare_and_clause("target land"));
         assert!(!starts_bare_and_clause("target creature you control"));
+    }
+
+    /// CR 608.2c + CR 701.9a + CR 701.17a + CR 701.20a: a subject-elided mill,
+    /// discard or whole-hand reveal after a bare " and " is its own instruction.
+    #[test]
+    fn bare_and_clause_starts_on_conjugated_mill_discard_reveal_hand() {
+        for clause in [
+            "mills a card",
+            "mills x cards, where x is the number of zombies you control",
+            "discards a card",
+            "discards two cards",
+            "reveals their hand",
+            "reveals their hand.",
+        ] {
+            assert!(starts_bare_and_clause(clause), "{clause}");
+        }
+        for clause in [
+            "discards all nonland cards", // Amnesia
+            "discards the rest",          // Monomania
+            "discards cards equal to the number of permanents they control", // Blim
+            "reveals it",                 // Break Expectations
+        ] {
+            assert!(!starts_bare_and_clause(clause), "{clause}");
+        }
     }
 
     /// CR 601.2c + CR 115.6 — H-3a.1 (H-3 case map: COMMA JOIN + the
