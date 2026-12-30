@@ -52,11 +52,6 @@ pub const UNCLAIMED_TABLE_TTL: Duration = Duration::from_secs(10 * 60);
 /// shared slot for long.
 pub const REOPENED_TABLE_TTL: Duration = Duration::from_secs(2 * 60);
 
-/// How far past a seat's grace the sweep waits before it costs a match. A
-/// return is admitted by the time it was received, so one that arrived just in
-/// time may still be waiting for the session when its grace runs out.
-const RETURN_IN_FLIGHT: Duration = Duration::from_secs(5);
-
 /// Binds hosted tournament pairings to the game sessions serving them. The
 /// tournament core is deliberately `game_code`-free (see `tournament.rs`
 /// `begin_hosting`: "Freeing the live game is the server layer's concern (its
@@ -237,7 +232,7 @@ impl TableDisposition {
     /// not won, unless they turn up before the sweep closes the table.
     fn for_seats(seats: [SeatPresence; 2], unclaimed_at: Instant, now: Instant) -> Self {
         use SeatPresence::{Attached, Away, NeverAttached};
-        let lapsed = |absence: SeatAbsence| now > absence.lapses_at + RETURN_IN_FLIGHT;
+        let lapsed = |absence: SeatAbsence| absence.full_expiry_is_due(now);
         let forfeits_to = |absence: SeatAbsence, opponent: SeatAbsence| {
             lapsed(absence) && opponent.left_at >= absence.lapses_at
         };
@@ -1087,7 +1082,7 @@ mod tests {
             TableDisposition::for_seats(
                 [away(10, 12), Attached],
                 unclaimed_at,
-                at(12) + RETURN_IN_FLIGHT
+                at(12) + crate::reconnect::FULL_EXPIRY_MARGIN - Duration::from_millis(1)
             ),
             TableDisposition::Keep
         );

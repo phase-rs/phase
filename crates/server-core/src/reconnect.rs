@@ -28,6 +28,14 @@ pub struct SeatAbsence {
     pub lapses_at: Instant,
 }
 
+impl SeatAbsence {
+    /// Full games wait briefly for a timely return to reach the session lock.
+    /// Admission and the advertised countdown still use `lapses_at`.
+    pub fn full_expiry_is_due(self, now: Instant) -> bool {
+        now >= self.lapses_at + FULL_EXPIRY_MARGIN
+    }
+}
+
 pub struct ReconnectManager {
     pub grace_period: Duration,
     disconnected: HashMap<String, DisconnectInfo>,
@@ -274,6 +282,9 @@ impl ReconnectManager {
             .retain(|_, info| info.game_code != game_code);
     }
 }
+
+/// Extra time for the Full expiry sweep, not extra reconnect grace.
+pub const FULL_EXPIRY_MARGIN: Duration = Duration::from_secs(5);
 
 impl Default for ReconnectManager {
     fn default() -> Self {

@@ -113,6 +113,8 @@ use server_core::protocol::{
     ServerMode, StateCodec, WireFormat, LOBBY_MIN_SUPPORTED_PROTOCOL, LOBBY_PROTOCOL_VERSION,
     MIN_SUPPORTED_LOBBY_PROTOCOL, MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION,
 };
+#[cfg(test)]
+use server_core::reconnect::FULL_EXPIRY_MARGIN;
 use server_core::resolve_deck;
 use server_core::seat_mutation_wire_guard::guard_seat_mutation;
 use server_core::session::ActionResult;
@@ -535,8 +537,15 @@ async fn prepare_full_disconnect_expiry(
         Some(draft) => draft_match_lapse_rules(draft, &expired).await,
         None => HashMap::new(),
     };
-    let terminals =
-        prepare_disconnect_terminals(state, game_db, tournament_hosting, &expired, &rules).await;
+    let terminals = prepare_disconnect_terminals(
+        state,
+        game_db,
+        tournament_hosting,
+        &expired,
+        &rules,
+        Instant::now(),
+    )
+    .await;
     Some((expired, terminals))
 }
 
@@ -729,14 +738,15 @@ fn grace_terminal_winner(
         return Some(None);
     };
     let lapsed = |player: PlayerId| {
-        matches!(
-            registry
-                .reconnect
-                .reconnect_verdict(&session.game_code, player, as_of),
-            server_core::reconnect::ReconnectResult::Expired
-        )
+        let Some(absence) = registry.reconnect.absence(&session.game_code, player) else {
+            return Some(false);
+        };
+        let due = absence.full_expiry_is_due(as_of);
+        // Don't award a draft win to a late seat just because its dispatch
+        // margin hasn't elapsed yet. Leave the result to a later sweep.
+        (due || as_of <= absence.lapses_at).then_some(due)
     };
-    match (lapsed(PlayerId(0)), lapsed(PlayerId(1))) {
+    match (lapsed(PlayerId(0))?, lapsed(PlayerId(1))?) {
         (true, true) => Some(rule.both_absent),
         (true, false) => Some(Some(PlayerId(1))),
         (false, true) => Some(Some(PlayerId(0))),
@@ -8587,9 +8597,9 @@ async fn announce_revived_seats(
 
 /// Whether a lapse in `session` may end it at `as_of`: some seat that is not
 /// out of the running game ([`GameSession::is_out_of_running_game`]) has a
-/// lapsed record. A seat a takeback revived waits until the table has been
-/// told of it. Read afresh under the session and registry guards, since a
-/// seat may have returned or been knocked out since the sweep observed it.
+/// record past its reconnect grace and the sweep's dispatch margin. A seat a
+/// takeback revived waits until the table has been told of it. Read afresh
+/// under the session and registry guards.
 fn a_seat_still_in_has_lapsed(
     reconnect: &server_core::reconnect::ReconnectManager,
     session: &GameSession,
@@ -8598,10 +8608,9 @@ fn a_seat_still_in_has_lapsed(
     (0..session.player_count).map(PlayerId).any(|seat| {
         !session.is_out_of_running_game(seat)
             && !session.is_revived_absent_seat(seat)
-            && matches!(
-                reconnect.reconnect_verdict(&session.game_code, seat, as_of),
-                server_core::reconnect::ReconnectResult::Expired
-            )
+            && reconnect
+                .absence(&session.game_code, seat)
+                .is_some_and(|absence| absence.full_expiry_is_due(as_of))
     })
 }
 
@@ -8619,12 +8628,10 @@ async fn prepare_disconnect_terminals(
     tournament_hosting: &SharedTournamentHosting,
     expired: &[ExpiredDisconnect],
     rules: &HashMap<String, LapseRule>,
+    as_of: Instant,
 ) -> DisconnectTerminals {
     let terminal_candidates = {
         let mgr = state.lock().await;
-        // Taken after the observation, so every reported game has a seat
-        // whose record has lapsed at this instant.
-        let as_of = Instant::now();
         expired
             .iter()
             .filter_map(|expired| {
@@ -9545,6 +9552,9 @@ fn reap_expired_disconnects(
                 };
                 (Some(key), Some(handoff))
             } else {
+                if !a_seat_still_in_has_lapsed(&mgr.reconnect, &session, Instant::now()) {
+                    continue;
+                }
                 retire_unstarted_session_async(game_db, &session);
                 (
                     session
@@ -35340,7 +35350,15 @@ mod issue_4548_full_create_tests {
             app.sessions.lock().await.reconnect.grace_period = Duration::ZERO;
             drop(guest);
             await_seat_departed(&app, &code, 1).await;
-            let expired = observe_expired_disconnects(&*app.sessions.lock().await);
+            let expired = {
+                let mut mgr = app.sessions.lock().await;
+                mgr.reconnect.restart_grace(
+                    &code,
+                    PlayerId(1),
+                    Instant::now() - FULL_EXPIRY_MARGIN,
+                );
+                observe_expired_disconnects(&mgr)
+            };
             assert_eq!(
                 expired
                     .iter()
@@ -35355,6 +35373,7 @@ mod issue_4548_full_create_tests {
                 &app.tournament_hosting,
                 &expired,
                 &HashMap::new(),
+                Instant::now(),
             )
             .await;
             assert!(terminals
@@ -37613,8 +37632,12 @@ mod issue_4548_full_create_tests {
             let mut room = host_room(&url, 2, true, None).await;
             app.sessions.lock().await.reconnect.grace_period = Duration::ZERO;
             room.drop_host(&app).await;
-            tokio::time::sleep(Duration::from_millis(2)).await;
             let mut mgr = app.sessions.lock().await;
+            mgr.reconnect.restart_grace(
+                &room.code,
+                PlayerId(0),
+                Instant::now() - FULL_EXPIRY_MARGIN,
+            );
             let expired = mgr.reconnect.check_expired();
             assert_eq!(expired, vec![room.code.clone()]);
             let expired = observe_expired_disconnects(&mgr);
@@ -41449,14 +41472,13 @@ mod issue_4548_full_create_tests {
     /// while the test runs, however loaded the machine.
     const UNLAPSING_FULL_GRACE: Duration = Duration::from_secs(600);
 
-    /// Lapses `player`'s Full grace in `game` now, as its record reads once
-    /// its grace has run out: re-recorded in the past with no grace.
+    /// Makes the seat due for Full expiry without waiting out the margin.
     async fn lapse_full_seat(app: &AppState, game: &str, player: PlayerId) {
         app.sessions.lock().await.reconnect.record_disconnect(
             game,
             player,
             Duration::ZERO,
-            Instant::now() - Duration::from_secs(1),
+            Instant::now() - FULL_EXPIRY_MARGIN,
         );
     }
 
@@ -41511,7 +41533,7 @@ mod issue_4548_full_create_tests {
             {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            lapse_full_seat(&app, &game, PlayerId(0)).await;
             full_grace_sweep(&app).await;
             let recorded = saved_pairing_json(&app, &code, &pairing.match_id);
             assert_eq!(
@@ -56157,12 +56179,11 @@ mod issue_4548_deadlock_tests {
             mgr.reconnect.record_disconnect(
                 &code,
                 PlayerId(0),
-                Duration::from_millis(0),
-                std::time::Instant::now(),
+                Duration::ZERO,
+                Instant::now() - FULL_EXPIRY_MARGIN,
             );
             code
         };
-        tokio::time::sleep(Duration::from_millis(2)).await;
 
         let (release, parked) = park_session(&state, &code).await;
         assert!(
@@ -56300,8 +56321,8 @@ mod issue_4548_deadlock_tests {
         mgr.reconnect.record_disconnect(
             &code,
             PlayerId(0),
-            Duration::from_millis(0),
-            std::time::Instant::now(),
+            Duration::ZERO,
+            Instant::now() - FULL_EXPIRY_MARGIN,
         );
         let lobby: SharedLobby = Arc::new(Mutex::new(Broker::new()));
         {
@@ -56324,7 +56345,6 @@ mod issue_4548_deadlock_tests {
             tx,
             build_commit: String::new(),
         }]));
-        tokio::time::sleep(Duration::from_millis(2)).await;
 
         let expired = mgr.reconnect.check_expired();
         assert_eq!(expired, vec![code.clone()], "reach guard: seat 0 lapsed");
@@ -62140,6 +62160,96 @@ mod eliminated_seat_grace_tests {
     }
 
     #[tokio::test]
+    async fn a_timely_return_survives_a_sweep_during_the_dispatch_margin() {
+        let mut t = table(4, 0, None).await;
+        t.close(2).await;
+        within(
+            "the last game save",
+            game_submission_tests::no_save_pending(&t.app),
+        )
+        .await;
+        let work = t.app.context.socket_hooks.arm_parser_work();
+        let mut returning = within(
+            "a returning socket",
+            game_submission_tests::connect_and_hello(t.url.clone()),
+        )
+        .await;
+        within("hello decoding", work.wait_completed(1)).await;
+        let decode = t
+            .app
+            .context
+            .socket_hooks
+            .arm_resync(socket_test_hooks::ResyncPoint::Decode);
+        send_test_message(&mut returning, &t.reconnects[2], false).await;
+        within("reconnect ingress", decode.entered.notified()).await;
+
+        // Put the deadline after ingress but before the sweep, without
+        // waiting on the clock. The held decoder hasn't taken the game lock.
+        let deadline = Instant::now();
+        let player = PlayerId(2);
+        let expired = {
+            let mut mgr = t.app.sessions.lock().await;
+            let left_at = mgr
+                .reconnect
+                .absence(&t.code, player)
+                .expect("departure")
+                .left_at;
+            mgr.reconnect
+                .record_disconnect(&t.code, player, deadline - left_at, left_at);
+            let session = mgr.session(&t.code).expect("table");
+            assert!(session.try_lock().is_ok(), "expiry can take the session");
+            [ExpiredDisconnect {
+                game_code: t.code.clone(),
+                session: Some(session),
+            }]
+        };
+        let rules = HashMap::new();
+        let prepare = |as_of| {
+            prepare_disconnect_terminals(
+                &t.app.sessions,
+                &t.app.game_db,
+                &t.app.tournament_hosting,
+                &expired,
+                &rules,
+                as_of,
+            )
+        };
+        assert!(prepare(deadline + Duration::from_secs(1))
+            .await
+            .prepared
+            .is_empty());
+        decode.release.notify_one();
+        loop {
+            match recv_server_message(&mut returning).await {
+                ServerMessage::GameStarted { your_player, .. } => {
+                    assert_eq!(your_player, player);
+                    break;
+                }
+                ServerMessage::Error { message, .. } => panic!("reconnect: {message}"),
+                _ => {}
+            }
+        }
+        assert!(t.running().await && !t.has_timer(2).await);
+
+        drop(returning);
+        t.until(|session| !session.connected[2]).await;
+        let deadline = t
+            .app
+            .sessions
+            .lock()
+            .await
+            .reconnect
+            .absence(&t.code, player)
+            .expect("second departure")
+            .lapses_at;
+        assert!(prepare(deadline + FULL_EXPIRY_MARGIN)
+            .await
+            .prepared
+            .contains_key(&t.code));
+        t.server.abort();
+    }
+
+    #[tokio::test]
     async fn a_return_after_the_sweep_looked_ends_nothing() {
         let mut t = table(4, 0, None).await;
         t.close(2).await;
@@ -62158,6 +62268,7 @@ mod eliminated_seat_grace_tests {
             &t.app.tournament_hosting,
             &expired,
             &HashMap::new(),
+            Instant::now(),
         )
         .await;
         assert!(terminals.prepared.is_empty());
