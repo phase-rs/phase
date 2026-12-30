@@ -1008,6 +1008,12 @@ pub(crate) fn with_triggering_spell_entry<T>(
 /// so their sharing and order come back too.
 struct SpellViewGuard<'a> {
     state: &'a mut GameState,
+    /// `Some` until `drop` hands the saved values back by assignment.
+    saved: Option<SavedSpellView>,
+}
+
+/// What `install_departed_spell` replaces on the state.
+struct SavedSpellView {
     objects: ObjectMap,
     stack: im::Vector<StackEntry>,
     event: Option<GameEvent>,
@@ -1016,10 +1022,12 @@ struct SpellViewGuard<'a> {
 
 impl Drop for SpellViewGuard<'_> {
     fn drop(&mut self) {
-        std::mem::swap(&mut self.state.objects, &mut self.objects);
-        std::mem::swap(&mut self.state.stack, &mut self.stack);
-        self.state.current_trigger_event = self.event.take();
-        self.state.next_object_id = self.next_object_id;
+        if let Some(saved) = self.saved.take() {
+            self.state.objects = saved.objects;
+            self.state.stack = saved.stack;
+            self.state.current_trigger_event = saved.event;
+            self.state.next_object_id = saved.next_object_id;
+        }
     }
 }
 
@@ -1035,10 +1043,12 @@ pub(crate) fn with_triggering_spell_entry_in_place<T>(
         TriggeringSpell::Departed(record) => record.clone(),
     };
     let guard = SpellViewGuard {
-        objects: state.objects.clone(),
-        stack: state.stack.clone(),
-        event: state.current_trigger_event.clone(),
-        next_object_id: state.next_object_id,
+        saved: Some(SavedSpellView {
+            objects: state.objects.clone(),
+            stack: state.stack.clone(),
+            event: state.current_trigger_event.clone(),
+            next_object_id: state.next_object_id,
+        }),
         state,
     };
     install_departed_spell(guard.state, record);
