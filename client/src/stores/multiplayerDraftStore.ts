@@ -250,6 +250,8 @@ export class DraftDeckNotSubmittedError extends Error {
 /** Every value `resumeHostedDraft` returns, and nothing else. */
 export type HostedDraftRecoveryOutcome =
   | "resumed"
+  /** This tab still holds the pod, but its Leave or teardown has begun and is not finished: nothing opened. */
+  | "ending"
   | "incompatible"
   | "unreadable"
   | "initializationFailure"
@@ -1219,6 +1221,17 @@ const hostAdapterTeardowns = new WeakMap<DraftPodHostAdapter, Promise<void>>();
  * `tearDownHostAdapter` end it.
  */
 const leftHostAdapters = new WeakMap<DraftPodHostAdapter, string | null>();
+/**
+ * Refused Leaves whose hosts try again to delete the record, by persistence id,
+ * each settled once its outcome was carried out. A host goes on trying after its
+ * page was left, when no owner is installed for it any more.
+ */
+const retriedEnds = new Map<string, Promise<void>>();
+
+/** Settles once no refused Leave of this pod is tried again. */
+export async function retriedEndSettled(persistenceId: string): Promise<void> {
+  await retriedEnds.get(persistenceId);
+}
 const disposedGuestAdapters = new WeakSet<DraftPodGuestAdapter>();
 type RoomLeaveIntent = { room: DraftRoomLeaveReference; validated: Promise<boolean> };
 type GuestLeave = {
@@ -1294,13 +1307,35 @@ const hostPicks = new Set<Promise<DraftPickOutcome>>();
  * Whether the installed draft owner has lost its storage authority: its host
  * installation is blocked, or a failed replacement left a block recorded
  * against it (with no owner installed, the block a failed installation left).
- * The lifecycle store's entries and the pod store's same-owner resume read this
- * one predicate rather than deriving their own.
+ * The lifecycle store's entries read this one predicate rather than deriving
+ * their own.
  */
-export function isCurrentOwnerBlocked(): boolean {
+function isCurrentOwnerBlocked(): boolean {
   if (installedDraftOwner?.role === "host" && installedDraftOwner.adapter.isInstallationBlocked) return true;
   return blockedHostInstallation !== null
     && (installedDraftOwner?.lifetime.generation ?? null) === blockedHostInstallation.ownerGeneration;
+}
+
+/**
+ * What a resume of the pod this tab already holds answers. Once a Leave or a
+ * teardown of its host has begun the pod is ending: a host whose record could
+ * not be deleted stays installed while it tries again, but accepts nothing.
+ * That comes before the block, because a guest's command cut off by an end
+ * blocks its host too. A blocked owner cannot be resumed. Both stores'
+ * same-owner resumes read this one state.
+ */
+export function currentOwnerResumeOutcome(): "resumed" | "ending" | "initializationFailure" {
+  const host = installedDraftOwner?.role === "host" ? installedDraftOwner.adapter : null;
+  if (host && (leftHostAdapters.has(host) || host.isRetryingEnd)) return "ending";
+  if (isCurrentOwnerBlocked()) return "initializationFailure";
+  return host?.isDisposed ? "ending" : "resumed";
+}
+
+/** Refuses a game for a pod its end has closed, and says so: its host gives out no decks and keeps no result. */
+function refusesGameOfClosedHost(): boolean {
+  if (installedDraftOwner?.role !== "host" || !installedDraftOwner.adapter.isDisposed) return false;
+  useMultiplayerDraftStore.setState({ error: "Draft host is closed" });
+  return true;
 }
 
 /** A deck confirmation is refused while recovery holds the draft or its owner has lost storage authority. */
@@ -1948,7 +1983,12 @@ async function tearDownHostAdapter(adapter: DraftPodHostAdapter, preserveSession
     await adapter.dispose({ preserveSession: false });
   } catch (error) {
     leftHostAdapters.delete(adapter);
-    void finishLeftHost(adapter, persistenceId).catch(console.warn);
+    // An earlier refused Leave of this pod may be the one that carries the outcome out.
+    const earlier = persistenceId ? retriedEnds.get(persistenceId) : undefined;
+    const ended = finishLeftHost(adapter, persistenceId).catch(console.warn).then(() => earlier).finally(() => {
+      if (persistenceId && retriedEnds.get(persistenceId) === ended) retriedEnds.delete(persistenceId);
+    });
+    if (persistenceId) retriedEnds.set(persistenceId, ended);
     throw error;
   }
   if (persistenceId) clearActiveDraftPodFor(persistenceId);
@@ -1980,6 +2020,9 @@ async function finishLeftHost(adapter: DraftPodHostAdapter, persistenceId: strin
     // or a resume that is still waiting or reading beside it goes on.
     const teardown = disposeDetachedOwner(detachInstalledDraftOwner(), true);
     retainDraftSessionTeardown(owner.persistenceId, teardown);
+    // The pod page reads the locator as it renders, so a deleted pod's goes
+    // before the state that renders the page.
+    if (outcome === "deleted" && persistenceId) clearActiveDraftPodFor(persistenceId);
     set(initialState);
   } else {
     // A pod being installed meanwhile publishes only over the locator it read, so
@@ -3991,7 +4034,7 @@ export const useMultiplayerDraftStore = create<
       // the captured lifecycle protocol.
       const installed = installedDraftOwner;
       if (installed?.role === "host" && installed.persistenceId === attempt.config.persistenceId) {
-        return isCurrentOwnerBlocked() ? "initializationFailure" : "resumed";
+        return currentOwnerResumeOutcome();
       }
 
       // The recovery begins to act here: it allocates the host that will
@@ -4008,8 +4051,10 @@ export const useMultiplayerDraftStore = create<
 
       const predecessorOwner = installedDraftOwner;
       if (predecessorOwner?.role === "host" && predecessorOwner.persistenceId === attempt.config.persistenceId) {
-        return isCurrentOwnerBlocked() ? "initializationFailure" : "resumed";
+        return currentOwnerResumeOutcome();
       }
+      // Its page was left, but its host still tries to delete the record.
+      if (attempt.config.persistenceId && retriedEnds.has(attempt.config.persistenceId)) return "ending";
 
       const outcome = await installP2PHostThroughTransaction({
         set,
@@ -4959,6 +5004,7 @@ export const useMultiplayerDraftStore = create<
     ) {
       return;
     }
+    if (refusesGameOfClosedHost()) return;
     // A second press while the first launch is still coming up would open a
     // SECOND room and a second adapter, put two `commanderLaunch` messages on
     // every live seat, and leak the first adapter. The button's own `disabled`
@@ -5705,6 +5751,7 @@ export const useMultiplayerDraftStore = create<
     if (!activeWorkspaceAdapter() && recovery?.source !== "retainedGuest") return { status: "unavailable" };
     // A host that has lost its storage authority cannot keep this match's result, so it opens no room.
     if (installedDraftOwner?.role === "host" && isCurrentOwnerBlocked()) return { status: "unavailable" };
+    if (refusesGameOfClosedHost()) return { status: "unavailable" };
     if (matchStartInFlight && sameMatchAttempt(matchStartInFlight.launch, matchPairing)
       && !matchStartInFlight.abort.signal.aborted) return { status: "unavailable" };
 

@@ -290,7 +290,8 @@ export class DraftPodHostAdapter {
   private terminalStatus:
     | { type: "idle" }
     | { type: "pending"; promise: Promise<void> }
-    | { type: "failed" }
+    /** `givenUp` once the host makes no further try. */
+    | { type: "failed"; givenUp?: true }
     | { type: "completed" } = { type: "idle" };
   private resourceSettlement: Promise<void> | null = null;
   private listingBroker: BrokerClient | null = null;
@@ -1145,6 +1146,16 @@ export class DraftPodHostAdapter {
       && (this.blockedHostSeen || (this.host?.installationBlocked ?? false));
   }
 
+  /** Whether this pod's end or set-down has begun, however it comes out. */
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  /** Whether an end of this pod failed and its host still tries again. */
+  get isRetryingEnd(): boolean {
+    return this.terminalStatus.type === "failed" && !this.terminalStatus.givenUp;
+  }
+
   async dispose(rawOptions: { preserveSession?: boolean } = {}): Promise<void> {
     this.blockedHostSeen = this.isInstallationBlocked;
     const options = this.blockedHostSeen ? { ...rawOptions, preserveSession: true } : rawOptions;
@@ -1217,7 +1228,7 @@ export class DraftPodHostAdapter {
     if (!host) return null;
     const outcome = await host.terminalOutcome;
     if (this.host !== host || this.terminalStatus.type !== "failed") return null;
-    if (outcome === "deleted") this.terminalStatus = { type: "completed" };
+    this.terminalStatus = outcome === "deleted" ? { type: "completed" } : { type: "failed", givenUp: true };
     return outcome;
   }
 
