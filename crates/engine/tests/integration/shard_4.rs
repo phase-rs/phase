@@ -594,6 +594,7 @@ mod omniscience_free_cast_chalice_x;
 mod omniscience_free_cast_vexing_bauble;
 mod omo_queen_of_vesuva;
 mod onakke_oathkeeper;
+mod one_or_more_players_combat_damage_trigger;
 mod one_ring_burden_upkeep_lethal;
 mod one_sided_fight_illegal_damage_source;
 mod open_the_vaults_staged_entry_answers;
