@@ -8239,21 +8239,22 @@ this way, shuffle if you sang a song the whole time you were searching and shuff
     /// `DynamicQty` reports the rejected operand.
     #[test]
     fn dynamic_qty_swallow_carries_the_rejected_operand() {
-        // Phyresis Outbreak. The operand is spanned by the marker's own
+        // Lethal Exploit. The operand is spanned by the marker's own
         // `OperandSpan` and bounded by its own `end_bounds`; a hand-rolled split
         // would produce a different string.
         let parsed = parse_named(
-            "Each opponent gets a poison counter. Then each creature your opponents control \
-             gets -1/-1 until end of turn for each poison counter its controller has.",
-            "Phyresis Outbreak",
-            &["Sorcery"],
+            "Target creature gets -2/-2 until end of turn. It gets an additional -1/-1 until \
+             end of turn for each modified creature you controlled as you cast this spell. \
+             (Equipment, Auras you control, and counters are modifications.)",
+            "Lethal Exploit",
+            &["Instant"],
         );
         let warning = only_swallow(&parsed, "DynamicQty");
 
         assert_eq!(
             warning.gap(),
             Some(&ClauseGap::Quantity {
-                operand: "poison counter its controller has".to_string()
+                operand: "modified creature you controlled as you cast this spell".to_string()
             }),
             "full warning: {warning:?}"
         );
