@@ -15,11 +15,13 @@
 //! (who may have untapped because of Seedborn Muse, for example) and creatures that weren't on the
 //! battlefield when Blinding Beam resolved." (2013-06-07)
 
+use engine::ai_support::legal_actions_full;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::static_abilities::player_has_shroud;
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -495,7 +497,28 @@ fn blinding_beam_holds_creatures_seedborn_muse_would_untap() {
     assert!(!tapped(&runner, late));
 }
 
-/// CR 502.3: "during your next untap step" says nothing about another player's untap step.
+/// `player` has priority and taps `land` for mana.
+fn tap_for_mana(runner: &mut GameRunner, player: PlayerId, land: ObjectId) {
+    assert_eq!(runner.state().waiting_for, WaitingFor::Priority { player });
+    let (_, _, grouped) = legal_actions_full(runner.state());
+    let selection = grouped[&land]
+        .iter()
+        .find_map(|action| match action {
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
+            _ => None,
+        })
+        .expect("the land taps for mana");
+    runner
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(tapped(runner, land));
+}
+
+/// CR 502.3: "during your next untap step" says nothing about another player's untap step. Seedborn
+/// Muse untaps the land in P1's, and the same hold still keeps it tapped in P0's own.
 #[test]
 fn bontus_last_reckoning_lets_seedborn_muse_untap_your_lands() {
     let mut scenario = GameScenario::new();
@@ -515,6 +538,13 @@ fn bontus_last_reckoning_lets_seedborn_muse_untap_your_lands() {
     tap_everything(&mut runner);
     to_next_upkeep_of(&mut runner, P1);
     assert!(!tapped(&runner, boards[0].land));
+    runner.act(GameAction::PassPriority).unwrap();
+    tap_for_mana(&mut runner, P0, boards[0].land);
+    to_next_upkeep_of(&mut runner, P0);
+    assert!(tapped(&runner, boards[0].land));
+    assert!(!tapped(&runner, boards[0].artifact));
+    to_next_upkeep_of(&mut runner, P1);
+    assert!(!tapped(&runner, boards[0].land));
 }
 
 /// CR 608.2b: with the creatures still legal the spell resolves, but an illegal player names no
@@ -524,14 +554,10 @@ fn entwined_blinding_beam_holds_nothing_once_its_player_is_an_illegal_target() {
     let mut scenario = GameScenario::new();
     let boards = board(&mut scenario, 2);
     let other = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let gilded_light = scenario
-        .add_spell_to_hand_from_oracle(
-            P1,
-            "Gilded Light",
-            true,
-            "You gain shroud until end of turn.",
-        )
-        .id();
+    let db = shared_card_db().expect("committed card fixtures");
+    let gilded_light = scenario.add_real_card(P1, "Gilded Light", Zone::Hand, db);
+    let white = ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P1, vec![white; 2]);
     let beam = blinding_beam(&mut scenario);
     let mut runner = scenario.build();
     runner
@@ -543,20 +569,28 @@ fn entwined_blinding_beam_holds_nothing_once_its_player_is_an_illegal_target() {
         .commit();
     runner.act(GameAction::PassPriority).unwrap();
     runner.cast(gilded_light).commit();
-    while !runner.state().stack.is_empty() {
-        runner.act(GameAction::PassPriority).unwrap();
-    }
+    assert_eq!(runner.state().players[1].mana_pool.total(), 0);
+    assert_eq!(runner.state().stack.len(), 2);
+    runner.pass_both_players();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, beam);
+    assert!(player_has_shroud(runner.state(), P1));
+    assert!(!tapped(&runner, boards[1].creature) && !tapped(&runner, other));
+    runner.pass_both_players();
+    assert!(runner.state().stack.is_empty());
     assert!(tapped(&runner, boards[1].creature) && tapped(&runner, other));
     to_next_upkeep_of(&mut runner, P1);
     assert!(!tapped(&runner, boards[1].creature) && !tapped(&runner, other));
 }
 
-/// CR 502.3: Smoke's choice in P1's untap step still offers the creatures that P2's step will hold.
+/// CR 502.3: P1 chooses under Smoke as usual, between creatures the hold doesn't reach yet. In P2's
+/// untap step both of P2's creatures are held, so Smoke has nothing to ask.
 #[test]
-fn blinding_beam_leaves_an_earlier_players_smoke_choice_alone() {
+fn blinding_beam_leaves_smoke_a_choice_only_before_the_targets_untap_step() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     let boards = board(&mut scenario, 3);
-    let other = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let [other_1, other_2] =
+        [P1, P2].map(|player| scenario.add_creature(player, "Grizzly Bears", 2, 2).id());
     scenario.add_enchantment_from_oracle(
         P0,
         "Smoke",
@@ -583,7 +617,18 @@ fn blinding_beam_leaves_an_earlier_players_smoke_choice_alone() {
         );
     };
     assert_eq!(*player, P1);
-    assert_eq!(*group, [boards[1].creature, other]);
+    assert_eq!(*group, [boards[1].creature, other_1]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![other_1],
+        })
+        .unwrap();
+    assert!(tapped(&runner, boards[1].creature) && !tapped(&runner, other_1));
+
+    // `to_next_upkeep_of` panics at any prompt in the untap step.
+    to_next_upkeep_of(&mut runner, P2);
+    assert_eq!(tapped_board(&runner, &boards[2]), (true, false, false));
+    assert!(tapped(&runner, other_2));
 }
 
 /// CR 702.42a: both modes, each with its own targets.

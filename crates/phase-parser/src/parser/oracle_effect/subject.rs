@@ -14107,6 +14107,10 @@ mod tests {
                 "Creatures don't untap during target player's next untap step.",
                 PlayerScope::Target,
             ),
+            (
+                "Creatures don't untap during target player\u{2019}s next untap step.",
+                PlayerScope::Target,
+            ),
             // Bontu's Last Reckoning
             (
                 "Lands you control don't untap during your next untap step.",

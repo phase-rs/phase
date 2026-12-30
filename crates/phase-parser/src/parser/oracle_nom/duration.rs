@@ -38,7 +38,7 @@ use super::primitives::{parse_singular_possessive_mark, scan_contains};
 use crate::parser::oracle_trigger::parse_trigger_condition;
 use crate::types::ability::{
     ControllerRef, Duration, ObjectScope, OriginConstraint, PlayerScope, StaticCondition,
-    TargetFilter, TriggerDefinition,
+    TargetFilter, TriggerDefinition, TypedFilter,
 };
 use crate::types::phase::Phase;
 use crate::types::triggers::TriggerMode;
@@ -88,7 +88,8 @@ fn parse_during_body(input: &str) -> OracleResult<'_, Duration> {
     ))
 }
 
-/// The possessor of a "during <possessor> next turn" window, **as written**.
+/// The possessor of a "during <possessor> next turn" or "during <possessor> next
+/// untap step" window, **as written**.
 ///
 /// Deliberately distinct from the emitted [`PlayerScope`], for the same reason
 /// [`StepDeadlinePossessor`] is: two spellings that produce the SAME runtime
@@ -122,6 +123,16 @@ impl NextTurnWindowPossessor {
         match self {
             Self::TargetPlayer => ControllerRef::TargetPlayer,
             Self::TargetOpponent => ControllerRef::TargetOpponent,
+        }
+    }
+
+    /// CR 115.1: the filter that announces the player the possessive declares.
+    fn target_filter(self) -> TargetFilter {
+        match self {
+            Self::TargetPlayer => TargetFilter::Player,
+            Self::TargetOpponent => {
+                TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+            }
         }
     }
 }
@@ -503,15 +514,21 @@ fn parse_object_controller_possessive(input: &str) -> OracleResult<'_, ()> {
 }
 
 /// CR 502.3 + CR 115.1: "during target player's next untap step" (Blinding
-/// Beam). The phrase itself declares the target, so this returns the filter
+/// Beam). The possessive itself declares the target, so this returns the filter
 /// that announces the player.
 pub(crate) fn parse_during_declared_players_next_untap_step(
     input: &str,
 ) -> OracleResult<'_, TargetFilter> {
     delimited(
         tag("during "),
-        value(TargetFilter::Player, tag("target player's")),
-        tag(" next untap step"),
+        map(
+            parse_next_turn_window_possessor,
+            NextTurnWindowPossessor::target_filter,
+        ),
+        (
+            tag(" next "),
+            verify(parse_next_step_name, |step| *step == Phase::Untap),
+        ),
     )
     .parse(input)
 }
@@ -876,7 +893,7 @@ mod tests {
     use super::*;
     use crate::parser::oracle_effect::parse_effect_chain;
     use crate::types::ability::{
-        AbilityKind, Comparator, Effect, FilterProp, StaticCondition, TypeFilter, TypedFilter,
+        AbilityKind, Comparator, Effect, FilterProp, StaticCondition, TypeFilter,
     };
     use crate::types::mana::ManaColor;
     use crate::types::zones::Zone;
@@ -1195,6 +1212,42 @@ mod tests {
                     player: PlayerScope::Controller,
                 },
                 "failed for {text:?}",
+            );
+        }
+    }
+
+    /// CR 502.3 + CR 115.1: Blinding Beam's possessive, with either apostrophe,
+    /// announces the player. The "target opponent's" rows are synthetic; nearest
+    /// printed: Blinding Beam.
+    #[test]
+    fn during_declared_players_next_untap_step_reads_possessor_and_step() {
+        let opponent =
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent));
+        for (text, filter) in [
+            (
+                "during target player's next untap step",
+                TargetFilter::Player,
+            ),
+            (
+                "during target player\u{2019}s next untap step",
+                TargetFilter::Player,
+            ),
+            ("during target opponent's next untap step", opponent.clone()),
+            ("during target opponent\u{2019}s next untap step", opponent),
+        ] {
+            assert_eq!(
+                parse_during_declared_players_next_untap_step(text),
+                Ok(("", filter)),
+                "{text}"
+            );
+        }
+        for text in [
+            "during target player's next upkeep",
+            "during your next untap step",
+        ] {
+            assert!(
+                parse_during_declared_players_next_untap_step(text).is_err(),
+                "{text}"
             );
         }
     }
