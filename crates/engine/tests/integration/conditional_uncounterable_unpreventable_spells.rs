@@ -21,6 +21,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
 const BANEFIRE: &str = "Banefire deals X damage to any target.\nIf X is 5 or more, this spell can't be countered and the damage can't be prevented.";
@@ -767,4 +768,92 @@ fn overmaster_makes_a_small_banefire_uncounterable() {
         settle(&mut runner);
         assert_eq!(runner.life(P1), if casts_overmaster { 19 } else { 23 });
     }
+}
+
+/// P0 resolves Overmaster, casts `name` at P1 and copies it with Reverberate. P1 aims one
+/// Counterspell at the copy and another at the original, which Overmaster protects.
+fn counter_the_copy_then_the_overmastered_original(
+    name: &str,
+    x: Option<u32>,
+    copy_stays: bool,
+    life: i32,
+) {
+    let mut scenario = main_phase();
+    let overmaster = real(&mut scenario, P0, "Overmaster", Zone::Hand);
+    let spell = real(&mut scenario, P0, name, Zone::Hand);
+    let reverberate = real(&mut scenario, P0, "Reverberate", Zone::Hand);
+    scenario.add_card_to_library_top(P0, "Forest");
+    fund(
+        &mut scenario,
+        P0,
+        ManaType::Red,
+        4 + x.unwrap_or(0) as usize,
+    );
+    let first = real(&mut scenario, P1, "Counterspell", Zone::Hand);
+    let second = real(&mut scenario, P1, "Counterspell", Zone::Hand);
+    fund(&mut scenario, P1, ManaType::Blue, 4);
+    let mut runner = scenario.build();
+    runner.cast(overmaster).commit();
+    settle(&mut runner);
+
+    let mut cast = runner.cast(spell).target_player(P1);
+    if let Some(x) = x {
+        cast = cast.x(x);
+    }
+    cast.commit();
+    assert!(
+        runner.state().objects[&spell]
+            .static_definitions
+            .iter_all()
+            .any(|definition| definition.mode == StaticMode::CantBeCountered
+                && definition.condition.is_none()),
+        "{name} X={x:?}: reach guard: Overmaster's grant is on the original"
+    );
+    let copy = copy_with(&mut runner, spell, reverberate);
+
+    let events = respond_with_counter(&mut runner, first, copy);
+    assert_eq!(
+        countered(&events, copy),
+        !copy_stays,
+        "{name} X={x:?}: copy"
+    );
+    assert_eq!(on_stack(runner.state(), copy), copy_stays, "{name} X={x:?}");
+    let events = respond_with_counter(&mut runner, second, spell);
+    assert!(!countered(&events, spell), "{name} X={x:?}: original");
+    assert!(on_stack(runner.state(), spell), "{name} X={x:?}");
+    settle(&mut runner);
+    assert_eq!(runner.life(P1), life, "{name} X={x:?}");
+}
+
+/// CR 707.2 + CR 707.10: a copy of Banefire has its X and its own gated prohibition, but not
+/// the one Overmaster gave the spell that was cast.
+#[test]
+fn a_copy_of_an_overmastered_banefire_has_only_banefires_own_protection() {
+    for (x, copy_stays, life) in [(4, false, 16), (5, true, 10)] {
+        counter_the_copy_then_the_overmastered_original("Banefire", Some(x), copy_stays, life);
+    }
+}
+
+/// CR 707.2 + CR 707.10: the same for a spell with no counter text of its own.
+#[test]
+fn a_copy_of_an_overmastered_lightning_bolt_can_be_countered() {
+    counter_the_copy_then_the_overmastered_original("Lightning Bolt", None, false, 17);
+}
+
+/// CR 707.2: a printed "This spell can't be countered." is rules text, so the copy has it.
+#[test]
+fn a_copy_of_volcanic_fallout_keeps_its_printed_protection() {
+    let mut scenario = main_phase();
+    let fallout = real(&mut scenario, P0, "Volcanic Fallout", Zone::Hand);
+    let reverberate = real(&mut scenario, P0, "Reverberate", Zone::Hand);
+    fund(&mut scenario, P0, ManaType::Red, 5);
+    let absorb = absorb(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(fallout).commit();
+    let copy = copy_with(&mut runner, fallout, reverberate);
+    let events = respond_with_counter(&mut runner, absorb, copy);
+    assert!(!countered(&events, copy));
+    assert!(on_stack(runner.state(), copy));
+    settle(&mut runner);
+    assert_eq!(runner.life(P1), 19, "20 + 3 from Absorb - 2 - 2");
 }
