@@ -49734,3 +49734,21 @@ fn spell_cost_and_cant_be_countered_line_fails_closed_on_untyped_half() {
         );
     }
 }
+
+/// CR 602.5: a possessive subject the shared grammar cannot type must not fall
+/// back to locking the source's own abilities. Synthetic wording.
+#[test]
+fn unread_possessive_subject_does_not_lock_the_source() {
+    let def =
+        parse_static_line("Zorbs beside a vorpal blade's activated abilities can't be activated.");
+    assert!(
+        !matches!(
+            def,
+            Some(StaticDefinition {
+                mode: StaticMode::CantBeActivated { .. },
+                ..
+            })
+        ),
+        "got {def:?}"
+    );
+}
