@@ -16033,6 +16033,20 @@ fn object_shared_quality_values(
     )
 }
 
+/// CR 608.2h: an object's last known information as a shared-quality source.
+fn lki_shared_quality_source(lki: &LKISnapshot) -> SharedQualitySource<'_> {
+    SharedQualitySource {
+        names: smallvec::smallvec![lki.name.as_str()],
+        power: lki.power.read(Reader::Ability),
+        toughness: lki.toughness.read(Reader::Ability),
+        mana_value: lki.mana_value,
+        core_types: &lki.card_types,
+        subtypes: &lki.subtypes,
+        colors: &lki.colors,
+        keywords: &lki.keywords,
+    }
+}
+
 /// CR 608.2h: the values of `quality` read from an object's last known
 /// information.
 pub(crate) fn lki_shared_quality_values(
@@ -16040,20 +16054,7 @@ pub(crate) fn lki_shared_quality_values(
     quality: &SharedQuality,
     all_creature_types: &[String],
 ) -> HashSet<String> {
-    shared_quality_values(
-        SharedQualitySource {
-            names: smallvec::smallvec![lki.name.as_str()],
-            power: lki.power.read(Reader::Ability),
-            toughness: lki.toughness.read(Reader::Ability),
-            mana_value: lki.mana_value,
-            core_types: &lki.card_types,
-            subtypes: &lki.subtypes,
-            colors: &lki.colors,
-            keywords: &lki.keywords,
-        },
-        quality,
-        all_creature_types,
-    )
+    shared_quality_values(lki_shared_quality_source(lki), quality, all_creature_types)
 }
 
 /// CR 115.7d + CR 400.7 + CR 608.2h: A retained target contributes its current
@@ -16185,6 +16186,10 @@ fn parent_target_shared_quality_values(
 /// battlefield, otherwise its last known information. A sacrificed token has ceased
 /// to exist (CR 111.7) and a sacrificed card may have different characteristics in
 /// the graveyard, so neither can be read from the live object.
+///
+/// CR 205.1a + CR 613.3: that object left the battlefield, so the snapshot's subtypes
+/// are its final creature types, changeling already applied. A changeling ability it
+/// kept after losing those types adds none back.
 fn cost_paid_shared_quality_values(
     state: &GameState,
     snapshot: &CostPaidObjectSnapshot,
@@ -16196,7 +16201,14 @@ fn cost_paid_shared_quality_values(
         .filter(|object| object.zone == Zone::Battlefield)
         .map(|object| object_shared_quality_values(object, quality, &state.all_creature_types))
         .unwrap_or_else(|| {
-            lki_shared_quality_values(&snapshot.lki, quality, &state.all_creature_types)
+            shared_quality_values(
+                SharedQualitySource {
+                    keywords: &[],
+                    ..lki_shared_quality_source(&snapshot.lki)
+                },
+                quality,
+                &state.all_creature_types,
+            )
         })
 }
 
@@ -17149,11 +17161,12 @@ mod tests {
     use crate::types::ability::{
         filter_contains_filter_prop, filter_prop_contains, player_filter_contains,
         retarget_chosen_card_type_to_creature_type, AbilityDefinition, AbilityKind,
-        AggregateFunction, AttachmentKind, BlockPairDirection, ChosenAttribute, CombatHistoryScope,
-        Comparator, ControllerRef, CostPaidObjectSnapshot, DamageKindFilter, Effect, FaceDownBody,
-        FaceDownCause, FaceDownProfile, FilterProp, ManaContribution, ManaProduction, PlayerScope,
-        QuantityExpr, QuantityRef, ReplacementDefinition, ResolvedAbility, StaticDefinition,
-        TargetFilter, TargetRef, ThisWayCause, TriggerDefinition, TypeFilter, TypedFilter,
+        AdditionalCostOrigin, AggregateFunction, AttachmentKind, BlockPairDirection,
+        ChosenAttribute, CombatHistoryScope, Comparator, ControllerRef, CostPaidObjectSnapshot,
+        DamageKindFilter, Effect, FaceDownBody, FaceDownCause, FaceDownProfile, FilterProp,
+        ManaContribution, ManaProduction, PlayerScope, QuantityExpr, QuantityRef,
+        ReplacementDefinition, ResolvedAbility, StaticDefinition, TargetFilter, TargetRef,
+        ThisWayCause, TriggerDefinition, TypeFilter, TypedFilter,
     };
     use crate::types::card_type::{CoreType, Supertype};
     use crate::types::events::GameEvent;
@@ -31999,8 +32012,6 @@ mod tests {
     /// Call for Blood's own cost.
     #[test]
     fn sacrificed_noun_names_an_earlier_sacrifice_over_a_payment() {
-        use crate::types::ability::{AdditionalCostOrigin, SharedQuality};
-
         let readings = [
             AdditionalCostOrigin::Casualty,
             AdditionalCostOrigin::Printed,
@@ -32031,8 +32042,6 @@ mod tests {
     /// with the name of the creature its cost sacrificed, not of that artifact.
     #[test]
     fn sacrificed_noun_names_the_payment_over_an_earlier_destruction() {
-        use crate::types::ability::SharedQuality;
-
         let mut state = setup();
         let paid = add_typed_permanent(&mut state, "Grizzly Bears", CoreType::Creature);
         let destroyed = add_typed_permanent(&mut state, "Sol Ring", CoreType::Artifact);

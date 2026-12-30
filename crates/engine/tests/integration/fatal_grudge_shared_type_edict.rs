@@ -10,14 +10,17 @@ use engine::database::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{AdditionalCostOrigin, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolution::{PublicZoneChoice, PublicZoneObject};
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -28,6 +31,7 @@ const P3: PlayerId = PlayerId(3);
 const FATAL_GRUDGE: &str = "As an additional cost to cast this spell, sacrifice a nonland permanent.\nEach opponent chooses a permanent they control that shares a card type with the sacrificed permanent and sacrifices it.\nDraw a card.";
 const DRAGON_FODDER: &str = "Create two 1/1 red Goblin creature tokens.";
 const ENDEMIC_PLAGUE: &str = "As an additional cost to cast this spell, sacrifice a creature.\nDestroy all creatures that share a creature type with the sacrificed creature. They can't be regenerated.";
+const CRIB_SWAP: &str = "Changeling (This card is every creature type.)\nExile target creature. Its controller creates a 1/1 colorless Shapeshifter creature token with changeling.";
 
 const GRUDGE_MANA: [ManaType; 2] = [ManaType::Black, ManaType::Red];
 
@@ -170,6 +174,32 @@ fn choose(runner: &mut GameRunner, pick: ObjectId) {
         .expect("choose the permanent");
 }
 
+/// The earlier choices `viewer` is shown on the open sacrifice prompt.
+fn earlier_choices_shown_to(runner: &GameRunner, viewer: PlayerId) -> Vec<PublicZoneChoice> {
+    let view = filter_state_for_viewer(runner.state(), viewer);
+    let WaitingFor::EffectZoneChoice {
+        player,
+        prior_choices,
+        ..
+    } = &view.waiting_for
+    else {
+        panic!("a sacrifice choice is open: {:?}", view.waiting_for);
+    };
+    assert_eq!(*player, viewer);
+    serde_json::from_value(serde_json::to_value(prior_choices).expect("serialize the choices"))
+        .expect("read the choices")
+}
+
+fn public_choice(player: PlayerId, id: ObjectId, public_name: Option<&str>) -> PublicZoneChoice {
+    PublicZoneChoice {
+        player,
+        chosen: Some(PublicZoneObject {
+            id,
+            public_name: public_name.map(str::to_owned),
+        }),
+    }
+}
+
 fn settle_without_choice(runner: &mut GameRunner) {
     assert_eq!(next_sacrifice_choice(runner), None);
 }
@@ -201,7 +231,9 @@ fn fatal_grudge_is_cast_from_hand_and_the_opponent_chooses() {
     assert_eq!(hand_size(&runner, P1), 0);
 }
 
-/// CR 101.4: every opponent chooses in turn order, then the permanents leave together.
+/// CR 101.4 + CR 101.4b: every opponent chooses in turn order, knowing the earlier
+/// choices, then the permanents leave together. A face-down permanent has no name to
+/// show (CR 708.2a); Cyber Conversion turned P2's face down.
 #[test]
 fn fatal_grudge_opponents_choose_in_turn_order_before_any_sacrifice() {
     let mut scenario = scenario(4);
@@ -210,28 +242,71 @@ fn fatal_grudge_opponents_choose_in_turn_order_before_any_sacrifice() {
     let p1_ornithopter = permanent(&mut scenario, P1, "Ornithopter");
     let p2_bears = permanent(&mut scenario, P2, "Grizzly Bears");
     let p2_goblin = permanent(&mut scenario, P2, "Raging Goblin");
+    let p3_isamaru = permanent(&mut scenario, P3, "Isamaru, Hound of Konda");
+    let p3_ornithopter = permanent(&mut scenario, P3, "Ornithopter");
     let p3_anthem = permanent(&mut scenario, P3, "Glorious Anthem");
     let p3_forest = scenario.add_basic_land(P3, ManaColor::Green);
+    let conversion = scenario.add_real_card(P0, "Cyber Conversion", Zone::Hand, db());
+    let grudge = grudge_in_hand(&mut scenario);
+    let mut runner = scenario.build();
+    fund(&mut runner, P0, &[ManaType::Blue, ManaType::Blue]);
+    runner.cast(conversion).target_object(p2_goblin).resolve();
+    assert!(runner.state().objects[&p2_goblin].face_down);
+    fund(&mut runner, P0, &GRUDGE_MANA);
+
+    cast_sacrificing(&mut runner, grudge, &[memnite], memnite);
+    expect_choice(&mut runner, P1, &[p1_bears, p1_ornithopter]);
+    assert_eq!(earlier_choices_shown_to(&runner, P1), []);
+    choose(&mut runner, p1_bears);
+    expect_choice(&mut runner, P2, &[p2_bears, p2_goblin]);
+    let mut earlier = vec![public_choice(P1, p1_bears, Some("Grizzly Bears"))];
+    assert_eq!(earlier_choices_shown_to(&runner, P2), earlier);
+    choose(&mut runner, p2_goblin);
+    expect_choice(&mut runner, P3, &[p3_isamaru, p3_ornithopter]);
+    earlier.push(public_choice(P2, p2_goblin, None));
+    assert_eq!(earlier_choices_shown_to(&runner, P3), earlier);
+    for chosen in [p1_bears, p2_goblin] {
+        assert_eq!(zone(&runner, chosen), Zone::Battlefield);
+    }
+    assert_eq!(hand_size(&runner, P0), 0);
+    choose(&mut runner, p3_ornithopter);
+    settle_without_choice(&mut runner);
+
+    for sacrificed in [p1_bears, p2_goblin, p3_ornithopter] {
+        assert_eq!(zone(&runner, sacrificed), Zone::Graveyard);
+    }
+    for kept in [p1_ornithopter, p2_bears, p3_isamaru, p3_anthem, p3_forest] {
+        assert_eq!(zone(&runner, kept), Zone::Battlefield);
+    }
+    assert_eq!(hand_size(&runner, P0), 1);
+}
+
+/// CR 101.4b: P1's only match is taken without a prompt, and P2 still learns of it.
+#[test]
+fn fatal_grudge_shows_an_earlier_forced_pick() {
+    let mut scenario = scenario(3);
+    let memnite = permanent(&mut scenario, P0, "Memnite");
+    let p1_bears = permanent(&mut scenario, P1, "Grizzly Bears");
+    let p2_bears = permanent(&mut scenario, P2, "Grizzly Bears");
+    let p2_goblin = permanent(&mut scenario, P2, "Raging Goblin");
     let grudge = grudge_in_hand(&mut scenario);
     let mut runner = scenario.build();
     fund(&mut runner, P0, &GRUDGE_MANA);
 
     cast_sacrificing(&mut runner, grudge, &[memnite], memnite);
-    expect_choice(&mut runner, P1, &[p1_bears, p1_ornithopter]);
-    choose(&mut runner, p1_bears);
     expect_choice(&mut runner, P2, &[p2_bears, p2_goblin]);
     assert_eq!(zone(&runner, p1_bears), Zone::Battlefield);
-    assert_eq!(hand_size(&runner, P0), 0);
+    assert_eq!(
+        earlier_choices_shown_to(&runner, P2),
+        [public_choice(P1, p1_bears, Some("Grizzly Bears"))]
+    );
     choose(&mut runner, p2_goblin);
     settle_without_choice(&mut runner);
 
     for sacrificed in [p1_bears, p2_goblin] {
         assert_eq!(zone(&runner, sacrificed), Zone::Graveyard);
     }
-    for kept in [p1_ornithopter, p2_bears, p3_anthem, p3_forest] {
-        assert_eq!(zone(&runner, kept), Zone::Battlefield);
-    }
-    assert_eq!(hand_size(&runner, P0), 1);
+    assert_eq!(zone(&runner, p2_bears), Zone::Battlefield);
 }
 
 #[test]
@@ -444,6 +519,57 @@ fn endemic_plague_compares_with_a_sacrificed_token() {
     assert_eq!(zone(&runner, bears), Zone::Battlefield);
 }
 
+/// CR 205.1a + CR 613.3 + CR 608.2h: Crib Swap's token has changeling, but once
+/// Amoeboid Changeling makes it lose all creature types it had none to share when it
+/// was sacrificed. Without that activation it was every creature type.
+#[test]
+fn endemic_plague_compares_with_the_creature_types_at_sacrifice() {
+    for loses_types in [true, false] {
+        let mut scenario = scenario(2);
+        let swapped = permanent(&mut scenario, P0, "Raging Goblin");
+        let amoeboid = permanent(&mut scenario, P0, "Amoeboid Changeling");
+        let bears = permanent(&mut scenario, P1, "Grizzly Bears");
+        let crib_swap = scenario
+            .add_spell_to_hand_from_oracle(P0, "Crib Swap", true, CRIB_SWAP)
+            .with_mana_cost(parse_mtgjson_mana_cost("{2}{W}"))
+            .from_oracle_text_with_keywords(&["Changeling"], CRIB_SWAP)
+            .id();
+        let plague = sorcery_in_hand(&mut scenario, "Endemic Plague", "{3}{B}", ENDEMIC_PLAGUE);
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types =
+            vec!["Goblin".into(), "Shapeshifter".into(), "Bear".into()];
+        fund(&mut runner, P0, &[ManaType::White; 3]);
+        runner.cast(crib_swap).target_object(swapped).resolve();
+        assert_eq!(zone(&runner, swapped), Zone::Exile);
+        let token = runner
+            .state()
+            .objects
+            .values()
+            .find(|object| object.is_token && object.controller == P0)
+            .expect("Crib Swap's token")
+            .id;
+        if loses_types {
+            runner.activate(amoeboid, 1).target_object(token).resolve();
+        }
+        let sacrificed = &runner.state().objects[&token];
+        assert!(sacrificed.has_keyword(&Keyword::Changeling));
+        assert_eq!(sacrificed.card_types.subtypes.is_empty(), loses_types);
+        fund(&mut runner, P0, &[ManaType::Black; 4]);
+
+        cast_sacrificing(&mut runner, plague, &[amoeboid, token], token);
+        assert!(!runner.state().objects.contains_key(&token));
+        settle_without_choice(&mut runner);
+
+        assert_eq!(zone(&runner, plague), Zone::Graveyard);
+        let expected = if loses_types {
+            Zone::Battlefield
+        } else {
+            Zone::Graveyard
+        };
+        assert_eq!(zone(&runner, bears), expected, "loses_types: {loses_types}");
+    }
+}
+
 /// CR 205.2a: kindred is a card type; subtypes and supertypes are not. P1 has one
 /// permanent sharing a card type and one sharing only a subtype or supertype.
 #[test]
@@ -511,7 +637,8 @@ fn fatal_grudge_reads_its_own_sacrifice_beside_casualty() {
             WaitingFor::ManaPayment { .. } => {
                 runner.act(GameAction::PassPriority).expect("pay the mana");
             }
-            _ => break,
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected prompt while casting: {other:?}"),
         }
     }
     assert_same_objects(&paid, &[bears, p0_relic]);
