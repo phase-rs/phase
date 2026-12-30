@@ -1480,6 +1480,8 @@ pub enum ResolvedTurnTally {
     #[serde(deserialize_with = "deserialize_ability_resolved")]
     AbilityResolved {
         key: super::game_state::AbilityResolutionKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        departed_incarnation: Option<u64>,
     },
     /// CR 400.7: the exact incarnation that became tapped.
     ObjectTapped {
@@ -1498,15 +1500,17 @@ pub enum ResolvedTurnTally {
     },
 }
 
-/// The current `{ key }` shape, or the `{ source, ability_index }` shape earlier writers journaled, which names a slot.
+/// A slot without an incarnation names the live tally.
 fn deserialize_ability_resolved<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<super::game_state::AbilityResolutionKey, D::Error> {
+) -> Result<(super::game_state::AbilityResolutionKey, Option<u64>), D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Wire {
         Current {
             key: super::game_state::AbilityResolutionKey,
+            #[serde(default)]
+            departed_incarnation: Option<u64>,
         },
         Legacy {
             source: ObjectId,
@@ -1514,14 +1518,20 @@ fn deserialize_ability_resolved<'de, D: Deserializer<'de>>(
         },
     }
     Ok(match Wire::deserialize(deserializer)? {
-        Wire::Current { key } => key,
+        Wire::Current {
+            key,
+            departed_incarnation,
+        } => (key, departed_incarnation),
         Wire::Legacy {
             source,
             ability_index,
-        } => super::game_state::AbilityResolutionKey::Indexed {
-            source,
-            ability_index,
-        },
+        } => (
+            super::game_state::AbilityResolutionKey::Indexed {
+                source,
+                ability_index,
+            },
+            None,
+        ),
     })
 }
 

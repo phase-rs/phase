@@ -36,6 +36,7 @@ mod reported_card_regressions;
 mod repro_pilot_crew;
 mod resolution_cast_triggered_mana_settlement;
 mod resolution_choice_completion_triggers;
+mod resolution_count_after_blink;
 mod resolution_exile_pick_counter;
 mod resolution_optional_payments;
 mod resolution_tap_x_binding;

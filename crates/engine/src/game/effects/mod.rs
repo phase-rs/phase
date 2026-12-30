@@ -33511,12 +33511,9 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
 /// The per-resolution counters `resolve_ability_chain` keeps for a top-level
 /// chain before its first instruction.
 pub(crate) fn count_top_level_resolution(state: &mut GameState, ability: &ResolvedAbility) {
-    if let Some(key) = crate::game::restrictions::ability_resolution_key(ability) {
-        crate::game::ledger::record_turn_tally(
-            state,
-            crate::types::resolved_commands::ResolvedTurnTally::AbilityResolved { key },
-        )
-        .expect("resolution tally precondition is read from the live ledger");
+    if let Some(tally) = crate::game::restrictions::resolution_tally(state, ability) {
+        crate::game::ledger::record_turn_tally(state, tally)
+            .expect("resolution tally precondition is read from the live ledger");
     }
     // CR 705.2 + CR 608.2c: `resolution_coin_flip` is scoped to a single
     // resolution — a `CoinFlipOutcome` gate ("if you lose the flip, repeat
@@ -43726,9 +43723,10 @@ fn evaluate_condition_for_reader(
             if let Some(idx) = ability.ability_index {
                 let count = match tally {
                     AbilityUseTally::Resolved => {
-                        crate::game::restrictions::ability_resolution_key(ability)
-                            .and_then(|key| state.ability_resolutions_this_turn.get(&key).copied())
-                            .unwrap_or(0)
+                        crate::game::restrictions::resolution_tally(state, ability)
+                            .map_or(0, |tally| {
+                                crate::game::ledger::turn_tally_count(state, &tally)
+                            })
                     }
                     // CR 602.5c + CR 608.2b: the activation budget is per
                     // acquisition, read off the ANNOUNCED carrier — the live

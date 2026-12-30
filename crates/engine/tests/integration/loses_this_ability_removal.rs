@@ -1778,11 +1778,8 @@ fn a_slot_keyed_count_of_a_token_copy_that_ceased_to_exist_is_refused() {
                 .all(|ability| ability.source_id == token),
         "reach: the token's third activation waits on the stack"
     );
-    assert_eq!(
-        state.ability_resolutions_this_turn.len(),
-        1,
-        "reach: one resolution count"
-    );
+    assert!(state.ability_resolutions_this_turn.is_empty());
+    assert_eq!(state.departed_ability_resolutions_this_turn.len(), 1);
     assert!(
         state.objects[&igniter]
             .base_abilities
@@ -1791,7 +1788,14 @@ fn a_slot_keyed_count_of_a_token_copy_that_ceased_to_exist_is_refused() {
         "reach: Inner-Flame Igniter prints the reader"
     );
 
-    let wire = as_slot_keyed_save(capture_save(&runner), token, 0, 32);
+    let mut wire = capture_save(&runner);
+    let departed = wire["state"]
+        .as_object_mut()
+        .unwrap()
+        .remove("departed_ability_resolutions_this_turn")
+        .unwrap();
+    wire["state"]["ability_resolutions_this_turn"] = departed;
+    let wire = as_slot_keyed_save(wire, token, 0, 32);
     assert_eq!(
         wire["state"]["ability_resolutions_this_turn"],
         serde_json::json!({ format!("{}_0", token.0): 2 }),
@@ -1802,6 +1806,12 @@ fn a_slot_keyed_count_of_a_token_copy_that_ceased_to_exist_is_refused() {
         serde_json::Value::from(32)
     );
     assert_slot_keyed_refusal(wire, "the token copy ceased to exist");
+
+    let first_strike = engine::types::keywords::Keyword::FirstStrike;
+    assert!(!runner.state().objects[&igniter].has_keyword(&first_strike));
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().objects[&igniter].has_keyword(&first_strike));
 }
 
 /// Verbatim Oracle text (A Realm Reborn); the card is not in the integration fixture.

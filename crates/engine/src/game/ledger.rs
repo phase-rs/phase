@@ -484,7 +484,15 @@ pub(crate) fn loop_decision_count(
 
 pub(crate) fn turn_tally_count(state: &GameState, tally: &ResolvedTurnTally) -> u32 {
     let count = match tally {
-        ResolvedTurnTally::AbilityResolved { key } => state.ability_resolutions_this_turn.get(key),
+        ResolvedTurnTally::AbilityResolved {
+            key,
+            departed_incarnation,
+        } => match departed_incarnation {
+            Some(epoch) => state
+                .departed_ability_resolutions_this_turn
+                .get(&(key.clone(), *epoch)),
+            None => state.ability_resolutions_this_turn.get(key),
+        },
         ResolvedTurnTally::ObjectTapped { object } => state.object_tap_count_this_turn.get(object),
         ResolvedTurnTally::CounterPlacement { object } => {
             state.object_counter_placement_count_this_turn.get(object)
@@ -942,13 +950,28 @@ pub fn apply_resolved_ledger_edit(
                     .ok_or(ResolvedLedgerEditReplayInvariantError::CounterUnderflow)?,
             };
             match tally {
-                ResolvedTurnTally::AbilityResolved { key } => {
-                    if next == 0 {
-                        state.ability_resolutions_this_turn.remove(key);
-                    } else {
-                        state
-                            .ability_resolutions_this_turn
-                            .insert(key.clone(), next);
+                ResolvedTurnTally::AbilityResolved {
+                    key,
+                    departed_incarnation,
+                } => {
+                    fn store<K: Clone + Eq + std::hash::Hash>(
+                        map: &mut im::HashMap<K, u32>,
+                        key: K,
+                        count: u32,
+                    ) {
+                        if count == 0 {
+                            map.remove(&key);
+                        } else {
+                            map.insert(key, count);
+                        }
+                    }
+                    match departed_incarnation {
+                        Some(epoch) => store(
+                            &mut state.departed_ability_resolutions_this_turn,
+                            (key.clone(), *epoch),
+                            next,
+                        ),
+                        None => store(&mut state.ability_resolutions_this_turn, key.clone(), next),
                     }
                 }
                 ResolvedTurnTally::ObjectTapped { object } => {

@@ -7072,6 +7072,9 @@ impl ResolutionStack {
 /// writers never record it.
 pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 36;
 
+/// The last writer sharing a resolution count across source incarnations.
+const LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION: u64 = 35;
+
 /// The last writer whose `PhaseOut`/`PhaseIn` records omitted `scope` for both
 /// single and mass populations.
 const LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION: u64 = 34;
@@ -8671,7 +8674,7 @@ impl ResolutionStateWire {
             | LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION
-            | 35
+            | LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -9166,6 +9169,9 @@ impl ResolutionStateWire {
                 {
                     refuse_legacy_slot_keyed_activated_resolution_counts(&wire.state)?;
                 }
+                if version <= LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION {
+                    migrate_shared_resolution_counts(&mut wire.state);
+                }
                 if version <= LEGACY_UNRECORDED_DEPARTED_TRIGGER_RESOLUTION_STATE_WIRE_VERSION
                     && !terminal
                 {
@@ -9255,6 +9261,24 @@ fn refuse_legacy_tracked_set_return(state: &GameState) -> Result<(), String> {
         return Err(LEGACY_TRACKED_SET_RETURN_RESTORE_ERROR.to_string());
     }
     Ok(())
+}
+
+/// CR 113.7a: preserve the shared count each pending ability would have read.
+fn migrate_shared_resolution_counts(state: &mut GameState) {
+    use crate::types::resolved_commands::ResolvedTurnTally;
+    let mut departed = std::mem::take(&mut state.departed_ability_resolutions_this_turn);
+    state.for_each_resolution_count_reader(state, |ability| {
+        if let Some(ResolvedTurnTally::AbilityResolved {
+            key,
+            departed_incarnation: Some(epoch),
+        }) = crate::game::restrictions::resolution_tally(state, ability)
+        {
+            if let Some(&count) = state.ability_resolutions_this_turn.get(&key) {
+                departed.insert((key, epoch), count);
+            }
+        }
+    });
+    state.departed_ability_resolutions_this_turn = departed;
 }
 
 const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_SLOT_KEYED_RESOLUTION_COUNT: This saved game was made by an earlier version, which counted an activated ability's resolutions this turn in a form this version cannot attribute to that ability. An ability that counts how many times it has resolved this turn would count wrongly.";

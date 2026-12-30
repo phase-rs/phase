@@ -10577,13 +10577,12 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // cycle. This block edits only the projected clone, never a live game state. The
     // accumulators partition into two classes handled OPPOSITELY:
     //   * repetition-BLOCKING legality gates (per-turn/per-game activation tallies,
-    //     once-per-turn/N-times trigger limits, per-object loyalty activation count) —
-    //     PRESERVED (or compared analysis-locally) so a GATED loop compares UNEQUAL and is not
-    //     falsely certified as infinite;
-    //   * pure pumped HISTORY (journals, counts, branch/quantity sources) — CLEARED so a genuine
-    //     unrestricted loop compares equal. None of these BLOCK repetition (they are read by
-    //     branch conditions or quantity refs, not by a legality gate), so their downstream effect
-    //     is caught by the board-equality or net-progress gates.
+    //     once-per-turn/N-times trigger limits, per-object loyalty activation count) and
+    //     use counts a branch still reads — PRESERVED (or compared analysis-locally) so a
+    //     loop they govern compares UNEQUAL and is not falsely certified as infinite;
+    //   * pure pumped HISTORY (journals, unread counts, quantity sources) — CLEARED so a genuine
+    //     unrestricted loop compares equal. None of these BLOCK repetition, so their downstream
+    //     effect is caught by the board-equality or net-progress gates.
     s.spells_cast_this_turn = 0;
     s.priority_pass_count = 0;
     // CR 602.5b: per-turn / per-game activation gates. These tallies are bumped for
@@ -10595,8 +10594,7 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // activation compare DIFFERENT (the gate progressed) while pure pumped history is
     // still projected out (unrestricted loops compare equal).
     //
-    // These tallies now have TWO classes of reader, and only the first justifies
-    // retention:
+    // These tallies have TWO classes of reader, and both retain them:
     //   1. CR 602.5b legality gates (`ActivationRestriction::OnlyOnceEachTurn` /
     //      `MaxTimesEachTurn`) — BLOCK repetition, so they must survive projection.
     //      `ability_has_per_turn_activation_gate` is the single authority.
@@ -10658,13 +10656,9 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
         .collect();
     s.departed_activated_abilities_this_game
         .retain(|key, _| keep_departed_game.contains(key));
-    // CR 608.2c: AbilityUseCountThisTurn{n} is a one-shot branch SELECTOR (an effect
-    // branch fires when the per-ability resolution count == n), NOT a repetition-
-    // blocking legality gate. Clearing it is sound: a board-divergent Nth branch is
-    // caught by objects_content_eq, and a resource-only Nth branch is a one-time bonus
-    // the warmup-skipping steady-cycle measurement never re-counts. Projected out as
-    // pure pumped history.
-    s.ability_resolutions_this_turn.clear();
+    // CR 732.2a: plain equality has no stack read gate, and fire-time
+    // conditions miss trigger bodies that resolve between samples.
+    project_resolution_counts(state, &mut s);
     // CR 733.2a + CR 104.4b: the "added mana with this ability this turn" ledger is pumped
     // HISTORY, not a repetition-blocking gate, so it is CLEARED. Unlike the constraint-keyed
     // `triggers_fired_*` sets preserved below, EVERY triggered ability that deposits mana
@@ -11078,12 +11072,14 @@ fn ability_definition_for_usage_key<'s>(
         .get(&key.source)?
         .abilities
         .iter()
-        .find(|def| {
-            def.granting_object == key.provenance
-                && def.description == key.description
-                && crate::game::restrictions::ability_fingerprint(def) == key.fingerprint
-                && def.grant_chain == key.grant_chain
-        })
+        .find(|def| names_usage_key(def, key))
+}
+
+fn names_usage_key(def: &AbilityDefinition, key: &AbilityUsageKey) -> bool {
+    def.granting_object == key.provenance
+        && def.description == key.description
+        && crate::game::restrictions::ability_fingerprint(def) == key.fingerprint
+        && def.grant_chain == key.grant_chain
 }
 
 /// CR 602.5b: does the ability at `key` carry a PER-TURN activation
@@ -11103,12 +11099,94 @@ fn ability_has_per_turn_activation_gate(state: &GameState, key: &AbilityUsageKey
     })
 }
 
+/// CR 608.2c + CR 732.2a: keep each count a branch reads, capped just past the
+/// largest threshold, since every comparison answers alike beyond it.
+fn project_resolution_counts(state: &GameState, projected: &mut GameState) {
+    use crate::types::ability::ResolvedAbility;
+    use crate::types::game_state::AbilityResolutionKey;
+    use crate::types::resolved_commands::ResolvedTurnTally;
+
+    fn threshold(def: &AbilityDefinition) -> Option<u32> {
+        def.max_ability_use_threshold(AbilityUseTally::Resolved)
+    }
+    fn pending(ability: &ResolvedAbility) -> Option<u32> {
+        ability
+            .condition
+            .as_ref()
+            .and_then(|c| c.max_ability_use_threshold(AbilityUseTally::Resolved))
+            .into_iter()
+            .chain(ability.mode_abilities.iter().filter_map(threshold))
+            .chain(
+                ability
+                    .child_links()
+                    .filter_map(|(_, child)| pending(child)),
+            )
+            .max()
+    }
+
+    if state.ability_resolutions_this_turn.is_empty()
+        && state.departed_ability_resolutions_this_turn.is_empty()
+    {
+        return;
+    }
+    let mut live = im::HashMap::new();
+    let mut departed = im::HashMap::new();
+    for (key, count) in &state.ability_resolutions_this_turn {
+        let Some(obj) = state.objects.get(&key.source()) else {
+            continue;
+        };
+        // CR 611.3b: a printed ability that an effect hides returns with its count.
+        let limit = match key {
+            AbilityResolutionKey::Activated(key) => obj
+                .abilities
+                .iter()
+                .chain(obj.base_abilities.iter())
+                .filter(|def| names_usage_key(def, key))
+                .filter_map(threshold)
+                .max(),
+            AbilityResolutionKey::Indexed { ability_index, .. } => obj
+                .trigger_definitions
+                .get(*ability_index)
+                .map(|entry| &entry.definition)
+                .into_iter()
+                .chain(obj.base_trigger_definitions.get(*ability_index))
+                .filter_map(|def| def.execute.as_deref().and_then(threshold))
+                .max(),
+        };
+        if let Some(n) = limit {
+            live.insert(key.clone(), (*count).min(n.saturating_add(1)));
+        }
+    }
+    // CR 113.7a: a pending reader survives loss of the printed ability.
+    state.for_each_resolution_count_reader(projected, |ability| {
+        let Some(n) = pending(ability) else { return };
+        let Some(tally) = crate::game::restrictions::resolution_tally(state, ability) else {
+            return;
+        };
+        let count = crate::game::ledger::turn_tally_count(state, &tally).min(n.saturating_add(1));
+        if let ResolvedTurnTally::AbilityResolved {
+            key,
+            departed_incarnation,
+        } = tally
+        {
+            if count > 0 {
+                let row = match departed_incarnation {
+                    Some(epoch) => departed.entry((key, epoch)).or_default(),
+                    None => live.entry(key).or_default(),
+                };
+                *row = (*row).max(count);
+            }
+        }
+    });
+    projected.ability_resolutions_this_turn = live;
+    projected.departed_ability_resolutions_this_turn = departed;
+}
+
 /// CR 602.2a + CR 608.2c: does the printed ability at `key` gate anything on its
 /// own per-turn ACTIVATION count (`AbilityUseCountThisTurn { tally: Activated }`,
 /// Dragon Whelp's "activated four or more times this turn")?
 ///
-/// Retention rule, and why it is not the `== n` argument used for the `Resolved`
-/// tally below: projecting a count out makes two states compare EQUAL, so it is
+/// Retention rule: projecting a count out makes two states compare EQUAL, so it is
 /// only sound while every condition reading that count returns the same answer
 /// for both. That holds once both counts sit on the same side of a threshold,
 /// but NOT for two counts that straddle one — 3 vs 4 under `GE 4` project equal
@@ -18260,7 +18338,7 @@ mod tests {
     }
 
     /// (j) JOURNAL-READER (R2 B-R2-1): a fixed-amount drain churner whose embedded
-    /// ability carries an `AbilityUseCountThisTurn`-gated branch reads the cleared
+    /// ability carries an `AbilityUseCountThisTurn`-gated branch reads the
     /// per-ability resolution journal ⇒ false. Revert-fail: narrowing the walker
     /// guard axis back to resources-only (dropping journal readers) flips this true.
     #[test]
@@ -18279,6 +18357,49 @@ mod tests {
         current.stack.push_back(j(21));
         current.stack.push_back(j(22));
         assert!(!loop_states_cover_modulo_growth(&prior, &current));
+    }
+
+    fn at_most_two() -> ResolvedAbility {
+        let mut ability = gain_ability(1);
+        ability.ability_index = Some(0);
+        ability.condition = Some(AbilityCondition::AbilityUseCountThisTurn {
+            tally: AbilityUseTally::Resolved,
+            comparator: Comparator::LE,
+            n: 2,
+        });
+        ability
+    }
+
+    #[test]
+    fn n1_j_at_most_reader_false() {
+        let mut prior = GameState::new_two_player(7);
+        prior
+            .stack
+            .push_back(churn_entry(10, 0, at_most_two(), None));
+        let mut current = prior.clone();
+        current
+            .stack
+            .push_back(churn_entry(11, 0, at_most_two(), None));
+        assert!(!loop_states_cover_modulo_growth(&prior, &current));
+    }
+
+    #[test]
+    fn plain_equality_preserves_pending_resolution_threshold() {
+        let mut ability = at_most_two();
+        ability.source_incarnation = Some(7);
+        let key = crate::game::restrictions::ability_resolution_key(&ability).unwrap();
+        let mut frame = GameState::new_two_player(7);
+        frame.stack.push_back(churn_entry(10, 0, ability, None));
+        let sample = |count| {
+            let mut state = frame.clone();
+            state
+                .departed_ability_resolutions_this_turn
+                .insert((key.clone(), 7), count);
+            state
+        };
+        assert!(!loop_states_equal_modulo_resources(&sample(1), &sample(2)));
+        assert!(!loop_states_equal_modulo_resources(&sample(2), &sample(3)));
+        assert!(loop_states_equal_modulo_resources(&sample(3), &sample(4)));
     }
 
     /// (k) DORMANT-TRIGGER (R4-G1): a genuine covering drain while a battlefield

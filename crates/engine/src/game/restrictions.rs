@@ -18,6 +18,7 @@ use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
+use crate::types::resolved_commands::ResolvedTurnTally;
 use crate::types::statics::{StaticMode, StaticModeKind};
 use crate::types::zones::Zone;
 use crate::types::SpellCastRecord;
@@ -635,11 +636,8 @@ pub fn record_attackers_declared(
 pub fn record_discard(state: &mut crate::types::game_state::GameState, player: PlayerId) {
     state.players_who_discarded_card_this_turn.insert(player);
     // CR 701.9a: one more card this player discarded this turn.
-    crate::game::ledger::record_turn_tally(
-        state,
-        crate::types::resolved_commands::ResolvedTurnTally::CardsDiscarded { player },
-    )
-    .expect("a discard tally increments from its live count");
+    crate::game::ledger::record_turn_tally(state, ResolvedTurnTally::CardsDiscarded { player })
+        .expect("a discard tally increments from its live count");
 }
 
 /// CR 702.187b: Stamp a card that was just put into a graveyard by a discard
@@ -1351,6 +1349,30 @@ pub fn ability_resolution_key(ability: &ResolvedAbility) -> Option<AbilityResolu
             source: ability.source_id,
             ability_index,
         },
+    })
+}
+
+/// CR 400.7 + CR 113.7a: a pending ability counts for its original source.
+pub(crate) fn resolution_tally(
+    state: &crate::types::game_state::GameState,
+    ability: &ResolvedAbility,
+) -> Option<ResolvedTurnTally> {
+    let key = ability_resolution_key(ability)?;
+    let captured = match &key {
+        AbilityResolutionKey::Activated(_) => ability.announced_source_incarnation,
+        AbilityResolutionKey::Indexed { .. } => ability
+            .trigger_source_incarnation()
+            .or(ability.source_incarnation),
+    };
+    let departed_incarnation = captured.filter(|&epoch| {
+        state
+            .objects
+            .get(&key.source())
+            .is_none_or(|obj| obj.incarnation != epoch)
+    });
+    Some(ResolvedTurnTally::AbilityResolved {
+        key,
+        departed_incarnation,
     })
 }
 

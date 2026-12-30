@@ -44048,21 +44048,24 @@ impl AbilityDefinition {
     /// `SequentialSibling` holding `CreateDelayedTrigger`, Soulbright Seeker's
     /// mana sub), and a modal ability's modes are ways it resolves.
     pub fn reads_ability_use_count(&self, tally: AbilityUseTally) -> bool {
+        self.max_ability_use_threshold(tally).is_some()
+    }
+
+    /// Largest count compared by any branch reading this tally.
+    pub fn max_ability_use_threshold(&self, tally: AbilityUseTally) -> Option<u32> {
         self.condition
             .as_ref()
-            .is_some_and(|condition| condition.reads_ability_use_count(tally))
-            || self
-                .sub_ability
-                .as_deref()
-                .is_some_and(|sub| sub.reads_ability_use_count(tally))
-            || self
-                .else_ability
-                .as_deref()
-                .is_some_and(|other| other.reads_ability_use_count(tally))
-            || self
-                .mode_abilities
-                .iter()
-                .any(|mode| mode.reads_ability_use_count(tally))
+            .and_then(|c| c.max_ability_use_threshold(tally))
+            .into_iter()
+            .chain(
+                self.sub_ability
+                    .iter()
+                    .chain(&self.else_ability)
+                    .map(Box::as_ref)
+                    .chain(&self.mode_abilities)
+                    .filter_map(|a| a.max_ability_use_threshold(tally)),
+            )
+            .max()
     }
 }
 
@@ -45487,18 +45490,21 @@ impl AbilityCondition {
     /// count and leaves the walker reading the gate both ways (the live
     /// ledger), never deciding it against a ledger that was not projected.
     pub fn reads_ability_use_count(&self, tally: AbilityUseTally) -> bool {
+        self.max_ability_use_threshold(tally).is_some()
+    }
+
+    /// Largest count compared by any branch reading this tally.
+    pub fn max_ability_use_threshold(&self, tally: AbilityUseTally) -> Option<u32> {
         match self {
-            AbilityCondition::AbilityUseCountThisTurn { tally: read, .. } => *read == tally,
-            AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {
-                conditions
-                    .iter()
-                    .any(|condition| condition.reads_ability_use_count(tally))
+            Self::AbilityUseCountThisTurn { tally: read, n, .. } if *read == tally => Some(*n),
+            Self::And { conditions } | Self::Or { conditions } => conditions
+                .iter()
+                .filter_map(|c| c.max_ability_use_threshold(tally))
+                .max(),
+            Self::Not { condition } | Self::ConditionInstead { inner: condition } => {
+                condition.max_ability_use_threshold(tally)
             }
-            AbilityCondition::Not { condition }
-            | AbilityCondition::ConditionInstead { inner: condition } => {
-                condition.reads_ability_use_count(tally)
-            }
-            _ => false,
+            _ => None,
         }
     }
 

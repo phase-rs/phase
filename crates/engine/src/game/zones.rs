@@ -556,6 +556,26 @@ pub(crate) fn release_once_per_turn_permissions(
         .remove(&object_id);
 }
 
+/// CR 400.7 + CR 608.2h: move the departing object's tallies under its incarnation. The next
+/// object at this storage id starts fresh, and the old object's pending abilities keep theirs.
+fn depart_tallies<K: Clone + Eq + std::hash::Hash>(
+    live: &mut im::HashMap<K, u32>,
+    departed: &mut im::HashMap<(K, u64), u32>,
+    incarnation: u64,
+    belongs_to_source: impl Fn(&K) -> bool,
+) {
+    let keys: Vec<_> = live
+        .keys()
+        .filter(|key| belongs_to_source(key))
+        .cloned()
+        .collect();
+    for key in keys {
+        if let Some(count) = live.remove(&key) {
+            departed.insert((key, incarnation), count);
+        }
+    }
+}
+
 /// CR 400.7: the departing object's own reset, then, on a battlefield exit, the
 /// end of its controller-bound riders and its printed-values revert.
 pub(crate) fn finish_object_departure(
@@ -670,46 +690,25 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
     // CR 903.9a: A fresh zone change resets the "declined zone return" flag
     // so the owner gets a new choice opportunity if the commander moves again.
     state.commander_declined_zone_return.remove(&object_id);
-    // CR 400.7 + CR 403.4: Activation-use history belongs to the old
-    // object. `ObjectId` is storage identity here, so clear per-object counts
-    // at the zone-change boundary before the same id can represent a new object.
-    //
-    // CR 400.7 + CR 608.2h: the erased entries migrate (not copied) into the
-    // departed-side tables tagged with the departing incarnation, read
-    // before the move: an ability the old object
-    // announced keeps reading its count through the announced carrier, while
-    // the returned object's live journals start at zero. The blink keeps the
-    // `ObjectId` and bumps the incarnation, so the tag — not the id — is what
-    // keeps the two histories independent.
-    let departed_incarnation = state.objects[&object_id].incarnation;
-    let departed_turn: Vec<_> = state
-        .activated_abilities_this_turn
-        .iter()
-        .filter(|(key, _)| key.source == object_id)
-        .map(|(key, count)| (key.clone(), *count))
-        .collect();
-    for (key, _) in &departed_turn {
-        state.activated_abilities_this_turn.remove(key);
-    }
-    for (key, count) in departed_turn {
-        state
-            .departed_activated_abilities_this_turn
-            .insert((key, departed_incarnation), count);
-    }
-    let departed_game: Vec<_> = state
-        .activated_abilities_this_game
-        .iter()
-        .filter(|(key, _)| key.source == object_id)
-        .map(|(key, count)| (key.clone(), *count))
-        .collect();
-    for (key, _) in &departed_game {
-        state.activated_abilities_this_game.remove(key);
-    }
-    for (key, count) in departed_game {
-        state
-            .departed_activated_abilities_this_game
-            .insert((key, departed_incarnation), count);
-    }
+    let incarnation = state.objects[&object_id].incarnation;
+    depart_tallies(
+        &mut state.activated_abilities_this_turn,
+        &mut state.departed_activated_abilities_this_turn,
+        incarnation,
+        |key| key.source == object_id,
+    );
+    depart_tallies(
+        &mut state.activated_abilities_this_game,
+        &mut state.departed_activated_abilities_this_game,
+        incarnation,
+        |key| key.source == object_id,
+    );
+    depart_tallies(
+        &mut state.ability_resolutions_this_turn,
+        &mut state.departed_ability_resolutions_this_turn,
+        incarnation,
+        |key| key.source() == object_id,
+    );
     // CR 400.7 + CR 701.26a: the tap tally is keyed by incarnation, so the
     // departed object's taps stay under its own key and the new object starts
     // with none; nothing is cleared here.

@@ -10762,10 +10762,13 @@ impl IndividuallyNamedCards {
             state
                 .ability_resolutions_this_turn
                 .keys()
-                .map(|key| match key {
-                    AbilityResolutionKey::Activated(usage) => usage.source,
-                    AbilityResolutionKey::Indexed { source, .. } => *source,
-                }),
+                .chain(
+                    state
+                        .departed_ability_resolutions_this_turn
+                        .keys()
+                        .map(|(key, _)| key),
+                )
+                .map(AbilityResolutionKey::source),
         );
 
         // Cards that exiled others: most links outlive the source's entry.

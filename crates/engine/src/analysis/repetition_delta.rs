@@ -793,6 +793,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         object_counter_placement_count_this_turn,
         pending_attack_trigger_events,
         ability_resolutions_this_turn,
+        departed_ability_resolutions_this_turn,
         graveyard_cast_permissions_used,
         graveyard_cast_permissions_used_per_type,
         pending_permanent_type_slot,
@@ -1177,6 +1178,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         creatures_fought_this_turn, loyalty_abilities_activated_this_turn,
         extra_loyalty_activations_this_turn, exerted_this_turn, object_tap_count_this_turn,
         object_counter_placement_count_this_turn, ability_resolutions_this_turn,
+        departed_ability_resolutions_this_turn,
         graveyard_cast_permissions_used, graveyard_cast_permissions_used_per_type,
         hand_cast_free_permissions_used, alt_cost_grant_permissions_used,
         abilities_activated_this_turn_by_player, exile_play_permissions_used,
@@ -3438,13 +3440,21 @@ impl AdvanceOperands for PlayerActionKind {
 impl AdvanceOperands for ResolvedTurnTally {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
-            Self::AbilityResolved { key } => match key {
-                AbilityResolutionKey::Activated(key) => key.operands(f),
-                AbilityResolutionKey::Indexed {
-                    source,
-                    ability_index: _,
-                } => source.operands(f),
-            },
+            Self::AbilityResolved {
+                key,
+                departed_incarnation,
+            } => {
+                if let Some(incarnation) = departed_incarnation {
+                    f(Operand::Incarnation(key.source(), incarnation));
+                }
+                match key {
+                    AbilityResolutionKey::Activated(key) => key.operands(f),
+                    AbilityResolutionKey::Indexed {
+                        source,
+                        ability_index: _,
+                    } => source.operands(f),
+                }
+            }
             // CR 400.7: the tapped incarnation, an exact object reference.
             Self::ObjectTapped { object } => object.operands(f),
             Self::CounterPlacement { object } => object.operands(f),

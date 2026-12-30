@@ -756,36 +756,58 @@ mod ability_usage_key_map {
     }
 }
 
-/// CR 400.7: string codec for the departed-incarnation tally maps
-/// (`departed_activated_abilities_this_turn` /
-/// `departed_activated_abilities_this_game`). The departing incarnation rides
-/// its own `#`-free numeric segment ahead of the standard usage-key
-/// encoding, so decoding splits once on the first `#` and reuses
-/// [`ability_usage_key_map`] untouched.
-mod departed_activation_tally_map {
-    use super::ability_usage_key_map;
-    use super::AbilityUsageKey;
+/// CR 400.7: prefix the live tally key with the departing incarnation.
+mod departed_tally_map {
+    use super::{
+        ability_resolution_key_map, ability_usage_key_map, AbilityResolutionKey, AbilityUsageKey,
+    };
     use serde::{de, ser::SerializeMap, Deserializer, Serializer};
     use std::fmt;
 
-    pub(super) fn encode_key(key: &(AbilityUsageKey, u64)) -> String {
-        format!("{}#{}", key.1, ability_usage_key_map::encode_key(&key.0))
+    pub(super) trait TallyKey: Ord + Sized {
+        fn encode(&self) -> String;
+        fn decode(raw: &str) -> Result<Self, String>;
     }
 
-    fn decode_key(raw: &str) -> Result<(AbilityUsageKey, u64), String> {
+    impl TallyKey for AbilityUsageKey {
+        fn encode(&self) -> String {
+            ability_usage_key_map::encode_key(self)
+        }
+        fn decode(raw: &str) -> Result<Self, String> {
+            ability_usage_key_map::decode_key(raw)
+        }
+    }
+
+    impl TallyKey for AbilityResolutionKey {
+        fn encode(&self) -> String {
+            ability_resolution_key_map::encode_key(self)
+        }
+        fn decode(raw: &str) -> Result<Self, String> {
+            ability_resolution_key_map::decode_key(raw)
+        }
+    }
+
+    fn encode_key<K: TallyKey>(key: &(K, u64)) -> String {
+        format!("{}#{}", key.1, K::encode(&key.0))
+    }
+
+    fn decode_key<K: TallyKey>(raw: &str) -> Result<(K, u64), String> {
         let (incarnation, rest) = raw
             .split_once('#')
-            .ok_or_else(|| format!("invalid departed activation tally key: {raw}"))?;
+            .ok_or_else(|| format!("invalid departed tally key: {raw}"))?;
         let incarnation = incarnation
             .parse::<u64>()
-            .map_err(|_| format!("invalid departed activation tally key: {raw}"))?;
-        let key = ability_usage_key_map::decode_key(rest)?;
+            .map_err(|_| format!("invalid departed tally key: {raw}"))?;
+        let key = K::decode(rest)?;
         Ok((key, incarnation))
     }
 
-    pub fn serialize<'a, M, S>(map: &'a M, serializer: S) -> Result<S::Ok, S::Error>
+    pub fn serialize<'a, K: TallyKey + 'a, M, S>(
+        map: &'a M,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
     where
-        &'a M: IntoIterator<Item = (&'a (AbilityUsageKey, u64), &'a u32)>,
+        &'a M: IntoIterator<Item = (&'a (K, u64), &'a u32)>,
         S: Serializer,
     {
         let mut entries: Vec<_> = map.into_iter().collect();
@@ -798,20 +820,20 @@ mod departed_activation_tally_map {
         ser_map.end()
     }
 
-    pub fn deserialize<'de, D, M>(deserializer: D) -> Result<M, D::Error>
+    pub fn deserialize<'de, K: TallyKey, D, M>(deserializer: D) -> Result<M, D::Error>
     where
         D: Deserializer<'de>,
-        M: Default + Extend<((AbilityUsageKey, u64), u32)>,
+        M: Default + Extend<((K, u64), u32)>,
     {
-        struct DepartedTallyVisitor<T>(std::marker::PhantomData<T>);
+        struct DepartedTallyVisitor<K, T>(std::marker::PhantomData<(K, T)>);
 
-        impl<'de, T: Default + Extend<((AbilityUsageKey, u64), u32)>> de::Visitor<'de>
-            for DepartedTallyVisitor<T>
+        impl<'de, K: TallyKey, T: Default + Extend<((K, u64), u32)>> de::Visitor<'de>
+            for DepartedTallyVisitor<K, T>
         {
             type Value = T;
 
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a map with encoded departed activation tally keys")
+                formatter.write_str("a map with encoded departed tally keys")
             }
 
             fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
@@ -827,7 +849,7 @@ mod departed_activation_tally_map {
             }
         }
 
-        deserializer.deserialize_map(DepartedTallyVisitor(std::marker::PhantomData))
+        deserializer.deserialize_map(DepartedTallyVisitor::<K, M>(std::marker::PhantomData))
     }
 }
 
@@ -849,7 +871,7 @@ mod ability_resolution_key_map {
         }
     }
 
-    fn decode_key(raw: &str) -> Result<AbilityResolutionKey, String> {
+    pub(super) fn decode_key(raw: &str) -> Result<AbilityResolutionKey, String> {
         if raw.contains('#') {
             return ability_usage_key_map::decode_key(raw)
                 .map(|key| AbilityResolutionKey::Activated(Box::new(key)));
@@ -2529,6 +2551,15 @@ pub enum AbilityResolutionKey {
         source: ObjectId,
         ability_index: usize,
     },
+}
+
+impl AbilityResolutionKey {
+    pub(crate) fn source(&self) -> ObjectId {
+        match self {
+            Self::Activated(key) => key.source,
+            Self::Indexed { source, .. } => *source,
+        }
+    }
 }
 
 fn battlefield_zone() -> Zone {
@@ -41566,7 +41597,7 @@ declare_game_state! {
     #[serde(
         default,
         skip_serializing_if = "im::HashMap::is_empty",
-        with = "departed_activation_tally_map"
+        with = "departed_tally_map"
     )]
     pub departed_activated_abilities_this_turn: im::HashMap<(AbilityUsageKey, u64), u32>,
     /// CR 400.7: the per-game twin of the departed per-turn table. Migrated
@@ -41575,7 +41606,7 @@ declare_game_state! {
     #[serde(
         default,
         skip_serializing_if = "im::HashMap::is_empty",
-        with = "departed_activation_tally_map"
+        with = "departed_tally_map"
     )]
     pub departed_activated_abilities_this_game: im::HashMap<(AbilityUsageKey, u64), u32>,
     /// CR 602.5b + CR 702.122: Vehicles whose crew ability has been activated this
@@ -41711,6 +41742,13 @@ declare_game_state! {
         with = "ability_resolution_key_map"
     )]
     pub ability_resolutions_this_turn: im::HashMap<AbilityResolutionKey, u32>,
+    /// CR 400.7 + CR 113.7a: pending abilities retain their old object's count.
+    #[serde(
+        default,
+        skip_serializing_if = "omit_client_unread_or_empty_im_hash_map",
+        with = "departed_tally_map"
+    )]
+    pub departed_ability_resolutions_this_turn: im::HashMap<(AbilityResolutionKey, u64), u32>,
     /// CR 601.2a: Tracks which graveyard-cast permission sources have been
     /// used this turn. Keyed by the granting permanent's ObjectId.
     /// CR 400.7: a source's entry also ends when that source leaves the
@@ -43785,6 +43823,9 @@ fn history_map_entries_unshared(original: &GameState, copy: &GameState) -> u64 {
         + original
             .ability_resolutions_this_turn
             .unshared(&copy.ability_resolutions_this_turn)
+        + original
+            .departed_ability_resolutions_this_turn
+            .unshared(&copy.departed_ability_resolutions_this_turn)
         + original
             .activated_abilities_this_turn
             .unshared(&copy.activated_abilities_this_turn)
@@ -54830,6 +54871,7 @@ impl GameState {
             object_counter_placement_count_this_turn: std::collections::HashMap::new(),
             pending_attack_trigger_events: Vec::new(),
             ability_resolutions_this_turn: im::HashMap::new(),
+            departed_ability_resolutions_this_turn: im::HashMap::new(),
             graveyard_cast_permissions_used: HashSet::new(),
             graveyard_cast_permissions_used_per_type: HashSet::new(),
             pending_permanent_type_slot: None,
@@ -59801,6 +59843,7 @@ impl GameState {
             object_tap_count_this_turn: _,
             object_counter_placement_count_this_turn: _,
             ability_resolutions_this_turn: _,
+            departed_ability_resolutions_this_turn: _,
             graveyard_cast_permissions_used: _,
             graveyard_cast_permissions_used_per_type: _,
             pending_permanent_type_slot: _,
@@ -60307,6 +60350,23 @@ impl GameState {
         }
         for trigger in self.delayed_triggers.iter() {
             f(trigger.source_id, &trigger.ability);
+        }
+    }
+
+    /// CR 707.10b: a copy of a departed ability reads the same resolution count.
+    pub(crate) fn for_each_resolution_count_reader(
+        &self,
+        retained: &Self,
+        mut visit: impl FnMut(&ResolvedAbility),
+    ) {
+        self.for_each_loop_ability_carrier(&mut |_, ability| visit(ability));
+        for ability in retained
+            .departed_activated_abilities
+            .values()
+            .chain(retained.departed_triggered_abilities.values())
+            .filter_map(StackEntry::ability)
+        {
+            visit(ability);
         }
     }
 
@@ -61340,6 +61400,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         object_counter_placement_count_this_turn: _,
         pending_attack_trigger_events: _,
         ability_resolutions_this_turn: _,
+        departed_ability_resolutions_this_turn: _,
         graveyard_cast_permissions_used: _,
         graveyard_cast_permissions_used_per_type: _,
         pending_permanent_type_slot: _,
@@ -62105,6 +62166,7 @@ impl PartialEq for GameState {
                 == other.loyalty_abilities_activated_this_turn
             && self.extra_loyalty_activations_this_turn == other.extra_loyalty_activations_this_turn
             && self.ability_resolutions_this_turn == other.ability_resolutions_this_turn
+            && self.departed_ability_resolutions_this_turn == other.departed_ability_resolutions_this_turn
             && self.graveyard_cast_permissions_used == other.graveyard_cast_permissions_used
             && self.graveyard_cast_permissions_used_per_type
                 == other.graveyard_cast_permissions_used_per_type
@@ -97287,6 +97349,7 @@ mod client_unread_journal_tests {
         "object_counter_placement_count_this_turn",
         "object_tap_count_this_turn",
         "ability_resolutions_this_turn",
+        "departed_ability_resolutions_this_turn",
         "attacker_declarations_this_turn",
         "creature_attacked_defenders_this_turn",
         "creature_blocked_attackers_this_turn",
@@ -97379,13 +97442,16 @@ mod client_unread_journal_tests {
                 ability: Box::new(ResolvedAbility::new(Effect::NoOp, Vec::new(), id, P0)),
             },
         };
-        state.ability_resolutions_this_turn.insert(
-            AbilityResolutionKey::Indexed {
-                source: id,
-                ability_index: 0,
-            },
-            1,
-        );
+        let resolution = AbilityResolutionKey::Indexed {
+            source: id,
+            ability_index: 0,
+        };
+        state
+            .ability_resolutions_this_turn
+            .insert(resolution.clone(), 1);
+        state
+            .departed_ability_resolutions_this_turn
+            .insert((resolution, 1), 1);
         state
             .attacker_declarations_this_turn
             .push(AttackDeclarationRecord {
