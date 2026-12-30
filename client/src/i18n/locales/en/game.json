@@ -1269,8 +1269,7 @@
     "actions": {
       "returnToMenu": "Return to Menu",
       "returnToMenuLower": "Return to menu",
-      "concedeGame": "Concede game",
-      "ok": "OK"
+      "concedeGame": "Concede game"
     },
     "toasts": {
       "playerDisconnected": "{{name}} disconnected",
@@ -1291,9 +1290,6 @@
     "opponentDisconnected": {
       "title": "Opponent Disconnected",
       "body": "Waiting for opponent to reconnect..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} A new game was started."
     },
     "playDraw": {
       "title": "Game {{gameNumber}}: Choose Play or Draw",
@@ -1529,7 +1525,6 @@
       "localSaveFailed": "Could not save the current game."
     },
     "resumeReset": {
-      "appUpdated": "The app was updated and your saved game is incompatible with the new version.",
       "restoreFailed": "Could not restore saved game: {{error}}"
     },
     "notification": {

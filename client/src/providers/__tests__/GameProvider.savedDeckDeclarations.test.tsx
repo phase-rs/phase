@@ -132,11 +132,11 @@ vi.mock("../../services/nativeEngine", () => ({
 
 vi.mock("../../services/nativeEngineSocket", () => ({ NativeEngineSocket: class {} }));
 
-// A P2P host reads its pending Full terminal cleanup before building a deck;
-// jsdom has no IndexedDB, so these launches start with none pending.
+// No pending cleanup or save for these fresh launches.
 vi.mock("../../services/gamePersistence", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../services/gamePersistence")>(),
   loadFullTerminalCleanupStrict: vi.fn(async () => null),
+  loadGameStrict: vi.fn(async () => null),
 }));
 
 vi.mock("../../stores/gameStore", () => ({
@@ -144,7 +144,6 @@ vi.mock("../../stores/gameStore", () => ({
   clearGame: vi.fn(),
   clearP2PHostSession: vi.fn(),
   loadActiveGame: vi.fn(() => null),
-  loadGame: vi.fn(async () => null),
   hasLocalInstallation: vi.fn(() => false),
   retireLocalInstallation: vi.fn(),
   loadP2PHostSession: vi.fn(async () => null),

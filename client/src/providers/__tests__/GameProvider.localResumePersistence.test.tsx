@@ -2,7 +2,8 @@ import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import germanGame from "../../i18n/locales/de/game.json";
 import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WasmAdapter } from "../../adapter/wasm-adapter";
@@ -12,6 +13,8 @@ import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storag
 import { AdapterErrorCode, type ActionRejection, type GameAction, type LocalGamePosition, type LocalResumeExecution, type LocalResumeWireResult,
   type PhaseStop, type RestoredStackAutomationPresentation } from "../../adapter/types";
 import { dispatchAction, isDispatchIdle } from "../../game/dispatch";
+import { useResumables } from "../../hooks/useResumables";
+import { saveActiveGame } from "../../services/gamePersistence";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { claimEngine, currentEngineClaim } from "../../stores/engineRecoveryGate";
 import { useGameStore } from "../../stores/gameStore";
@@ -28,6 +31,7 @@ const io = vi.hoisted(() => ({
   set: vi.fn(),
   setMany: vi.fn(),
   del: vi.fn(),
+  delMany: vi.fn(),
   shared: vi.fn(),
   draftLifecycle: vi.fn(),
   draftRun: vi.fn(),
@@ -42,6 +46,7 @@ vi.mock("idb-keyval", () => ({
   set: io.set,
   setMany: io.setMany,
   del: io.del,
+  delMany: io.delMany,
 }));
 
 vi.mock("../../adapter/wasm-adapter", async (importOriginal) => ({
@@ -233,6 +238,9 @@ describe("local GameProvider resume with usable installed state", () => {
     io.setMany.mockReset().mockImplementation(async (entries: [string, unknown][]) => {
       for (const [key, value] of entries) io.records.set(key, value);
     });
+    io.delMany.mockImplementation(async (keys: string[]) => {
+      for (const key of keys) io.records.delete(key);
+    });
     useGameStore.getState().reset();
     useAppNotificationStore.getState().clearNotification();
     usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [] });
@@ -267,7 +275,6 @@ describe("local GameProvider resume with usable installed state", () => {
     const prepare = vi.spyOn(requirements, "requireCardDb").mockImplementationOnce(() =>
       new Promise<void>((resolve) => { releaseCardDb = resolve; }));
     const init = vi.spyOn(adapter, "initializeGame");
-    const onResumeReset = vi.fn();
     const onNoDeck = vi.fn();
 
     if (branch === "draft") {
@@ -281,7 +288,7 @@ describe("local GameProvider resume with usable installed state", () => {
     }
 
     render(<GameProvider gameId={gameId} mode="ai" source={branch === "draft" ? "draft" : undefined}
-      draftId={branch === "draft" ? "draft" : undefined} onResumeReset={onResumeReset} onNoDeck={onNoDeck}><div /></GameProvider>);
+      draftId={branch === "draft" ? "draft" : undefined} onNoDeck={onNoDeck}><div /></GameProvider>);
 
     await waitFor(() => expect(prepare).toHaveBeenCalledOnce());
     expect(useGameStore.getState().gameState).toBeNull();
@@ -305,7 +312,6 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(io.records.get(checkpointsKey)).toEqual(branch === "draft" ? legacy : undefined);
     expect(io.del).not.toHaveBeenCalled();
     expect(init).not.toHaveBeenCalled();
-    expect(onResumeReset).not.toHaveBeenCalled();
     expect(onNoDeck).not.toHaveBeenCalled();
     if (branch === "draft") expect(sessionStorage.getItem("phase:draft-deck:" + gameId)).toBeNull();
   });
@@ -358,13 +364,43 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(resetGame).not.toHaveBeenCalled();
   });
 
+  it("offers the same saved match after a failed resume and restores it on retry", async () => {
+    const gameId = "retry-local-game";
+    const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
+    saveActiveGame({ id: gameId, mode: "local", difficulty: "Medium" });
+    const backend = {
+      resumeLocalGame: vi.fn()
+        .mockRejectedValueOnce(new Error("Worker temporarily unavailable"))
+        .mockResolvedValueOnce(outcome(4, "valid", [0])),
+    };
+    installBackend(backend);
+    const onNoDeck = vi.fn();
+    const game = <GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck}><div /></GameProvider>;
+
+    const first = render(game);
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledOnce());
+    first.unmount();
+    expect(io.records.get(savedKey)).toBe(saved);
+    expect(io.records.get(checkpointsKey)).toBe(checkpoints);
+    expect(backend.resumeLocalGame).toHaveBeenCalledOnce();
+    expect(io.controllerStart).not.toHaveBeenCalled();
+
+    const menu = renderHook(() => useResumables(), { wrapper: MemoryRouter });
+    await waitFor(() => expect(menu.result.current.match?.id).toBe(gameId));
+    menu.unmount();
+
+    render(game);
+    await waitFor(() => expect(io.controllerStart).toHaveBeenCalledOnce());
+    expect(useGameStore.getState()).toMatchObject({ gameId, gameState: { turn_number: 4 } });
+    expect(onNoDeck).toHaveBeenCalledOnce();
+  });
+
   it("leaves the save and history intact when both ring reads fail", async () => {
     const gameId = "unreadable-ring";
     const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
     const backend = { resumeLocalGame: vi.fn().mockResolvedValue(outcome(6, "valid")) };
     installBackend(backend);
     const onNoDeck = vi.fn();
-    const onResumeReset = vi.fn();
     io.get.mockImplementation(async (key: string) => {
       if (key === checkpointsKey) throw new Error("history unavailable");
       return io.records.get(key);
@@ -372,13 +408,12 @@ describe("local GameProvider resume with usable installed state", () => {
     const locale = createInstance();
     await locale.init({ lng: "de", resources: { de: { game: germanGame } } });
     render(<I18nextProvider i18n={locale}>
-      <GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>
+      <GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck}><div /></GameProvider>
     </I18nextProvider>);
     await waitFor(() => expect(onNoDeck).toHaveBeenCalledOnce());
     expect(onNoDeck).toHaveBeenCalledWith("Der gespeicherte Zugverlauf konnte nicht gelesen werden. Öffne das Spiel erneut.");
     expect(io.get.mock.calls.filter(([key]) => key === checkpointsKey)).toHaveLength(2);
     expect(backend.resumeLocalGame).not.toHaveBeenCalled();
-    expect(onResumeReset).not.toHaveBeenCalled();
     expect(io.del).not.toHaveBeenCalled();
     expect(io.records.get(savedKey)).toEqual(saved);
     expect(io.records.get(checkpointsKey)).toEqual(checkpoints);
@@ -389,11 +424,10 @@ describe("local GameProvider resume with usable installed state", () => {
     seedSavedGame(gameId);
     const { adapter, worker, admitted, settled, invocation } = installWorkerBackend();
     const projection = projectForeignGame(adapter);
-    const onResumeReset = vi.fn();
     const onNoDeck = vi.fn();
     worker.failPost = true;
     worker.live = "multiplayer";
-    const app = render(<GameProvider gameId={gameId} mode="local" onResumeReset={onResumeReset} onNoDeck={onNoDeck}><div /></GameProvider>);
+    const app = render(<GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck}><div /></GameProvider>);
 
     await waitFor(() => expect(onNoDeck).toHaveBeenCalledOnce());
     expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "resumeLocalGame" }));
@@ -401,7 +435,7 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(admitted).not.toHaveBeenCalled();
     expect(settled).toHaveBeenCalledExactlyOnceWith({ kind: "unposted" });
     await expect(invocation.mock.results[0]?.value).rejects.toThrow("Could not post resume");
-    expect(onResumeReset).toHaveBeenCalledOnce();
+    expect(onNoDeck).toHaveBeenCalledWith("Could not restore saved game: Could not post resume");
     const claim = currentEngineClaim();
     app.unmount();
     expect(currentEngineClaim()).toBe(claim);
@@ -424,11 +458,10 @@ describe("local GameProvider resume with usable installed state", () => {
     const { adapter, worker, admitted, settled, invocation } = installWorkerBackend();
     const projection = projectForeignGame(adapter);
     const onNoDeck = vi.fn();
-    const onResumeReset = vi.fn();
     const refusal = "restore_game_state refused: undo is disabled in multiplayer sessions";
     io.nativeEnabled = route === "native fallback";
     worker.live = "multiplayer";
-    const app = render(<GameProvider gameId={gameId} mode={io.nativeEnabled ? "ai" : "local"} onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>);
+    const app = render(<GameProvider gameId={gameId} mode={io.nativeEnabled ? "ai" : "local"} onNoDeck={onNoDeck}><div /></GameProvider>);
 
     await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
     expect(worker.commands("resumeLocalGame")).toHaveLength(1);
@@ -472,7 +505,6 @@ describe("local GameProvider resume with usable installed state", () => {
       expect(io.records.get(savedKey)).toBe(saved);
       expect(io.records.get(checkpointsKey)).toBe(checkpoints);
       expect(io.del).not.toHaveBeenCalled();
-      expect(onResumeReset).not.toHaveBeenCalled();
       expect(io.controllerStart).not.toHaveBeenCalled();
     } finally {
       await act(async () => { worker.rejectStaleAction(actionPost); await dispatched; });

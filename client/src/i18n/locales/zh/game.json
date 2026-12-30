@@ -1615,7 +1615,6 @@
     },
     "actions": {
       "concedeGame": "认输",
-      "ok": "确定",
       "returnToMenu": "返回菜单",
       "returnToMenuLower": "返回菜单"
     },
@@ -1803,9 +1802,6 @@
       "bannerWithMax": "正在重连…（第 {{attempt}}/{{maxAttempts}} 次尝试）",
       "connectionLost": "连接已断开"
     },
-    "resumeReset": {
-      "message": "{{reason}}已开始新的一局游戏。"
-    },
     "sandbox": {
       "banner": "沙盒模式 —— 已启用调试操作",
       "bannerAria": "沙盒模式横幅"
@@ -1861,7 +1857,6 @@
     },
     "passwordPrompt": "此房间需要密码：",
     "resumeReset": {
-      "appUpdated": "应用已更新，你保存的游戏与新版本不兼容。",
       "restoreFailed": "无法恢复保存的游戏：{{error}}"
     },
     "toasts": {

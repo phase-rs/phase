@@ -1233,8 +1233,7 @@
     "actions": {
       "returnToMenu": "Voltar ao Menu",
       "returnToMenuLower": "Voltar ao menu",
-      "concedeGame": "Conceder jogo",
-      "ok": "OK"
+      "concedeGame": "Conceder jogo"
     },
     "toasts": {
       "playerDisconnected": "{{name}} desconectou",
@@ -1255,9 +1254,6 @@
     "opponentDisconnected": {
       "title": "Oponente Desconectado",
       "body": "Aguardando o oponente reconectar..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} Um novo jogo foi iniciado."
     },
     "playDraw": {
       "title": "Jogo {{gameNumber}}: Escolha Jogar ou Comprar",
@@ -1488,7 +1484,6 @@
       "localSaveFailed": "Não foi possível salvar a partida atual."
     },
     "resumeReset": {
-      "appUpdated": "O aplicativo foi atualizado e seu jogo salvo é incompatível com a nova versão.",
       "restoreFailed": "Não foi possível restaurar o jogo salvo: {{error}}"
     },
     "notification": {

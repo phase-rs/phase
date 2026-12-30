@@ -266,7 +266,6 @@ vi.mock("../../stores/gameStore", () => ({
   clearGame: vi.fn(),
   clearP2PHostSession: vi.fn(),
   loadActiveGame,
-  loadGame: vi.fn(async () => null),
   hasLocalInstallation: vi.fn(() => false),
   retireLocalInstallation: vi.fn(),
   loadP2PHostSession: vi.fn(),
@@ -381,7 +380,6 @@ import { buildLegalAiDeckCatalog } from "../../services/aiDeckCatalog";
 import { AdapterError, AdapterErrorCode } from "../../adapter/types";
 import { clearPromptOverlayState } from "../../game/sessionCleanup";
 import { createGameLoopController } from "../../game/controllers/gameLoopController";
-import { loadGame } from "../../stores/gameStore";
 import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { processRemoteUpdate } from "../../game/dispatch";
 
@@ -491,8 +489,6 @@ describe("GameProvider native AI routing", () => {
     clearGameStrict.mockResolvedValue(undefined);
     loadGameStrict.mockReset();
     loadGameStrict.mockResolvedValue(null);
-    vi.mocked(loadGame).mockReset();
-    vi.mocked(loadGame).mockResolvedValue(null);
     gameStoreState.resumeGame.mockReset().mockResolvedValue("installed");
     sessionStorage.clear();
     loadDraftRun.mockReset();
@@ -622,15 +618,11 @@ describe("GameProvider native AI routing", () => {
     expect(artIo.face).not.toHaveBeenCalled();
   });
 
-  it.each(["ordinary", "failed-restore", "native", "WS", "quick-session", "exact-stage"] as const)(
+  it.each(["ordinary", "native", "WS", "quick-session", "exact-stage"] as const)(
     "V4b %s preparation has a live handover and an unmount fence", async (family) => {
       preferences.nativeEngineEnabled = family === "native";
       preferences.artChain = [{ type: "oldest" }];
       const mount = () => {
-        if (family === "failed-restore") {
-          vi.mocked(loadGame).mockResolvedValueOnce({ players: [{}, {}] } as never);
-          gameStoreState.resumeGame.mockRejectedValueOnce(new Error("incompatible save"));
-        }
         if (family === "quick-session" || family === "exact-stage") {
           seedSoloRun("run", "art-fence");
           if (family === "quick-session") sessionStorage.setItem("phase:draft-deck:art-fence", JSON.stringify(publishedPayload()));
@@ -950,8 +942,7 @@ describe("GameProvider native AI routing", () => {
     const readError = new Error("saved game read failed");
     loadGameStrict.mockRejectedValueOnce(readError);
     const onNoDeck = vi.fn();
-    const onResumeReset = vi.fn();
-    const first = render(<GameProvider gameId={gameId} mode="ai" source="draft" draftId="run" onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>);
+    const first = render(<GameProvider gameId={gameId} mode="ai" source="draft" draftId="run" onNoDeck={onNoDeck}><div /></GameProvider>);
     await waitFor(() => expect(onNoDeck).toHaveBeenCalledWith(readError.message));
     expect(loadGameStrict).toHaveBeenCalledWith(gameId);
     expect(loadDraftRun).not.toHaveBeenCalled();
@@ -959,7 +950,6 @@ describe("GameProvider native AI routing", () => {
     expect(clearGameStrict).not.toHaveBeenCalled();
     expect(gameStoreState.initGame).not.toHaveBeenCalled();
     expect(createGameLoopController).not.toHaveBeenCalled();
-    expect(onResumeReset).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(`phase:draft-deck:${gameId}`)).toBe(withRaw ? raw : null);
     first.unmount();
 
@@ -1490,27 +1480,24 @@ describe("GameProvider native AI routing", () => {
     loadGameStrict.mockResolvedValue(savedState);
     gameStoreState.resumeGame.mockRejectedValueOnce(new Error(message));
     const onNoDeck = vi.fn();
-    const onResumeReset = vi.fn();
-    const first = render(<GameProvider gameId={gameId} mode="ai" source="draft" draftId="run" onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>);
+    const first = render(<GameProvider gameId={gameId} mode="ai" source="draft" draftId="run" onNoDeck={onNoDeck}><div /></GameProvider>);
     await waitFor(() => expect(onNoDeck).toHaveBeenCalledWith(message));
     expect(loadGameStrict).toHaveBeenCalledWith(gameId);
     expect(gameStoreState.resumeGame).toHaveBeenCalledOnce();
     expect(gameStoreState.resumeGame).toHaveBeenCalledWith(gameId, expect.anything(), savedState, expect.anything());
-    expect(onResumeReset).not.toHaveBeenCalled();
     expect(clearGameStrict).not.toHaveBeenCalled();
     expect(gameStoreState.initGame).not.toHaveBeenCalled();
     expect(createGameLoopController).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(key)).toBe(withRaw ? raw : null);
     first.unmount();
 
-    const second = render(<GameProvider gameId={gameId} mode="ai" source="draft" draftId="run" onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>);
+    const second = render(<GameProvider gameId={gameId} mode="ai" source="draft" draftId="run" onNoDeck={onNoDeck}><div /></GameProvider>);
     await waitFor(() => expect(createGameLoopController).toHaveBeenCalledOnce());
     expect(loadGameStrict).toHaveBeenCalledTimes(2);
     expect(gameStoreState.resumeGame).toHaveBeenCalledTimes(2);
     expect(gameStoreState.resumeGame).toHaveBeenNthCalledWith(2, gameId, expect.anything(), savedState, expect.anything());
     expect(vi.mocked(createGameLoopController).mock.results[0]?.value.start).toHaveBeenCalledOnce();
     expect(onNoDeck).toHaveBeenCalledTimes(1);
-    expect(onResumeReset).not.toHaveBeenCalled();
     expect(clearGameStrict).not.toHaveBeenCalled();
     expect(gameStoreState.initGame).not.toHaveBeenCalled();
     await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull());
@@ -1549,13 +1536,11 @@ describe("GameProvider native AI routing", () => {
     loadGameStrict.mockResolvedValueOnce({ players: [{}, {}] } as never);
     let rejectResume!: (error: Error) => void;
     gameStoreState.resumeGame.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectResume = reject; }));
-    const onResumeReset = vi.fn();
     const onNoDeck = vi.fn();
-    const mounted = render(<GameProvider gameId="late-reject" mode="ai" source="draft" draftId="run" onResumeReset={onResumeReset} onNoDeck={onNoDeck}><div /></GameProvider>);
+    const mounted = render(<GameProvider gameId="late-reject" mode="ai" source="draft" draftId="run" onNoDeck={onNoDeck}><div /></GameProvider>);
     await waitFor(() => expect(gameStoreState.resumeGame).toHaveBeenCalledOnce());
     mounted.unmount();
     await act(async () => { rejectResume(new Error("late incompatibility")); });
-    expect(onResumeReset).not.toHaveBeenCalled();
     expect(clearGameStrict).not.toHaveBeenCalled();
     expect(gameStoreState.initGame).not.toHaveBeenCalled();
     expect(onNoDeck).not.toHaveBeenCalled();

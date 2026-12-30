@@ -1269,8 +1269,7 @@
     "actions": {
       "returnToMenu": "メニューに戻る",
       "returnToMenuLower": "メニューに戻る",
-      "concedeGame": "投了",
-      "ok": "OK"
+      "concedeGame": "投了"
     },
     "toasts": {
       "playerDisconnected": "{{name}}が切断しました",
@@ -1291,9 +1290,6 @@
     "opponentDisconnected": {
       "title": "対戦相手が切断しました",
       "body": "対戦相手の再接続を待っています…"
-    },
-    "resumeReset": {
-      "message": "{{reason}} 新しいゲームを開始しました。"
     },
     "playDraw": {
       "title": "ゲーム{{gameNumber}}：先攻・後攻を選択",
@@ -1529,7 +1525,6 @@
       "localSaveFailed": "現在のゲームを保存できませんでした。"
     },
     "resumeReset": {
-      "appUpdated": "アプリが更新され、保存したゲームは新しいバージョンと互換性がありません。",
       "restoreFailed": "保存したゲームを復元できませんでした：{{error}}"
     },
     "notification": {

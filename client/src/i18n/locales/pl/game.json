@@ -1233,8 +1233,7 @@
     "actions": {
       "returnToMenu": "Powrót do menu",
       "returnToMenuLower": "Powrót do menu",
-      "concedeGame": "Poddaj grę",
-      "ok": "OK"
+      "concedeGame": "Poddaj grę"
     },
     "toasts": {
       "playerDisconnected": "{{name}} rozłączył się",
@@ -1255,9 +1254,6 @@
     "opponentDisconnected": {
       "title": "Przeciwnik rozłączony",
       "body": "Oczekiwanie na ponowne połączenie przeciwnika..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} Rozpoczęto nową grę."
     },
     "playDraw": {
       "title": "Gra {{gameNumber}}: Wybierz zagrywanie lub dobieranie",
@@ -1488,7 +1484,6 @@
       "localSaveFailed": "Nie udało się zapisać bieżącej gry."
     },
     "resumeReset": {
-      "appUpdated": "Aplikacja została zaktualizowana, a zapisana gra jest niezgodna z nową wersją.",
       "restoreFailed": "Nie udało się przywrócić zapisanej gry: {{error}}"
     },
     "notification": {

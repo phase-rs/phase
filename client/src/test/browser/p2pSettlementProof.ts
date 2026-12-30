@@ -244,7 +244,6 @@ async function prepareLocalSave(wasm: WasmAdapter) {
     sharedWorker: true,
     status: "pending",
     error: "",
-    resetNotified: false,
     drainOpenAtRestore: false,
     completionAckHeldAtRestore: false,
     resumedLife: null as number | null,
@@ -265,17 +264,15 @@ async function prepareLocalSave(wasm: WasmAdapter) {
         gameId: location.pathname.split("/")[2],
         mode: "local",
         children: createElement("p", null, "Saved local game"),
-        onResumeReset: () => { report.resetNotified = true; },
         onNoDeck: (reason) => {
           report.error = reason ?? "";
-          report.status = report.resetNotified ? "reset" : "refused";
+          report.status = "refused";
         },
       }));
       await until(() => report.status !== "pending" || useGameStore.getState().gameId === gameId);
       if (report.status === "pending") report.status = "resumed";
       const state = useGameStore.getState();
       report.resumedLife = state.gameId === gameId ? state.gameState?.players[0].life ?? null : null;
-      // Let the provider's failure branch enqueue its real clear before reading.
       await nextTurn();
       const retained = await loadGame(gameId);
       report.savedLife = retained ? persistedGameStateView(retained).players[0].life : null;

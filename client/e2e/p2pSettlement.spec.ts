@@ -134,7 +134,6 @@ type SettlementReport = {
       sharedWorker: boolean;
       status: string;
       error: string;
-      resetNotified: boolean;
       drainOpenAtRestore: boolean;
       completionAckHeldAtRestore: boolean;
       resumedLife: number | null;
@@ -389,7 +388,6 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
         const local = exit.localResume!;
         expect(local.sharedWorker).toBe(true);
         expect(local.workerSurvived).toBe(true);
-        expect(local.resetNotified, "busy is not evidence of an incompatible save").toBe(false);
         expect(local.savedLife, "the separate local save survives host teardown and restore refusal").toBe(17);
         expect(local.checkpointsPreserved).toBe(true);
         if (localRestore) {
@@ -573,7 +571,7 @@ for (const worker of ["shared", "private"] as const) {
       expect(report.readsAfterRelease).toBe(0);
       if (worker === "shared") {
         expect(report.localResume).toEqual(expect.objectContaining({
-          sharedWorker: true, status: "resumed", resetNotified: false,
+          sharedWorker: true, status: "resumed",
           drainOpenAtRestore: true, completionAckHeldAtRestore: true,
           resumedLife: 17, savedLife: 17, checkpointsPreserved: true,
           workerSurvived: true, localLifeAfterDrain: 17,
