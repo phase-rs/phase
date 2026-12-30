@@ -696,16 +696,15 @@ fn ai_bids_only_for_a_surviving_prize() {
 #[test]
 fn ai_does_not_bid_for_a_creature_it_cannot_keep() {
     const SHADOW: &str = "This creature gets -X/-X, where X is your life total.";
-    const THALIA: &str = "First strike\nNoncreature spells cost {1} more to cast.";
     let shadow = ("Death's Shadow", 13, SHADOW, false);
-    let thalia = ("Thalia, Guardian of Thraben", 2, THALIA, false);
+    let hound = ("Isamaru, Hound of Konda", 2, "", false);
     for ((name, size, text, owns_one), life, raises) in [
         // Under P1's control it would be 0/0 or smaller.
         (shadow, 20, false),
         (shadow, 10, true),
-        (thalia, 20, true),
+        (hound, 20, true),
         // The legend rule would take one of the two.
-        (("Thalia, Guardian of Thraben", 2, THALIA, true), 20, false),
+        (("Isamaru, Hound of Konda", 2, "", true), 20, false),
     ] {
         let mut s = table(3);
         s.with_life(P1, life);
