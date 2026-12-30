@@ -9,10 +9,8 @@ use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-const DONNIE_AND_APRIL: &str = "When Donnie & April enter, choose one or both. Each mode must \
-target a different player.\n\
-• Target player draws two cards.\n\
-• Target player returns an artifact, instant, or sorcery card from their graveyard to their hand.";
+const DONNIE_AND_APRIL: &str = "When Donnie & April enter, choose one or both. Each mode must target a different player.\n• Target player draws two cards.\n• Target player returns an artifact, instant, or sorcery card from their graveyard to their hand.";
+const SURGE_OF_SALVATION: &str = "You and permanents you control gain hexproof until end of turn. Prevent all damage that black and/or red sources would deal to creatures you control this turn.";
 
 #[test]
 fn donnie_and_april_second_mode_reads_its_own_player() {
@@ -61,4 +59,66 @@ fn donnie_and_april_second_mode_reads_its_own_player() {
     let zone = |id| runner.state().objects[&id].zone;
     assert_eq!(theirs.map(zone), [Zone::Hand, Zone::Graveyard]);
     assert_eq!(mine.map(zone), [Zone::Graveyard; 2]);
+}
+
+/// CR 608.2b + CR 702.11c: P1 gains hexproof in response, so the return mode's
+/// target is illegal. The draw still happens; nobody returns a card, neither
+/// from P1's graveyard nor from the caster's.
+#[test]
+fn donnie_and_april_return_mode_skips_a_player_with_hexproof() {
+    for caster_graveyard in [0, 2] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mut graveyards: Vec<_> = (0..caster_graveyard)
+            .map(|_| scenario.add_spell_to_graveyard(P0, "Shock", true).id())
+            .collect();
+        graveyards
+            .extend([(); 2].map(|()| scenario.add_spell_to_graveyard(P1, "Shock", true).id()));
+        scenario.with_library_top(P0, &["A", "B", "C"]);
+        let duo = scenario
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Donnie & April, Adorkable Duo",
+                2,
+                2,
+                DONNIE_AND_APRIL,
+            )
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let surge = scenario
+            .add_spell_to_hand_from_oracle(P1, "Surge of Salvation", true, SURGE_OF_SALVATION)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut runner = scenario.build();
+
+        runner.cast(duo).resolve();
+        runner
+            .act(GameAction::SelectModes {
+                indices: vec![0, 1],
+            })
+            .expect("both modes are chosen");
+        for player in [P0, P1] {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(player)),
+                })
+                .expect("each mode targets its player");
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes with the trigger on the stack");
+        runner.cast(surge).commit();
+        assert_eq!(runner.state().stack.len(), 2, "Surge is above the trigger");
+        runner.advance_until_stack_empty();
+
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "nobody is asked for a card: {:?}",
+            runner.state().waiting_for
+        );
+        let zone = |id: &_| runner.state().objects[id].zone;
+        assert_eq!(runner.state().players[0].hand.len(), 2, "P0 drew two");
+        assert!(graveyards.iter().all(|id| zone(id) == Zone::Graveyard));
+        assert_eq!(zone(&surge), Zone::Graveyard, "Surge of Salvation resolved");
+    }
 }
