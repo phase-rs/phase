@@ -367,13 +367,13 @@ fn hraesvelgr_entering_makes_only_its_target_unblockable() {
 }
 
 // CR 603.3 + CR 405.5: the trigger goes above the spell that caused it and
-// resolves first, whether or not that spell is countered.
+// resolves first, whether or not that spell is countered. A battle spell triggers too.
 #[test]
 fn hraesvelgr_trigger_resolves_before_the_spell_and_survives_its_counter() {
-    for countered in [false, true] {
+    for (name, countered) in [("Raise the Alarm", false), ("Invasion of Kaladesh", true)] {
         let (mut s, cards) = hraesvelgr_table(Zone::Battlefield);
         let [_, bears, ..] = cards;
-        let mine = card(&mut s, P0, "Raise the Alarm", Zone::Hand);
+        let mine = card(&mut s, P0, name, Zone::Hand);
         let theirs = card(&mut s, P1, "Raise the Alarm", Zone::Hand);
         let counterspell = card(&mut s, P1, "Counterspell", Zone::Hand);
         let mut r = s.build();
@@ -670,6 +670,7 @@ fn hraesvelgr_flies_with_vigilance_and_ward_two() {
             .expect("answer ward");
         assert_eq!(pool(&r, P1), if pays { 0 } else { 2 });
         finish(&mut r);
+        assert_eq!(zone(&r, murder), Zone::Graveyard);
         assert_eq!(zone(&r, hraesvelgr) == Zone::Graveyard, pays);
     }
 }
