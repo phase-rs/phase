@@ -3870,10 +3870,9 @@ fn parse_zone_card_count_mana_value_suffix(input: &str) -> OracleResult<'_, Opti
     }
 }
 
-/// CR 201.2a + CR 608.2k: "with the same name as that spell" on a zone-card count
-/// (Aven Shrine), read by the shared same-name grammar. Only the trigger event's
-/// spell is bound here: any other reference fails the count, so it cannot widen to
-/// every card in the zone.
+/// CR 201.2a + CR 608.2k: accept the shared same-name grammar's trigger-source
+/// binding and reject other bindings so the count cannot widen to every card in
+/// the zone. The printed Shrine abilities bind the spell that triggered them.
 fn parse_zone_card_count_name_suffix(input: &str) -> OracleResult<'_, Option<FilterProp>> {
     let (rest, head) =
         opt(terminated(tag(" "), peek(tag("with the same name as ")))).parse(input)?;
