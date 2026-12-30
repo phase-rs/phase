@@ -148,36 +148,67 @@ mod tests {
     use super::*;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::game::scenario_db::GameScenarioDbExt;
-    use crate::types::object_map::sweep_test_support::{
-        assert_only_first_call_walks, counting_walks, object_mut,
-    };
+    use crate::types::actions::GameAction;
+    use crate::types::game_state::WaitingFor;
+    use crate::types::mana::{ManaType, ManaUnit};
+    use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
+    use crate::types::phase::Phase;
 
-    /// CR 702.95e: the clean-up finds the paired creatures without walking the
-    /// whole object map, and ends a pair one half of which changed controller.
+    /// CR 702.95a + CR 702.95e: Wolfir Silverheart enters and its soulbond ability pairs it with
+    /// Horned Turtle. The clean-up finds the pair without a production-path walk of the whole
+    /// object map, keeps it while P0 controls both, and ends it when Switcheroo ("Exchange control
+    /// of two target creatures.") gives the Turtle to P1.
     #[test]
     fn pair_cleanup_reads_only_walk_candidates() {
         let db = crate::test_support::shared_card_db();
         let mut scenario = GameScenario::new();
-        let wolfir = scenario.add_real_card(P0, "Wolfir Silverheart", Zone::Battlefield, db);
+        scenario.at_phase(Phase::PreCombatMain);
         let turtle = scenario.add_real_card(P0, "Horned Turtle", Zone::Battlefield, db);
-        let state = &mut scenario.state;
-        let clean_up = |state: &mut GameState| {
+        let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let wolfir = scenario.add_real_card(P0, "Wolfir Silverheart", Zone::Hand, db);
+        let switcheroo = scenario.add_real_card(P0, "Switcheroo", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::Green, ManaType::Blue]
+                .into_iter()
+                .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 10])
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        let partners =
+            |state: &GameState| [wolfir, turtle].map(|id| state.objects[&id].paired_with);
+
+        let outcome = runner.cast(wolfir).commit().accept_optional().resolve();
+        assert!(
+            matches!(
+                outcome.final_waiting_for(),
+                WaitingFor::PairChoice { player: P0, source_id, choices }
+                    if *source_id == wolfir && choices.as_slice() == [turtle]
+            ),
+            "{:?}",
+            outcome.final_waiting_for()
+        );
+        runner
+            .act(GameAction::ChoosePair {
+                partner: Some(turtle),
+            })
+            .expect("the Turtle is a legal partner");
+        let paired = [Some(turtle), Some(wolfir)];
+        assert_eq!(partners(runner.state()), paired);
+        let kept = assert_only_first_call_walks(&mut runner.state().clone(), |state| {
             cleanup_invalid_pairs(state);
-            [wolfir, turtle].map(|id| state.objects[&id].paired_with)
-        };
-        assert_eq!(clean_up(state), [None, None]);
+            partners(state)
+        });
+        assert_eq!(kept, paired);
 
-        pair_objects(state, wolfir, turtle, P0);
-        assert_eq!(
-            assert_only_first_call_walks(state, clean_up),
-            [Some(turtle), Some(wolfir)]
-        );
-
-        object_mut(state, turtle).controller = P1;
-        assert_eq!(
-            counting_walks(|| clean_up(state)),
-            ([None, None], 0),
-            "CR 702.95e: another player controls one of the two creatures"
-        );
+        runner
+            .cast(switcheroo)
+            .target_objects(&[turtle, bears])
+            .resolve();
+        runner.advance_until_stack_empty();
+        let state = runner.state();
+        assert_eq!(state.objects[&turtle].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&turtle].controller, P1);
+        assert_eq!(partners(state), [None, None]);
     }
 }

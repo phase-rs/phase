@@ -21765,7 +21765,7 @@ mod tests {
 
     /// CR 604.3: a characteristic-defining ability makes its card an off-zone
     /// source once the card leaves the battlefield, and the scan finds it
-    /// without walking the whole object map.
+    /// without a production-path walk of the whole object map.
     #[test]
     fn off_zone_static_source_scan_reads_only_walk_candidates() {
         use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
@@ -21791,7 +21791,7 @@ mod tests {
 
     /// CR 510.1a + CR 613.11: Assault Formation changes what its controller's
     /// creature assigns only while it is on the battlefield, and the collector
-    /// finds it without walking the whole object map.
+    /// finds it without a production-path walk of the whole object map.
     #[test]
     fn combat_assignment_collector_reads_only_walk_candidates() {
         use crate::game::combat_damage::combat_damage_amount;
@@ -31660,40 +31660,158 @@ mod tests {
         );
     }
 
-    /// CR 702.26f: the same board as above; the prune finds the holder of the
-    /// permission without walking the whole object map.
+    /// P0 casts a card for the mana in the pool, and everything resolves.
+    fn cast_and_settle(
+        runner: &mut crate::game::scenario::GameRunner,
+        spell: ObjectId,
+        targets: &[ObjectId],
+    ) {
+        runner.cast(spell).target_objects(targets).resolve();
+        runner.advance_until_stack_empty();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert!(
+            matches!(
+                state.waiting_for,
+                crate::types::game_state::WaitingFor::Priority { player: P0 }
+            ),
+            "{:?}",
+            state.waiting_for
+        );
+    }
+
+    /// CR 611.2b + CR 702.26f: chapter I of The Day of the Doctor exiles Isamaru ("You may play
+    /// that card for as long as this Saga remains on the battlefield."). The prune finds the
+    /// permission without a production-path walk of the whole object map, keeps it while the Saga
+    /// is there, and ends it when Teferi's Protection ("All permanents you control phase out.")
+    /// phases the Saga out. The Saga doesn't leave the battlefield, so no other prune ends it.
+    /// Isamaru has no abilities: only the permission makes it a walk candidate.
     #[test]
-    fn host_bound_permission_prune_reads_only_walk_candidates() {
-        use crate::types::object_map::sweep_test_support::{
-            assert_only_first_call_walks, counting_walks, object_mut,
+    fn day_of_the_doctor_permission_lapses_through_walk_candidates() {
+        use crate::types::actions::GameAction;
+        use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let saga = scenario.add_real_card(P0, "The Day of the Doctor", Zone::Hand, db);
+        let protection = scenario.add_real_card(P0, "Teferi's Protection", Zone::Hand, db);
+        let isamaru = scenario.add_real_card(P0, "Isamaru, Hound of Konda", Zone::Library, db);
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::White, ManaType::Red]
+                .into_iter()
+                .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 10])
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        let durations = |state: &GameState| {
+            state.objects[&isamaru]
+                .casting_permissions
+                .iter()
+                .map(|permission| permission.lifetime().duration.cloned())
+                .collect::<Vec<_>>()
+        };
+        let castable = |state: &GameState| {
+            crate::ai_support::legal_actions(state).iter().any(|action| {
+                matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == isamaru)
+            })
         };
 
-        let mut state = setup();
-        let host = create_object(
-            &mut state,
-            CardId(7),
-            PlayerId(0),
-            "Presence Host".to_string(),
-            Zone::Battlefield,
-        );
-        let exiled = make_exiled_card(&mut state, PlayerId(0));
-        object_mut(&mut state, exiled).casting_permissions = vec![alt_cost_permission(
-            Some(Duration::WhileHostOnBattlefield),
-            Some(host),
-        )];
-        let prune = |state: &mut GameState| {
+        cast_and_settle(&mut runner, saga, &[]);
+        // The permission to cast the card, and the one to play it as a land.
+        let granted = vec![Some(Duration::WhileHostOnBattlefield); 2];
+        assert_eq!(runner.state().objects[&isamaru].zone, Zone::Exile);
+        assert_eq!(durations(runner.state()), granted);
+        assert!(castable(runner.state()));
+        let kept = assert_only_first_call_walks(&mut runner.state().clone(), |state| {
             prune_lapsed_host_bound_casting_permissions(state);
-            state.objects[&exiled].casting_permissions.len()
-        };
-        assert_eq!(assert_only_first_call_walks(&mut state, prune), 1);
+            durations(state)
+        });
+        assert_eq!(kept, granted);
 
-        crate::game::phasing::phase_out_object(
-            &mut state,
-            host,
-            crate::game::game_object::PhaseOutCause::Directly,
-            &mut Vec::new(),
-        );
-        assert_eq!(counting_walks(|| prune(&mut state)), (0, 0));
+        cast_and_settle(&mut runner, protection, &[]);
+        let state = runner.state();
+        assert_eq!(state.objects[&saga].zone, Zone::Battlefield);
+        assert!(!state.objects[&saga].is_phased_in());
+        assert_eq!(state.objects[&isamaru].zone, Zone::Exile);
+        assert_eq!(durations(state), []);
+        assert!(!castable(state));
+    }
+
+    /// CR 611.2b: Spider-Woman, Secret Agent locks a creature ("That creature can't become
+    /// untapped for as long as you control Spider-Woman."). The prune finds the lock without a
+    /// production-path walk of the whole object map, keeps it while P0 controls her, and ends it
+    /// when Switcheroo ("Exchange control of two target creatures.") gives her to P1. She stays on
+    /// the battlefield, so no other prune ends it. Moonmist ("Transform all Humans.") leaves the
+    /// Bears alone and puts Delver's lock in the stored face. What the lock does in an untap step
+    /// is tested in `load_keeps_exile_and_untap.rs`.
+    #[test]
+    fn spider_woman_lock_lapses_through_walk_candidates() {
+        use crate::types::ability::ReplacementCondition;
+        use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
+
+        fn is_lock(def: &&ReplacementDefinition) -> bool {
+            matches!(
+                def.condition,
+                Some(ReplacementCondition::ControllerControlsSource { .. })
+            )
+        }
+        /// Locks in the live, the base and the stored-face replacements.
+        fn locks(state: &GameState, id: ObjectId) -> [usize; 3] {
+            let object = &state.objects[&id];
+            let live = object.replacement_definitions.iter_all();
+            let base = object.base_replacement_definitions.iter();
+            let stored = object.back_face.as_ref().map_or(0, |face| {
+                let stored = face.replacement_definitions.iter_all();
+                stored.filter(is_lock).count()
+            });
+            [
+                live.filter(is_lock).count(),
+                base.filter(is_lock).count(),
+                stored,
+            ]
+        }
+
+        let db = crate::test_support::shared_card_db();
+        for (creature, expected) in [
+            ("Grizzly Bears", [1, 1, 0]),
+            ("Delver of Secrets", [0, 0, 1]),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let locked = scenario.add_real_card(P1, creature, Zone::Battlefield, db);
+            let turtle = scenario.add_real_card(P1, "Horned Turtle", Zone::Battlefield, db);
+            let [spider_woman, moonmist, switcheroo] =
+                ["Spider-Woman, Secret Agent", "Moonmist", "Switcheroo"]
+                    .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db));
+            scenario.with_mana_pool(
+                P0,
+                [ManaType::Blue, ManaType::Green]
+                    .into_iter()
+                    .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 10])
+                    .collect(),
+            );
+            let mut runner = scenario.build();
+
+            cast_and_settle(&mut runner, spider_woman, &[locked]);
+            assert!(runner.state().objects[&locked].tapped, "{creature}");
+            assert_eq!(locks(runner.state(), locked), [1, 1, 0], "{creature}");
+            cast_and_settle(&mut runner, moonmist, &[]);
+            let kept = assert_only_first_call_walks(&mut runner.state().clone(), |state| {
+                prune_lapsed_controller_controls_source(state);
+                locks(state, locked)
+            });
+            assert_eq!(kept, expected, "{creature}");
+            assert_eq!(locks(runner.state(), locked), expected, "{creature}");
+
+            cast_and_settle(&mut runner, switcheroo, &[spider_woman, turtle]);
+            let state = runner.state();
+            assert_eq!(state.objects[&spider_woman].zone, Zone::Battlefield);
+            assert_eq!(state.objects[&spider_woman].controller, P1);
+            assert_eq!(state.objects[&locked].zone, Zone::Battlefield);
+            assert_eq!(locks(state, locked), [0, 0, 0], "{creature}");
+        }
     }
 
     /// CR 702.26d: the EVENT deadline ("until ~ leaves the battlefield") is
@@ -44150,9 +44268,11 @@ mod object_sweep_sharing_tests {
         );
     }
 
-    /// CR 611.2b: `prune_lapsed_controller_controls_source` finds a lock in the
-    /// live, the base or the stored-face replacements without walking the whole
-    /// object map, and ends it when its source changes controller.
+    /// CR 611.2b: a supplement to `spider_woman_lock_lapses_through_walk_candidates`,
+    /// which gets its lock from the real card. Here the lock is written straight
+    /// into the live, the base or the stored-face replacements, so each list
+    /// alone must be enough for `prune_lapsed_controller_controls_source` to find
+    /// its object without a production-path walk of the whole object map.
     #[test]
     fn controls_source_lapse_reads_only_walk_candidates() {
         use crate::types::object_map::sweep_test_support::{

@@ -246,7 +246,10 @@ impl ObjectMap {
     }
 
     /// The remembered list, built if needed, or `None` while the object last
-    /// written to has become a candidate the list does not know about.
+    /// written to has become a candidate the list does not know about. Then
+    /// [`walk_candidates`](Self::walk_candidates) walks the whole map instead.
+    /// That fallback and the building of the list are the production path, in
+    /// every build.
     fn listed_candidates(&self) -> Option<&[ObjectId]> {
         if self
             .unlisted_write
@@ -260,6 +263,9 @@ impl ObjectMap {
                 .map(|(id, _)| *id)
                 .collect()
         });
+        // Not the production path: with debug assertions on, every read of the
+        // list also visits every object to check the list. It goes through
+        // `inner`, so the walks the tests count do not include it.
         debug_assert!(
             self.inner
                 .iter()
@@ -500,8 +506,11 @@ pub(crate) mod sweep_test_support {
     use crate::types::zones::Zone;
 
     thread_local! {
-        /// Walks of a whole map on this thread, by any caller of
-        /// `ObjectMap::iter` or `ObjectMap::values`.
+        /// Production-path walks of a whole map on this thread: calls of
+        /// `ObjectMap::iter` and `ObjectMap::values`. Building the candidate
+        /// list and the fallback after a write that made an object a candidate
+        /// count. The debug check in `ObjectMap::listed_candidates` does not,
+        /// so a count of 0 does not mean that a debug build visited no object.
         static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
@@ -509,16 +518,17 @@ pub(crate) mod sweep_test_support {
         WALKS.with(|walks| walks.set(walks.get() + 1));
     }
 
-    /// Runs `f` and returns its result with the whole-map walks it made.
+    /// Runs `f` and returns its result with the production-path walks it made
+    /// (see `WALKS`).
     pub(crate) fn counting_walks<T>(f: impl FnOnce() -> T) -> (T, usize) {
         let before = WALKS.with(std::cell::Cell::get);
         let result = f();
         (result, WALKS.with(std::cell::Cell::get) - before)
     }
 
-    /// Asserts that `read` walks the whole map once after an insert, and not at
-    /// all after two objects were tapped or untapped. Returns its answer, which
-    /// must be the same both times.
+    /// Asserts that `read` makes one production-path walk of the whole map
+    /// after an insert, and none after two objects were tapped or untapped.
+    /// Returns its answer, which must be the same both times.
     pub(crate) fn assert_only_first_call_walks<T: PartialEq + std::fmt::Debug>(
         state: &mut GameState,
         mut read: impl FnMut(&mut GameState) -> T,
@@ -529,14 +539,20 @@ pub(crate) mod sweep_test_support {
         state.objects.insert(ids[0], unchanged);
 
         let (answer, walks) = counting_walks(|| read(state));
-        assert_eq!(walks, 1, "the first read after an insert walks the map");
+        assert_eq!(
+            walks, 1,
+            "the first read after an insert makes one production-path walk"
+        );
 
         for &id in &ids {
             let object = object_mut(state, id);
             object.tapped = !object.tapped;
         }
         let (again, walks) = counting_walks(|| read(state));
-        assert_eq!(walks, 0, "tapping must not make the next read walk the map");
+        assert_eq!(
+            walks, 0,
+            "tapping must not bring back the production-path walk"
+        );
         assert_eq!(again, answer);
         answer
     }
@@ -750,7 +766,10 @@ mod tests {
     }
 
     /// Writes that make no object a candidate leave the list in place, so the
-    /// reads between them never walk the map.
+    /// reads between them make no production-path walk. After a write that does
+    /// make one, each read makes a production-path walk until another object is
+    /// written to, and the first read after that makes one more to build the
+    /// list.
     #[test]
     fn walk_candidates_are_remembered_across_other_writes() {
         let mut map = map_with_pairs();
@@ -776,6 +795,18 @@ mod tests {
         map.insert(ObjectId(41), object(41));
         let (found, walks) = counting_walks(|| candidates_of(&map));
         assert_eq!((found, walks), (in_map_order(&map, &PAIRED), 1));
+
+        pair(&mut map[&ObjectId(5)]);
+        let with_5 = in_map_order(&map, &[3, 5, 9, 17, 22, 31]);
+        for read in ["first", "second"] {
+            let (found, walks) = counting_walks(|| candidates_of(&map));
+            assert_eq!((&found, walks), (&with_5, 1), "{read} fallback read");
+        }
+        map[&ObjectId(2)].tapped = true;
+        for expected_walks in [1, 0] {
+            let (found, walks) = counting_walks(|| candidates_of(&map));
+            assert_eq!((&found, walks), (&with_5, expected_walks));
+        }
     }
 
     /// Every way to write the map: the next read sees the change, and so does

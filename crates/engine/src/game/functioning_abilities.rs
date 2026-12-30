@@ -1481,8 +1481,8 @@ mod tests {
         assert!(ids.contains(&2));
     }
 
-    /// CR 614.1: the replacement hosts are found without walking the whole
-    /// object map, so tapping lands for mana does not walk it again and again.
+    /// CR 614.1: the replacement hosts are found without a production-path walk
+    /// of the whole object map, so tapping lands for mana does not repeat one.
     #[test]
     fn active_replacements_read_only_walk_candidates() {
         use crate::game::replacement::produced_mana_may_be_replaced;
