@@ -2906,7 +2906,13 @@ pub(crate) fn mana_ability_ready_without_simulation_gated(
             }
         }
     }
-    true
+    !super::casting::mana_ability_would_sacrifice_held_source(
+        state,
+        player,
+        source_id,
+        ability_index,
+        ability_def,
+    )
 }
 
 /// CR 605.3a + CR 106.12 + CR 107.6 + CR 701.21a: True when the full-state

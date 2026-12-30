@@ -34710,6 +34710,28 @@ pub(crate) fn is_held_by_payment_probe(state: &GameState, object_id: ObjectId) -
         .any(|player| player.probe_held_cards.contains(&object_id))
 }
 
+/// CR 118.3 + CR 601.2g-h + CR 605.3b: Whether using this mana ability would
+/// sacrifice its own source as it resolves (Gemstone Mine's last mining counter)
+/// while a payment probe holds that source for another leg of the cost. Judged by
+/// using the ability on a copy; one that can't finish there counts as sacrificing.
+pub(super) fn mana_ability_would_sacrifice_held_source(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+    ability: &AbilityDefinition,
+) -> bool {
+    if !is_held_by_payment_probe(state, source_id)
+        || !super::mana_sources::may_sacrifice_source_on_resolution(ability)
+    {
+        return false;
+    }
+    crate::game::perf_counters::record_state_clone_for_legality();
+    let (mut copy, cost) = (state.clone(), ManaCost::NoCost);
+    !activate_mana_ability_in_place(&mut copy, player, source_id, ability_index, ability, &cost)
+        || !copy.battlefield.contains(&source_id)
+}
+
 /// Shared eligibility helper for hand-card cost payments — returns every card
 /// in `player`'s hand matching `filter` (if any), excluding the cast source
 /// and any spell being cast ([`is_spell_being_cast`]).

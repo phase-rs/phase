@@ -8,6 +8,7 @@ use crate::support::shared_card_db;
 use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::parse_oracle_text;
@@ -16,6 +17,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
@@ -1506,6 +1508,160 @@ fn ensouled_ether_is_not_both_mana_and_the_emerge_sacrifice() {
 
     assert!(!board(2), "Ether would pay twice");
     assert!(board(3));
+}
+
+/// A land with "{T}, Remove a counter from this land: Add mana. If there are no
+/// counters of that kind on this land, sacrifice it.", and the kind.
+type CounterLand = (&'static str, &'static str);
+const MINE: CounterLand = ("Gemstone Mine", "mining");
+const SKERRY: CounterLand = ("Saprazzan Skerry", "depletion");
+const COMMUNICATIONS: (&str, Zone) = ("Open Communications", Zone::Graveyard);
+
+struct CounterLandBoard {
+    runner: GameRunner,
+    spell: ObjectId,
+    land: ObjectId,
+    islands: Vec<ObjectId>,
+    others: Vec<ObjectId>,
+    kind: CounterType,
+}
+
+impl CounterLandBoard {
+    /// `spell` in `zone`, `islands` Islands, `others`, and `land` with `counters`
+    /// counters left, which Nissa's +1 has made a creature.
+    fn new(
+        (land, kind): CounterLand,
+        counters: u32,
+        islands: usize,
+        others: &[&str],
+        (spell, zone): (&str, Zone),
+    ) -> Self {
+        let mut scenario = main_phase();
+        let islands = add_n(&mut scenario, P0, "Island", islands);
+        let land = add(&mut scenario, P0, land, Zone::Battlefield);
+        let nissa = "Nissa, Who Shakes the World";
+        let nissa = add(&mut scenario, P0, nissa, Zone::Battlefield);
+        let others = (others.iter())
+            .map(|name| add(&mut scenario, P0, name, Zone::Battlefield))
+            .collect();
+        let spell = add(&mut scenario, P0, spell, zone);
+        let mut runner = scenario.build();
+        let kind = CounterType::Generic(kind.to_string());
+        let object = runner.state_mut().objects.get_mut(&land).unwrap();
+        (object.counters_mut(Reader::Outside)).insert(kind.clone(), counters);
+        runner.activate(nissa, 0).target_object(land).resolve();
+        let object = &runner.state().objects[&land];
+        assert!(object.card_types.core_types.contains(&CoreType::Creature));
+        let board = Self {
+            runner,
+            spell,
+            land,
+            islands,
+            others,
+            kind,
+        };
+        board.assert_land(counters, false);
+        board
+    }
+
+    fn offered(&self) -> bool {
+        offered(&self.runner, self.spell)
+    }
+
+    fn cast(&mut self) {
+        cast_as_offered(&mut self.runner, self.spell);
+    }
+
+    /// The counters left and the tapped state show whether the land paid mana.
+    fn assert_land(&self, counters: u32, tapped: bool) {
+        let land = &self.runner.state().objects[&self.land];
+        let left = land.counters(Reader::Outside).get(&self.kind).copied();
+        assert_eq!((left, land.tapped), (Some(counters), tapped));
+    }
+
+    fn return_land(&mut self) {
+        return_only_choice(&mut self.runner, self.land, self.spell);
+    }
+}
+
+/// Gemstone Mine is sacrificed as its ability resolves when that removed the
+/// last mining counter, so then it can't pay {1} of {2}{U} and also be returned
+/// (CR 118.3 + CR 601.2g-h + CR 605.3b).
+#[test]
+fn gemstone_mine_on_its_last_counter_is_not_both_mana_and_the_return() {
+    let board = CounterLandBoard::new(MINE, 1, 2, &[], COMMUNICATIONS);
+    assert!(!board.offered(), "the Mine would pay twice");
+
+    let mut two_counters = CounterLandBoard::new(MINE, 2, 2, &[], COMMUNICATIONS);
+    two_counters.cast();
+    two_counters.assert_land(1, true);
+    two_counters.return_land();
+
+    let mut third_island = CounterLandBoard::new(MINE, 1, 3, &[], COMMUNICATIONS);
+    third_island.cast();
+    third_island.assert_land(1, false);
+    third_island.return_land();
+}
+
+/// Krark-Clan Ironworks can sacrifice itself for {C}{C}, which the player
+/// activates by hand, and the Mine would add {U}.
+#[test]
+fn gemstone_mine_on_its_last_counter_is_not_both_mana_by_hand_and_the_return() {
+    let ironworks = &["Krark-Clan Ironworks"];
+    let board = CounterLandBoard::new(MINE, 1, 0, ironworks, COMMUNICATIONS);
+    assert!(!board.offered(), "the Mine would pay twice");
+
+    let mut board = CounterLandBoard::new(MINE, 2, 0, ironworks, COMMUNICATIONS);
+    board.cast();
+    sacrifice_to(&mut board.runner, board.others[0], board.others[0]);
+    confirm_payment(&mut board.runner);
+    board.assert_land(1, true);
+    board.return_land();
+}
+
+/// Beside another creature, the Mine may pay with its last counter and the other
+/// creature returns.
+#[test]
+fn gemstone_mine_on_its_last_counter_pays_when_another_creature_returns() {
+    let mut board = CounterLandBoard::new(MINE, 1, 2, &["Grizzly Bears"], COMMUNICATIONS);
+    board.cast();
+    return_only_choice(&mut board.runner, board.others[0], board.spell);
+    assert_eq!(zone(&board.runner, board.land), Zone::Graveyard);
+}
+
+/// Elder Deep-Fiend's emerge cost stays {5}{U}{U} beside the sacrifice of a land.
+#[test]
+fn gemstone_mine_on_its_last_counter_is_not_both_mana_and_the_emerge_sacrifice() {
+    let fiend = ("Elder Deep-Fiend", Zone::Hand);
+    let board = CounterLandBoard::new(MINE, 1, 6, &[], fiend);
+    assert!(!board.offered(), "the Mine would pay twice");
+
+    let mut board = CounterLandBoard::new(MINE, 2, 6, &[], fiend);
+    board.cast();
+    (board.runner)
+        .act(GameAction::SelectCards {
+            cards: vec![board.land],
+        })
+        .expect("the Mine is sacrificed");
+    assert_eq!(zone(&board.runner, board.land), Zone::Graveyard);
+    assert_eq!(zone(&board.runner, board.spell), Zone::Stack);
+}
+
+/// Saprazzan Skerry adds {U}{U}. Beside three Islands, automatic payment leaves
+/// the mana to the player, who taps the Islands and returns the Skerry.
+#[test]
+fn depletion_land_on_its_last_counter_is_not_both_mana_and_the_return() {
+    let board = CounterLandBoard::new(SKERRY, 1, 1, &[], COMMUNICATIONS);
+    assert!(!board.offered(), "the Skerry would pay twice");
+
+    let mut board = CounterLandBoard::new(SKERRY, 1, 3, &[], COMMUNICATIONS);
+    board.cast();
+    for island in board.islands.clone() {
+        tap_land(&mut board.runner, island);
+    }
+    confirm_payment(&mut board.runner);
+    board.assert_land(1, false);
+    board.return_land();
 }
 
 /// Open Communications costs {2}{U}: with one Island, Ashnod's Altar needs a
