@@ -10,7 +10,8 @@ use engine::types::player::PlayerId;
 use crate::cast_facts::{cast_facts_for_action, CastFacts};
 use crate::eval::opponent_battlefield_creature_threat_value;
 use crate::policies::effect_classify::{
-    precombat_main_is_last_trick_window, spell_resolution_effects, CombatBinding, TimingSubject,
+    precombat_main_is_last_trick_window, spell_resolution_effects, target_player_sweep_amount,
+    CombatBinding, TimingSubject,
 };
 use crate::policies::hand_disruption::disruption_window_score;
 #[cfg(test)]
@@ -53,9 +54,10 @@ pub(crate) fn should_play_now_with_facts(
             let has_destroy = immediate_effects
                 .iter()
                 .any(|effect| matches!(effect, Effect::Destroy { .. }));
-            let has_damage = immediate_effects
-                .iter()
-                .any(|effect| matches!(effect, Effect::DealDamage { .. }));
+            let has_damage = immediate_effects.iter().any(|effect| {
+                matches!(effect, Effect::DealDamage { .. })
+                    || target_player_sweep_amount(effect).is_some()
+            });
             // CR 611.2a + CR 514.2: only the spell's own resolution times it as a combat trick;
             // an enters-trigger pump on a permanent cast precombat lasts through that combat. A
             // payload beside value that lands elsewhere still earns the combat window, but

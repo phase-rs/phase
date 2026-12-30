@@ -11,6 +11,7 @@ use crate::features::DeckFeatures;
 
 use super::activation::arch_times_turn;
 use super::context::PolicyContext;
+use super::effect_classify::ability_sweeps_target_player;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use crate::deck_profile::DeckArchetype;
 #[cfg(test)]
@@ -160,7 +161,7 @@ fn score_aggressive_close(
             matches!(
                 &*a.effect,
                 engine::types::ability::Effect::DealDamage { .. }
-            )
+            ) || ability_sweeps_target_player(a)
         })
     {
         score += 0.3;

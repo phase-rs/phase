@@ -17780,7 +17780,7 @@ fn parse_attached_set_clause_body(
         };
         parse_attached_set_tail(verb, tail, ctx)?;
         let mass = attached_set_mass_effect(verb, population)?;
-        return Some(attached_set_head_clause(primary, mass, leading_multi));
+        return Some(target_head_over_mass_effect(primary, mass, leading_multi));
     }
 
     // Families A / B / C′ / D: a mass quantifier opens the clause.
@@ -17841,7 +17841,7 @@ fn parse_attached_set_clause_body(
                 return None;
             }
             let mass = attached_set_mass_effect(verb, attachment)?;
-            return Some(attached_set_head_clause(head, mass, leading_multi));
+            return Some(target_head_over_mass_effect(head, mass, leading_multi));
         }
         let effect = attached_set_mass_effect(verb, attachment)?;
         let mut clause = parsed_clause(effect);
@@ -17890,9 +17890,10 @@ fn distribute_attached_set(
     legs_carry(&bound, &prop).then_some(bound)
 }
 
-/// CR 115.1a: the `TargetOnly` head plus its mass child — one instruction, one
-/// population (CR 608.2c).
-fn attached_set_head_clause(
+/// CR 115.1: a `TargetOnly` head, which declares the only target, over the mass effect
+/// that acts on it and on a wider population — one instruction, one population
+/// (CR 608.2c).
+pub(super) fn target_head_over_mass_effect(
     head: TargetFilter,
     mass: Effect,
     multi_target: Option<MultiTargetSpec>,

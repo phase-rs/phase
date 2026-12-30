@@ -22,7 +22,8 @@ use super::activation::turn_only;
 use super::context::{collect_ability_effects, PolicyContext, PolicySweep};
 use super::effect_classify::{
     effect_is_combat_trick_payload, extract_target_filter, precombat_main_is_last_trick_window,
-    spell_resolution_effects, targets_creatures_only, CombatBinding, TimingSubject,
+    spell_resolution_effects, target_player_sweep_amount, targets_creatures_only, CombatBinding,
+    TimingSubject,
 };
 use super::registry::{
     DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy, STRONG_MAX,
@@ -52,6 +53,7 @@ impl EffectTimingPolicy {
             score += match effect {
                 Effect::Destroy { .. } => removal_score(ctx),
                 Effect::DealDamage { .. } => burn_score(ctx),
+                effect if target_player_sweep_amount(effect).is_some() => burn_score(ctx),
                 Effect::Counter {
                     countered_spell_zone,
                     ..

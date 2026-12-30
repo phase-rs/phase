@@ -30,6 +30,30 @@ use crate::cast_facts::{cast_object_for_action, collect_definition_effects, Cast
 /// preference rather than falling back to the spell's broader polarity.
 pub(crate) const PLAYER_IMPACT_PREFERENCE_BAND: f64 = 0.25;
 
+/// CR 608.2f: the amount of a `DamageAll` that also hits the player its ability targets (Flame
+/// Wave: "4 damage to target player or planeswalker and each creature that player or that
+/// planeswalker's controller controls"). That player is dealt damage as by a targeted
+/// `DealDamage`. `None` for every other sweep and for damage dealt by another object.
+pub(crate) fn target_player_sweep_amount(effect: &Effect) -> Option<&QuantityExpr> {
+    match effect {
+        Effect::DamageAll {
+            amount,
+            player_filter: Some(PlayerFilter::TargetPlayer),
+            damage_source: None,
+            ..
+        } => Some(amount),
+        _ => None,
+    }
+}
+
+/// Whether any instruction of `ability` is such a sweep ([`target_player_sweep_amount`]). It
+/// sits below a `TargetOnly` head (CR 115.1), so a reader of root effects alone misses it.
+pub(crate) fn ability_sweeps_target_player(ability: &AbilityDefinition) -> bool {
+    collect_definition_effects(ability)
+        .into_iter()
+        .any(|effect| target_player_sweep_amount(effect).is_some())
+}
+
 /// Three-valued polarity: whether an effect benefits or harms its target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EffectPolarity {
@@ -6933,6 +6957,103 @@ mod conjoined_parent_sacrifice_tests {
                 BoonTargetSide::Unknown
             );
             assert!(effect_removes_its_own_subject(effect));
+        }
+    }
+}
+
+#[cfg(test)]
+mod target_player_sweep_tests {
+    use super::*;
+    use crate::card_hints::should_play_now;
+    use crate::config::AiConfig;
+    use crate::context::AiContext;
+    use crate::policies::context::SearchDepth;
+    use crate::policies::effect_timing::EffectTimingPolicy;
+    use crate::policies::life_total_resource::LifeTotalResourcePolicy;
+    use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
+    use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::types::game_state::CastPaymentMode;
+
+    /// Flame Wave is priced as burn when cast and hinted; Pyroclasm, which hits no player, is not.
+    #[test]
+    fn flame_wave_is_priced_as_burn_and_pyroclasm_is_not() {
+        let mut scenario = GameScenario::new();
+        scenario
+            .at_phase(Phase::PreCombatMain)
+            .with_life(P1, 4)
+            .add_vanilla(P0, 4, 4);
+        scenario.add_vanilla(P1, 4, 4);
+        let flame_wave = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Flame Wave",
+                false,
+                "Flame Wave deals 4 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls.",
+            )
+            .id();
+        let pyroclasm = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Pyroclasm",
+                false,
+                "Pyroclasm deals 2 damage to each creature.",
+            )
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+
+        let amount = |spell: ObjectId| {
+            state.objects[&spell]
+                .abilities
+                .iter()
+                .flat_map(collect_definition_effects)
+                .find_map(target_player_sweep_amount)
+        };
+        assert_eq!(amount(flame_wave), Some(&QuantityExpr::Fixed { value: 4 }));
+        assert_eq!(amount(pyroclasm), None);
+
+        let config = AiConfig::default();
+        let context = AiContext::empty(&config.weights);
+        let decision = AiDecisionContext {
+            waiting_for: state.waiting_for.clone(),
+            candidates: Vec::new(),
+        };
+        let scores = |spell: ObjectId| {
+            let candidate = CandidateAction {
+                action: GameAction::CastSpell {
+                    object_id: spell,
+                    card_id: state.objects[&spell].card_id,
+                    targets: Vec::new(),
+                    payment_mode: CastPaymentMode::Auto,
+                },
+                metadata: ActionMetadata::for_actor(Some(P0), TacticalClass::Spell),
+            };
+            let ctx = PolicyContext {
+                state,
+                decision: &decision,
+                candidate: &candidate,
+                ai_player: P0,
+                config: &config,
+                context: &context,
+                cast_facts: None,
+                search_depth: SearchDepth::Root,
+            };
+            [
+                EffectTimingPolicy.score(&ctx),
+                LifeTotalResourcePolicy.score(&ctx),
+                should_play_now(state, &candidate.action, P0),
+            ]
+        };
+        let sites = [
+            "effect_timing.rs score_in_sweep",
+            "life_total_resource.rs score_aggressive_close",
+            "card_hints.rs should_play_now_with_facts",
+        ];
+        for (site, (burn, sweep)) in sites
+            .into_iter()
+            .zip(scores(flame_wave).into_iter().zip(scores(pyroclasm)))
+        {
+            assert!(burn > sweep, "{site}: Flame Wave {burn}, Pyroclasm {sweep}");
         }
     }
 }

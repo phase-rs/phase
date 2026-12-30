@@ -395,15 +395,12 @@ fn if_that_player_chooses_self_carries_label_condition() {
     );
 }
 
-/// CR 120.1 + CR 608.2c + CR 109.4: Which of You Burns Brightest? — the
-/// targeted-primary compound damage instruction parses whole: may-pay {X},
-/// then X to the chosen opponent-or-planeswalker, then X to each creature
-/// that player (or that planeswalker's controller) controls. The sweep leg is
-/// a `DamageAll` sharing the primary's amount/source over
-/// `Typed { controller: ParentTargetController }`, which reads the inherited
-/// target back branch-correctly at resolution (a player answers itself, a
-/// planeswalker answers its controller, LKI when the primary already
-/// destroyed it). Reclaims the honest gap this test previously pinned.
+/// CR 608.2f + CR 115.10a + CR 109.4: Which of You Burns Brightest? — may-pay {X}, then
+/// one event dealing X to the chosen opponent or planeswalker and to each creature that
+/// player (or that planeswalker's controller) controls. A `TargetOnly` head declares the
+/// target. The `DamageAll` under it names the target player through
+/// `PlayerFilter::TargetPlayer`, the target planeswalker through `ParentTarget`, and the
+/// creatures through `ControllerRef::ParentTargetController`.
 #[test]
 fn which_of_you_burns_brightest_parses_target_plus_sweep_damage() {
     let oracle = "When you set this scheme in motion, you may pay {X}. If you do, this scheme deals X damage to target opponent or planeswalker and each creature that player or that planeswalker's controller controls.";
@@ -428,45 +425,39 @@ fn which_of_you_burns_brightest_parses_target_plus_sweep_damage() {
         "may-pay must be {{X}}, got {cost:?}"
     );
     assert!(body.optional, "the pay must be optional");
-    let primary = body.sub_ability.as_ref().expect("damage must chain");
-    let Effect::DealDamage {
-        amount,
-        target,
-        damage_source,
-        ..
-    } = primary.effect.as_ref()
-    else {
-        panic!("primary must be DealDamage, got {:?}", primary.effect);
+    let head = body.sub_ability.as_ref().expect("damage must chain");
+    let Effect::TargetOnly { target } = head.effect.as_ref() else {
+        panic!("head must only declare the target, got {:?}", head.effect);
     };
     assert!(
         matches!(target, crate::types::ability::TargetFilter::Or { .. }),
-        "primary target must be the opponent-or-planeswalker disjunction, got {target:?}"
+        "the target must be the opponent-or-planeswalker disjunction, got {target:?}"
     );
-    let sweep = primary.sub_ability.as_ref().expect("sweep must chain");
-    let Effect::DamageAll {
-        amount: sweep_amount,
-        target: sweep_target,
-        player_filter,
-        damage_source: sweep_source,
-    } = sweep.effect.as_ref()
-    else {
-        panic!("sweep must be DamageAll, got {:?}", sweep.effect);
-    };
-    assert_eq!(sweep_amount, amount, "sweep shares the primary X");
-    assert_eq!(sweep_source, damage_source, "sweep shares the source");
-    assert_eq!(*player_filter, None, "no player scope on the sweep");
-    let crate::types::ability::TargetFilter::Typed(tf) = sweep_target else {
-        panic!("sweep must target creatures, got {sweep_target:?}");
-    };
+    let damage = head
+        .sub_ability
+        .as_ref()
+        .expect("the damage under the head");
     assert_eq!(
-        tf.type_filters,
-        crate::types::ability::TypedFilter::creature().type_filters,
-        "sweep population is creatures"
-    );
-    assert_eq!(
-        tf.controller,
-        Some(crate::types::ability::ControllerRef::ParentTargetController),
-        "sweep binds the inherited target's controller"
+        *damage.effect,
+        Effect::DamageAll {
+            amount: crate::types::ability::QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::Variable {
+                    name: "X".to_string(),
+                },
+            },
+            target: crate::types::ability::TargetFilter::Or {
+                filters: vec![
+                    crate::types::ability::TargetFilter::ParentTarget,
+                    crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::creature().controller(
+                            crate::types::ability::ControllerRef::ParentTargetController,
+                        ),
+                    ),
+                ],
+            },
+            player_filter: Some(crate::types::ability::PlayerFilter::TargetPlayer),
+            damage_source: None,
+        }
     );
 }
 

@@ -23858,13 +23858,18 @@ fn phase_out_context_union_requires_parent(effect: &Effect) -> Option<bool> {
 /// population, and their current "this candidate is not the parent" answers gate
 /// host prompts and determined-set binding.
 ///
-/// `DamageAll` is excluded on top of that gate: a `DamageAll{ParentTarget}`
-/// names a union of referents that the immediate parent's mirrored `targets`
-/// do not carry, and no class card uses it. "Damage to each of them" after a
+/// `DamageAll` is admitted only when its population is an `Or`, where `ParentTarget` is
+/// the one announced target beside a wider population (Flame Wave: "target player or
+/// planeswalker and each creature that player or that planeswalker's controller
+/// controls"). A bare `DamageAll{ParentTarget}` names a union of referents that the
+/// immediate parent's mirrored `targets` do not carry. "Damage to each of them" after a
 /// target choice parses to `DealDamage`, which reaches every chosen target.
 pub(crate) fn mass_population_concretizes_parent_legs(effect: &Effect) -> bool {
-    (mass_population_target(effect).is_some() && !matches!(effect, Effect::DamageAll { .. }))
-        || matches!(effect, Effect::EachSourceDealsDamage { .. })
+    match effect {
+        Effect::DamageAll { target, .. } => matches!(target, TargetFilter::Or { .. }),
+        Effect::EachSourceDealsDamage { .. } => true,
+        _ => mass_population_target(effect).is_some(),
+    }
 }
 
 /// True if any object-target slot of the effect references the per-iteration
@@ -90182,10 +90187,11 @@ mod attached_set_walker_tests {
         }
     }
 
-    /// P17: the concretion gate — `DestroyAll` concretizes a positive parent
-    /// leg; `DamageAll` and every non-mass effect stay byte-identical.
+    /// P17: the concretion gate — `DestroyAll` concretizes a positive parent leg. A bare
+    /// `DamageAll { ParentTarget }` and every non-mass effect stay byte-identical; a
+    /// `DamageAll` over an `Or` concretizes its parent leg.
     #[test]
-    fn p17_mass_concretion_is_gated_and_excludes_damage_all() {
+    fn p17_mass_concretion_is_gated_and_excludes_bare_damage_all() {
         let mut state = GameState::new_two_player(42);
         let host = creature(&mut state, PlayerId(0));
         let targets = vec![TargetRef::Object(host)];
@@ -90218,7 +90224,32 @@ mod attached_set_walker_tests {
         assert_eq!(
             resolved_object_filter(&state, &damage, &TargetFilter::ParentTarget),
             TargetFilter::ParentTarget,
-            "P17b: DamageAll stays byte-identical (the exclusion)"
+            "P17b: a bare DamageAll stays byte-identical (the exclusion)"
+        );
+
+        let creatures = TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::ParentTargetController),
+        );
+        let compound = TargetFilter::Or {
+            filters: vec![TargetFilter::ParentTarget, creatures.clone()],
+        };
+        let sweep = ResolvedAbility::new(
+            Effect::DamageAll {
+                amount: QuantityExpr::Fixed { value: 4 },
+                target: compound.clone(),
+                player_filter: Some(PlayerFilter::TargetPlayer),
+                damage_source: None,
+            },
+            targets.clone(),
+            ObjectId(900),
+            PlayerId(0),
+        );
+        assert_eq!(
+            resolved_object_filter(&state, &sweep, &compound),
+            TargetFilter::Or {
+                filters: vec![TargetFilter::SpecificObject { id: host }, creatures],
+            },
+            "P17d: DamageAll over an Or concretizes its parent leg"
         );
 
         let attach = ResolvedAbility::new(
@@ -90247,6 +90278,7 @@ mod attached_set_walker_tests {
 
         assert!(mass_population_concretizes_parent_legs(&destroy.effect));
         assert!(!mass_population_concretizes_parent_legs(&damage.effect));
+        assert!(mass_population_concretizes_parent_legs(&sweep.effect));
         assert!(!mass_population_concretizes_parent_legs(&attach.effect));
     }
 

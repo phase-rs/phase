@@ -1,0 +1,401 @@
+//! One damage event for a target player or planeswalker and each creature on that side.
+//!
+//! Flame Wave: "Flame Wave deals 4 damage to target player or planeswalker and each creature
+//! that player or that planeswalker's controller controls."
+//!
+//! CR 608.2f: the target and those creatures are dealt damage simultaneously, so a planeswalker
+//! that is also a creature is dealt it once (CR 120.3c + CR 120.3e). CR 115.10a: the creatures
+//! are not targets. CR 608.2b: with its only target illegal, the spell deals nothing.
+//!
+//! Revert-to-red: deal the creatures' damage in a second instruction, and Chandra Nalaar as an
+//! artifact creature is dealt 8 and dies.
+
+use crate::support::shared_card_db;
+use engine::game::ability_utils::declared_targets_in_chain;
+use engine::game::effects::search_library::is_zone_choice;
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{CastOutcome, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const P2: PlayerId = PlayerId(2);
+const FLAME_WAVE: &str = "Flame Wave deals 4 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls.";
+const BONFIRE: &str = "Bonfire of the Damned deals X damage to target player or planeswalker and each creature that player or that planeswalker's controller controls.\nMiracle {X}{R} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)";
+const BOLD_PYROMANCER: &str = "[+1]: Add {R}{R}. Chandra deals 2 damage to target player.\n[−3]: Chandra deals 3 damage to target creature or planeswalker.\n[−7]: Chandra deals 10 damage to target player and each creature and planeswalker they control.";
+const CHANDRAS_FLAME_WAVE: &str = "Chandra's Flame Wave deals 2 damage to target player and each creature that player controls. Search your library and/or graveyard for a card named Chandra, Flame's Fury, reveal it, and put it into your hand. If you search your library this way, shuffle.";
+
+fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
+    vec![ManaUnit::new(color, ObjectId(0), false, vec![]); count]
+}
+
+/// Three players in P0's precombat main phase, with `oracle` as a sorcery in P0's hand and
+/// `red` red mana to spend.
+fn setup(name: &str, cost: &str, oracle: &str, red: usize) -> (GameScenario, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, name, false, oracle)
+        .with_mana_cost(parse_mtgjson_mana_cost(cost))
+        .id();
+    scenario.with_mana_pool(P0, mana(ManaType::Red, red));
+    (scenario, spell)
+}
+
+fn flame_wave(red: usize) -> (GameScenario, ObjectId) {
+    setup("Flame Wave", "{3}{R}{R}{R}{R}", FLAME_WAVE, red)
+}
+
+fn loyalty(state: &GameState, walker: ObjectId) -> Option<u32> {
+    state.objects[&walker].loyalty(Reader::Outside)
+}
+
+/// `source` dealt exactly `expected`, all of it in one damage event.
+fn assert_one_event(outcome: &CastOutcome, source: ObjectId, expected: &[(TargetRef, u32)]) {
+    let (hits, batches): (Vec<_>, Vec<_>) = outcome
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                damage_batch_id,
+                ..
+            } if *source_id == source => Some(((target.clone(), *amount), *damage_batch_id.get())),
+            _ => None,
+        })
+        .unzip();
+    assert_eq!(hits.len(), expected.len(), "damage dealt: {hits:?}");
+    for hit in expected {
+        assert!(hits.contains(hit), "{hit:?} is missing from {hits:?}");
+    }
+    assert!(
+        batches[0].is_some() && batches.iter().all(|batch| *batch == batches[0]),
+        "one damage event, got batches {batches:?} for {hits:?}"
+    );
+}
+
+fn assert_no_damage_from(outcome: &CastOutcome, source: ObjectId) {
+    assert!(!outcome.events().iter().any(
+        |event| matches!(event, GameEvent::DamageDealt { source_id, .. } if *source_id == source)
+    ));
+}
+
+/// CR 608.2f + CR 115.10a: at a player, that player and their creatures share one event, hexproof ones included.
+#[test]
+fn player_and_their_creatures_are_dealt_one_event() {
+    let db = shared_card_db().expect("integration card fixture");
+    let (mut scenario, spell) = flame_wave(7);
+    let [own, hit, other] = [P0, P1, P2].map(|p| scenario.add_vanilla(p, 2, 5));
+    let walkers =
+        [P0, P1, P2].map(|p| scenario.add_real_card(p, "Chandra Nalaar", Zone::Battlefield, db));
+    let hexproof = scenario.add_real_card(P1, "Troll Ascetic", Zone::Battlefield, db);
+    let protected = scenario.add_real_card(P1, "Silver Knight", Zone::Battlefield, db);
+    let outcome = scenario.build().cast(spell).target_player(P1).resolve();
+
+    assert_one_event(
+        &outcome,
+        spell,
+        &[
+            (TargetRef::Player(P1), 4),
+            (TargetRef::Object(hit), 4),
+            (TargetRef::Object(hexproof), 4),
+        ],
+    );
+    outcome.assert_life_delta(P1, -4);
+    assert_eq!(outcome.damage_marked(hit), 4);
+    outcome.assert_zone(&[hexproof], Zone::Graveyard);
+    // CR 702.16e: protection from red prevents the red spell's damage.
+    outcome.assert_zone(&[protected], Zone::Battlefield);
+    assert_eq!(outcome.damage_marked(protected), 0);
+    for player in [P0, P2] {
+        outcome.assert_life_delta(player, 0);
+    }
+    for creature in [own, other] {
+        assert_eq!(outcome.damage_marked(creature), 0);
+    }
+    for walker in walkers {
+        assert_eq!(loyalty(outcome.state(), walker), Some(6));
+    }
+}
+
+/// CR 109.4: at a planeswalker, its controller's creatures are hit and its controller is not.
+#[test]
+fn planeswalker_and_its_controllers_creatures_are_dealt_one_event() {
+    let db = shared_card_db().expect("integration card fixture");
+    let (mut scenario, spell) = flame_wave(7);
+    let [own, other, hit] = [P0, P1, P2].map(|p| scenario.add_vanilla(p, 2, 5));
+    let chandra = scenario.add_real_card(P2, "Chandra Nalaar", Zone::Battlefield, db);
+    let jace = scenario.add_real_card(P2, "Jace Beleren", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let jace_loyalty = loyalty(runner.state(), jace);
+    let outcome = runner.cast(spell).target_object(chandra).resolve();
+
+    assert_one_event(
+        &outcome,
+        spell,
+        &[(TargetRef::Object(chandra), 4), (TargetRef::Object(hit), 4)],
+    );
+    assert_eq!(loyalty(outcome.state(), chandra), Some(2));
+    assert_eq!(loyalty(outcome.state(), jace), jace_loyalty);
+    assert_eq!(outcome.damage_marked(hit), 4);
+    for player in [P0, P1, P2] {
+        outcome.assert_life_delta(player, 0);
+    }
+    for creature in [own, other] {
+        assert_eq!(outcome.damage_marked(creature), 0);
+    }
+}
+
+/// CR 608.2h: the planeswalker's controller is read on resolution, so its new controller's creatures are hit.
+#[test]
+fn planeswalkers_new_controller_supplies_the_creatures() {
+    let db = shared_card_db().expect("integration card fixture");
+    let (mut scenario, spell) = flame_wave(7);
+    let [own, former, current] = [P0, P1, P2].map(|p| scenario.add_vanilla(p, 2, 5));
+    let chandra = scenario.add_real_card(P1, "Chandra Nalaar", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let mut commit = runner.cast(spell).target_object(chandra).commit();
+    let object = commit.state_mut().objects.get_mut(&chandra).unwrap();
+    object.base_controller = Some(P2);
+    object.controller = P2;
+    let outcome = commit.resolve();
+
+    assert_one_event(
+        &outcome,
+        spell,
+        &[
+            (TargetRef::Object(chandra), 4),
+            (TargetRef::Object(current), 4),
+        ],
+    );
+    assert_eq!(outcome.damage_marked(own), 0);
+    assert_eq!(outcome.damage_marked(former), 0);
+}
+
+/// CR 120.3c + CR 120.3e: a planeswalker that is also a creature is dealt 4 once: 4 loyalty lost and 4 damage marked.
+#[test]
+fn creature_planeswalker_is_dealt_damage_once() {
+    let db = shared_card_db().expect("integration card fixture");
+    let (mut scenario, spell) = flame_wave(8);
+    let coating = scenario.add_real_card(P0, "Liquimetal Coating", Zone::Battlefield, db);
+    let karn = scenario.add_real_card(P0, "Karn, Silver Golem", Zone::Battlefield, db);
+    let chandra = scenario.add_real_card(P1, "Chandra Nalaar", Zone::Battlefield, db);
+    let creature = scenario.add_vanilla(P1, 2, 5);
+    let mut runner = scenario.build();
+    runner.activate(coating, 0).target_object(chandra).resolve();
+    runner.activate(karn, 0).target_object(chandra).resolve();
+
+    // CR 205.1b: "artifact creature" keeps her planeswalker type.
+    let types = &runner.state().objects[&chandra].card_types.core_types;
+    assert!(types.contains(&CoreType::Creature) && types.contains(&CoreType::Planeswalker));
+    assert_eq!(loyalty(runner.state(), chandra), Some(6));
+
+    let outcome = runner.cast(spell).target_object(chandra).resolve();
+
+    outcome.assert_zone(&[chandra], Zone::Battlefield);
+    outcome.assert_power_toughness(chandra, 5, 5);
+    assert_eq!(loyalty(outcome.state(), chandra), Some(2));
+    assert_eq!(outcome.damage_marked(chandra), 4);
+    assert_eq!(outcome.damage_marked(creature), 4);
+    outcome.assert_life_delta(P1, 0);
+}
+
+/// CR 608.2b: Boomerang returns the target planeswalker, so Flame Wave deals nothing to its controller's creatures.
+#[test]
+fn illegal_planeswalker_target_stops_all_the_damage() {
+    let db = shared_card_db().expect("integration card fixture");
+    for leaves in [false, true] {
+        let (mut scenario, spell) = flame_wave(7);
+        let chandra = scenario.add_real_card(P1, "Chandra Nalaar", Zone::Battlefield, db);
+        let creature = scenario.add_vanilla(P1, 2, 5);
+        let boomerang = scenario.add_real_card(P1, "Boomerang", Zone::Hand, db);
+        scenario.with_mana_pool(P1, mana(ManaType::Blue, 2));
+        let mut runner = scenario.build();
+        let mut commit = runner.cast(spell).target_object(chandra).commit();
+        let outcome = if leaves {
+            commit
+                .act(GameAction::PassPriority)
+                .expect("P0 passes so P1 can respond");
+            commit.cast(boomerang).target_object(chandra).resolve()
+        } else {
+            commit.resolve()
+        };
+
+        outcome.assert_zone(&[spell], Zone::Graveyard);
+        outcome.assert_life_delta(P1, 0);
+        if leaves {
+            outcome.assert_zone(&[chandra], Zone::Hand);
+            assert_no_damage_from(&outcome, spell);
+            assert_eq!(outcome.damage_marked(creature), 0);
+        } else {
+            assert_eq!(loyalty(outcome.state(), chandra), Some(2));
+            assert_eq!(outcome.damage_marked(creature), 4);
+        }
+    }
+}
+
+/// Bonfire of the Damned ruling: preventing damage to the player does not change the damage dealt to each creature.
+#[test]
+fn preventing_the_players_damage_leaves_the_creatures_damage() {
+    let db = shared_card_db().expect("integration card fixture");
+    let (mut scenario, spell) = flame_wave(7);
+    // "If a source would deal damage to you, prevent 1 of that damage."
+    scenario.add_real_card(P1, "Urza's Armor", Zone::Battlefield, db);
+    let creatures = [5, 6].map(|toughness| scenario.add_vanilla(P1, 2, toughness));
+    let outcome = scenario.build().cast(spell).target_player(P1).resolve();
+
+    outcome.assert_life_delta(P1, -3);
+    for creature in creatures {
+        assert_eq!(outcome.damage_marked(creature), 4);
+    }
+}
+
+/// Bonfire of the Damned: the X chosen for {X}{X}{R} is dealt to the player and to each of their creatures.
+#[test]
+fn bonfire_of_the_damned_deals_its_x_to_each() {
+    let (mut scenario, spell) = setup("Bonfire of the Damned", "{X}{X}{R}", BONFIRE, 5);
+    let [own, hit, other] = [P0, P1, P2].map(|p| scenario.add_vanilla(p, 2, 5));
+    let outcome = scenario
+        .build()
+        .cast(spell)
+        .x(2)
+        .target_player(P1)
+        .resolve();
+
+    outcome.assert_life_delta(P1, -2);
+    assert_eq!(outcome.damage_marked(hit), 2);
+    assert_eq!(outcome.mana_pool_total(P0), 0);
+    for player in [P0, P2] {
+        outcome.assert_life_delta(player, 0);
+    }
+    for creature in [own, other] {
+        assert_eq!(outcome.damage_marked(creature), 0);
+    }
+}
+
+/// Chandra, Bold Pyromancer: "Chandra deals 10 damage to target player and each creature and planeswalker they control."
+#[test]
+fn bold_pyromancer_hits_the_player_their_creatures_and_their_planeswalkers() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let pyromancer = scenario
+        .add_planeswalker_from_oracle(
+            P0,
+            "Chandra, Bold Pyromancer",
+            "Chandra",
+            8,
+            BOLD_PYROMANCER,
+        )
+        .id();
+    let [own, hit, other] = [P0, P1, P2].map(|p| scenario.add_vanilla(p, 2, 11));
+    let [own_walker, hit_walker, other_walker] =
+        [P0, P1, P2].map(|p| scenario.add_real_card(p, "Chandra Nalaar", Zone::Battlefield, db));
+    let outcome = scenario
+        .build()
+        .activate(pyromancer, 2)
+        .target_player(P1)
+        .resolve();
+
+    assert_one_event(
+        &outcome,
+        pyromancer,
+        &[
+            (TargetRef::Player(P1), 10),
+            (TargetRef::Object(hit), 10),
+            (TargetRef::Object(hit_walker), 10),
+        ],
+    );
+    outcome.assert_life_delta(P1, -10);
+    assert_eq!(outcome.damage_marked(hit), 10);
+    outcome.assert_zone(&[hit_walker], Zone::Graveyard);
+    for player in [P0, P2] {
+        outcome.assert_life_delta(player, 0);
+    }
+    for creature in [own, other] {
+        assert_eq!(outcome.damage_marked(creature), 0);
+    }
+    for walker in [own_walker, other_walker] {
+        assert_eq!(loyalty(outcome.state(), walker), Some(6));
+    }
+    assert_eq!(loyalty(outcome.state(), pyromancer), Some(1));
+}
+
+/// Chandra's Flame Wave: the search after the damage still happens.
+#[test]
+fn chandras_flame_wave_deals_one_event_then_searches() {
+    let (mut scenario, spell) = setup("Chandra's Flame Wave", "{3}{R}{R}", CHANDRAS_FLAME_WAVE, 5);
+    let [own, hit, other] = [P0, P1, P2].map(|p| scenario.add_vanilla(p, 2, 5));
+    scenario.with_library_top(P0, &["Mountain", "Mountain"]);
+    let fury = scenario.add_card_to_library_top(P0, "Chandra, Flame's Fury");
+    let mut runner = scenario.build();
+    let outcome = runner.cast(spell).target_player(P1).resolve();
+
+    assert_one_event(
+        &outcome,
+        spell,
+        &[(TargetRef::Player(P1), 2), (TargetRef::Object(hit), 2)],
+    );
+    outcome.assert_life_delta(P1, -2);
+    assert_eq!(outcome.damage_marked(hit), 2);
+    for creature in [own, other] {
+        assert_eq!(outcome.damage_marked(creature), 0);
+    }
+
+    if is_zone_choice(&runner.state().waiting_for) {
+        runner
+            .act(GameAction::ChooseBranch { index: 0 })
+            .expect("search both zones");
+    }
+    let WaitingFor::SearchChoice { cards, .. } = &runner.state().waiting_for else {
+        panic!("expected the search, got {:?}", runner.state().waiting_for);
+    };
+    assert!(cards.contains(&fury));
+    runner
+        .act(GameAction::SelectCards { cards: vec![fury] })
+        .expect("find Chandra, Flame's Fury");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&fury].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+}
+
+/// CR 608.2b: with its player illegal, Chandra's Flame Wave deals no damage and searches for nothing.
+#[test]
+fn chandras_flame_wave_with_an_illegal_player_does_nothing() {
+    let db = shared_card_db().expect("integration card fixture");
+    let (mut scenario, spell) = setup("Chandra's Flame Wave", "{3}{R}{R}", CHANDRAS_FLAME_WAVE, 5);
+    let creature = scenario.add_vanilla(P1, 2, 5);
+    let fury = scenario.add_card_to_library_top(P0, "Chandra, Flame's Fury");
+    let gilded_light = scenario.add_real_card(P1, "Gilded Light", Zone::Hand, db);
+    scenario.with_mana_pool(P1, mana(ManaType::White, 2));
+    let mut runner = scenario.build();
+    let mut commit = runner.cast(spell).target_player(P1).commit();
+    let ability = commit.state().stack[0]
+        .ability()
+        .expect("the spell on the stack");
+    assert_eq!(declared_targets_in_chain(ability), [TargetRef::Player(P1)]);
+    commit
+        .act(GameAction::PassPriority)
+        .expect("P0 passes so P1 can respond");
+    let outcome = commit.cast(gilded_light).resolve();
+
+    outcome.assert_zone(&[spell, gilded_light], Zone::Graveyard);
+    assert_no_damage_from(&outcome, spell);
+    outcome.assert_life_delta(P1, 0);
+    assert_eq!(outcome.damage_marked(creature), 0);
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+    outcome.assert_zone(&[fury], Zone::Library);
+}

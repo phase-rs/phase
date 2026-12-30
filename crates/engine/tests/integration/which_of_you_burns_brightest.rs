@@ -6,13 +6,13 @@
 //!
 //! CR 601.2c + CR 603.3d: the opponent-or-planeswalker target is announced
 //! when the trigger goes on the stack, before the may-pay resolves.
-//! CR 608.2c: the sweep leg inherits that bound target and reads its
-//! controller back branch-correctly — a player answers itself, a
-//! planeswalker answers its controller (`parent_target_controller`, LKI
-//! when the primary already destroyed it).
+//! CR 608.2c: the creature population inherits that bound target and reads its
+//! controller back branch-correctly — a player answers itself, a planeswalker
+//! answers its controller (`parent_target_controller`).
+//! CR 608.2f: the target and the creatures are dealt the X in one event.
 //!
-//! Revert-to-red: drop the sweep-leg synthesis — the document gaps
-//! (scheme_face asserts). Bind the sweep to `TargetPlayer` instead of
+//! Revert-to-red: drop the fold into one `DamageAll` — the document gaps
+//! (scheme_face asserts). Bind the creatures to `TargetPlayer` instead of
 //! `ParentTargetController` — the planeswalker branch sweeps nothing (its
 //! creature survives). Drop target propagation — both sweeps fizzle.
 
@@ -254,9 +254,9 @@ fn burns_brightest_player_branch_burns_player_and_sweeps_their_creatures() {
         "single-step: the amount prompt follows the may directly"
     );
     assert_eq!(prompts.x_choices, 1, "one X choice");
-    // The primary: P1 takes 3.
+    // The target: P1 takes 3.
     assert_eq!(life_of(&runner, P1), p1_life - 3, "P1 takes the X");
-    // The sweep: P1's 2/2 takes 3 and dies; P2's board is untouched.
+    // The creatures: P1's 2/2 takes 3 and dies; P2's board is untouched.
     assert_eq!(
         zone_of(&runner, board.p1_creature),
         Zone::Graveyard,
@@ -294,13 +294,13 @@ fn burns_brightest_planeswalker_branch_burns_walker_and_sweeps_controller_creatu
         "single-step: the amount prompt follows the may directly"
     );
     assert_eq!(prompts.x_choices, 1, "one X choice");
-    // The primary: the walker loses 2 loyalty.
+    // The target: the walker loses 2 loyalty.
     assert_eq!(
         loyalty_of(&runner, board.p2_walker),
         Some(3),
         "the walker takes the X"
     );
-    // The sweep: its controller's 2/2 takes 2 and dies; P1 is untouched.
+    // The creatures: its controller's 2/2 takes 2 and dies; P1 is untouched.
     assert_eq!(
         zone_of(&runner, board.p2_creature),
         Zone::Graveyard,
