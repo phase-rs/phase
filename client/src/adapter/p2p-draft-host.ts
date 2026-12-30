@@ -7416,6 +7416,12 @@ export class P2PDraftHost {
     if (this.terminalSettlement) return this.terminalSettlement;
     const terminal: Promise<void> = this.terminateOwnedDraft().catch((error: unknown) => {
       if (this.terminalSettlement === terminal) this.terminalSettlement = null;
+      // A record another tab has taken over is not this host's to delete. Any
+      // other block, such as a guest's command cut off by this end, is no reason
+      // to stop trying.
+      if (this.classifyOwnerWriteFailure(error) === "blocked") {
+        this.terminalRetryStep = P2PDraftHost.DURABILITY_RETRY_DELAYS_MS.length;
+      }
       this.retryTerminalClear();
       throw error;
     });
@@ -7434,7 +7440,7 @@ export class P2PDraftHost {
   private retryTerminalClear(): void {
     if (!this.terminalOwner || this.terminalSettlement || this.terminalRetryTimer !== null) return;
     const delay = P2PDraftHost.DURABILITY_RETRY_DELAYS_MS[this.terminalRetryStep];
-    if (delay !== undefined && this.resultState.kind !== "blocked") {
+    if (delay !== undefined) {
       this.terminalRetryStep++;
       this.terminalRetryTimer = setTimeout(() => {
         this.terminalRetryTimer = null;

@@ -2641,6 +2641,52 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       await pod.dispose({ preserveSession: true });
     });
 
+    it.each(["leaves", "comes back"] as const)(
+      "deletes its record later when a guest %s while the pod ends and the delete fails",
+      async (guestDoes) => {
+        const key = `end-guest-${guestDoes === "leaves" ? "leaves" : "back"}`;
+        const { pod, guest, welcome } = await openPodWithGuest(key);
+        let sender = guest;
+        if (guestDoes === "comes back") {
+          guest.close();
+          await vi.waitFor(() => expect(wasmMock.set_seat_connected).toHaveBeenCalledWith(1, false));
+          await (internalHost(pod) as unknown as { mutationQueue: Promise<void> }).mutationQueue;
+          sender = new FakeDraftDataConnection();
+          roomState.guestHandlers.get("HACKS")!(sender);
+        }
+        let refusals = 2;
+        idbState.delHook = async (_key, fallback) => {
+          if (refusals-- > 0) throw new Error("delete failed");
+          await fallback();
+        };
+        // The host leaves while the engine applies the guest's command.
+        const run = wasmMock.set_seat_connected.getMockImplementation() as () => never;
+        let ended: Promise<unknown> | undefined;
+        wasmMock.set_seat_connected.mockImplementationOnce(() => {
+          ended = pod.dispose({ preserveSession: false }).then(() => "ended", (error: Error) => error.message);
+          return run();
+        });
+        const command = await encodeDraftWireMessage(guestDoes === "leaves"
+          ? { type: "draft_leave", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: welcome.draftToken }
+          : { type: "draft_reconnect", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: welcome.draftToken });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        await sender.receiveRaw(command);
+        while (!ended) await new Promise((resolve) => setImmediate(resolve));
+        expect(await ended).toBe("delete failed");
+
+        // Each try first tells a guest still seated, which takes real time.
+        for (const left of [0, -1]) {
+          await vi.advanceTimersByTimeAsync(2_000);
+          for (let turn = 0; turn < 200 && refusals > left; turn++) {
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+        }
+        expect(refusals).toBe(-1);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(storedPod(key)).toBeUndefined();
+      },
+    );
+
     it.each(["pick", "leave"] as const)(
       "acknowledges no guest %s when another draft takes the engine before it is saved",
       async (command) => {
