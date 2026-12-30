@@ -428,6 +428,7 @@ it("announces only the committed holder when hidden updates merge a newer board 
     expect(useGameStore.getState().gameState).toBe(adaFrame.state);
     expect(useGameStore.getState().lastCommittedSeq).toBe(adaFrame.seq);
     expect(useGameStore.getState().announcedEvents).toEqual([linEvent]);
+    expect(status).toHaveTextContent(/^Ada \(Seat 2\) has the initiative\.$/);
 
     const line = spoken(status, "Ada (Seat 2) has the initiative.");
     expect(Array.from(status.children)).toEqual([line]);
