@@ -34,7 +34,9 @@ use crate::types::ability::{
     PerpetualModification, PileSource, PossessionAxis, QuantityModification, RepeatContinuation,
     RuntimeHandler, SeatDirection, TurnJournalKind, VoteTally, VoteVisibility, VoterScope,
 };
-use crate::types::ability::{DamageChannel, NumberQuality, UnlessPayScaling};
+use crate::types::ability::{
+    DamageChannel, DamageKindFilter, DamageReceivedGrouping, NumberQuality, UnlessPayScaling,
+};
 use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard, ManaType};
@@ -111799,7 +111801,6 @@ fn singular_attack_head_binds_those_players_to_the_event_attackers() {
 /// by `one_or_more_players_combat_damage_trigger.rs`.
 #[test]
 fn plural_player_damage_heads_trigger_once_for_the_whole_batch() {
-    use crate::types::ability::{DamageKindFilter, DamageReceivedGrouping};
     for (text, body_is_proliferate) in [
         (
             "Whenever one or more creatures you control deal combat damage to one or more players, proliferate.",

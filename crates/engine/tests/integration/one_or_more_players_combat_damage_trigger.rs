@@ -2,7 +2,9 @@
 //! deal combat damage to one or more players" triggers once per combat damage
 //! step in which at least one creature its controller controls deals combat
 //! damage to at least one player — however many players were hit — and never on
-//! combat damage dealt only to creatures or planeswalkers.
+//! combat damage dealt only to creatures, planeswalkers or battles, nor on
+//! noncombat damage. Each firing keeps only the damage its own source filter
+//! matched (CR 608.2c).
 //!
 //! Both printed members of the class are loaded from the card database with
 //! `add_real_card`, so the parsed abilities under test are the production
@@ -22,8 +24,15 @@
 //! Every other card is a printed card from the integration fixture: Grizzly
 //! Bears, Centaur Courser, Goblin Piker and Fugitive Wizard (vanilla), Fencing
 //! Ace (double strike), Ramunap Excavator (a Cleric whose land-play permission
-//! never comes up), Jace Beleren (no ability is activated) and Island (P0's
-//! library and opening hand). The Thief's {U} is paid from a seeded mana pool.
+//! never comes up), Jace Beleren (no ability is activated), Island (P0's
+//! library and opening hand), Colossal Dreadmaw (6/6 trample), Harm's Way and
+//! the Plains that pays for it, Prodigal Pyromancer ("{T}: This creature deals 1
+//! damage to any target."), Invasion of Zendikar (a Siege with defense 3; its
+//! enters trigger never fires, as it starts on the battlefield) and Hordewing
+//! Skaab ("Whenever one or more Zombies you control deal combat damage to one
+//! or more of your opponents, you may draw cards equal to the number of
+//! opponents dealt damage this way. If you do, discard that many cards."). The
+//! Thief's {U} is paid from a seeded mana pool.
 //!
 //! Grafter's Corrupted end-step ability (draw, then optionally put a land onto
 //! the battlefield, CR 603.4) is covered by `corrupted_intervening_if.rs`.
@@ -42,8 +51,9 @@ use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::WaitingFor;
-use engine::types::identifiers::ObjectId;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -85,6 +95,90 @@ fn firings(runner: &GameRunner, source: ObjectId) -> usize {
         .iter()
         .filter(|entry| entry.source_id == source)
         .count()
+}
+
+/// The stored trigger event of every `source` firing on the stack.
+fn firing_contexts(runner: &GameRunner, source: ObjectId) -> Vec<Option<GameEvent>> {
+    runner
+        .state()
+        .stack
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility {
+                source_id,
+                trigger_event,
+                ..
+            } if *source_id == source => Some(trigger_event.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `events` record a `source` ability triggering or resolving. A
+/// driver that resolves the stack can resolve a firing before the test reads
+/// the stack, so the resolution is checked as well as the trigger.
+fn fired_in(events: &[GameEvent], source: ObjectId) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::AbilityTriggered { source_id, .. }
+                | GameEvent::EffectResolved { source_id, .. } if *source_id == source
+        )
+    })
+}
+
+/// One combat damage record: the player, its per-source amounts sorted by
+/// source, and its total.
+type CombatRecord = (PlayerId, Vec<(ObjectId, u32)>, u32);
+
+/// Every `CombatDamageDealtToPlayer` record in `events`, sorted by player.
+fn combat_records(events: &[GameEvent]) -> Vec<CombatRecord> {
+    let mut records: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id,
+                source_amounts,
+                total_damage,
+                ..
+            } => {
+                let mut amounts = source_amounts.clone();
+                amounts.sort();
+                Some((*player_id, amounts, *total_damage))
+            }
+            _ => None,
+        })
+        .collect();
+    records.sort();
+    records
+}
+
+/// The incarnations the raw combat records in `events` hold for `source`.
+fn incarnations_of(events: &[GameEvent], source: ObjectId) -> Vec<ObjectIncarnationRef> {
+    let mut found: Vec<ObjectIncarnationRef> = Vec::new();
+    for event in events {
+        if let GameEvent::CombatDamageDealtToPlayer {
+            source_incarnations,
+            ..
+        } = event
+        {
+            for incarnation in source_incarnations {
+                if incarnation.object_id == source && !found.contains(incarnation) {
+                    found.push(*incarnation);
+                }
+            }
+        }
+    }
+    assert_eq!(found.len(), 1, "one incarnation of {source:?}: {found:?}");
+    found
+}
+
+/// Make P1 the active player with priority in its precombat main phase.
+fn give_p1_the_turn(runner: &mut GameRunner) {
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
 }
 
 fn poison(runner: &GameRunner, player: PlayerId) -> u32 {
@@ -193,10 +287,20 @@ fn assert_block_rejected(runner: &mut GameRunner, blocker: ObjectId, attacker: O
 /// player (CR 510.1c + CR 702.19b) — until `source` has a firing on the stack
 /// (returns its count) or combat is over (returns 0).
 fn collect(runner: &mut GameRunner, blocks: &[(ObjectId, ObjectId)], source: ObjectId) -> usize {
+    collect_events(runner, blocks, source).0
+}
+
+/// [`collect`], also returning every event the driven actions produced.
+fn collect_events(
+    runner: &mut GameRunner,
+    blocks: &[(ObjectId, ObjectId)],
+    source: ObjectId,
+) -> (usize, Vec<GameEvent>) {
+    let mut events = Vec::new();
     for _ in 0..64 {
         let fired = firings(runner, source);
         if fired > 0 {
-            return fired;
+            return (fired, events);
         }
         match runner.state().waiting_for.clone() {
             WaitingFor::OrderTriggers { .. } => {
@@ -208,9 +312,10 @@ fn collect(runner: &mut GameRunner, blocks: &[(ObjectId, ObjectId)], source: Obj
                     .copied()
                     .filter(|(blocker, _)| runner.state().objects[blocker].controller == player)
                     .collect();
-                runner
+                let result = runner
                     .act(GameAction::DeclareBlockers { assignments })
                     .expect("declare blockers");
+                events.extend(result.events);
             }
             WaitingFor::AssignCombatDamage {
                 total_damage,
@@ -228,7 +333,7 @@ fn collect(runner: &mut GameRunner, blocks: &[(ObjectId, ObjectId)], source: Obj
                     })
                     .collect();
                 let trample_damage = if trample.is_some() { left } else { 0 };
-                runner
+                let result = runner
                     .act(GameAction::AssignCombatDamage {
                         mode: Default::default(),
                         assignments,
@@ -236,6 +341,7 @@ fn collect(runner: &mut GameRunner, blocks: &[(ObjectId, ObjectId)], source: Obj
                         controller_damage: 0,
                     })
                     .expect("assign combat damage");
+                events.extend(result.events);
             }
             WaitingFor::Priority { .. }
                 if matches!(
@@ -243,10 +349,11 @@ fn collect(runner: &mut GameRunner, blocks: &[(ObjectId, ObjectId)], source: Obj
                     Phase::EndCombat | Phase::PostCombatMain
                 ) =>
             {
-                return 0;
+                return (0, events);
             }
             WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
+                let result = runner.act(GameAction::PassPriority).expect("pass priority");
+                events.extend(result.events);
             }
             other => panic!("unexpected decision: {other:?}"),
         }
@@ -254,9 +361,9 @@ fn collect(runner: &mut GameRunner, blocks: &[(ObjectId, ObjectId)], source: Obj
     panic!("combat never finished");
 }
 
-/// Resolve the stack, proliferating onto `proliferate_pick` and discarding the
-/// first offered card at each discard prompt. Returns the number of discard
-/// prompts answered.
+/// Resolve the stack, proliferating onto `proliferate_pick`, accepting each
+/// optional effect and discarding the first offered card at each discard
+/// prompt. Returns the number of discard prompts answered.
 fn settle(runner: &mut GameRunner, proliferate_pick: &[TargetRef]) -> usize {
     let mut discards = 0;
     for _ in 0..64 {
@@ -270,6 +377,11 @@ fn settle(runner: &mut GameRunner, proliferate_pick: &[TargetRef]) -> usize {
                         targets: proliferate_pick.to_vec(),
                     })
                     .expect("proliferate choice");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept the optional effect");
             }
             WaitingFor::DiscardChoice { cards, count, .. } => {
                 discards += 1;
@@ -418,12 +530,7 @@ fn grafter_ignores_its_controllers_blocks_and_the_opponents_hits() {
         let courser = add(&mut scenario, P0, "Centaur Courser");
         let attacker = add(&mut scenario, P1, GRIZZLY_BEARS);
         let mut runner = scenario.build();
-        {
-            let state = runner.state_mut();
-            state.active_player = P1;
-            state.priority_player = P1;
-            state.waiting_for = WaitingFor::Priority { player: P1 };
-        }
+        give_p1_the_turn(&mut runner);
         let p0_life = runner.life(P0);
 
         declare(&mut runner, &[(attacker, AttackTarget::Player(P0))]);
@@ -631,4 +738,195 @@ fn destined_thief_draws_three_with_a_full_party() {
     assert_eq!(library(&runner), LIBRARY_SIZE - 3);
     assert_eq!(hand(&runner), hand_before + 3);
     assert_eq!(graveyard(&runner), graveyard_before);
+}
+
+/// F1. CR 510.2 + CR 614.9 + CR 603.2c + CR 608.2c: P1 attacks with Colossal
+/// Dreadmaw (6/6 trample) and P0 blocks with Contaminant Grafter. P1 casts
+/// Harm's Way, choosing Grafter as the source and P0 as the new recipient. P1
+/// may split Dreadmaw's damage as it likes (CR 702.19b); the driver assigns
+/// lethal 5 to Grafter and 1 to P0. Harm's Way redirects two of Grafter's five
+/// damage to P0, and that damage is still combat damage dealt by Grafter. The
+/// step's record for P0 therefore holds both sources, 3 damage in all. Grafter
+/// fires once, before state-based actions destroy it, and its firing keeps only
+/// the damage its "creatures you control" filter matched: Grafter's 2.
+#[test]
+fn grafter_firing_keeps_only_its_own_redirected_damage() {
+    let mut scenario = board(2);
+    let grafter = add(&mut scenario, P0, CONTAMINANT_GRAFTER);
+    let dreadmaw = add(&mut scenario, P1, "Colossal Dreadmaw");
+    add(&mut scenario, P1, "Plains");
+    let harms_way = scenario.add_real_card(P1, "Harm's Way", Zone::Hand, db());
+    let mut runner = scenario.build();
+    give_p1_the_turn(&mut runner);
+    let p0_life = runner.life(P0);
+
+    declare(&mut runner, &[(dreadmaw, AttackTarget::Player(P0))]);
+    reach_blocks(&mut runner);
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![(grafter, dreadmaw)],
+        })
+        .expect("Grafter blocks Dreadmaw");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    let cast = runner.cast(harms_way).target_player(P0).resolve();
+    assert!(matches!(
+        cast.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player, options, .. }
+            if *player == P1 && options.contains(&grafter)
+    ));
+    runner
+        .act(GameAction::ChooseDamageSource { source: grafter })
+        .expect("choose Grafter as the source");
+    assert_eq!(runner.state().objects[&harms_way].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+
+    let (fired, events) = collect_events(&mut runner, &[], grafter);
+    assert_eq!(fired, 1);
+    let mut both = vec![(grafter, 2), (dreadmaw, 1)];
+    both.sort();
+    assert_eq!(combat_records(&events), vec![(P0, both, 3)], "raw record");
+    assert_eq!(runner.life(P0), p0_life - 3);
+    assert_eq!(
+        runner.state().objects[&dreadmaw].damage_marked(Reader::Outside),
+        3
+    );
+    assert_eq!(runner.state().objects[&grafter].zone, Zone::Graveyard);
+
+    let contexts = firing_contexts(&runner, grafter);
+    let [Some(GameEvent::CombatDamageDealtToPlayer {
+        player_id,
+        source_amounts,
+        total_damage,
+        source_incarnations,
+    })] = contexts.as_slice()
+    else {
+        panic!("one Grafter firing carrying a combat record: {contexts:?}");
+    };
+    assert_eq!(*player_id, P0);
+    assert_eq!(source_amounts, &vec![(grafter, 2)]);
+    assert_eq!(*total_damage, 2);
+    assert!(
+        !source_incarnations.is_empty()
+            && source_incarnations
+                .iter()
+                .all(|source| source.object_id == grafter),
+        "{source_incarnations:?}"
+    );
+}
+
+/// F2(a). CR 120.2b: Prodigal Pyromancer's "{T}: This creature deals 1 damage
+/// to any target" is damage dealt by an ability, not combat damage. P1 loses
+/// the life (CR 120.3a), and Grafter does not trigger, although the Pyromancer
+/// is a creature P0 controls and P1 is a player.
+#[test]
+fn grafter_ignores_noncombat_damage_to_a_player() {
+    let mut scenario = board(2);
+    let grafter = add(&mut scenario, P0, CONTAMINANT_GRAFTER);
+    let pyromancer = add(&mut scenario, P0, "Prodigal Pyromancer");
+    let mut runner = scenario.build();
+    let p1_life = runner.life(P1);
+
+    let outcome = runner.activate(pyromancer, 0).target_player(P1).resolve();
+    assert!(!fired_in(outcome.events(), grafter), "no Grafter firing");
+    assert!(outcome.events().iter().any(|event| matches!(
+        event,
+        GameEvent::DamageDealt {
+            source_id,
+            target: TargetRef::Player(player),
+            amount: 1,
+            is_combat: false,
+            ..
+        } if *source_id == pyromancer && *player == P1
+    )));
+    assert!(runner.state().objects[&pyromancer].tapped, "{{T}} was paid");
+    assert_eq!(runner.life(P1), p1_life - 1);
+    assert_eq!(firings(&runner, grafter), 0);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P0
+    ));
+}
+
+/// F2(b). CR 120.1 + CR 120.3h: a battle is not a player. Grizzly Bears
+/// attacks P0's Invasion of Zendikar, which P1 protects (CR 310.9b), and its
+/// combat damage removes two of the three defense counters. Grafter does not
+/// trigger.
+#[test]
+fn grafter_ignores_combat_damage_dealt_only_to_a_battle() {
+    let mut scenario = board(2);
+    let grafter = add(&mut scenario, P0, CONTAMINANT_GRAFTER);
+    let bears = add(&mut scenario, P0, GRIZZLY_BEARS);
+    let siege = add(&mut scenario, P0, "Invasion of Zendikar");
+    let mut runner = scenario.build();
+    let defense = counters(&runner, siege, CounterType::Defense);
+    assert_eq!(defense, 3, "printed defense");
+    let (p0_life, p1_life) = (runner.life(P0), runner.life(P1));
+
+    declare(&mut runner, &[(bears, AttackTarget::Battle(siege))]);
+    // CR 310.11 + CR 310.12a: a Siege with no protector gets one as a
+    // state-based action, chosen from among its controller's opponents: P1.
+    assert_eq!(runner.state().objects[&siege].protector(), Some(P1));
+    let (fired, events) = collect_events(&mut runner, &[], grafter);
+    assert_eq!(fired, 0);
+    assert!(!fired_in(&events, grafter), "no Grafter firing");
+    assert!(
+        combat_records(&events).is_empty(),
+        "no player was dealt damage"
+    );
+    assert_eq!(counters(&runner, siege, CounterType::Defense), defense - 2);
+    assert_eq!(runner.life(P0), p0_life);
+    assert_eq!(runner.life(P1), p1_life);
+    assert!(runner.state().stack.is_empty());
+}
+
+/// F1, second card. CR 603.2c + CR 608.2c: Hordewing Skaab reads the firing's
+/// records ("draw cards equal to the number of opponents dealt damage this
+/// way"). Hordewing Skaab and Grizzly Bears both hit P1, and another Grizzly
+/// Bears hits P2. Only P1 was dealt damage by a Zombie, so the firing keeps
+/// P1's record narrowed to Hordewing Skaab's 3 damage, and P0 draws one card
+/// and then discards one.
+#[test]
+fn hordewing_skaab_firing_keeps_only_zombie_damage() {
+    let mut scenario = board(3);
+    let skaab = add(&mut scenario, P0, "Hordewing Skaab");
+    let bears_p1 = add(&mut scenario, P0, GRIZZLY_BEARS);
+    let bears_p2 = add(&mut scenario, P0, GRIZZLY_BEARS);
+    let mut runner = scenario.build();
+    let (hand_before, graveyard_before) = (hand(&runner), graveyard(&runner));
+
+    declare(
+        &mut runner,
+        &[
+            (skaab, AttackTarget::Player(P1)),
+            (bears_p1, AttackTarget::Player(P1)),
+            (bears_p2, AttackTarget::Player(P2)),
+        ],
+    );
+    let (fired, events) = collect_events(&mut runner, &[], skaab);
+    assert_eq!(fired, 1);
+    let mut p1_sources = vec![(skaab, 3), (bears_p1, 2)];
+    p1_sources.sort();
+    assert_eq!(
+        combat_records(&events),
+        vec![(P1, p1_sources, 5), (P2, vec![(bears_p2, 2)], 2)],
+        "raw records"
+    );
+    assert_eq!(
+        firing_contexts(&runner, skaab),
+        vec![Some(GameEvent::CombatDamageDealtToPlayer {
+            player_id: P1,
+            source_amounts: vec![(skaab, 3)],
+            total_damage: 3,
+            source_incarnations: incarnations_of(&events, skaab),
+        })]
+    );
+
+    assert_eq!(settle(&mut runner, &[]), 1, "one discard");
+    assert_eq!(library(&runner), LIBRARY_SIZE - 1, "one opponent counted");
+    assert_eq!(hand(&runner), hand_before);
+    assert_eq!(graveyard(&runner), graveyard_before + 1);
 }
