@@ -5997,6 +5997,30 @@ fn play_from_exile_permission_source_with_index(
         })
 }
 
+/// CR 709.3a + CR 601.3e + CR 702.127a: a permission to cast evaluates only the
+/// half being cast, never the card types of both halves that a split card has
+/// off the stack (CR 709.4c). Until a half is elected, `matches` reads the card
+/// as its showing half; a face election or resolution offer projects the other
+/// half itself. Filters that aren't a permission to cast don't come here.
+pub(crate) fn matches_as_cast_half(
+    state: &GameState,
+    object_id: ObjectId,
+    matches: impl FnOnce(&GameState) -> bool,
+) -> bool {
+    let has_both_halves_types = state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| matches!(obj.effective_core_types(), std::borrow::Cow::Owned(_)));
+    if !has_both_halves_types {
+        return matches(state);
+    }
+    let mut showing_half = Box::new(state.clone());
+    if let Some(obj) = showing_half.objects.get_mut(&object_id) {
+        obj.cast_face_committed = true;
+    }
+    matches(&showing_half)
+}
+
 /// CR 601.2a: Validate one exact object-attached exile-play permission without
 /// consulting sibling vector order. Discovery callers scan indices; an
 /// announced cast calls this directly for its already-elected authority.
@@ -6013,7 +6037,9 @@ fn play_from_exile_permission_source_at_index(
     // filter, evaluated without source/controller context.
     if let Some(filter) = card_filter {
         let ctx = crate::game::filter::FilterContext::neutral();
-        if !crate::game::filter::matches_target_filter(state, obj.id, filter, &ctx) {
+        if !matches_as_cast_half(state, obj.id, |view| {
+            crate::game::filter::matches_target_filter(view, obj.id, filter, &ctx)
+        }) {
             return None;
         }
     }
@@ -6472,7 +6498,9 @@ pub(crate) fn single_use_play_from_exile_group(
             }
             if let Some(filter) = card_filter {
                 let ctx = crate::game::filter::FilterContext::neutral();
-                if !crate::game::filter::matches_target_filter(state, obj.id, filter, &ctx) {
+                if !matches_as_cast_half(state, obj.id, |view| {
+                    crate::game::filter::matches_target_filter(view, obj.id, filter, &ctx)
+                }) {
                     return None;
                 }
             }
@@ -6990,13 +7018,15 @@ impl GraveyardPermissionSource<'_> {
         // died under an opponent's control is the THIEF -- excluding the card
         // from its own owner's permission. `matches_target_filter_for_zone` is
         // the single authority for that substitution.
-        super::filter::matches_target_filter_for_zone(
-            state,
-            obj_id,
-            Zone::Graveyard,
-            self.filter,
-            &ctx,
-        )
+        matches_as_cast_half(state, obj_id, |view| {
+            super::filter::matches_target_filter_for_zone(
+                view,
+                obj_id,
+                Zone::Graveyard,
+                self.filter,
+                &ctx,
+            )
+        })
     }
 
     /// CR 118.9b: can a cast made by `method` (`None` = the printed cost; else
@@ -7453,7 +7483,9 @@ fn exile_objects_castable_by_permission(
             if !exile_object_can_enter_cast_path(obj) {
                 continue;
             }
-            if super::filter::matches_target_filter(state, exiled_id, source.filter, &ctx) {
+            if matches_as_cast_half(state, exiled_id, |view| {
+                super::filter::matches_target_filter(view, exiled_id, source.filter, &ctx)
+            }) {
                 results.push((exiled_id, source.source_id, source.frequency));
             }
         }
@@ -7563,7 +7595,9 @@ fn exile_cast_permission_source_matching(
     exile_permission_grants(state, player, exiled_id).find_map(|source| {
         let ctx =
             super::filter::FilterContext::from_source_with_controller(source.source_id, player);
-        if !super::filter::matches_target_filter(state, exiled_id, source.filter, &ctx) {
+        if !matches_as_cast_half(state, exiled_id, |view| {
+            super::filter::matches_target_filter(view, exiled_id, source.filter, &ctx)
+        }) {
             return None;
         }
         if !source_ok(&source) {
@@ -7609,7 +7643,9 @@ fn exile_cast_permission_source_full(
         }
         let ctx =
             super::filter::FilterContext::from_source_with_controller(source.source_id, player);
-        super::filter::matches_target_filter(state, exiled_id, source.filter, &ctx)
+        matches_as_cast_half(state, exiled_id, |view| {
+            super::filter::matches_target_filter(view, exiled_id, source.filter, &ctx)
+        })
     })
 }
 
@@ -8780,9 +8816,9 @@ impl TopOfLibraryGrant<'_> {
             Some(face) => {
                 super::filter::matches_target_filter_on_object(state, face, self.affected, &ctx)
             }
-            None => {
-                super::filter::matches_target_filter(state, self.object_id, self.affected, &ctx)
-            }
+            None => matches_as_cast_half(state, self.object_id, |view| {
+                super::filter::matches_target_filter(view, self.object_id, self.affected, &ctx)
+            }),
         }
     }
 
@@ -9679,12 +9715,10 @@ fn cast_free_permission_from_source(
             return None;
         }
         let filter = s.affected.as_ref()?;
-        if super::filter::matches_target_filter(
-            state,
-            obj.id,
-            filter,
-            &super::filter::FilterContext::from_source_with_controller(source_id, player),
-        ) {
+        let ctx = super::filter::FilterContext::from_source_with_controller(source_id, player);
+        if matches_as_cast_half(state, obj.id, |view| {
+            super::filter::matches_target_filter(view, obj.id, filter, &ctx)
+        }) {
             Some(frequency)
         } else {
             None
@@ -9756,12 +9790,11 @@ fn transient_cast_free_permission(
             if !cast_free_origin_admits_object(state, player, obj, *origin) {
                 continue;
             }
-            if super::filter::matches_target_filter(
-                state,
-                obj.id,
-                &tce.affected,
-                &super::filter::FilterContext::from_source_with_controller(tce.source_id, player),
-            ) {
+            let ctx =
+                super::filter::FilterContext::from_source_with_controller(tce.source_id, player);
+            if matches_as_cast_half(state, obj.id, |view| {
+                super::filter::matches_target_filter(view, obj.id, &tce.affected, &ctx)
+            }) {
                 return Some((tce.source_id, *frequency));
             }
         }
@@ -27750,7 +27783,9 @@ pub fn hand_cast_free_candidates_with_probe(
                 continue;
             }
             let ctx = super::filter::FilterContext::from_source_with_controller(*src_id, player);
-            if !super::filter::matches_target_filter(state, hand_id, filter, &ctx) {
+            if !matches_as_cast_half(state, hand_id, |view| {
+                super::filter::matches_target_filter(view, hand_id, filter, &ctx)
+            }) {
                 continue;
             }
             if can_cast_for_free_now_with_probe(state, player, hand_id, *src_id, *frequency, probe)

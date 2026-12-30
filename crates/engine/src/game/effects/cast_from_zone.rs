@@ -426,15 +426,17 @@ fn compute_hand_pick_eligible(
                 .printed_face_count()
                     != 0;
             }
-            crate::game::filter::matches_target_filter(state, *id, target_filter, &ctx)
-                && state.objects.get(id).is_some_and(|object| {
-                    crate::game::casting::cast_permission_constraint_allows_cast(
-                        state,
-                        object,
-                        &constraint,
-                        None,
-                    )
-                })
+            // CR 709.3a + CR 601.3e: this pick is what may then be cast.
+            crate::game::casting::matches_as_cast_half(state, *id, |view| {
+                crate::game::filter::matches_target_filter(view, *id, target_filter, &ctx)
+            }) && state.objects.get(id).is_some_and(|object| {
+                crate::game::casting::cast_permission_constraint_allows_cast(
+                    state,
+                    object,
+                    &constraint,
+                    None,
+                )
+            })
         })
         .collect()
 }

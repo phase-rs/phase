@@ -307,3 +307,130 @@ fn resolved_split_spell_arrives_in_the_graveyard_as_both_types() {
     assert_eq!(runner.state().objects[&commit].zone, Zone::Graveyard);
     assert_eq!(runner.state().players[0].life, life + 1);
 }
+
+/// Whether `card`, alone in `zone`, is castable under `permission` with mana
+/// for it floating in a main phase.
+fn castable_under(permission: &str, card: &str, zone: Zone) -> Option<bool> {
+    let db = load_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(P0, "Permission Source", 1, 1, permission);
+    let card = scenario.add_real_card(P0, card, zone, db);
+    if zone == Zone::Library {
+        // The mana is for the printed cost a library permission still charges.
+        scenario.with_mana_pool(
+            P0,
+            mana(&[
+                (1, ManaType::Green),
+                (1, ManaType::Blue),
+                (3, ManaType::Colorless),
+            ]),
+        );
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    Some(engine::game::casting::can_cast_object_now(
+        runner.state(),
+        P0,
+        card,
+    ))
+}
+
+/// CR 709.3a + CR 601.3e + CR 702.127a: outside a graveyard only the front half
+/// of an aftermath card can be cast, so a permission for the other half's card
+/// type doesn't admit it. Spring // Mind is sorcery // instant and Commit //
+/// Memory is instant // sorcery.
+///
+/// Synthetic permissions: no printed card lets you cast only instants or only
+/// sorceries from the top of your library. Nearest printed card: Melek, Izzet
+/// Paragon ("You may cast instant and sorcery spells from the top of your
+/// library.").
+#[test]
+fn library_permission_judges_an_aftermath_card_by_its_front_half() {
+    const INSTANTS: &str = "You may cast instant spells from the top of your library.";
+    const SORCERIES: &str = "You may cast sorcery spells from the top of your library.";
+
+    for (card, admits, refuses) in [
+        ("Spring", SORCERIES, INSTANTS),
+        ("Commit", INSTANTS, SORCERIES),
+    ] {
+        let (Some(admitted), Some(refused)) = (
+            castable_under(admits, card, Zone::Library),
+            castable_under(refuses, card, Zone::Library),
+        ) else {
+            return;
+        };
+        // Commit needs a target to be cast, which the permission source is.
+        assert!(admitted, "reach: {card} is castable under `{admits}`");
+        assert!(!refused, "{card} must not be castable under `{refuses}`");
+    }
+}
+
+/// CR 709.3a + CR 601.3e: the same rule for a permission to cast from hand
+/// without paying. No mana is floating, so only the permission can cast it.
+///
+/// Synthetic permissions: nearest printed card: Omniscience ("You may cast
+/// spells from your hand without paying their mana costs.").
+#[test]
+fn free_hand_permission_judges_an_aftermath_card_by_its_front_half() {
+    const INSTANTS: &str =
+        "You may cast instant spells from your hand without paying their mana costs.";
+    const SORCERIES: &str =
+        "You may cast sorcery spells from your hand without paying their mana costs.";
+
+    let (Some(admitted), Some(refused)) = (
+        castable_under(SORCERIES, "Spring", Zone::Hand),
+        castable_under(INSTANTS, "Spring", Zone::Hand),
+    ) else {
+        return;
+    };
+    assert!(admitted, "reach: Spring is a sorcery");
+    assert!(!refused, "Spring is not an instant spell");
+}
+
+/// CR 709.4b + CR 105.2: Sunbird Effigy counts both colors of a Fire // Ice
+/// used to craft it.
+#[test]
+fn sunbird_effigy_counts_both_colors_of_a_split_card_used_to_craft_it() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let standard = scenario.add_real_card(P0, "Sunbird Standard", Zone::Battlefield, db);
+    let fire_ice = scenario.add_real_card(P0, "Fire", Zone::Graveyard, db);
+    scenario.with_mana_pool(P0, mana(&[(5, ManaType::Colorless)]));
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let craft = runner.state().objects[&standard]
+        .abilities
+        .iter()
+        .position(|ability| format!("{ability:?}").contains("ExileMaterials"))
+        .expect("Sunbird Standard has its craft ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: standard,
+            ability_index: craft,
+            payment_mode: Default::default(),
+        })
+        .expect("activate craft");
+    // Fire // Ice is the only material, so the choice may be made for us.
+    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![fire_ice],
+            })
+            .expect("exile Fire // Ice as the material");
+    }
+    runner.advance_until_stack_empty();
+    evaluate_layers(runner.state_mut());
+
+    assert_eq!(runner.state().objects[&fire_ice].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&standard].name, "Sunbird Effigy");
+    assert_eq!(
+        pt(&runner, standard),
+        (Some(2), Some(2)),
+        "red and blue are both among the exiled cards"
+    );
+}
