@@ -3413,6 +3413,16 @@ impl KeywordAction {
         }
     }
 
+    /// CR 113.7: the permanent whose keyword ability was activated, as pinned then.
+    pub fn source(&self) -> ObjectIncarnationRef {
+        match self {
+            KeywordAction::Equip { equipment, .. } => *equipment,
+            KeywordAction::Crew { source, .. }
+            | KeywordAction::Saddle { source, .. }
+            | KeywordAction::Station { source, .. } => *source,
+        }
+    }
+
     /// CR 115.1e + CR 601.2c + CR 400.7: the targets this keyword action
     /// declared, each with the incarnation pinned when it was chosen. The
     /// payload is the entry's only record of them: a keyword action carries

@@ -4908,7 +4908,14 @@ fn add_stack_abilities(
         if targeting.excludes(entry.id) {
             continue;
         }
-        if stack_ability_matches_filter(state, entry, filter, source_controller, source_id) {
+        if stack_ability_matches_filter(
+            state,
+            entry,
+            filter,
+            source_controller,
+            source_id,
+            target_ctx,
+        ) {
             targets.push(TargetRef::Object(entry.id));
         }
     }
@@ -4969,7 +4976,14 @@ fn stack_entry_matches_filter_with_context(
         | StackEntryKind::TriggeredAbility { .. }
         | StackEntryKind::KeywordAction { .. } => {
             filter_targets_stack_abilities(filter)
-                && stack_ability_matches_filter(state, entry, filter, source_controller, source_id)
+                && stack_ability_matches_filter(
+                    state,
+                    entry,
+                    filter,
+                    source_controller,
+                    source_id,
+                    target_ctx,
+                )
         }
         // CR 112.1 + CR 113.3b: combat damage on the stack is neither a spell
         // nor an ability, so no filter can name it — not as a target and not as
@@ -4988,6 +5002,7 @@ fn stack_ability_matches_filter(
     filter: &TargetFilter,
     source_controller: PlayerId,
     source_id: ObjectId,
+    target_ctx: &super::filter::FilterContext,
 ) -> bool {
     match filter {
         TargetFilter::StackAbility {
@@ -5065,18 +5080,41 @@ fn stack_ability_matches_filter(
                     filter,
                     true,
                 ),
+                // CR 109.2c + CR 113.7: "from an artifact source".
+                FilterProp::AbilitySource { filter } => {
+                    super::filter::stack_ability_source_matches(state, entry, filter, target_ctx)
+                }
                 _ => true,
             })
         }
         TargetFilter::And { filters } => filters.iter().all(|filter| {
-            stack_ability_matches_filter(state, entry, filter, source_controller, source_id)
+            stack_ability_matches_filter(
+                state,
+                entry,
+                filter,
+                source_controller,
+                source_id,
+                target_ctx,
+            )
         }),
         TargetFilter::Or { filters } => filters.iter().any(|filter| {
-            stack_ability_matches_filter(state, entry, filter, source_controller, source_id)
+            stack_ability_matches_filter(
+                state,
+                entry,
+                filter,
+                source_controller,
+                source_id,
+                target_ctx,
+            )
         }),
-        TargetFilter::Not { filter } => {
-            !stack_ability_matches_filter(state, entry, filter, source_controller, source_id)
-        }
+        TargetFilter::Not { filter } => !stack_ability_matches_filter(
+            state,
+            entry,
+            filter,
+            source_controller,
+            source_id,
+            target_ctx,
+        ),
         TargetFilter::Any => true,
         _ => false,
     }
@@ -6539,15 +6577,24 @@ mod tests {
             tag: None,
             kind: None,
         };
+        let ctx =
+            crate::game::filter::FilterContext::from_source_with_controller(ObjectId(0), other);
 
         // The snapshot naming this entry's controller matches...
         assert!(
-            stack_ability_matches_filter(&state, &entry, &filter(controller), other, ObjectId(0)),
+            stack_ability_matches_filter(
+                &state,
+                &entry,
+                &filter(controller),
+                other,
+                ObjectId(0),
+                &ctx
+            ),
             "a snapshot naming the entry's controller matches"
         );
         // ...and one naming anybody else does not.
         assert!(
-            !stack_ability_matches_filter(&state, &entry, &filter(other), other, ObjectId(0)),
+            !stack_ability_matches_filter(&state, &entry, &filter(other), other, ObjectId(0), &ctx),
             "a snapshot naming a different player does not match"
         );
         // Reach guard: the pre-existing scopes are unaffected. The entry is
@@ -6564,6 +6611,7 @@ mod tests {
                 },
                 other,
                 ObjectId(0),
+                &ctx,
             ),
             "the Opponent scope still matches"
         );

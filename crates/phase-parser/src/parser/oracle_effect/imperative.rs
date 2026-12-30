@@ -10417,9 +10417,8 @@ pub(super) fn parse_utility_imperative_ast(
 /// "you control" nor end-of-phrase, so a phrase this combinator cannot fully
 /// model (e.g. "you don't control", or a spell+ability disjunction such as
 /// Return the Favor's) falls through to `parse_stack_object_target` rather than
-/// silently widening to an unscoped `StackAbility`. Source restrictions
-/// ("… from an artifact source") remain in the returned remainder,
-/// byte-identical to pre-delegation behavior.
+/// silently widening to an unscoped `StackAbility`. A source restriction
+/// ("… from an artifact source") also falls through: the shared grammar owns it.
 fn parse_copy_stack_ability_target(input: &str) -> Option<(TargetFilter, &str)> {
     let (input, _) = opt(tag::<_, _, OracleError<'_>>("target "))
         .parse(input)
@@ -10427,6 +10426,9 @@ fn parse_copy_stack_ability_target(input: &str) -> Option<(TargetFilter, &str)> 
     let (input, kind) = nom_target::parse_ability_kind(input).ok()?;
     let (input, _) = nom::character::complete::multispace0::<_, OracleError<'_>>(input).ok()?;
     if let Ok((rem, _)) = tag::<_, _, OracleError<'_>>("you control").parse(input) {
+        if nom_target::parse_ability_source_qualifier(rem).is_ok() {
+            return None;
+        }
         return Some((
             TargetFilter::StackAbility {
                 controller: Some(ControllerRef::You),
@@ -33738,24 +33740,73 @@ mod tests {
         }
     }
 
-    /// The source restriction stays in the remainder, byte-identical to
-    /// pre-delegation behavior — delegating the kind axis must not change which
-    /// bytes the combinator consumes.
+    /// CR 113.7: a source restriction is not this combinator's to keep or drop.
+    /// It falls through, and the whole target comes from the shared grammar.
     #[test]
-    fn copy_stack_ability_target_remainder_survives_source_restriction() {
-        let (filter, rem) = parse_copy_stack_ability_target(
+    fn copy_stack_ability_target_defers_source_restriction() {
+        assert!(parse_copy_stack_ability_target(
             "target activated or triggered ability you control from an artifact source",
         )
-        .expect("source-restricted phrase should still parse its prefix");
-        assert_eq!(rem, " from an artifact source");
+        .is_none());
+
+        // Tawnos, Urza's Apprentice.
+        let def = super::super::parse_effect_chain(
+            "Copy target activated or triggered ability you control from an artifact source. You may choose new targets for the copy.",
+            AbilityKind::Activated,
+        );
+        let Effect::CopySpell {
+            target, retarget, ..
+        } = def.effect.as_ref()
+        else {
+            panic!("expected CopySpell, got {:?}", def.effect);
+        };
         assert_eq!(
-            filter,
-            TargetFilter::StackAbility {
-                controller: Some(ControllerRef::You),
-                tag: None,
-                kind: None,
+            *target,
+            TargetFilter::And {
+                filters: vec![
+                    TargetFilter::StackAbility {
+                        controller: None,
+                        tag: None,
+                        kind: None,
+                    },
+                    TargetFilter::Typed(TypedFilter {
+                        type_filters: vec![],
+                        controller: Some(ControllerRef::You),
+                        properties: vec![FilterProp::AbilitySource {
+                            filter: Box::new(TargetFilter::Typed(TypedFilter::new(
+                                TypeFilter::Artifact,
+                            ))),
+                        }],
+                    }),
+                ],
             }
         );
+        assert_eq!(*retarget, CopyRetargetPermission::MayChooseNewTargets);
+    }
+
+    /// CR 118.12: Ayesha Tanaka keeps both the source restriction and the
+    /// "unless that ability's controller pays {W}" payment.
+    #[test]
+    fn counter_ability_from_source_keeps_unless_payment() {
+        let def = super::super::parse_effect_chain(
+            "Counter target activated ability from an artifact source unless that ability's controller pays {W}.",
+            AbilityKind::Activated,
+        );
+        let Effect::Counter { target, .. } = def.effect.as_ref() else {
+            panic!("expected Counter, got {:?}", def.effect);
+        };
+        assert!(crate::types::ability::filter_contains_filter_prop(
+            target,
+            &|prop| matches!(prop, FilterProp::AbilitySource { .. })
+        ));
+        assert!(matches!(
+            def.unless_pay.as_ref().map(|unless| &unless.cost),
+            Some(AbilityCost::Mana { cost })
+                if *cost == crate::types::mana::ManaCost::Cost {
+                    shards: vec![crate::types::mana::ManaCostShard::White],
+                    generic: 0,
+                }
+        ));
     }
 
     /// Return the Favor must NOT be hijacked by the widened copy combinator —

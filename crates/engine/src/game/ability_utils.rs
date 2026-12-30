@@ -7949,8 +7949,8 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         // Every remaining prop enumerated explicitly (no `_ =>`): none carries a
         // `QuantityExpr` threshold. Props that box a nested `TargetFilter`
         // (`CanEnchant`, `DifferentNameFrom`, `DistinctFrom`, `SharesQuality`,
-        // `Targets`, `TargetsOnly`, `ControllerMatches`) are handled by the
-        // OUTER `filter_contains` traversal, which independently visits every
+        // `Targets`, `TargetsOnly`, `AbilitySource`, `ControllerMatches`) are
+        // handled by the OUTER `filter_contains` traversal, which independently visits every
         // nested `TargetFilter` and re-invokes the leaf closure there — this
         // classifier only answers for props attached directly to the `Typed`
         // node it is called on.
@@ -8047,6 +8047,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -8335,8 +8336,8 @@ fn target_filter_needs_ability_context(filter: &TargetFilter) -> bool {
 /// nesting variant cannot be silently classified as a leaf. A hand-rolled
 /// `Typed` / `And` / `Or` / `Not` walk with a `_ => false` tail would miss the
 /// prop under `TrackedSetFiltered`, `ChosenDamageSource`, `PlayerMatching {
-/// ControlsCount { filter } }`, or any of the six `TargetFilter`-boxing props
-/// (`Targets`, `TargetsOnly`, `SharesQuality`, `DistinctFrom`,
+/// ControlsCount { filter } }`, or any of the `TargetFilter`-boxing props
+/// (`Targets`, `TargetsOnly`, `AbilitySource`, `SharesQuality`, `DistinctFrom`,
 /// `DifferentNameFrom`, `CanEnchant`) — each of which would keep the bare
 /// `find_legal_targets` door and reproduce the CR 603.3d removal above.
 ///
@@ -8417,6 +8418,7 @@ fn filter_prop_contains_chosen_x_ref(prop: &FilterProp) -> bool {
         FilterProp::CanEnchant { target } => target_filter_contains_chosen_x_ref(target),
         FilterProp::DifferentNameFrom { filter }
         | FilterProp::TargetsOnly { filter }
+        | FilterProp::AbilitySource { filter }
         | FilterProp::Targets { filter } => target_filter_contains_chosen_x_ref(filter),
         FilterProp::SharesQuality { reference, .. } => reference
             .as_deref()
@@ -19067,7 +19069,7 @@ mod tests {
             count: Box::new(QuantityExpr::Fixed { value: 1 }),
         };
 
-        // The six `TargetFilter`-boxing props, plus the two player-axis
+        // The `TargetFilter`-boxing props, plus the two player-axis
         // crossings. Each is a nesting site `filter_prop_contains` /
         // `player_filter_contains` enumerate exhaustively and the hand-rolled
         // walk skipped entirely.
@@ -19076,6 +19078,9 @@ mod tests {
                 filter: Box::new(bare.clone()),
             },
             FilterProp::TargetsOnly {
+                filter: Box::new(bare.clone()),
+            },
+            FilterProp::AbilitySource {
                 filter: Box::new(bare.clone()),
             },
             FilterProp::CanEnchant {

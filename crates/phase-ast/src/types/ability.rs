@@ -8859,6 +8859,11 @@ pub enum FilterProp {
     Targets {
         filter: Box<TargetFilter>,
     },
+    /// CR 109.2c + CR 113.7: matches an activated or triggered ability on the
+    /// stack whose source, in any zone, satisfies the filter ("from an artifact source").
+    AbilitySource {
+        filter: Box<TargetFilter>,
+    },
     /// CR 115.1 + CR 707.10: Matches objects that could be chosen as a target of
     /// the triggering spell on the stack. Used for Zada, Hedron Grinder's "for
     /// each other creature you control that the spell could target" copy count.
@@ -8993,10 +8998,10 @@ impl FilterProp {
     /// tracked set, at any nesting depth. See
     /// [`TargetFilter::references_tracked_set`](TargetFilter::references_tracked_set).
     /// Reference/comparison sub-filters (`DifferentNameFrom`, `DistinctFrom`,
-    /// `SharesQuality`, `Targets`, `TargetsOnly`, `CanEnchant`) are
-    /// deliberately NOT traversed: they compare against their inner filter
-    /// rather than restricting the outer population to it, so recursing into
-    /// them would under-refuse (a "different name from the tracked ones"
+    /// `SharesQuality`, `Targets`, `TargetsOnly`, `AbilitySource`,
+    /// `CanEnchant`) are deliberately NOT traversed: they compare against their
+    /// inner filter rather than restricting the outer population to it, so
+    /// recursing into them would under-refuse (a "different name from the tracked ones"
     /// population is, by construction, not the tracked set).
     pub fn references_tracked_set(&self) -> bool {
         match self {
@@ -9008,6 +9013,7 @@ impl FilterProp {
             FilterProp::DifferentNameFrom { .. }
             | FilterProp::DistinctFrom { .. }
             | FilterProp::SharesQuality { .. }
+            | FilterProp::AbilitySource { .. }
             | FilterProp::Targets { .. }
             | FilterProp::TargetsOnly { .. }
             | FilterProp::CanEnchant { .. } => false,
@@ -10409,6 +10415,7 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -10472,11 +10479,11 @@ pub fn filter_contains(filter: &TargetFilter, leaf: &dyn Fn(&TargetFilter) -> bo
         // rechecks, so it is a real nested filter. The `None` case ("a source of
         // your choice", unqualified) is a leaf.
         TargetFilter::ChosenDamageSource { filter } => filter.as_deref().is_some_and(recurse),
-        // `Typed` is NOT a leaf: six of its `FilterProp`s box a `TargetFilter`
+        // `Typed` is NOT a leaf: some of its `FilterProp`s box a `TargetFilter`
         // (`CanEnchant`, `DifferentNameFrom`, `DistinctFrom`, `SharesQuality`,
-        // `Targets`, `TargetsOnly`), `Not`/`AnyOf` recurse through more props, and
-        // `ControllerMatches` crosses into `PlayerFilter`, which boxes filters of
-        // its own.
+        // `Targets`, `TargetsOnly`, `AbilitySource`), `Not`/`AnyOf` recurse through
+        // more props, and `ControllerMatches` crosses into `PlayerFilter`, which
+        // boxes filters of its own.
         TargetFilter::Typed(typed) => typed
             .properties
             .iter()
@@ -10562,7 +10569,9 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         } => recurse(filter),
         FilterProp::SharesQuality { reference, .. } => reference.as_deref().is_some_and(recurse),
         // CR 115.9b/9c: the stack entry's target-side filters.
-        FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter } => recurse(filter),
+        FilterProp::Targets { filter }
+        | FilterProp::TargetsOnly { filter }
+        | FilterProp::AbilitySource { filter } => recurse(filter),
         // CR 608.2c: prop-level combinators.
         FilterProp::Not { prop } => filter_prop_contains(prop, leaf),
         FilterProp::AnyOf { props } => props.iter().any(|p| filter_prop_contains(p, leaf)),
@@ -10868,9 +10877,9 @@ pub fn filter_prop_grammar_any(
             FilterProp::SharesQuality { reference, .. } => reference
                 .as_deref()
                 .is_some_and(|inner| filter_grammar_any(inner, visit)),
-            FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter } => {
-                filter_grammar_any(filter, visit)
-            }
+            FilterProp::Targets { filter }
+            | FilterProp::TargetsOnly { filter }
+            | FilterProp::AbilitySource { filter } => filter_grammar_any(filter, visit),
             // The filter-matched host is part of the filter grammar: its inner
             // filter can itself name a target, event subject or typed quality.
             FilterProp::AttachedTo {
@@ -11511,17 +11520,17 @@ pub fn rewrite_filter_prop<C>(
                 )
             })
         }
-        FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter } => {
-            rewrite_filter_props(
-                filter,
-                rewrite_node,
-                rewrite,
-                post_property,
-                complete,
-                object_information_available,
-                slot_context,
-            )
-        }
+        FilterProp::Targets { filter }
+        | FilterProp::TargetsOnly { filter }
+        | FilterProp::AbilitySource { filter } => rewrite_filter_props(
+            filter,
+            rewrite_node,
+            rewrite,
+            post_property,
+            complete,
+            object_information_available,
+            slot_context,
+        ),
         FilterProp::Not { prop } => rewrite_filter_prop(
             prop,
             rewrite_node,
@@ -14347,7 +14356,9 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         FilterProp::CanEnchant { target } => {
             target_filter_has_unsupported_selected_ref(target, true)
         }
-        FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter } => {
+        FilterProp::Targets { filter }
+        | FilterProp::TargetsOnly { filter }
+        | FilterProp::AbilitySource { filter } => {
             target_filter_has_unsupported_selected_ref(filter, true)
         }
         FilterProp::DifferentNameFrom { filter } => {
@@ -32280,6 +32291,7 @@ fn filter_prop_target_slot_filter(
             reference.as_deref().and_then(filter_target_slot_filter)
         }
         crate::types::ability::FilterProp::TargetsOnly { filter }
+        | crate::types::ability::FilterProp::AbilitySource { filter }
         | crate::types::ability::FilterProp::Targets { filter } => {
             filter_target_slot_filter(filter)
         }
@@ -33038,6 +33050,7 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         // recipient. Do not walk their payloads.
         FilterProp::DifferentNameFrom { .. }
         | FilterProp::DistinctFrom { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::Targets { .. }
         | FilterProp::TargetsOnly { .. }
         // CR 701.3a: the filter-matched host axis resolves its host set from the
@@ -33396,6 +33409,7 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -34139,6 +34153,9 @@ fn normalized_filter_prop(prop: FilterProp) -> FilterProp {
             filter: Box::new(filter.normalized()),
         },
         FilterProp::Targets { filter } => FilterProp::Targets {
+            filter: Box::new(filter.normalized()),
+        },
+        FilterProp::AbilitySource { filter } => FilterProp::AbilitySource {
             filter: Box::new(filter.normalized()),
         },
         FilterProp::Not { prop } => FilterProp::Not {
@@ -54601,6 +54618,12 @@ mod tests {
             (
                 "TargetsOnly",
                 FilterProp::TargetsOnly {
+                    filter: Box::new(tracked()),
+                },
+            ),
+            (
+                "AbilitySource",
+                FilterProp::AbilitySource {
                     filter: Box::new(tracked()),
                 },
             ),

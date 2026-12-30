@@ -4427,6 +4427,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::Modal
         | FilterProp::PrepareSpell
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::Other { .. } => None,

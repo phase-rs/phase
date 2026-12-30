@@ -17146,6 +17146,9 @@ fn apply_where_x_to_filter_prop(
         FilterProp::Targets { filter } => FilterProp::Targets {
             filter: Box::new(apply_where_x_to_filter(*filter, where_x)?),
         },
+        FilterProp::AbilitySource { filter } => FilterProp::AbilitySource {
+            filter: Box::new(apply_where_x_to_filter(*filter, where_x)?),
+        },
         FilterProp::AnyOf { props } => FilterProp::AnyOf {
             props: props
                 .into_iter()

@@ -57201,8 +57201,8 @@ impl GameState {
         }
     }
 
-    /// Rank each keyword source with the live object. Only Equip also checks
-    /// a target and can read its source's last-known characteristics.
+    /// Rank each keyword source with the live object. A pending keyword ability's
+    /// source can be read after it leaves (CR 113.7a), so its record is kept too.
     fn visit_loop_keyword_pins_mut(
         &mut self,
         mut source_lki: impl FnMut(ObjectIncarnationRef),
@@ -57222,9 +57222,6 @@ impl GameState {
                     equipment,
                     target_creature,
                 } => {
-                    if equipment.incarnation != LEGACY_INCARNATION {
-                        source_lki(*equipment);
-                    }
                     if target_creature.incarnation != LEGACY_INCARNATION {
                         visit_pin(target_creature);
                     }
@@ -57235,6 +57232,7 @@ impl GameState {
                 | KeywordAction::Station { source, .. } => source,
             };
             if source.incarnation != LEGACY_INCARNATION {
+                source_lki(*source);
                 visit_pin(source);
             }
         }
@@ -76596,7 +76594,31 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let current = resolving(live);
             assert!(current.1);
             assert_eq!(current, resolving(renumbered));
-            assert!(!resolving(returned).1);
+            assert!(!resolving(returned.clone()).1);
+
+            // CR 113.7a: "from a red source" can still be asked of the departed
+            // source, so its record is part of the position. A record nothing
+            // pending names is not.
+            let with_record = |state: &GameState, incarnation: u64, color: ManaColor| {
+                let mut state = state.clone();
+                let mut record = state.objects[&id].snapshot_public_characteristics();
+                record.colors = vec![color];
+                state
+                    .lki_by_incarnation
+                    .entry(id)
+                    .or_default()
+                    .insert(incarnation, record);
+                state
+            };
+            let red = with_record(&returned, 3, ManaColor::Red);
+            assert!(!normalized_equal(
+                &red,
+                &with_record(&returned, 3, ManaColor::Blue)
+            ));
+            assert!(normalized_equal(
+                &red,
+                &with_record(&red, 4, ManaColor::Blue)
+            ));
         }
     }
 

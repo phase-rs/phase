@@ -5,7 +5,7 @@
 
 use nom::branch::alt;
 use nom::bytes::complete::tag;
-use nom::character::complete::{one_of, satisfy, space1};
+use nom::character::complete::{one_of, satisfy, space0, space1};
 use nom::combinator::{all_consuming, eof, map, map_opt, not, opt, peek, success, value, verify};
 use nom::multi::separated_list1;
 use nom::sequence::{preceded, terminated};
@@ -13,7 +13,8 @@ use nom::Parser;
 
 use super::bridge::nom_on_lower;
 use super::error::{oracle_err, OracleError, OracleResult};
-use super::primitives::{parse_color, parse_number, scan_preceded};
+use super::primitives::{parse_article, parse_color, parse_number, scan_preceded};
+use crate::parser::oracle_target::{parse_commander_relative_clause, parse_type_phrase_folding};
 use crate::parser::oracle_util::GRANTING_SELF_PLACEHOLDER;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
@@ -1025,14 +1026,25 @@ pub fn parse_the_player_recipient(input: &str) -> OracleResult<'_, TargetFilter>
 ///
 /// A trailing controller phrase ("an opponent controls") and/or "that targets
 /// [only] …" clause is consumed and conjoined onto every leg.
+/// "from a[n] <description> source" restricts an ability-only phrase (CR 113.7).
 pub fn parse_stack_object_target(input: &str) -> OracleResult<'_, TargetFilter> {
     let (rest, mut legs) = parse_stack_object_legs(input)?;
     let (rest, controller) = opt(preceded(tag(" "), parse_controller_suffix)).parse(rest)?;
-    let (rest, properties) =
-        match crate::parser::oracle_target::parse_that_clause_suffix(rest, None) {
-            Some((properties, consumed)) => (&rest[consumed..], properties),
-            None => (rest, Vec::new()),
-        };
+    let ability_legs_only = legs
+        .iter()
+        .all(|leg| matches!(leg, TargetFilter::StackAbility { .. }));
+    let (rest, source) = opt(verify(parse_ability_source_qualifier, |_| {
+        ability_legs_only
+    }))
+    .parse(rest)?;
+    let mut properties = Vec::from_iter(source);
+    let rest = match crate::parser::oracle_target::parse_that_clause_suffix(rest, None) {
+        Some((that_clause, consumed)) => {
+            properties.extend(that_clause);
+            &rest[consumed..]
+        }
+        None => rest,
+    };
     if controller.is_some() || !properties.is_empty() {
         // CR 115.1 + CR 115.9b + CR 113.8 / CR 405.4: a trailing controller phrase and/or
         // "that targets …" clause restricts every leg; each leg stays a top-level
@@ -1054,6 +1066,39 @@ pub fn parse_stack_object_target(input: &str) -> OracleResult<'_, TargetFilter> 
         Err(filters) => TargetFilter::Or { filters },
     };
     Ok((rest, filter))
+}
+
+/// CR 109.2c + CR 113.7: " from a[n]/another <description> source" after a
+/// stack-ability phrase. "Another" stays in the description as `Another`.
+pub(crate) fn parse_ability_source_qualifier(input: &str) -> OracleResult<'_, FilterProp> {
+    let (rest, _) = (tag(" from "), opt(parse_article)).parse(input)?;
+    let (mut filter, rest) = parse_type_phrase_folding(rest);
+    // The folding reader is infallible: an unread description is an empty filter.
+    let described = match &filter {
+        TargetFilter::Any => false,
+        TargetFilter::Typed(typed) => *typed != TypedFilter::default(),
+        _ => true,
+    };
+    if !described {
+        return Err(oracle_err(input));
+    }
+    let (mut rest, _) = (
+        space0,
+        tag("source"),
+        peek(not(satisfy(char::is_alphanumeric))),
+    )
+        .parse(rest)?;
+    if let TargetFilter::Typed(typed) = &mut filter {
+        let (after, commander) = opt(parse_commander_relative_clause).parse(rest)?;
+        typed.properties.extend(commander);
+        rest = after;
+    }
+    Ok((
+        rest,
+        FilterProp::AbilitySource {
+            filter: Box::new(filter),
+        },
+    ))
 }
 
 /// The disjunct legs of a stack-object phrase, in source order (never empty).
@@ -2751,6 +2796,160 @@ mod tests {
                 ("", expected),
                 "{phrase}"
             );
+        }
+    }
+
+    /// CR 109.2c + CR 113.7: "from a[n]/another <description> source" conjoins a
+    /// source restriction onto the ability leg, in every printed form.
+    #[test]
+    fn test_stack_object_ability_source_qualifier() {
+        use crate::types::ability::StackAbilityKind::Activated;
+
+        let typed = |filter: TypedFilter| TargetFilter::Typed(filter);
+        let artifact = || typed(TypedFilter::new(TypeFilter::Artifact));
+        let property = |prop: FilterProp| typed(TypedFilter::default().properties(vec![prop]));
+        let you = Some(ControllerRef::You);
+        for (phrase, kind, controller, source, remainder) in [
+            (
+                // Abstruse Archaic
+                "activated or triggered ability you control from a colorless source.",
+                None,
+                you.clone(),
+                property(FilterProp::ColorCount {
+                    comparator: Comparator::EQ,
+                    count: 0,
+                }),
+                ".",
+            ),
+            (
+                // Echo, Perceptive Prodigy
+                "activated or triggered ability you control from a creature source.",
+                None,
+                you.clone(),
+                typed(TypedFilter::creature()),
+                ".",
+            ),
+            (
+                // Scientist Supreme of A.I.M.; Tawnos, Urza's Apprentice
+                "activated or triggered ability you control from an artifact source.",
+                None,
+                you.clone(),
+                artifact(),
+                ".",
+            ),
+            (
+                // Weaver of Harmony
+                "activated or triggered ability you control from an enchantment source.",
+                None,
+                you.clone(),
+                typed(TypedFilter::new(TypeFilter::Enchantment)),
+                ".",
+            ),
+            (
+                // The Peregrine Dynamo
+                "activated or triggered ability you control from another legendary source that's not a commander.",
+                None,
+                you,
+                typed(TypedFilter::default().properties(vec![
+                    FilterProp::Another,
+                    FilterProp::HasSupertype {
+                        value: Supertype::Legendary,
+                    },
+                    FilterProp::Not {
+                        prop: Box::new(FilterProp::IsCommander),
+                    },
+                ])),
+                ".",
+            ),
+            (
+                // Rust; Brown Ouphe
+                "activated ability from an artifact source.",
+                Some(Activated),
+                None,
+                artifact(),
+                ".",
+            ),
+            (
+                // Ayesha Tanaka
+                "activated ability from an artifact source unless that ability's controller pays {w}.",
+                Some(Activated),
+                None,
+                artifact(),
+                " unless that ability's controller pays {w}.",
+            ),
+            (
+                // Dissonant Wave
+                "activated or triggered ability from a noncreature source.",
+                None,
+                None,
+                typed(TypedFilter::new(TypeFilter::Non(Box::new(
+                    TypeFilter::Creature,
+                )))),
+                ".",
+            ),
+            (
+                // Green Slime
+                "activated or triggered ability from an artifact or enchantment source.",
+                None,
+                None,
+                TargetFilter::Or {
+                    filters: vec![
+                        artifact(),
+                        typed(TypedFilter::new(TypeFilter::Enchantment)),
+                    ],
+                },
+                ".",
+            ),
+            (
+                // Ouphe Vandals
+                "activated ability from an artifact source and destroy that artifact if it's on the battlefield.",
+                Some(Activated),
+                None,
+                artifact(),
+                " and destroy that artifact if it's on the battlefield.",
+            ),
+        ] {
+            let expected = TargetFilter::And {
+                filters: vec![
+                    TargetFilter::StackAbility {
+                        controller: None,
+                        tag: None,
+                        kind,
+                    },
+                    TargetFilter::Typed(TypedFilter {
+                        type_filters: vec![],
+                        controller,
+                        properties: vec![FilterProp::AbilitySource {
+                            filter: Box::new(source),
+                        }],
+                    }),
+                ],
+            };
+            assert_eq!(
+                parse_stack_object_target(phrase).unwrap(),
+                (remainder, expected),
+                "{phrase}"
+            );
+        }
+
+        // The plural names a protection-style class, and a spell has no source
+        // for the qualifier to describe.
+        for (phrase, remainder) in [
+            (
+                "activated ability from artifact sources",
+                " from artifact sources",
+            ),
+            (
+                "spell or ability from an artifact source",
+                " from an artifact source",
+            ),
+        ] {
+            let (rest, filter) = parse_stack_object_target(phrase).unwrap();
+            assert_eq!(rest, remainder);
+            assert!(!crate::types::ability::filter_contains_filter_prop(
+                &filter,
+                &|prop| matches!(prop, FilterProp::AbilitySource { .. })
+            ));
         }
     }
 
