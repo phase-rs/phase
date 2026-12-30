@@ -18,7 +18,8 @@ export const useBoardAimStore = create<{ aim: BoardAim | null }>(() => ({ aim: n
 
 function boardAimOffer() {
   const ui = useUiStore.getState();
-  if (ui.debugInteractionMode || ui.flexEditMode || ui.boardChoiceLayerActive || useMultiplayerStore.getState().actionPending) return null;
+  if (ui.debugInteractionMode || ui.flexEditMode || ui.boardChoiceLayerActive || useMultiplayerStore.getState().actionPending
+    || ui.blockSubmissionOffer === ui.blockOffer) return null;
   return isLiveBlockOffer(ui.blockOffer) ? ui.blockOffer : null;
 }
 

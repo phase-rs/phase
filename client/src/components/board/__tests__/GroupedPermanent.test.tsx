@@ -1164,7 +1164,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
   });
 
-  it("distinguishes must-be-blocked and minimum-blocker requirements within one attack destination", () => {
+  it("distinguishes must-be-blocked and minimum-blocker requirements within one attack destination", async () => {
     const { container } = renderBoard(blockersPrompt());
     clickPermanent(container, 100);
     fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));
@@ -1176,7 +1176,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       groupWhere((label) => label.startsWith("You") && !label.includes("Must be blocked"));
 
     fireEvent.click(within(needsTwo()).getByRole("button", { name: "+1" }));
-    fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ })); });
     expect(dispatchAction).toHaveBeenLastCalledWith({
       type: "DeclareBlockers",
       data: { assignments: [[100, 17]] },

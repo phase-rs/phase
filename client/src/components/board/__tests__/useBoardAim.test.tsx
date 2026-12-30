@@ -1,15 +1,19 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { InteractionId } from "../../../adapter/generated/interaction";
+import type { SubmitResult } from "../../../adapter/types.ts";
 import { useArrowDraftStore } from "../../../arrows/arrowEntries.ts";
 import { useBoardAimStore } from "../../../game/boardAim.ts";
 import { applyBlockClick } from "../../../game/choiceDraft.ts";
-import { dispatchAction } from "../../../game/dispatch.ts";
+import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { cardsInMotion } from "../../../hooks/useLiveElementRects.ts";
+import { useAppNotificationStore } from "../../../stores/appToastStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { isCardGestureHeld, useUiStore } from "../../../stores/uiStore.ts";
+import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { declareBlockersWaitingForFactory, gameStateFactory, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
 import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
@@ -20,12 +24,6 @@ import { PermanentCountBadge } from "../PermanentCountBadge.tsx";
 import { markSeatReplay } from "../seatActivation.ts";
 import { useBoardAim } from "../useBoardAim.ts";
 import { useHeldGroupOrder } from "../useHeldGroupOrder.ts";
-
-vi.mock("../../../game/dispatch.ts", () => ({
-  dispatchAction: vi.fn(),
-  dispatchActionWithOutcome: vi.fn(),
-  dispatchResolveAll: vi.fn(),
-}));
 
 const ROOMS = { 100: [1], 101: [2, 1], 110: [1], 111: [1] };
 const ATTACKERS = [200, 201, 202, 203, 204];
@@ -95,8 +93,8 @@ function ask() {
       ...BLOCKERS.map((id, i) => gameObjectFactory.creature(2, 2).onBattlefield().withId(id).ownedBy(0)
         .named(["Grizzly Bears", "Foriysian Brigade", "Runeclaw Bear", "Runeclaw Bear"][i]).build()),
       ...ATTACKERS.map((id, i) => gameObjectFactory.creature(2, 2).onBattlefield().withId(id).ownedBy(1).tapped()
-        .named(["Grizzly Bears", "Runeclaw Bear", "Silvercoat Lion", "Silvercoat Lion", "Walking Corpse"][i]).build()),
-      gameObjectFactory.creature(2, 2).onBattlefield().withId(205).ownedBy(1).tapped().named("Goblin Guide").build(),
+        .named(["Savannah Lions", "Goblin Guide", "Silvercoat Lion", "Silvercoat Lion", "Walking Corpse"][i]).build()),
+      gameObjectFactory.creature(2, 2).onBattlefield().withId(205).ownedBy(1).tapped().named("Raging Goblin").build(),
     ).params({ combat: {
       attackers: [
         ...ATTACKERS.map((object_id) => ({ object_id, defending_player: 0, attack_target: { type: "Player" as const, data: 0 } })),
@@ -106,6 +104,14 @@ function ask() {
       damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
     } }).waitingFor(waitingFor).build();
   setGameStoreForTest({ gameState, gameMode: "local", viewerInteraction: null, pendingUndoId: null });
+}
+
+function blockAdapter() {
+  const next = gameStateFactory.commander().withPlayers(0, 1, 2).activePlayer(1).onTurn(7)
+    .inPhase("CombatDamage").priority(1).build();
+  const adapter = buildEngineAdapterMock(next);
+  act(() => useGameStore.setState({ adapter }));
+  return adapter;
 }
 
 beforeEach(() => {
@@ -120,15 +126,17 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  abandonPendingDispatches();
   useGameStore.setState(useGameStore.getInitialState());
-  useMultiplayerStore.getState().setActionPending(false);
+  useAppNotificationStore.getState().clearNotification();
   useUiStore.setState(useUiStore.getInitialState());
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
 describe("mouse blocks", () => {
-  it("stages the same block that two clicks stage, and only Confirm submits", () => {
+  it("stages the same block that two clicks stage, and only Confirm submits", async () => {
+    const { submitAction } = blockAdapter();
     render(<><Board /><ActionButton /></>);
     const { blockOffer } = useUiStore.getState();
     act(() => {
@@ -142,12 +150,13 @@ describe("mouse blocks", () => {
     expect(byClick).toEqual({ 100: [200] });
     expect(blocks()).toEqual(byClick);
     expect(clicked).not.toHaveBeenCalled();
-    expect(dispatchAction).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 });
-    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+    expect(submitAction).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 }); });
+    expect(submitAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } }, 0);
   });
 
-  it("rejects a drop on the attacker headed for the other defender", () => {
+  it("rejects a drop on the attacker headed for the other defender", async () => {
+    const { submitAction } = blockAdapter();
     render(<><Board /><ActionButton /></>);
     press(at(100));
     drag(at(100), at(205));
@@ -155,24 +164,60 @@ describe("mouse blocks", () => {
     lift(at(100));
     expect(blocks()).toEqual({});
     dragTo(at(100), at(200));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
-    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" })); });
+    expect(submitAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } }, 0);
   });
 
-  it("cancels a held drag as soon as Confirm is pending and ignores the lift", () => {
+  it.each([
+    { name: "Confirm Blockers (1)", stage: true },
+    { name: "Tap Again: Block with None", stage: false },
+  ])("fences a held aim on keyboard $name and lets a failed declaration be retried", async ({ name, stage }) => {
+    const { submitAction } = blockAdapter();
+    // The client's ES2020 lib does not include Promise.withResolvers.
+    let reject!: (error: Error) => void;
+    submitAction.mockReturnValueOnce(new Promise<SubmitResult>((_, fail) => { reject = fail; }));
+    const user = userEvent.setup();
     render(<><Board /><ActionButton /></>);
-    dragTo(at(100), at(200));
+    const pairs = stage ? [[100, 200]] : [];
+    const draft = stage ? { 100: [200] } : {};
+    if (stage) dragTo(at(100), at(200));
+    else fireEvent.click(screen.getByRole("button", { name: "Block with None" }), { detail: 0 });
+
     press(at(101));
     drag(at(101), at(201));
     expect(useArrowDraftStore.getState().aim?.state).toBe("legal");
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 });
-    act(() => useMultiplayerStore.getState().setActionPending(true));
-    expect(useArrowDraftStore.getState().aim).toBeNull();
-    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+    screen.getByRole("button", { name: "Expand attackers" }).focus();
+    await user.tab();
+    expect(screen.getByRole("button", { name })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(submitAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: pairs } }, 0);
+    expect(useMultiplayerStore.getState().actionPending).toBe(false);
+    const aimAtConfirm = useArrowDraftStore.getState().aim;
+    const heldAtConfirm = isCardGestureHeld(useUiStore.getState());
+
     lift(at(101));
+    expect(blocks()).toEqual(draft);
     expect(clicked).not.toHaveBeenCalled();
-    expect(blocks()).toEqual({ 100: [200] });
-    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+    expect(aimAtConfirm).toBeNull();
+    expect(heldAtConfirm).toBe(false);
+
+    press(at(101));
+    drag(at(101), at(201));
+    expect(useArrowDraftStore.getState().aim).toBeNull();
+    fireEvent.pointerUp(at(101), point(300));
+    expect(blocks()).toEqual(draft);
+
+    await act(async () => { reject(new Error("Worker refused the declaration")); });
+    expect(blocks()).toEqual(draft);
+    dragTo(at(101), at(201));
+    expect(blocks()).toEqual({ ...draft, 101: [201] });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: `Confirm Blockers (${pairs.length + 1})` }), { detail: 0 });
+    });
+    expect(submitAction).toHaveBeenCalledTimes(2);
+    expect(submitAction).toHaveBeenLastCalledWith({
+      type: "DeclareBlockers", data: { assignments: [...pairs, [101, 201]] },
+    }, 0);
   });
 
   it("adds while there is room but offers no aim to a full blocker", () => {
