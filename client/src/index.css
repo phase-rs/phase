@@ -1089,6 +1089,10 @@ select.select-dark option {
   }
 }
 
+[data-mobile-phase-chip][data-board-choice-overlap] {
+  visibility: hidden;
+}
+
 /* Layout zoom only on chrome with fixed metrics. Never zoom a card, a
    battlefield, or the rail widget: their dimensions already follow the viewport. */
 .game-scaled-chrome {

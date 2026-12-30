@@ -16,7 +16,6 @@ import {
   buildBoardChoiceAction,
   canConfirmBoardChoice,
   getBoardChoiceView,
-  getWaitingForObjectChoiceIds,
   getWaitingForPlayerChoiceIds,
   isBoardChoiceImmediate,
   type BoardChoiceView,
@@ -164,6 +163,7 @@ function useBoardChoiceAnchor(
     let reach = 0;
     let placed = "";
     let scanned = 0;
+    let hiddenPhaseChip: Element | undefined;
     const readReach = () => {
       reach = Math.max(0, ...Array.from(actions.querySelectorAll<HTMLElement>(":scope > button"), (choice) =>
         getComputedStyle(choice, "::before").position === "absolute" ? 44 - choice.clientHeight : 0));
@@ -203,10 +203,13 @@ function useBoardChoiceAnchor(
         if (prompt) prompt.style.right = `${nextRight}px`;
       }
       if (nextClearance !== clearance) actions.style.setProperty("--board-choice-plate-clearance", `${nextClearance}px`);
-      // Uncapped phone choices grow their tap areas to 44px (index.css). Normally
-      // the row moves down by a few pixels to clear an obstruction just above it,
-      // and a choice over a card or control keeps just its face. The landscape
-      // phase chip needs its whole face, so lift the choices clear when they fit.
+      // An uncapped phone choice grows its tap area upward to 44px (index.css), so the row is placed with
+      // that reach counted. Where the plate, a control or a card sits within the reach above the row
+      // (and not lower), the row moves down by the overlap (a few px at most), so it keeps every tap
+      // on its own face and the uncapped choice keeps its 44px. A control or card the row's own faces
+      // already lie over (the action rail beside a phone on its side, a stack card under the row)
+      // cannot be cleared that way: the choices over it grow no tap area, as on main, rather than
+      // take what is left of its taps.
       // Looked at again when the row or the plate moves or resizes, and a few times a second for
       // cards and controls arriving around it, not on every frame.
       const row = actions.getBoundingClientRect();
@@ -217,47 +220,21 @@ function useBoardChoiceAnchor(
       if (key !== placed || now - scanned >= RESCAN_MS) {
         placed = key;
         scanned = now;
-        const choices = Array.from(actions.querySelectorAll<HTMLButtonElement>(":scope > button"), (button) => {
-          const { left, right, top, bottom, width } = button.getBoundingClientRect();
-          const area = getComputedStyle(button, "::before");
-          const extra = area.position === "absolute" ? Math.max(0, 44 - button.clientHeight) : 0;
-          // Cancel reaches down, not up.
-          const down = (Number.parseFloat(area.bottom) || 0) < 0 ? extra : 0;
-          return { button, left, right, top: top - nudge, bottom: bottom - nudge, width, up: extra - down, down };
-        });
-        const phase = document.querySelector("[data-testid='action-rail-status-row'] [data-mobile-phase-chip]")?.getBoundingClientRect();
-        let lift = 0;
-        let maxNudge = Math.floor(window.innerHeight - (row.bottom - nudge));
-        if (phase?.width) {
-          // Flex lays the choices out top to bottom. Include a later line if
-          // lifting an earlier line would bring it into the chip.
-          for (const face of choices) {
-            if (face.right <= phase.left || face.left >= phase.right) continue;
-            const gap = phase.top - face.bottom - face.down;
-            if (gap >= 0) maxNudge = Math.min(maxNudge, Math.floor(gap));
-            else if (face.top - lift < phase.bottom && gap + lift < 0) lift = Math.ceil(1 - gap);
-          }
-        }
-        if (lift) {
-          // The alternate position must stay below the instruction and must not
-          // move the buttons onto one of the engine's legal board targets.
-          const targets = getWaitingForObjectChoiceIds(useGameStore.getState().waitingFor);
-          if (restingTop - reach - lift < Math.max(0, promptBottom) || targets.some((id) =>
-            Array.from(document.querySelectorAll(`[data-object-id="${id}"]`)).some((target) => {
-              const box = target.getBoundingClientRect();
-              return box.width > 0 && box.height > 0 && choices.some((face) =>
-                face.left < box.right && face.right > box.left &&
-                face.top - face.up - lift < box.bottom && face.bottom + face.down - lift > box.top);
-            })
-          )) lift = 0;
-        }
+        // Keep the chip in the placement hit test even if the last pass hid it.
+        hiddenPhaseChip?.removeAttribute("data-board-choice-overlap");
+        hiddenPhaseChip = undefined;
+        const choices = actions.querySelectorAll<HTMLElement>(":scope > button");
         let overlap = hud?.height && hud.left < row.right && hud.right > row.left && hud.bottom <= restingTop
           ? hud.bottom - reachTop : 0;
-        for (const face of choices) {
-          const top = face.top - lift;
-          const own = face.up;
+        for (const choice of choices) {
+          // Each choice by its own reach; Cancel reaches down, not up.
+          const area = getComputedStyle(choice, "::before");
+          const own = area.position === "absolute" && !((Number.parseFloat(area.bottom) || 0) < 0)
+            ? 44 - choice.clientHeight : 0;
           let behind = false;
           if (own > 0) {
+            const face = choice.getBoundingClientRect();
+            const top = face.top - nudge;
             // Every 8px across, so a control as narrow as a phase chip is found.
             for (let x = face.left + 2; x <= face.right - 2; x += Math.min(8, Math.max(1, face.width - 4))) {
               const other = document.elementsFromPoint(x, top - own + 0.5)
@@ -265,16 +242,29 @@ function useBoardChoiceAnchor(
                 .find((element) => element && !actions.contains(element));
               if (!other) continue;
               const bottom = other.getBoundingClientRect().bottom;
-              if (!lift && bottom <= top + 0.5) overlap = Math.max(overlap, bottom - (top - own));
+              if (bottom <= top + 0.5) overlap = Math.max(overlap, bottom - (top - own));
               else behind = true;
             }
           }
           const cap = behind ? "0px" : "";
-          if (face.button.style.getPropertyValue("--board-choice-reach") !== cap) face.button.style.setProperty("--board-choice-reach", cap);
+          if (choice.style.getPropertyValue("--board-choice-reach") !== cap) choice.style.setProperty("--board-choice-reach", cap);
         }
-        const nextNudge = lift ? -lift : Math.max(0, Math.min(Math.ceil(overlap), maxNudge));
+        // Never below the screen's bottom edge.
+        const nextNudge = Math.max(0, Math.min(Math.ceil(overlap), Math.floor(window.innerHeight - (row.bottom - nudge))));
         if (nextNudge !== nudge) actions.style.translate = nextNudge ? `0 ${nextNudge}px` : "";
         nudge = nextNudge;
+        // Only one chip is laid out: the rail in landscape or the corner in portrait.
+        for (const chip of document.querySelectorAll("[data-mobile-phase-chip]")) {
+          const phase = chip.getBoundingClientRect();
+          if (!phase.width || !phase.height) continue;
+          for (const choice of choices) {
+            if (!choiceOverlapsPhaseChip(choice, phase)) continue;
+            chip.setAttribute("data-board-choice-overlap", "");
+            hiddenPhaseChip = chip;
+            break;
+          }
+          break;
+        }
       }
       left = nextLeft;
       right = nextRight;
@@ -289,6 +279,7 @@ function useBoardChoiceAnchor(
       cancelAnimationFrame(frame);
       sized.disconnect();
       changed.disconnect();
+      hiddenPhaseChip?.removeAttribute("data-board-choice-overlap");
       actions.style.rowGap = "";
       actions.style.translate = "";
       for (const choice of actions.querySelectorAll<HTMLElement>(":scope > button")) choice.style.removeProperty("--board-choice-reach");
@@ -296,11 +287,28 @@ function useBoardChoiceAnchor(
   }, [actionsRef, promptRef, boardRef, plate, visible]);
 }
 
+function choiceOverlapsPhaseChip(choice: HTMLElement, phase: DOMRect): boolean {
+  const face = choice.getBoundingClientRect();
+  // The choices are already at least 44px wide. Only vertical reach can extend their tap area.
+  if (face.left >= phase.right || face.right <= phase.left) return false;
+  if (face.top < phase.bottom && face.bottom > phase.top) return true;
+  const area = getComputedStyle(choice, "::before");
+  if (area.position !== "absolute") return false;
+  const border = getComputedStyle(choice);
+  // The pseudo-element reaches to 44px from the opposite padding edge. A zero
+  // inset means that side has no reach (including a cap from the placement scan).
+  return (face.top >= phase.bottom && area.top !== "0px" &&
+    face.bottom - Number.parseFloat(border.borderBottomWidth) - 44 < phase.bottom) ||
+    (face.bottom <= phase.top && area.bottom !== "0px" &&
+      face.top + Number.parseFloat(border.borderTopWidth) + 44 > phase.top);
+}
+
+// A phone's Cancel reaches down by what it lacks of 44px, and no further. On a phone on its side it can share the
+// target buttons' row, where its face already lies over the foot of the hand button above and the top of the action
+// panel below. What it lacks goes downward, onto the panel's button, which is idle while a target is chosen.
 /** How often the choices look again for cards and controls arriving around them. */
 const RESCAN_MS = 250;
 
-// Cancel's phone tap area grows down toward the idle action panel, not up
-// toward the hand control and the earlier choices.
 const CANCEL_CLASS =
   "phone-hit touch-phone:before:!top-0 touch-phone:before:!bottom-[min(0px,calc(100%-44px))] pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600";
 
