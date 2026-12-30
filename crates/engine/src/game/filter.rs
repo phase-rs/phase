@@ -16149,6 +16149,10 @@ pub(super) fn incarnation_shared_quality_values(
 /// snapshot. Mirrors `lki_shared_quality_values` — both are snapshots, so
 /// both read plain (already-effective) colors and mana value rather than
 /// the live object's split-card/X-aware accessors.
+///
+/// CR 613.3 + CR 702.73a: a permanent's recorded subtypes already carry its
+/// changeling types, or their loss to a later effect (Amoeboid Changeling), so its
+/// keyword adds none.
 fn record_shared_quality_values(
     record: &ZoneChangeRecord,
     quality: &SharedQuality,
@@ -16163,7 +16167,11 @@ fn record_shared_quality_values(
             core_types: &record.core_types,
             subtypes: &record.subtypes,
             colors: &record.colors,
-            keywords: &record.keywords,
+            keywords: if record.from_zone == Some(Zone::Battlefield) {
+                &[]
+            } else {
+                &record.keywords
+            },
         },
         quality,
         all_creature_types,

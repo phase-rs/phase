@@ -1615,8 +1615,9 @@ fn parse_target_with_referent<'a>(
 
     // "all " + type phrase
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("all ").parse(lower.as_str()) {
-        let (filter, rest) =
+        let (mut filter, rest) =
             parse_type_phrase_folding_with_ctx(&text[lower.len() - rest.len()..], ctx);
+        read_attachment_adjective_as_population(&mut filter);
         return (filter, rest, syntax);
     }
 
@@ -2539,8 +2540,9 @@ fn parse_target_with_referent<'a>(
 
     // "each " + type phrase
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("each ").parse(lower.as_str()) {
-        let (filter, rest) =
+        let (mut filter, rest) =
             parse_type_phrase_folding_with_ctx(&text[lower.len() - rest.len()..], ctx);
+        read_attachment_adjective_as_population(&mut filter);
         return (filter, rest, syntax);
     }
 
@@ -3976,6 +3978,28 @@ fn parse_type_phrase_folding_with_referent<'a>(
     );
     exclude_parent_target_from_its_controllers_others(&mut filter);
     (filter, rest)
+}
+
+/// CR 301.5f + CR 303.4m: "equipped creature" names the source's own host, but after a
+/// universal quantifier ("each equipped creature", Hemlock Vial) it is every creature with
+/// an Equipment, even when the source is itself an Equipment (Bludgeon Brawl). `parse_target`
+/// and the subject parser, which consume "all" and "each", apply this to the phrase after it.
+pub(crate) fn read_attachment_adjective_as_population(filter: &mut TargetFilter) {
+    match filter {
+        TargetFilter::Typed(typed) => {
+            for kind in [AttachmentKind::Aura, AttachmentKind::Equipment] {
+                let host = kind.host_prop();
+                let population = attachment_kinds_filter_prop(vec![kind], None);
+                for prop in typed.properties.iter_mut().filter(|prop| **prop == host) {
+                    *prop = population.clone();
+                }
+            }
+        }
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => filters
+            .iter_mut()
+            .for_each(read_attachment_adjective_as_population),
+        _ => {}
+    }
 }
 
 /// CR 608.2c + CR 109.4: "<target> …. Each other creature that player
@@ -17833,6 +17857,34 @@ mod tests {
             );
             assert_eq!(rest, " that isn't blocking it");
             assert_eq!(filter, unbound);
+        }
+    }
+
+    /// CR 301.5f + CR 303.4m: "equipped creature" can name the source's host, but a
+    /// universally quantified one is every creature with an Equipment (Hemlock Vial's
+    /// "Each equipped creature", Estrid's "each enchanted permanent").
+    #[test]
+    fn a_universal_quantifier_makes_the_attachment_adjective_a_population() {
+        let population = |kind| attachment_kinds_filter_prop(vec![kind], None);
+        for (text, expected) in [
+            ("equipped creature", FilterProp::EquippedBy),
+            ("enchanted permanent", FilterProp::EnchantedBy),
+            (
+                "each equipped creature",
+                population(AttachmentKind::Equipment),
+            ),
+            (
+                "all equipped creatures",
+                population(AttachmentKind::Equipment),
+            ),
+            ("each enchanted permanent", population(AttachmentKind::Aura)),
+        ] {
+            let (filter, rest) = parse_target_with_ctx(text, &mut ParseContext::default());
+            assert_eq!(rest, "", "{text}");
+            let TargetFilter::Typed(typed) = &filter else {
+                panic!("{text}: {filter:?}");
+            };
+            assert_eq!(typed.properties, vec![expected], "{text}");
         }
     }
 

@@ -64,7 +64,8 @@ use super::super::oracle_static::{
 use super::super::oracle_target::{
     bare_pronoun_names_ability_source, exclude_parent_target_from_others,
     parse_block_filter_phrase, parse_target, parse_target_with_ctx, parse_target_with_syntax,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, BlockFilterPhrase, TargetSyntax,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    read_attachment_adjective_as_population, BlockFilterPhrase, TargetSyntax,
 };
 use super::super::oracle_util::{
     merge_or_filters, parse_number, TextPair, SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
@@ -4154,6 +4155,7 @@ fn parse_subject_application_for(
         let excludes_chosen = ctx.chain_declared_object_target.is_some()
             && parse_other_than_the_chosen_object(&rest.to_lowercase()).is_ok();
         let mut filter = merge_partial_type_phrase_filter(filter, rest);
+        read_attachment_adjective_as_population(&mut filter);
         if excludes_chosen {
             if let TargetFilter::Typed(typed) = &mut filter {
                 typed.properties.push(FilterProp::DistinctFrom {
@@ -4284,7 +4286,16 @@ fn parse_subject_application_for(
         // controls attack ~ if able" — Gideon Jura); without `ctx` it silently
         // fell back to `ControllerRef::You`, scoping the clause to the WRONG
         // player's creatures.
-        let (filter, rest) = parse_target_with_ctx(&normalized, ctx);
+        // CR 303.4b: "enchanted Forest" (Genju of the Cedars) is the Aura's host, not
+        // every enchanted Forest, so it takes no implied quantifier.
+        let (filter, rest) = if alt((tag::<_, _, OracleError<'_>>("enchanted "), tag("equipped ")))
+            .parse(noun_subject)
+            .is_ok()
+        {
+            parse_type_phrase_folding_with_ctx(noun_subject, ctx)
+        } else {
+            parse_target_with_ctx(&normalized, ctx)
+        };
         if rest.trim().is_empty() {
             let mut filter = filter;
             if had_other {

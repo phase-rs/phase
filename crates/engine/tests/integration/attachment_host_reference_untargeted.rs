@@ -22,6 +22,7 @@ use engine::types::ability::{
     AbilityDefinition, Effect, TargetChoiceTiming, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
@@ -105,6 +106,11 @@ const SCULPTING_STEEL: &str =
     "You may have this artifact enter as a copy of any artifact on the battlefield.";
 const COPY_ENCHANTMENT: &str =
     "You may have this enchantment enter as a copy of any enchantment on the battlefield.";
+const AMOEBOID_CHANGELING: &str = "Changeling (This card is every creature type.)\n{T}: Target creature gains all creature types until end of turn.\n{T}: Target creature loses all creature types until end of turn.";
+const HEMLOCK_VIAL: &str = "When this artifact enters, you draw a card and you lose 1 life.\n{B}, {T}, Sacrifice this artifact: Each equipped creature and Equipment you control gains deathtouch until end of turn.";
+const BLUDGEON_BRAWL: &str = "Each noncreature, non-Equipment artifact is an Equipment with equip {X} and \"Equipped creature gets +X/+0,\" where X is that artifact's mana value.";
+const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+const GENJU_OF_THE_CEDARS: &str = "Enchant Forest\n{2}: Enchanted Forest becomes a 4/4 green Spirit creature until end of turn. It's still a land.\nWhen enchanted Forest is put into a graveyard, you may return this card from your graveyard to your hand.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 
 fn free_cost() -> ManaCost {
@@ -3166,6 +3172,8 @@ enum CrownHost {
     NoCreatureTypes,
     /// Woodland Changeling (CR 702.73a: every creature type).
     Changeling,
+    /// Amoeboid Changeling, which can lose them all.
+    AmoeboidChangeling,
 }
 
 /// A Crown on P0's creature. P0's Goblin Chariot and P1's Goblin Brigand are
@@ -3201,6 +3209,11 @@ fn crown_board(name: &str, text: &str, kind: CrownHost) -> CrownBoard {
             .add_creature(P0, "Woodland Changeling", 2, 2)
             .with_subtypes(vec!["Shapeshifter"])
             .with_keyword(Keyword::Changeling)
+            .id(),
+        CrownHost::AmoeboidChangeling => sc
+            .add_creature(P0, "Amoeboid Changeling", 1, 1)
+            .with_subtypes(vec!["Shapeshifter"])
+            .from_oracle_text_with_keywords(&["Changeling"], AMOEBOID_CHANGELING)
             .id(),
     };
     let own_goblin = sc
@@ -3457,6 +3470,73 @@ fn crown_of_vigor_reads_the_hosts_creature_types() {
     for id in [b.host, b.own_goblin, b.their_goblin, b.bear] {
         assert_eq!(b.size(id), (3, 3), "every creature type is shared");
     }
+}
+
+/// CR 613.3 + CR 608.2h: Amoeboid Changeling enchanted by Crown of Vigor is returned to
+/// its owner's hand in response, after it has lost every creature type or not. "It" is
+/// read as it last was on the battlefield. Returns the sizes of the Bear and the Goblin.
+fn crown_of_vigor_with_a_bounced_amoeboid(loses_types: bool) -> [(i32, i32); 2] {
+    let mut b = crown_board(
+        "Crown of Vigor",
+        CROWN_OF_VIGOR,
+        CrownHost::AmoeboidChangeling,
+    );
+    b.sacrifice_crown();
+    if loses_types {
+        b.runner
+            .act(GameAction::ActivateAbility {
+                source_id: b.host,
+                ability_index: 1,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Amoeboid Changeling's second ability is activated");
+        b.runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(b.host)],
+            })
+            .expect("it targets itself");
+        assert_eq!(b.runner.state().stack.len(), 2, "reach: on the stack");
+        for _ in 0..4 {
+            if b.runner.state().stack.len() == 1 {
+                break;
+            }
+            b.runner.act(GameAction::PassPriority).expect("pass");
+        }
+    }
+    assert_eq!(
+        b.runner.state().stack.len(),
+        1,
+        "reach: the Crown's ability still waits"
+    );
+    assert_eq!(
+        has_subtype(&b.runner, b.host, "Bear"),
+        !loses_types,
+        "reach: the enchanted creature's types"
+    );
+    b.p1_responds_at_host(b.unsummon);
+    assert_eq!(
+        b.runner.state().objects[&b.host].zone,
+        Zone::Hand,
+        "reach: the enchanted creature left"
+    );
+    resolve_stack(&mut b.runner);
+    [b.size(b.bear), b.size(b.own_goblin)]
+}
+
+#[test]
+fn crown_of_vigor_departed_changeling_that_lost_its_types_shares_none() {
+    assert_eq!(
+        crown_of_vigor_with_a_bounced_amoeboid(true),
+        [(2, 2), (2, 2)]
+    );
+}
+
+#[test]
+fn crown_of_vigor_departed_changeling_shares_every_type() {
+    assert_eq!(
+        crown_of_vigor_with_a_bounced_amoeboid(false),
+        [(3, 3), (3, 3)]
+    );
 }
 
 /// CR 113.7a + CR 608.2h: Briar Shield, "Sacrifice this Aura: Enchanted creature
@@ -4121,4 +4201,65 @@ fn resistance_reunited_reaches_only_your_equipped_creatures() {
     assert!(indestructible(equipped), "your equipped creature");
     assert!(!indestructible(unequipped), "not your unequipped creature");
     assert!(!indestructible(theirs), "not an opponent's equipped one");
+}
+
+/// CR 611.2c: Hemlock Vial's "each equipped creature" is every equipped creature you
+/// control. Bludgeon Brawl makes the Vial an Equipment, but the phrase doesn't name the
+/// creature the Vial itself is attached to (CR 301.5f).
+#[test]
+fn hemlock_vial_as_an_equipment_reaches_every_equipped_creature() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![])],
+    );
+    let equipped = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let unequipped = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+    let bonesplitter = equipment_on_battlefield(&mut sc, "Bonesplitter", BONESPLITTER);
+    let vial = sc
+        .add_artifact_from_oracle(P0, "Hemlock Vial", HEMLOCK_VIAL)
+        .id();
+    sc.add_enchantment_from_oracle(P0, "Bludgeon Brawl", BLUDGEON_BRAWL);
+    let mut runner = sc.build();
+    attach(&mut runner, bonesplitter, equipped);
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    assert!(
+        has_subtype(&runner, vial, "Equipment"),
+        "reach: Bludgeon Brawl"
+    );
+    activate_moving_source(
+        &mut runner,
+        vial,
+        |e| matches!(e, Effect::GenericEffect { .. }),
+        Zone::Graveyard,
+    );
+    resolve_stack(&mut runner);
+    let deathtouch = |id: ObjectId| runner.state().objects[&id].has_keyword(&Keyword::Deathtouch);
+    assert!(deathtouch(equipped), "the Bears wearing Bonesplitter");
+    assert!(!deathtouch(unequipped), "not an unequipped creature");
+}
+
+/// CR 303.4b: without a quantifier, Genju of the Cedars' "Enchanted Forest" is the Forest
+/// it is attached to, not every enchanted Forest.
+#[test]
+fn genju_of_the_cedars_animates_only_its_own_forest() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_mana_pool(P0, pool(0, 2));
+    let forests = [0, 1].map(|_| sc.add_basic_land(P0, ManaColor::Green));
+    let genjus = [0, 1]
+        .map(|_| aura_on_battlefield(&mut sc, P0, "Genju of the Cedars", GENJU_OF_THE_CEDARS));
+    let mut runner = sc.build();
+    for (genju, forest) in genjus.into_iter().zip(forests) {
+        attach(&mut runner, genju, forest);
+    }
+    runner.activate(genjus[0], 0).resolve();
+    let animated = forests.map(|forest| {
+        runner.state().objects[&forest]
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature)
+    });
+    assert_eq!(animated, [true, false]);
 }
