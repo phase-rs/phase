@@ -355,6 +355,25 @@ for (const { width, height } of PHONES) {
       const [mainHeight, cardHeight] = [parseFloat(cards.main[1]), parseFloat(cards.card[1])];
       if (height === 320) expect(cardHeight).toBeLessThan(mainHeight);
       else expect(Math.abs(cardHeight - mainHeight)).toBeLessThanOrEqual(1);
+      if (width === 390 && height === 844) {
+        // Seven cards overflow the row: the right arrow is the sign of more, and it reaches the last card.
+        const cardsInRow = page.locator("[data-draw-review-hand] [data-draw-hand-card]");
+        await expect(cardsInRow).toHaveCount(7);
+        const last = cardsInRow.last();
+        const lastFullyOnScreen = async () => {
+          const box = await last.boundingBox();
+          return !!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height;
+        };
+        expect(await lastFullyOnScreen()).toBe(false);
+        const right = page.getByRole("button", { name: "Scroll right", exact: true });
+        await expect(right).toBeVisible();
+        for (let clicks = 0; clicks < 12 && !(await lastFullyOnScreen()); clicks += 1) {
+          const before = (await last.boundingBox())?.x;
+          await right.click();
+          await expect.poll(async () => (await last.boundingBox())?.x, { message: "the row scrolls" }).not.toBe(before);
+        }
+        await expect.poll(lastFullyOnScreen, { message: "the seventh card is in view" }).toBe(true);
+      }
     });
 
     for (const seats of SEATS) test(`${seats} seats: the bottom-cards prompt keeps its confirm button on screen, and a card can be bottomed`, async ({ page }) => {
@@ -748,6 +767,26 @@ for (const { name, width, height, touch } of LARGER) {
     });
   });
 }
+
+test.describe("not a phone: desktop wide enough for the whole opening hand", () => {
+  test.use({ viewport: { width: 1920, height: 1080 }, hasTouch: false, isMobile: false, deviceScaleFactor: 1 });
+
+  test("no scroll hint shows when all seven opening-hand cards fit", async ({ page }) => {
+    await openScene(page, "mulligan", 2);
+    const cards = page.locator("[data-draw-review-hand] [data-draw-hand-card]");
+    await expect(cards).toHaveCount(7);
+    const last = (await cards.last().boundingBox())!;
+    expect({ left: last.x >= 0, right: last.x + last.width <= 1920, bottom: last.y + last.height <= 1080 })
+      .toEqual({ left: true, right: true, bottom: true });
+    const overflow = await page.locator("[data-draw-review-hand]").evaluate((row) => {
+      const strip = row.parentElement!;
+      return strip.scrollWidth - strip.clientWidth;
+    });
+    expect(overflow).toBeLessThanOrEqual(1);
+    await expect(page.getByRole("button", { name: "Scroll right", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Scroll left", exact: true })).toHaveCount(0);
+  });
+});
 
 // Narrower than the gate sizes, where two columns of long names have the least room to share a row.
 test.describe("phone 320x568", () => {

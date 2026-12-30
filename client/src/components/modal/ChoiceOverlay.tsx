@@ -299,9 +299,12 @@ export function ChoiceOverlay({
 export function ScrollableCardStrip({
   children,
   stripClassName = "card-choice-strip",
+  overlap = false,
 }: {
   children: React.ReactNode;
   stripClassName?: string;
+  /** For a row whose cards overlap through their own margins and keep their own size. */
+  overlap?: boolean;
 }) {
   const { t } = useTranslation("game");
   const stripRef = useHorizontalScroll<HTMLDivElement>();
@@ -344,10 +347,12 @@ export function ScrollableCardStrip({
   );
 
   return (
-    <div className="card-strip-frame relative">
+    <div className={overlap ? "relative w-full" : "card-strip-frame relative"}>
       <div
         ref={stripRef}
-        className={`${stripClassName} flex min-h-0 flex-1 items-center gap-2 px-1 pt-2 pb-2 lg:gap-3`}
+        className={overlap
+          ? `${stripClassName} w-full`
+          : `${stripClassName} flex min-h-0 flex-1 items-center gap-2 px-1 pt-2 pb-2 lg:gap-3`}
       >
         {children}
       </div>

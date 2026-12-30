@@ -144,6 +144,7 @@ import { CastingVariantModal } from "../components/modal/CastingVariantModal.tsx
 import { MiracleRevealModal } from "../components/modal/MiracleRevealModal.tsx";
 import { SpliceOfferModal } from "../components/modal/SpliceOfferModal.tsx";
 import { CardChoiceModal } from "../components/modal/CardChoiceModal.tsx";
+import { ScrollableCardStrip } from "../components/modal/ChoiceOverlay.tsx";
 import { retryRefusedPreviews } from "../game/previewRetry.ts";
 import { ChoiceModal } from "../components/modal/ChoiceModal.tsx";
 import { promptOccurrence } from "../viewmodel/promptOccurrence.ts";
@@ -3566,7 +3567,7 @@ function MulliganDecisionPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="relative w-full overflow-x-auto">
+        <ScrollableCardStrip overlap>
           <div data-draw-review-hand={playerId} className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => (
               <motion.div
@@ -3603,7 +3604,7 @@ function MulliganDecisionPrompt({
               </motion.div>
             ))}
           </div>
-        </div>
+        </ScrollableCardStrip>
       </div>
     </MulliganPanel>
   );
@@ -3666,7 +3667,7 @@ function CompanionRevealPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="w-full overflow-x-auto">
+        <ScrollableCardStrip overlap>
           <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {eligibleCompanions.map((choice, index) => (
               <motion.div
@@ -3696,7 +3697,7 @@ function CompanionRevealPrompt({
               </motion.div>
             ))}
           </div>
-        </div>
+        </ScrollableCardStrip>
       </div>
     </MulliganPanel>
   );
@@ -3853,7 +3854,7 @@ function MulliganBottomCardsPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="w-full overflow-x-auto">
+        <ScrollableCardStrip overlap>
           <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => {
               const position = order.indexOf(obj.id) + 1;
@@ -3898,7 +3899,7 @@ function MulliganBottomCardsPrompt({
               );
             })}
           </div>
-        </div>
+        </ScrollableCardStrip>
       </div>
       <PlacementOrderStrip order={order} onReorder={reorder} end="mulliganBottom" />
     </MulliganPanel>
