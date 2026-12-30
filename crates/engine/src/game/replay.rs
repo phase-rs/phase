@@ -756,7 +756,7 @@ fn concedes_at_an_exact_card_choice(state: &GameState, action: &GameAction) -> b
 
 /// CR 800.4a: whether `action` is the concession of a player who had taken the spell whose
 /// vote is open (Commandeer) and to whom its remaining instructions are bound. Its control goes
-/// back to a player who is still in the game.
+/// back to the player who cast it, unless they or the spell left the game before (CR 608.2m).
 fn concedes_with_a_stolen_vote_spell(state: &GameState, action: &GameAction) -> bool {
     let GameAction::Concede { player_id } = action else {
         return false;
@@ -767,7 +767,12 @@ fn concedes_with_a_stolen_vote_spell(state: &GameState, action: &GameAction) -> 
     let leaving: HashSet<PlayerId> = living_loss_departure_seats(state, *player_id).collect();
     leaving.contains(&round.controller)
         && state.resolving_stack_entry.as_ref().is_some_and(|entry| {
-            entry.source_id == round.source_id && !leaving.contains(&entry.controller)
+            entry.source_id == round.source_id
+                && !leaving.contains(&entry.controller)
+                && players::is_alive(state, entry.controller)
+                && state.objects.get(&entry.id).is_some_and(|spell| {
+                    spell.zone == Zone::Stack && !leaving.contains(&spell.owner)
+                })
         })
         && state
             .active_ability_continuation_frame()
@@ -5101,12 +5106,12 @@ mod tests {
     }
 
     /// P0 takes P2's Truth or Consequences with Commandeer, votes, and leaves: P2 now draws for
-    /// the votes. P1 leaving changes nothing.
+    /// the votes. P1 leaving changes nothing, and neither does P0 once the spell left with P2.
     #[test]
     fn a_concession_with_a_stolen_vote_spell_is_refused_in_an_older_recording() {
         const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)";
         let (thief, bystander, caster) = (PlayerId(0), PlayerId(1), PlayerId(2));
-        let mut scenario = GameScenario::new_n_player(3, 5);
+        let mut scenario = GameScenario::new_n_player(4, 5);
         scenario.at_phase(Phase::PreCombatMain);
         scenario.add_enchantment_from_oracle(caster, "Leyline of Anticipation", LEYLINE);
         let spell = scenario
@@ -5138,14 +5143,21 @@ mod tests {
             frame.pending.chain.controller
         };
         assert_eq!(bound_to(runner.state()), thief);
-        for (leaves, now) in [(thief, caster), (bystander, thief)] {
-            let concession = GameAction::Concede { player_id: leaves };
-            let (live, log) = record_steps(runner.state(), &[(leaves, concession)]);
+        for (leave, now, refused) in [
+            (vec![thief], caster, true),
+            (vec![bystander], thief, false),
+            (vec![caster, thief], thief, false),
+        ] {
+            let steps: Vec<_> = leave
+                .into_iter()
+                .map(|player_id| (player_id, GameAction::Concede { player_id }))
+                .collect();
+            let (live, log) = record_steps(runner.state(), &steps);
             assert_eq!(bound_to(&live), now);
             let replayed = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION);
             assert_eq!(replayed.unwrap(), live);
             let older = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION - 1);
-            if leaves == thief {
+            if refused {
                 assert!(matches!(older, Err(ReplayError::Desync { index: 0, .. })));
             } else {
                 assert_eq!(older.unwrap(), live);
