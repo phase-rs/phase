@@ -44,6 +44,8 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
+const P2: PlayerId = PlayerId(2);
+
 fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
     let db = shared_card_db().expect("printed fixture");
     s.add_real_card(player, name, zone, db)
@@ -374,6 +376,75 @@ fn hraesvelgr_trigger_resolves_before_the_spell_and_survives_its_counter() {
         assert_eq!(tokens(&r, P0).len(), if countered { 0 } else { 2 });
         assert_only_bears_unblockable_this_turn(&mut r, cards);
     }
+}
+
+// "Whenever you cast", on an opponent's turn too: here a Counterspell.
+#[test]
+fn hraesvelgr_triggers_on_an_opponents_turn_for_that_turn_only() {
+    let (mut s, cards) = hraesvelgr_table(Zone::Battlefield);
+    let [hraesvelgr, bears, piker, giant, ..] = cards;
+    let divination = card(&mut s, P1, "Divination", Zone::Hand);
+    let counterspell = card(&mut s, P0, "Counterspell", Zone::Hand);
+    let mut r = s.build();
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    refill(&mut r, P1);
+    r.cast(divination).commit();
+    let before = hand(&r, P1);
+
+    priority(&mut r, P0);
+    refill(&mut r, P0);
+    // Divination is the only spell it can target; the trigger's target is a choice.
+    assert!(announce(&mut r, counterspell));
+    assert_targets(&mut r, P0, &[hraesvelgr, bears, piker, giant]);
+    choose(&mut r, TargetRef::Object(bears));
+    assert_eq!(r.state().stack.len(), 3);
+    r.resolve_top();
+    assert_eq!(stats(&r, bears), (3, 2));
+    assert_eq!(zone(&r, counterspell), Zone::Stack, "it resolves second");
+    finish(&mut r);
+    assert_eq!(zone(&r, divination), Zone::Graveyard);
+    assert_eq!(hand(&r, P1), before, "countered, so P1 draws nothing");
+
+    // CR 514.2: on P0's own turn both halves are gone.
+    pass_to(&mut r, P0, Phase::PreCombatMain);
+    assert_eq!(stats(&r, bears), (2, 2));
+    attack(&mut r, &[bears], P1);
+    to_blocks(&mut r, P1);
+    r.declare_blockers(&[(giant, bears)])
+        .expect("block the Bears on the next turn");
+}
+
+// "Can't be blocked", by any player: P1's Bears get past P2's Giant.
+#[test]
+fn hraesvelgr_lets_one_opponents_attacker_past_another_opponents_blocker() {
+    let mut s = table(3);
+    let [hraesvelgr, bears, piker, giant] = [
+        (P0, "Hraesvelgr of the First Brood"),
+        (P1, "Grizzly Bears"),
+        (P1, "Goblin Piker"),
+        (P2, "Hill Giant"),
+    ]
+    .map(|(player, name)| card(&mut s, player, name, Zone::Battlefield));
+    let shock = card(&mut s, P0, "Shock", Zone::Hand);
+    let mut r = s.build();
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    attack(&mut r, &[bears, piker], P2);
+
+    priority(&mut r, P0);
+    refill(&mut r, P0);
+    assert!(announce(&mut r, shock));
+    choose(&mut r, TargetRef::Player(P1));
+    assert_targets(&mut r, P0, &[hraesvelgr, bears, piker, giant]);
+    choose(&mut r, TargetRef::Object(bears));
+    finish(&mut r);
+
+    to_blocks(&mut r, P2);
+    let block = r.declare_blockers(&[(giant, bears)]);
+    assert!(block.is_err(), "P2 blocked the Bears");
+    r.declare_blockers(&[(giant, piker)])
+        .expect("block the Piker");
+    r.combat_damage();
+    assert_eq!([P0, P1, P2].map(|player| r.life(player)), [20, 18, 17]);
 }
 
 // CR 509.1h: a blocked creature stays blocked.
@@ -1024,6 +1095,40 @@ fn silver_shroud_costume_attaches_to_its_target_on_entering() {
     to_blocks(&mut r, P1);
     assert!(r.declare_blockers(&[(giant, piker)]).is_err());
     r.declare_blockers(&[(giant, bears)]).expect("block");
+}
+
+// "Equipped creature", whoever controls it. CR 301.5d: the Costume stays P0's.
+#[test]
+fn silver_shroud_costume_still_works_on_a_stolen_creature() {
+    let mut s = table(2);
+    let costume = card(&mut s, P0, "Silver Shroud Costume", Zone::Hand);
+    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let giant = card(&mut s, P0, "Hill Giant", Zone::Battlefield);
+    let piker = card(&mut s, P1, "Goblin Piker", Zone::Battlefield);
+    let treason = card(&mut s, P1, "Act of Treason", Zone::Hand);
+    let mut r = s.build();
+    r.cast(costume).target_object(bears).resolve();
+    settled(&r);
+
+    // The shroud ended with P0's turn.
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    refill(&mut r, P1);
+    r.cast(treason).target_object(bears).resolve();
+    settled(&r);
+    assert_eq!(
+        [bears, costume].map(|id| r.state().objects[&id].controller),
+        [P1, P0]
+    );
+    assert_eq!(host(&r, costume), Some(AttachTarget::Object(bears)));
+
+    attack(&mut r, &[bears, piker], P0);
+    to_blocks(&mut r, P0);
+    let block = r.declare_blockers(&[(giant, bears)]);
+    assert!(block.is_err(), "P0 blocked the Bears");
+    r.declare_blockers(&[(giant, piker)])
+        .expect("block the Piker");
+    r.combat_damage();
+    assert_eq!(r.life(P0), 18);
 }
 
 // CR 509.1h: a blocked creature stays blocked.
