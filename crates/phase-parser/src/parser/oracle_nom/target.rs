@@ -1074,11 +1074,8 @@ pub(crate) fn parse_ability_source_qualifier(input: &str) -> OracleResult<'_, Fi
     let (rest, _) = (tag(" from "), opt(parse_article)).parse(input)?;
     let (mut filter, rest) = parse_type_phrase_folding(rest);
     // The folding reader is infallible: an unread description is an empty filter.
-    let described = match &filter {
-        TargetFilter::Any => false,
-        TargetFilter::Typed(typed) => *typed != TypedFilter::default(),
-        _ => true,
-    };
+    let described =
+        filter != TargetFilter::Any && filter != TargetFilter::Typed(TypedFilter::default());
     if !described {
         return Err(oracle_err(input));
     }

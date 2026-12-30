@@ -61,6 +61,19 @@ pub(crate) fn delayed_source_context(
         }
         Some(context)
     })?;
+    // CR 113.7a: a trigger latched its source when it triggered. If that permanent
+    // has left since, its departure record is how it last existed.
+    if let Some(departed) =
+        exact_battlefield_departure_row(state, source_context.identity.reference)
+            .and_then(|row| row.trigger_source_context())
+    {
+        source_context.lki = departed.lki.clone();
+    }
+    // CR 400.7: a card captured outside the battlefield is not the permanent it
+    // may once have been.
+    if source_context.identity.expected_zone != Zone::Battlefield {
+        source_context.entered_battlefield_turn = None;
+    }
     // The successor verdict is about `ability.source_id`, so it may only move a
     // capture of that same object: a forwarded `CreateBoon` child can carry a
     // rebound `source_id` while its delayed source stays the trigger source.

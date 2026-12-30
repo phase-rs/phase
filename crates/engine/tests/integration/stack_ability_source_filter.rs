@@ -63,6 +63,8 @@ const COGWORK_ASSEMBLER: &str = "{7}: Create a token that's a copy of target art
 const MISHRAS_BAUBLE: &str = "{T}, Sacrifice this artifact: Look at the top card of target player's library. Draw a card at the beginning of the next turn's upkeep.";
 const COPY_ARTIFACT: &str = "You may have this enchantment enter as a copy of any artifact on the battlefield, except it's an enchantment in addition to its other types.";
 const AETHERLING: &str = "{U}: Exile this creature. Return it to the battlefield under its owner's control at the beginning of the next end step.\n{U}: This creature can't be blocked this turn.\n{1}: This creature gets +1/-1 until end of turn.\n{1}: This creature gets -1/+1 until end of turn.";
+const NORIN: &str = "When a player casts a spell or a creature attacks, exile Norin. Return it to the battlefield under its owner's control at the beginning of the next end step.";
+const MURDER: &str = "Destroy target creature.";
 const INALLA: &str = "Eminence — Whenever another nontoken Wizard you control enters, if Inalla is in the command zone or on the battlefield, you may pay {1}. If you do, create a token that's a copy of that Wizard. The token gains haste. Exile it at the beginning of the next end step.\nTap five untapped Wizards you control: Target player loses 7 life.";
 const BIOTRANSFERENCE: &str = "Creatures you control are artifacts in addition to their other types. The same is true for creature spells you control and creature cards you own that aren't on the battlefield.\nWhenever you cast an artifact spell, you lose 1 life and create a 2/2 black Necron Warrior artifact creature token.";
 const SAURON: &str = "When you cast this spell, amass Orcs 5, mill five cards, then return a creature card from your graveyard to the battlefield.\nTrample\nWhenever a commander an opponent controls dies, the Ring tempts you.";
@@ -70,7 +72,15 @@ const SAURON: &str = "When you cast this spell, amass Orcs 5, mill five cards, t
 // ---- Boards ---------------------------------------------------------------
 
 fn board(phase: Phase) -> GameScenario {
-    let mut s = GameScenario::new();
+    stocked(GameScenario::new(), phase)
+}
+
+fn commander_board(phase: Phase) -> GameScenario {
+    let s = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+    stocked(s, phase)
+}
+
+fn stocked(mut s: GameScenario, phase: Phase) -> GameScenario {
     s.at_phase(phase);
     for player in [P0, P1] {
         s.with_library_top(player, &["Forest"; 6]);
@@ -1075,41 +1085,109 @@ fn a_delayed_trigger_is_not_judged_as_the_card_its_effect_exiled() {
     }
 }
 
-/// CR 113.7a: a source still in its zone is read as it is now. Biotransference
-/// makes Inalla an artifact card after Inalla's trigger made the delayed one.
+/// CR 113.7a + CR 603.7e: a triggered creator's source is read as it last
+/// existed too. Norin becomes an artifact with its trigger already on the stack.
 #[test]
-fn a_delayed_trigger_of_a_source_that_never_moved_reads_it_live() {
-    let mut s = board(Phase::PostCombatMain);
-    let tawnos = tawnos(&mut s, P0);
-    let inalla = s
-        .add_creature_to_hand_from_oracle(P0, "Inalla, Archmage Ritualist", 4, 5, INALLA)
-        .as_legendary()
-        .id();
-    s.with_commander(inalla);
-    let wizard = s
-        .add_creature_to_hand(P0, "Fugitive Wizard", 1, 1)
-        .with_subtypes(vec!["Human", "Wizard"])
-        .with_mana_cost(ManaCost::zero())
-        .id();
-    let bio = s
-        .add_enchantment_to_hand_from_oracle(P0, "Biotransference", BIOTRANSFERENCE)
-        .with_mana_cost(ManaCost::zero())
-        .id();
-    let mut r = start(s, P0);
+fn a_delayed_trigger_is_not_judged_as_the_source_was_when_its_creator_triggered() {
+    for artifact in [true, false] {
+        let mut s = board(Phase::PostCombatMain);
+        let tawnos = tawnos(&mut s, P0);
+        let echo = echo(&mut s);
+        let transmuter = transmuter(&mut s);
+        let norin = s
+            .add_creature_from_oracle(P0, "Norin the Wary", 2, 1, NORIN)
+            .as_legendary()
+            .with_color(vec![ManaColor::Red])
+            .id();
+        let spell = s
+            .add_creature_to_hand(P0, "Fugitive Wizard", 1, 1)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut r = start(s, P0);
 
-    enters_trigger_from(&mut r, wizard, inalla);
-    fund(&mut r);
-    resolve_all(&mut r);
-    assert!(!has_type(&r, inalla, CoreType::Artifact));
-    let spell = cast(&mut r, bio, &[]);
-    resolve(&mut r, spell);
-    assert!(has_type(&r, inalla, CoreType::Artifact));
+        let action = casting(&r, spell);
+        r.act(action).expect("cast the spell Norin sees");
+        assert_eq!(r.state().stack.len(), 2, "reach: the spell and the trigger");
+        let exile = top(&r);
+        assert_eq!(r.state().stack.back().unwrap().source_id, norin);
+        if artifact {
+            let gain_type = activate(&mut r, transmuter, 0, &[object(norin)]);
+            resolve(&mut r, gain_type);
+        }
+        assert!(on_stack(&r, exile));
+        assert_eq!(has_type(&r, norin, CoreType::Artifact), artifact);
+        resolve_all(&mut r);
+        assert_eq!(zone(&r, norin), Zone::Exile);
+        assert!(!has_type(&r, norin, CoreType::Artifact));
 
-    r.advance_to_phase(Phase::End);
-    let exile = top(&r);
-    assert_eq!(r.state().stack.back().unwrap().source_id, inalla);
-    assert_eq!(zone(&r, inalla), Zone::Command);
-    assert_eq!(offers(&r, tawnos), set(&[exile]));
+        r.advance_to_phase(Phase::End);
+        let returning = top(&r);
+        assert_eq!(r.state().stack.back().unwrap().source_id, norin);
+        let expected = if artifact {
+            set(&[returning])
+        } else {
+            set(&[])
+        };
+        assert_eq!(offers(&r, tawnos), expected, "artifact={artifact}");
+        assert_eq!(offers(&r, echo), set(&[returning]));
+    }
+}
+
+/// CR 113.7a: a source still in its zone is read as it is now. Biotransference
+/// makes Inalla an artifact card after Inalla's trigger made the delayed one,
+/// also when Inalla was a permanent before it (CR 400.7).
+#[test]
+fn a_delayed_trigger_of_a_source_that_has_not_moved_since_reads_it_live() {
+    for was_permanent in [false, true] {
+        let mut s = commander_board(Phase::PostCombatMain);
+        let tawnos = tawnos(&mut s, P0);
+        let inalla = s
+            .add_creature_to_hand_from_oracle(P0, "Inalla, Archmage Ritualist", 4, 5, INALLA)
+            .as_legendary()
+            .commander()
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        if !was_permanent {
+            s.with_commander(inalla);
+        }
+        let murder = instant(&mut s, P0, "Murder", MURDER);
+        let wizard = s
+            .add_creature_to_hand(P0, "Fugitive Wizard", 1, 1)
+            .with_subtypes(vec!["Human", "Wizard"])
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let bio = s
+            .add_enchantment_to_hand_from_oracle(P0, "Biotransference", BIOTRANSFERENCE)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut r = start(s, P0);
+
+        if was_permanent {
+            let spell = cast(&mut r, inalla, &[]);
+            resolve(&mut r, spell);
+            assert_eq!(zone(&r, inalla), Zone::Battlefield, "reach: a permanent");
+            let destroy = cast(&mut r, murder, &[object(inalla)]);
+            resolve(&mut r, destroy);
+        }
+        assert_eq!(zone(&r, inalla), Zone::Command);
+        enters_trigger_from(&mut r, wizard, inalla);
+        fund(&mut r);
+        resolve_all(&mut r);
+        assert!(!has_type(&r, inalla, CoreType::Artifact));
+        let spell = cast(&mut r, bio, &[]);
+        resolve(&mut r, spell);
+        assert!(has_type(&r, inalla, CoreType::Artifact));
+
+        r.advance_to_phase(Phase::End);
+        let exile = top(&r);
+        assert_eq!(r.state().stack.back().unwrap().source_id, inalla);
+        assert_eq!(zone(&r, inalla), Zone::Command);
+        assert_eq!(
+            offers(&r, tawnos),
+            set(&[exile]),
+            "was_permanent={was_permanent}"
+        );
+    }
 }
 
 // ---- V15: a departed commander --------------------------------------------
