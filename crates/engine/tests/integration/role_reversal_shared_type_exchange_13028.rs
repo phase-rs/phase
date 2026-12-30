@@ -25,7 +25,7 @@ use engine::types::actions::GameAction;
 use engine::types::card::LayoutKind;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastOfferKind, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -955,6 +955,7 @@ fn run_resolution_type_loss_fizzle(is_adventure: bool) {
     choose(&mut runner, p0_creature);
     choose(&mut runner, p1_artifact_creature);
     assert_eq!(runner.state().stack.len(), 1);
+    let spell_entry = runner.state().stack[0].id;
 
     // Respond with Swift Reconfiguration so target 1 loses Creature (stays Artifact).
     runner
@@ -975,6 +976,16 @@ fn run_resolution_type_loss_fizzle(is_adventure: bool) {
     );
 
     let events = resolve_stack_collecting_events(&mut runner);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            GameEvent::StackResolved {
+                object_id,
+                outcome: StackResolutionOutcome::AllTargetsIllegal,
+            } if *object_id == spell_entry
+        )),
+        "CR 608.2b: spell must fizzle with AllTargetsIllegal; events={events:?}"
+    );
     assert_eq!(controller_changed_count(&events), 0);
     assert_eq!(controller_of(&runner, p0_creature), P0);
     assert_eq!(controller_of(&runner, p1_artifact_creature), P1);
@@ -1087,6 +1098,16 @@ fn vm9_departed_token_uses_exit_lki_for_retarget_and_resolution_no_ops() {
         .expect("CR 608.2h: replacement creature shares Creature with departed token's LKI");
 
     let events = resolve_stack_collecting_events(&mut runner);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            GameEvent::StackResolved {
+                object_id,
+                outcome: StackResolutionOutcome::Resolved,
+            } if *object_id == shifting_entry
+        )),
+        "CR 701.12a: Shifting Loyalties must resolve as a no-op, not fizzle; events={events:?}"
+    );
     assert_eq!(controller_changed_count(&events), 0);
     assert_eq!(controller_of(&runner, p1_other_creature), P1);
     assert_eq!(runner.state().objects[&shifting].zone, Zone::Graveyard);
