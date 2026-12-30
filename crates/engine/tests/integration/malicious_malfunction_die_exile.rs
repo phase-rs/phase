@@ -7,8 +7,10 @@
 
 use engine::game::scenario::{CastOutcome, GameScenario, P0, P1};
 use engine::types::ability::RestrictionExpiry;
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
+use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -19,6 +21,8 @@ const MALICIOUS_MALFUNCTION: &str = "All creatures get -2/-2 until end of turn. 
 const FLAYING_TENDRILS: &str = "Devoid (This card has no color.)\nAll creatures get -2/-2 until end of turn. If a creature would die this turn, exile it instead.";
 const CRY_OF_THE_CARNARIUM: &str = "All creatures get -2/-2 until end of turn. Exile all creature cards in all graveyards that were put there from the battlefield this turn. If a creature would die this turn, exile it instead.";
 const MALICIOUS_ECLIPSE: &str = "All creatures get -2/-2 until end of turn. If a creature an opponent controls would die this turn, exile it instead.";
+
+const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)";
 
 const MURDER: &str = "Destroy target creature.";
 const DIABOLIC_EDICT: &str = "Target player sacrifices a creature of their choice.";
@@ -228,6 +232,53 @@ fn eclipse_exiles_only_creatures_an_opponent_controls_as_they_die() {
     outcome.assert_controls(P1, donated);
     let outcome = runner.cast(second_murder).target_object(donated).resolve();
     outcome.assert_zone(&[donated], Zone::Exile);
+}
+
+/// CR 109.5: P1 takes P0's Malicious Eclipse with Commandeer, so "an opponent" is P0, although P0
+/// cast it.
+#[test]
+fn a_stolen_eclipse_exiles_its_casters_creatures() {
+    let mut scenario = main_phase();
+    let casters = bears(&mut scenario, P0);
+    let thiefs = bears(&mut scenario, P1);
+    let eclipse = sorcery(&mut scenario, "Malicious Eclipse", MALICIOUS_ECLIPSE);
+    let commandeer = free_spell(&mut scenario, P1, "Commandeer", true, COMMANDEER);
+    let mut runner = scenario.build();
+
+    runner.cast(eclipse).commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes with Malicious Eclipse on the stack");
+    runner.cast(commandeer).target_object(eclipse).commit();
+    let mut stolen = false;
+    for _ in 0..12 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                stolen |= runner.state().objects[&eclipse].controller == P1;
+                GameAction::PassPriority
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            ref other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("a legal answer");
+    }
+
+    assert!(stolen, "P1 controls Malicious Eclipse on the stack");
+    let zones = [casters, thiefs, eclipse, commandeer].map(|id| runner.state().objects[&id].zone);
+    assert_eq!(
+        zones,
+        [
+            Zone::Exile,
+            Zone::Graveyard,
+            Zone::Graveyard,
+            Zone::Graveyard
+        ]
+    );
 }
 
 /// CR 514.2: the replacement ends at cleanup.
