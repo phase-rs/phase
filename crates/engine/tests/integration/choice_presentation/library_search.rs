@@ -386,6 +386,54 @@ fn trigger_search_for_a_creature_asks_the_general_question() {
     check_answers(&r, P0, Some(dragon));
 }
 
+/// Hiveheart Shaman: "a basic land card that doesn't share a land type with a land you control".
+#[test]
+fn restricted_basic_land_search_asks_the_general_question() {
+    let mut s = setup(2, Phase::PreCombatMain);
+    let shaman = card(&mut s, P0, "Hiveheart Shaman", Zone::Battlefield);
+    card(&mut s, P0, "Forest", Zone::Battlefield);
+    let forest = card(&mut s, P0, "Forest", Zone::Library);
+    let island = card(&mut s, P0, "Island", Zone::Library);
+    let mut r = build(s);
+    r.advance_to_combat();
+    r.declare_attackers(&[(shaman, AttackTarget::Player(P1))])
+        .unwrap();
+    r.advance_until_stack_empty();
+    offer(&r, P0, P0, false);
+    for accept in [false, true] {
+        let mut branch = GameRunner::from_state(r.state().clone());
+        decide(&mut branch, accept);
+        assert_eq!(searched(&branch, P0), accept);
+        if accept {
+            // CR 701.23a: only a card that matches the description can be found.
+            let WaitingFor::SearchChoice { cards, .. } = &branch.state().waiting_for else {
+                panic!("{:?}", branch.state().waiting_for)
+            };
+            assert_eq!(*cards, [island]);
+            select(&mut branch, P0, vec![island]);
+        }
+        finish_draw(&mut branch);
+        let zone = |id| branch.state().objects[&id].zone;
+        assert_eq!(zone(island) == Zone::Battlefield, accept);
+        assert_eq!(zone(forest), Zone::Library);
+    }
+}
+
+/// Nissa, Vastwood Seer: "a basic Forest card".
+#[test]
+fn typed_basic_land_search_asks_the_general_question() {
+    let (mut s, nissa) = board("Nissa, Vastwood Seer", "GCC");
+    card(&mut s, P0, "Island", Zone::Library);
+    let mut r = build(s);
+    r.cast(nissa).commit();
+    r.advance_until_stack_empty();
+    offer(&r, P0, P0, false);
+    let forest = |id: &ObjectId| r.state().objects[id].name == "Forest";
+    let forest = r.state().library_of(P0).iter().copied().find(forest);
+    assert!(forest.is_some());
+    check_answers(&r, P0, forest);
+}
+
 /// Boseiju, Who Endures finds "a land card with a basic land type". Dire-Strain Rampage finds
 /// "up to two basic land cards" after destroying a land.
 #[test]
