@@ -7,7 +7,7 @@ use engine::game::object_reads::Reader;
 use engine::game::planechase::{restamp_planar_objects_to_controller, PlanarDieFace};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType};
@@ -33,6 +33,16 @@ const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 
 const LOYAL_SENTRY: &str =
     "When this creature blocks a creature, destroy that creature and this creature.";
+
+const JADE_MONOLITH: &str = "{1}: The next time a source of your choice would deal damage to target creature this turn, that source deals that damage to you instead.";
+
+const SHAMAN_EN_KOR: &str = "{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead.\n{1}{W}: The next time a source of your choice would deal damage to target creature this turn, that damage is dealt to this creature instead.";
+
+const SLIP_OUT_THE_BACK: &str = "Put a +1/+1 counter on target creature. It phases out. (Treat it and anything attached to it as though they don't exist until its controller's next turn.)";
+
+const PROVOKE_THE_TROLLS: &str = "Provoke the Trolls deals 3 damage to any target. If a creature is dealt damage this way, it gets +5/+0 until end of turn.";
+
+const BURN_FROM_WITHIN: &str = "Burn from Within deals X damage to any target. If a creature is dealt damage this way, it loses indestructible until end of turn. If that creature would die this turn, exile it instead.";
 
 const HOTEL_OF_FEARS: &str = "At the beginning of your upkeep, exile the top card of your library. You lose life equal to its mana value. You may play that card this turn.\nPraise Him — Whenever chaos ensues, choose a color. Put X +1/+1 counters on target creature you control, where X is your devotion to that color. Then sacrifice another creature. (Your devotion to a color is the number of mana symbols of that color in the mana costs of permanents you control.)";
 
@@ -80,6 +90,68 @@ fn counters(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     counters.get(&kind).copied().unwrap_or(0)
 }
 
+fn mana(types: &[ManaType]) -> Vec<ManaUnit> {
+    types
+        .iter()
+        .map(|ty| ManaUnit::new(*ty, ObjectId(0), false, vec![]))
+        .collect()
+}
+
+/// CR 609.7a: P1 responds to `spell` with `ability` of `source` on `target`, choosing the
+/// spell as the damage source.
+fn redirect(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    ability: usize,
+    target: ObjectId,
+    spell: ObjectId,
+) {
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    let outcome = runner
+        .activate(source, ability)
+        .target_object(target)
+        .resolve();
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&spell)
+    ));
+    runner
+        .act(GameAction::ChooseDamageSource { source: spell })
+        .expect("the spell is a legal source");
+}
+
+/// P1's red Hill Giant and white Shaman en-Kor with `counters` +1/+1 counters, plus the mana
+/// for Shaman's second ability.
+fn add_giant_and_shaman(scenario: &mut GameScenario, counters: u32) -> [ObjectId; 2] {
+    let giant = scenario
+        .add_creature(P1, "Hill Giant", 3, 3)
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let shaman = scenario
+        .add_creature_from_oracle(P1, "Shaman en-Kor", 1, 2, SHAMAN_EN_KOR)
+        .with_color(vec![ManaColor::White])
+        .with_plus_counters(counters)
+        .id();
+    scenario.with_mana_pool(P1, mana(&[ManaType::White, ManaType::Colorless]));
+    [giant, shaman]
+}
+
+fn add_free_spell(
+    scenario: &mut GameScenario,
+    name: &str,
+    is_instant: bool,
+    text: &str,
+) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, name, is_instant, text)
+        .with_mana_cost(ManaCost::zero())
+        .id()
+}
+
+fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner.state().objects[&id].damage_marked(Reader::Outside)
+}
+
 /// CR 608.2d: the caster picks one of their lands as Redcap Melee resolves, whoever controls
 /// the damaged creature.
 #[test]
@@ -108,6 +180,189 @@ fn redcap_melee_sacrifices_a_land_and_not_the_damaged_creature() {
         let damaged = &runner.state().objects[&creature];
         assert_eq!(damaged.damage_marked(Reader::Outside), 4);
     }
+}
+
+/// CR 614.9: Jade Monolith sends all of the damage to P1, so no permanent was dealt damage
+/// this way and P0 keeps both Mountains.
+#[test]
+fn redcap_melee_keeps_the_land_when_the_damage_is_redirected_to_a_player() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let wall = scenario
+        .add_creature(P1, "Wall of Omens", 0, 4)
+        .with_color(vec![ManaColor::White])
+        .id();
+    let jade = scenario
+        .add_artifact_from_oracle(P1, "Jade Monolith", JADE_MONOLITH)
+        .id();
+    let lands = [(); 2].map(|()| scenario.add_basic_land(P0, ManaColor::Red));
+    let melee = add_free_spell(&mut scenario, "Redcap Melee", true, REDCAP_MELEE);
+    scenario.with_mana_pool(P1, mana(&[ManaType::Colorless]));
+    let mut runner = scenario.build();
+
+    runner.cast(melee).target_object(wall).commit();
+    redirect(&mut runner, jade, 0, wall, melee);
+    let (_, offered) = settle(&mut runner, wall, lands[0]);
+
+    assert_eq!(zone(&runner, melee), Zone::Graveyard);
+    assert_eq!(runner.life(P1), 16);
+    assert_eq!(damage(&runner, wall), 0);
+    assert!(offered.is_empty());
+    for land in lands {
+        assert_eq!(zone(&runner, land), Zone::Battlefield);
+    }
+}
+
+/// CR 614.9: the target is red, but the nonred Shaman en-Kor is dealt the damage instead.
+#[test]
+fn redcap_melee_sacrifices_when_the_damage_is_redirected_to_a_nonred_permanent() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [giant, shaman] = add_giant_and_shaman(&mut scenario, 0);
+    let lands = [(); 2].map(|()| scenario.add_basic_land(P0, ManaColor::Red));
+    let melee = add_free_spell(&mut scenario, "Redcap Melee", true, REDCAP_MELEE);
+    let mut runner = scenario.build();
+
+    runner.cast(melee).target_object(giant).commit();
+    redirect(&mut runner, shaman, 1, giant, melee);
+    let (_, offered) = settle(&mut runner, giant, lands[0]);
+
+    assert_eq!(zone(&runner, shaman), Zone::Graveyard);
+    assert_eq!(zone(&runner, giant), Zone::Battlefield);
+    assert_eq!(damage(&runner, giant), 0);
+    assert_eq!(offered, lands);
+    assert_eq!(zone(&runner, lands[0]), Zone::Graveyard);
+    assert_eq!(zone(&runner, lands[1]), Zone::Battlefield);
+}
+
+/// CR 616.1: with two redirects on one target, the damaged creature's controller picks which
+/// applies. The damage pauses for that choice, and Redcap Melee then reads who was dealt it.
+#[test]
+fn redcap_melee_reads_the_recipient_after_the_affected_player_picks_a_redirect() {
+    for pick_jade in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let [giant, shaman] = add_giant_and_shaman(&mut scenario, 0);
+        let jade = scenario
+            .add_artifact_from_oracle(P1, "Jade Monolith", JADE_MONOLITH)
+            .id();
+        let lands = [(); 2].map(|()| scenario.add_basic_land(P0, ManaColor::Red));
+        let melee = add_free_spell(&mut scenario, "Redcap Melee", true, REDCAP_MELEE);
+        scenario.with_mana_pool(P1, mana(&[ManaType::Colorless]));
+        let mut runner = scenario.build();
+
+        runner.cast(melee).target_object(giant).commit();
+        redirect(&mut runner, shaman, 1, giant, melee);
+        redirect(&mut runner, jade, 0, giant, melee);
+        runner.pass_both_players();
+
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice {
+                    player: P1,
+                    candidate_count: 2,
+                    ..
+                }
+            ),
+            "got {:?}",
+            runner.state().waiting_for
+        );
+        // Both redirects sit on the giant with the same label; only their destination differs.
+        let destination = if pick_jade {
+            TargetFilter::SpecificPlayer { id: P1 }
+        } else {
+            TargetFilter::SpecificObject { id: shaman }
+        };
+        let state = runner.state();
+        let pending = state.pending_replacement.as_ref().expect("paused damage");
+        let index = pending
+            .candidates
+            .iter()
+            .position(|rid| {
+                state.objects[&rid.source].replacement_definitions[rid.index as usize]
+                    .redirect_target
+                    .as_ref()
+                    == Some(&destination)
+            })
+            .expect("the redirect is offered");
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("the redirect is a legal choice");
+        let (_, offered) = settle(&mut runner, giant, lands[0]);
+
+        assert_eq!(zone(&runner, melee), Zone::Graveyard);
+        assert_eq!(damage(&runner, giant), 0);
+        assert_eq!(zone(&runner, lands[1]), Zone::Battlefield);
+        if pick_jade {
+            assert_eq!(runner.life(P1), 16);
+            assert_eq!(zone(&runner, shaman), Zone::Battlefield);
+            assert!(offered.is_empty());
+            assert_eq!(zone(&runner, lands[0]), Zone::Battlefield);
+        } else {
+            assert_eq!(runner.life(P1), 20);
+            assert_eq!(zone(&runner, shaman), Zone::Graveyard);
+            assert_eq!(offered, lands);
+            assert_eq!(zone(&runner, lands[0]), Zone::Graveyard);
+        }
+    }
+}
+
+/// CR 608.2c + CR 614.9: "it" is the creature that was dealt damage, not the target.
+#[test]
+fn provoke_the_trolls_pumps_the_creature_that_was_dealt_damage() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [giant, shaman] = add_giant_and_shaman(&mut scenario, 2);
+    let provoke = add_free_spell(
+        &mut scenario,
+        "Provoke the Trolls",
+        false,
+        PROVOKE_THE_TROLLS,
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(provoke).target_object(giant).commit();
+    redirect(&mut runner, shaman, 1, giant, provoke);
+    settle(&mut runner, giant, giant);
+
+    let power = |id: ObjectId| runner.state().objects[&id].power(Reader::Outside);
+    assert_eq!(damage(&runner, shaman), 3);
+    assert_eq!(power(shaman), Some(8));
+    assert_eq!(damage(&runner, giant), 0);
+    assert_eq!(power(giant), Some(3));
+}
+
+/// CR 608.2c + CR 614.9: "that creature" is the one that was dealt damage. The target dies as
+/// usual later in the turn.
+#[test]
+fn burn_from_within_exiles_the_creature_that_was_dealt_damage() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [giant, shaman] = add_giant_and_shaman(&mut scenario, 0);
+    let burn = scenario
+        .add_spell_to_hand_from_oracle(P0, "Burn from Within", true, BURN_FROM_WITHIN)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::X, ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let bolts =
+        [(); 2].map(|()| add_free_spell(&mut scenario, "Lightning Bolt", true, LIGHTNING_BOLT));
+    scenario.with_mana_pool(P0, mana(&[ManaType::Red, ManaType::Red]));
+    let mut runner = scenario.build();
+
+    runner.cast(burn).x(1).target_object(giant).commit();
+    redirect(&mut runner, shaman, 1, giant, burn);
+    settle(&mut runner, giant, giant);
+    assert_eq!(damage(&runner, shaman), 1);
+    assert_eq!(damage(&runner, giant), 0);
+
+    for (bolt, creature) in bolts.into_iter().zip([shaman, giant]) {
+        runner.cast(bolt).target_object(creature).resolve();
+    }
+    assert_eq!(zone(&runner, shaman), Zone::Exile);
+    assert_eq!(zone(&runner, giant), Zone::Graveyard);
 }
 
 /// CR 608.2c: the sacrifice is P0's own artifact or creature, and the stun counter still goes
@@ -212,6 +467,41 @@ fn loyal_sentry_destroys_the_creature_it_blocks_and_itself() {
     assert_eq!(runner.state().phase, Phase::DeclareBlockers);
     assert_eq!(zone(&runner, attacker), Zone::Graveyard);
     assert_eq!(zone(&runner, sentry), Zone::Graveyard);
+}
+
+/// CR 702.26b: a phased-out Loyal Sentry is treated as though it doesn't exist, so its trigger
+/// destroys only the attacker.
+#[test]
+fn loyal_sentry_does_not_destroy_itself_while_phased_out() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
+    let sentry = scenario
+        .add_creature_from_oracle(P1, "Loyal Sentry", 1, 1, LOYAL_SENTRY)
+        .id();
+    let slip = add_free_spell(&mut scenario, "Slip Out the Back", true, SLIP_OUT_THE_BACK);
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("the creature can attack");
+    for _ in 0..4 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner.act(GameAction::PassPriority).expect("priority");
+        }
+    }
+    runner
+        .declare_blockers(&[(sentry, attacker)])
+        .expect("Loyal Sentry can block");
+    assert_eq!(runner.state().stack.len(), 1, "the block trigger waits");
+    runner.cast(slip).target_object(sentry).commit();
+    settle(&mut runner, attacker, attacker);
+
+    assert_eq!(runner.state().phase, Phase::DeclareBlockers);
+    assert_eq!(zone(&runner, attacker), Zone::Graveyard);
+    assert_eq!(zone(&runner, sentry), Zone::Battlefield);
+    assert!(runner.state().objects[&sentry].is_phased_out());
 }
 
 /// Puts Hotel of Fears face up with P0 as planar controller.

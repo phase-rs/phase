@@ -345,10 +345,12 @@ pub(super) fn destroyed_targets(state: &GameState, ability: &ResolvedAbility) ->
         _ => None,
     };
     // CR 700.7 + CR 608.2c: "destroy this" names the source. Any object target here came
-    // from an earlier instruction (Loyal Sentry).
+    // from an earlier instruction (Loyal Sentry). CR 702.26b: a phased-out source is
+    // treated as though it doesn't exist, so it isn't destroyed.
     if matches!(target_filter, Some(TargetFilter::SelfRef)) {
         return ability
             .self_ref_binding(state)
+            .filter(|id| crate::game::targeting::is_phased_in_battlefield_permanent(state, *id))
             .map(TargetRef::Object)
             .into_iter()
             .collect();

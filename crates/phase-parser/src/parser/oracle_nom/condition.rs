@@ -13145,9 +13145,7 @@ pub fn parse_zone_changed_this_way_head_scoped(
 /// player or a permanent, so the recipient is the parameter this grammar varies
 /// over — not a per-card literal.
 ///
-/// The two arms lower to structurally different conditions (see
-/// `oracle_effect::conditions`): `Player` is the *absence* of an object
-/// recipient, `Typed` is a positive filter match on the object recipient.
+/// Both arms lower to `AbilityCondition::DamageRecipientMatchesFilter`.
 ///
 /// DISPATCH ASYMMETRY (deliberate, grammatical — not a card carve-out): only
 /// the `Typed` arm is wired into the general condition dispatcher. The general
@@ -13183,9 +13181,7 @@ pub enum DamagedThisWayRecipient {
 /// `"dealt damage"` verb tag, so the excess channel keeps exclusive ownership of
 /// its class.
 ///
-/// No negation arm: no printed card says "isn't dealt damage this way", and the
-/// negated form's correct lowering is not a plain `Not` over the conjunction
-/// (the prevented-damage guard would invert with it). Fail closed instead.
+/// No negation arm: no printed card says "isn't dealt damage this way". Fail closed.
 pub fn parse_damaged_this_way_clause(input: &str) -> OracleResult<'_, DamagedThisWayRecipient> {
     // CR 608.2c: quantifier axis — shared verbatim with the zone-change sibling.
     // "at least one" / "one or more" / bare article all encode the same

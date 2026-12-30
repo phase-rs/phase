@@ -2179,6 +2179,7 @@ fn legacy_ability_condition(x: &AbilityCondition) -> bool {
         | AbilityCondition::TriggerEventTargetExploitedBySource
         | AbilityCondition::ObjectsShareQuality { .. }
         | AbilityCondition::TargetMatchesFilter { .. }
+        | AbilityCondition::DamageRecipientMatchesFilter { .. }
         | AbilityCondition::SourceMatchesFilter { .. }
         | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }
         | AbilityCondition::SourceIsTapped
@@ -8012,6 +8013,15 @@ fn rw_ability_condition(x: &AbilityCondition) -> RwProfile {
         // (which the coarse fallback assigned) falsely conflicts.
         AbilityCondition::RevealedHasCardType { .. } => RwProfile::empty(),
         AbilityCondition::DiscardedCardMatchesFilter { .. } => RwProfile::empty(),
+        // CR 608.2c: reads the live characteristics of a damaged object, as the target test does.
+        AbilityCondition::DamageRecipientMatchesFilter { filter } => {
+            rw_ability_condition(&AbilityCondition::TargetMatchesFilter {
+                filter: filter.clone(),
+                use_lki: false,
+                subject_slot: None,
+                subject: ObjectScope::Target,
+            })
+        }
         AbilityCondition::SourceEnteredThisTurn
         | AbilityCondition::AdditionalCostPaid { .. }
         | AbilityCondition::CastVariantPaid { .. }

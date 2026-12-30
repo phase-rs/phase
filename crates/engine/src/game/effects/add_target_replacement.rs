@@ -1251,6 +1251,7 @@ mod tests {
             ability.context.direct_damage_result = Some(DamageInstructionResult::Dealt {
                 recipient: None,
                 exact_recipients: pins.map(std::sync::Arc::new),
+                exact_players: Vec::new(),
             });
             resolve(&mut state, &ability, &mut Vec::new()).unwrap();
             assert_eq!(carries_rider(&state, actual), should_install);

@@ -22242,6 +22242,7 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
         | AbilityCondition::RevealedHasCardType { .. }
         | AbilityCondition::PreviousEffectAmount { .. }
         | AbilityCondition::DiscardedCardMatchesFilter { .. }
+        | AbilityCondition::DamageRecipientMatchesFilter { .. }
         // CR 608.2c: the "this way" ledgers — `state.last_zone_changed_ids` and
         // the tracked sets — declined for exactly the reason their
         // `TargetFilter` counterparts are.

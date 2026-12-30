@@ -1,13 +1,13 @@
 //! Play with Fire must scry only after it actually damages a player.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::{effects, zones::create_object};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use engine::types::ability::{
-    AbilityCondition, Comparator, DamageChannel, Effect, EffectScope, ObjectScope,
-    PreventionAmount, PreventionScope, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
-    TypeFilter,
+    AbilityCondition, Effect, EffectScope, PreventionAmount, PreventionScope, ResolvedAbility,
+    TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -19,6 +19,8 @@ use engine::types::zones::Zone;
 
 const PLAY_WITH_FIRE: &str = "Play with Fire deals 2 damage to any target. \
 If a player is dealt damage this way, scry 1. (Look at the top card of your library. You may put that card on the bottom.)";
+
+const JADE_MONOLITH: &str = "{1}: The next time a source of your choice would deal damage to target creature this turn, that source deals that damage to you instead.";
 
 #[test]
 fn play_with_fire_parses_player_damage_scry_condition() {
@@ -33,35 +35,12 @@ fn play_with_fire_parses_player_damage_scry_condition() {
         .sub_ability
         .as_ref()
         .expect("Play with Fire must have a scry rider");
-    let Some(AbilityCondition::And { conditions }) = &scry.condition else {
-        panic!(
-            "the scry rider must retain its player-damage condition: {:?}",
-            scry.condition
-        );
-    };
-    assert!(
-        conditions.iter().any(|condition| matches!(
-            condition,
-            AbilityCondition::PreviousEffectAmount {
-                comparator: Comparator::GT,
-                rhs: QuantityExpr::Fixed { value: 0 },
-                channel: DamageChannel::Total,
-            }
-        )),
-        "the rider must require damage to actually be dealt: {conditions:?}"
-    );
-    assert!(
-        conditions.iter().any(|condition| matches!(
-            condition,
-            AbilityCondition::Not { condition }
-                if matches!(condition.as_ref(), AbilityCondition::TargetMatchesFilter {
-                    filter: TargetFilter::Typed(filter),
-                    use_lki: true,
-                    subject_slot: None,
-                    subject: ObjectScope::Target
-                } if filter.type_filters == vec![TypeFilter::Permanent])
-        )),
-        "the rider must reject permanent damage targets: {conditions:?}"
+    assert_eq!(
+        scry.condition,
+        Some(AbilityCondition::DamageRecipientMatchesFilter {
+            filter: TargetFilter::Player,
+        }),
+        "the scry rider must read whether a player was dealt the damage"
     );
     assert!(
         !parsed.parse_warnings.iter().any(|warning| matches!(
@@ -227,5 +206,60 @@ fn play_with_fire_prevented_player_damage_does_not_scry() {
     assert_eq!(
         result.player_life, 20,
         "the player-damage prevention shield must be applied"
+    );
+}
+
+/// CR 614.9: Play with Fire targets a creature, but Jade Monolith sends the damage to P1, so a
+/// player was dealt damage this way.
+#[test]
+fn play_with_fire_scries_when_the_damage_is_redirected_to_a_player() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_card_to_library_top(P0, "Mountain");
+    let creature = scenario.add_creature(P1, "Charming Scoundrel", 2, 2).id();
+    let jade = scenario
+        .add_artifact_from_oracle(P1, "Jade Monolith", JADE_MONOLITH)
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Play with Fire", true, PLAY_WITH_FIRE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(spell).target_object(creature).commit();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    let redirect = runner.activate(jade, 0).target_object(creature).resolve();
+    assert!(matches!(
+        redirect.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&spell)
+    ));
+    runner
+        .act(GameAction::ChooseDamageSource { source: spell })
+        .expect("Play with Fire is a legal source");
+    for player in ["P0", "P1"] {
+        runner.act(GameAction::PassPriority).expect(player);
+    }
+
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ScryChoice { player: P0, .. }
+        ),
+        "expected the scry, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.life(P1), 18);
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        0
     );
 }

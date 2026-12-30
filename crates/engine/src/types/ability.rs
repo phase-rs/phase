@@ -2421,6 +2421,9 @@ pub enum DamageInstructionResult {
         /// `Some([])` is a measured empty result; `None` is unrecorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exact_recipients: Option<Arc<Vec<ObjectIncarnationRef>>>,
+        /// Players dealt damage, recorded under the same request as `exact_recipients`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exact_players: Vec<PlayerId>,
     },
     /// CR 616.1 + CR 608.2c: The instruction paused before all of its damage
     /// settled, and this child awaits completion. Accumulates the instruction's
@@ -2434,6 +2437,9 @@ pub enum DamageInstructionResult {
         recipient: AwaitedDamageRecipient,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exact_recipients: Option<Arc<Vec<ObjectIncarnationRef>>>,
+        /// Players dealt damage, recorded under the same request as `exact_recipients`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exact_players: Vec<PlayerId>,
         /// CR 701.14a + CR 120.10: When the awaiting parent was `Effect::Fight`,
         /// its scalar/excess channel tracks only excess dealt to this fought
         /// creature (`FightExcessOnFoughtCreature`), never the fighting subject.
@@ -8088,6 +8094,7 @@ mod tests {
                 DamageInstructionResult::Dealt {
                     recipient: Some(pin),
                     exact_recipients: None,
+                    exact_players: vec![],
                 },
             ),
             (
@@ -8097,6 +8104,7 @@ mod tests {
                     excess: None,
                     recipient: AwaitedDamageRecipient::Single { recipient: pin },
                     exact_recipients: None,
+                    exact_players: vec![],
                     fight_fought_creature: None,
                 },
             ),
@@ -10253,12 +10261,14 @@ mod exact_damage_receipt_serde_tests {
             DamageInstructionResult::Dealt {
                 recipient: Some(pin),
                 exact_recipients: Some(pins.clone()),
+                exact_players: vec![PlayerId(1)],
             },
             DamageInstructionResult::AwaitingDelivery {
                 amount: 2,
                 excess: None,
                 recipient: AwaitedDamageRecipient::Single { recipient: pin },
                 exact_recipients: Some(pins.clone()),
+                exact_players: vec![PlayerId(1)],
                 fight_fought_creature: None,
             },
         ] {

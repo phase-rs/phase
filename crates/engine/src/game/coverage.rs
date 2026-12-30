@@ -5562,6 +5562,9 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         AbilityCondition::DiscardedCardMatchesFilter { filter } => {
             format!("discarded card matches {}", fmt_target(filter))
         }
+        AbilityCondition::DamageRecipientMatchesFilter { filter } => {
+            format!("damage this way was dealt to {}", fmt_target(filter))
+        }
         AbilityCondition::IsRingBearer => "is the ring-bearer".into(),
         AbilityCondition::TargetHasKeywordInstead { keyword } => {
             format!("target has {} (instead)", keyword_label(keyword))
@@ -12604,6 +12607,7 @@ fn extract_ability_condition_features(
         | AbilityCondition::HasEnduringStory
         | AbilityCondition::ControlsCommander { .. }
         | AbilityCondition::DiscardedCardMatchesFilter { .. }
+        | AbilityCondition::DamageRecipientMatchesFilter { .. }
         | AbilityCondition::IsRingBearer
         | AbilityCondition::CompletedDungeon { .. }
         | AbilityCondition::TargetHasKeywordInstead { .. }
@@ -13069,6 +13073,9 @@ fn condition_feature(cond: &AbilityCondition) -> (&'static str, FeatureSupport) 
         AbilityCondition::HasEnduringStory => ("HasEnduringStory", Handled),
         AbilityCondition::DiscardedCardMatchesFilter { .. } => {
             ("DiscardedCardMatchesFilter", Handled)
+        }
+        AbilityCondition::DamageRecipientMatchesFilter { .. } => {
+            ("DamageRecipientMatchesFilter", Handled)
         }
         AbilityCondition::IsRingBearer => ("IsRingBearer", Handled),
         AbilityCondition::TargetHasKeywordInstead { .. } => ("TargetHasKeywordInstead", Handled),

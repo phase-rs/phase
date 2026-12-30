@@ -4547,6 +4547,7 @@ pub(crate) fn rebind_declared_groups_in_condition(
         }
         AbilityCondition::TargetSharesNameWithOtherExiledThisWay { target: filter }
         | AbilityCondition::DiscardedCardMatchesFilter { filter }
+        | AbilityCondition::DamageRecipientMatchesFilter { filter }
         | AbilityCondition::TargetMatchesFilter { filter, .. }
         | AbilityCondition::TriggeringSpellTargetsFilter { filter }
         | AbilityCondition::SourceMatchesFilter { filter }
