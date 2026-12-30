@@ -369,7 +369,7 @@ it.each([LANDSCAPE_PHONE, DESKTOP])("keeps the source before the instruction at 
     expect(ui().inspectedObjectId).toBe(6);
     expect(ui().previewPlacement).toBe("side");
     expect(ui().previewSource).toBe("pointerHover");
-    fireEvent.blur(label);
+    act(() => screen.getByRole("searchbox").focus());
     act(() => vi.advanceTimersByTime(1000));
     expect(ui().inspectedObjectId).toBeNull();
     fireEvent.pointerOver(label, { pointerType: "mouse" });
@@ -384,6 +384,64 @@ it.each([LANDSCAPE_PHONE, DESKTOP])("keeps the source before the instruction at 
     expect(dispatchMock).not.toHaveBeenCalled();
   } finally {
     useUiStore.getState().dismissPreview();
+    vi.useRealTimers();
+  }
+});
+
+it("holds only the focused source preview on pointer exit until blur or outside pointerdown", () => {
+  const state = tableState().searchChoice({ cards: LIBRARY_IDS }).build();
+  showPrompt({ ...state, derived: { choice_source: { name: "Source", object_id: 6 } } });
+  const label = screen.getByText("Source");
+  const backdrop = screen.getByRole("dialog").previousElementSibling!;
+  const filter = screen.getByRole("searchbox");
+  const card = cardButton("Hotel");
+  const ui = useUiStore.getState;
+  const mouse = { pointerType: "mouse" };
+  let hovered: Element | null = null;
+  const query = document.querySelector.bind(document);
+  vi.spyOn(document, "querySelector").mockImplementation((selector) =>
+    selector === "[data-card-hover]:hover" ? hovered : query(selector),
+  );
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(backdrop);
+  vi.useFakeTimers();
+  const dismiss = renderHook(() => usePreviewDismiss());
+  function leave(element: HTMLElement) {
+    hovered = null;
+    fireEvent.pointerOut(element, { ...mouse, relatedTarget: backdrop });
+    act(() => vi.advanceTimersByTime(60));
+  }
+  try {
+    hovered = label;
+    fireEvent.pointerOver(label, mouse);
+    act(() => label.focus());
+    expect(label).toHaveFocus();
+    leave(label);
+    expect(ui().inspectedObjectId).toBe(6);
+    act(() => vi.advanceTimersByTime(650)); // The watchdog skips its first tick.
+    expect(ui().inspectedObjectId).toBe(6);
+
+    act(() => filter.focus());
+    expect(filter).toHaveFocus();
+    act(() => vi.advanceTimersByTime(60));
+    expect(ui().inspectedObjectId).toBeNull();
+
+    act(() => label.focus());
+    hovered = card;
+    fireEvent.pointerOver(card, mouse);
+    expect(ui().inspectedObjectId).toBe(8);
+    leave(card);
+    expect(label).toHaveFocus();
+    expect(ui().inspectedObjectId).toBeNull();
+
+    act(() => filter.focus());
+    act(() => label.focus());
+    act(() => vi.advanceTimersByTime(1));
+    expect(ui().inspectedObjectId).toBe(6);
+    fireEvent.pointerDown(backdrop, { ...mouse, clientX: 10, clientY: 10 });
+    expect(ui().inspectedObjectId).toBeNull();
+  } finally {
+    dismiss.unmount();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   }
 });
