@@ -1,7 +1,8 @@
 //! A chosen mode that leaves a choice for its resolution keeps the targets of
 //! the modes chosen after it (issue #8488). CR 601.2c + CR 700.2c: the targets
-//! of every chosen mode are announced as the spell is cast; a choice without the
-//! word "target" is made on resolution (CR 608.2d).
+//! of every chosen mode are announced as the spell is cast. The untargeted picks
+//! in these cards (a land, creature card or Cave to use, a card to find or exile)
+//! are made on resolution (CR 608.2d).
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -277,6 +278,57 @@ fn obscura_confluence_returns_two_cards_when_the_mode_repeats() {
     outcome.assert_zone(&creatures, Zone::Hand);
 }
 
+/// CR 608.2c + CR 700.2d: each copy of a repeated mode asks its own target player,
+/// in the order the modes were chosen.
+#[test]
+fn obscura_confluence_repeated_mode_asks_each_target_player_in_turn() {
+    let mut scenario = main_phase();
+    let [mine, theirs] = [P0, P1].map(|player| {
+        ["Grizzly Bears", "Savannah Lions", "Centaur Courser"]
+            .map(|name| card(&mut scenario, player, name, Zone::Graveyard))
+    });
+    let confluence = free_spell(
+        &mut scenario,
+        "Obscura Confluence",
+        true,
+        OBSCURA_CONFLUENCE,
+    );
+    let mut runner = scenario.build();
+
+    runner
+        .cast(confluence)
+        .modes(&[2, 2, 2])
+        .target_players(&[P1, P0, P1])
+        .resolve();
+    let prompts = [
+        (P1, theirs.to_vec(), theirs[1]),
+        (P0, mine.to_vec(), mine[2]),
+        (P1, vec![theirs[0], theirs[2]], theirs[0]),
+    ];
+    for (chooser, expected, pick) in prompts {
+        let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+            panic!("expected a pick, got {:?}", runner.state().waiting_for);
+        };
+        let mut offered = cards.to_vec();
+        offered.sort();
+        assert_eq!((*player, offered), (chooser, expected));
+        select(&mut runner, &[pick]);
+        assert_eq!(zone(runner.state(), pick), Zone::Hand);
+    }
+    runner.advance_until_stack_empty();
+
+    let state = runner.state();
+    assert_resolved(state);
+    assert_eq!(
+        theirs.map(|id| zone(state, id)),
+        [Zone::Hand, Zone::Hand, Zone::Graveyard]
+    );
+    assert_eq!(
+        mine.map(|id| zone(state, id)),
+        [Zone::Graveyard, Zone::Graveyard, Zone::Hand]
+    );
+}
+
 /// CR 700.2c: mode 1 searches and mode 2, itself a zone change, targets a card.
 #[test]
 fn scour_for_scrap_searches_and_returns_an_artifact() {
@@ -308,16 +360,23 @@ fn scour_for_scrap_returns_its_target_when_the_search_finds_nothing() {
     let scour = free_spell(&mut scenario, "Scour for Scrap", true, SCOUR_FOR_SCRAP);
     let mut runner = scenario.build();
 
-    let outcome = runner
+    runner
         .cast(scour)
         .modes(&[0, 1])
         .target_object(relic)
-        .search_none()
         .resolve();
+    let WaitingFor::SearchChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("expected the search, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!((*player, cards.to_vec()), (P0, vec![ornithopter]));
+    assert_eq!(zone(runner.state(), relic), Zone::Graveyard);
+    select(&mut runner, &[]);
+    runner.advance_until_stack_empty();
 
-    assert_resolved(outcome.state());
-    outcome.assert_zone(&[ornithopter], Zone::Library);
-    outcome.assert_zone(&[relic], Zone::Hand);
+    let state = runner.state();
+    assert_resolved(state);
+    assert_eq!(zone(state, ornithopter), Zone::Library);
+    assert_eq!(zone(state, relic), Zone::Hand);
 }
 
 /// CR 608.2d: each Cave is chosen on resolution, so only the enchantment is a
