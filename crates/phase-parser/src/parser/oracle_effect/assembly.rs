@@ -361,11 +361,12 @@ fn def_witness(def: &AbilityDefinition) -> DefWitness {
     DefWitness(std::ptr::from_ref(&*def.effect) as usize)
 }
 
-/// CR 608.2c: the `else_ability` branches that hold a printed "Otherwise"
-/// instruction (or its "If you don't control it" form, Auntie Ool, Cursewretch),
-/// by identity. An "instead" override keeps the EARLIER instruction in the same
-/// field, sometimes under an ordinary condition, so neither the field nor the
-/// head's condition says which of the two a branch is.
+/// CR 608.2c: the `else_ability` branches that hold a printed else instruction, by
+/// identity: one opened by a connector `parse_otherwise_branch_connector` reads
+/// ("Otherwise", "If not", "If no one does", "If no player does"), or by "If you
+/// don't control it" (Auntie Ool, Cursewretch). An "instead" override keeps the
+/// EARLIER instruction in the same field, sometimes under an ordinary condition,
+/// so neither the field nor the head's condition says which of the two a branch is.
 ///
 /// A branch is recorded where it is attached and found again in the chain fold,
 /// after passes that move definitions and rewrite their contents in place. A
