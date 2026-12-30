@@ -31,13 +31,14 @@ use crate::types::ability::{
 };
 use crate::types::game_state::{RandomDraw, WaitingFor};
 // CR 601.2c: mana recipient / count-source role slot gate.
+use super::game_object::GameObject;
 use super::target_occurrences::OccurrenceVerdict;
 use crate::types::ability::mana_multi_role;
 #[cfg(test)]
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
     ChainStep, DamageRow, DistributionScope, DistributionUnit, GameState, PtDirection,
-    RetargetSlotAddress, StackEntryKind, TargetEffectDetail, TargetSelectionConstraint,
+    RetargetSlotAddress, StackEntry, StackEntryKind, TargetEffectDetail, TargetSelectionConstraint,
     TargetSelectionProgress, TargetSelectionSlot, UnavailableMode,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
@@ -5072,9 +5073,77 @@ fn corrected_override_division(
     }
 }
 
+/// `corrected_override_division` for a spell kept off the stack to be copied. An "instead"
+/// condition reads the X of the spell's own `object` (CR 608.2h), not of what has its id now.
+fn correct_copied_division(
+    state: &GameState,
+    entry: &mut StackEntry,
+    object: Option<&GameObject>,
+) -> Result<(), String> {
+    let Some(ability) = entry.ability_mut().filter(|ability| {
+        distributing_node(ability)
+            .and_then(|node| node.sub_ability.as_deref())
+            .is_some_and(override_divides_among_parent_targets)
+    }) else {
+        return Ok(());
+    };
+    let mut view = Box::new(state.clone());
+    if let Some(object) = object {
+        view.objects.insert(object.id, object.clone());
+    }
+    if let Some(division) = corrected_override_division(&view, ability)? {
+        record_announced_division(ability, division);
+    }
+    Ok(())
+}
+
+/// CR 608.2h + CR 707.10: `restore_override_divisions` for the spells that a pending copy
+/// effect reads: copies staged by an effect that is resolving, the spells it copies, and
+/// spells that left the stack.
+fn restore_copied_override_divisions(state: &mut GameState) -> Result<(), String> {
+    let mut resolving = std::mem::take(&mut state.resolution_stack);
+    for repeat in resolving.repeat_fors_mut() {
+        for copy in repeat.staged_copies.iter_mut().flatten() {
+            correct_copied_division(state, &mut copy.entry, copy.object.as_deref())?;
+        }
+        for source in &mut repeat.spell_copy_sources {
+            correct_copied_division(state, &mut source.entry, Some(&source.object))?;
+        }
+    }
+    state.resolution_stack = resolving;
+
+    let mut departed = std::mem::take(&mut state.departed_stack_spells);
+    let mut refused = Vec::new();
+    for (&spell, records) in departed.iter_mut() {
+        for (&incarnation, record) in records.iter_mut() {
+            if let Err(error) =
+                correct_copied_division(state, &mut record.entry, Some(&record.object))
+            {
+                refused.push((spell, incarnation, error));
+            }
+        }
+    }
+    state.departed_stack_spells = departed;
+    if refused.is_empty() {
+        return Ok(());
+    }
+    // A spell that no trigger names any more can't be copied, so its shares don't matter.
+    let mut named = Box::new(state.clone());
+    named.retain_trigger_referenced_departed_stack_records();
+    refused
+        .into_iter()
+        .find(|(spell, incarnation, _)| {
+            named
+                .departed_stack_spells
+                .get(spell)
+                .is_some_and(|records| records.contains_key(incarnation))
+        })
+        .map_or(Ok(()), |(_, _, error)| Err(error))
+}
+
 /// CR 601.2d: Corrects or refuses what v0.153.0 saved of a division of the wrong amount
-/// (`corrected_override_division`): the prompt asking for it, the spell being cast, and
-/// spells on the stack.
+/// (`corrected_override_division`): the prompt asking for it, the spell being cast,
+/// spells on the stack, and spells that are still to be copied.
 pub(crate) fn restore_override_divisions(state: &mut GameState) -> Result<(), String> {
     let owners = state.live_pending_cast_owners();
     if let Some(&owner) = owners.first() {
@@ -5125,7 +5194,7 @@ pub(crate) fn restore_override_divisions(state: &mut GameState) -> Result<(), St
             }
         }
     }
-    Ok(())
+    restore_copied_override_divisions(state)
 }
 
 /// CR 601.2d: Stores an announced division on the node that divides, where

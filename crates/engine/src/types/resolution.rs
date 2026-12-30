@@ -2069,6 +2069,15 @@ impl ResolutionStack {
         })
     }
 
+    /// Every parked repetition, for load migrations of the spell copies it has staged
+    /// and the spells it copies. It exposes only repetition payloads.
+    pub(crate) fn repeat_fors_mut(&mut self) -> impl Iterator<Item = &mut PendingRepeatIteration> {
+        self.frames.iter_mut().filter_map(|frame| match frame {
+            ResolutionFrame::RepeatFor(repeat) => Some(repeat),
+            _ => None,
+        })
+    }
+
     /// Mutable counterpart to [`Self::active_ability_continuation`].
     ///
     /// It exposes only the active typed payload, never an arbitrary frame.

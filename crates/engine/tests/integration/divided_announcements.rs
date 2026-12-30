@@ -31,6 +31,10 @@ const BLESSINGS_OF_NATURE: &str = "Distribute four +1/+1 counters among any numb
 const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
 const REDIRECT: &str = "You may choose new targets for target spell.";
+const DISPLAY_OF_POWER: &str = "This spell can't be copied.\nCopy any number of target instant and/or sorcery spells. You may choose new targets for the copies.";
+const SWARM_INTELLIGENCE: &str = "Whenever you cast an instant or sorcery spell, you may copy that spell. You may choose new targets for the copy.";
+const HESITATION: &str =
+    "When a player casts a spell, sacrifice this enchantment and counter that spell.";
 const TWINCAST: &str =
     "Copy target instant or sorcery spell. You may choose new targets for the copy.";
 
@@ -46,11 +50,21 @@ struct Board {
     unsummon: ObjectId,
     twincast: ObjectId,
     regrowth: ObjectId,
+    display_of_power: ObjectId,
     walls: Vec<ObjectId>,
 }
 
 fn board(name: &str, text: &str, cost: ManaCost, mana: usize) -> Board {
-    let mut scenario = GameScenario::new();
+    board_in(GameScenario::new(), name, text, cost, mana)
+}
+
+fn board_in(
+    mut scenario: GameScenario,
+    name: &str,
+    text: &str,
+    cost: ManaCost,
+    mana: usize,
+) -> Board {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(P0, red(mana));
     let walls = (0..3)
@@ -69,12 +83,14 @@ fn board(name: &str, text: &str, cost: ManaCost, mana: usize) -> Board {
     let unsummon = free("Unsummon", UNSUMMON);
     let twincast = free("Twincast", TWINCAST);
     let regrowth = free("Regrowth", REGROWTH);
+    let display_of_power = free("Display of Power", DISPLAY_OF_POWER);
     Board {
         runner: scenario.build(),
         spell,
         unsummon,
         twincast,
         regrowth,
+        display_of_power,
         walls,
     }
 }
@@ -124,11 +140,20 @@ fn shatterskull_smashing(x: u32) -> Board {
 }
 
 fn shatterskull_smashing_paid(x: u32, payment_mode: CastPaymentMode) -> Board {
+    shatterskull_smashing_in(GameScenario::new(), x, payment_mode)
+}
+
+fn shatterskull_smashing_in(
+    scenario: GameScenario,
+    x: u32,
+    payment_mode: CastPaymentMode,
+) -> Board {
     let cost = ManaCost::Cost {
         shards: vec![ManaCostShard::X, ManaCostShard::Red, ManaCostShard::Red],
         generic: 0,
     };
-    let mut board = board(
+    let mut board = board_in(
+        scenario,
         "Shatterskull Smashing",
         SHATTERSKULL_SMASHING,
         cost,
@@ -496,13 +521,17 @@ fn v0_153_0_save(state: &GameState, submitted: &[(TargetRef, u32)]) -> serde_jso
         WaitingFor::ManaPayment { .. } => &mut save["state"]["pending_cast"]["ability"],
         _ => &mut save["state"]["stack"][0]["kind"]["data"]["ability"],
     };
+    divided_by_v0_153_0(ability, submitted);
+    save
+}
+
+fn divided_by_v0_153_0(ability: &mut serde_json::Value, submitted: &[(TargetRef, u32)]) {
     let ability = ability.as_object_mut().expect("the spell is announced");
     ability
         .remove("distribution_order")
         .expect("this version records the order");
     let shares = serde_json::to_value(submitted).expect("the shares serialize");
     ability.insert("distribution".to_string(), shares);
-    save
 }
 
 fn restore(save: serde_json::Value) -> Result<GameState, String> {
@@ -548,6 +577,114 @@ fn a_shatterskull_smashing_v0_153_0_divided_by_x_deals_twice_x_or_is_refused() {
     divide(&mut board.runner, 2, &shares(&board.walls, &[9, 3]));
     let halves = shares(&board.walls, &[4, 2]);
     assert_shares_refused(v0_153_0_save(board.runner.state(), &halves));
+}
+
+/// Shatterskull Smashing with X of 6 is countered by Hesitation. Returns the save
+/// v0.153.0 wrote then, its shares `old`, and the walls. The trigger of Swarm
+/// Intelligence, if P0 has it, is still to resolve.
+fn countered_shatterskull_smashing(
+    swarm_intelligence: bool,
+    divided: &[u32],
+    old: &[u32],
+) -> (serde_json::Value, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    if swarm_intelligence {
+        scenario.add_enchantment_from_oracle(P0, "Swarm Intelligence", SWARM_INTELLIGENCE);
+    }
+    scenario.add_enchantment_from_oracle(P1, "Hesitation", HESITATION);
+    let Board {
+        mut runner,
+        spell,
+        walls,
+        ..
+    } = shatterskull_smashing_in(scenario, 6, CastPaymentMode::Auto);
+    divide(&mut runner, 2, &shares(&walls, divided));
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), usize::from(swarm_intelligence));
+
+    let mut save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the game serializes");
+    let records = save["state"]["departed_stack_spells"][spell.0.to_string()]
+        .as_object_mut()
+        .expect("the countered spell is recorded");
+    assert_eq!(records.len(), 1);
+    for record in records.values_mut() {
+        let ability = &mut record["entry"]["kind"]["data"]["ability"];
+        divided_by_v0_153_0(ability, &shares(&walls, old));
+    }
+    (save, walls)
+}
+
+/// CR 608.2h + CR 707.10: the copy of a spell that was countered has the division that
+/// spell had. Two shares of X are refused while a copy can still be made of them.
+#[test]
+fn a_copy_of_a_countered_shatterskull_smashing_v0_153_0_saved_deals_twice_x_or_is_refused() {
+    let (save, walls) = countered_shatterskull_smashing(true, &[12], &[6]);
+    let mut runner = GameRunner::from_state(restore(save).expect("the save restores"));
+    runner.resolve_top();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("Swarm Intelligence's copy is optional");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::CopyRetarget { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::KeepAllCopyTargets)
+        .expect("the copy may keep its target");
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &walls), [12, 0, 0]);
+
+    let (save, _) = countered_shatterskull_smashing(true, &[9, 3], &[4, 2]);
+    assert_shares_refused(save);
+    let (save, _) = countered_shatterskull_smashing(false, &[9, 3], &[4, 2]);
+    restore(save).expect("nothing copies the countered spell");
+}
+
+/// The save was made while the copy's target was being chosen: the spell on the stack, the
+/// copy and the record it is made from all hold X.
+#[test]
+fn a_copy_v0_153_0_staged_of_a_shatterskull_smashing_deals_twice_x() {
+    let Board {
+        mut runner,
+        spell,
+        display_of_power,
+        walls,
+        ..
+    } = shatterskull_smashing(6);
+    divide(&mut runner, 2, &shares(&walls[..1], &[12]));
+    runner.cast(display_of_power).target_object(spell).commit();
+    runner.resolve_top();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::CopyRetarget { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+
+    let old = shares(&walls[..1], &[6]);
+    let mut save = v0_153_0_save(runner.state(), &old);
+    let repeat = save["state"]["resolution_frames"]["frames"]
+        .as_array_mut()
+        .expect("the frames serialize")
+        .iter_mut()
+        .map(|frame| &mut frame["data"])
+        .find(|data| data["staged_copies"].is_array())
+        .expect("the copy is staged");
+    for carrier in ["staged_copies", "spell_copy_sources"] {
+        let held = &mut repeat[carrier][0]["entry"]["kind"]["data"]["ability"];
+        divided_by_v0_153_0(held, &old);
+    }
+
+    let mut runner = GameRunner::from_state(restore(save).expect("the save restores"));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(walls[1])),
+        })
+        .expect("the copy may have another target");
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &walls), [12, 12, 0]);
 }
 
 #[test]
