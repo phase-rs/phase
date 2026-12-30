@@ -136039,13 +136039,186 @@ fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
     );
 }
 
+mod mirrorwing {
+    use super::*;
+
+    const CONDITION: &str =
+        "Whenever a player casts an instant or sorcery spell that targets only this creature";
+    const HEAD: &str = "that player copies that spell for each other creature they control that the spell could target";
+    const RIDER: &str = "Each copy targets a different one of those creatures.";
+
+    fn cast_context() -> ParseContext {
+        let mut ctx = ParseContext::default();
+        ctx.subject = Some(
+            crate::parser::oracle_trigger::trigger_condition_anaphors(CONDITION, &mut ctx).subject,
+        );
+        ctx.in_trigger = true;
+        ctx
+    }
+
+    fn assert_population(repeat: &Option<QuantityExpr>) {
+        assert!(
+            matches!(repeat, Some(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(tf) }
+        }) if tf.type_filters == [TypeFilter::Creature]
+            && tf.controller == Some(ControllerRef::TriggeringPlayer)
+            && tf.properties == [FilterProp::CouldBeTargetedByTriggeringSpell, FilterProp::Another]),
+            "expected the caster's other legal creatures, got {repeat:?}"
+        );
+    }
+
+    #[test]
+    fn printed_trigger() {
+        let parsed = parse_oracle_text(
+            &format!("Flying\n{CONDITION}, {HEAD}. {RIDER}"),
+            "Mirrorwing Dragon",
+            &[],
+            &["Creature".into()],
+            &["Dragon".into()],
+        );
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!("expected one trigger")
+        };
+        assert_eq!(trigger.mode, TriggerMode::SpellCast);
+        let Some(TargetFilter::Or { filters }) = &trigger.valid_card else {
+            panic!("expected spell alternatives")
+        };
+        assert_eq!(filters.len(), 2);
+        for (filter, kind) in filters
+            .iter()
+            .zip([TypeFilter::Instant, TypeFilter::Sorcery])
+        {
+            assert!(
+                matches!(filter, TargetFilter::Typed(tf) if tf.type_filters == [kind]
+                && matches!(tf.properties.as_slice(), [FilterProp::TargetsOnly { filter }] if **filter == TargetFilter::SelfRef))
+            );
+        }
+        let copy = trigger.execute.as_deref().unwrap();
+        assert_population(&copy.repeat_for);
+        assert!(matches!(
+            *copy.effect,
+            Effect::CopySpell {
+                target: TargetFilter::TriggeringSource,
+                copier: Some(ControllerRef::TriggeringPlayer),
+                retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+                ..
+            }
+        ));
+        assert!(copy.sub_ability.is_none());
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+    }
+
+    #[test]
+    fn before_splitting() {
+        let body = format!("{HEAD}. {RIDER}");
+        assert_eq!(
+            lower::strip_each_copy_targets_distinct_member_suffix(&body, &cast_context()),
+            HEAD
+        );
+    }
+
+    #[test]
+    fn after_splitting() {
+        let body = format!("{HEAD}. {RIDER}");
+        let ir = parse_effect_chain_ir_body(
+            HEAD,
+            AbilityKind::Spell,
+            &mut cast_context(),
+            0,
+            None,
+            None,
+            |_, _| split_clause_sequence(&body),
+        );
+        assert_eq!(ir.clauses.len(), 1);
+        let clause = &ir.clauses[0];
+        assert_population(&clause.repeat_for);
+        assert!(matches!(
+            clause.parsed.effect,
+            Effect::CopySpell {
+                copier: Some(ControllerRef::TriggeringPlayer),
+                retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn only_the_resolved_copy_subject_binds_they() {
+        for ctx in [
+            ParseContext::default(),
+            ParseContext {
+                relative_player_scope: Some(ControllerRef::ParentTargetController),
+                ..cast_context()
+            },
+        ] {
+            assert_eq!(
+                lower::strip_for_each_repeat_suffix(HEAD, &ctx),
+                (None, HEAD.into())
+            );
+        }
+        // Synthetic text: no printed card pairs the imperative "copy that spell"
+        // with a "they control" population. Mirrorwing Dragon names the copier
+        // ("that player copies that spell ... they control") and Zada, Hedron
+        // Grinder says "you control". The made-up mix is the only way to show
+        // that "they" stays unbound, and visibly unparsed, when the copy
+        // instruction names no player.
+        let imperative =
+            "copy that spell for each other creature they control that the spell could target";
+        assert_eq!(
+            lower::strip_for_each_repeat_suffix(imperative, &cast_context()),
+            (None, imperative.into())
+        );
+        let parsed = parse_oracle_text(
+            &format!("{CONDITION}, {imperative}."),
+            "Test",
+            &[],
+            &["Creature".into()],
+            &[],
+        );
+        let copy = parsed.triggers[0].execute.as_deref().unwrap();
+        assert!(matches!(
+            *copy.effect,
+            Effect::CopySpell { copier: None, .. }
+        ));
+        assert!(copy.repeat_for.is_none());
+        assert!(parsed.parse_warnings.iter().any(|w| matches!(w,
+            OracleDiagnostic::SwallowedClause { detector, gap: Some(ClauseGap::Quantity { operand }), .. }
+            if detector == "DynamicQty" && operand == "other creature they control that the spell could target")));
+        assert_population(&lower::strip_for_each_repeat_suffix(HEAD, &cast_context()).0);
+    }
+
+    #[test]
+    fn agrus_kos_keeps_the_incomplete_ability_copy() {
+        let parsed = parse_oracle_text("Vigilance\nWhenever Agrus Kos becomes the target of an ability that targets only it, you may pay {1}{R/W}. If you do, copy that ability for each other creature you control that ability could target. Each copy targets a different one of those creatures. ({R/W} can be paid with either {R} or {W}.)",
+            "Agrus Kos, Eternal Soldier", &[], &["Creature".into()], &["Spirit".into(), "Soldier".into()]);
+        let trigger = &parsed.triggers[0];
+        assert!(matches!(trigger.mode, TriggerMode::Unknown(_)));
+        let pay = trigger.execute.as_deref().unwrap();
+        assert!(matches!(*pay.effect, Effect::PayCost { .. }));
+        let copy = pay.sub_ability.as_deref().unwrap();
+        assert!(matches!(
+            *copy.effect,
+            Effect::CopySpell {
+                target: TargetFilter::ParentTarget,
+                retarget: CopyRetargetPermission::KeepOriginalTargets,
+                ..
+            }
+        ));
+        assert!(copy.repeat_for.is_none() && copy.sub_ability.is_none());
+    }
+}
+
 // CR 707.10d: Both the suffix and the split sentence refer to the same population.
 #[test]
 fn precursor_copy_rider_before_and_after_sentence_splitting() {
     let head = "that player copies that spell for each other Golem that spell could target";
     let body = format!("{head}. Each copy targets a different one of those Golems.");
     assert_eq!(
-        lower::strip_each_copy_targets_distinct_member_suffix(&body),
+        lower::strip_each_copy_targets_distinct_member_suffix(&body, &ParseContext::default()),
         head
     );
     let mut ctx = ParseContext {
