@@ -4,17 +4,21 @@ import { createPortal } from "react-dom";
 import { useArrowMotionScale } from "../hooks/useArrowMotionScale.ts";
 import { useAnimationStore } from "../stores/animationStore.ts";
 import { useGameStore } from "../stores/gameStore.ts";
+import { useArrowDraftStore } from "./arrowEntries.ts";
 import { ArrowStage, type StageInput } from "./ArrowStage.ts";
 
-interface ArrowPlaneProps extends Omit<StageInput, "motionScale" | "session" | "cancellation"> {
+interface ArrowPlaneProps extends Omit<StageInput, "motionScale" | "generation" | "rewind" | "cancellation"> {
   /** The z-index class of this plane among the game's layers. */
   level: string;
+  /** Draws the line of a drag, too. Only one plane does. */
+  followsDrag?: boolean;
 }
 
 /** A see-through sheet over the board with arrows on it. It only passes on which arrows
  *  exist; its {@link ArrowStage} draws and moves them without rendering again. */
-export function ArrowPlane({ level, ...input }: ArrowPlaneProps) {
-  const session = useGameStore((s) => `${s.gameSessionGeneration}:${s.rewindCount}`);
+export function ArrowPlane({ level, followsDrag = false, ...input }: ArrowPlaneProps) {
+  const generation = useGameStore((s) => s.gameSessionGeneration);
+  const rewind = useGameStore((s) => s.rewindCount);
   const motionScale = useArrowMotionScale();
   const cancellation = useAnimationStore((s) => s.presentationCancellationGeneration);
 
@@ -27,12 +31,17 @@ export function ArrowPlane({ level, ...input }: ArrowPlaneProps) {
 
   useLayoutEffect(() => {
     stageRef.current ??= new ArrowStage(planeRef.current!, [edgeRef.current!, labelRef.current!], coverRef.current!);
-    stageRef.current.update({ ...input, session, motionScale, cancellation });
+    stageRef.current.update({ ...input, generation, rewind, motionScale, cancellation });
   });
   useEffect(() => () => {
     stageRef.current?.dispose();
     stageRef.current = null;
   }, []);
+  // A drag moves its line without rendering; don't replay a draft left in the store.
+  useEffect(
+    () => (followsDrag ? useArrowDraftStore.subscribe((draft) => stageRef.current?.follow(draft)) : undefined),
+    [followsDrag],
+  );
 
   return createPortal(
     <svg data-arrow-overlay="" className={`pointer-events-none fixed inset-0 ${level} h-full w-full`}>

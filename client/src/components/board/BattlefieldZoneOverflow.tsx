@@ -18,8 +18,9 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { SelectField } from "../ui/SelectField.tsx";
-import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
+import { BattlefieldDrawerContext, useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { BattlefieldRow } from "./BattlefieldRow.tsx";
+import { useHeldGroupOrder } from "./useHeldGroupOrder.ts";
 import { ResizeHandle } from "../flexlayout/ResizeHandle.tsx";
 import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
@@ -289,7 +290,7 @@ function CreatureOverview({ groups, objectIds, onOpen }: CreatureOverviewProps) 
   // and committed attackers, assigned blockers, and creatures with incoming
   // attacks (so a blocked/attacked creature is visible without scrolling). A
   // stable sort keeps everything else in its incoming order.
-  const sortedGroups = useMemo(() => {
+  const prioritizedGroups = useMemo(() => {
     const priority = new Set<ObjectId>([
       ...selectedAttackers,
       ...committedAttackerIds,
@@ -303,6 +304,7 @@ function CreatureOverview({ groups, objectIds, onOpen }: CreatureOverviewProps) 
       .sort((a, b) => Number(b.priority) - Number(a.priority) || a.index - b.index)
       .map((entry) => entry.group);
   }, [groups, selectedAttackers, committedAttackerIds, blockerAssignments, incomingAttackerCounts]);
+  const sortedGroups = useHeldGroupOrder(prioritizedGroups);
 
   const updateEdges = useCallback(() => {
     const el = scrollRef.current;
@@ -952,14 +954,16 @@ function BattlefieldZoneDrawer({
             "--card-h": "7rem",
           } as CSSProperties}
         >
-          <BattlefieldRow
-            groups={groups}
-            rowType={zone}
-            fixedSize={zone === "creatures"}
-            showExpandedPileCount={zone === "creatures"}
-            dividerBeforeIndex={dividerBeforeIndex}
-            className={`${zone === "lands" ? "justify-start" : zone === "creatures" ? "[justify-content:safe_center]" : "[justify-content:safe_flex-end]"} ${className ?? ""}`}
-          />
+          <BattlefieldDrawerContext.Provider value>
+            <BattlefieldRow
+              groups={groups}
+              rowType={zone}
+              fixedSize={zone === "creatures"}
+              showExpandedPileCount={zone === "creatures"}
+              dividerBeforeIndex={dividerBeforeIndex}
+              className={`${zone === "lands" ? "justify-start" : zone === "creatures" ? "[justify-content:safe_center]" : "[justify-content:safe_flex-end]"} ${className ?? ""}`}
+            />
+          </BattlefieldDrawerContext.Provider>
         </div>
       </div>
     </div>

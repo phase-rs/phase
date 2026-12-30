@@ -9,6 +9,7 @@ import type { GameObject, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
+import { isAimAggregate, useBoardAimStore } from "../../game/boardAim.ts";
 import { canPickBlocker, useBlockDraft } from "../../game/choiceDraft.ts";
 import {
   ATTACHMENT_CONTROL_ATTRIBUTE,
@@ -59,7 +60,7 @@ import { ManaFontIcon } from "../icons/ManaFontIcon.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
-import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
+import { BattlefieldDrawerContext, useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { KeywordStrip } from "./KeywordStrip.tsx";
 import { PermanentStatuses } from "./PermanentStatuses.tsx";
 import { PhasingDecoration } from "./PhasingDecoration.tsx";
@@ -511,6 +512,11 @@ export const PermanentCard = memo(function PermanentCard({
   // Deliberately distinct from the standard hover-lift so the debug signal
   // never blends into ambient interaction state.
   const isDebugHighlighted = debugHighlightedObjectId === objectId;
+  const inDrawer = useContext(BattlefieldDrawerContext);
+  const canAimWithFace = !inDrawer && (coveredIds?.length ?? 1) === 1
+    && !isAimAggregate(countBadge === "fan" ? countBadge : countBadge?.kind);
+  const isAimTarget = useBoardAimStore(({ aim }) =>
+    canAimWithFace && aim !== null && aim.source !== objectId && aim.objects.has(objectId));
   const isValidTarget = validTargetObjectIds.has(objectId);
   const isValidAttacker = validAttackerIds.has(objectId);
   const hasActivatableAbility = activatableObjectIds.has(objectId);
@@ -1093,7 +1099,7 @@ export const PermanentCard = memo(function PermanentCard({
   // (3) affordances offered — mana cost selection, activatable, tap undo,
   // (4) idle selection.
   let glowClass = "";
-  if (isValidTarget) {
+  if (isValidTarget || isAimTarget) {
     glowClass = TARGET_MARK;
   } else if (isAttacking) {
     glowClass = ATTACK_RING;

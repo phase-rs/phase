@@ -287,9 +287,15 @@ export function cardsInMotion(): boolean {
 
 const motionAnswer: { frame: number | null; moving: boolean } = { frame: null, moving: false };
 
-function anyCardAnimating(): boolean {
+/** A gesture wake can follow the frame's idle sample. Inspect the live list, including
+ * finite animations with a pending play task, without replacing the overlay sample. */
+export function cardsInMotionNow(): boolean {
+  return typeof document.getAnimations === "function" && anyCardAnimating(true);
+}
+
+function anyCardAnimating(includePending = false): boolean {
   return document.getAnimations().some((animation) => {
-    if (animation.playState !== "running") return false;
+    if (animation.playState !== "running" && !(includePending && animation.pending)) return false;
     const end = animation.effect?.getComputedTiming().endTime;
     if (typeof end !== "number" || !Number.isFinite(end)) return false;
     const target = (animation.effect as KeyframeEffect | null)?.target ?? null;

@@ -256,6 +256,10 @@ export function replaceBlockGroup(
   members: readonly ObjectId[],
   selected: readonly ObjectId[],
 ): boolean {
+  return editBlockGroup(offer, blocker, members, selected) !== false;
+}
+
+function editBlockGroup(offer: BlockOffer | null, blocker: ObjectId, members: readonly ObjectId[], selected: readonly ObjectId[]) {
   if (!isLiveBlockOffer(offer)) return false;
   const base = useUiStore.getState().blockerAssignments;
   const held = base.get(blocker);
@@ -278,7 +282,33 @@ export function replaceBlockGroup(
   if (next.size) assignments.set(blocker, next);
   else assignments.delete(blocker);
   useUiStore.setState({ blockerAssignments: assignments });
-  return true;
+  return assignments;
+}
+
+// A single held block can move when there's no room left. With several held
+// edges, never guess which one the player meant to give up.
+function movableTargets(offer: BlockOffer, blocker: ObjectId, count: number) {
+  return count === 1 || blockGroupLimit(offer.rooms, blocker, count, 1) > 0
+    ? offeredTargets(offer, blocker) : undefined;
+}
+
+export function blockAimTargets(offer: BlockOffer, assignments: BlockerAssignments, blocker: ObjectId) {
+  const held = assignments.get(blocker);
+  const targets = movableTargets(offer, blocker, held?.size ?? 0);
+  return (held ? targets?.filter((id) => !held.has(id)) : targets) ?? [];
+}
+
+function canAimBlock(offer: BlockOffer, blocker: ObjectId, attacker: ObjectId, held: ReadonlySet<ObjectId> | undefined) {
+  return !held?.has(attacker) && movableTargets(offer, blocker, held?.size ?? 0)?.includes(attacker);
+}
+
+export function aimBlock(offer: BlockOffer, blocker: ObjectId, attacker: ObjectId) {
+  const assignments = useUiStore.getState().blockerAssignments;
+  const held = assignments.get(blocker);
+  if (!canAimBlock(offer, blocker, attacker, held)) return false;
+  const selected = [attacker];
+  const members = held && !canToggleBlock(offer, assignments, blocker, attacker) ? [...held, attacker] : selected;
+  return editBlockGroup(offer, blocker, members, selected);
 }
 
 /**

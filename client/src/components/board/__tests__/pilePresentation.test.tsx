@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, AttackerInfo, DerivedViews, GameObject } from "../../../adapter/types.ts";
+import { useBoardAimStore } from "../../../game/boardAim.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -297,6 +298,20 @@ describe("folded creature row totals", () => {
     expect(count).toHaveTextContent("×5");
     fireEvent.click(count);
     expect(within(drawer).getByRole("button", { name: "Collapse Grizzly Bears group" })).toBeVisible();
+  });
+
+  it("does not advertise an aim target inside the creature drawer", () => {
+    const { container } = foldedRow();
+    fireEvent.click(container.querySelector("[data-creature-pile-launcher]")!);
+    const drawer = screen.getByRole("dialog", { name: "Creatures (17)" });
+    const card = drawer.querySelector('[data-permanent-card="6"]')!;
+    expect(card).toBeInTheDocument();
+    act(() => useBoardAimStore.setState({ aim: { source: 100, objects: new Set([6]) } }));
+    try {
+      expect(card.querySelector("[data-card-affordance-highlight]")?.className ?? "").not.toContain("ring-lime-300");
+    } finally {
+      act(() => useBoardAimStore.setState({ aim: null }));
+    }
   });
 
   it("keeps the front card's printed keywords while counting statuses across the folded row", () => {
