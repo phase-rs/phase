@@ -8,14 +8,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
 import { EngineWorkerClient } from "../../adapter/engine-worker-client";
 import { audioManager } from "../../audio/AudioManager";
-import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
+import { ACTIVE_DECK_KEY, GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { AdapterErrorCode, type ActionRejection, type GameAction, type LocalGamePosition, type LocalResumeExecution, type LocalResumeWireResult,
   type PhaseStop, type RestoredStackAutomationPresentation } from "../../adapter/types";
 import { dispatchAction, isDispatchIdle } from "../../game/dispatch";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { claimEngine, currentEngineClaim } from "../../stores/engineRecoveryGate";
 import { useGameStore } from "../../stores/gameStore";
-import { useMultiplayerStore } from "../../stores/multiplayerStore";
+import { FORMAT_DEFAULTS, useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
@@ -132,6 +132,12 @@ class ResumeWorker {
     }));
   }
 
+  refuseContinuation(command: WorkerCommand, message: string) {
+    this.onmessage?.(new MessageEvent("message", {
+      data: { type: "error", id: command.id, message, restoreRefused: true },
+    }));
+  }
+
   rejectStaleAction(command: WorkerCommand) {
     const rejection: ActionRejection = {
       code: "stale_action",
@@ -181,6 +187,16 @@ function seedSavedGame(gameId: string) {
   io.records.set(savedKey, saved);
   io.records.set(checkpointsKey, checkpoints);
   return { savedKey, checkpointsKey, saved, checkpoints };
+}
+
+function installLaunchableLocalDeck(): void {
+  const name = "Local Resume Proof Deck";
+  localStorage.setItem(`${STORAGE_KEY_PREFIX}${name}`, JSON.stringify({
+    main: [{ name: "Mountain", count: 60 }],
+    sideboard: [],
+    format: "Standard",
+  }));
+  localStorage.setItem(ACTIVE_DECK_KEY, name);
 }
 
 function projectForeignGame(adapter: WasmAdapter) {
@@ -372,7 +388,7 @@ describe("local GameProvider resume with usable installed state", () => {
     const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
     const backend = { resumeLocalGame: vi.fn().mockResolvedValue(outcome(6, "valid")) };
     installBackend(backend);
-    const onLocalResumeFailed = vi.fn();
+    const onNoDeck = vi.fn();
     io.get.mockImplementation(async (key: string) => {
       if (key === checkpointsKey) throw new Error("history unavailable");
       return io.records.get(key);
@@ -380,9 +396,9 @@ describe("local GameProvider resume with usable installed state", () => {
     const locale = createInstance();
     await locale.init({ lng: "de", resources: { de: { game: germanGame } } });
     render(<I18nextProvider i18n={locale}>
-      <GameProvider gameId={gameId} mode="local" onLocalResumeFailed={onLocalResumeFailed}><div /></GameProvider>
+      <GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck}><div /></GameProvider>
     </I18nextProvider>);
-    await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith(
       "Der gespeicherte Zugverlauf konnte nicht gelesen werden. Öffne das Spiel erneut.",
     ));
     expect(io.get.mock.calls.filter(([key]) => key === checkpointsKey)).toHaveLength(2);
@@ -397,12 +413,12 @@ describe("local GameProvider resume with usable installed state", () => {
     seedSavedGame(gameId);
     const { adapter, worker, admitted, settled, invocation } = installWorkerBackend();
     const projection = projectForeignGame(adapter);
-    const onLocalResumeFailed = vi.fn();
+    const onNoDeck = vi.fn();
     worker.failPost = true;
     worker.live = "multiplayer";
-    const app = render(<GameProvider gameId={gameId} mode="local" onLocalResumeFailed={onLocalResumeFailed}><div /></GameProvider>);
+    const app = render(<GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck}><div /></GameProvider>);
 
-    await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith(
       "The saved game could not be restored.",
     ));
     expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "resumeLocalGame" }));
@@ -431,11 +447,11 @@ describe("local GameProvider resume with usable installed state", () => {
     const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
     const { adapter, worker, admitted, settled, invocation } = installWorkerBackend();
     const projection = projectForeignGame(adapter);
-    const onLocalResumeFailed = vi.fn();
+    const onNoDeck = vi.fn();
     const refusal = "restore_game_state refused: undo is disabled in multiplayer sessions";
     io.nativeEnabled = route === "native fallback";
     worker.live = "multiplayer";
-    const app = render(<GameProvider gameId={gameId} mode={io.nativeEnabled ? "ai" : "local"} onLocalResumeFailed={onLocalResumeFailed}><div /></GameProvider>);
+    const app = render(<GameProvider gameId={gameId} mode={io.nativeEnabled ? "ai" : "local"} onNoDeck={onNoDeck}><div /></GameProvider>);
 
     await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
     expect(worker.commands("resumeLocalGame")).toHaveLength(1);
@@ -460,10 +476,10 @@ describe("local GameProvider resume with usable installed state", () => {
       expect(settled).toHaveBeenCalledExactlyOnceWith({ kind: "occupied" });
       if (late) {
         await expect(invocation.mock.results[0]?.value).resolves.toEqual({ kind: "superseded" });
-        expect(onLocalResumeFailed).not.toHaveBeenCalled();
+        expect(onNoDeck).not.toHaveBeenCalled();
       } else {
         await expect(invocation.mock.results[0]?.value).rejects.toMatchObject({ code: AdapterErrorCode.ENGINE_OCCUPIED, message: refusal });
-        expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(`Could not restore saved game: ${refusal}`);
+        expect(onNoDeck).toHaveBeenCalledExactlyOnceWith(`Could not restore saved game: ${refusal}`);
         app.unmount();
         expect(currentEngineClaim()).toBe(claim);
       }
@@ -486,20 +502,108 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(isDispatchIdle()).toBe(true);
   });
 
+  it.each(["local", "native fallback"])("reports a continuation refusal after restore without replacing or starting a launchable game (route: %s)", async (route) => {
+    const gameId = "continuation-refusal";
+    const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
+    installLaunchableLocalDeck();
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 404 })));
+    const { adapter, worker, admitted, settled, invocation } = installWorkerBackend();
+    vi.spyOn(adapter, "checkDeckCompatibility").mockResolvedValue({ selected_format_compatible: true });
+    vi.spyOn(adapter, "getCardFaceData").mockRejectedValue(new Error("card data unavailable"));
+    vi.spyOn(adapter, "checkDeckPrintingsBounds").mockRejectedValue(new Error("printing bounds unavailable"));
+    const init = vi.spyOn(adapter, "initializeGame");
+    const onNoDeck = vi.fn();
+    const refusal = "Player-resource change is not representable for player PlayerId(0)";
+    io.nativeEnabled = route === "native fallback";
+    render(<GameProvider
+      gameId={gameId}
+      mode={io.nativeEnabled ? "ai" : "local"}
+      formatConfig={FORMAT_DEFAULTS.Standard}
+      onNoDeck={onNoDeck}
+    ><div /></GameProvider>);
+
+    await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
+    const [post] = worker.commands("resumeLocalGame");
+    expect(post).toMatchObject({
+      stateJson: JSON.stringify(saved),
+      checkpoints: checkpoints.map((point) => JSON.stringify(point)),
+    });
+    await act(async () => { worker.refuseContinuation(post, refusal); });
+    await expect(invocation.mock.results[0]?.value).rejects.toMatchObject({ message: refusal });
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith(
+      `Could not restore saved game: ${refusal}`,
+    ));
+    expect(settled).toHaveBeenCalledExactlyOnceWith({ kind: "unknown" });
+    await nextTimerTurn();
+    expect(useGameStore.getState()).toMatchObject({
+      gameId: null,
+      gameState: null,
+      adapter: null,
+      waitingFor: null,
+      stateHistory: [],
+      turnCheckpoints: [],
+      localPosition: undefined,
+    });
+    expect(io.records.get(savedKey)).toBe(saved);
+    expect(io.records.get(checkpointsKey)).toBe(checkpoints);
+    expect(io.set).not.toHaveBeenCalled();
+    expect(io.setMany).not.toHaveBeenCalled();
+    expect(io.del).not.toHaveBeenCalled();
+    expect(io.delMany).not.toHaveBeenCalled();
+    expect(init).not.toHaveBeenCalled();
+    expect(io.controllerStart).not.toHaveBeenCalled();
+  });
+
+  it.each(["local", "native fallback"])("does not deliver a late continuation refusal to onNoDeck after unmount (route: %s)", async (route) => {
+    const gameId = "late-continuation-refusal";
+    const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
+    installLaunchableLocalDeck();
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 404 })));
+    const { adapter, worker, admitted, invocation } = installWorkerBackend();
+    vi.spyOn(adapter, "checkDeckCompatibility").mockResolvedValue({ selected_format_compatible: true });
+    const init = vi.spyOn(adapter, "initializeGame");
+    const onNoDeck = vi.fn();
+    const refusal = "Player-resource change is not representable for player PlayerId(0)";
+    io.nativeEnabled = route === "native fallback";
+    const app = render(<GameProvider
+      gameId={gameId}
+      mode={io.nativeEnabled ? "ai" : "local"}
+      formatConfig={FORMAT_DEFAULTS.Standard}
+      onNoDeck={onNoDeck}
+    ><div /></GameProvider>);
+
+    await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
+    const [post] = worker.commands("resumeLocalGame");
+    app.unmount();
+    await act(async () => { worker.refuseContinuation(post, refusal); });
+    await expect(invocation.mock.results[0]?.value).resolves.toEqual({ kind: "superseded" });
+    await nextTimerTurn();
+
+    expect(onNoDeck).not.toHaveBeenCalled();
+    expect(io.records.get(savedKey)).toBe(saved);
+    expect(io.records.get(checkpointsKey)).toBe(checkpoints);
+    expect(io.set).not.toHaveBeenCalled();
+    expect(io.setMany).not.toHaveBeenCalled();
+    expect(io.del).not.toHaveBeenCalled();
+    expect(io.delMany).not.toHaveBeenCalled();
+    expect(init).not.toHaveBeenCalled();
+    expect(io.controllerStart).not.toHaveBeenCalled();
+  });
+
   it.each(["local", "native fallback"])("keeps the save after a worker reply flagged incompatible (route: %s)", async (route) => {
     const gameId = "incompatible-reply";
     const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
     const { adapter, worker, admitted, invocation } = installWorkerBackend();
     const init = vi.spyOn(adapter, "initializeGame");
-    const onLocalResumeFailed = vi.fn();
+    const onNoDeck = vi.fn();
     const refusal = "Failed to restore GameState: RESTORE_INCOMPATIBLE_TAP_HISTORY: Load a save from before that permanent was first tapped.";
     io.nativeEnabled = route === "native fallback";
-    render(<GameProvider gameId={gameId} mode={io.nativeEnabled ? "ai" : "local"} onLocalResumeFailed={onLocalResumeFailed}><div /></GameProvider>);
+    render(<GameProvider gameId={gameId} mode={io.nativeEnabled ? "ai" : "local"} onNoDeck={onNoDeck}><div /></GameProvider>);
 
     await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
     await act(async () => { worker.refuseRestore(worker.commands("resumeLocalGame")[0], refusal, true); });
     await expect(invocation.mock.results[0]?.value).rejects.toMatchObject({ code: AdapterErrorCode.RESTORE_INCOMPATIBLE, message: refusal });
-    await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(`Could not restore saved game: ${refusal}`));
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith(`Could not restore saved game: ${refusal}`));
     await nextTimerTurn();
     expect(io.records.get(savedKey)).toBe(saved);
     expect(io.records.get(checkpointsKey)).toBe(checkpoints);
@@ -512,13 +616,13 @@ describe("local GameProvider resume with usable installed state", () => {
     const gameId = "unflagged-refusal";
     const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
     const { worker, admitted } = installWorkerBackend();
-    const onLocalResumeFailed = vi.fn();
+    const onNoDeck = vi.fn();
     const refusal = "RESTORE_INCOMPATIBLE_ without a code";
-    render(<GameProvider gameId={gameId} mode="local" onLocalResumeFailed={onLocalResumeFailed}><div /></GameProvider>);
+    render(<GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck}><div /></GameProvider>);
 
     await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
     await act(async () => { worker.refuseRestore(worker.commands("resumeLocalGame")[0], refusal, false); });
-    await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith("The saved game could not be restored."));
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith("The saved game could not be restored."));
     await nextTimerTurn();
     expect(io.records.get(savedKey)).toBe(saved);
     expect(io.records.get(checkpointsKey)).toBe(checkpoints);

@@ -896,7 +896,7 @@ export interface GameProviderProps {
   serverUrl?: string;
   /** The saved-deck name the host picked as a `HostPile` format's pile; absent = the default pile. */
   pile?: string;
-  /** Only the Start Match push that allocated this ID, never reload or Back. */
+  /** Only an explicit fresh local/AI launch push that allocated this ID, never reload or Back. */
   freshAiLaunch?: boolean;
   launchDeck?: LaunchDeckSnapshot;
   /** The AI seats this game was launched with, used when its resume pointer could not be stored. */
@@ -911,7 +911,6 @@ export interface GameProviderProps {
    *  cEDH table — lets callers show a typed modal rather than matching by
    *  string substring on the error message. */
   onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
-  onLocalResumeFailed?: (reason: string) => void;
   onDraftMatchReturn?: (outcome: DraftMatchPodReturn) => void;
   children: ReactNode;
 }
@@ -940,7 +939,6 @@ export function GameProvider({
   onReady,
   onCardDataMissing,
   onNoDeck,
-  onLocalResumeFailed,
   onDraftMatchReturn,
   children,
 }: GameProviderProps) {
@@ -960,7 +958,6 @@ export function GameProvider({
   const onReadyRef = useRef(onReady);
   const onCardDataMissingRef = useRef(onCardDataMissing);
   const onNoDeckRef = useRef(onNoDeck);
-  const onLocalResumeFailedRef = useRef(onLocalResumeFailed);
   const onDraftMatchReturnRef = useRef(onDraftMatchReturn);
   // `t` is referenced inside the game-setup effect. Keep it in a ref (like the
   // callback props above) so the effect dep array stays free of it — a language
@@ -972,7 +969,6 @@ export function GameProvider({
   onReadyRef.current = onReady;
   onCardDataMissingRef.current = onCardDataMissing;
   onNoDeckRef.current = onNoDeck;
-  onLocalResumeFailedRef.current = onLocalResumeFailed;
   onDraftMatchReturnRef.current = onDraftMatchReturn;
   tRef.current = t;
 
@@ -2022,7 +2018,7 @@ export function GameProvider({
     // optimized code, card database, and AI worker pool) persist across game sessions.
     // On cleanup, we clear the WASM game state but keep the worker alive.
     const localSetup: LocalGameSetup = {};
-    const fresh = freshAiLaunch && mode === "ai" && source !== "draft" && consumedLaunch.current !== gameId;
+    const fresh = freshAiLaunch && (mode === "ai" || mode === "local") && source !== "draft" && consumedLaunch.current !== gameId;
     const start = async (setup: () => Promise<void>) => {
       if (fresh) {
         // Let StrictMode retire its throwaway effect before claiming the ID.
@@ -2037,7 +2033,7 @@ export function GameProvider({
       if (cancelled) return;
       if (error instanceof GameDiscarded) return onNoDeckRef.current?.();
       const translate = tRef.current;
-      onLocalResumeFailedRef.current?.(
+      onNoDeckRef.current?.(
         error instanceof CheckpointHistoryUnavailable ? translate("gameProvider.toasts.turnHistoryUnavailable")
           : error instanceof CardDatabaseUnavailable ? translate("gameProvider.resumeReset.cardDataUnavailable")
           : error instanceof EngineRestoreRefusal || (error instanceof AdapterError

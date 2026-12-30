@@ -15,6 +15,7 @@ const cardDatabase = {
     mana_cost: { type: "NoCost" },
     card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Mountain"] },
     oracle_text: "({T}: Add {R}.)",
+    legalities: { standard: "legal" },
     abilities: [],
   },
   "lightning bolt": {
@@ -35,22 +36,34 @@ const cardDatabase = {
       type: "DamageEachPlayer", amount: { type: "Fixed", value: 4 }, player_filter: { type: "All" },
     } }],
   },
+  "tune the narrative": {
+    ...commonFace,
+    name: "Tune the Narrative",
+    mana_cost: { type: "Cost", shards: ["Blue"], generic: 0 },
+    card_type: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+    oracle_text: "Draw a card. You get {E}{E} (two energy counters).",
+    abilities: [{
+      kind: "Spell",
+      effect: { type: "Draw", count: { type: "Fixed", value: 1 }, target: { type: "Controller" } },
+      sub_ability: { kind: "Spell", effect: { type: "GainEnergy", amount: { type: "Fixed", value: 2 } } },
+    }],
+  },
 };
 
+const proofUrl = "http://127.0.0.1:4174/p2p-settlement-proof.html";
+
 for (const { failure, result } of [
-  { failure: "engine", result: "shows a long engine refusal" },
-  { failure: "storage", result: "reloads and resumes after a read failure" },
-  { failure: "card-data", result: "localizes a cold card-data failure" },
+  { failure: "engine", result: "shows the exact engine refusal on setup" },
+  { failure: "storage", result: "shows the read refusal on setup and resumes after Back" },
+  { failure: "card-data", result: "shows the localized cold card-data refusal on setup" },
 ] as const) {
-  test(`local resume keeps its address and ${result}`, async ({ page }) => {
-    if (failure === "engine") await page.setViewportSize({ width: 320, height: 180 });
+  test(`local resume ${result}`, async ({ page }) => {
     let servedCardDatabase = false;
     await page.route("**/card-data.json", (route) => {
       if (failure === "card-data" && servedCardDatabase) return route.fulfill({ status: 503 });
       servedCardDatabase = true;
       return route.fulfill({ json: cardDatabase });
     });
-    const proofUrl = "http://127.0.0.1:4174/p2p-settlement-proof.html";
     await page.goto(proofUrl);
     await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
     const invalidAbilityKey = "unrecognized ability record ".repeat(16).trim();
@@ -58,72 +71,135 @@ for (const { failure, result } of [
       await Reflect.get(globalThis, "openLocalResumeProof")(failure, invalidAbilityKey);
     }, { failure, invalidAbilityKey });
 
-    const dialog = page.getByRole("alertdialog");
-    const gameUrl = "http://127.0.0.1:4174/game/settlement-local-save?mode=local";
-    await expect(dialog).toBeVisible();
-    await expect(page).toHaveURL(gameUrl);
-    await expect(page.getByRole("button", { name: "Game menu", includeHidden: true })).toHaveCount(0);
-
-    const retry = dialog.getByRole("button", { name: "Retry" });
-    if (failure === "engine") {
-      const home = dialog.getByRole("button", { name: "Home" });
-      await expect(dialog).toHaveAccessibleDescription(
-        new RegExp(`^Could not restore saved game: Failed to deserialize GameState: invalid ability usage key: ${invalidAbilityKey}`),
-      );
-      // It opens at its top, not scrolled down to the buttons.
-      const reason = dialog.locator("p");
-      await expect(dialog).toBeFocused();
-      expect(await dialog.evaluate((el) => el.scrollTop)).toBe(0);
-      await expect(dialog.getByRole("heading")).toBeInViewport({ ratio: 1 });
-      await expect(reason).toBeInViewport();
-      await page.keyboard.press("Tab");
-      await expect(home).toBeFocused();
-      await page.keyboard.press("Tab");
-      await expect(retry).toBeFocused();
-      await page.keyboard.press("Escape");
-      await page.mouse.click(4, 4);
-      await expect(page).toHaveURL(gameUrl);
-      await expect(dialog).toBeVisible();
-      await expect(retry).toBeFocused();
-
-      await dialog.evaluate((el) => { el.scrollTop = 0; });
-      await dialog.hover();
-      await page.mouse.wheel(0, 1000);
-      await expect.poll(() => dialog.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1);
-      await expect.poll(() => dialog.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-      await expect(reason).toBeInViewport();
-      await expect(retry).toBeInViewport({ ratio: 1 });
-      await expect(home).toBeInViewport({ ratio: 1 });
-      await home.click();
-      await expect(page).toHaveURL("http://127.0.0.1:4174/");
-      await page.goBack();
-      await expect(page).toHaveURL(gameUrl);
-      await expect(dialog).toBeVisible();
-    } else {
-      await expect(dialog).toHaveAccessibleDescription(failure === "card-data"
+    await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
+    const expected = failure === "engine"
+      ? `Could not restore saved game: Failed to deserialize GameState: invalid ability usage key: ${invalidAbilityKey}`
+      : failure === "card-data"
         ? "このゲームの復元に必要なカードデータを読み込めませんでした。"
-        : "The saved game could not be read.");
-    }
+        : "The saved game could not be read.";
+    await expect(page.getByText(expected, { exact: true })).toBeVisible();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Home" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Game menu", includeHidden: true })).toHaveCount(0);
 
     expect(await page.evaluate(() => Reflect.get(globalThis, "retainedLocalResumeProof")())).toMatchObject({
       save: true, checkpoints: true, otherSave: true, newGames: 0, gameId: null,
+      boardPublished: false, historyLength: 0, turnCheckpoints: 0,
     });
     if (failure !== "storage") return;
 
-    // Serve the fixture document at the game address; it mounts the same route
-    // on reload without seeding or faulting IndexedDB a second time.
-    await page.route((url) => url.href === gameUrl, async (route) => {
-      await route.fulfill({ response: await route.fetch({ url: proofUrl }) });
+    await page.evaluate(() => Reflect.get(globalThis, "restoreLocalResumeReads")());
+    await page.goBack();
+    await expect(page).toHaveURL("http://127.0.0.1:4174/game/settlement-local-save?mode=local");
+    await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, "inspectLocalResumeProof")())).toMatchObject({
+      gameId: "settlement-local-save", life: 17, newGames: 0, boardPublished: true, turnCheckpoints: 1,
     });
-    await Promise.all([page.waitForEvent("domcontentloaded"), retry.click()]);
-    expect(await page.evaluate(() => Reflect.get(performance.getEntriesByType("navigation")[0], "type"))).toBe("reload");
-    await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, "inspectLocalResumeProof")())).toEqual({
-      gameId: "settlement-local-save", life: 17, newGames: 0,
-    });
-    await expect(page).toHaveURL(gameUrl);
-    await expect(dialog).not.toBeVisible();
+    await expect(page.getByText("The saved game could not be read.", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Game menu" })).toBeVisible();
   });
 }
+
+test("local continuation refusal shows on setup, keeps the save, and the same deck starts a normal launch", async ({ page }) => {
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+  await page.goto(proofUrl);
+  await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
+  const invalidAbilityKey = "unrecognized ability record ".repeat(16).trim();
+  await page.evaluate(async (key) => {
+    await Reflect.get(globalThis, "openLocalResumeProof")("continuation", key);
+  }, invalidAbilityKey);
+
+  await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
+  await expect(page.getByText(
+    "Could not restore saved game: Player-resource change is not representable for player PlayerId(0)",
+    { exact: true },
+  )).toBeVisible();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Game menu", includeHidden: true })).toHaveCount(0);
+  expect(await page.evaluate(() => Reflect.get(globalThis, "retainedLocalResumeProof")())).toMatchObject({
+    save: true, checkpoints: true, otherSave: true, newGames: 0, gameId: null,
+    boardPublished: false, historyLength: 0, turnCheckpoints: 0,
+  });
+
+  const fresh = await page.evaluate(async () => await Reflect.get(globalThis, "openFreshLaunchControl")());
+  expect(fresh).toMatchObject({ gameId: "fresh-launch-control", newGames: 1, boardPublished: true });
+  await expect(page).toHaveURL("http://127.0.0.1:4174/game/fresh-launch-control?mode=local&format=Standard");
+  await expect(page.getByRole("button", { name: "Game menu" })).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(globalThis, "retainedLocalResumeProof")())).toMatchObject({
+    save: true, checkpoints: true, otherSave: true,
+  });
+});
+
+test("an inferred-local Rematch skips a failing read and a marker-preserving revisit still refuses", async ({ page }) => {
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+  await page.goto(proofUrl);
+  await page.waitForFunction(() => Reflect.has(globalThis, "openLocalRematchReadProof"));
+  const rematch = await page.evaluate(async () => await Reflect.get(globalThis, "openLocalRematchReadProof")()) as {
+    rematchId: string | null;
+    rematchUrl: string;
+    rematchNewGames: number;
+    rematchGameReads: number;
+    rematchCheckpointReads: number;
+    rematchRefused: boolean;
+    rematchMarker: string | null;
+    rematchSearchHasMode: boolean;
+    rematchLife: number | null;
+  };
+  expect(rematch.rematchId).toEqual(expect.any(String));
+  expect(rematch).toMatchObject({
+    rematchNewGames: 1,
+    rematchGameReads: 0,
+    rematchCheckpointReads: 0,
+    rematchRefused: false,
+    rematchSearchHasMode: false,
+    rematchLife: 20,
+  });
+  expect(rematch.rematchMarker).toBe(rematch.rematchId);
+  expect(rematch.rematchUrl.startsWith(`/game/${rematch.rematchId}?`)).toBe(true);
+  await expect(page).toHaveURL((url) =>
+    url.pathname === `/game/${rematch.rematchId}` && !url.searchParams.has("mode") && url.searchParams.get("format") === "Standard");
+  await expect(page.getByRole("button", { name: "Game menu" })).toBeVisible();
+
+  const revisit = await page.evaluate(async () => await Reflect.get(globalThis, "revisitLocalRematchProof")()) as {
+    revisitMarker: string | null;
+    markerBeforeUnmount: string | null;
+    revisitGameReads: number;
+    revisitCheckpointReads: number;
+    revisitRefused: boolean;
+    revisitNewGames: number;
+    revisitGameId: string | null;
+    revisitLife: number | null;
+    revisitBoardPublished: boolean;
+    revisitTurnCheckpoints: number;
+    revisitHistoryLength: number;
+    revisitSetupPath: string;
+    revisitSetupError: string | null;
+    revisitSaveUnchanged: boolean;
+    revisitCheckpointsUnchanged: boolean;
+  };
+  expect(revisit).toMatchObject({
+    revisitMarker: rematch.rematchId,
+    markerBeforeUnmount: rematch.rematchId,
+    revisitRefused: true,
+    revisitNewGames: 0,
+    revisitGameId: null,
+    revisitLife: null,
+    revisitBoardPublished: false,
+    revisitTurnCheckpoints: 0,
+    revisitHistoryLength: 0,
+    revisitSetupPath: "/setup",
+    revisitSetupError: "The saved game could not be read.",
+    revisitSaveUnchanged: true,
+    revisitCheckpointsUnchanged: true,
+  });
+  expect(revisit.revisitGameReads).toBeGreaterThanOrEqual(1);
+  await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
+  await expect(page.getByText("The saved game could not be read.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Game menu", includeHidden: true })).toHaveCount(0);
+});
 
 type SettlementReport = {
   oracleText: string;

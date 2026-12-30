@@ -1640,6 +1640,46 @@ describe("GameProvider native AI routing", () => {
     expect(loadGameStrict).not.toHaveBeenCalled();
   });
 
+  it("consumes an explicit fresh local launch once before consulting persistence", async () => {
+    preferences.nativeEngineEnabled = false;
+    loadGameStrict.mockRejectedValue(new Error("database unavailable"));
+    const onNoDeck = vi.fn();
+    const game = (difficulty: string) => (
+      <GameProvider
+        gameId="fresh-local-rematch"
+        mode="local"
+        difficulty={difficulty}
+        freshAiLaunch
+        onNoDeck={onNoDeck}
+      >
+        <div />
+      </GameProvider>
+    );
+    const view = render(game("Medium"));
+    await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledOnce());
+    expect(loadGameStrict).not.toHaveBeenCalled();
+    expect(onNoDeck).not.toHaveBeenCalled();
+
+    await act(async () => { view.rerender(game("Hard")); });
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
+    expect(loadGameStrict).toHaveBeenCalledExactlyOnceWith("fresh-local-rematch");
+    expect(gameStoreState.initGame).toHaveBeenCalledOnce();
+  });
+
+  it("still refuses an arbitrary local saved address when its strict read fails", async () => {
+    preferences.nativeEngineEnabled = false;
+    loadGameStrict.mockRejectedValue(new Error("database unavailable"));
+    const onNoDeck = vi.fn();
+    render(
+      <GameProvider gameId="plain-local-address" mode="local" onNoDeck={onNoDeck}>
+        <div />
+      </GameProvider>,
+    );
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
+    expect(loadGameStrict).toHaveBeenCalledExactlyOnceWith("plain-local-address");
+    expect(gameStoreState.initGame).not.toHaveBeenCalled();
+  });
+
   it.each(["missing", "saved", "unreadable"] as const)("routes the %s result after a refused native checkpoint probe", async (route) => {
     const refused = new DOMException("Checkpoint lock refused", "SecurityError");
     const saved = gameStateFactory.withPlayers(0, 1).build();
@@ -1648,8 +1688,7 @@ describe("GameProvider native AI routing", () => {
     else probe.mockResolvedValue(route === "saved" ? saved : null);
     loadGameStrict.mockImplementation(probe);
     const onNoDeck = vi.fn();
-    const onLocalResumeFailed = vi.fn();
-    render(<GameProvider gameId="refused-probe" mode="ai" onNoDeck={onNoDeck} onLocalResumeFailed={onLocalResumeFailed}><div /></GameProvider>);
+    render(<GameProvider gameId="refused-probe" mode="ai" onNoDeck={onNoDeck}><div /></GameProvider>);
     if (route === "missing") {
       await waitFor(() => expect(saveActiveGame).toHaveBeenCalledWith(expect.objectContaining({
         id: "refused-probe", nativeSession: expect.objectContaining({ gameCode: "NATIVE-SESSION" }),
@@ -1667,7 +1706,7 @@ describe("GameProvider native AI routing", () => {
           "refused-probe", expect.anything(), saved, expect.anything(),
         ));
       } else {
-        await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
+        await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
         expect(gameStoreState.resumeGame).not.toHaveBeenCalled();
       }
       expect(gameStoreState.initGame).not.toHaveBeenCalled();
@@ -1676,8 +1715,7 @@ describe("GameProvider native AI routing", () => {
       expect(clearActiveGame).not.toHaveBeenCalled();
     }
     expect(loadGameStrict).toHaveBeenCalledTimes(2);
-    expect(onNoDeck).not.toHaveBeenCalled();
-    if (route !== "unreadable") expect(onLocalResumeFailed).not.toHaveBeenCalled();
+    if (route !== "unreadable") expect(onNoDeck).not.toHaveBeenCalled();
     expect(multiplayerState.showToast).not.toHaveBeenCalled();
   });
 

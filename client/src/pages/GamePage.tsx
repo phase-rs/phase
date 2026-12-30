@@ -209,7 +209,6 @@ import {
 import { DebugPanel } from "../components/chrome/DebugPanel.tsx";
 import { AiDecisionOverlay } from "../components/chrome/AiDecisionOverlay.tsx";
 import { GameMenu } from "../components/chrome/GameMenu.tsx";
-import { ConfirmDialog } from "../components/ui/ConfirmDialog.tsx";
 import { ConcedeDialog } from "../components/multiplayer/ConcedeDialog.tsx";
 import { TakebackRequestDialog } from "../components/multiplayer/TakebackRequestDialog.tsx";
 import { ConnectionToast } from "../components/multiplayer/ConnectionToast.tsx";
@@ -355,7 +354,7 @@ type GamePageMode =
 const DRAFT_POD_PATH = "/draft-pod";
 
 export function GamePage() {
-  const { t } = useTranslation(["game", "multiplayer", "common", "menu"]);
+  const { t } = useTranslation(["game", "multiplayer"]);
   const navigate = useNavigate();
   const { id: gameId } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
@@ -462,7 +461,6 @@ export function GamePage() {
   const isOnlineMode = mode === "online" || mode === "spectate";
 
   const [showCardDataMissing, setShowCardDataMissing] = useState(false);
-  const [resumeFailure, setResumeFailure] = useState<{ routeKey: string; error: string } | null>(null);
 
   // cEDH bracket-violation blocking modal: set when the engine rejects a game
   // init because one or more decks are not declared cEDH at a cEDH table.
@@ -941,22 +939,6 @@ export function GamePage() {
 
   if (!gameId) return null;
 
-  if (resumeFailure?.routeKey === location.key) {
-    return (
-      <ConfirmDialog
-        open
-        title={t("common:errorBoundary.heading")}
-        message={resumeFailure.error}
-        confirmLabel={t("multiplayer:connectionToast.retry")}
-        onConfirm={() => window.location.reload()}
-        cancelLabel={t("menu:nav.home")}
-        onCancel={() => navigate("/")}
-        dismissible={false}
-        tone="primary"
-      />
-    );
-  }
-
   return (
     <GameProvider
       gameId={gameId}
@@ -986,7 +968,6 @@ export function GamePage() {
       }
       onCardDataMissing={handleCardDataMissing}
       onNoDeck={handleNoDeck}
-      onLocalResumeFailed={(error) => setResumeFailure({ routeKey: location.key, error })}
       onDraftMatchReturn={({ cleanup, destinationVisit }) => navigate(DRAFT_POD_PATH, {
         state: { draftRoomCleanup: cleanup, draftDestinationVisit: destinationVisit },
       })}
@@ -4143,7 +4124,10 @@ export function GameOverScreen({
     // the config the engine actually played with, on the same router-state
     // channel `GameSetupPage` uses to start a game.
     navigate(`/game/${newId}?${params.toString()}`, {
-      state: { formatConfig: gameState?.format_config, freshAiGameId: mode === "ai" ? newId : undefined },
+      state: {
+        formatConfig: gameState?.format_config,
+        freshAiGameId: seatMode === "ai" || seatMode === "local" ? newId : undefined,
+      },
     });
   };
 

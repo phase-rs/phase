@@ -12,8 +12,6 @@ interface ConfirmDialogProps {
   confirmLabel: string;
   onConfirm: () => void;
   onCancel: () => void;
-  cancelLabel?: string;
-  dismissible?: boolean;
   /** Visual emphasis for the confirm action. */
   tone?: "danger" | "primary";
   /** Optional second confirm action (e.g. import merge vs overwrite). */
@@ -42,8 +40,6 @@ export function ConfirmDialog({
   confirmLabel,
   onConfirm,
   onCancel,
-  cancelLabel,
-  dismissible = true,
   tone = "danger",
   secondaryConfirmLabel,
   onSecondaryConfirm,
@@ -61,10 +57,9 @@ export function ConfirmDialog({
       active={open}
       containerRef={dialogRef}
       ownerRef={overlayRef}
-      // A dialog that must be read starts at its top; its message can be longer than a short screen.
-      initialFocusRef={dismissible ? cancelRef : dialogRef}
+      initialFocusRef={cancelRef}
       returnFocusRef={returnFocusRef}
-      onEscape={() => { if (dismissible) onCancel(); }}
+      onEscape={onCancel}
     >
       {({ onKeyDown }) =>
         createPortal(
@@ -80,17 +75,12 @@ export function ConfirmDialog({
                 transition={{ duration: 0.18 }}
                 onKeyDown={onKeyDown}
               >
-                {dismissible ? (
-                  <button
-                    type="button"
-                    className="absolute inset-0 bg-black/68"
-                    onClick={onCancel}
-                    aria-label={t("actions.closeNamed", { name: title })}
-                  />
-                ) : (
-                  // A press here does nothing; keep it from taking focus out of the dialog.
-                  <div className="absolute inset-0 bg-black/68" onMouseDown={(event) => event.preventDefault()} />
-                )}
+                <button
+                  type="button"
+                  className="absolute inset-0 bg-black/68"
+                  onClick={onCancel}
+                  aria-label={t("actions.closeNamed", { name: title })}
+                />
 
                 <motion.div
                   ref={dialogRef}
@@ -99,7 +89,7 @@ export function ConfirmDialog({
                   aria-labelledby={titleId}
                   aria-describedby={messageId}
                   tabIndex={-1}
-                  className={`relative z-10 w-full max-w-md rounded-[10px] border border-white/10 bg-[#0b1020] p-6 shadow-[0_18px_48px_rgba(0,0,0,0.48)] ${dismissible ? "overflow-hidden" : "max-h-full overflow-y-auto outline-none [overflow-wrap:anywhere]"}`}
+                  className="relative z-10 w-full max-w-md overflow-hidden rounded-[10px] border border-white/10 bg-[#0b1020] p-6 shadow-[0_18px_48px_rgba(0,0,0,0.48)]"
                   initial={{ scale: 0.97, opacity: 0, y: 10 }}
                   animate={{ scale: 1, opacity: 1, y: 0 }}
                   exit={{ scale: 0.97, opacity: 0, y: 10 }}
@@ -122,7 +112,7 @@ export function ConfirmDialog({
                       onClick={onCancel}
                       className="rounded-[8px] border border-white/10 bg-slate-950/80 px-4 py-2 text-sm font-medium text-slate-100 transition hover:bg-slate-900"
                     >
-                      {cancelLabel ?? t("common:actions.cancel")}
+                      {t("common:actions.cancel")}
                     </button>
                     {secondaryConfirmLabel && onSecondaryConfirm ? (
                       <button

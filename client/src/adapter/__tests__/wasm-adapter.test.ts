@@ -1547,6 +1547,27 @@ describe("WasmAdapter", () => {
       await expect(adapter.resumeLocalGame(state, [], () => true)).rejects.toBeInstanceOf(EngineRestoreRefusal);
     });
 
+    it("types a fallback continuation refusal after restore by the engine's code", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const message = "Player-resource change is not representable for player PlayerId(0)";
+      const observer = { admitted: vi.fn(), settled: vi.fn() };
+      restoreGameStateJs.mockImplementationOnce(() => undefined);
+      resumeRestoredGameState.mockImplementationOnce(() => { throw message; });
+
+      const failure: unknown = await adapter
+        .resumeLocalGame(state, [], () => true, undefined, undefined, observer)
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(EngineRestoreRefusal);
+      expect(failure).toMatchObject({ message });
+      expect(restoreGameStateJs).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state));
+      expect(resumeRestoredGameState).toHaveBeenCalledOnce();
+      expect(eligibleLocalCheckpointsJs).not.toHaveBeenCalled();
+      expect(captureLocalCheckpointJs).not.toHaveBeenCalled();
+      expect(observer.admitted).toHaveBeenCalledOnce();
+      expect(observer.settled).toHaveBeenCalledExactlyOnceWith({ kind: "unknown" });
+    });
+
     it("checks the proven fallback installation in the reset queue before clearing", async () => {
       mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
       await adapter.initialize();

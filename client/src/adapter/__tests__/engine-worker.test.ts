@@ -140,6 +140,24 @@ describe("engine worker — requests", () => {
         ...(type === "resumeLocalGame" && { restoreRefused: true }),
       });
     });
+
+    it("tags a continuation refusal after restore_game_state installed the save", async () => {
+      const send = async (data: Record<string, unknown>) =>
+        (fakeSelf.onmessage as (e: unknown) => unknown)({ data });
+      const continuationMessage = "Player-resource change is not representable for player PlayerId(0)";
+      wasm.restore_game_state.mockReturnValueOnce(undefined);
+      wasm.resume_restored_game_state.mockImplementationOnce(() => { throw continuationMessage; });
+
+      await send({ type: "resumeLocalGame", id: 944, stateJson: "{\"turn\":1}", checkpoints: [], viewerId: 0 });
+
+      expect(wasm.restore_game_state).toHaveBeenCalledWith("{\"turn\":1}");
+      expect(wasm.resume_restored_game_state).toHaveBeenCalledOnce();
+      expect(wasm.capture_local_checkpoint).not.toHaveBeenCalled();
+      expect(wasm.eligible_local_checkpoints).not.toHaveBeenCalled();
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({
+        type: "error", id: 944, message: continuationMessage, restoreRefused: true,
+      });
+    });
   });
 
   describe("browser-hosted takeback", () => {
