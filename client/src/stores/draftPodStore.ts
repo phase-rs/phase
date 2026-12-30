@@ -39,6 +39,7 @@ import {
 } from "../services/draftPersistence";
 import { parseWebSocketUrl } from "../services/serverDetection";
 import {
+  DRAFT_ENDING_ERROR,
   DRAFT_OFFLINE_ERROR,
   DRAFT_RECOVERY_CONNECTION_ERROR,
   DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
@@ -173,6 +174,7 @@ export function storedDraftErrorKeys() {
     DRAFT_RECOVERY_CONNECTION_ERROR,
     DRAFT_RECOVERY_UNREADABLE_ERROR,
     DRAFT_RECOVERY_SAVE_ERROR,
+    DRAFT_ENDING_ERROR,
     POD_SETUP_SELECT_SET_ERROR,
     POD_SETUP_DISPLAY_NAME_ERROR,
     POD_SETUP_ROOM_CODE_ERROR,

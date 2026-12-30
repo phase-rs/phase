@@ -195,6 +195,8 @@ export const DRAFT_RECOVERY_CONNECTION_ERROR = "podError.connection";
 export const DRAFT_RECOVERY_UNREADABLE_ERROR = "podError.unreadable";
 /** The pod store's error key for a native seat whose private record could not be written. */
 export const DRAFT_RECOVERY_SAVE_ERROR = "podError.recoverySave";
+/** The lifecycle store's error key for a start asked of a pod that is still being closed. */
+export const DRAFT_ENDING_ERROR = "podError.ending";
 
 export type GuestDraftResumeOutcome = "resumed" | "absent" | "invalid" | "failed" | "offline" | "superseded";
 
@@ -1317,24 +1319,67 @@ function isCurrentOwnerBlocked(): boolean {
 }
 
 /**
+ * The owners that are closing, each with the number of its Leaves, set-downs
+ * included, that are under way. An entry alone means closing (`whileOwnerCloses`).
+ */
+const closingOwners = new Map<InstalledDraftOwner, number>();
+
+/**
+ * Runs a Leave with the installed owner marked as closing, from before the
+ * Leave's first await until it settles. An owner that is still installed then
+ * was not ended by it: what its host says of itself stands again, and the
+ * message of a refused start goes. A host whose Leave was overtaken before its
+ * teardown began stays marked until it is replaced or left again.
+ */
+async function whileOwnerCloses(leave: () => Promise<void>): Promise<void> {
+  const owner = installedDraftOwner;
+  if (!owner) return leave();
+  closingOwners.set(owner, (closingOwners.get(owner) ?? 0) + 1);
+  try {
+    await leave();
+  } finally {
+    const others = (closingOwners.get(owner) ?? 1) - 1;
+    const overtaken = installedDraftOwner === owner && owner.role === "host" && leftHostAdapters.has(owner.adapter);
+    if (others > 0 || overtaken) closingOwners.set(owner, others);
+    else closingOwners.delete(owner);
+    clearSettledClosingError();
+  }
+}
+
+/** Takes back the message of a refused start once the pod it spoke of is no longer closing. */
+function clearSettledClosingError(): void {
+  if (useMultiplayerDraftStore.getState().error === DRAFT_ENDING_ERROR && currentOwnerResumeOutcome() !== "ending") {
+    useMultiplayerDraftStore.setState({ error: null });
+  }
+}
+
+/** Whether a Leave of this guest seat is under way, also once its route has ended and no owner is installed. */
+function isGuestSeatClosing(seat: ActiveDraftGuestMetaCapture): boolean {
+  return [...closingOwners.keys()].some((owner) => owner.role === "guest" && owner.standsOn !== null
+    && sameActiveDraftGuestCapture(owner.standsOn, seat));
+}
+
+/**
  * What a resume of the pod this tab already holds answers. Once a Leave or a
- * teardown of its host has begun the pod is ending: a host whose record could
+ * teardown of its owner has begun the pod is ending: a host whose record could
  * not be deleted stays installed while it tries again, but accepts nothing.
  * That comes before the block, because a guest's command cut off by an end
  * blocks its host too. A blocked owner cannot be resumed. Both stores'
- * same-owner resumes read this one state.
+ * resumes of an installed host and every start of a game read this one state;
+ * a guest's or a native seat's own resume does not.
  */
 export function currentOwnerResumeOutcome(): "resumed" | "ending" | "initializationFailure" {
-  const host = installedDraftOwner?.role === "host" ? installedDraftOwner.adapter : null;
-  if (host && (leftHostAdapters.has(host) || host.isRetryingEnd)) return "ending";
+  const owner = installedDraftOwner;
+  const host = owner?.role === "host" ? owner.adapter : null;
+  if ((owner && closingOwners.has(owner)) || host?.isRetryingEnd) return "ending";
   if (isCurrentOwnerBlocked()) return "initializationFailure";
   return host?.isDisposed ? "ending" : "resumed";
 }
 
-/** Refuses a game for a pod its end has closed, and says so: its host gives out no decks and keeps no result. */
-function refusesGameOfClosedHost(): boolean {
-  if (installedDraftOwner?.role !== "host" || !installedDraftOwner.adapter.isDisposed) return false;
-  useMultiplayerDraftStore.setState({ error: "Draft host is closed" });
+/** Refuses to start a draft or a game on an installed pod that is being closed, and stores why. */
+function refusesStartOnClosingPod(): boolean {
+  if (currentOwnerResumeOutcome() !== "ending") return false;
+  useMultiplayerDraftStore.setState({ error: DRAFT_ENDING_ERROR });
   return true;
 }
 
@@ -1903,6 +1948,8 @@ function detachInstalledDraftOwner(
     const { route, unsubscribe } = detached.lifetime;
     route?.signal.removeEventListener("abort", route.listener);
     unsubscribe();
+    // An overtaken Leave kept the mark only while its pod was installed.
+    if (closingOwners.get(detached) === 0) closingOwners.delete(detached);
   }
   if (options?.releaseMode !== "deferred") {
     releaseDetachedOwnerEffects(detached, scope);
@@ -2003,7 +2050,10 @@ async function tearDownHostAdapter(adapter: DraftPodHostAdapter, preserveSession
  */
 async function finishLeftHost(adapter: DraftPodHostAdapter, persistenceId: string | null): Promise<void> {
   const outcome = await adapter.settleRetriedEnd();
-  if (outcome === null || outcome === "takenOver") return;
+  if (outcome === null || outcome === "takenOver") {
+    clearSettledClosingError();
+    return;
+  }
   // Another Leave has begun and is still waiting to end this pod. It finds the
   // record kept, reports that, and its own follow-up sets the pod down.
   if (outcome === "kept" && leftHostAdapters.has(adapter)) return;
@@ -4686,6 +4736,7 @@ export const useMultiplayerDraftStore = create<
   },
 
   startDraft: async (botFillEmptySeats = true) => {
+    if (refusesStartOnClosingPod()) return;
     const native = installedNative();
     if (native) {
       // The server starts a pod for its creator only. `StartDraft` carries no
@@ -4721,8 +4772,9 @@ export const useMultiplayerDraftStore = create<
       // A refused start -- a cube the engine cannot admit (its own words, with
       // the count and limit), a seat still reconnecting, a failed save -- is
       // the lobby's error, never an unhandled rejection of the Start press.
-      // The host rolled the start back, so Start can be pressed again.
-      if (installedHost() === host) set({ error: error instanceof Error ? error.message : String(error) });
+      // The host rolled the start back, so Start can be pressed again. A start
+      // cut off by the pod's own end says that instead.
+      if (installedHost() === host && !refusesStartOnClosingPod()) set({ error: error instanceof Error ? error.message : String(error) });
     }
   },
 
@@ -4990,6 +5042,7 @@ export const useMultiplayerDraftStore = create<
   },
 
   launchCommanderGame: async (navigate) => {
+    if (refusesStartOnClosingPod()) return;
     const state = get();
     if (state.pickInteractionLocked || hostInstallationToken !== null || isCurrentOwnerBlocked()) return;
     const { role, view, seatIndex, roomCode } = state;
@@ -5004,7 +5057,6 @@ export const useMultiplayerDraftStore = create<
     ) {
       return;
     }
-    if (refusesGameOfClosedHost()) return;
     // A second press while the first launch is still coming up would open a
     // SECOND room and a second adapter, put two `commanderLaunch` messages on
     // every live seat, and leak the first adapter. The button's own `disabled`
@@ -5034,9 +5086,13 @@ export const useMultiplayerDraftStore = create<
       // decks split by who is live for a P2P launch — and has no meaning here,
       // where nobody is live and there is nothing to send.
       let payload: DraftMatchDeckPayload;
+      // No abort reaches this wait, so a pod left during it is asked for here.
+      const owner = installedDraftOwner;
+      const podLeft = () => installedDraftOwner !== owner || refusesStartOnClosingPod();
       try {
         payload = await hostAdapter.podCommanderDeckPayload(view, seatIndex);
       } catch (err) {
+        if (podLeft()) return;
         // A refusal from draft-wasm reaches here: `get_bot_deck_inner` returns
         // `Err` when it cannot judge a bot deck's legality (no card database)
         // or when the deck it built is under the session's floor. Surface it
@@ -5045,6 +5101,7 @@ export const useMultiplayerDraftStore = create<
         set({ error: err instanceof Error ? err.message : String(err) });
         return;
       }
+      if (podLeft()) return;
       const localGameId = crypto.randomUUID();
       sessionStorage.setItem(`${DRAFT_DECK_SESSION_KEY}:${localGameId}`, JSON.stringify(payload));
       useGameStore.setState({ gameId: localGameId });
@@ -5348,7 +5405,7 @@ export const useMultiplayerDraftStore = create<
 
   joinCommanderGame: async (navigate) => {
     const launch = get().commanderLaunch;
-    if (!launch || !installedGuest()) return;
+    if (!launch || !installedGuest() || refusesStartOnClosingPod()) return;
     // A second press opens a SECOND `joinRoom`, which the host answers with the
     // NEXT waiting seat — kicking a later human "Lobby full" and firing
     // `roomFull` on a ghost seat. Claimed before the first `await`, because the
@@ -5585,6 +5642,9 @@ export const useMultiplayerDraftStore = create<
     }
     const attached = get().matchAdapter;
     if (attached) {
+      // Asked of this pod's own game only: below, its own pairing is refused by
+      // the start itself, and another seat's match may replace a closing pod.
+      if (refusesStartOnClosingPod()) return { status: "unavailable" };
       const runtime = useGameStore.getState();
       return runtime.gameId === gameId && runtime.adapter === attached && runtime.gameState ? { status: "started", gameId } : { status: "unavailable" };
     }
@@ -5606,6 +5666,10 @@ export const useMultiplayerDraftStore = create<
     }
     const guest = inspectActiveDraftGuest();
     if (guest.type === "present") {
+      if (isGuestSeatClosing(guest.capture)) {
+        set({ error: DRAFT_ENDING_ERROR });
+        return { status: "unavailable" };
+      }
       const owner = await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta);
       if (!owner || !isCurrent()) return { status: "unavailable" };
       const retained = await loadDraftRoomLaunch(owner, gameId);
@@ -5717,6 +5781,7 @@ export const useMultiplayerDraftStore = create<
       ) {
         return null;
       }
+      if (refusesStartOnClosingPod()) return null;
       // The announced match takes the owner past the pod page, whose route
       // ends as the game opens.
       handNativeOwnerToMatch(native);
@@ -5738,6 +5803,8 @@ export const useMultiplayerDraftStore = create<
       && responder.lifetime === matchPairing.roomAdmission?.binding.lifetime) return responder.outcome;
     if ([...pendingCloseResponders].some((attempt) => !attempt.abort.signal.aborted
       && sameMatchAttempt(attempt.launch, matchPairing))) return { status: "unavailable" };
+    // Asked before the running game and the storage block: a pod being closed opens neither.
+    if (refusesStartOnClosingPod()) return { status: "unavailable" };
     if (matchAdapter) return { status: "started", gameId };
     // CR 100.2b + CR 702.139b: the match runs under the pod's own resolved
     // minimum deck size (a Cube may configure other than 40), which the
@@ -5751,7 +5818,6 @@ export const useMultiplayerDraftStore = create<
     if (!activeWorkspaceAdapter() && recovery?.source !== "retainedGuest") return { status: "unavailable" };
     // A host that has lost its storage authority cannot keep this match's result, so it opens no room.
     if (installedDraftOwner?.role === "host" && isCurrentOwnerBlocked()) return { status: "unavailable" };
-    if (refusesGameOfClosedHost()) return { status: "unavailable" };
     if (matchStartInFlight && sameMatchAttempt(matchStartInFlight.launch, matchPairing)
       && !matchStartInFlight.abort.signal.aborted) return { status: "unavailable" };
 
@@ -6375,7 +6441,7 @@ export const useMultiplayerDraftStore = create<
     });
   },
 
-  leave: async (preserveRecovery = false, cleanup) => {
+  leave: (preserveRecovery = false, cleanup) => whileOwnerCloses(async () => {
     // Moved as the leave begins, before any await, so an exit reads its own
     // leave's generation right after calling it.
     draftOwnerGeneration += 1;
@@ -6430,9 +6496,15 @@ export const useMultiplayerDraftStore = create<
     // cleared the store's `matchAdapter` field out from under it.
     const ownedMatchAdapter = get().matchAdapter;
     const ownedMatchController = activeMatchController;
-    const terminateMatchStart = matchStartInFlight?.terminate;
     const launch = get().matchPairing;
     const admission = launch?.type === "Bot" ? undefined : launch?.roomAdmission;
+    // The pod's match ends before any await too: a start past its guard would
+    // otherwise open its game while the stored seat below is read.
+    const endMatch = !preserveRecovery && admission
+      ? (matchStartInFlight?.terminate?.() ?? (launch?.type === "HumanHost"
+        ? (ownedMatchAdapter as P2PHostAdapter | null)?.terminateGame() : undefined))?.catch(console.warn)
+      : undefined;
+    abandonMatchStart();
     // Capture room authority before any read can race coordinator departure.
     // Validation belongs to the room intent and may finish after navigation.
     const draftToken = guestOwner?.adapter.draftToken;
@@ -6455,10 +6527,6 @@ export const useMultiplayerDraftStore = create<
         if (!isCurrent()) return;
       }
     }
-    const endMatch = !preserveRecovery && admission
-      ? terminateMatchStart?.() ?? (launch?.type === "HumanHost"
-        ? (ownedMatchAdapter as P2PHostAdapter | null)?.terminateGame() : undefined)
-      : undefined;
 
     // FIRST, and before the pod adapters go: a Commander launch or join parked
     // on its own await outlives everything below it. `disposeMatchAdapter` is
@@ -6468,9 +6536,8 @@ export const useMultiplayerDraftStore = create<
     // launch in this tab is silently refused. Aborting before the pod adapters
     // are disposed also stops the launch reaching `sendCommanderLaunches` on a
     // session that is about to be torn down.
-    abandonMatchStart();
     await abandonCommanderBringUp();
-    await endMatch?.catch(console.warn);
+    await endMatch;
     if (!isCurrent()) {
       disposeCapturedMatchRuntime(ownedMatchAdapter, ownedMatchController);
       return;
@@ -6509,7 +6576,7 @@ export const useMultiplayerDraftStore = create<
     if (owner && installedDraftOwner === owner) detachInstalledDraftOwner();
     if (installedDraftOwner === null) blockedHostInstallation = null;
     replaceDraftSession(set, { interactionGeneration: nextInteractionGeneration() });
-  },
+  }),
 
   reset: () => {
     if (installedDraftOwner?.role === "guest") pendingGuestLeaves.delete(installedDraftOwner);
