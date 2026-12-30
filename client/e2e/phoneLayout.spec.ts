@@ -650,8 +650,25 @@ for (const { width, height } of PHONES) {
   });
 }
 
-test.describe("phone 390x844: triggered board choices", () => {
+test.describe("phone 390x844: board choices", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+
+  test("the phase button stays hidden when moving a dialog aside takes the choices off screen", async ({ page }) => {
+    await openScene(page, "target-with-curse", 2);
+    const row = page.locator("[data-board-choice-actions]");
+    const cancel = row.getByRole("button", { name: "Cancel", exact: true });
+    const chip = page.locator("[data-mobile-action-left] button[aria-label^='Current phase:']");
+    await expect(cancel).toBeInViewport();
+    await expect(chip).toHaveCSS("visibility", "hidden");
+
+    await page.getByRole("button", { name: "1 enchantment on this player", exact: true }).tap();
+    await expect(page.getByRole("dialog", { name: "You", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Move dialog out of the way", exact: true }).tap();
+    await expect(page.getByRole("button", { name: "Restore dialog", exact: true })).toBeVisible();
+    await expect(row).not.toBeInViewport();
+    await expect(cancel).toBeAttached();
+    await expect(chip).toHaveCSS("visibility", "hidden");
+  });
 
   test("the phase button keeps keyboard focus when choice buttons appear", async ({ page }) => {
     await openEntersTargetScene(page, "murderous redcap");
