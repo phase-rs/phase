@@ -605,8 +605,7 @@ for (const pointer of ["mouse", "touch"] as const) {
         }), rancor,
       ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
-      // As at rest: a mouse press on the strip goes to the host, which captures the pointer; a tap goes to the Aura.
-      const strip = pointer === "mouse" ? CARD : RANCOR;
+      // As at rest, both mouse and touch presses on the exposed strip pick the Aura.
       const picked: { Object: number }[] = [];
       const press = async ([x, y]: [number, number], card: number, moment: string) => {
         if (pointer === "touch") await page.touchscreen.tap(x, y);
@@ -623,7 +622,7 @@ for (const pointer of ["mouse", "touch"] as const) {
         await expectPainted(pictureAt(page, half));
         await expectPainted(auraWrapper(page));
         await press(before.at.face, CARD, moment);
-        await press(before.at.peek, strip, moment);
+        await press(before.at.peek, RANCOR, moment);
         // A press that starts in the turn and ends after it is still a click on the card.
         const outlasting = pointer === "mouse" && half === "opening";
         if (outlasting) {
@@ -644,7 +643,7 @@ for (const pointer of ["mouse", "touch"] as const) {
       expect(await hitsWhile(page, "rest")).toMatchObject({ face: CARD, peek: RANCOR, auraOpacity: "1", pictureOpacity: "1" });
       // The same two presses with the board at rest pick the same two cards.
       await press(before.at.face, CARD, "after the turn");
-      await press(before.at.peek, strip, "after the turn");
+      await press(before.at.peek, RANCOR, "after the turn");
     });
   });
 }
@@ -761,14 +760,14 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     expect(Math.abs(right - out - width), "the click area's width against the tile's").toBeLessThan(0.1);
     await page.waitForTimeout(250);
 
-    // A mouse on the strip meets the Aura too; the host then captures the pointer, so the click is the host's.
+    // A mouse press on the exposed strip reaches the Aura and selects it.
     const mouseMeets = async ([x, y]: [number, number], moment: string) => {
       await page.evaluate(() => document.addEventListener("pointerdown", (event) => {
         (window as unknown as { __met?: string }).__met = (event.target as Element).closest("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? "";
       }, { capture: true, once: true }));
       await page.mouse.click(x, y);
       expect(await page.evaluate(() => (window as unknown as { __met?: string }).__met), `mouse ${moment}`).toBe(String(RANCOR));
-      picked.push({ Object: CARD });
+      picked.push({ Object: RANCOR });
       await expect.poll(picks, `the mouse click ${moment}`).toEqual(picked);
       await page.waitForTimeout(250);
     };
