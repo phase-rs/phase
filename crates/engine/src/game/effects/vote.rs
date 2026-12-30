@@ -302,13 +302,7 @@ pub(crate) fn live_vote_controller(
     state
         .resolving_stack_entry
         .as_ref()
-        .filter(|entry| {
-            entry.source_id == source_id
-                && matches!(
-                    entry.kind,
-                    crate::types::game_state::StackEntryKind::Spell { .. }
-                )
-        })
+        .filter(|entry| entry.source_id == source_id)
         .map_or(recorded, |entry| {
             crate::game::stack::resolving_object_controller(state, entry)
         })
