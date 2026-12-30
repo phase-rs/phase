@@ -7107,9 +7107,9 @@ fn redact_waiting_for_payment(
 /// CR 601.2h + CR 113.7a + CR 400.2: the root-held paused abilities every viewer receives
 /// (a paused cast, a player-scope sacrifice, return or unless-payment, a scoped library search and
 /// its delivery, an Epic spell copy, and a resolution-installed prevention rider,
-/// CR 615.5). Only hidden-source payment entries are blanked and hidden linked-exile
-/// members' mana values zeroed, except that a `replacement_continuations` entry no shield
-/// names any more is blanked whole once it names a hidden object.
+/// CR 615.5). Each latched source context is redacted by `redact_source_context`, except
+/// that a `replacement_continuations` entry no shield names any more is blanked whole once
+/// it names a hidden object or holds devoured entries.
 fn redact_paused_ability_payment(
     state: &mut GameState,
     hidden_ids: &HashSet<ObjectId>,
@@ -7162,12 +7162,11 @@ fn redact_paused_ability_payment(
     // riders whose shield ended and riders whose host this projection hid (`hide_card` ran
     // above and cleared the host's definitions). An entry that no `runtime_execute` in the
     // projected state names, and that names a hidden object as its source, or whose latched
-    // source context names a hidden mana source or linked-exile member, becomes an inert
-    // `NoOp` with source `ObjectId(0)`, so a single snapshot
+    // source context names a hidden mana source or linked-exile member or holds devoured
+    // entries, becomes an inert `NoOp` with source `ObjectId(0)`, so a single snapshot
     // cannot pair that hidden id with the rider's effect. Its position stays, because live
     // handles resolve by position. A rider some definition still names keeps the payment
-    // redaction below unchanged. When no rider names a hidden object, the reference walk
-    // is skipped.
+    // redaction below unchanged. When no rider qualifies, the reference walk is skipped.
     let hidden_source_riders: Vec<usize> = state
         .replacement_continuations
         .iter()
