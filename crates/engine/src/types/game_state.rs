@@ -42859,7 +42859,7 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub die_results_this_resolution: Vec<u8>,
     /// CR 701.38b: one recipient per ballot in the latest player vote.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub votes_received_this_resolution: Vec<PlayerId>,
 
     /// CR 705.2 + CR 608.2c: What the kept coin of each flip showed, for the most recent

@@ -267,6 +267,31 @@ fn authority_matrix() -> Value {
             "excluded_clone_site_ids": [],
             "excluded_non_gamestate_site_ids": []
         }));
+    // The compressed P0 snapshot also predates the player-vote ledger. The tally writes it
+    // and the stack-entry boundaries clear it; later clauses of the same resolution read it
+    // ("for each vote they received").
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "votes_received_this_resolution",
+            "classification": "proposed_authority",
+            "reason": "Later clauses of the same stack resolution read who received the votes. The tally writes them, and the next vote and the start and end of a stack-entry resolution clear them.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/ledger.rs",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "recipients of the latest player vote, one per ballot, scoped to the resolving stack entry."
+            }],
+            "composition_policy": "Each player vote replaces the recipients; the stack-entry boundaries clear them. Nested depth-0 chains inside the resolution leave them intact.",
+            "census_site_count": 0,
+            "reachable_site_count": 0,
+            "reroute_site_ids": [],
+            "excluded_clone_site_ids": [],
+            "excluded_non_gamestate_site_ids": []
+        }));
     // The compressed P0 snapshot also predates the reaction-aware Pass turn
     // record. Its writers are the direct auto-pass install (a player's own
     // action) and the scrubs that end the request with it (cancel, finish, turn

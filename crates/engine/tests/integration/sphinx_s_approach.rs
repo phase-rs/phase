@@ -761,6 +761,9 @@ control.)";
 
     runner.act(GameAction::Concede { player_id: P1 }).unwrap();
     assert_priority(&runner);
+    // The next pass finishes the resolution.
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_priority(&runner);
     assert_eq!(zone(&runner, spell), Zone::Graveyard);
     assert!(runner.state().players[P0.0 as usize]
         .graveyard

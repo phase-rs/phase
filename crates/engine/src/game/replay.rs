@@ -62,6 +62,7 @@ use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
 use super::effects::cast_copy_of_card::departed_player_had_card_to_copy;
+use super::effects::change_zone::absorbed_self_move_member;
 use super::effects::copy_spell::{copied_no_linked_card, exiled_card_copies};
 use super::effects::flip_coin::pays_wins_together;
 use super::effects::token::is_intrinsic_equip_grant;
@@ -464,7 +465,7 @@ impl ReplayPlayer {
                 .filter(|_| divides_among_cast_targets(&state))
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
-            reject_pre_departed_exact_choice(self.log.format_version, &state, recorded)?;
+            let exact_choice_before = concedes_at_an_exact_card_choice(&state, &recorded.action);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
@@ -504,6 +505,12 @@ impl ReplayPlayer {
             reject_pre_departed_card_copies(
                 self.log.format_version,
                 copies_to_cast_before,
+                &state,
+                recorded.seq,
+            )?;
+            reject_pre_departed_exact_choice(
+                self.log.format_version,
+                exact_choice_before,
                 &state,
                 recorded.seq,
             )?;
@@ -715,39 +722,59 @@ fn reject_incompatible_vote_prompt(
     })
 }
 
-/// CR 800.4a + CR 117.2e: earlier formats gave a player priority when the chooser of an
-/// exact number of cards to move left, instead of going on with the instruction. The
-/// concession replays from the current format on.
-fn reject_pre_departed_exact_choice(
-    version: Option<u32>,
-    before: &GameState,
-    recorded: &RecordedAction,
-) -> Result<(), ReplayError> {
+/// CR 800.4a: whether `action` is the concession of a player who is choosing an exact number of
+/// cards to move that all leave with them, so nothing is moved. The choice before the game
+/// begins has its own rule (`reject_pre_expiry_begin_game_concession`), and one that is part of
+/// "exile this spell and four cards named …" still ends the resolution.
+fn concedes_at_an_exact_card_choice(state: &GameState, action: &GameAction) -> bool {
     let (
         GameAction::Concede { player_id },
         WaitingFor::EffectZoneChoice {
             player,
+            cards,
             up_to: false,
             effect_kind: EffectKind::ChangeZone,
             is_cost_payment: false,
             ..
         },
-    ) = (&recorded.action, &before.waiting_for)
+    ) = (action, &state.waiting_for)
     else {
-        return Ok(());
+        return false;
     };
-    if version.is_none_or(|v| v >= PLAYER_VOTE_FORMAT_VERSION)
-        || !living_loss_departure_seats(before, *player_id).any(|seat| seat == *player)
+    let leaving: HashSet<PlayerId> = living_loss_departure_seats(state, *player_id).collect();
+    leaving.contains(player)
+        && !state.resolving_begin_game_abilities
+        && cards
+            .iter()
+            .filter_map(|card| state.objects.get(card))
+            .all(|card| leaving.contains(&card.owner))
+        && state
+            .active_ability_continuation()
+            .is_none_or(|pending| absorbed_self_move_member(&pending.chain).is_none())
+}
+
+/// CR 800.4a + CR 117.2e: formats before `PLAYER_VOTE_FORMAT_VERSION` gave a player priority
+/// after such a concession. The current engine goes on with the instruction, so the concession
+/// is refused unless it ends the game.
+fn reject_pre_departed_exact_choice(
+    version: Option<u32>,
+    exact_choice_before: bool,
+    after: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if version.is_some_and(|version| version < PLAYER_VOTE_FORMAT_VERSION)
+        && exact_choice_before
+        && after.game_end.is_none()
     {
-        return Ok(());
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {PLAYER_VOTE_FORMAT_VERSION}: a player \
+                 left while choosing cards to move, and the resolution now goes on (CR 800.4a)"
+            ),
+        });
     }
-    Err(ReplayError::Desync {
-        index: recorded.seq,
-        message: format!(
-            "recording predates replay format version {PLAYER_VOTE_FORMAT_VERSION}: a player \
-             left while choosing cards to move, and the resolution now goes on (CR 800.4a)"
-        ),
-    })
+    Ok(())
 }
 
 /// CR 707.12: a recording made before `EXILE_CARD_COPY_FORMAT_VERSION` put the copy of an
