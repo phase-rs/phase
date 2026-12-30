@@ -52593,10 +52593,36 @@ fn delayed_player_damage_head_preserves_recipient_and_remainder() {
     let (_, parsed) = parse_batched_damage_head(with_flying).unwrap();
     assert_eq!(parsed.recipient, Recipient::APlayer);
     assert_eq!(parsed.source_remainder.trim(), "and an unknown ability");
-    assert!(try_parse_one_or_more_combat_damage_to_player(
-        "whenever one or more creatures you control deal combat damage to one or more players"
+    // CR 510.2 + CR 603.2c: the printed plural-players head is one occurrence
+    // per combat damage step, restricted to player recipients (CR 120.1).
+    let (mode, plural) = try_parse_one_or_more_combat_damage_to_player(
+        "whenever one or more creatures you control deal combat damage to one or more players",
     )
-    .is_none());
+    .expect("printed plural-players head lowers to the controller-batched trigger");
+    assert_eq!(mode, TriggerMode::DamageDoneOnceByController);
+    assert_eq!(plural.mode, TriggerMode::DamageDoneOnceByController);
+    assert_eq!(plural.valid_target, Some(TargetFilter::Player));
+    assert_eq!(
+        plural.damage_received_grouping,
+        DamageReceivedGrouping::WholeBatch
+    );
+    assert!(plural.batched);
+    assert_eq!(plural.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(
+        plural.valid_source,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
+    let (_, singular) = try_parse_one_or_more_combat_damage_to_player(
+        "whenever one or more creatures you control deal combat damage to a player",
+    )
+    .expect("singular player head");
+    assert_eq!(singular.valid_target, Some(TargetFilter::Player));
+    assert_eq!(
+        singular.damage_received_grouping,
+        DamageReceivedGrouping::PerEvent
+    );
 }
 #[test]
 fn opponent_attack_destination_keeps_the_union_in_one_trigger() {
