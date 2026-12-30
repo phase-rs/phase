@@ -698,7 +698,7 @@ mod tests {
         assert!((mayhem - plain).abs() < 1e-9, "{mayhem} vs {plain}");
     }
 
-    // CR 113.6 + CR 709.4: Yixlid Jailer strips both halves of a split card in a graveyard.
+    // CR 113.10 + CR 709.4c: Yixlid Jailer strips both halves of a split card in a graveyard.
     #[test]
     fn yixlid_jailer_removes_recursion_bonus_from_either_split_half() {
         let jailer = &["Yixlid Jailer"];

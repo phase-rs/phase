@@ -92,7 +92,7 @@ pub fn has_keyword_kind(obj: &GameObject, kind: KeywordKind) -> bool {
     obj.keywords.iter().any(|keyword| keyword.kind() == kind)
 }
 
-/// CR 709.4c + CR 113.6: `obj`'s keywords, with the other half's while a split
+/// CR 709.4c + CR 113.10: `obj`'s keywords, with the other half's while a split
 /// card has both halves' abilities and no effect strips them in the graveyard.
 pub fn keywords_with_split_half<'a>(
     state: &GameState,
