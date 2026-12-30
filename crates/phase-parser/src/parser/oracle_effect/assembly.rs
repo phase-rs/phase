@@ -2989,6 +2989,31 @@ fn effect_acts_on_trigger_subject(effect: &Effect) -> bool {
         .any(|filter| matches!(filter, TargetFilter::TriggeringSource))
 }
 
+/// CR 608.2d: "you may" plus exactly one card from outside the game is a choice
+/// of zero or one card, so the card choice itself offers the decline and this
+/// clause needs no yes/no question. An "up to N" count already allows zero. An
+/// exact count above one keeps the question: "you may reveal exactly two cards"
+/// (Extrapolate the Impossible) never allows one.
+///
+/// A trigger's leading "you may" is stamped again after assembly (CR 603.5), so
+/// North Wind Avatar and Wizened Arbiter still ask first.
+fn fold_may_into_outside_game_choice(def: &mut AbilityDefinition) {
+    let Effect::SearchOutsideGame { count, .. } = &mut *def.effect else {
+        return;
+    };
+    let one = QuantityExpr::Fixed { value: 1 };
+    if !def.optional || !(count.is_up_to() || *count == one) {
+        return;
+    }
+    if *count == one {
+        *count = QuantityExpr::up_to(one);
+    }
+    def.optional = false;
+    def.optional_for = None;
+    // CR 608.2d: no gate opens, so no announcer exists.
+    def.optional_player = None;
+}
+
 pub(crate) fn assemble_effect_chain_with_provenance(
     ir: &EffectChainIr,
 ) -> crate::parser::oracle_ir::history_provenance::Lowered<AbilityDefinition> {
@@ -4140,10 +4165,6 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         if clause_ir.is_optional
             && !matches!(
                 &clause_ir.parsed.effect,
-                Effect::SearchOutsideGame { count, .. } if count.is_up_to()
-            )
-            && !matches!(
-                &clause_ir.parsed.effect,
                 Effect::GrantCastingPermission { .. }
             )
             && !is_lingering_cast_from_zone
@@ -4236,7 +4257,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // The `optional_player.is_none()` conjunct is the PRECEDENCE guard:
             // never overwrite an announcer another producer already recorded.
             // Vacuous today — the only writers of this field are this block, the
-            // `SearchOutsideGame` clear below, the delayed wrap, and
+            // `SearchOutsideGame` fold below, the delayed wrap, and
             // `oracle_trigger::optional_player_from_effect_body`, which runs
             // AFTER assembly and is itself `is_none()`-guarded — so `def`
             // provably arrives here unstamped. Stated explicitly because the
@@ -4291,17 +4312,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                         .or_else(|| clause_ir.optional_player_actor.clone());
             }
         }
-        if matches!(
-            &clause_ir.parsed.effect,
-            Effect::SearchOutsideGame { count, .. } if count.is_up_to()
-        ) {
-            def.optional = false;
-            def.optional_for = None;
-            // CR 608.2d: no gate opens, so no announcer exists. Inert at runtime
-            // (`upfront_optional_gate` requires `ability.optional`) but a stray key
-            // here would land in `card-data.json` and break V7's acceptance diff.
-            def.optional_player = None;
-        }
+        fold_may_into_outside_game_choice(&mut def);
         if let Effect::Token {
             attack_requirement: Some(requirement),
             ..
@@ -5941,13 +5952,6 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // with ~" pick as the host's last chosen card (Koh, the Face Stealer).
     append_remember_card_to_standalone_exiled_choice(&mut result);
     fold_search_choose_type_conditional_destination(&mut result);
-    if matches!(
-        &*result.effect,
-        Effect::SearchOutsideGame { count, .. } if count.is_up_to()
-    ) {
-        result.optional = false;
-        result.optional_for = None;
-    }
 
     // CR 608.2c: the final tree must prove a multiplayer reveal for the
     // "card revealed by the other player" reader.
