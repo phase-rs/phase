@@ -787,7 +787,10 @@ mod tests {
     #[test]
     fn legal_format_includes_restricted() {
         // CR 100.6: Restricted cards are playable at one copy, so default
-        // Legal search admits them; validation still caps the count.
+        // Legal search admits them; validation still caps the count. Ancestral
+        // Recall is itself restricted in Vintage, so the excluded card is
+        // Shahrazad (banned): "Players play a Magic subgame, using their
+        // libraries as their decks."
         let db = db_from(&[
             (
                 "brainstorm",
@@ -804,17 +807,17 @@ mod tests {
                 ),
             ),
             (
-                "ancestral recall",
+                "shahrazad",
                 card(
-                    "Ancestral Recall",
-                    "o-anc",
-                    &["Blue"],
+                    "Shahrazad",
+                    "o-shah",
+                    &["White"],
                     0,
-                    "Instant",
-                    &["Blue"],
-                    "Draw three cards.",
+                    "Sorcery",
+                    &["White"],
+                    "Players play a Magic subgame, using their libraries as their decks.",
                     json!({ "vintage": "banned" }),
-                    &["LEA"],
+                    &["ARN"],
                 ),
             ),
         ]);

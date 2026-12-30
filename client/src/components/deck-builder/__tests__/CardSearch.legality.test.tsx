@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 
 import type { GameFormat, ManaColor } from "../../../adapter/types";
+import type { ScryfallCard } from "../../../services/scryfall";
 import { CardSearch, type CardSearchFilters } from "../CardSearch";
 
-const searchCardsMock = vi.fn(async (_query: unknown) => ({ cards: [], total: 0 }));
+const searchCardsMock = vi.fn(
+  async (_query: unknown): Promise<{ cards: ScryfallCard[]; total: number }> => ({ cards: [], total: 0 }),
+);
 
 vi.mock("../../../hooks/useSetList", () => ({
   useSetList: () => null,
@@ -223,6 +226,69 @@ describe("CardSearch deck-legality defaults and toggle", () => {
 
     expect(searchCardsMock).not.toHaveBeenCalled();
     expect(onResults).toHaveBeenLastCalledWith([], 0);
+  });
+
+  it("withholds Legal results and reports an error when the commander check failed", async () => {
+    const onResults = vi.fn();
+    render(
+      <CardSearch
+        onResults={onResults}
+        filters={{ text: "bolt", colors: [], type: "", sets: [], browseFormat: "Commander" }}
+        onFiltersChange={vi.fn()}
+        onReset={vi.fn()}
+        deckFormat="Commander"
+        legalColorIdentity={undefined}
+        legalColorIdentityFailed
+      />,
+    );
+
+    await flushSearch();
+
+    expect(searchCardsMock).not.toHaveBeenCalled();
+    expect(onResults).toHaveBeenLastCalledWith([], 0);
+    expect(screen.getByText("Search failed")).toBeInTheDocument();
+  });
+
+  it("drops the previous scope's results immediately when Legal scope changes", async () => {
+    const onResults = vi.fn();
+    const staleCard = { name: "Lightning Bolt" } as unknown as ScryfallCard;
+    searchCardsMock.mockResolvedValueOnce({ cards: [staleCard], total: 1 });
+    const baseFilters: CardSearchFilters = { text: "x", colors: [], type: "", sets: [], browseFormat: "all" };
+    const { rerender } = render(
+      <CardSearch
+        onResults={onResults}
+        filters={{ ...baseFilters }}
+        onFiltersChange={vi.fn()}
+        onReset={vi.fn()}
+        deckFormat="Commander"
+        legalColorIdentity={["Red"]}
+      />,
+    );
+
+    await flushSearch();
+    expect(onResults).toHaveBeenLastCalledWith([staleCard], 1);
+    expect(searchCardsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ colorIdentityWithin: undefined }),
+    );
+
+    // Switching All cards -> Legal changes scope: the All-scope red result
+    // must clear at once, before the debounced Legal search resolves.
+    rerender(
+      <CardSearch
+        onResults={onResults}
+        filters={{ ...baseFilters, browseFormat: "Commander" }}
+        onFiltersChange={vi.fn()}
+        onReset={vi.fn()}
+        deckFormat="Commander"
+        legalColorIdentity={["Red"]}
+      />,
+    );
+    expect(onResults).toHaveBeenLastCalledWith([], 0);
+
+    await flushSearch();
+    expect(searchCardsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ colorIdentityWithin: ["Red"] }),
+    );
   });
 
   it("hides the Legal / All cards toggle when the deck format has neither a legality table nor commander identity", () => {

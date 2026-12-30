@@ -236,6 +236,10 @@ export function useDeckBuilder({
     commandersKey: string;
     result: DeckCompatibilityResult;
   } | null>(null);
+  // Set once a compatibility request for the current deck has failed its
+  // final retry. Cleared when a new request starts or an answer resolves, so
+  // a stale failure never outlives the deck it belongs to.
+  const [compatibilityFailed, setCompatibilityFailed] = useState(false);
   const compatibility = compatibilityAnswer?.result ?? null;
   const [commanderEligibleNames, setCommanderEligibleNames] = useState<Set<string>>(new Set());
   const [signatureSpellCandidates, setSignatureSpellCandidates] = useState<string[] | null>(null);
@@ -298,20 +302,28 @@ export function useDeckBuilder({
       return;
     }
     let cancelled = false;
+    let attempts = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    setCompatibilityFailed(false);
     const run = () => {
+      attempts += 1;
       evaluateDeckCompatibility(currentDeck, { selectedFormat: format }).then((result) => {
-        if (!cancelled) setCompatibilityAnswer({ request: currentDeck, format, commandersKey, result });
+        if (cancelled) return;
+        setCompatibilityAnswer({ request: currentDeck, format, commandersKey, result });
+        setCompatibilityFailed(false);
       }).catch(() => {
+        if (cancelled) return;
         // A rejected evaluation (e.g. card data still loading) must not leave
-        // Legal search unrestricted: retry once so a transient failure still
-        // resolves the commander color restriction. CardSearch withholds
-        // results while pending.
-        if (!cancelled && retryTimer === null) {
+        // Legal search unrestricted: retry boundedly so a transient failure
+        // still resolves the commander color restriction, then surface a
+        // distinct failed state instead of retrying forever. CardSearch
+        // withholds color-filtered results while pending and when failed.
+        if (attempts < 3) {
           retryTimer = setTimeout(() => {
-            retryTimer = null;
             if (!cancelled) run();
           }, 1500);
+        } else {
+          setCompatibilityFailed(true);
         }
       });
     };
@@ -1144,31 +1156,42 @@ export function useDeckBuilder({
   // and commanders match, so editing a card never flashes unfiltered off-color
   // results during evaluateDeckCompatibility's debounce. Still refreshes as
   // soon as the new answer resolves (e.g. for CR 903.4b pre-game color choices).
-  //
-  // CR 903.4b: an empty identity with commanders set and an empty main deck is
-  // ambiguous (colorless commander vs an open pre-game choice such as The
-  // Prismatic Piper). Send unfiltered so Legal never hides cards the open
-  // choice can still supply; the engine validator stays authoritative, and the
-  // filter tightens once the deck fixes the choice.
-  const resolvedSearchIdentity =
+  const commanderAnswerMatches =
     compatibilityAnswer?.format === format
-    && compatibilityAnswer.commandersKey === commandersKey
-      ? compatibilityAnswer.result.commander_color_identity ?? []
-      : undefined;
+    && compatibilityAnswer.commandersKey === commandersKey;
+  const resolvedSearchIdentity = commanderAnswerMatches
+    ? compatibilityAnswer.result.commander_color_identity ?? []
+    : undefined;
+  // CR 903.4b: the engine reports an open choice separately from a fixed
+  // colorless identity, so Legal never conflates them. An open choice with
+  // nothing fixed yet sends unfiltered (any color is still eligible — the
+  // validator stays authoritative, and the filter tightens once the deck
+  // fixes a color). A fixed colorless identity (e.g. Karn) still filters to
+  // colorless. Older engines omit the flag (treated as no open choice).
+  const openColorChoice = commanderAnswerMatches
+    ? (compatibilityAnswer.result.commander_has_open_color_choice ?? false)
+    : false;
   const searchCommanderColorIdentity =
     resolvedSearchIdentity !== undefined
     && resolvedSearchIdentity.length === 0
-    && commanders.length > 0
-    && deck.main.length === 0
+    && openColorChoice
       ? undefined
       : resolvedSearchIdentity;
-  // Pending/failed compatibility with commanders set must not read as
-  // "unrestricted Legal": CardSearch surfaces this as checking and withholds
-  // results until the identity resolves.
-  const searchColorIdentityPending =
+  // Pending (no answer yet) and failed (answer rejected after retries) are
+  // distinct outcomes, but neither may read as "unrestricted Legal":
+  // CardSearch shows checking while pending and an error when failed, and
+  // withholds color-filtered results in both states until the identity
+  // resolves. Color-identity filtering applies in Commander-family formats
+  // (see the `uses_commander` gate in DeckBuilder); Oathbreaker and Tiny
+  // Leaders stay unfiltered by identity until the engine exposes their
+  // command-zone eligibility to search.
+  const usesCommanderIdentity =
     (formatMetadata(format)?.default_config.uses_commander ?? false)
-    && commanders.length > 0
-    && searchCommanderColorIdentity === undefined;
+    && commanders.length > 0;
+  const searchColorIdentityPending =
+    usesCommanderIdentity && resolvedSearchIdentity === undefined && !compatibilityFailed;
+  const searchColorIdentityFailed =
+    usesCommanderIdentity && resolvedSearchIdentity === undefined && compatibilityFailed;
 
   const cardCounts = countDeckEntriesByName(deck.main);
   for (const commander of commanders) {
@@ -1232,6 +1255,7 @@ export function useDeckBuilder({
     commanderColorIdentityReady,
     searchCommanderColorIdentity,
     searchColorIdentityPending,
+    searchColorIdentityFailed,
     cardCounts,
     warnings,
     // Handlers

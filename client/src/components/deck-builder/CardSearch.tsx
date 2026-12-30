@@ -64,11 +64,17 @@ interface CardSearchProps {
    */
   legalColorIdentity?: ManaColor[];
   /**
-   * True while commander color identity is pending/failed with commanders set.
-   * Legal search withholds results until it resolves instead of searching
-   * unrestricted.
+   * True while commander color identity is still resolving with commanders
+   * set. Legal search withholds results until it resolves instead of
+   * searching unrestricted.
    */
   legalColorIdentityPending?: boolean;
+  /**
+   * True after the commander color-identity check failed its retries with
+   * commanders set. Legal search withholds results and reports an error
+   * instead of searching unrestricted.
+   */
+  legalColorIdentityFailed?: boolean;
 }
 
 export function CardSearch({
@@ -81,6 +87,7 @@ export function CardSearch({
   deckFormat,
   legalColorIdentity,
   legalColorIdentityPending,
+  legalColorIdentityFailed,
 }: CardSearchProps) {
   const { t } = useTranslation("deck-builder");
   const browserFormats = useMemo<{ value: BrowserLegalityFilter; label: string }[]>(
@@ -234,26 +241,44 @@ export function CardSearch({
     };
   }, []);
 
-  const legalPending =
-    Boolean(legalColorIdentityPending)
-    && deckFormat !== undefined
-    && filters.browseFormat === deckFormat;
+  const inLegalMode =
+    deckFormat !== undefined && filters.browseFormat === deckFormat;
+  const legalPending = Boolean(legalColorIdentityPending) && inLegalMode;
+  const legalFailed = Boolean(legalColorIdentityFailed) && inLegalMode;
+
+  // The search scope: format plus color identity. When it changes, the old
+  // results belong to the previous scope and must stop being actionable at
+  // once — the debounce must not leave them addable from the new scope.
+  const scopeKey = `${filters.browseFormat}|${colorIdentityKey ?? ""}`;
+  const prevScopeKeyRef = useRef(scopeKey);
 
   useEffect(() => {
-    if (legalPending) {
-      // Commander identity pending/failed: withhold results instead of
-      // searching unrestricted. The compatibility retry resolves it; the
-      // loading indicator surfaces the checking state.
+    if (legalPending || legalFailed) {
+      // Commander identity unresolved (pending) or rejected after retries
+      // (failed): withhold results instead of searching unrestricted. The
+      // loading indicator surfaces checking; the error surfaces failure.
+      abortRef.current?.abort();
+      if (timerRef.current) clearTimeout(timerRef.current);
+      onResults([], 0);
+      setResultCount(null);
+      setError(legalFailed ? t("search.searchFailed") : null);
+      setLoading(!legalFailed);
+      prevScopeKeyRef.current = scopeKey;
+      return;
+    }
+    if (prevScopeKeyRef.current !== scopeKey && hasSearchCriteria(filters)) {
+      // Scope changed: drop the previous scope's results immediately so a
+      // stale card (e.g. off-color under a previous All-cards search) can
+      // never be added from Legal while the fresh search is debounced.
       abortRef.current?.abort();
       if (timerRef.current) clearTimeout(timerRef.current);
       onResults([], 0);
       setResultCount(null);
       setError(null);
-      setLoading(true);
-      return;
     }
+    prevScopeKeyRef.current = scopeKey;
     scheduleSearch(filters, stableColorIdentity);
-  }, [filters, stableColorIdentity, scheduleSearch, legalPending, onResults]);
+  }, [filters, stableColorIdentity, scheduleSearch, legalPending, legalFailed, onResults, scopeKey, t]);
 
   const handleTextChange = (value: string) => {
     onFiltersChange({

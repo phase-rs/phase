@@ -91,6 +91,7 @@ export function DeckBuilder({
     commanderColorIdentity,
     searchCommanderColorIdentity,
     searchColorIdentityPending,
+    searchColorIdentityFailed,
     cardCounts,
     warnings,
     handleListContextMenu,
@@ -353,10 +354,19 @@ export function DeckBuilder({
   const mainVisible = activeSurface === "deck" ? "flex" : "hidden md:flex";
   const infoVisible = activeSurface === "info" ? "flex" : "hidden md:flex";
 
-  const legalColorIdentity =
-    formatMetadata(format)?.default_config.uses_commander && commanders.length > 0
-      ? searchCommanderColorIdentity
-      : undefined;
+  // Commander-family formats filter Legal search by the commanders' color
+  // identity (engine-computed). Oathbreaker and Tiny Leaders hold a decklist
+  // commander too, but stay unfiltered by identity until the engine exposes
+  // their command-zone eligibility to search.
+  const usesCommanderIdentity =
+    formatMetadata(format)?.default_config.uses_commander && commanders.length > 0;
+  const legalColorIdentity = usesCommanderIdentity
+    ? searchCommanderColorIdentity
+    : undefined;
+  // In Legal mode every rendered card already satisfied the engine's full
+  // scope (format legality plus color identity), so the grid renders result
+  // membership instead of re-deriving eligibility client-side.
+  const allResultsEligible = searchFilters.browseFormat === format;
 
   const filterPanel = filtersOpen ? (
     <div
@@ -391,6 +401,7 @@ export function DeckBuilder({
           deckFormat={format}
           legalColorIdentity={legalColorIdentity}
           legalColorIdentityPending={searchColorIdentityPending}
+          legalColorIdentityFailed={searchColorIdentityFailed}
         />
       </div>
     </div>
@@ -414,6 +425,7 @@ export function DeckBuilder({
         deckFormat={format}
         legalColorIdentity={legalColorIdentity}
         legalColorIdentityPending={searchColorIdentityPending}
+        legalColorIdentityFailed={searchColorIdentityFailed}
       />
     </div>
   ) : null;
@@ -564,6 +576,7 @@ export function DeckBuilder({
                   onCardHover={onCardHover}
                   cardCounts={cardCounts}
                   legalityFormat={searchFilters.browseFormat}
+                  allResultsEligible={allResultsEligible}
                 />
               </div>
             ) : (

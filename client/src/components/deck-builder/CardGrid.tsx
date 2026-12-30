@@ -13,6 +13,12 @@ interface CardGridProps {
   onCardHover?: CardHoverHandler;
   cardCounts?: Map<string, number>;
   legalityFormat?: BrowserLegalityFilter;
+  /**
+   * True in Legal mode: every rendered card already satisfied the engine's
+   * full search scope (format legality plus color identity), so tiles render
+   * result membership instead of re-deriving eligibility client-side.
+   */
+  allResultsEligible?: boolean;
 }
 
 function isFormatLegal(card: ScryfallCard, format: BrowserLegalityFilter): boolean {
@@ -30,6 +36,7 @@ export function CardGrid({
   onCardHover,
   cardCounts,
   legalityFormat = "all",
+  allResultsEligible = false,
 }: CardGridProps) {
   return (
     <div className="grid auto-rows-min grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-2 overflow-y-auto p-2 sm:grid-cols-[repeat(auto-fill,minmax(130px,1fr))]">
@@ -38,7 +45,7 @@ export function CardGrid({
           <CardGridTile
             key={card.id ?? card.name}
             card={card}
-            legal={isFormatLegal(card, legalityFormat)}
+            legal={allResultsEligible || isFormatLegal(card, legalityFormat)}
             count={cardCounts?.get(card.name)}
             legalityFormat={legalityFormat}
             onAddCard={onAddCard}

@@ -103,6 +103,20 @@ describe("CardGrid legality lens", () => {
     expect(screen.queryByText(/Not .* legal/i)).toBeNull();
   });
 
+  it("in Legal mode renders engine-filtered membership instead of re-deriving eligibility", () => {
+    // The engine already applied the full scope (format + color identity);
+    // the grid must not disable a result the engine returned.
+    render(
+      <CardGrid
+        cards={[card("Lightning Bolt", { modern: "not_legal" })]}
+        legalityFormat="Modern"
+        onAddCard={vi.fn()}
+        allResultsEligible
+      />,
+    );
+    expect(screen.getByRole("button")).not.toBeDisabled();
+  });
+
   it("the deck browser's key for each format is the engine-published one", () => {
     for (const entry of FORMAT_REGISTRY) {
       expect(scryfallLegalityKey(entry.format)).toBe(entry.legality_key ?? undefined);
