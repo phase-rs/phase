@@ -28,6 +28,11 @@
 //!   - CR 603.2c + CR 102.3 + CR 810.10: in Two-Headed Giant each opposing
 //!     controller's creatures are a separate occurrence; each opponent gets its
 //!     own counter, shared by its team.
+//!   - CR 510.2 + CR 614.9 + CR 603.2c: the same per-controller split drives
+//!     Nelly Borca, Impulsive Accuser, the other printed "one or more creatures
+//!     an opponent controls deal combat damage" card: a redirected blocker's
+//!     damage and an attacker's damage to one player are one event holding one
+//!     occurrence per controller.
 
 use engine::game::combat::AttackTarget;
 use engine::game::players::{team_life_total, team_poison_total};
@@ -149,9 +154,13 @@ fn settle(runner: &mut GameRunner) {
 }
 
 /// Drive the rest of combat with no blocks until the combat damage triggers
-/// have resolved.
+/// have resolved, then assert the game is in the postcombat main phase with an
+/// empty stack and a player holding priority. Any other prompt, a rejected
+/// pass, or a combat that does not end within the bound fails the test, so no
+/// caller can read life or poison from a combat that stopped part way.
 fn resolve_combat(runner: &mut GameRunner) {
-    for _ in 0..60 {
+    const MAX_ACTIONS: usize = 60;
+    for _ in 0..MAX_ACTIONS {
         if runner.state().phase == Phase::PostCombatMain && runner.state().stack.is_empty() {
             break;
         }
@@ -170,14 +179,52 @@ fn resolve_combat(runner: &mut GameRunner) {
                     })
                     .expect("order triggers");
             }
-            _ => {
-                if runner.act(GameAction::PassPriority).is_err() {
-                    break;
-                }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority through combat should succeed");
             }
+            other => panic!("unexpected prompt during combat: {other:?}"),
         }
     }
-    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().phase,
+        Phase::PostCombatMain,
+        "combat ran to the postcombat main phase within {MAX_ACTIONS} actions: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "every combat trigger resolved: {:?}",
+        runner.stack_names()
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "a player holds priority after combat: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 603.4: an intervening-if attack trigger "triggers only if" its condition
+/// is true when the declaration happens. Read right after the declaration,
+/// before any trigger resolves: a player holds priority, so every trigger the
+/// declaration created is on the stack (CR 117.5), and exactly `expected` of
+/// them are Norn's Decree's.
+fn assert_decree_attack_triggers(runner: &GameRunner, expected: usize) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the declaration's triggers are on the stack, none pending: {:?}",
+        runner.state().waiting_for
+    );
+    let decree_triggers = runner
+        .stack_names()
+        .iter()
+        .filter(|name| name.as_str() == "Norn's Decree")
+        .count();
+    assert_eq!(
+        decree_triggers, expected,
+        "Norn's Decree attack triggers right after the declaration"
+    );
 }
 
 /// R1: P1 attacks a poisoned P0 in a three-player game; Norn's Decree belongs
@@ -190,6 +237,7 @@ fn norns_decree_attacking_a_poisoned_player_draws_the_attacker_a_card() {
     let before = hand_sizes(&runner);
 
     declare(&mut runner, &[(attackers[0], AttackTarget::Player(P0))]);
+    assert_decree_attack_triggers(&runner, 1);
     settle(&mut runner);
 
     let after = hand_sizes(&runner);
@@ -215,6 +263,7 @@ fn norns_decree_two_attackers_draw_the_attacking_player_exactly_one_card() {
             (attackers[1], AttackTarget::Player(P0)),
         ],
     );
+    assert_decree_attack_triggers(&runner, 1);
     settle(&mut runner);
 
     let after = hand_sizes(&runner);
@@ -233,6 +282,7 @@ fn norns_decree_requires_the_poisoned_player_to_be_attacked() {
     set_poison(&mut runner, P2, 3);
     let before = hand_sizes(&runner);
     declare(&mut runner, &[(attackers[0], AttackTarget::Player(P0))]);
+    assert_decree_attack_triggers(&runner, 0);
     settle(&mut runner);
     assert_eq!(
         hand_sizes(&runner),
@@ -245,6 +295,7 @@ fn norns_decree_requires_the_poisoned_player_to_be_attacked() {
     set_poison(&mut runner, P2, 3);
     let before = hand_sizes(&runner);
     declare(&mut runner, &[(attackers[0], AttackTarget::Player(P2))]);
+    assert_decree_attack_triggers(&runner, 1);
     settle(&mut runner);
     let after = hand_sizes(&runner);
     assert_eq!(
@@ -274,6 +325,7 @@ fn norns_decree_planeswalker_only_attack_does_not_count_its_controller() {
         &mut runner,
         &[(attackers[0], AttackTarget::Planeswalker(jace))],
     );
+    assert_decree_attack_triggers(&runner, 0);
     settle(&mut runner);
 
     assert_eq!(
@@ -288,6 +340,7 @@ fn norns_decree_planeswalker_only_attack_does_not_count_its_controller() {
     set_poison(&mut runner, P0, 1);
     let before = hand_sizes(&runner);
     declare(&mut runner, &[(attackers[0], AttackTarget::Player(P0))]);
+    assert_decree_attack_triggers(&runner, 1);
     settle(&mut runner);
     assert_eq!(
         hand_sizes(&runner)[1],
@@ -307,11 +360,8 @@ fn norns_decree_rechecks_the_poisoned_condition_on_resolution() {
     let before = hand_sizes(&runner);
 
     declare(&mut runner, &[(attackers[0], AttackTarget::Player(P0))]);
-    assert_eq!(
-        runner.stack_names(),
-        vec!["Norn's Decree".to_string()],
-        "reach guard: the attack trigger fired while P0 was poisoned"
-    );
+    // Reach guard: the attack trigger fired while P0 was poisoned.
+    assert_decree_attack_triggers(&runner, 1);
     set_poison(&mut runner, P0, 0);
     settle(&mut runner);
 
@@ -332,6 +382,7 @@ fn norns_decree_two_player_attack_on_poisoned_opponent_draws() {
     let before = hand_sizes(&runner);
 
     declare(&mut runner, &[(attackers[0], AttackTarget::Player(P0))]);
+    assert_decree_attack_triggers(&runner, 1);
     settle(&mut runner);
 
     let after = hand_sizes(&runner);
@@ -459,6 +510,7 @@ fn norns_decree_its_controller_attacking_a_poisoned_player_draws() {
     let before = hand_sizes(&runner);
 
     declare(&mut runner, &[(attackers[0], AttackTarget::Player(P0))]);
+    assert_decree_attack_triggers(&runner, 1);
     settle(&mut runner);
 
     let after = hand_sizes(&runner);
@@ -1059,4 +1111,247 @@ fn norns_decree_two_headed_giant_one_opponents_creatures_poison_once() {
     assert_eq!(poison(&runner, P3), 0, "P3's creatures dealt no damage");
     assert_eq!(poison(&runner, P0), 0);
     assert_eq!(poison(&runner, P1), 0);
+}
+
+const NELLY_BORCA_NAME: &str = "Nelly Borca, Impulsive Accuser";
+
+const NELLY_BORCA_ORACLE: &str = "Vigilance\nWhenever Nelly Borca attacks, suspect target \
+creature. Then goad all suspected creatures. (A suspected creature has menace and can't block.)\n\
+Whenever one or more creatures an opponent controls deal combat damage to one or more of your \
+opponents, you and the controller of those creatures each draw a card.";
+
+/// A three-player game (no Norn's Decree) at P0's precombat main with Nelly
+/// Borca on P0's battlefield, two Grizzly Bears attacking P2 for P1, and P2's
+/// own Grizzly Bears and Jade Monolith. Returns the runner at P1's declared attack plus
+/// P1's two attackers, P2's Bears and P2's Jade Monolith.
+fn build_nelly_borca_attack() -> (GameRunner, [ObjectId; 2], ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature(P0, NELLY_BORCA_NAME, 2, 4)
+        .from_oracle_text_with_keywords(&["Vigilance"], NELLY_BORCA_ORACLE);
+    let first = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let second = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let blocker = scenario.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    let jade_monolith = scenario
+        .add_artifact_from_oracle(P2, "Jade Monolith", JADE_MONOLITH_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    declare(
+        &mut runner,
+        &[
+            (first, AttackTarget::Player(P2)),
+            (second, AttackTarget::Player(P2)),
+        ],
+    );
+    (runner, [first, second], blocker, jade_monolith)
+}
+
+/// Pass priority until `player` holds it. Fails on any other prompt.
+fn pass_until_priority_holder(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..16 {
+        match runner.state().waiting_for {
+            WaitingFor::Priority { player: holder } if holder == player => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority to the next player");
+            }
+            ref other => panic!("unexpected prompt before {player:?} gets priority: {other:?}"),
+        }
+    }
+    panic!(
+        "{player:?} never got priority: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Pass priority until the declare blockers step's prompt, then declare
+/// `blocks` (blocker, attacker).
+fn declare_blocks(runner: &mut GameRunner, blocks: &[(ObjectId, ObjectId)]) {
+    for _ in 0..16 {
+        match runner.state().waiting_for {
+            WaitingFor::DeclareBlockers { .. } => {
+                runner
+                    .act(GameAction::DeclareBlockers {
+                        assignments: blocks.to_vec(),
+                    })
+                    .expect("declare blocks");
+                return;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority to the declare blockers step");
+            }
+            ref other => panic!("unexpected prompt before blocks: {other:?}"),
+        }
+    }
+    panic!("never reached blocks: {:?}", runner.state().waiting_for);
+}
+
+/// Pass priority into the combat damage step until its damage triggers are
+/// put on the stack, ordering them in the order offered. Fails on any other
+/// prompt or if the combat damage step yields no trigger.
+fn reach_combat_damage_triggers(runner: &mut GameRunner) {
+    for _ in 0..40 {
+        if runner.state().phase == Phase::CombatDamage
+            && !runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order the combat damage triggers");
+            }
+            WaitingFor::Priority { .. } => {
+                assert!(
+                    runner.state().phase != Phase::PostCombatMain,
+                    "combat ended without a combat damage trigger"
+                );
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority to combat damage");
+            }
+            other => panic!("unexpected prompt before combat damage: {other:?}"),
+        }
+    }
+    panic!(
+        "the combat damage triggers never reached the stack: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// The source amounts of each Nelly Borca trigger on the stack, one entry per
+/// trigger, each sorted by source.
+fn nelly_borca_occurrences(runner: &GameRunner) -> Vec<Vec<(ObjectId, u32)>> {
+    let mut occurrences: Vec<Vec<(ObjectId, u32)>> = runner
+        .state()
+        .stack
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility {
+                source_name,
+                trigger_event,
+                ..
+            } if source_name == NELLY_BORCA_NAME => {
+                let Some(GameEvent::CombatDamageDealtToPlayer {
+                    player_id,
+                    source_amounts,
+                    ..
+                }) = trigger_event
+                else {
+                    panic!("Nelly Borca's trigger event is combat damage to a player: {trigger_event:?}");
+                };
+                assert_eq!(*player_id, P2, "the damaged opponent is P2");
+                let mut sources = source_amounts.clone();
+                sources.sort();
+                Some(sources)
+            }
+            _ => None,
+        })
+        .collect();
+    occurrences.sort();
+    occurrences
+}
+
+/// F1: Nelly Borca's printed trigger, "Whenever one or more creatures an
+/// opponent controls deal combat damage to one or more of your opponents, you
+/// and the controller of those creatures each draw a card." In a three-player
+/// game P0 controls Nelly; P1 attacks P2 with two Grizzly Bears and P2 blocks
+/// one with its own Bears. P2's Jade Monolith redirects its blocker's combat
+/// damage from the blocked attacker to P2 (CR 614.9: the same damage, another
+/// recipient). Combat damage is dealt simultaneously (CR 510.2), so P2 is dealt
+/// combat damage in one event by creatures of two opponents of P0: P1's
+/// unblocked Bears and P2's own blocker. That event holds one occurrence per
+/// controller (CR 603.2c), so Nelly triggers twice, once naming each
+/// controller's sources.
+///
+/// The assertions stop at trigger creation: the split decides how many times
+/// the ability triggers. The draw itself is not asserted, because the parser
+/// does not yet read "you and the controller of those creatures each draw a
+/// card" (it is `Unimplemented`, so Nelly Borca is not a supported card).
+#[test]
+fn nelly_borca_combat_damage_from_two_opponents_creatures_triggers_once_per_controller() {
+    let (mut runner, [unblocked, blocked], blocker, jade_monolith) = build_nelly_borca_attack();
+    declare_blocks(&mut runner, &[(blocker, blocked)]);
+
+    // P2 sets up the redirection on the blocked attacker, choosing its own
+    // blocker as the source.
+    pass_until_priority_holder(&mut runner, P2);
+    let _ = runner.state_mut().add_mana_to_pool(
+        P2,
+        ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+    );
+    let activation = runner
+        .activate(jade_monolith, 0)
+        .target_object(blocked)
+        .resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = activation.final_waiting_for()
+    else {
+        panic!(
+            "Jade Monolith stops at its source choice, got {:?}",
+            activation.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P2);
+    assert!(options.contains(&blocker), "P2's blocker is offered");
+    runner
+        .act(GameAction::ChooseDamageSource { source: blocker })
+        .expect("P2's blocker binds the redirection");
+
+    let p2_life = runner.life(P2);
+    reach_combat_damage_triggers(&mut runner);
+    assert_eq!(
+        runner.life(P2),
+        p2_life - 4,
+        "reach guard: the unblocked Bears and the redirected blocker both hit P2"
+    );
+    let redirected = runner.state().damage_dealt_this_turn.iter().any(|record| {
+        record.is_combat && record.source_id == blocker && record.target == TargetRef::Player(P2)
+    });
+    assert!(
+        redirected,
+        "reach guard: P2's blocker dealt its combat damage to P2"
+    );
+
+    let mut expected = vec![vec![(unblocked, 2)], vec![(blocker, 2)]];
+    expected.sort();
+    assert_eq!(
+        nelly_borca_occurrences(&runner),
+        expected,
+        "one Nelly Borca trigger per damaging controller"
+    );
+}
+
+/// F1 (paired): several hits by one controller are one occurrence. Both of
+/// P1's Grizzly Bears deal combat damage to P2 unblocked, so Nelly Borca
+/// triggers once, holding both sources.
+#[test]
+fn nelly_borca_combat_damage_from_one_opponents_creatures_triggers_once() {
+    let (mut runner, [first, second], _blocker, _jade_monolith) = build_nelly_borca_attack();
+    declare_blocks(&mut runner, &[]);
+
+    let p2_life = runner.life(P2);
+    reach_combat_damage_triggers(&mut runner);
+    assert_eq!(
+        runner.life(P2),
+        p2_life - 4,
+        "reach guard: both of P1's Bears hit P2"
+    );
+
+    let mut both = vec![(first, 2), (second, 2)];
+    both.sort();
+    assert_eq!(
+        nelly_borca_occurrences(&runner),
+        vec![both],
+        "one Nelly Borca trigger for one damaging controller"
+    );
 }
