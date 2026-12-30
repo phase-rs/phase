@@ -80,13 +80,17 @@ fn board(name: &str, text: &str, cost: ManaCost, mana: usize) -> Board {
 }
 
 fn announce(runner: &mut GameRunner, spell: ObjectId) {
+    announce_paid(runner, spell, CastPaymentMode::Auto);
+}
+
+fn announce_paid(runner: &mut GameRunner, spell: ObjectId, payment_mode: CastPaymentMode) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
             object_id: spell,
             card_id,
             targets: Vec::new(),
-            payment_mode: CastPaymentMode::Auto,
+            payment_mode,
         })
         .expect("the cast is legal");
 }
@@ -116,6 +120,10 @@ fn fight_with_fire(kicked: bool) -> Board {
 }
 
 fn shatterskull_smashing(x: u32) -> Board {
+    shatterskull_smashing_paid(x, CastPaymentMode::Auto)
+}
+
+fn shatterskull_smashing_paid(x: u32, payment_mode: CastPaymentMode) -> Board {
     let cost = ManaCost::Cost {
         shards: vec![ManaCostShard::X, ManaCostShard::Red, ManaCostShard::Red],
         generic: 0,
@@ -126,12 +134,12 @@ fn shatterskull_smashing(x: u32) -> Board {
         cost,
         x as usize + 2,
     );
-    announce_x(&mut board.runner, board.spell, x);
+    announce_x(&mut board.runner, board.spell, x, payment_mode);
     board
 }
 
-fn announce_x(runner: &mut GameRunner, spell: ObjectId, x: u32) {
-    announce(runner, spell);
+fn announce_x(runner: &mut GameRunner, spell: ObjectId, x: u32, payment_mode: CastPaymentMode) {
+    announce_paid(runner, spell, payment_mode);
     runner
         .act(GameAction::ChooseX { value: x })
         .expect("X can be paid");
@@ -313,7 +321,7 @@ fn recast_shatterskull_smashing_reads_its_own_x() {
         for unit in red(second as usize + 2) {
             runner.state_mut().players[0].mana_pool.add(unit);
         }
-        announce_x(runner, board.spell, second);
+        announce_x(runner, board.spell, second, CastPaymentMode::Auto);
         divide(runner, 2, &shares(&board.walls, &amounts));
         runner.advance_until_stack_empty();
         assert_eq!(marked(runner, &board.walls), [amounts[0], amounts[1], 0]);
@@ -479,13 +487,16 @@ fn blink_and_retarget(
     (runner, creatures)
 }
 
-/// The save v0.153.0 wrote with the divided spell alone on the stack: the shares as the
-/// player listed them, and no record of their order.
+/// The save v0.153.0 wrote with the divided spell alone on the stack or being paid for:
+/// the shares as the player listed them, and no record of their order.
 fn v0_153_0_save(state: &GameState, submitted: &[(TargetRef, u32)]) -> serde_json::Value {
     let mut save = serde_json::to_value(PersistedGameState::capture(state.clone()))
         .expect("the game serializes");
-    let ability = &mut save["state"]["stack"][0]["kind"]["data"]["ability"];
-    let ability = ability.as_object_mut().expect("the spell is on the stack");
+    let ability = match state.waiting_for {
+        WaitingFor::ManaPayment { .. } => &mut save["state"]["pending_cast"]["ability"],
+        _ => &mut save["state"]["stack"][0]["kind"]["data"]["ability"],
+    };
+    let ability = ability.as_object_mut().expect("the spell is announced");
     ability
         .remove("distribution_order")
         .expect("this version records the order");
@@ -540,6 +551,31 @@ fn a_shatterskull_smashing_v0_153_0_divided_by_x_deals_twice_x_or_is_refused() {
 }
 
 #[test]
+fn a_shatterskull_smashing_v0_153_0_saved_while_paying_deals_twice_x() {
+    let mut board = shatterskull_smashing_paid(6, CastPaymentMode::Manual);
+    choose_targets(&mut board.runner, 2, &[TargetRef::Object(board.walls[0])]);
+    let runner = &mut board.runner;
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: shares(&board.walls[..1], &[12]),
+        })
+        .expect("the division is legal");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let old = v0_153_0_save(runner.state(), &shares(&board.walls[..1], &[6]));
+    let mut runner = GameRunner::from_state(restore(old).expect("the save restores"));
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the floating mana pays");
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &board.walls), [12, 0, 0]);
+}
+
+/// That release also kept the X of the card's previous cast (here 2) at this prompt.
+#[test]
 fn a_v0_153_0_prompt_to_divide_x_asks_for_twice_x() {
     let mut board = shatterskull_smashing(6);
     let targets = [board.walls[0], board.walls[1]].map(TargetRef::Object);
@@ -549,6 +585,7 @@ fn a_v0_153_0_prompt_to_divide_x_asks_for_twice_x() {
     let total = &mut old["state"]["waiting_for"]["data"]["total"];
     assert_eq!(*total, 12);
     *total = 6.into();
+    old["state"]["objects"][board.spell.0.to_string()]["cost_x_paid"] = 2.into();
     let mut runner = GameRunner::from_state(restore(old).expect("the save restores"));
     runner
         .act(GameAction::DistributeAmong {

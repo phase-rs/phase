@@ -5046,50 +5046,78 @@ fn override_division_total(state: &GameState, ability: &ResolvedAbility) -> Opti
     u32::try_from(total).ok()
 }
 
-/// CR 601.2d: v0.153.0 divided the replaced clause's amount where an "instead" sub's
-/// applied (X, not twice X, for Shatterskull Smashing). A saved prompt asks for the right
-/// amount and a single target gets all of it; several shares of the wrong amount are
-/// refused.
+/// CR 601.2d: The division to store instead of one v0.153.0 made of the replaced
+/// clause's amount where an "instead" sub's applied (X, not twice X, for Shatterskull
+/// Smashing). A single target gets the whole amount; several shares are refused.
+fn corrected_override_division(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<Vec<(TargetRef, u32)>>, String> {
+    let Some(division) = distributing_node(ability).and_then(|node| node.distribution.as_deref())
+    else {
+        return Ok(None);
+    };
+    let Some(expected) = override_division_total(state, ability)
+        .filter(|&total| total != division.iter().map(|(_, share)| share).sum::<u32>())
+    else {
+        return Ok(None);
+    };
+    match division {
+        [(target, _)] => Ok(Some(vec![(target.clone(), expected)])),
+        _ => Err(
+            "RESTORE_INCOMPATIBLE_DIVIDED_SHARES: an earlier version divided the wrong \
+             amount among this spell's targets"
+                .into(),
+        ),
+    }
+}
+
+/// CR 601.2d: Corrects or refuses what v0.153.0 saved of a division of the wrong amount
+/// (`corrected_override_division`): the prompt asking for it, the spell being paid for,
+/// and spells on the stack.
 pub(crate) fn restore_override_divisions(state: &mut GameState) -> Result<(), String> {
-    if let WaitingFor::DistributeAmong {
-        scope: DistributionScope::AnnouncedTargets,
-        ..
-    } = &state.waiting_for
+    if let Some(pending) = state
+        .pending_cast
+        .as_ref()
+        .filter(|pending| pending.activation_ability_index.is_none())
     {
-        let expected = state
-            .pending_cast
-            .as_ref()
-            .and_then(|pending| override_division_total(state, &pending.ability));
-        let mut prompt = state.waiting_for.clone();
-        if let (Some(expected), WaitingFor::DistributeAmong { total, .. }) = (expected, &mut prompt)
+        // That release kept the X of the card's previous cast until this one was paid.
+        let chosen_x = pending.ability.chosen_x;
+        if let Some(object) = state.objects.get_mut(&pending.object_id) {
+            object.cost_x_paid = object.cost_x_paid.filter(|&paid| Some(paid) == chosen_x);
+        }
+    }
+    if let Some(pending) = &state.pending_cast {
+        if let WaitingFor::DistributeAmong {
+            scope: DistributionScope::AnnouncedTargets,
+            ..
+        } = &state.waiting_for
         {
-            *total = expected;
-            state.set_decoded_journaled_prompt(prompt)?;
+            let expected = override_division_total(state, &pending.ability);
+            let mut prompt = state.waiting_for.clone();
+            if let (Some(expected), WaitingFor::DistributeAmong { total, .. }) =
+                (expected, &mut prompt)
+            {
+                *total = expected;
+                state.set_decoded_journaled_prompt(prompt)?;
+            }
+        }
+    }
+    if let Some(pending) = &state.pending_cast {
+        if let Some(division) = corrected_override_division(state, &pending.ability)? {
+            if let Some(pending) = &mut state.pending_cast {
+                record_announced_division(&mut pending.ability, division);
+            }
         }
     }
     for index in 0..state.stack.len() {
         let Some(ability) = state.stack[index].ability() else {
             continue;
         };
-        let Some(division) = distributing_node(ability).and_then(|node| node.distribution.as_ref())
-        else {
-            continue;
-        };
-        let Some(expected) = override_division_total(state, ability)
-            .filter(|&total| total != division.iter().map(|(_, share)| share).sum::<u32>())
-        else {
-            continue;
-        };
-        let [(target, _)] = division.as_slice() else {
-            return Err(
-                "RESTORE_INCOMPATIBLE_DIVIDED_SHARES: an earlier version divided the wrong \
-                 amount among this spell's targets"
-                    .into(),
-            );
-        };
-        let whole = vec![(target.clone(), expected)];
-        if let Some(ability) = state.stack[index].ability_mut() {
-            record_announced_division(ability, whole);
+        if let Some(division) = corrected_override_division(state, ability)? {
+            if let Some(ability) = state.stack[index].ability_mut() {
+                record_announced_division(ability, division);
+            }
         }
     }
     Ok(())
