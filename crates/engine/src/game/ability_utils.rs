@@ -7639,17 +7639,18 @@ pub(crate) struct MultiTargetBounds {
 /// distributing ability, peeling any outer "up to" wrapper so the structural
 /// maximum (not the cap) drives the bound. Returns `None` when the pool amount
 /// is not a damage/counter count (e.g. life-distribution stubs that don't
-/// surface a divisible amount), in which case no pool cap applies.
+/// surface a divisible amount), in which case no pool cap applies, and for an even
+/// split, which may leave its targets with nothing (Fireball for 2 with three targets).
 ///
 /// `distribute` is the distribution-unit flag carried on the originating
-/// `AbilityDefinition` / `PendingCast` (the runtime `ResolvedAbility` does not
-/// itself carry it), so callers in the cast/trigger pipeline pass it through.
+/// `AbilityDefinition` / `PendingCast`; callers in the cast/trigger pipeline pass it
+/// through.
 pub(crate) fn distribution_pool_cap(
     state: &GameState,
     ability: &ResolvedAbility,
     distribute: Option<&crate::types::game_state::DistributionUnit>,
 ) -> Option<usize> {
-    distribute?;
+    distribute.filter(|unit| unit.is_announced())?;
     let amount = match &ability.effect {
         Effect::DealDamage { amount, .. } => amount,
         Effect::PutCounter { count, .. } => count,
@@ -8436,7 +8437,8 @@ fn quantity_expr_has_unresolved_x(ability: &ResolvedAbility, expr: &QuantityExpr
 /// spell may have is `min(printed cap, pool)`, so the pool — and therefore X —
 /// must be known before target slots are built. Used to route Shatterskull-class
 /// X-divided spells through `ChooseXValue` ahead of target selection even though
-/// their `multi_target.max` is a fixed printed value.
+/// their `multi_target.max` is a fixed printed value. An even split has no such cap,
+/// but its X is still announced before its targets (CR 601.2b, then CR 601.2c).
 fn ability_distribution_pool_needs_chosen_x(
     ability: &ResolvedAbility,
     distribute: Option<&crate::types::game_state::DistributionUnit>,

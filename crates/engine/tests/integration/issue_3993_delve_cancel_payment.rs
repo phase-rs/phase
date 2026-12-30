@@ -617,9 +617,8 @@ fn delve_fuel_stays_until_post_payment_distribution_after_phyrexian_choice() {
     delve_fuel_exiles_when_post_payment_distribution_completes(ManaCostShard::PhyrexianRed);
 }
 
-/// CR 601.2d + CR 601.2h: an even split needs no prompt, so the delve exile is
-/// paid by the same commit that puts the spell on the stack. The ability holds its
-/// targets already, which is the only shape that skips the post-payment prompt.
+/// CR 601.2d + CR 601.2h: an even split announces no division, so the delve exile is
+/// paid by the same commit that puts the spell on the stack.
 #[test]
 fn even_split_damage_commit_exiles_delve_fuel_and_casts() {
     let mut witness = delve_volley_payment(DELVE_EVEN_SPLIT_ORACLE, ManaCostShard::Red, 2, 1);

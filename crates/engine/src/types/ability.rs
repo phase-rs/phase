@@ -4506,7 +4506,8 @@ pub struct ResolvedAbility {
     pub distribution: Option<Vec<(TargetRef, u32)>>,
     /// CR 601.2d + CR 603.3d: Unassigned division metadata carried from the
     /// definition until this stack object's targets and portions are announced.
-    /// Distinct from `distribution`, which stores the completed assignment.
+    /// Distinct from `distribution`, which stores the completed assignment. An even
+    /// split is never announced and is read as the damage is dealt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distribute: Option<DistributionUnit>,
     /// Player scope for "each player/opponent [effect]" patterns.

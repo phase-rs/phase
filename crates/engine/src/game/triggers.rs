@@ -17720,7 +17720,11 @@ fn prepare_trigger_targets_with_policy(
     let mut prepared_state = state.clone();
     let mut prepared_trigger = trigger.clone();
     if target_slots.is_empty() {
-        if prepared_trigger.distribute.is_some() {
+        if prepared_trigger
+            .distribute
+            .as_ref()
+            .is_some_and(|unit| unit.is_announced())
+        {
             prepared_trigger.ability.distribution = Some(Vec::new());
         }
         return PreparedTriggerTargets::NoTargets {
@@ -18344,7 +18348,11 @@ fn dispatch_pending_trigger_context_core(
                 }
             };
             commit_prepared_trigger_targets(state, rng, events, events_out);
-            if let Some(unit) = prepared_trigger.distribute.clone() {
+            if let Some(unit) = prepared_trigger
+                .distribute
+                .clone()
+                .filter(crate::types::game_state::DistributionUnit::is_announced)
+            {
                 if let Some(total) = super::casting_targets::extract_distribution_total(
                     state,
                     &prepared_trigger.ability,

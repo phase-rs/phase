@@ -15604,8 +15604,8 @@ fn parse_effect_clause_inner_with_damage_context(
 
     // CR 601.2d / CR 608.2d: "deal N damage divided as <you choose | its
     // controller chooses> among [recipients]" / "divided evenly, rounded down,
-    // among [targets]" → DealDamage with distribute. The division marker
-    // combinator is the single authority for the chooser axis. (The
+    // among [targets]" → DealDamage with distribute (DamageAll for an even split
+    // among "all [objects]"). The division marker combinator is the single authority for the chooser axis. (The
     // "distributed among" needle was removed: it matches 0 of 34,632 cards.)
     if nom_primitives::scan_at_word_boundaries(&lower, lower::parse_division_marker).is_some() {
         if let Some(clause) = try_parse_distribute_damage(&lower, text, ctx) {

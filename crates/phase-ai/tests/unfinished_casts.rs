@@ -461,6 +461,45 @@ fn fireball_rejects_a_second_target_it_cannot_pay_for() {
     }
 }
 
+/// Fireball's damage is divided evenly, so each further target shrinks every share. The
+/// AI refuses one that spares a creature already targeted, that survives its own share, or
+/// that leaves nobody any damage.
+#[test]
+fn fireball_rejects_a_target_that_wastes_its_damage() {
+    for (x, first, second, rejected) in [
+        (4, (4, 4), (2, 2), true),
+        (4, (2, 2), (3, 3), true),
+        (1, (1, 1), (1, 1), true),
+        (4, (2, 2), (2, 2), false),
+    ] {
+        let mut scenario = board(&[ManaColor::Red; 6]);
+        let [first_id, second_id] = [first, second]
+            .map(|(power, toughness)| scenario.add_vanilla(P1, power, toughness))
+            .map(TargetRef::Object);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Fireball", false, FIREBALL)
+            .with_mana_cost(cost(0, &[ManaCostShard::X, ManaCostShard::Red]))
+            .id();
+        let mut runner = scenario.build();
+        let action = cast(runner.state(), spell);
+        act(&mut runner, action);
+        act(&mut runner, GameAction::ChooseX { value: x });
+        let target = Some(first_id);
+        act(&mut runner, GameAction::ChooseTarget { target });
+        assert_eq!(
+            rejects(runner.state(), second_id),
+            rejected,
+            "X = {x}, a {first:?} and then a {second:?}"
+        );
+        assert!(
+            target_verdicts(runner.state())
+                .iter()
+                .any(|(target, verdict)| target.is_none() && verdict.is_some()),
+            "stopping at one target stays available"
+        );
+    }
+}
+
 /// Every further target raises Fireball to the same cost, so whether the AI can pay
 /// it is not simulated again for each target.
 #[test]

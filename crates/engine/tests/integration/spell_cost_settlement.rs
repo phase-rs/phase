@@ -549,10 +549,6 @@ fn repeated_taxes_cannot_rescue_an_impossible_escape() {
     if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
         r.act(GameAction::ChooseTarget { target: None }).unwrap();
     }
-    r.act(GameAction::DistributeAmong {
-        distribution: targets.iter().map(|&t| (TargetRef::Object(t), 1)).collect(),
-    })
-    .unwrap();
     assert_eq!(
         r.state()
             .pending_cast
@@ -596,18 +592,8 @@ fn fireball_pays_each_target_tax_once() {
         })
         .unwrap();
     }
-    if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
-        r.act(GameAction::ChooseTarget { target: None }).unwrap();
-    }
-    assert!(
-        matches!(r.state().waiting_for, WaitingFor::DistributeAmong { .. }),
-        "{}",
-        r.waiting_for_kind()
-    );
     let events = r
-        .act(GameAction::DistributeAmong {
-            distribution: targets.iter().map(|&t| (TargetRef::Object(t), 1)).collect(),
-        })
+        .act(GameAction::ChooseTarget { target: None })
         .unwrap()
         .events;
     completed(&r, &events, id, 12);

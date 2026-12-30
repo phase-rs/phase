@@ -4965,7 +4965,7 @@ fn walk_ability(
         copy_count_status: _,
         forward_result: _,
         distribution: _,
-        distribute: _, // announcement unit, no state read/write axis
+        distribute: _, // division unit, no state read/write axis
         chosen_x: _,
         cost_paid_object: _,
         noted_mana_payment: _, // concrete captured payment snapshot, no read/write effect

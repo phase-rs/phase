@@ -127,20 +127,31 @@ fn default_legacy_object_controllers_relation() -> SharedQualityRelation {
 #[serde(tag = "type", content = "data")]
 pub enum DistributionUnit {
     Damage,
-    /// CR 601.2d: Even split — engine auto-computes `total / num_targets` (rounded down).
-    /// No player *choice* in HOW it's split, but whether the flow pauses at
-    /// `WaitingFor::DistributeAmong` depends on the casting route:
-    /// - Non-deferred-target-selection flow (inside `finalize_mana_payment`):
-    ///   the split is applied inline and `WaitingFor::DistributeAmong` is bypassed.
-    /// - Deferred-target-selection flow (e.g. Fireball, gated by
-    ///   `ability_utils::ability_distribution_pool_needs_chosen_x`): the cast still
-    ///   pauses at `WaitingFor::DistributeAmong` via
-    ///   `casting_targets::maybe_pause_for_cast_distribution` — the split itself is
-    ///   automatic, but the pause is needed so cost (CR 601.2f) and target legality
-    ///   can re-resolve once targets are known.
+    /// "Divided evenly, rounded down": the same share for each recipient, computed as
+    /// the damage is dealt (CR 608.2h). It leaves the player nothing to divide, so no
+    /// division is announced ([`Self::is_announced`]).
     EvenSplitDamage,
     Counters(String),
     Life,
+}
+
+impl DistributionUnit {
+    /// CR 601.2d: whether the player announces the division, giving each target at least
+    /// one. "Divided evenly" requires no choice of the player.
+    pub fn is_announced(&self) -> bool {
+        match self {
+            Self::Damage | Self::Counters(_) | Self::Life => true,
+            Self::EvenSplitDamage => false,
+        }
+    }
+
+    /// CR 107.1a: each recipient's share of `total` "divided evenly, rounded down".
+    pub fn even_share(total: u32, recipients: usize) -> u32 {
+        u32::try_from(recipients)
+            .ok()
+            .and_then(|recipients| total.checked_div(recipients))
+            .unwrap_or(0)
+    }
 }
 
 /// CR 115.7: which targets a retargeting instruction changes. The parser reads

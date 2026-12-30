@@ -530,8 +530,13 @@ pub(crate) fn lethality_bonus_in_sweep(
 /// per slot, so there is no already-declared prefix to price a remaining budget
 /// against. Only the step-wise `TargetSelection` / `TriggerTargetSelection`
 /// arms are covered.
-pub(super) fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
-    let unit = match &ctx.decision.waiting_for {
+fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
+    pending_division(ctx) == Some(&DistributionUnit::Damage)
+}
+
+/// The unit [`pending_ability_distributes_damage`] reads.
+fn pending_division<'a>(ctx: &PolicyContext<'a>) -> Option<&'a DistributionUnit> {
+    match &ctx.decision.waiting_for {
         WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.distribute.as_ref(),
         WaitingFor::TriggerTargetSelection { .. } => ctx
             .state
@@ -539,8 +544,65 @@ pub(super) fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> boo
             .as_ref()
             .and_then(|trigger| trigger.distribute.as_ref()),
         _ => None,
+    }
+}
+
+/// Whether the targets already declared leave one more target only a share of the damage.
+pub(super) fn declared_targets_share_damage(ctx: &PolicyContext<'_>) -> bool {
+    match pending_division(ctx) {
+        Some(DistributionUnit::Damage) => true,
+        Some(DistributionUnit::EvenSplitDamage) => !bound_target_slice(ctx).is_empty(),
+        Some(DistributionUnit::Counters(_) | DistributionUnit::Life) | None => false,
+    }
+}
+
+/// What `candidate` does to damage "divided evenly, rounded down" (Fireball) after the
+/// targets already declared. `CannotKill` when it leaves every target with nothing, when
+/// a declared opposing creature would survive only because of it, or when it is an
+/// opposing creature that survives its own share. `None` for other damage, for the first
+/// target, for a recipient with no lethality to model, and while its result is unknown.
+pub(super) fn even_split_verdict_in_sweep(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+    candidate: &TargetRef,
+) -> Option<DividedDamage> {
+    if pending_division(ctx) != Some(&DistributionUnit::EvenSplitDamage) {
+        return None;
+    }
+    let declared = bound_target_slice(ctx);
+    if declared.is_empty() {
+        return None;
+    }
+    let mut facts = divided_damage_facts(ctx, sweep, None)?;
+    let share = DistributionUnit::even_share(facts.total, declared.len());
+    let next_share = DistributionUnit::even_share(facts.total, declared.len() + 1);
+    if next_share == 0 {
+        return Some(DividedDamage::CannotKill);
+    }
+    let mut dies_to = |target: &TargetRef, share: u32| {
+        let TargetRef::Object(id) = target else {
+            return None;
+        };
+        let creature = ctx.state.objects.get(id).filter(|object| {
+            object.card_types.core_types.contains(&CoreType::Creature)
+                && object.controller != ctx.ai_player
+        })?;
+        let requirement = divided_lethal_requirement(&mut facts, creature, share).ok()?;
+        Some(requirement.is_some())
     };
-    matches!(unit, Some(DistributionUnit::Damage))
+    let spares_a_declared_target = declared.iter().any(|target| {
+        dies_to(target, share) == Some(true) && dies_to(target, next_share) == Some(false)
+    });
+    if spares_a_declared_target {
+        return Some(DividedDamage::CannotKill);
+    }
+    dies_to(candidate, next_share).map(|dies| {
+        if dies {
+            DividedDamage::Lethal
+        } else {
+            DividedDamage::CannotKill
+        }
+    })
 }
 
 /// CR 120.3 + CR 601.2d: everything a divided-damage pool's lethality maths

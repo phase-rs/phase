@@ -31,9 +31,9 @@ use crate::types::ability::{
     DamageSource, DeferredDamageChoice, EachDamageRecipient, Effect, EffectError, EffectKind,
     EventOutcomes, ExcessRecipient, JoinedDamageRunIdentity, NamedDamageSource, ParkedDamageBatch,
     PendingDamageRiderChoice, PendingDamageRiderChoices, PlayerFilter, PostReplacementContinuation,
-    QuantityExpr, RawDamagePortion, ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion,
-    SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding,
-    TargetFilter, TargetRef,
+    QuantityExpr, QuantityRef, RawDamagePortion, ReplacedDamagePortion, ResolvedAbility,
+    SplitDamagePortion, SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming,
+    TargetDamageSourceBinding, TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -42,7 +42,7 @@ use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
     prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
-    DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
+    DistributionUnit, DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
     PendingDamagePostCounter, PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion,
     PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind,
     TriggerSourceRead, WaitingFor,
@@ -7552,7 +7552,7 @@ fn resolution_division_candidates(state: &GameState, ability: &ResolvedAbility) 
 fn pause_for_resolution_division(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    unit: crate::types::game_state::DistributionUnit,
+    unit: DistributionUnit,
     total: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
@@ -7731,21 +7731,12 @@ fn resolve_with_splice(
     // Other implicit-target filters (`Controller`) keep the pre-existing
     // "fall back when targets are empty" semantic.
     let effective_targets = damage_recipients(state, ability);
-    // CR 608.2b: when a divided-damage spell or ability has some illegal targets
-    // at resolution, the original division still applies but damage assigned to
-    // illegal targets (pruned from `effective_targets`) is not dealt at all.
-    let live_distribution: Option<Vec<(TargetRef, u32)>> =
-        ability.distribution.as_ref().map(|dist| {
-            dist.iter()
-                .filter(|(target, _)| effective_targets.contains(target))
-                .cloned()
-                .collect()
-        });
-    let recipients = live_distribution
-        .as_ref()
-        .map_or(effective_targets.len(), Vec::len);
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx, recipients) {
-        let portions = collect_deal_damage_portions(ability, &ctx, effective_targets, num_dmg);
+    let shares: Vec<_> = damage_shares(ability, &effective_targets, Some(num_dmg)).collect();
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx, shares.len()) {
+        let portions = shares
+            .into_iter()
+            .map(|(target, share)| (ctx.clone(), target, share))
+            .collect();
         return run_object_damage_batch(
             state,
             ability,
@@ -7756,8 +7747,6 @@ fn resolve_with_splice(
         );
     }
 
-    // CR 601.2d: If the caster distributed damage among targets at cast time,
-    // apply per-target amounts from ability.distribution instead of uniform damage.
     // CR 608.2c + CR 616.1: a rider that left its prompt standing holds the remaining
     // recipients behind its answer (`park_recipients_behind_paused_rider`).
     let boundary = state.resolution_stack.capture_child_boundary();
@@ -7768,89 +7757,44 @@ fn resolve_with_splice(
         } else {
             DamageAttribution::for_resolution(state, ability)
         };
-    let mut attribution = attribution.for_recipients(state, recipients);
-    if let Some(distribution) = live_distribution.as_deref() {
-        for (i, (target, amount)) in distribution.iter().enumerate() {
-            match apply_damage_to_target_naming(
-                state,
-                &ctx,
-                target.clone(),
-                *amount,
-                false,
-                &mut attribution,
-                events,
-            )? {
-                DamageResult::Applied(_)
-                    if replacement::damage_batch_has_paused_rider(state)
-                        && park_recipients_behind_paused_rider(
-                            state,
-                            ability,
-                            distribution[i + 1..]
-                                .iter()
-                                .map(|(t, a)| (ctx.source_id, t.clone(), *a)),
-                            boundary,
-                        )? =>
-                {
-                    return Ok(DamageTail::Caller);
-                }
-                DamageResult::Applied(_) => {}
-                DamageResult::NeedsChoice => {
-                    // CR 120.3 + CR 616.1e: Remaining distributed targets must resume
-                    // after the replacement choice resolves. Stash each as a chained
-                    // DealDamage continuation keyed to the same damage-source id.
-                    let remaining = distribution[i + 1..].iter().map(|(t, a)| (t.clone(), *a));
-                    stash_remaining_distribution(
+    let mut attribution = attribution.for_recipients(state, shares.len());
+    for (i, (target, amount)) in shares.iter().enumerate() {
+        match apply_damage_to_target_naming(
+            state,
+            &ctx,
+            target.clone(),
+            *amount,
+            false,
+            &mut attribution,
+            events,
+        )? {
+            DamageResult::Applied(_)
+                if replacement::damage_batch_has_paused_rider(state)
+                    && park_recipients_behind_paused_rider(
                         state,
                         ability,
-                        ctx.source_id,
-                        remaining,
-                        splice,
-                        &damage_deliveries_since(dealing_from),
-                    );
-                    return Ok(DamageTail::Stashed);
-                }
+                        shares[i + 1..]
+                            .iter()
+                            .map(|(t, a)| (ctx.source_id, t.clone(), *a)),
+                        boundary,
+                    )? =>
+            {
+                return Ok(DamageTail::Caller);
             }
-        }
-    } else {
-        for (i, target) in effective_targets.iter().enumerate() {
-            match apply_damage_to_target_naming(
-                state,
-                &ctx,
-                target.clone(),
-                num_dmg,
-                false,
-                &mut attribution,
-                events,
-            )? {
-                DamageResult::Applied(_)
-                    if replacement::damage_batch_has_paused_rider(state)
-                        && park_recipients_behind_paused_rider(
-                            state,
-                            ability,
-                            effective_targets[i + 1..]
-                                .iter()
-                                .map(|t| (ctx.source_id, t.clone(), num_dmg)),
-                            boundary,
-                        )? =>
-                {
-                    return Ok(DamageTail::Caller);
-                }
-                DamageResult::Applied(_) => {}
-                DamageResult::NeedsChoice => {
-                    // CR 120.3 + CR 616.1e: Remaining targets must resume after the
-                    // replacement choice resolves.
-                    let remaining = effective_targets[i + 1..]
-                        .iter()
-                        .map(|t| (t.clone(), num_dmg));
-                    stash_remaining_damage_chain(
-                        state,
-                        ability,
-                        ctx.source_id,
-                        remaining,
-                        &damage_deliveries_since(dealing_from),
-                    );
-                    return Ok(DamageTail::Stashed);
-                }
+            DamageResult::Applied(_) => {}
+            DamageResult::NeedsChoice => {
+                // CR 120.3 + CR 616.1e: Remaining recipients must resume after the
+                // replacement choice resolves. Stash each as a chained DealDamage
+                // continuation keyed to the same damage-source id.
+                stash_remaining_distribution(
+                    state,
+                    ability,
+                    ctx.source_id,
+                    shares[i + 1..].iter().cloned(),
+                    splice,
+                    &damage_deliveries_since(dealing_from),
+                );
+                return Ok(DamageTail::Stashed);
             }
         }
     }
@@ -7879,12 +7823,17 @@ fn collect_deal_damage_portions(
 /// for each still-legal recipient in `recipients` (filtering out announced
 /// targets that became illegal before resolution), even when the undivided
 /// amount is unknown to a forecast.
+///
+/// Without one, each recipient is dealt `uniform`, or its even share of it: that split
+/// counts only the recipients still legal now (Fireball's ruling).
 fn damage_shares<'a>(
     ability: &'a ResolvedAbility,
     recipients: &'a [TargetRef],
     uniform: Option<u32>,
 ) -> impl Iterator<Item = (TargetRef, u32)> + 'a {
-    let uniform = uniform.filter(|_| ability.distribution.is_none());
+    let uniform = uniform
+        .filter(|_| ability.distribution.is_none())
+        .map(|amount| share_per_recipient(ability, amount, recipients.len()));
     ability
         .distribution
         .iter()
@@ -7899,8 +7848,19 @@ fn damage_shares<'a>(
         }))
 }
 
+/// CR 107.1a + CR 608.2h: what each of `recipients` is dealt: all of `amount`, or its
+/// share when the damage is "divided evenly, rounded down".
+fn share_per_recipient(ability: &ResolvedAbility, amount: u32, recipients: usize) -> u32 {
+    match ability.distribute {
+        Some(DistributionUnit::EvenSplitDamage) => DistributionUnit::even_share(amount, recipients),
+        Some(DistributionUnit::Damage | DistributionUnit::Counters(_) | DistributionUnit::Life)
+        | None => amount,
+    }
+}
+
 /// CR 601.2d: retain the prepared node's amounts before the resolution board
-/// is dropped. Undivided nonconstant quantities remain unknown.
+/// is dropped. An X divided evenly was announced with the spell (CR 601.2b); other
+/// undivided nonconstant quantities remain unknown.
 pub(super) fn pending_damage_shares(
     ability: &ResolvedAbility,
     recipients: &[TargetRef],
@@ -7913,6 +7873,11 @@ pub(super) fn pending_damage_shares(
     }
     let uniform = match amount {
         QuantityExpr::Fixed { value } => Some((*value).max(0) as u32),
+        QuantityExpr::Ref {
+            qty: QuantityRef::Variable { name },
+        } if name == "X" && ability.distribute == Some(DistributionUnit::EvenSplitDamage) => {
+            ability.chosen_x
+        }
         _ => None,
     };
     damage_shares(ability, recipients, uniform).collect()
@@ -9557,6 +9522,8 @@ fn collect_all_damage(
     recipients.extend(matching_objects.iter().map(|&id| TargetRef::Object(id)));
     recipients.extend(matching_players.iter().map(|&pid| TargetRef::Player(pid)));
 
+    let shared_num_dmg =
+        shared_num_dmg.map(|amount| share_per_recipient(ability, amount, recipients.len()));
     let recipient_amounts: Vec<(TargetRef, u32)> = recipients
         .into_iter()
         .map(|target| {

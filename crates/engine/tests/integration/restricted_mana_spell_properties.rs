@@ -861,10 +861,11 @@ fn titans_nest_colors_without_x_gate_rejects_colorless_and_x_spells() {
     let fireball = scenario.add_real_card(P0, "Fireball", Zone::Hand, db());
     scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
     scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
     let mut runner = scenario.build();
     activate_titans_nest(&mut runner, nest, food);
     assert!(can_cast_object_now(runner.state(), P0, fireball));
-    runner.cast(fireball).x(1).target_player(P1).commit();
+    runner.cast(fireball).x(1).target_object(bears).commit();
     assert_eq!(
         runner.state().players[0].mana_pool.total(),
         1,

@@ -12045,16 +12045,16 @@ fn strip_bounded_target_prefix(text: &str) -> Option<(&str, MultiTargetSpec)> {
     None
 }
 
-fn strip_distribute_among_target_quantifier<'a>(
-    text: &'a str,
-    pool: &QuantityExpr,
-) -> (&'a str, Option<MultiTargetSpec>) {
+fn strip_distribute_among_target_quantifier(
+    text: &str,
+    any_number: MultiTargetSpec,
+) -> (&str, Option<MultiTargetSpec>) {
     let target_lower = text.to_lowercase();
     if let Ok((rest, _)) =
         tag::<_, _, OracleError<'_>>("any number of ").parse(target_lower.as_str())
     {
         let skip = target_lower.len() - rest.len();
-        return (&text[skip..], Some(multi_target_for_distribute_among(pool)));
+        return (&text[skip..], Some(any_number));
     }
     if let Some((rest, spec)) = strip_bounded_targets_placeholder(text) {
         return (rest, Some(spec));
@@ -12865,6 +12865,22 @@ fn parse_division_chooser(i: &str) -> OracleResult<'_, Option<TargetFilter>> {
     .parse(i)
 }
 
+/// CR 115.10a: "all <objects>", which an even split damages without targeting them
+/// ("all creatures target opponent controls" targets the opponent). `None` for a phrase
+/// with anything after the population.
+fn parse_even_split_population(text: &str, ctx: &mut ParseContext) -> Option<TargetFilter> {
+    let (population, remainder) = parse_each_damage_population(text, ctx);
+    (
+        multispace0::<_, OracleError<'_>>,
+        opt(tag(".")),
+        multispace0,
+        eof,
+    )
+        .parse(remainder)
+        .ok()?;
+    Some(population)
+}
+
 /// CR 601.2d + CR 608.2d: the division marker that introduces a divided damage
 /// recipient phrase — "divided as <chooser> among " (a chosen division) or
 /// "divided evenly, rounded down, among " (an even split, no choice). Returns the
@@ -12927,11 +12943,13 @@ fn parse_untargeted_division_recipient(text: &str) -> Option<TargetFilter> {
 /// CR 601.2d: Parse "deal N damage divided as you choose among [targets]" →
 /// Effect::DealDamage with distribute flag.
 ///
-/// Also handles "deal N damage divided evenly, rounded down, among [targets]" which uses
-/// the same Effect but signals even-split (the engine treats this as a pre-set distribution),
-/// and CR 608.2d "deal damage equal to its power divided as its controller chooses among any
-/// number of those Wolves" — an untargeted division chosen while the effect is applied, whose
-/// chooser is recorded in `ctx.target_chooser`.
+/// Also handles "deal N damage divided evenly, rounded down, among [targets]" with the
+/// unit that divides it as it is dealt; among "all [objects]" (Dwarven Catapult) it is an
+/// Effect::DamageAll.
+///
+/// CR 608.2d: "deal damage equal to its power divided as its controller chooses among any
+/// number of those Wolves" is an untargeted division chosen while the effect is applied,
+/// whose chooser is recorded in `ctx.target_chooser`.
 pub(super) fn try_parse_distribute_damage(
     lower: &str,
     text: &str,
@@ -12997,25 +13015,63 @@ pub(super) fn try_parse_distribute_damage(
         | DistributionUnit::Counters(_)
         | DistributionUnit::Life => None,
     };
-    let (target, multi_target) = match untargeted {
-        // CR 608.2d + CR 115.10a: untargeted — chosen while the effect is applied,
-        // by the named chooser.
-        Some(population) => {
-            if chooser.is_some() {
-                ctx.target_chooser = chooser;
+    let population = match distribute_kind {
+        DistributionUnit::EvenSplitDamage
+            if tag::<_, _, OracleError<'_>>("all ")
+                .parse(recipient_lower.trim_start())
+                .is_ok() =>
+        {
+            // Read in full or not at all: nothing in "all <objects>" is a damaged target.
+            Some(parse_even_split_population(target_text, ctx)?)
+        }
+        DistributionUnit::EvenSplitDamage
+        | DistributionUnit::Damage
+        | DistributionUnit::Counters(_)
+        | DistributionUnit::Life => None,
+    };
+    let (effect, multi_target) = if let Some(target) = population {
+        let effect = Effect::DamageAll {
+            amount,
+            target,
+            player_filter: None,
+            damage_source: None,
+        };
+        (effect, None)
+    } else {
+        let (target, multi_target) = match untargeted {
+            // CR 608.2d + CR 115.10a: untargeted — chosen while the effect is applied,
+            // by the named chooser.
+            Some(population) => {
+                if chooser.is_some() {
+                    ctx.target_chooser = chooser;
+                }
+                (population, None)
             }
-            (population, None)
-        }
-        // CR 601.2d: a targeted division is announced by the spell's or ability's
-        // controller; a different announcer of a targeted division is unattested.
-        None if chooser.is_some() => return None,
-        None => {
-            // CR 115.1d: Detect the target-count quantifier before the target phrase.
-            let (stripped_target_text, multi_target) =
-                strip_distribute_among_target_quantifier(target_text, &amount);
-            let (target, _) = parse_target(stripped_target_text);
-            (target, multi_target)
-        }
+            // CR 601.2d: a targeted division is announced by the spell's or ability's
+            // controller; a different announcer of a targeted division is unattested.
+            None if chooser.is_some() => return None,
+            None => {
+                // CR 601.2d: only an announced division needs one point for each target.
+                // An even split may have more targets than that (Fireball's ruling).
+                let any_number = if distribute_kind.is_announced() {
+                    multi_target_for_distribute_among(&amount)
+                } else {
+                    MultiTargetSpec::unlimited(0)
+                };
+                // CR 115.1d: Detect the target-count quantifier before the target phrase.
+                let (stripped_target_text, multi_target) =
+                    strip_distribute_among_target_quantifier(target_text, any_number);
+                let (target, _) = parse_target(stripped_target_text);
+                (target, multi_target)
+            }
+        };
+        let effect = Effect::DealDamage {
+            amount,
+            target,
+            damage_source: None,
+            excess: None,
+        };
+        (effect, multi_target)
     };
 
     Some(ParsedEffectClause {
@@ -13025,12 +13081,7 @@ pub(super) fn try_parse_distribute_damage(
         optional_targeting: false,
         unlowered_guard: None,
         linked_exile_return: None,
-        effect: Effect::DealDamage {
-            amount,
-            target,
-            damage_source: None,
-            excess: None,
-        },
+        effect,
         duration: None,
         sub_ability: None,
         distribute: Some(distribute_kind),
@@ -13097,8 +13148,10 @@ pub(super) fn try_parse_distribute_counters(lower: &str, text: &str) -> Option<P
 
     // CR 115.1d: Detect "any number of" quantifier before the target phrase.
     let target_text = &text[target_offset..];
-    let (stripped_target, multi_target) =
-        strip_distribute_among_target_quantifier(target_text, &count_expr);
+    let (stripped_target, multi_target) = strip_distribute_among_target_quantifier(
+        target_text,
+        multi_target_for_distribute_among(&count_expr),
+    );
     let (target, _) = parse_target(stripped_target);
 
     // Verify the "among" comes after the counter word (sanity guard against false matches).
@@ -13165,8 +13218,10 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
         .or_else(|| after_damage_tp.strip_after("distributed among "))?;
     let target_text = target_tp.original.trim();
 
-    let (stripped_target, multi_target) =
-        strip_distribute_among_target_quantifier(target_text, &qty);
+    let (stripped_target, multi_target) = strip_distribute_among_target_quantifier(
+        target_text,
+        multi_target_for_distribute_among(&qty),
+    );
     let (target, _) = parse_target(stripped_target);
 
     // Convert the parsed QuantityExpr to PreventionAmount.
@@ -19184,6 +19239,53 @@ mod tests {
         );
         assert!(super::parse_division_marker("divided as they choose among x").is_err());
         assert!(super::parse_division_marker("divided evenly among x").is_err());
+    }
+
+    /// The two printed even splits: Fireball targets any number, even more than X;
+    /// Dwarven Catapult targets the opponent and damages every creature they control.
+    #[test]
+    fn even_split_declares_no_capped_or_creature_targets() {
+        let parse = |text: &str| {
+            super::try_parse_distribute_damage(
+                &text.to_lowercase(),
+                text,
+                &mut ParseContext::default(),
+            )
+            .expect("an even split parses")
+        };
+        let fireball =
+            parse("~ deals X damage divided evenly, rounded down, among any number of targets.");
+        assert_eq!(fireball.distribute, Some(DistributionUnit::EvenSplitDamage));
+        assert_eq!(fireball.multi_target, Some(MultiTargetSpec::unlimited(0)));
+        assert!(matches!(
+            fireball.effect,
+            Effect::DealDamage {
+                target: TargetFilter::Any,
+                ..
+            }
+        ));
+
+        let catapult = parse("~ deals X damage divided evenly, rounded down, among all creatures target opponent controls.");
+        assert_eq!(catapult.distribute, Some(DistributionUnit::EvenSplitDamage));
+        assert_eq!(catapult.multi_target, None);
+        let opposing = TypedFilter::creature().controller(ControllerRef::TargetOpponent);
+        assert!(matches!(
+            catapult.effect,
+            Effect::DamageAll {
+                target: TargetFilter::Typed(filter),
+                player_filter: None,
+                ..
+            } if filter == opposing
+        ));
+
+        // Synthetic: a population that is not read in full does not become a target.
+        let text = "~ deals X damage divided evenly, rounded down, among all creatures target opponent controls and that player.";
+        assert!(super::try_parse_distribute_damage(
+            &text.to_lowercase(),
+            text,
+            &mut ParseContext::default(),
+        )
+        .is_none());
     }
 
     /// V4-bb: CR 608.2d + CR 115.10a — "any number of those <type>" is the

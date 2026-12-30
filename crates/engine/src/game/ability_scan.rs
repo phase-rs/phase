@@ -508,7 +508,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         sibling_condition: _, // SiblingCondition replication marker, no dynamic read
         instruction_join: _, // CR 608.2c instruction-identity marker, read only by the instruction scope
         repeat_timing: _, // CR 608.2 iteration-relation tag; read only by the CR 101.4 admission authority (`simultaneous_unless::admits`)
-        distribute: _,    // announcement unit tag/string, no resolution-time dynamic read
+        distribute: _,    // division unit tag/string, no dynamic read
         parent_target_missing_reason: _, // seam flag
         activation_cost_reduction: _,
         activation_record: _,

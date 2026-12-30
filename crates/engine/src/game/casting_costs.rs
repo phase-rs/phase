@@ -12639,7 +12639,11 @@ pub(crate) fn handle_unattach_for_cost(
     // division with the resolved total; the pending cast — with its activation
     // index intact — resumes via the DistributeAmong handler, which pays the
     // residual mana leg. Mirrors `maybe_pause_for_cast_distribution`.
-    if let Some(unit) = pending.distribute.clone() {
+    if let Some(unit) = pending
+        .distribute
+        .clone()
+        .filter(DistributionUnit::is_announced)
+    {
         if let Some(total) = super::casting_targets::extract_distribution_total(
             state,
             &pending.ability,
@@ -30732,8 +30736,8 @@ pub fn enter_payment_step(
 ///
 /// Dispatches on the shape of `state.pending_cast`:
 /// - **Activated ability** — pay mana, then push the ability to the stack.
-/// - **X-spell with distribution** (`Fireball`-like) — pay mana to determine X total,
-///   then either auto-split (even-damage) or enter `DistributeAmong` (interactive).
+/// - **X-spell with an announced division** (Rolling Thunder) — pay mana to determine
+///   X total, then enter `DistributeAmong`.
 /// - **Normal spell** — delegate to `finalize_cast` which pays mana and pushes.
 ///
 /// Called both from the `(ManaPayment, PassPriority)` branch in the main engine
@@ -31337,8 +31341,9 @@ fn finalize_mana_payment_with_resume(
         validate_deferred_spell_costs_at_commit(state, player, &pending)?;
         // CR 601.2d: a division is announced among one or more targets, so a spell
         // announced with none (CR 601.2c) has no division to ask for.
-        let pending_distribution = pending.distribute.clone().filter(|_| {
-            pending.ability.distribution.is_none()
+        let pending_distribution = pending.distribute.clone().filter(|unit| {
+            unit.is_announced()
+                && pending.ability.distribution.is_none()
                 && !super::ability_utils::distribution_targets(&pending.ability).is_empty()
         });
         // CR 601.2h: The deferred-sacrifice branch settles the other costs
@@ -31373,7 +31378,7 @@ fn finalize_mana_payment_with_resume(
 
         // NOTE: A spell with no targets has nothing to divide and takes the normal path
         // below. With targets, this branch is provably unreachable for every
-        // currently-implemented distribute-unit + {X}-cost card (Fireball and siblings)
+        // currently-implemented distribute-unit + {X}-cost card (Rolling Thunder and siblings)
         // — the CR 601.2c/d gate in
         // `ability_utils::ability_distribution_pool_needs_chosen_x` (added by
         // issue #2856) forces `WaitingFor::ChooseXValue` before target selection
@@ -31470,41 +31475,6 @@ fn finalize_mana_payment_with_resume(
                 .deferred_exiled_objects
                 .clone_from(&pending.deferred_exiled_objects);
             pending_resumed.deferred_life_gain_cost = pending.deferred_life_gain_cost.clone();
-
-            // CR 601.2d: "divided evenly, rounded down" — EvenSplitDamage bypasses
-            // interactive distribution. Remainder is intentionally lost per Oracle text.
-            if unit == DistributionUnit::EvenSplitDamage {
-                let num = targets.len() as u32;
-                let per_target = x_value / num;
-                let distribution: Vec<_> =
-                    targets.iter().map(|t| (t.clone(), per_target)).collect();
-                pending_resumed.ability.distribution = Some(distribution);
-                state.pending_cast = Some(Box::new(pending_resumed));
-
-                let pending = state.pending_cast.take().unwrap();
-                stamp_convoked_creatures(state, pending.object_id, &pending.convoked_creatures);
-                let deferred_life_resume_pending = pending.clone();
-                let waiting_for = finalize_cast_with_phyrexian_choices_inner(
-                    state,
-                    player,
-                    pending.object_id,
-                    pending.card_id,
-                    *pending.ability,
-                    &pending.cost,
-                    pending.casting_variant,
-                    pending.casting_permission_index,
-                    pending.cast_timing_permission,
-                    pending.origin_zone,
-                    None,
-                    Some(&mana_resume),
-                    pre_payment_checks.clone(),
-                    prepaid_actual_mana_spent,
-                    ReturnedCreatureCostMove::Pending,
-                    Some(&deferred_life_resume_pending),
-                    events,
-                )?;
-                return Ok(waiting_for);
-            }
 
             state.pending_cast = Some(Box::new(pending_resumed));
             let waiting_for = WaitingFor::DistributeAmong {
@@ -31892,8 +31862,9 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
         validate_deferred_spell_costs_at_commit(state, player, &pending)?;
         // CR 601.2d: a division is announced among one or more targets, so a spell
         // announced with none (CR 601.2c) has no division to ask for.
-        let pending_distribution = pending.distribute.clone().filter(|_| {
-            pending.ability.distribution.is_none()
+        let pending_distribution = pending.distribute.clone().filter(|unit| {
+            unit.is_announced()
+                && pending.ability.distribution.is_none()
                 && !super::ability_utils::distribution_targets(&pending.ability).is_empty()
         });
         // CR 601.2h: The deferred-sacrifice branch settles the other costs
@@ -31928,7 +31899,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
 
         // NOTE: A spell with no targets has nothing to divide and takes the normal path
         // below. With targets, this branch is provably unreachable for every
-        // currently-implemented distribute-unit + {X}-cost card (Fireball and siblings)
+        // currently-implemented distribute-unit + {X}-cost card (Rolling Thunder and siblings)
         // — the CR 601.2c/d gate in
         // `ability_utils::ability_distribution_pool_needs_chosen_x` (added by
         // issue #2856) forces `WaitingFor::ChooseXValue` before target selection
@@ -32020,39 +31991,6 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                 .deferred_exiled_objects
                 .clone_from(&pending.deferred_exiled_objects);
             pending_resumed.deferred_life_gain_cost = pending.deferred_life_gain_cost.clone();
-
-            if unit == DistributionUnit::EvenSplitDamage {
-                let num = targets.len() as u32;
-                let per_target = x_value / num;
-                let distribution: Vec<_> =
-                    targets.iter().map(|t| (t.clone(), per_target)).collect();
-                pending_resumed.ability.distribution = Some(distribution);
-                state.pending_cast = Some(Box::new(pending_resumed));
-
-                let pending = state.pending_cast.take().unwrap();
-                stamp_convoked_creatures(state, pending.object_id, &pending.convoked_creatures);
-                let deferred_life_resume_pending = pending.clone();
-                let waiting_for = finalize_cast_with_phyrexian_choices_inner(
-                    state,
-                    player,
-                    pending.object_id,
-                    pending.card_id,
-                    *pending.ability,
-                    &pending.cost,
-                    pending.casting_variant,
-                    pending.casting_permission_index,
-                    pending.cast_timing_permission,
-                    pending.origin_zone,
-                    Some(phyrexian_choices),
-                    Some(&mana_resume),
-                    pre_payment_checks.clone(),
-                    prepaid_actual_mana_spent,
-                    ReturnedCreatureCostMove::Pending,
-                    Some(&deferred_life_resume_pending),
-                    events,
-                )?;
-                return Ok(waiting_for);
-            }
 
             state.pending_cast = Some(Box::new(pending_resumed));
             let waiting_for = WaitingFor::DistributeAmong {

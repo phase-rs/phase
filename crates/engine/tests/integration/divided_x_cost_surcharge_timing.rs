@@ -1,41 +1,17 @@
-//! Fireball — runtime cost must scale with target count on the {X}+distribute
-//! casting route.
+//! Rolling Thunder — the cost paid must count what the targets add to it on the
+//! {X}+distribute casting route.
 //!
-//! Real Oracle: "This spell costs {1} more to cast for each target beyond the
-//! first. / Fireball deals X damage divided evenly, rounded down, among any
-//! number of targets."
+//! X is announced before targets for a spell that divides X (CR 601.2b, gated by
+//! `ability_utils::ability_distribution_pool_needs_chosen_x`), and the division is
+//! committed through `WaitingFor::DistributeAmong`. That handler once finalized the cast
+//! with the cost locked in at `ChooseXValue` time, before the targets were known, so a
+//! target-dependent increase (CR 601.2f, computed by
+//! `casting::apply_target_dependent_cost_modifiers`) was never paid. It now goes through
+//! `casting_costs::finish_pending_cast_cost_or_pay`, the same post-target-selection cost
+//! authority every other casting route uses.
 //!
-//! Fireball is the one real card combining an `{X}` cost + a Strive-shaped
-//! per-target surcharge (CR 207.2c + CR 601.2f) + a distribute-among-targets
-//! effect. Because its distribution defers target selection until AFTER `{X}`
-//! is announced (CR 601.2b, gated by
-//! `ability_utils::ability_distribution_pool_needs_chosen_x`), it commits its
-//! division through `WaitingFor::DistributeAmong`. The pre-fix
-//! `GameAction::DistributeAmong` mid-cast handler called
-//! `casting_costs::finalize_cast` directly with `pending.cost` — the cost
-//! locked in at `ChooseXValue` time (CR 601.2b), BEFORE targets were known — so
-//! the per-target surcharge (CR 601.2f, computed by
-//! `casting::apply_target_dependent_cost_modifiers`) was never applied: the
-//! spell always cost as if it had a single target. The fix routes that handler
-//! through `casting_costs::finish_pending_cast_cost_or_pay`, the same
-//! post-target-selection cost authority every other casting route uses.
-//!
-//! FIXTURE NOTE (scope isolation): the surcharge is pinned directly with
-//! `with_strive_cost` (CR 207.2c + CR 601.2f) rather than parsed from Oracle
-//! text, exactly as this branch's plan directs (the runtime timing fix must not
-//! depend on the separate parser fix, PR #5545). The card's effect text is the
-//! VERBATIM distribution clause only ("Fireball deals X damage divided evenly,
-//! rounded down, among any number of targets"), which is already parsed
-//! correctly today and drives the real EvenSplitDamage distribute-among branch.
-//! The printed surcharge line ("This spell costs {1} more to cast for each
-//! target beyond the first") is deliberately EXCLUDED from the fixture text:
-//! today's parser mis-lowers that "for each" clause into a self-spell cost
-//! increase that evaluates to +{1} per battlefield permanent (the exact PR
-//! #5545 defect), which would swamp this test with an unrelated, out-of-scope
-//! cost inflation. Including it verbatim was verified to make the spell cost
-//! `{X + battlefield-creature-count}{R}` — a parser bug this branch does not
-//! own. Excluding one printed line while pinning its true effect keeps this
-//! test focused strictly on the runtime distribute-route timing seam.
+//! Verbatim Oracle text (Scryfall). Fireball asks for no division: see
+//! `even_split_damage`.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones;
@@ -49,22 +25,16 @@ use engine::types::statics::CastFrequency;
 use engine::types::zones::{EtbTapState, Zone};
 use engine::types::{Duration, PlayerId};
 
-const FIREBALL_ORACLE: &str =
-    "Fireball deals X damage divided evenly, rounded down, among any number of targets.";
+const ROLLING_THUNDER: &str =
+    "Rolling Thunder deals X damage divided as you choose among any number of targets.";
+const BOREAL_ELEMENTAL: &str =
+    "Flying\nSpells your opponents cast that target this creature cost {2} more to cast.";
 
-/// {X}{R} — one red plus the variable generic.
-fn fireball_cost() -> ManaCost {
+/// {X}{R}{R}
+fn rolling_thunder_cost() -> ManaCost {
     ManaCost::Cost {
-        shards: vec![ManaCostShard::X, ManaCostShard::Red],
+        shards: vec![ManaCostShard::X, ManaCostShard::Red, ManaCostShard::Red],
         generic: 0,
-    }
-}
-
-/// "{1} more per target beyond the first" — one generic per extra target.
-fn strive_one_generic() -> ManaCost {
-    ManaCost::Cost {
-        shards: vec![],
-        generic: 1,
     }
 }
 
@@ -90,24 +60,23 @@ fn pool_total(runner: &GameRunner, player: PlayerId) -> usize {
         .unwrap_or(0)
 }
 
-/// Build a fresh Fireball scenario: three opposing creatures to target, a
-/// pinned `{1}`-per-extra-target surcharge, and a red mana pool of `pool` mana.
-fn fireball_scenario(pool: usize) -> (GameRunner, ObjectId, CardId, Vec<ObjectId>) {
+/// Three opposing creatures, the last of them a Boreal Elemental, and a red mana pool of
+/// `pool` mana.
+fn rolling_thunder_scenario(pool: usize) -> (GameRunner, ObjectId, CardId, Vec<ObjectId>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
-    let creatures: Vec<ObjectId> = (0..3)
-        .map(|i| {
-            scenario
-                .add_creature(P1, &format!("Grizzly {i}"), 3, 3)
-                .id()
-        })
-        .collect();
+    let creatures = vec![
+        scenario.add_creature(P1, "Grizzly Bears", 2, 2).id(),
+        scenario.add_creature(P1, "Grizzly Bears", 2, 2).id(),
+        scenario
+            .add_creature_from_oracle(P1, "Boreal Elemental", 3, 4, BOREAL_ELEMENTAL)
+            .id(),
+    ];
 
     let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Fireball", false, FIREBALL_ORACLE)
-        .with_mana_cost(fireball_cost())
-        .with_strive_cost(strive_one_generic())
+        .add_spell_to_hand_from_oracle(P0, "Rolling Thunder", false, ROLLING_THUNDER)
+        .with_mana_cost(rolling_thunder_cost())
         .id();
     let card_id = CardId(spell.0);
 
@@ -116,7 +85,7 @@ fn fireball_scenario(pool: usize) -> (GameRunner, ObjectId, CardId, Vec<ObjectId
     (scenario.build(), spell, card_id, creatures)
 }
 
-fn cast_fireball(runner: &mut GameRunner, spell: ObjectId, card_id: CardId) {
+fn cast_rolling_thunder(runner: &mut GameRunner, spell: ObjectId, card_id: CardId) {
     runner
         .act(GameAction::CastSpell {
             object_id: spell,
@@ -124,7 +93,7 @@ fn cast_fireball(runner: &mut GameRunner, spell: ObjectId, card_id: CardId) {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("Fireball cast announcement should be accepted");
+        .expect("Rolling Thunder cast announcement should be accepted");
 }
 
 /// CR 601.2b: X is announced before targets for a distribute-among spell.
@@ -136,7 +105,7 @@ fn drive_choose_x(runner: &mut GameRunner, x: u32) {
                 .expect("ChooseX should succeed");
         }
         WaitingFor::TargetSelection { .. } => {
-            panic!("X must be announced before targets for Fireball's distribute route");
+            panic!("X must be announced before targets for Rolling Thunder's distribute route");
         }
         other => panic!("expected ChooseXValue immediately after CastSpell, got {other:?}"),
     }
@@ -179,7 +148,7 @@ fn drive_to_distribute(
     x: u32,
     targets: &[ObjectId],
 ) -> (u32, Vec<TargetRef>) {
-    cast_fireball(runner, spell, card_id);
+    cast_rolling_thunder(runner, spell, card_id);
     drive_choose_x(runner, x);
     drive_targets(runner, targets);
 
@@ -202,58 +171,31 @@ fn even_distribution(total: u32, targets: &[TargetRef]) -> Vec<(TargetRef, u32)>
     targets.iter().map(|t| (t.clone(), share)).collect()
 }
 
-/// Primary fix: on the {X}+distribute route the final paid cost must include the
-/// CR 601.2f per-target surcharge. Same X, same starting pool, different target
-/// counts ⇒ the 3-target cast must pay {1}×2 more than the 1-target cast.
+/// CR 601.2f: on the {X}+distribute route the final paid cost includes what the targets
+/// add. Same X, same starting pool, same number of targets: only the Boreal Elemental
+/// raises the cost.
 #[test]
-fn fireball_surcharge_scales_with_target_count_on_distribute_route() {
+fn a_divided_x_spell_pays_the_increase_its_targets_add() {
     const POOL: usize = 20;
-    const X: u32 = 3;
-
-    // 1 target: {X}{R} = {3}{R} = 4 mana, no surcharge (0 targets beyond first).
-    let (mut runner, spell, card_id, creatures) = fireball_scenario(POOL);
-    let (total, targets) = drive_to_distribute(&mut runner, spell, card_id, X, &creatures[..1]);
-    assert_eq!(total, X, "damage pool equals announced X");
-    assert_eq!(targets.len(), 1, "single-target reach guard");
-    runner
-        .act(GameAction::DistributeAmong {
-            distribution: even_distribution(total, &targets),
-        })
-        .expect("1-target distribution + payment should succeed");
-    let residual_one = pool_total(&runner, P0);
+    const X: u32 = 2;
+    let spent = |chosen: std::ops::Range<usize>| {
+        let (mut runner, spell, card_id, creatures) = rolling_thunder_scenario(POOL);
+        let (total, targets) =
+            drive_to_distribute(&mut runner, spell, card_id, X, &creatures[chosen]);
+        assert_eq!(total, X, "damage pool equals announced X");
+        assert_eq!(targets.len(), 2, "two-target reach guard");
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: even_distribution(total, &targets),
+            })
+            .expect("distribution + payment should succeed");
+        POOL - pool_total(&runner, P0)
+    };
+    assert_eq!(spent(0..2), 4, "{{2}}{{R}}{{R}}");
     assert_eq!(
-        residual_one,
-        POOL - 4,
-        "1 target pays only {{X}}{{R}} = {{3}}{{R}} = 4 mana (no surcharge)"
-    );
-
-    // 3 targets: {3}{R} + {1}×2 surcharge = 6 mana. Pre-fix this stayed at 4.
-    let (mut runner, spell, card_id, creatures) = fireball_scenario(POOL);
-    let (total, targets) = drive_to_distribute(&mut runner, spell, card_id, X, &creatures[..3]);
-    assert_eq!(total, X, "damage pool equals announced X");
-    assert_eq!(
-        targets.len(),
-        3,
-        "three-target reach guard drives the buggy seam"
-    );
-    runner
-        .act(GameAction::DistributeAmong {
-            distribution: even_distribution(total, &targets),
-        })
-        .expect("3-target distribution + payment should succeed");
-    let residual_three = pool_total(&runner, P0);
-    // Revert-failing assertion: pre-fix (finalize_cast with stale cost) drops
-    // the surcharge, leaving residual at POOL - 4 == 16. The fix charges the
-    // two extra targets' {1} each, so residual == POOL - 6 == 14.
-    assert_eq!(
-        residual_three,
-        POOL - 6,
-        "3 targets must pay {{3}}{{R}} + {{1}}x2 surcharge = 6 mana (CR 601.2f)"
-    );
-    assert_eq!(
-        residual_one - residual_three,
-        2,
-        "the 2 targets beyond the first each add {{1}} to the paid cost"
+        spent(1..3),
+        6,
+        "{{2}}{{R}}{{R}} and Boreal Elemental's {{2}}"
     );
 }
 
@@ -262,17 +204,17 @@ fn fireball_surcharge_scales_with_target_count_on_distribute_route() {
 /// `waiting_for` unchanged — rather than dropping `pending_cast` while
 /// `waiting_for` still reports `DistributeAmong` (CR 601.2h).
 #[test]
-fn fireball_unpayable_recomputed_cost_rolls_back_cleanly() {
-    // Fund EXACTLY the 1-target cost ({3}{R} = 4). Choosing 3 targets raises the
-    // real cost to 6 (surcharge), which this pool cannot afford.
-    const X: u32 = 3;
-    let (mut runner, spell, card_id, creatures) = fireball_scenario(4);
-    let (total, targets) = drive_to_distribute(&mut runner, spell, card_id, X, &creatures[..3]);
-    assert_eq!(targets.len(), 3, "three-target reach guard");
+fn a_divided_x_spell_unpayable_recomputed_cost_rolls_back_cleanly() {
+    // Fund EXACTLY {2}{R}{R}. Choosing Boreal Elemental raises the real cost to 6,
+    // which this pool cannot afford.
+    const X: u32 = 2;
+    let (mut runner, spell, card_id, creatures) = rolling_thunder_scenario(4);
+    let (total, targets) = drive_to_distribute(&mut runner, spell, card_id, X, &creatures[1..]);
+    assert_eq!(targets.len(), 2, "two-target reach guard");
     assert_eq!(
         pool_total(&runner, P0),
         4,
-        "pool funded for the 1-target cost only"
+        "pool funded for the cost without the increase only"
     );
 
     // Snapshot the exact pre-failure state (reach guard: pending_cast is Some).
@@ -323,12 +265,12 @@ fn fireball_unpayable_recomputed_cost_rolls_back_cleanly() {
 /// before resumption; losing the index would make legacy first-match lookup
 /// select that sibling and drop the elected permission's AnyColor concession.
 #[test]
-fn fireball_distribution_resume_preserves_elected_exile_permission() {
+fn distribution_resume_preserves_elected_exile_permission() {
     const X: u32 = 2;
-    let (mut runner, spell, card_id, creatures) = fireball_scenario(3);
+    let (mut runner, spell, card_id, creatures) = rolling_thunder_scenario(4);
     zones::move_to_zone(runner.state_mut(), spell, Zone::Exile, &mut Vec::new());
     runner.state_mut().players[0].mana_pool =
-        engine::types::mana::ManaPool::from_units(blue_pool(3));
+        engine::types::mana::ManaPool::from_units(blue_pool(4));
     runner
         .state_mut()
         .objects
@@ -408,5 +350,9 @@ fn fireball_distribution_resume_preserves_elected_exile_permission() {
         })
         .expect("resume must retain the elected AnyColor permission");
     assert!(runner.state().stack.iter().any(|entry| entry.id == spell));
-    assert_eq!(pool_total(&runner, P0), 0, "blue mana must pay {{2}}{{R}}");
+    assert_eq!(
+        pool_total(&runner, P0),
+        0,
+        "blue mana must pay {{2}}{{R}}{{R}}"
+    );
 }
