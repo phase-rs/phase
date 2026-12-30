@@ -442,6 +442,7 @@ pub enum InteractionManaRestriction {
     CannotCastSpellFromZone {
         zone: InteractionZoneCode,
     },
+    CannotPayGeneric,
     OnlyForFaceDownSpell,
     OnlyForSpellProperty {
         property: InteractionManaSpellProperty,

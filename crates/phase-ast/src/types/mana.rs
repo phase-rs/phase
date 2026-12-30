@@ -737,6 +737,11 @@ pub enum ManaRestriction {
     /// named zone. It remains unrestricted for every non-cast payment context.
     /// A spell whose origin is unknown is rejected conservatively.
     CannotCastSpellFromZone(Zone),
+    /// CR 106.6 + CR 107.4b: "This mana can't be spent to pay generic mana
+    /// costs." Restricts which component of a cost the mana pays, not what the
+    /// payment is for, so it allows every [`PaymentContext`] and refuses only
+    /// [`ManaCostComponent::Generic`]. See [`ManaRestriction::allows_component`].
+    CannotPayGeneric,
     /// CR 106.6 + CR 708.4: "Spend this mana only to cast face-down spells"
     /// (Tin Street Gossip). Gates spending on whether the spell is being CAST
     /// face down (morph/disguise/cloak), consulting `SpellMeta.is_face_down`.
@@ -811,6 +816,32 @@ pub enum ManaSourceQuantity {
 pub enum ManaSourceOutput {
     Concrete(ManaType),
     DeferredColorChoice { quantity: ManaSourceQuantity },
+}
+
+/// CR 107.4: The kind of cost component one mana is spent on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ManaCostComponent {
+    /// A {W}, {U}, {B}, {R}, {G}, or {C} symbol, or the matching half of a
+    /// hybrid or Phyrexian symbol.
+    Typed,
+    /// CR 107.4b: Everything else, including {X}, the numeric half of {2/W},
+    /// and {S}, whose rulings call it a generic mana symbol.
+    Generic,
+}
+
+impl ManaCostComponent {
+    /// CR 106.6 + CR 107.4b: The most mana carrying `restrictions` can pay.
+    /// `Generic` mana pays every component; `Typed` mana pays only symbols.
+    pub fn reach_of(restrictions: &[ManaRestriction]) -> Self {
+        let pays_generic = restrictions
+            .iter()
+            .all(|restriction| restriction.allows_component(Self::Generic));
+        if pays_generic {
+            Self::Generic
+        } else {
+            Self::Typed
+        }
+    }
 }
 
 impl ManaRestriction {
@@ -960,6 +991,7 @@ impl ManaRestriction {
             ManaRestriction::CannotCastSpellFromZone(zone) => meta
                 .cast_origin
                 .is_some_and(|origin| origin.is_not_from(*zone)),
+            ManaRestriction::CannotPayGeneric => true,
             // CR 708.4: Face-down-spell-gated spend. The eligibility predicate is
             // `meta.is_face_down` — a spell qualifies only when it is being CAST
             // face down (morph/disguise/cloak); normal face-up casts are
@@ -1018,7 +1050,7 @@ impl ManaRestriction {
             // CR 116.2: Special-action-only mana never pays for ability activation.
             | ManaRestriction::OnlyForSpecialAction(_)
             | ManaRestriction::Impossible => false,
-            ManaRestriction::CannotCastSpellFromZone(_) => true,
+            ManaRestriction::CannotCastSpellFromZone(_) | ManaRestriction::CannotPayGeneric => true,
             // CR 106.6: The ability-activation half of the OR. `OfSpellType`
             // restricts to abilities of permanents whose type matches the
             // restriction ("Elemental sources" includes creature type Elemental —
@@ -1064,7 +1096,9 @@ impl ManaRestriction {
                 ..
             } => self.allows_activation(source_types, source_subtypes, *ability_tag),
             PaymentContext::Effect => match self {
-                ManaRestriction::CannotCastSpellFromZone(_) => true,
+                ManaRestriction::CannotCastSpellFromZone(_) | ManaRestriction::CannotPayGeneric => {
+                    true
+                }
                 ManaRestriction::OnlyForTypeSpellsOrAbilities { ability, .. } => match ability {
                     AbilityActivationScope::AnyNonSpellPayment => true,
                     AbilityActivationScope::OfSpellType | AbilityActivationScope::Any => false,
@@ -1092,7 +1126,7 @@ impl ManaRestriction {
             // CR 107.3d: a special action's cost, such as a suspend cost, can have an {X}.
             ManaRestriction::OnlyForXCosts => cost_x == CostXSymbol::Present,
             ManaRestriction::OnlyForSpecialAction(allowed) => *allowed == action,
-            ManaRestriction::CannotCastSpellFromZone(_) => true,
+            ManaRestriction::CannotCastSpellFromZone(_) | ManaRestriction::CannotPayGeneric => true,
             ManaRestriction::OnlyForTypeSpellsOrAbilities { ability, .. } => match ability {
                 AbilityActivationScope::AnyNonSpellPayment => true,
                 AbilityActivationScope::OfSpellType | AbilityActivationScope::Any => false,
@@ -1116,6 +1150,39 @@ impl ManaRestriction {
             | ManaRestriction::OnlyForSpellProperty(_)
             | ManaRestriction::Impossible
             | ManaRestriction::ConvokePayment => false,
+        }
+    }
+
+    /// CR 106.6 + CR 107.4b: Returns `true` if this restriction permits paying
+    /// `component` of a cost. Independent of [`Self::allows`], which answers
+    /// what the payment is for; a unit must pass both.
+    pub fn allows_component(&self, component: ManaCostComponent) -> bool {
+        match self {
+            ManaRestriction::CannotPayGeneric => match component {
+                ManaCostComponent::Typed => true,
+                ManaCostComponent::Generic => false,
+            },
+            ManaRestriction::OnlyForAny(subs) => subs.iter().any(|r| r.allows_component(component)),
+            ManaRestriction::OnlyForSpell
+            | ManaRestriction::OnlyForSpellType(_)
+            | ManaRestriction::OnlyForCreatureType(_)
+            | ManaRestriction::OnlyForTypeSpellsOrAbilities { .. }
+            | ManaRestriction::OnlyForActivation
+            | ManaRestriction::OnlyForTaggedActivation(_)
+            | ManaRestriction::OnlyForXCosts
+            | ManaRestriction::OnlyForSpellWithKeywordKind(_)
+            | ManaRestriction::OnlyForSpellWithKeywordKindFromZone(_, _)
+            | ManaRestriction::OnlyForSpellWithManaValue { .. }
+            | ManaRestriction::OnlyForSpellMatchingCostCriteria { .. }
+            | ManaRestriction::OnlyForSpellWithColorCount { .. }
+            | ManaRestriction::OnlyForSpellColor(_)
+            | ManaRestriction::OnlyForSpellFromZone(_)
+            | ManaRestriction::CannotCastSpellFromZone(_)
+            | ManaRestriction::OnlyForFaceDownSpell
+            | ManaRestriction::OnlyForSpellProperty(_)
+            | ManaRestriction::OnlyForSpecialAction(_)
+            | ManaRestriction::Impossible
+            | ManaRestriction::ConvokePayment => true,
         }
     }
 }
@@ -1494,6 +1561,14 @@ pub struct ManaShape {
 }
 
 impl ManaShape {
+    /// CR 106.6 + CR 107.4b: Whether every spend restriction on this mana lets
+    /// it pay `component` of a cost. The caller still checks the payment context.
+    pub fn can_pay_component(&self, component: ManaCostComponent) -> bool {
+        self.restrictions
+            .iter()
+            .all(|restriction| restriction.allows_component(component))
+    }
+
     pub fn with_pip(self, pip_id: ManaPipId) -> ManaUnit {
         let ManaShape {
             color,
@@ -4310,6 +4385,67 @@ mod tests {
         let decoded: ManaUnit = serde_json::from_str(&unit_json).unwrap();
         assert_eq!(decoded, unit);
         assert!(unit_json.contains(r#""CannotCastSpellFromZone":"Hand""#));
+    }
+
+    /// CR 106.6 + CR 107.4b: only the generic component is refused; a
+    /// disjunction needs one branch to allow it, a list needs every entry to.
+    #[test]
+    fn cannot_pay_generic_refuses_only_the_generic_component() {
+        use ManaCostComponent::{Generic, Typed};
+        let typed_only = ManaRestriction::CannotPayGeneric;
+        assert!(typed_only.allows_component(Typed));
+        assert!(!typed_only.allows_component(Generic));
+        for other in [
+            ManaRestriction::OnlyForSpell,
+            ManaRestriction::OnlyForActivation,
+            ManaRestriction::CannotCastSpellFromZone(Zone::Hand),
+            ManaRestriction::OnlyForXCosts,
+            ManaRestriction::ConvokePayment,
+        ] {
+            assert!(other.allows_component(Typed), "{other:?}");
+            assert!(other.allows_component(Generic), "{other:?}");
+        }
+        assert!(ManaRestriction::OnlyForAny(vec![
+            ManaRestriction::CannotPayGeneric,
+            ManaRestriction::OnlyForSpell,
+        ])
+        .allows_component(Generic));
+        assert!(
+            !ManaRestriction::OnlyForAny(vec![ManaRestriction::CannotPayGeneric])
+                .allows_component(Generic)
+        );
+        let conjunction = [
+            ManaRestriction::CannotPayGeneric,
+            ManaRestriction::OnlyForSpell,
+        ];
+        assert!(!conjunction.iter().all(|r| r.allows_component(Generic)));
+        assert!(conjunction.iter().all(|r| r.allows_component(Typed)));
+    }
+
+    /// CR 106.6: the restriction names a cost component, so it permits every
+    /// kind of payment.
+    #[test]
+    fn cannot_pay_generic_allows_every_payment_context() {
+        let restriction = ManaRestriction::CannotPayGeneric;
+        let types = vec!["Artifact".to_string()];
+        let meta = SpellMeta::default();
+        for ctx in [
+            PaymentContext::Spell(&meta),
+            PaymentContext::Activation {
+                source_types: &types,
+                source_subtypes: &[],
+                ability_tag: None,
+                mana_color_constraint: ActivationManaColorConstraint::default(),
+                granted_mana_spending: None,
+            },
+            PaymentContext::Effect,
+            PaymentContext::SpecialAction {
+                action: SpecialAction::UnlockDoor,
+                cost_x: CostXSymbol::Absent,
+            },
+        ] {
+            assert!(restriction.allows(&ctx), "{ctx:?}");
+        }
     }
 
     #[test]

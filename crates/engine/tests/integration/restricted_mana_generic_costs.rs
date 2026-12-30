@@ -1,0 +1,982 @@
+//! "This mana can't be spent to pay generic mana costs." (Jegantha, the
+//! Wellspring; The Rebellious Intelligence).
+//!
+//! CR 106.6: mana can carry a restriction on how it may be spent. This one names
+//! a kind of mana symbol rather than a payment, so it applies to every cost the
+//! mana meets: spells, abilities, special actions and resolution payments alike.
+//! CR 107.4b: a numeric symbol, and {X}, are generic mana. CR 107.4e gives a
+//! {2/W} symbol a generic half and CR 107.4h makes {S} a kind of generic mana.
+//!
+//! Every row plays printed cards from the shared card database and produces the
+//! restricted mana by activating the printed ability.
+
+use std::collections::VecDeque;
+
+use engine::game::casting::{can_activate_ability_now, can_cast_object_now};
+use engine::game::companion::can_activate_companion;
+use engine::game::deck_loading::DeckEntry;
+use engine::game::derived_views::derive_views;
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{is_mana_ability, AbilityKind, TargetRef};
+use engine::types::actions::GameAction;
+use engine::types::counter::parse_counter_type;
+use engine::types::display_only::DisplayOnly;
+use engine::types::game_state::{CastPaymentMode, ShardChoice, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{
+    ManaCost, ManaPipId, ManaRestriction, ManaSupertype, ManaType, ManaUnit,
+};
+use engine::types::phase::Phase;
+use engine::types::player::{CompanionInfo, PlayerId};
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+use ManaType::{Black, Blue, Colorless, Green, Red, White};
+
+const B: Zone = Zone::Battlefield;
+const H: Zone = Zone::Hand;
+const JEGANTHA: &str = "Jegantha, the Wellspring";
+const INTELLIGENCE: &str = "The Rebellious Intelligence";
+
+struct Table {
+    r: GameRunner,
+    ids: Vec<(PlayerId, &'static str, ObjectId)>,
+}
+
+/// A main-phase table of real cards. Permanents are untapped and have been under
+/// their controller's control since an earlier turn.
+fn table(cards: &[(&'static str, Zone)]) -> Table {
+    let cards: Vec<_> = cards.iter().map(|(n, z)| (P0, *n, *z)).collect();
+    table_for(Phase::PreCombatMain, &cards)
+}
+
+fn table_for(phase: Phase, cards: &[(PlayerId, &'static str, Zone)]) -> Table {
+    let db = shared_card_db().expect("card db");
+    let mut s = GameScenario::new();
+    s.at_phase(phase);
+    let ids: Vec<_> = cards
+        .iter()
+        .map(|(p, name, zone)| (*p, *name, s.add_real_card(*p, name, *zone, db)))
+        .collect();
+    for player in [P0, P1] {
+        for _ in 0..5 {
+            s.add_real_card(player, "Wastes", Zone::Library, db);
+        }
+    }
+    let mut r = s.build();
+    for (_, name, id) in &ids {
+        let object = r.state_mut().objects.get_mut(id).unwrap();
+        object.tapped = false;
+        // CR 107.3g: {X} is 0 while Walking Ballista enters any way but by its
+        // cost, so it needs a counter to be on the battlefield at all.
+        if *name == "Walking Ballista" {
+            object
+                .counters_mut(Reader::Outside)
+                .insert(parse_counter_type("P1P1"), 1);
+        }
+    }
+    engine::game::layers::flush_layers(r.state_mut());
+    Table { r, ids }
+}
+
+impl Table {
+    fn id(&self, name: &str) -> ObjectId {
+        self.nth(name, 0)
+    }
+
+    fn nth(&self, name: &str, n: usize) -> ObjectId {
+        self.ids
+            .iter()
+            .filter(|(_, card, _)| *card == name)
+            .nth(n)
+            .unwrap_or_else(|| panic!("no {name} #{n}"))
+            .2
+    }
+
+    fn zone(&self, name: &str) -> Zone {
+        self.r.state().objects[&self.id(name)].zone
+    }
+
+    fn tapped(&self, name: &str) -> bool {
+        self.r.state().objects[&self.id(name)].tapped
+    }
+
+    fn act(&mut self, action: GameAction) {
+        self.try_act(action.clone())
+            .unwrap_or_else(|e| panic!("{action:?}: {e}"));
+    }
+
+    fn try_act(&mut self, action: GameAction) -> Result<(), String> {
+        self.r.act(action).map(|_| ()).map_err(|e| format!("{e:?}"))
+    }
+
+    fn units(&self, player: PlayerId) -> Vec<ManaUnit> {
+        self.r.state().players[player.0 as usize]
+            .mana_pool
+            .units()
+            .collect()
+    }
+
+    /// The colors of `player`'s mana that can't pay generic costs, then of the rest.
+    fn pool_of(&self, player: PlayerId) -> (Vec<ManaType>, Vec<ManaType>) {
+        let (typed, free): (Vec<_>, Vec<_>) = self
+            .units(player)
+            .into_iter()
+            .partition(|u| u.restrictions[..] == [ManaRestriction::CannotPayGeneric]);
+        let colors = |units: Vec<ManaUnit>| {
+            let mut colors: Vec<_> = units.iter().map(|u| u.color).collect();
+            colors.sort_by_key(|c| {
+                [White, Blue, Black, Red, Green, Colorless]
+                    .iter()
+                    .position(|x| x == c)
+            });
+            colors
+        };
+        assert!(free.iter().all(|u| u.restrictions.is_empty()));
+        (colors(typed), colors(free))
+    }
+
+    fn pool(&self) -> (Vec<ManaType>, Vec<ManaType>) {
+        self.pool_of(P0)
+    }
+
+    /// The pool unit of `color` that is (or isn't) barred from generic costs.
+    fn pip(&self, color: ManaType, typed_only: bool) -> ManaPipId {
+        self.units(P0)
+            .iter()
+            .find(|u| u.color == color && u.restrictions.is_empty() != typed_only)
+            .expect("pool unit")
+            .pip_id
+    }
+
+    /// Mana a named land already produced.
+    fn float(&mut self, land: &'static str, count: usize) {
+        self.float_for(P0, land, count);
+    }
+
+    fn float_for(&mut self, player: PlayerId, land: &'static str, count: usize) {
+        let color = match land {
+            "Plains" => White,
+            "Island" => Blue,
+            "Swamp" => Black,
+            "Mountain" => Red,
+            "Forest" => Green,
+            other => panic!("{other} is not a basic land"),
+        };
+        for _ in 0..count {
+            let _ = self
+                .r
+                .state_mut()
+                .add_mana_to_pool(player, ManaUnit::new(color, ObjectId(0), false, vec![]));
+        }
+    }
+
+    /// Keep only the restricted mana of these colors, as if the rest were spent.
+    fn keep_typed(&mut self, colors: &[ManaType]) {
+        self.r.state_mut().players[0]
+            .mana_pool
+            .retain_shapes(|s| s.restrictions.is_empty() || colors.contains(&s.color));
+    }
+
+    /// Activate a printed five-color ability, and check that the mana it adds is
+    /// the restricted mana this file is about.
+    fn tap(&mut self, name: &str) {
+        let id = self.id(name);
+        let player = self.r.state().objects[&id].controller;
+        let before = self.pool_of(player).0.len();
+        let ability_index = self.r.state().objects[&id]
+            .abilities
+            .iter()
+            .position(is_mana_ability)
+            .expect("printed mana ability");
+        self.act(GameAction::ActivateAbility {
+            source_id: id,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        });
+        assert_eq!(
+            self.pool_of(player).0.len(),
+            before + 5,
+            "{name}'s mana must carry the generic-cost restriction"
+        );
+    }
+
+    /// The activated ability whose printed text starts with `cost`.
+    fn ability(&self, name: &str, cost: &str) -> usize {
+        self.r.state().objects[&self.id(name)]
+            .abilities
+            .iter()
+            .position(|a| {
+                a.kind == AbilityKind::Activated
+                    && a.description
+                        .as_deref()
+                        .is_some_and(|d| d.starts_with(cost))
+            })
+            .unwrap_or_else(|| panic!("{name} has no {cost} ability"))
+    }
+
+    fn can_activate(&self, name: &str, index: usize) -> bool {
+        can_activate_ability_now(self.r.state(), P0, self.id(name), index)
+    }
+
+    fn try_activate(
+        &mut self,
+        name: &str,
+        index: usize,
+        targets: &[ObjectId],
+    ) -> Result<(), String> {
+        self.try_act(GameAction::ActivateAbility {
+            source_id: self.id(name),
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })?;
+        let targets: Vec<_> = targets.iter().map(|t| TargetRef::Object(*t)).collect();
+        self.announce(None, &targets)
+    }
+
+    /// The ability is neither offered nor accepted, and trying costs nothing.
+    fn assert_activation_refused(&mut self, name: &str, index: usize, targets: &[ObjectId]) {
+        assert!(
+            !self.can_activate(name, index),
+            "{name} must not be offered"
+        );
+        let pool = self.pool();
+        assert!(self.try_activate(name, index, targets).is_err());
+        assert_eq!(self.pool(), pool);
+    }
+
+    fn can_cast(&self, name: &str) -> bool {
+        can_cast_object_now(self.r.state(), P0, self.id(name))
+    }
+
+    fn try_cast(
+        &mut self,
+        name: &str,
+        payment_mode: CastPaymentMode,
+        x: Option<u32>,
+        targets: &[TargetRef],
+    ) -> Result<(), String> {
+        let object_id = self.id(name);
+        let card_id = self.r.state().objects[&object_id].card_id;
+        self.try_act(GameAction::CastSpell {
+            object_id,
+            card_id,
+            targets: vec![],
+            payment_mode,
+        })?;
+        self.announce(x, targets)
+    }
+
+    /// Answer the announcement's {X} and targets, in order; stop at the first
+    /// other prompt.
+    fn announce(&mut self, x: Option<u32>, targets: &[TargetRef]) -> Result<(), String> {
+        let mut targets: VecDeque<_> = targets.iter().cloned().collect();
+        for _ in 0..16 {
+            let action = match (&self.r.state().waiting_for, x) {
+                (WaitingFor::ChooseXValue { .. }, Some(value)) => GameAction::ChooseX { value },
+                (WaitingFor::TargetSelection { .. }, _) => GameAction::ChooseTarget {
+                    target: targets.pop_front(),
+                },
+                _ => return Ok(()),
+            };
+            self.try_act(action)?;
+        }
+        panic!(
+            "announcement did not finish: {:?}",
+            self.r.state().waiting_for
+        )
+    }
+
+    /// Cast with automatic payment and leave the spell on the stack.
+    fn cast(&mut self, name: &str, targets: &[TargetRef]) {
+        assert!(self.can_cast(name), "{name} must be offered");
+        self.try_cast(name, CastPaymentMode::Auto, None, targets)
+            .unwrap_or_else(|e| panic!("cast {name}: {e}"));
+        self.assert_cast(name);
+    }
+
+    fn assert_cast(&self, name: &str) {
+        assert!(
+            matches!(self.r.state().waiting_for, WaitingFor::Priority { .. }),
+            "{name}'s payment must be complete, got {:?}",
+            self.r.state().waiting_for
+        );
+        assert_eq!(self.zone(name), Zone::Stack);
+    }
+
+    /// The spell is neither offered nor accepted, and trying costs nothing.
+    fn assert_cast_refused(&mut self, name: &str) {
+        assert!(!self.can_cast(name), "{name} must not be offered");
+        let pool = self.pool();
+        let result = self.try_cast(name, CastPaymentMode::Auto, None, &[]);
+        assert!(result.is_err(), "{name}: {:?}", self.r.state().waiting_for);
+        assert_eq!(self.zone(name), H);
+        assert_eq!(self.pool(), pool);
+    }
+
+    fn resolve_stack(&mut self) {
+        self.r.advance_until_stack_empty();
+    }
+
+    /// The largest {X} the announcement offers.
+    fn max_x(&mut self, name: &str) -> u32 {
+        self.try_cast(name, CastPaymentMode::Auto, None, &[TargetRef::Player(P1)])
+            .unwrap_or_else(|e| panic!("announce {name}: {e}"));
+        match &self.r.state().waiting_for {
+            WaitingFor::ChooseXValue { max, .. } => *max,
+            other => panic!("{name} must ask for X, got {other:?}"),
+        }
+    }
+
+    fn cast_manual(&mut self, name: &str, targets: &[TargetRef]) {
+        self.try_cast(name, CastPaymentMode::Manual, None, targets)
+            .unwrap_or_else(|e| panic!("cast {name}: {e}"));
+        assert!(
+            matches!(self.r.state().waiting_for, WaitingFor::ManaPayment { .. }),
+            "{name}: {:?}",
+            self.r.state().waiting_for
+        );
+    }
+
+    fn pin(&mut self, color: ManaType, typed_only: bool) {
+        let pip_id = self.pip(color, typed_only);
+        self.act(GameAction::SpendPoolMana { pip_id });
+    }
+
+    fn remaining(&self) -> Option<ManaCost> {
+        derive_views(self.r.state(), Some(P0)).pending_payment_remaining
+    }
+}
+
+/// CR 107.4b: {2} is generic, so a card with a numeric symbol needs other mana.
+/// The five colored units still pay any colored cost.
+#[test]
+fn colored_symbols_are_paid_and_a_spells_generic_mana_is_not() {
+    let mut t = table(&[(JEGANTHA, B), ("Alms Beast", H)]);
+    t.assert_cast_refused("Alms Beast");
+    t.tap(JEGANTHA);
+    t.assert_cast_refused("Alms Beast");
+
+    let mut t = table(&[(JEGANTHA, B), ("Mantis Rider", H)]);
+    t.cast("Mantis Rider", &[]);
+    assert_eq!(t.pool(), (vec![Black, Green], vec![]));
+
+    let mut t = table(&[(JEGANTHA, B), ("Maelstrom Nexus", H)]);
+    t.cast("Maelstrom Nexus", &[]);
+    assert_eq!(t.pool(), (vec![], vec![]));
+}
+
+/// CR 601.2h: the Forest pays {1} because Jegantha's {G} can only pay {G},
+/// whichever mana entered the pool first.
+#[test]
+fn unrestricted_mana_is_kept_for_the_generic_part() {
+    for jegantha_first in [true, false] {
+        let mut t = table(&[(JEGANTHA, B), ("Rampant Growth", H)]);
+        if jegantha_first {
+            t.tap(JEGANTHA);
+            t.float("Forest", 1);
+        } else {
+            t.float("Forest", 1);
+            t.tap(JEGANTHA);
+        }
+        t.cast("Rampant Growth", &[]);
+        assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
+    }
+
+    let mut t = table(&[(JEGANTHA, B), ("Forest", B), ("Rampant Growth", H)]);
+    t.cast("Rampant Growth", &[]);
+    assert!(t.tapped("Forest"));
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
+}
+
+/// CR 107.4e: {2/W} is paid with {W} or with two generic mana, and only the
+/// first is open to this mana.
+#[test]
+fn two_generic_hybrid_symbols_take_only_their_colored_half() {
+    let mut t = table(&[(JEGANTHA, B), ("Spectral Procession", H)]);
+    t.tap(JEGANTHA);
+    t.float("Plains", 1);
+    t.assert_cast_refused("Spectral Procession");
+
+    t.float("Plains", 1);
+    t.cast("Spectral Procession", &[]);
+    assert_eq!(t.pool(), (vec![Blue, Black, Red, Green], vec![]));
+}
+
+/// CR 107.3 + CR 107.4b: {X} is generic mana.
+#[test]
+fn x_is_generic_mana() {
+    let mut t = table(&[(JEGANTHA, B), ("Blaze", H)]);
+    assert_eq!(t.max_x("Blaze"), 0);
+
+    let mut t = table(&[
+        (JEGANTHA, B),
+        ("Mountain", B),
+        ("Mountain", B),
+        ("Blaze", H),
+    ]);
+    assert_eq!(t.max_x("Blaze"), 2);
+    t.act(GameAction::ChooseX { value: 2 });
+    t.announce(None, &[TargetRef::Player(P1)]).unwrap();
+    t.assert_cast("Blaze");
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Green], vec![]));
+    t.resolve_stack();
+    assert_eq!(t.r.state().players[1].life, 18);
+}
+
+/// CR 602.2b: an activation cost is paid by the same rules as a spell's.
+#[test]
+fn activation_costs_follow_the_same_split() {
+    let mut t = table(&[(JEGANTHA, B), ("Walking Ballista", B), ("Shivan Dragon", B)]);
+    let ballista = t.ability("Walking Ballista", "{4}");
+    let dragon = t.ability("Shivan Dragon", "{R}");
+    t.tap(JEGANTHA);
+    t.assert_activation_refused("Walking Ballista", ballista, &[]);
+    assert!(t.can_activate("Shivan Dragon", dragon));
+    t.try_activate("Shivan Dragon", dragon, &[]).unwrap();
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Green], vec![]));
+}
+
+/// CR 107.4h: {S} is generic mana from a snow source, so a snow Jegantha
+/// doesn't pay it either.
+#[test]
+fn snow_symbols_are_generic_mana() {
+    for (land, pays) in [("Mountain", false), ("Snow-Covered Mountain", true)] {
+        let mut t = table(&[
+            (JEGANTHA, B),
+            ("Rimefeather Owl", B),
+            ("Mountain", B),
+            (land, B),
+        ]);
+        let jegantha = t.id(JEGANTHA);
+        t.r.state_mut()
+            .objects
+            .get_mut(&jegantha)
+            .unwrap()
+            .counters_mut(Reader::Outside)
+            .insert(parse_counter_type("ice"), 1);
+        t.r.state_mut().layers_dirty.mark_full();
+        engine::game::layers::flush_layers(t.r.state_mut());
+        t.tap(JEGANTHA);
+        assert!(
+            t.units(P0)
+                .iter()
+                .all(|u| u.supertype == Some(ManaSupertype::Snow)),
+            "snow source"
+        );
+        let owl = t.ability("Rimefeather Owl", "{1}{S}");
+        if pays {
+            assert!(t.can_activate("Rimefeather Owl", owl));
+            t.try_activate("Rimefeather Owl", owl, &[jegantha]).unwrap();
+            assert_eq!(t.pool().0.len(), 5);
+            assert!((0..2).all(|n| {
+                let land = if n == 0 { "Mountain" } else { land };
+                t.tapped(land)
+            }));
+        } else {
+            t.assert_activation_refused("Rimefeather Owl", owl, &[jegantha]);
+        }
+    }
+}
+
+/// CR 118.12a: "unless its controller pays {3}" asks for generic mana during
+/// resolution, outside any cast or activation.
+#[test]
+fn resolution_payments_follow_the_same_split() {
+    for mountains in [0, 3] {
+        let mut t = table_for(
+            Phase::PreCombatMain,
+            &[
+                (P0, JEGANTHA, B),
+                (P0, "Rampant Growth", H),
+                (P1, "Mana Leak", H),
+            ],
+        );
+        t.float("Forest", 2);
+        t.cast("Rampant Growth", &[]);
+        t.float_for(P1, "Island", 2);
+        t.act(GameAction::PassPriority);
+        let growth = t.id("Rampant Growth");
+        let leak = [TargetRef::Object(growth)];
+        t.try_cast("Mana Leak", CastPaymentMode::Auto, None, &leak)
+            .unwrap();
+        t.assert_cast("Mana Leak");
+        t.act(GameAction::PassPriority);
+        t.act(GameAction::PassPriority);
+        assert!(matches!(
+            t.r.state().waiting_for,
+            WaitingFor::UnlessPayment { player: P0, .. }
+        ));
+        t.tap(JEGANTHA);
+        t.float("Mountain", mountains);
+        let paid = t.try_act(GameAction::PayUnlessCost { pay: true });
+        assert_eq!(t.pool().0.len(), 5, "Jegantha's mana pays none of {{3}}");
+        if mountains == 0 {
+            if paid.is_err() {
+                t.act(GameAction::PayUnlessCost { pay: false });
+            }
+            assert_eq!(t.zone("Rampant Growth"), Zone::Graveyard);
+            assert!(t.r.state().stack.is_empty());
+        } else {
+            paid.unwrap();
+            assert!(t.pool().1.is_empty());
+            assert_eq!(t.zone("Rampant Growth"), Zone::Stack);
+        }
+    }
+}
+
+/// CR 116.2g + CR 702.139a: putting a companion into hand costs {3}.
+#[test]
+fn special_actions_follow_the_same_split() {
+    let mut t = table(&[(JEGANTHA, B)]);
+    let face = shared_card_db()
+        .unwrap()
+        .get_face_by_name("Lurrus of the Dream-Den")
+        .unwrap()
+        .clone();
+    t.r.state_mut().players[0].companion = Some(CompanionInfo {
+        card: DeckEntry {
+            card: face,
+            count: 1,
+        },
+        used: false,
+        printing: DisplayOnly::default(),
+    });
+    assert!(!can_activate_companion(t.r.state(), P0));
+    t.tap(JEGANTHA);
+    assert!(!can_activate_companion(t.r.state(), P0));
+    assert!(t.try_act(GameAction::CompanionToHand).is_err());
+    assert_eq!(t.pool().0.len(), 5);
+
+    t.float("Mountain", 3);
+    assert!(can_activate_companion(t.r.state(), P0));
+    t.act(GameAction::CompanionToHand);
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Red, Green], vec![]));
+}
+
+/// CR 118.3a: a player picks which mana to spend, but only for a symbol that
+/// mana can pay.
+#[test]
+fn pins_accept_only_symbols_the_mana_can_pay() {
+    let mut t = table(&[(JEGANTHA, B), ("Alms Beast", H)]);
+    t.tap(JEGANTHA);
+    t.float("Mountain", 2);
+    t.cast_manual("Alms Beast", &[]);
+    let blue = t.pip(Blue, true);
+    assert!(t
+        .try_act(GameAction::SpendPoolMana { pip_id: blue })
+        .is_err());
+    t.pin(White, true);
+    t.act(GameAction::PassPriority);
+    t.assert_cast("Alms Beast");
+    assert_eq!(t.pool(), (vec![Blue, Red, Green], vec![]));
+
+    // The pinned Forest pays {1}; Jegantha's {G} pays {G}.
+    let mut t = table(&[(JEGANTHA, B), ("Rampant Growth", H)]);
+    t.tap(JEGANTHA);
+    t.float("Forest", 1);
+    t.cast_manual("Rampant Growth", &[]);
+    t.pin(Green, false);
+    t.act(GameAction::PassPriority);
+    t.assert_cast("Rampant Growth");
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
+}
+
+/// CR 609.4b: spending mana as though it were any color changes which colored
+/// symbols it pays. It doesn't lift a restriction on the mana.
+#[test]
+fn any_color_permission_does_not_open_generic_costs() {
+    let mut t = table(&[(JEGANTHA, B), ("Chromatic Orrery", B), ("Alms Beast", H)]);
+    let orrery = t.id("Chromatic Orrery");
+    t.r.state_mut().objects.get_mut(&orrery).unwrap().tapped = true;
+    t.assert_cast_refused("Alms Beast");
+
+    let mut t = table(&[
+        ("Plains", B),
+        (JEGANTHA, B),
+        ("Plains", B),
+        ("Plains", B),
+        ("Plains", B),
+        ("Chromatic Orrery", B),
+        ("Shivan Dragon", H),
+    ]);
+    let orrery = t.id("Chromatic Orrery");
+    t.r.state_mut().objects.get_mut(&orrery).unwrap().tapped = true;
+    t.cast("Shivan Dragon", &[]);
+    let (typed, free) = t.pool();
+    assert_eq!((typed.len(), free.len()), (3, 0));
+}
+
+/// CR 107.4f: with the Swamp needed for {1}, only Jegantha's {B} is left for a
+/// Phyrexian symbol, and life pays the other.
+#[test]
+fn phyrexian_symbols_leave_unrestricted_mana_for_the_generic_part() {
+    let mut t = table(&[(JEGANTHA, B), ("Shivan Dragon", B), ("Dismember", H)]);
+    t.tap(JEGANTHA);
+    t.float("Swamp", 1);
+    let dragon = TargetRef::Object(t.id("Shivan Dragon"));
+    assert!(t.can_cast("Dismember"));
+    t.try_cast("Dismember", CastPaymentMode::Auto, None, &[dragon])
+        .unwrap();
+    assert!(
+        matches!(&t.r.state().waiting_for, WaitingFor::PhyrexianPayment { shards, .. } if shards.len() == 2),
+        "{:?}",
+        t.r.state().waiting_for
+    );
+    t.act(GameAction::SubmitPhyrexianChoices {
+        choices: vec![ShardChoice::PayMana, ShardChoice::PayLife],
+    });
+    t.assert_cast("Dismember");
+    assert_eq!(t.pool(), (vec![White, Blue, Red, Green], vec![]));
+    assert_eq!(t.r.state().players[0].life, 18);
+}
+
+/// CR 601.2g: automatic payment counts a source's leftover mana toward generic
+/// costs only when that mana can pay them.
+#[test]
+fn automatic_payment_counts_only_mana_that_can_pay_generic() {
+    let mut t = table(&[(JEGANTHA, B), (INTELLIGENCE, B), ("Shivan Dragon", H)]);
+    t.assert_cast_refused("Shivan Dragon");
+
+    for sources in [[JEGANTHA, "Timeless Lotus"], ["Timeless Lotus", JEGANTHA]] {
+        let mut t = table(&[(sources[0], B), (sources[1], B), ("Shivan Dragon", H)]);
+        t.cast("Shivan Dragon", &[]);
+        assert_eq!(t.pool(), (vec![White, Blue, Black, Green], vec![]));
+    }
+}
+
+/// CR 605.3a: a mana ability's own mana cost is a cost like any other.
+#[test]
+fn mana_ability_sub_costs_follow_the_same_split() {
+    let mut t = table(&[(JEGANTHA, B), ("Prophetic Prism", B)]);
+    let prism = t.ability("Prophetic Prism", "{1}");
+    t.tap(JEGANTHA);
+    t.assert_activation_refused("Prophetic Prism", prism, &[]);
+
+    t.float("Mountain", 1);
+    assert!(t.can_activate("Prophetic Prism", prism));
+    t.try_activate("Prophetic Prism", prism, &[]).unwrap();
+    assert!(t.tapped("Prophetic Prism"));
+    assert_eq!(t.pool().0.len(), 5);
+}
+
+/// Jegantha ruling (Horizon Stone): mana whose color changes keeps its
+/// restriction (CR 106.6).
+#[test]
+fn recolored_mana_keeps_the_restriction() {
+    let mut t = table_for(
+        Phase::Upkeep,
+        &[
+            (P0, JEGANTHA, B),
+            (P0, "Horizon Stone", B),
+            (P0, "Walking Ballista", B),
+            (P0, "Thought-Knot Seer", H),
+        ],
+    );
+    t.tap(JEGANTHA);
+    t.r.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(t.r.state().phase, Phase::PreCombatMain);
+    assert_eq!(t.r.state().waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(t.pool(), (vec![Colorless; 5], vec![]));
+    let ballista = t.ability("Walking Ballista", "{4}");
+    t.assert_activation_refused("Walking Ballista", ballista, &[]);
+
+    t.float("Mountain", 3);
+    t.cast("Thought-Knot Seer", &[]);
+    assert_eq!(t.pool(), (vec![Colorless; 4], vec![]));
+}
+
+/// CR 107.3a + CR 702.51a / CR 702.126a: the {X} maximum counts what each
+/// source can really add, beside permanents that can also be tapped for the cost.
+#[test]
+fn x_maximum_with_convoke_and_improvise() {
+    let mut t = table(&[
+        (JEGANTHA, B),
+        ("Forest", B),
+        ("Forest", B),
+        ("Forest", B),
+        ("Forest", B),
+        ("Chord of Calling", H),
+    ]);
+    assert_eq!(t.max_x("Chord of Calling"), 2);
+
+    let mut t = table(&[
+        ("Inspiring Statuary", B),
+        (JEGANTHA, B),
+        (INTELLIGENCE, B),
+        ("Villainous Wealth", H),
+    ]);
+    assert_eq!(t.max_x("Villainous Wealth"), 2);
+    t.act(GameAction::ChooseX { value: 2 });
+    t.announce(None, &[TargetRef::Player(P1)]).unwrap();
+    assert!(
+        matches!(t.r.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "{:?}",
+        t.r.state().waiting_for
+    );
+    t.tap(JEGANTHA);
+    for artifact in ["Inspiring Statuary", INTELLIGENCE] {
+        t.act(GameAction::TapForConvoke {
+            object_id: t.id(artifact),
+            mana_type: Colorless,
+        });
+    }
+    t.act(GameAction::PassPriority);
+    t.assert_cast("Villainous Wealth");
+    assert_eq!(t.pool(), (vec![White, Red], vec![]));
+}
+
+/// CR 609.4b: under an any-color permission two of Jegantha's units pay {R}{R}
+/// and the Mountains pay {X}{X}{X}.
+#[test]
+fn x_maximum_under_an_any_color_permission() {
+    let mut t = table(&[
+        ("Chromatic Orrery", B),
+        (JEGANTHA, B),
+        ("Mountain", B),
+        ("Mountain", B),
+        ("Mountain", B),
+        ("Crackle with Power", H),
+    ]);
+    let orrery = t.id("Chromatic Orrery");
+    t.r.state_mut().objects.get_mut(&orrery).unwrap().tapped = true;
+    assert_eq!(t.max_x("Crackle with Power"), 1);
+    t.act(GameAction::ChooseX { value: 1 });
+    t.announce(None, &[TargetRef::Player(P1)]).unwrap();
+    t.assert_cast("Crackle with Power");
+    t.resolve_stack();
+    assert_eq!(t.r.state().players[1].life, 15);
+}
+
+/// CR 609.4b: Quicksilver Elemental lets blue mana alone pay any color, so
+/// which unit pays which symbol decides whether the cost can be paid.
+#[test]
+fn a_blue_only_permission_is_searched_for_a_complete_payment() {
+    let acquire = |donor: &'static str, cost: &str| {
+        let mut t = table_for(
+            Phase::BeginCombat,
+            &[
+                (P0, JEGANTHA, B),
+                (P0, "Quicksilver Elemental", B),
+                (P0, donor, B),
+            ],
+        );
+        t.float("Island", 1);
+        let copy = t.ability("Quicksilver Elemental", "{U}");
+        let donor = t.id(donor);
+        t.try_activate("Quicksilver Elemental", copy, &[donor])
+            .unwrap();
+        t.resolve_stack();
+        assert_eq!(t.r.state().phase, Phase::BeginCombat);
+        assert_eq!(t.pool(), (vec![], vec![]));
+        let index = t.ability("Quicksilver Elemental", cost);
+        (t, index)
+    };
+
+    let (mut t, index) = acquire("Heron of Hope", "{1}{W}");
+    t.tap(JEGANTHA);
+    t.keep_typed(&[Blue, Black]);
+    t.assert_activation_refused("Quicksilver Elemental", index, &[]);
+
+    let (mut t, index) = acquire("Heron of Hope", "{1}{W}");
+    t.tap(JEGANTHA);
+    t.keep_typed(&[Blue]);
+    t.float("Plains", 1);
+    assert!(t.can_activate("Quicksilver Elemental", index));
+    t.try_activate("Quicksilver Elemental", index, &[]).unwrap();
+    assert_eq!(t.pool(), (vec![], vec![]));
+
+    let (mut t, index) = acquire("Najeela, the Blade-Blossom", "{W}{U}{B}{R}{G}");
+    t.tap(JEGANTHA);
+    t.keep_typed(&[Blue, Black, Red, Green]);
+    t.float("Plains", 1);
+    assert!(t.can_activate("Quicksilver Elemental", index));
+    t.try_activate("Quicksilver Elemental", index, &[]).unwrap();
+    assert_eq!(t.pool(), (vec![], vec![]));
+}
+
+/// CR 702.132a: a helper pays only generic mana.
+#[test]
+fn assist_takes_only_mana_that_can_pay_generic() {
+    for mountains in [0, 1] {
+        let mut t = table_for(
+            Phase::PreCombatMain,
+            &[(P0, "Huddle Up", H), (P1, JEGANTHA, B)],
+        );
+        // P1 activates while holding priority, and P0's window is then restored.
+        let window = t.r.state().waiting_for.clone();
+        t.r.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+        t.r.state_mut().priority_player = P1;
+        t.tap(JEGANTHA);
+        t.r.state_mut().waiting_for = window;
+        t.r.state_mut().priority_player = P0;
+        t.float_for(P1, "Mountain", mountains);
+        t.float("Island", 1);
+        t.float("Mountain", 2 - mountains);
+        t.try_cast(
+            "Huddle Up",
+            CastPaymentMode::Auto,
+            None,
+            &[TargetRef::Player(P0), TargetRef::Player(P1)],
+        )
+        .unwrap();
+        if matches!(
+            t.r.state().waiting_for,
+            WaitingFor::AssistChoosePlayer { .. }
+        ) {
+            let chosen = t.try_act(GameAction::ChooseAssistPlayer { player: Some(P1) });
+            let committed =
+                chosen.and_then(|()| t.try_act(GameAction::CommitAssistPayment { generic: 1 }));
+            assert_eq!(committed.is_ok(), mountains == 1, "{committed:?}");
+        } else {
+            assert_eq!(mountains, 0, "a helper with a Mountain must be offered");
+        }
+        assert_eq!(t.pool_of(P1).0.len(), 5);
+        if mountains == 1 {
+            if matches!(t.r.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+                t.act(GameAction::PassPriority);
+            }
+            t.assert_cast("Huddle Up");
+            assert_eq!(
+                t.pool_of(P1),
+                (vec![White, Blue, Black, Red, Green], vec![])
+            );
+            assert_eq!(t.pool(), (vec![], vec![]));
+        }
+    }
+}
+
+/// "Spend only black and/or red mana on X" narrows {X} by color; the black and
+/// red mana that can't pay generic costs stays out of it too.
+#[test]
+fn a_color_restricted_x_still_skips_the_restricted_mana() {
+    let mut t = table(&[(JEGANTHA, B), (INTELLIGENCE, B), ("Soul Burn", H)]);
+    t.tap(JEGANTHA);
+    t.tap(INTELLIGENCE);
+    t.float("Mountain", 3);
+    let target = [TargetRef::Player(P1)];
+    t.try_cast("Soul Burn", CastPaymentMode::Auto, Some(1), &target)
+        .unwrap();
+    t.assert_cast("Soul Burn");
+    assert_eq!(
+        t.pool(),
+        (
+            vec![White, White, Blue, Blue, Black, Red, Red, Green, Green],
+            vec![]
+        )
+    );
+}
+
+/// CR 601.2h: the unpaid remainder shown for a pinned selection is the smallest
+/// one those units leave, and a selection that covers the cost pays it.
+#[test]
+fn pinned_selection_previews_and_finalizes() {
+    let bullseye = |swamp: bool| {
+        let mut t = table(&[(JEGANTHA, B), ("Bullseye, Death Dealer", H)]);
+        t.tap(JEGANTHA);
+        t.float("Swamp", 2);
+        t.cast_manual("Bullseye, Death Dealer", &[]);
+        if swamp {
+            t.pin(Black, false);
+        }
+        t.pin(Red, true);
+        t.remaining()
+    };
+    assert_eq!(bullseye(true), Some(ManaCost::generic(1)));
+    assert_eq!(bullseye(false), Some(ManaCost::generic(2)));
+
+    let mut t = table(&[(JEGANTHA, B), ("Toluz, Clever Conductor", H)]);
+    t.tap(JEGANTHA);
+    t.float("Plains", 1);
+    t.cast_manual("Toluz, Clever Conductor", &[]);
+    t.pin(White, false);
+    t.pin(Blue, true);
+    t.pin(Black, true);
+    assert_eq!(t.remaining(), Some(ManaCost::NoCost));
+    t.act(GameAction::PassPriority);
+    t.assert_cast("Toluz, Clever Conductor");
+    assert_eq!(t.pool(), (vec![White, Red, Green], vec![]));
+
+    let mut t = table(&[(JEGANTHA, B), ("Manamorphose", H)]);
+    t.tap(JEGANTHA);
+    t.float("Mountain", 1);
+    t.cast_manual("Manamorphose", &[]);
+    t.pin(Red, false);
+    t.pin(Green, true);
+    assert_eq!(t.remaining(), Some(ManaCost::NoCost));
+    t.act(GameAction::PassPriority);
+    t.assert_cast("Manamorphose");
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
+}
+
+/// CR 605.4a: Kinnan's triggered mana ability adds its own mana, which "this
+/// mana" doesn't describe.
+#[test]
+fn mana_another_ability_adds_is_unrestricted() {
+    let mut t = table(&[(JEGANTHA, B), ("Rampant Growth", H)]);
+    t.assert_cast_refused("Rampant Growth");
+
+    let mut t = table(&[
+        (JEGANTHA, B),
+        ("Kinnan, Bonder Prodigy", B),
+        ("Rampant Growth", H),
+    ]);
+    t.cast("Rampant Growth", &[]);
+    assert!(t.tapped(JEGANTHA));
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
+}
+
+/// CR 601.2g: floating mana is held back for the generic part when an untapped
+/// source can add the colored part.
+#[test]
+fn floating_mana_waits_for_the_part_only_it_can_pay() {
+    let mut t = table(&[(JEGANTHA, B), (INTELLIGENCE, B), ("Rampant Growth", H)]);
+    t.tap(JEGANTHA);
+    t.assert_cast_refused("Rampant Growth");
+    assert!(!t.tapped(INTELLIGENCE));
+
+    let mut t = table(&[(JEGANTHA, B), ("Rampant Growth", H)]);
+    t.float("Forest", 1);
+    t.cast("Rampant Growth", &[]);
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
+
+    let mut t = table(&[(JEGANTHA, B), ("Inzerva, Master of Insights", H)]);
+    t.float("Island", 1);
+    t.cast("Inzerva, Master of Insights", &[]);
+    assert_eq!(t.pool(), (vec![White, Black, Green], vec![]));
+}
+
+/// CR 601.2g + CR 605.3a: the same division when a source has to be activated
+/// by hand during the payment.
+#[test]
+fn manual_sources_and_floating_mana_share_the_cost() {
+    let mut t = table(&[(JEGANTHA, B), ("Kozilek's Predator", H)]);
+    t.float("Forest", 1);
+    t.assert_cast_refused("Kozilek's Predator");
+
+    let mut t = table(&[
+        (JEGANTHA, B),
+        ("Ashnod's Altar", B),
+        ("Grizzly Bears", B),
+        ("Kozilek's Predator", H),
+    ]);
+    t.float("Forest", 1);
+    assert!(t.can_cast("Kozilek's Predator"));
+    t.cast_manual("Kozilek's Predator", &[]);
+    t.tap(JEGANTHA);
+    let altar = t.id("Ashnod's Altar");
+    t.act(GameAction::ActivateAbility {
+        source_id: altar,
+        ability_index: t.ability("Ashnod's Altar", "Sacrifice"),
+        payment_mode: CastPaymentMode::Auto,
+    });
+    t.act(GameAction::SelectCards {
+        cards: vec![t.id("Grizzly Bears")],
+    });
+    t.act(GameAction::PassPriority);
+    t.assert_cast("Kozilek's Predator");
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
+}

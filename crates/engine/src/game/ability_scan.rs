@@ -10950,6 +10950,7 @@ fn scan_mana_spend_restriction(restriction: &crate::types::ability::ManaSpendRes
         | ManaSpendRestriction::SpellOfSourceChosenColor
         | ManaSpendRestriction::SpellFromZone(_)
         | ManaSpendRestriction::CannotCastSpellFromZone(_)
+        | ManaSpendRestriction::CannotPayGeneric
         | ManaSpendRestriction::UnlockDoor
         | ManaSpendRestriction::FaceDownSpell
         | ManaSpendRestriction::TurnPermanentFaceUp => {}
@@ -10991,6 +10992,7 @@ fn scan_mana_restriction(restriction: &ManaRestriction) -> Axes<'static> {
         | ManaRestriction::OnlyForSpellColor(_)
         | ManaRestriction::OnlyForSpellFromZone(_)
         | ManaRestriction::CannotCastSpellFromZone(_)
+        | ManaRestriction::CannotPayGeneric
         | ManaRestriction::OnlyForFaceDownSpell
         | ManaRestriction::OnlyForSpellProperty(_)
         | ManaRestriction::OnlyForSpecialAction(_)

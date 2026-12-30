@@ -6488,6 +6488,7 @@ fn interaction_mana_restriction(restriction: &ManaRestriction) -> InteractionMan
                 zone: zone_code(*zone),
             }
         }
+        ManaRestriction::CannotPayGeneric => InteractionManaRestriction::CannotPayGeneric,
         ManaRestriction::OnlyForFaceDownSpell => InteractionManaRestriction::OnlyForFaceDownSpell,
         ManaRestriction::OnlyForSpellProperty(property) => {
             InteractionManaRestriction::OnlyForSpellProperty {
@@ -11028,6 +11029,7 @@ fn bound_outbound_mana_restriction(
         | InteractionManaRestriction::OnlyForActivation
         | InteractionManaRestriction::OnlyForXCosts
         | InteractionManaRestriction::OnlyForFaceDownSpell
+        | InteractionManaRestriction::CannotPayGeneric
         // CR 106.6: the payload is a fieldless enum, not a variable-length string.
         | InteractionManaRestriction::OnlyForSpellProperty { .. }
         | InteractionManaRestriction::Impossible
@@ -13859,7 +13861,7 @@ mod tests {
     }
 
     #[test]
-    fn cannot_cast_from_zone_projection_is_lossless() {
+    fn negative_mana_restriction_projections_are_lossless() {
         let projection =
             interaction_mana_restriction(&ManaRestriction::CannotCastSpellFromZone(Zone::Hand));
         assert_eq!(
@@ -13874,6 +13876,13 @@ mod tests {
                 "type": "cannotCastSpellFromZone",
                 "data": { "zone": "hand" }
             })
+        );
+
+        let projection = interaction_mana_restriction(&ManaRestriction::CannotPayGeneric);
+        assert_eq!(projection, InteractionManaRestriction::CannotPayGeneric);
+        assert_eq!(
+            serde_json::to_value(&projection).unwrap(),
+            serde_json::json!({ "type": "cannotPayGeneric" })
         );
     }
 

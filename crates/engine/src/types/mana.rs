@@ -412,6 +412,7 @@ fn cmp_mana_restriction(left: &ManaRestriction, right: &ManaRestriction) -> std:
             ManaRestriction::Impossible => 18,
             ManaRestriction::ConvokePayment => 19,
             ManaRestriction::OnlyForSpellProperty(_) => 20,
+            ManaRestriction::CannotPayGeneric => 21,
         }
     }
     rank(left).cmp(&rank(right)).then_with(|| match (left, right) {

@@ -36,8 +36,9 @@ use crate::types::game_state::{
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
 use crate::types::mana::{
-    ManaColor, ManaCost, ManaCostShard, ManaPip, ManaRestriction, ManaSourceOutput,
-    ManaSourceQuantity, ManaSourceSelection, ManaType, PaymentContext, TapsForManaSelection,
+    ManaColor, ManaCost, ManaCostComponent, ManaCostShard, ManaPip, ManaRestriction,
+    ManaSourceOutput, ManaSourceQuantity, ManaSourceSelection, ManaType, ManaUnit, PaymentContext,
+    TapsForManaSelection,
 };
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -3261,10 +3262,82 @@ pub(super) enum ManaCoverage {
     MayFallShort,
 }
 
+/// CR 106.6 + CR 107.4b: The most the mana this ability adds can pay.
+fn ability_mana_reach(
+    state: &GameState,
+    object_id: ObjectId,
+    ability: &AbilityDefinition,
+) -> ManaCostComponent {
+    payment_production_restrictions(ability).map_or(ManaCostComponent::Generic, |restrictions| {
+        ManaCostComponent::reach_of(&super::effects::mana::resolve_restrictions(
+            restrictions,
+            state,
+            object_id,
+        ))
+    })
+}
+
+/// CR 106.6 + CR 107.4b: The mana this permanent could add now that pays symbols
+/// but no generic cost, or nothing when it has no such ability. Only
+/// `ManaProduction::Fixed` output is known before the ability is activated.
+pub(crate) fn typed_only_mana(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    payment_context: Option<&PaymentContext<'_>>,
+) -> Vec<ManaUnit> {
+    let Some(obj) = state.objects.get(&object_id) else {
+        return Vec::new();
+    };
+    if obj.zone != Zone::Battlefield || obj.controller != controller {
+        return Vec::new();
+    }
+    obj.abilities
+        .iter()
+        .enumerate()
+        .filter(|(idx, ability)| {
+            is_payment_mana_ability(ability)
+                && ability_mana_reach(state, object_id, ability) == ManaCostComponent::Typed
+                && mana_ability_usable_for_payment(
+                    state,
+                    controller,
+                    object_id,
+                    *idx,
+                    ability,
+                    payment_context,
+                )
+        })
+        .find_map(|(_, ability)| {
+            let Effect::Mana {
+                produced: produced @ ManaProduction::Fixed { .. },
+                restrictions,
+                ..
+            } = &*ability.effect
+            else {
+                return None;
+            };
+            let resolved =
+                super::ability_utils::build_resolved_from_def(ability, object_id, controller);
+            let restrictions =
+                super::effects::mana::resolve_restrictions(restrictions, state, object_id);
+            let snow = source_is_snow(state, object_id);
+            Some(
+                super::effects::mana::resolve_mana_types_for_ability(produced, state, &resolved)
+                    .into_iter()
+                    .map(|mana_type| {
+                        ManaUnit::new(mana_type, object_id, snow, restrictions.clone())
+                    })
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
+}
+
 /// CR 107.3 + CR 601.2f: The mana capacity of one permanent, or one card in hand,
 /// toward the largest {X} the controller can announce (see [`CapacityUse::XCeiling`]): each
 /// mana ability they can activate now, by index, with the mana it nets. The X estimate
 /// counts one activation per source, so it uses one of these, never their sum.
+/// CR 107.4b: {X} is generic, so mana that can't pay generic costs counts for nothing.
 pub(crate) fn x_ceiling_mana_abilities(
     state: &GameState,
     object_id: ObjectId,
@@ -3279,6 +3352,7 @@ pub(crate) fn x_ceiling_mana_abilities(
         payment_context,
         CapacityUse::XCeiling,
         casting_spell,
+        ManaCostComponent::Generic,
     )
 }
 
@@ -3308,10 +3382,12 @@ pub(crate) fn feasible_mana_capacity_for_cast(
         payment_context,
         casting_spell,
         CapacityUse::Castability,
+        ManaCostComponent::Typed,
     )
 }
 
-/// [`feasible_mana_capacity_for_cast`] under the estimate `capacity_use` names.
+/// [`feasible_mana_capacity_for_cast`] under the estimate `capacity_use` names,
+/// counting only mana that can pay `component`.
 pub(crate) fn cast_mana_capacity(
     state: &GameState,
     object_id: ObjectId,
@@ -3319,6 +3395,7 @@ pub(crate) fn cast_mana_capacity(
     payment_context: Option<&PaymentContext<'_>>,
     casting_spell: Option<ObjectId>,
     capacity_use: CapacityUse,
+    component: ManaCostComponent,
 ) -> u32 {
     mana_capacity(
         state,
@@ -3327,6 +3404,7 @@ pub(crate) fn cast_mana_capacity(
         payment_context,
         capacity_use,
         casting_spell,
+        component,
     )
 }
 
@@ -3340,6 +3418,7 @@ fn mana_capacity(
     payment_context: Option<&PaymentContext<'_>>,
     capacity_use: CapacityUse,
     casting_spell: Option<ObjectId>,
+    component: ManaCostComponent,
 ) -> u32 {
     mana_ability_capacities(
         state,
@@ -3348,6 +3427,7 @@ fn mana_capacity(
         payment_context,
         capacity_use,
         casting_spell,
+        component,
     )
     .into_iter()
     .map(|(_, mana)| mana)
@@ -3356,7 +3436,8 @@ fn mana_capacity(
 }
 
 /// The mana abilities of one source that can be activated now and pay for this, by index,
-/// each with the mana it is good for under `capacity_use`.
+/// each with the mana it is good for under `capacity_use` toward `component`. CR 106.6 +
+/// CR 107.4b: an ability whose mana can't pay generic costs adds nothing toward them.
 fn mana_ability_capacities(
     state: &GameState,
     object_id: ObjectId,
@@ -3364,6 +3445,7 @@ fn mana_ability_capacities(
     payment_context: Option<&PaymentContext<'_>>,
     capacity_use: CapacityUse,
     casting_spell: Option<ObjectId>,
+    component: ManaCostComponent,
 ) -> Vec<(usize, u32)> {
     let Some(obj) = state.objects.get(&object_id) else {
         return Vec::new();
@@ -3401,7 +3483,11 @@ fn mana_ability_capacities(
                 capacity_use,
                 casting_spell,
             )?;
-            let mana = if capacity_use == CapacityUse::ReservedOffer {
+            let refused = component == ManaCostComponent::Generic
+                && ability_mana_reach(state, object_id, ability) == ManaCostComponent::Typed;
+            let mana = if refused {
+                0
+            } else if capacity_use == CapacityUse::ReservedOffer {
                 net.saturating_mul(payment_activations(state, object_id, controller, ability).times)
             } else {
                 net
@@ -4732,6 +4818,7 @@ pub(super) fn auto_tap_may_underuse_mana_ability(
         payment_context,
         CapacityUse::Castability,
         None,
+        ManaCostComponent::Typed,
     );
     let Some(&(_, this_adds)) = usable.iter().find(|(index, _)| *index == idx) else {
         return false;
@@ -4821,12 +4908,23 @@ impl ActivatableManaProfileKind {
 #[derive(Debug, Clone)]
 struct ActivatableManaProfile {
     object_id: ObjectId,
-    /// The object's planned mana capacity (`feasible_mana_capacity`), which
-    /// the generic-mana sum counts for it. A shard assignment that uses an
-    /// activation producing less than this is charged the difference.
+    /// The object's planned mana capacity toward generic costs
+    /// (`cast_mana_capacity`), which the generic-mana sum counts for it. A shard
+    /// assignment that uses an activation producing less than this is charged
+    /// the difference.
     capacity: u32,
+    /// CR 106.6 + CR 107.4b: `Typed` when the mana can't pay generic costs.
+    reach: ManaCostComponent,
     kind: ActivatableManaProfileKind,
 }
+
+/// One object's profiles: its planned capacity toward generic costs, and each
+/// kind of activation with what its mana can pay.
+type ObjectManaProfiles = (
+    ObjectId,
+    u32,
+    Vec<(ManaCostComponent, ActivatableManaProfileKind)>,
+);
 
 /// One way to spend an activation on colored shards.
 struct ProfileApplication {
@@ -5053,7 +5151,7 @@ fn activatable_mana_profiles_for_object(
     // that mana cover the spell as well. Plain tap sources remain here so they
     // can combine with a manual-choice mana ability during the same
     // cost-payment step. Such abilities still count toward the object's
-    // capacity (the same total `feasible_mana_capacity` reports).
+    // capacity (the same total `cast_mana_capacity` reports for a generic cost).
     let (profiled, capacity_only): (Vec<_>, Vec<_>) = obj
         .abilities
         .iter()
@@ -5065,7 +5163,7 @@ fn activatable_mana_profiles_for_object(
         });
 
     let mut capacity = 0;
-    let mut kinds: Vec<ActivatableManaProfileKind> = Vec::new();
+    let mut kinds: Vec<(ManaCostComponent, ActivatableManaProfileKind)> = Vec::new();
     for (idx, ability) in profiled {
         if !mana_ability_usable_for_payment(
             state,
@@ -5077,6 +5175,13 @@ fn activatable_mana_profiles_for_object(
         ) {
             continue;
         }
+        // CR 106.6 + CR 107.4b: mana that can't pay generic costs adds nothing to
+        // the capacity the generic portion is judged against.
+        let reach = ability_mana_reach(state, object_id, ability);
+        let generic_capacity = |net: u32| match reach {
+            ManaCostComponent::Generic => net,
+            ManaCostComponent::Typed => 0,
+        };
         let production = crate::types::ability::chosen_player_mana_production(ability);
         let Effect::Mana { .. } = &*production.unwrap_or(ability).effect else {
             // CR 605.3a + CR 107.1c: a reveal-then-mana ability's production
@@ -5096,7 +5201,7 @@ fn activatable_mana_profiles_for_object(
                     CapacityUse::Castability,
                     casting_spell,
                 ) {
-                    capacity = capacity.max(net);
+                    capacity = capacity.max(generic_capacity(net));
                 }
                 let repeated_type_bonus =
                     taps_for_mana_repeated_type_bonus(state, object_id, controller);
@@ -5122,8 +5227,8 @@ fn activatable_mana_profiles_for_object(
                                 profile_kind_allowed_for_context(kind, payment_context)
                             })
                         {
-                            if !kinds.contains(&kind) {
-                                kinds.push(kind);
+                            if !kinds.contains(&(reach, kind.clone())) {
+                                kinds.push((reach, kind));
                             }
                         }
                     }
@@ -5145,7 +5250,7 @@ fn activatable_mana_profiles_for_object(
                     CapacityUse::Castability,
                     casting_spell,
                 ) {
-                    capacity = capacity.max(net);
+                    capacity = capacity.max(generic_capacity(net));
                 }
                 let repeated_type_bonus =
                     taps_for_mana_repeated_type_bonus(state, object_id, controller);
@@ -5153,6 +5258,8 @@ fn activatable_mana_profiles_for_object(
                     kind.with_repeated_type_bonus(repeated_type_bonus)
                         .into_iter()
                         .filter_map(|kind| profile_kind_allowed_for_context(kind, payment_context))
+                        .map(|kind| (reach, kind))
+                        .collect::<Vec<_>>()
                 }));
             }
             continue;
@@ -5165,7 +5272,7 @@ fn activatable_mana_profiles_for_object(
             CapacityUse::Castability,
             casting_spell,
         ) {
-            capacity = capacity.max(net);
+            capacity = capacity.max(generic_capacity(net));
         }
         // Candidates whose yields match are one profile, since the shard
         // backtracker branches on every profile.
@@ -5187,7 +5294,7 @@ fn activatable_mana_profiles_for_object(
                 ability_kinds.push(kind);
             }
         }
-        kinds.extend(ability_kinds);
+        kinds.extend(ability_kinds.into_iter().map(|kind| (reach, kind)));
     }
     if kinds.is_empty() {
         return Vec::new();
@@ -5209,15 +5316,18 @@ fn activatable_mana_profiles_for_object(
                 CapacityUse::Castability,
                 casting_spell,
             ) {
-                capacity = capacity.max(net);
+                if ability_mana_reach(state, object_id, ability) == ManaCostComponent::Generic {
+                    capacity = capacity.max(net);
+                }
             }
         }
     }
     kinds
         .into_iter()
-        .map(|kind| ActivatableManaProfile {
+        .map(|(reach, kind)| ActivatableManaProfile {
             object_id,
             capacity,
+            reach,
             kind,
         })
         .collect()
@@ -5308,19 +5418,20 @@ fn shard_payment_options(shard: ManaCostShard) -> Option<Vec<ManaType>> {
     })
 }
 
-fn group_profiles_by_object(
-    profiles: Vec<ActivatableManaProfile>,
-) -> Vec<(ObjectId, u32, Vec<ActivatableManaProfileKind>)> {
+fn group_profiles_by_object(profiles: Vec<ActivatableManaProfile>) -> Vec<ObjectManaProfiles> {
     // Issue #4878: BTreeMap (not HashMap) so the grouped Vec below is
     // ObjectId-sorted and deterministic across processes, rather than
     // following per-process HashMap iteration order.
     use std::collections::BTreeMap;
-    let mut grouped: BTreeMap<ObjectId, (u32, Vec<ActivatableManaProfileKind>)> = BTreeMap::new();
+    let mut grouped: BTreeMap<
+        ObjectId,
+        (u32, Vec<(ManaCostComponent, ActivatableManaProfileKind)>),
+    > = BTreeMap::new();
     for profile in profiles {
         let entry = grouped
             .entry(profile.object_id)
             .or_insert_with(|| (profile.capacity, Vec::new()));
-        entry.1.push(profile.kind);
+        entry.1.push((profile.reach, profile.kind));
     }
     grouped
         .into_iter()
@@ -5430,13 +5541,18 @@ fn place_units(
 /// covered shard costs one unit; an activation whose output is below the
 /// object's planned capacity (blue from Nyx Lotus when green would add more)
 /// also forgoes the difference, and its unassigned units stay available for
-/// generic.
+/// generic. CR 106.6: an activation whose mana can't pay generic costs uses up
+/// no generic mana on the shards it covers, but forgoes everything the object
+/// could otherwise add toward them.
 ///
 /// Each (object index, residual shards) subproblem has one exact minimum, so
 /// it is solved once per invocation: identical profiles reach the same
 /// residuals by many paths.
 struct ResidualShardSearch<'a> {
-    objects: &'a [(ObjectId, u32, Vec<ActivatableManaProfileKind>)],
+    objects: &'a [ObjectManaProfiles],
+    /// The least a covered shard can cost: nothing when some profile's mana
+    /// can't pay generic costs.
+    least_shard_charge: u32,
     memo: std::collections::HashMap<(usize, Vec<Vec<ManaType>>), Option<u32>>,
     /// Subproblems actually solved (memo misses).
     #[cfg(test)]
@@ -5444,9 +5560,14 @@ struct ResidualShardSearch<'a> {
 }
 
 impl<'a> ResidualShardSearch<'a> {
-    fn new(objects: &'a [(ObjectId, u32, Vec<ActivatableManaProfileKind>)]) -> Self {
+    fn new(objects: &'a [ObjectManaProfiles]) -> Self {
+        let any_typed_only = objects
+            .iter()
+            .flat_map(|(_, _, profiles)| profiles)
+            .any(|(reach, _)| *reach == ManaCostComponent::Typed);
         Self {
             objects,
+            least_shard_charge: u32::from(!any_typed_only),
             memo: std::collections::HashMap::new(),
             #[cfg(test)]
             steps: 0,
@@ -5481,18 +5602,23 @@ impl<'a> ResidualShardSearch<'a> {
     }
 
     fn solve(&mut self, object_index: usize, requirements: &[Vec<ManaType>]) -> Option<u32> {
-        // Every shard costs at least the unit that pays it.
-        let floor = requirements.len() as u32;
+        let floor = requirements.len() as u32 * self.least_shard_charge;
         let mut best = self.min_charge(object_index + 1, requirements.to_vec());
         if best == Some(floor) {
             return best;
         }
         let objects = self.objects;
         let (_, capacity, profiles) = &objects[object_index];
-        for profile in profiles {
+        for (reach, profile) in profiles {
             for application in profile_applications(profile, requirements) {
-                let charge = application.assigned + capacity.saturating_sub(application.output);
-                let lower_bound = charge + application.remaining.len() as u32;
+                let charge = match reach {
+                    ManaCostComponent::Generic => {
+                        application.assigned + capacity.saturating_sub(application.output)
+                    }
+                    ManaCostComponent::Typed => *capacity,
+                };
+                let lower_bound =
+                    charge + application.remaining.len() as u32 * self.least_shard_charge;
                 if best.is_some_and(|best| lower_bound >= best) {
                     continue;
                 }
@@ -6791,7 +6917,13 @@ mod tests {
             options: vec![(ManaType::Green, 3), (ManaType::Blue, 1)],
         };
         let objects: Vec<_> = (0..OBJECTS)
-            .map(|index| (ObjectId(index as u64 + 1), 3, vec![lotus.clone()]))
+            .map(|index| {
+                (
+                    ObjectId(index as u64 + 1),
+                    3,
+                    vec![(ManaCostComponent::Generic, lotus.clone())],
+                )
+            })
             .collect();
         let mut search = ResidualShardSearch::new(&objects);
         let charge = search.min_charge(0, vec![vec![ManaType::Blue]; SHARDS]);
