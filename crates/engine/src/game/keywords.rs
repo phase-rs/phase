@@ -144,8 +144,8 @@ pub(crate) enum HeldObject {
     /// answers from its own keywords: the object `FilterProp::WithKeyword` reads.
     Detached,
     /// An object rebuilt as it last existed before it left (CR 608.2h). Like
-    /// `Detached`, but its role in combat, which leaving ended (CR 506.4), is the
-    /// one its departure row recorded.
+    /// `Detached`, but its role in combat (CR 506.4) and what was attached to it
+    /// (CR 701.3d), which leaving ended, are the ones its departure row recorded.
     Departed,
 }
 

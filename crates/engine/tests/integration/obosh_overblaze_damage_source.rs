@@ -5,16 +5,21 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::contraptions::perform_contraption_upkeep_turn_based_action;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{Effect, TargetRef};
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::card_type::CoreType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 // Verbatim Oracle text (pinned MTGJSON AtomicCards).
 const OBOSH: &str = "Companion \u{2014} Your starting deck contains only cards with odd mana values and land cards. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)\nIf a source you control with an odd mana value would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.";
@@ -36,6 +41,9 @@ const BLAZE: &str = "Blaze deals X damage to any target.";
 const LAVA_SPIKE: &str = "Lava Spike deals 3 damage to target player or planeswalker.";
 const GLACIAL_RAY: &str = "Glacial Ray deals 2 damage to any target.\nSplice onto Arcane {1}{R} (As you cast an Arcane spell, you may reveal this card from your hand and pay its splice cost. If you do, add this card's effects to that spell.)";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const MOMENTARY_BLINK: &str = "Exile target creature you control, then return it to the battlefield under its owner's control.\nFlashback {3}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+const CARRION_FEEDER: &str =
+    "This creature can't block.\nSacrifice a creature: Put a +1/+1 counter on this creature.";
 const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
 
 fn cost(shards: Vec<ManaCostShard>, generic: u32) -> ManaCost {
@@ -412,6 +420,152 @@ fn obosh_reads_a_sacrificed_copy_by_the_mana_value_it_copied() {
     );
 }
 
+/// CR 108.4a + CR 400.7j: a card channeled from its owner's hand is its owner's, although
+/// P0 controlled the permanent it last was.
+#[test]
+fn obosh_does_not_double_a_channeled_card_you_once_controlled() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = main_phase();
+    add_obosh(&mut scenario);
+    let raider = scenario.add_real_card(P1, "Ghost-Lit Raider", Zone::Battlefield, db);
+    let treason = scenario
+        .add_spell_to_hand_from_oracle(P0, "Act of Treason", false, ACT_OF_TREASON)
+        .id();
+    let unsummon = scenario
+        .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+        .id();
+    let mut runner = scenario.build();
+    let obosh = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Obosh, the Preypiercer")
+        .expect("Obosh is in play")
+        .id;
+
+    runner.cast(treason).target_object(raider).resolve();
+    assert_eq!(runner.state().objects[&raider].controller, P0);
+    runner.cast(unsummon).target_object(raider).resolve();
+    assert!(runner.state().players[1].hand.contains(&raider));
+
+    pass_to_opponent(&mut runner);
+    fund(&mut runner, P1, ManaType::Red, 4);
+    runner.activate(raider, 1).target_object(obosh).resolve();
+    assert_eq!(runner.state().objects[&raider].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&obosh].damage_marked(Reader::Outside),
+        4
+    );
+}
+
+/// P0 casts P1's Hypothesizzle from the graveyard with Memory Plunder, or P1 casts it from
+/// hand. Its caster discards a Sol Ring and aims the 4 damage at `target`; returns the damage
+/// marked there.
+fn hypothesizzle_damage(mut scenario: GameScenario, stolen: bool, target: ObjectId) -> u32 {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let (caster, zone) = if stolen {
+        (P0, Zone::Graveyard)
+    } else {
+        (P1, Zone::Hand)
+    };
+    let hypothesizzle = scenario.add_real_card(P1, "Hypothesizzle", zone, db);
+    let plunder = scenario.add_real_card(P0, "Memory Plunder", Zone::Hand, db);
+    let sol_ring = scenario.add_real_card(caster, "Sol Ring", Zone::Hand, db);
+    let mut runner = scenario.build();
+    for mana in [ManaType::Blue, ManaType::Red] {
+        for _ in 0..4 {
+            let unit = ManaUnit::new(mana, ObjectId(0), false, vec![]);
+            let _ = runner.state_mut().add_mana_to_pool(caster, unit);
+        }
+    }
+    if stolen {
+        drop(runner.cast(plunder).target_object(hypothesizzle).commit());
+    } else {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1 gets priority");
+        drop(runner.cast(hypothesizzle).commit());
+    }
+
+    let mut targeted = 0;
+    for _ in 0..40 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                assert_eq!(*player, caster);
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::DiscardChoice { .. } => GameAction::SelectCards {
+                cards: vec![sol_ring],
+            },
+            WaitingFor::TriggerTargetSelection { player, .. } => {
+                assert_eq!(*player, caster);
+                assert_eq!(runner.state().objects[&hypothesizzle].zone, Zone::Graveyard);
+                targeted += 1;
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                }
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                GameAction::PassPriority
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("step accepted");
+    }
+    assert_eq!(targeted, 1);
+    runner.state().objects[&target].damage_marked(Reader::Outside)
+}
+
+/// CR 603.7d + CR 603.12: the source of "when you do" is the spell, which P0 controlled when
+/// it left the stack, although the card is in P1's graveyard.
+#[test]
+fn obosh_doubles_the_reflexive_damage_of_a_spell_you_cast_from_an_opponents_graveyard() {
+    for (stolen, damage) in [(true, 8), (false, 4)] {
+        let mut scenario = main_phase();
+        add_obosh(&mut scenario);
+        let ancients = scenario
+            .add_creature(P1, "Indomitable Ancients", 2, 10)
+            .id();
+        assert_eq!(hypothesizzle_damage(scenario, stolen, ancients), damage);
+    }
+}
+
+/// CR 608.2h + CR 702.103f: the Fanatic was enchanted when it was sacrificed, although Boon
+/// Satyr is a creature again when the damage is dealt.
+#[test]
+fn wall_of_putrid_flesh_reads_the_aura_a_sacrificed_source_had() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    for enchanted in [false, true] {
+        let mut scenario = main_phase();
+        let fanatic = add_mogg_fanatic(&mut scenario, P0);
+        let satyr = scenario.add_real_card(P0, "Boon Satyr", Zone::Hand, db);
+        let wall = scenario.add_real_card(P1, "Wall of Putrid Flesh", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        if enchanted {
+            fund(&mut runner, P0, ManaType::Green, 5);
+            runner
+                .cast(satyr)
+                .alternative_cast(AlternativeCastDecision::Alternative)
+                .target_object(fanatic)
+                .resolve();
+            assert_eq!(runner.state().objects[&fanatic].attachments, [satyr]);
+        }
+
+        runner.activate(fanatic, 0).target_object(wall).resolve();
+        assert_eq!(runner.state().objects[&fanatic].zone, Zone::Graveyard);
+        if enchanted {
+            let satyr = &runner.state().objects[&satyr];
+            assert_eq!(satyr.zone, Zone::Battlefield);
+            assert!(satyr.card_types.core_types.contains(&CoreType::Creature));
+        }
+        assert_eq!(
+            runner.state().objects[&wall].damage_marked(Reader::Outside),
+            u32::from(!enchanted)
+        );
+    }
+}
+
 /// CR 611.2a + CR 614.5: every damage event of the turn is doubled once per Overblaze, for
 /// the target alone, until the turn ends.
 #[test]
@@ -569,6 +723,14 @@ fn bitter_feud_doubles_nothing_while_its_source_is_unread() {
     assert_eq!(shocked.life_delta(P1), -2);
 }
 
+fn add_dual_doomsuits(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_artifact_from_oracle(P0, "Dual Doomsuits", "")
+        .with_subtypes(vec!["Contraption"])
+        .from_oracle_text(DUAL_DOOMSUITS)
+        .id()
+}
+
 /// Puts Dual Doomsuits on sprocket 1 and cranks it in P0's upkeep.
 fn crank(runner: &mut GameRunner, doomsuits: ObjectId) {
     runner
@@ -598,11 +760,7 @@ fn crank(runner: &mut GameRunner, doomsuits: ObjectId) {
 fn dual_doomsuits_doubles_your_sources_for_the_turn() {
     let mut scenario = main_phase();
     scenario.at_phase(Phase::Upkeep);
-    let doomsuits = scenario
-        .add_artifact_from_oracle(P0, "Dual Doomsuits", "")
-        .with_subtypes(vec!["Contraption"])
-        .from_oracle_text(DUAL_DOOMSUITS)
-        .id();
+    let doomsuits = add_dual_doomsuits(&mut scenario);
     let mine = add_pyromancer(&mut scenario, P0);
     let my_second = add_pyromancer(&mut scenario, P0);
     let theirs = add_pyromancer(&mut scenario, P1);
@@ -616,26 +774,89 @@ fn dual_doomsuits_doubles_your_sources_for_the_turn() {
     assert_eq!(use_ability(&mut runner, my_second, 0, P1), 1);
 }
 
-/// CR 608.2h + CR 609.7b: Dual Doomsuits also covers a stolen creature sacrificed for its
-/// own ability.
+/// CR 608.2h + CR 609.7b: P0 controlled the Pyromancer when it was exiled in response to its
+/// own ability; the one back under its owner's control is a new object (CR 400.7).
 #[test]
-fn dual_doomsuits_doubles_a_stolen_and_sacrificed_source() {
+fn dual_doomsuits_doubles_a_stolen_source_that_returned_to_its_owner() {
     let mut scenario = main_phase();
     scenario.at_phase(Phase::Upkeep);
-    let doomsuits = scenario
-        .add_artifact_from_oracle(P0, "Dual Doomsuits", "")
-        .with_subtypes(vec!["Contraption"])
-        .from_oracle_text(DUAL_DOOMSUITS)
-        .id();
-    let theirs = add_mogg_fanatic(&mut scenario, P1);
+    let doomsuits = add_dual_doomsuits(&mut scenario);
+    let pyromancer = add_pyromancer(&mut scenario, P1);
     let ray = scenario
         .add_spell_to_hand_from_oracle(P0, "Ray of Command", true, RAY_OF_COMMAND)
         .id();
+    let blink = scenario
+        .add_spell_to_hand_from_oracle(P0, "Momentary Blink", true, MOMENTARY_BLINK)
+        .id();
     let mut runner = scenario.build();
     crank(&mut runner, doomsuits);
+    runner.cast(ray).target_object(pyromancer).resolve();
+    assert_eq!(runner.state().objects[&pyromancer].controller, P0);
 
-    runner.cast(ray).target_object(theirs).resolve();
-    assert_eq!(runner.state().objects[&theirs].controller, P0);
-    assert_eq!(use_ability(&mut runner, theirs, 0, P1), 2);
-    assert_eq!(runner.state().objects[&theirs].zone, Zone::Graveyard);
+    let before = runner.life(P1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the stolen Pyromancer can be used");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P1 is a legal target");
+    assert_eq!(runner.state().stack.len(), 1);
+    drop(runner.cast(blink).target_object(pyromancer).commit());
+    runner.resolve_top();
+    assert_eq!(runner.state().stack.len(), 1);
+    let returned = &runner.state().objects[&pyromancer];
+    assert_eq!(
+        (returned.zone, returned.controller),
+        (Zone::Battlefield, P1)
+    );
+
+    settle(&mut runner);
+    assert_eq!(before - runner.life(P1), 2);
+}
+
+/// CR 108.4a: a card dealing damage from a graveyard is its owner's, also after P0
+/// controlled the permanent it was.
+#[test]
+fn dual_doomsuits_reads_the_owner_of_a_source_in_a_graveyard() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    for (owner, opponent, damage) in [(P0, P1, 6), (P1, P0, 3)] {
+        let mut scenario = main_phase();
+        scenario.at_phase(Phase::Upkeep);
+        let doomsuits = add_dual_doomsuits(&mut scenario);
+        let soul = scenario.add_real_card(owner, "Soul of Shandalar", Zone::Battlefield, db);
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let feeder = scenario
+            .add_creature_from_oracle(P0, "Carrion Feeder", 1, 1, CARRION_FEEDER)
+            .id();
+        let ray = scenario
+            .add_spell_to_hand_from_oracle(P0, "Ray of Command", true, RAY_OF_COMMAND)
+            .id();
+        let mut runner = scenario.build();
+        crank(&mut runner, doomsuits);
+        if owner == P1 {
+            runner.cast(ray).target_object(soul).resolve();
+        }
+        assert_eq!(runner.state().objects[&soul].controller, P0);
+        runner.activate(feeder, 0).pay_with(&[soul]).resolve();
+        assert_eq!(runner.state().objects[&soul].zone, Zone::Graveyard);
+
+        pass_to(&mut runner, owner);
+        fund(&mut runner, owner, ManaType::Red, 5);
+        let before = runner.life(opponent);
+        let creature = if opponent == P0 { feeder } else { bears };
+        runner
+            .activate(soul, 1)
+            .target_player(opponent)
+            .target_object(creature)
+            .resolve();
+        settle(&mut runner);
+        assert_eq!(before - runner.life(opponent), damage);
+        assert_eq!(runner.state().objects[&soul].zone, Zone::Exile);
+    }
 }

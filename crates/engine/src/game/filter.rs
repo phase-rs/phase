@@ -8493,7 +8493,10 @@ fn matches_target_filter_on_restored_damage_source(
         ctx.stack_trigger_context,
         ctx.declared_slot_view,
         ctx.granting_object,
-        ControllerLookup::LiveOrLki,
+        // CR 108.4a + CR 608.2h: the reconstructed source already carries its controller
+        // (its owner, for a card in a graveyard). `lki_cache` may hold a different
+        // incarnation's.
+        ControllerLookup::LiveOnly,
         ctx.ability_targets,
         ctx.linked_pile,
         ctx.last_created_set,
@@ -8505,12 +8508,12 @@ fn matches_target_filter_on_restored_damage_source(
 /// CR 113.7a + CR 608.2h + CR 609.7b: whether the source of a would-be damage event
 /// matches `filter`: as it is while it is still the incarnation dealing the damage, and
 /// as it last existed once it has left. Where no exit information survives (see
-/// [`exit_lki_for_incarnation`]; a card discarded to its own ability records none), the
-/// card is read where it is now.
+/// [`exit_lki_for_incarnation`]), the card is read where it is now.
 ///
 /// Unlike [`source_incarnation_matches_filter`], the departed source is evaluated as an
 /// object, so properties the zone-change evaluator rejects ("of the chosen color", "that
-/// entered this turn") are answered too; its role in combat comes from its departure row.
+/// entered this turn") are answered too; its role in combat and what was attached to it come
+/// from its departure row.
 pub(crate) fn damage_source_matches_filter(
     state: &GameState,
     source_id: ObjectId,
@@ -8518,13 +8521,18 @@ pub(crate) fn damage_source_matches_filter(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
-    let departed = source_incarnation.filter(|incarnation| {
+    let is_live = source_incarnation.is_some_and(|incarnation| {
         state
             .objects
             .get(&source_id)
-            .is_none_or(|object| object.incarnation != *incarnation)
+            .is_some_and(|object| object.incarnation == incarnation)
     });
-    let Some((incarnation, lki)) = departed.and_then(|incarnation| {
+    if is_live {
+        // CR 108.4a: a card dealing damage from a graveyard is its owner's, whoever
+        // controlled the permanent it was.
+        return filter_inner_with_lookup(state, source_id, filter, ctx, ControllerLookup::LiveOnly);
+    }
+    let Some((incarnation, lki)) = source_incarnation.and_then(|incarnation| {
         exit_lki_for_incarnation(state, source_id, incarnation).map(|lki| (incarnation, lki))
     }) else {
         return matches_target_filter(state, source_id, filter, ctx);
@@ -8537,7 +8545,7 @@ pub(crate) fn damage_source_matches_filter(
     super::effects::deal_damage::snapshot_departed_damage_source(state, &mut record);
     let restore = |source: &mut GameObject| {
         *source.counters_mut(Reader::Bookkeeping) = lki.counters.read(Reader::Bookkeeping).clone();
-        source.attachments = lki.attachments.iter().map(|att| att.object_id).collect();
+        source.tapped = lki.tapped;
         source.is_token = lki_snapshot_token_status(state, source_id, Some(incarnation));
         source.entered_battlefield_turn =
             crate::types::game_state::exact_battlefield_departure_row(
@@ -13112,6 +13120,7 @@ fn combat_relation_subject_refs(
 fn matches_combat_relation(
     state: &GameState,
     candidate: ObjectIncarnationRef,
+    held: HeldObject,
     relation: CombatRelation,
     subject: CombatRelationSubject,
     source: &SourceContext<'_>,
@@ -13124,7 +13133,11 @@ fn matches_combat_relation(
                 let pair = combat::BlockHistoryPair { blocker, attacker };
                 match scope {
                     // CR 509.1g + CR 509.1h: the current pairing.
-                    None => current_block_pair_holds(state, subject, pair),
+                    None => current_block_pair_holds(
+                        state,
+                        pairing_side(held, subject, candidate),
+                        pair,
+                    ),
                     // CR 509.1g + CR 400.7: answered from the block-history ledgers,
                     // which CR 506.4 does not prune, by the exact subject and
                     // candidate incarnations.
@@ -13143,8 +13156,22 @@ fn matches_combat_relation(
         })
 }
 
+/// The side of a block pairing that [`current_block_pair_holds`] may read as it last
+/// existed: the filter's `subject`, or the `candidate` when it is the one that has left.
+fn pairing_side(
+    held: HeldObject,
+    subject: ObjectIncarnationRef,
+    candidate: ObjectIncarnationRef,
+) -> ObjectIncarnationRef {
+    match held {
+        HeldObject::Departed => candidate,
+        HeldObject::Live | HeldObject::Detached => subject,
+    }
+}
+
 /// CR 509.1g + CR 506.4 + CR 608.2h: does the current block pairing `pair`,
-/// one side of which is `subject`, hold for a combat-relation filter?
+/// one side of which is `subject`, hold for a combat-relation filter? `candidate`
+/// below is the other side ([`pairing_side`] swaps the two for a departed candidate).
 ///
 /// * Subject still the exact live incarnation on the battlefield: read live
 ///   combat (`combat::is_live_block_pair`).
@@ -13750,53 +13777,132 @@ fn player_chosen_creature_types(state: &GameState) -> impl Iterator<Item = &str>
         .filter_map(ChosenAttribute::creature_type)
 }
 
-/// CR 506.4 + CR 608.2h: whether an object that has left matches a combat-role
-/// property as it was when it left; `None` for every other property. Without a
-/// departure row from the battlefield this turn, it had no role.
-fn departed_combat_role_matches(
+/// CR 506.4 + CR 608.2h + CR 701.3d: whether an object that has left matches a property that leaving
+/// ended (its role in combat, what was attached to it), as recorded when it left; `None`
+/// for a property that `matches_filter_prop` answers. Without a departure row from the
+/// battlefield this turn, it had no role and no attachments.
+fn departed_object_matches_property(
     prop: &FilterProp,
     state: &GameState,
     obj: &GameObject,
     source: &SourceContext<'_>,
 ) -> Option<bool> {
-    let departed = ObjectIncarnationRef::from_object(obj);
-    let row = || crate::types::game_state::exact_battlefield_departure_row(state, departed);
     match prop {
         FilterProp::Attacking { .. }
         | FilterProp::Blocking
-        | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
         | FilterProp::AttackingAlone
-        | FilterProp::BlockingAlone => Some(
-            row().is_some_and(|row| zone_change_record_matches_property(prop, state, row, source)),
+        | FilterProp::BlockingAlone
+        | FilterProp::EnchantedBy
+        | FilterProp::EquippedBy
+        | FilterProp::HasAttachment { .. }
+        | FilterProp::HasAnyAttachmentOf { .. }
+        | FilterProp::Modified => Some(
+            crate::types::game_state::exact_battlefield_departure_row(
+                state,
+                ObjectIncarnationRef::from_object(obj),
+            )
+            .is_some_and(|row| zone_change_record_matches_property(prop, state, row, source)),
         ),
-        // CR 509.1g: "creatures it's blocking" (Wall of Vapor) names the pairings
-        // the departed creature was in.
-        FilterProp::CombatRelation {
-            relation:
-                CombatRelation::BlockPairing {
-                    direction,
-                    scope: None,
-                },
-            subject,
-        } => Some(row().is_some_and(|row| {
-            combat_relation_subject_refs(state, *subject, source)
-                .into_iter()
-                .any(|subject| {
-                    let pair_held = |blocker, attacker| {
-                        row.block_pairs
-                            .contains(&combat::BlockHistoryPair { blocker, attacker })
-                    };
-                    match direction {
-                        BlockPairDirection::SubjectIsBlocker => pair_held(subject, departed),
-                        BlockPairDirection::CandidateIsBlocker => pair_held(departed, subject),
-                        BlockPairDirection::Either => {
-                            pair_held(departed, subject) || pair_held(subject, departed)
-                        }
-                    }
-                })
-        })),
-        _ => None,
+        // CR 509.1g: a pairing also needs the other creature's current role, so
+        // `current_block_pair_holds` reads this exact incarnation's row itself.
+        FilterProp::BlockingSource | FilterProp::CombatRelation { .. } => None,
+        FilterProp::Token
+        | FilterProp::NonToken
+        | FilterProp::RepresentedByCard
+        | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::ControllerMatches { .. }
+        | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
+        | FilterProp::CastThisTurn { .. }
+        | FilterProp::Tapped
+        | FilterProp::Untapped
+        | FilterProp::IsSaddled
+        | FilterProp::SaddledSource
+        | FilterProp::CrewedThisTurn { .. }
+        | FilterProp::ConvokedSource
+        | FilterProp::ProtectorMatches { .. }
+        | FilterProp::HasHasteOrControlledSinceTurnBegan
+        | FilterProp::WithKeyword { .. }
+        | FilterProp::HasKeywordKind { .. }
+        | FilterProp::WithoutKeyword { .. }
+        | FilterProp::WithoutKeywordKind { .. }
+        | FilterProp::CanEnchant { .. }
+        | FilterProp::Counters { .. }
+        | FilterProp::Cmc { .. }
+        | FilterProp::ManaValueParity { .. }
+        | FilterProp::ManaCostIn { .. }
+        | FilterProp::InZone { .. }
+        | FilterProp::TopmostInGraveyard { .. }
+        | FilterProp::Owned { .. }
+        | FilterProp::Foretold
+        | FilterProp::HasAdventure
+        | FilterProp::AttachedTo { .. }
+        | FilterProp::Another
+        | FilterProp::OtherThanEarlierTargets
+        | FilterProp::Unpaired
+        | FilterProp::OtherThanTriggerObject
+        | FilterProp::HasColor { .. }
+        | FilterProp::PtComparison { .. }
+        | FilterProp::PowerGTSource
+        | FilterProp::ColorCount { .. }
+        | FilterProp::CardTypeCount { .. }
+        | FilterProp::ManaSymbolCount { .. }
+        | FilterProp::HasSupertype { .. }
+        | FilterProp::IsChosenCreatureType { .. }
+        | FilterProp::MostPrevalentCreatureTypeIn { .. }
+        | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenCardType
+        | FilterProp::MatchesLastChosenCardPredicate
+        | FilterProp::HasSingleTarget
+        | FilterProp::Modal
+        | FilterProp::PrepareSpell
+        | FilterProp::NotColor { .. }
+        | FilterProp::NotSupertype { .. }
+        | FilterProp::Suspected
+        | FilterProp::Renowned
+        | FilterProp::Goaded
+        | FilterProp::Prepared
+        | FilterProp::ToughnessGTPower
+        | FilterProp::PowerExceedsBase
+        | FilterProp::AnyOf { .. }
+        | FilterProp::Not { .. }
+        | FilterProp::InTrackedSet { .. }
+        | FilterProp::Historic
+        | FilterProp::NotHistoric
+        | FilterProp::DifferentNameFrom { .. }
+        | FilterProp::DistinctFrom { .. }
+        | FilterProp::InAnyZone { .. }
+        | FilterProp::SharesQuality { .. }
+        | FilterProp::WasDealtDamageThisTurn
+        | FilterProp::DealtDamageThisTurn { .. }
+        | FilterProp::EnteredThisTurn
+        | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::ZoneChangedThisTurn { .. }
+        | FilterProp::AttackedThisTurn { .. }
+        | FilterProp::BlockedThisTurn
+        | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
+        | FilterProp::AttackedOrBlockedThisTurn
+        | FilterProp::CountersPutOnThisTurn { .. }
+        | FilterProp::FaceDown
+        | FilterProp::Transformed
+        | FilterProp::TargetsOnly { .. }
+        | FilterProp::Targets { .. }
+        | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::HasXInManaCost
+        | FilterProp::HasXInActivationCost
+        | FilterProp::WasKicked
+        | FilterProp::HasManaAbility
+        | FilterProp::HasNoAbilities
+        | FilterProp::Named { .. }
+        | FilterProp::SameName
+        | FilterProp::SameNameAsParentTarget
+        | FilterProp::SameNameAsExiledBySource
+        | FilterProp::NameMatchesAnyPermanent { .. }
+        | FilterProp::IsCommander
+        | FilterProp::SharesCreatureTypeWithCommander
+        | FilterProp::Other { .. } => None,
     }
 }
 
@@ -13809,7 +13915,7 @@ fn matches_filter_prop(
     source: &SourceContext<'_>,
 ) -> bool {
     if matches!(held, HeldObject::Departed) {
-        if let Some(matched) = departed_combat_role_matches(prop, state, obj, source) {
+        if let Some(matched) = departed_object_matches_property(prop, state, obj, source) {
             return matched;
         }
     }
@@ -13896,19 +14002,18 @@ fn matches_filter_prop(
         // its trigger on the stack).
         FilterProp::BlockingSource => {
             combat_relation_source_ref(state, source).is_some_and(|attacker| {
+                let blocker = ObjectIncarnationRef::from_object(obj);
                 current_block_pair_holds(
                     state,
-                    attacker,
-                    combat::BlockHistoryPair {
-                        blocker: ObjectIncarnationRef::from_object(obj),
-                        attacker,
-                    },
+                    pairing_side(held, attacker, blocker),
+                    combat::BlockHistoryPair { blocker, attacker },
                 )
             })
         }
         FilterProp::CombatRelation { relation, subject } => matches_combat_relation(
             state,
             ObjectIncarnationRef::from_object(obj),
+            held,
             *relation,
             *subject,
             source,
@@ -15372,7 +15477,7 @@ fn zone_change_record_matches_property(
         }
         // CR 506.4: a departed candidate was removed from combat, so it is in no
         // current pairing; candidate-side last known pairings are read only for a
-        // departed damage source (`departed_combat_role_matches`), so
+        // departed damage source (`HeldObject::Departed`), so
         // `scope: None` fails closed; an entering
         // token's row likewise answers no current pairing.
         // CR 509.1g + CR 608.2i: a window is answered by the same authority as the
@@ -15385,7 +15490,14 @@ fn zone_change_record_matches_property(
                     .trigger_source_context()
                     .map(|context| context.identity.reference)
                     .is_some_and(|candidate| {
-                        matches_combat_relation(state, candidate, *relation, *subject, source)
+                        matches_combat_relation(
+                            state,
+                            candidate,
+                            HeldObject::Detached,
+                            *relation,
+                            *subject,
+                            source,
+                        )
                     })
         }
         // CR 702.122c + CR 608.2h: the crew ledger survives the candidate's

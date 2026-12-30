@@ -190,14 +190,13 @@ fn plot_carries_no_departure_pin_and_grants_plotted() {
     );
 }
 
-/// CR 608.2h + CR 400.7: a channel activation is announced in hand and its
-/// discard cost moves the source hand-to-graveyard — a departure that records
-/// no exit LKI. The pinned incarnation therefore names an epoch with no
-/// surviving record, and the damage read degrades to the live fallback:
-/// Ghost-Lit Raider's channel still deals its 4 damage. A fail-closed read
-/// (no record, no damage) leaves the victim alive; this locks the graceful
-/// degradation. Passes with and without the pin — it guards the branch, not
-/// the flip.
+/// CR 400.7j: a channel activation is announced in hand and its discard cost
+/// moves the source hand-to-graveyard — a departure that records no exit LKI.
+/// The pinned incarnation therefore names an epoch with no surviving record,
+/// and the damage read takes the post-cost incarnation, the card in the
+/// graveyard: Ghost-Lit Raider's channel still deals its 4 damage. A
+/// fail-closed read (no record, no damage) leaves the victim alive. Passes
+/// with and without the pin — it guards the branch, not the flip.
 #[test]
 fn channel_damage_from_hand_reads_live_without_exit_record() {
     let mut scenario = GameScenario::new();
@@ -256,6 +255,6 @@ fn channel_damage_from_hand_reads_live_without_exit_record() {
     assert_eq!(
         runner.state().objects[&victim].zone,
         Zone::Graveyard,
-        "CR 608.2h: the 4 channel damage must land via the live fallback — a fail-closed read would leave the 4/4 alive"
+        "CR 400.7j: the 4 channel damage must land from the discarded card — a fail-closed read would leave the 4/4 alive"
     );
 }
