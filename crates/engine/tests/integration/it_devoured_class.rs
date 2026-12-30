@@ -20,9 +20,8 @@ use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
-use serde_json::{json, Value};
 
-use crate::support::{assert_complete, pass_until_prompt, restore, save, shared_card_db};
+use crate::support::{assert_complete, pass_until_prompt, shared_card_db};
 
 struct Printed {
     name: &'static str,
@@ -660,93 +659,4 @@ fn a_sacrifice_that_is_not_for_devour_devours_nothing() {
     assert_eq!(zone(&runner, first), Zone::Graveyard);
     assert_eq!(zone(&runner, second), Zone::Battlefield);
     assert!(devoured_ids(&runner, korvold).is_empty());
-}
-
-/// The game a save restores to when a version that recorded neither devour's origin nor
-/// its open choice wrote it. Every saved definition's origin and the open mark must come
-/// back.
-fn restored_from_older_save(runner: &GameRunner) -> GameRunner {
-    /// Removes both, and counts the definitions' origins and the marks removed.
-    fn strip(value: &mut Value, removed: &mut [usize; 2]) {
-        match value {
-            Value::Object(object) => {
-                if object.get("ability_tag") == Some(&json!({ "type": "Devour" })) {
-                    object.remove("ability_tag");
-                    removed[0] += usize::from(object.contains_key("effect"));
-                }
-                if object.get("devour") == Some(&json!({ "choice": "Open" })) {
-                    object.remove("devour");
-                    removed[1] += 1;
-                }
-                for value in object.values_mut() {
-                    strip(value, removed);
-                }
-            }
-            Value::Array(values) => {
-                for value in values {
-                    strip(value, removed);
-                }
-            }
-            _ => {}
-        }
-    }
-    let stripped = |runner: &GameRunner| {
-        let mut older = save(runner);
-        let mut removed = [0; 2];
-        strip(&mut older, &mut removed);
-        (older, removed)
-    };
-    let (older, removed) = stripped(runner);
-    assert!(removed[0] > 0 && removed[1] == 1, "{removed:?}");
-    let restored = GameRunner::from_state(restore(&older).expect("an older save restores"));
-    assert_eq!(stripped(&restored).1, removed);
-    restored
-}
-
-/// A save written at Skullmulcher's devour choice before devour recorded anything still
-/// draws for each creature sacrificed after it is loaded.
-#[test]
-fn an_older_save_at_the_devour_choice_counts_what_is_devoured() {
-    let mut scenario = board();
-    let skullmulcher = in_hand(&mut scenario, &SKULLMULCHER);
-    let victims = bears::<2>(&mut scenario);
-    let mut runner = build(scenario);
-
-    cast(&mut runner, skullmulcher, &[]);
-    assert_eq!(sacrifice_prompt(&runner).0, skullmulcher);
-    let mut runner = restored_from_older_save(&runner);
-    sacrifice(&mut runner, skullmulcher, &victims);
-    assert_triggers_on_stack(&runner, 1);
-    assert_eq!(p1p1(&runner, skullmulcher), 2);
-    let before = hand(&runner, P0);
-    finish(&mut runner);
-    assert_eq!(hand(&runner, P0), before + 2);
-}
-
-/// The same for two devourers that enter together: the second one's choice has not been
-/// offered when the save is written, so its sacrifice is still a saved definition.
-#[test]
-fn an_older_save_counts_a_devour_choice_not_yet_offered() {
-    let mut scenario = board();
-    let skullmulcher = in_graveyard(&mut scenario, &SKULLMULCHER);
-    let chomper = in_graveyard(&mut scenario, &MARROW_CHOMPER);
-    let twilights_call = real(&mut scenario, "Twilight's Call", Zone::Hand);
-    let [one, two, three] = bears(&mut scenario);
-    let mut runner = build(scenario);
-    let life = runner.life(P0);
-
-    cast(&mut runner, twilights_call, &[]);
-    let mut runner = restored_from_older_save(&runner);
-    let first = sacrifice_prompt(&runner).0;
-    sacrifice(&mut runner, first, &[one]);
-    let second = sacrifice_prompt(&runner).0;
-    assert_ne!(first, second);
-    sacrifice(&mut runner, second, &[two, three]);
-    let before = hand(&runner, P0);
-    finish(&mut runner);
-    let by_skullmulcher = devoured_ids(&runner, skullmulcher).len();
-    let by_chomper = devoured_ids(&runner, chomper).len();
-    assert_eq!(by_skullmulcher + by_chomper, 3);
-    assert_eq!(hand(&runner, P0), before + by_skullmulcher);
-    assert_eq!(runner.life(P0), life + 2 * by_chomper as i32);
 }

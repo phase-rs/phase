@@ -127,8 +127,7 @@ use crate::game::target_occurrences::{
 use crate::game::triggers::trigger_source_context_for_latch;
 
 use crate::game::game_object::{
-    AttachTarget, BackFaceData, CaseState, DevourChoice, DevourRecord, GameObject, LinkedColor,
-    PhaseStatus,
+    AttachTarget, BackFaceData, CaseState, DevourRecord, GameObject, LinkedColor, PhaseStatus,
 };
 
 fn default_rng() -> GameRng {
@@ -44010,106 +44009,6 @@ fn is_untagged_serialized_modular_dies_transfer_trigger(
         })
 }
 
-/// CR 702.82b: restores the keyword origin (`AbilityTag::Devour`) on every saved devour
-/// sacrifice written before the origin existed: the `execute` of an as-enters
-/// replacement, or that `execute` parked as a post-replacement continuation. Like
-/// Modular's, the origin is fully determined by the synthesized shape, and rehydration
-/// does not refresh a token, a copy payload or a parked continuation.
-fn migrate_legacy_devour_origins(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Array(values) => {
-            for value in values {
-                migrate_legacy_devour_origins(value);
-            }
-        }
-        serde_json::Value::Object(object) => {
-            let carrier = if object.get("event").and_then(serde_json::Value::as_str)
-                == Some("Moved")
-                && object
-                    .get("valid_card")
-                    .and_then(|filter| filter.get("type"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("SelfRef")
-            {
-                Some("execute")
-            } else if object.get("kind").and_then(serde_json::Value::as_str) == Some("Template") {
-                Some("ability")
-            } else {
-                None
-            };
-            if let Some(sacrifice) = carrier
-                .and_then(|key| object.get_mut(key))
-                .filter(|ability| is_untagged_serialized_devour_sacrifice(ability))
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                sacrifice.insert(
-                    "ability_tag".to_string(),
-                    serde_json::to_value(super::ability::AbilityTag::Devour)
-                        .expect("a unit ability tag serializes"),
-                );
-            }
-            for value in object.values_mut() {
-                migrate_legacy_devour_origins(value);
-            }
-        }
-        serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_) => {}
-    }
-}
-
-/// A serialized `AbilityDefinition` that records no keyword origin and has the devour
-/// shape. The JSON checks only keep the typed decode off every other definition.
-fn is_untagged_serialized_devour_sacrifice(ability: &serde_json::Value) -> bool {
-    ability["ability_tag"].is_null()
-        && ability["effect"]["type"] == "Sacrifice"
-        && ability["sub_ability"]["effect"]["type"] == "PutCounter"
-        && serde_json::from_value::<super::ability::AbilityDefinition>(ability.clone())
-            .is_ok_and(|ability| crate::database::synthesis::saved_devour_n(&ability).is_some())
-}
-
-/// CR 702.82b: marks the devour choice that a save was written at, for a save from before
-/// the mark existed. The save proves the open prompt is one: it offers any number of
-/// permanents to sacrifice, and the counters waiting on its answer are those of its
-/// source's own devour ability.
-fn open_legacy_devour_choice(state: &mut GameState) {
-    let WaitingFor::EffectZoneChoice {
-        source_id,
-        effect_kind: crate::types::ability::EffectKind::Sacrifice,
-        up_to: true,
-        min_count: 0,
-        ..
-    } = state.waiting_for
-    else {
-        return;
-    };
-    let Some(n) = state
-        .resolution_stack
-        .ability_continuations()
-        .filter(|pending| pending.chain.source_id == source_id)
-        .find_map(|pending| {
-            crate::database::synthesis::devour_counters_per_sacrifice(&pending.chain.effect)
-        })
-    else {
-        return;
-    };
-    let devours = state
-        .entering_or_live_object(source_id)
-        .is_some_and(|source| {
-            source
-                .replacement_definitions
-                .iter_all()
-                .filter_map(|replacement| replacement.execute.as_deref())
-                .any(|execute| crate::database::synthesis::saved_devour_n(execute) == Some(n))
-        });
-    if devours {
-        if let Some(devour) = state.devour_record_mut(source_id) {
-            devour.choice = DevourChoice::Open;
-        }
-    }
-}
-
 /// Rejects a snapshot that still carries the removed `deferred_spell_delivery` record.
 ///
 /// CR 608.2n + CR 702.88a: before the final part of an instant or sorcery's
@@ -46749,7 +46648,6 @@ impl GameStateDecode {
         migrate_legacy_batched_zone_change_trigger_fired(&mut value)?;
         migrate_legacy_unrecognized_static_conditions(&mut value);
         migrate_legacy_modular_trigger_origins(&mut value);
-        migrate_legacy_devour_origins(&mut value);
         migrate_legacy_pending_cast_timing(&mut value);
         migrate_legacy_remove_counters_choice(&mut value);
         flag_legacy_unmarked_placement_queue(&mut value);
@@ -46786,7 +46684,6 @@ impl GameStateDecode {
             .map(ResolutionStateWire::into_game_state)
             .map_err(|error| error.to_string())?;
         state.missing_player_damage_history = missing_player_damage_history;
-        open_legacy_devour_choice(&mut state);
         // `attackers` answers for a save older than the declaration ledger.
         state.legacy_unrecorded_attack_requirements = attack_cost_unanswered
             || (attack_requirements_absent
