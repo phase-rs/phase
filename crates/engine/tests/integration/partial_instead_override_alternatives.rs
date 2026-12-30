@@ -628,7 +628,7 @@ fn peregrination_splits_the_found_lands_then_shuffles_and_scries() {
         assert_eq!(search_prompt(&runner, &basics), (2, true));
         select(&mut runner, &mut events, &basics[..found]);
         if found == 2 {
-            partition(&mut runner, &mut events, &basics, basics[0]);
+            partition(&mut runner, &mut events, &basics, basics[1]);
         }
         let WaitingFor::ScryChoice { player: P0, cards } = &runner.state().waiting_for else {
             panic!("expected P0's scry, got {:?}", runner.state().waiting_for);
@@ -638,14 +638,14 @@ fn peregrination_splits_the_found_lands_then_shuffles_and_scries() {
         assert_eq!(shuffle_count(&events), 1);
         select(&mut runner, &mut events, &top);
         assert_settled(&runner);
-        assert_zones(&runner, &[basics[0]], Zone::Battlefield);
-        assert!(runner.state().objects[&basics[0]].tapped);
-        let second = if found == 2 {
-            Zone::Hand
+        let (entered, other_basic, other_zone) = if found == 2 {
+            (basics[1], basics[0], Zone::Hand)
         } else {
-            Zone::Library
+            (basics[0], basics[1], Zone::Library)
         };
-        assert_zones(&runner, &[basics[1]], second);
+        assert_zones(&runner, &[entered], Zone::Battlefield);
+        assert!(runner.state().objects[&entered].tapped);
+        assert_zones(&runner, &[other_basic], other_zone);
         assert_eq!(hand_size(&runner), found - 1);
         assert_zones(&runner, &[other], Zone::Library);
         assert_eq!(shuffle_count(&events), 1);

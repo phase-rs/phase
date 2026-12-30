@@ -8552,7 +8552,7 @@ pub(crate) fn try_parse_search_instead_alternative(
     let body_lower = body.to_lowercase();
     let (effect, tail) = match replaced {
         ReplacedPart::Whole => return None,
-        // CR 608.2d: no printed count override is optional; its decline would need
+        // CR 608.2d: no printed search-count override is optional; its decline would need
         // the printed bound as its own branch.
         ReplacedPart::Count(_) if optional => return None,
         ReplacedPart::Count(replaced_count) => (
