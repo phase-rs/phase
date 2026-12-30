@@ -11271,7 +11271,7 @@ enum AnnouncementDisposition {
 
 fn after_deferred_disposition(node: &ResolvedAbility) -> Option<AnnouncementDisposition> {
     // CR 700.2c: the next chosen mode is not part of the deferred instruction.
-    if node.modal_instruction_ordinal.is_some() {
+    if super::effects::crosses_modal_boundary(node) {
         Some(AnnouncementDisposition::Declare)
     } else if defers_conditional_target_selection(node) {
         None
@@ -11347,7 +11347,7 @@ fn announcement_route(
         None => edge == ChainStep::SubAbility,
     };
     let (passed_over, disposition) = if walk_ends {
-        let next_mode = chain().position(|node| node.modal_instruction_ordinal.is_some())?;
+        let next_mode = chain().position(super::effects::crosses_modal_boundary)?;
         (next_mode, AnnouncementDisposition::Declare)
     } else {
         (0, direct?)
@@ -32673,6 +32673,12 @@ mod tests {
     /// choose ends the announcement of its own mode only. A later chosen mode
     /// still announces its target, and the rest of the waiting mode does not.
     /// The second mode here is a single waiting instruction.
+    ///
+    /// The modes are synthetic so that one chain holds every case: a waiting
+    /// instruction with a targeting instruction after it in the same mode, one
+    /// that follows a scry, and one that is a whole mode. No single printed card
+    /// has them all; Obscura Confluence and Scour for Scrap are played in
+    /// `integration/modal_modes_bind_their_own_player.rs`.
     #[test]
     fn resolution_choice_in_one_mode_keeps_the_next_modes_target() {
         let mut state = crate::types::game_state::GameState::new_two_player(42);

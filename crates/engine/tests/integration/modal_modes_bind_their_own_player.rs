@@ -202,6 +202,9 @@ fn scour_for_scrap_search_mode_keeps_the_return_modes_target() {
             .as_artifact()
             .id()
     });
+    let creature = scenario
+        .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+        .id();
     let scour = scenario
         .add_spell_to_hand_from_oracle(P0, "Scour for Scrap", true, SCOUR_FOR_SCRAP)
         .with_mana_cost(ManaCost::zero())
@@ -213,20 +216,43 @@ fn scour_for_scrap_search_mode_keeps_the_return_modes_target() {
         .modes(&[0, 1])
         .target_objects(&[returned])
         .commit();
-    runner.advance_until_stack_empty();
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::SearchChoice { .. }),
-        "no search: {:?}",
-        runner.state().waiting_for
+    let spell = runner
+        .state()
+        .stack
+        .last()
+        .and_then(|entry| entry.ability());
+    let return_mode = std::iter::successors(spell, |node| node.sub_ability.as_deref())
+        .find(|node| node.modal_instruction_ordinal == Some(1))
+        .expect("Scour for Scrap is on the stack with both modes");
+    assert_eq!(
+        return_mode.targets,
+        [TargetRef::Object(returned)],
+        "the return mode has Mind Stone as its target before anything resolves"
     );
+
+    runner.advance_until_stack_empty();
+    let WaitingFor::SearchChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("no search: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P0);
+    let mut offered = cards.to_vec();
+    offered.sort();
+    assert_eq!(offered, library, "only the library's artifact cards");
     runner
         .act(GameAction::SelectCards {
             cards: vec![library[1]],
         })
         .expect("an artifact card is found");
-    runner.advance_until_stack_empty();
 
-    let zone = |id| runner.state().objects[&id].zone;
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+        "{:?}",
+        state.waiting_for
+    );
+    assert!(state.stack.is_empty() && state.resolving_stack_entry.is_none());
+    let zone = |id| state.objects[&id].zone;
     assert_eq!(library.map(zone), [Zone::Library, Zone::Hand]);
     assert_eq!([left, returned].map(zone), [Zone::Graveyard, Zone::Hand]);
+    assert_eq!(zone(creature), Zone::Library);
 }
