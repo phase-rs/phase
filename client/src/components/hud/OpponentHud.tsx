@@ -967,6 +967,10 @@ function OpponentTab({
       onClick={onTabClick}
       disabled={isEliminated}
       aria-label={ariaLabel}
+      aria-description={[
+        designations.isMonarch ? t("badges.monarch") : null,
+        designations.hasInitiative ? t("badges.initiative") : null,
+      ].filter(Boolean).join(", ") || undefined}
       title={titleTooltip}
       data-player-hud={String(playerId)}
       data-phased-out={isPhasedOut ? "true" : undefined}

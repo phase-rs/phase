@@ -86,6 +86,7 @@ import { CardTurnLayer } from "../components/animation/CardTurnLayer.tsx";
 import { AttachLayer } from "../components/animation/AttachLayer.tsx";
 import { MeldPictureProbes } from "../components/animation/MeldPictureProbes.tsx";
 import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
+import { MomentAnnouncer } from "../components/hud/MomentAnnouncer.tsx";
 import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
 import { PreventionShieldLayer } from "../components/animation/PreventionShieldLayer.tsx";
 import { clearTargetsIllegalCues } from "../animation/targetsIllegalCues.ts";
@@ -2790,7 +2791,9 @@ function GamePageContent({
           <MeldPictureProbes />
           <TargetsIllegalNoticeLayer />
           <PreventionShieldLayer />
-          <TargetsIllegalAnnouncer />
+          <TargetsIllegalAnnouncer>
+            <MomentAnnouncer />
+          </TargetsIllegalAnnouncer>
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
           <TurnBanner />

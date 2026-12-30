@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GameEvent, GameState, ObjectId } from "../../adapter/types.ts";
@@ -33,7 +33,7 @@ function previousEntryName(objectId: ObjectId, previous: GameState | null): stri
  * that has already left the committed stack. Names are kept from the previous
  * commit, so the announcement can still name the card or ability that fizzled.
  */
-export function TargetsIllegalAnnouncer() {
+export function TargetsIllegalAnnouncer({ children }: { children?: ReactNode }) {
   const { t } = useTranslation("game");
   const [lines, setLines] = useState<AnnouncedLine[]>(EMPTY_LINES);
   const [timers] = useState(() => new Map<number, ReturnType<typeof setTimeout>>());
@@ -99,6 +99,7 @@ export function TargetsIllegalAnnouncer() {
       {lines.map((line) => (
         <span key={line.key} className="block">{line.text}</span>
       ))}
+      {children}
     </div>
   );
 }

@@ -13,6 +13,7 @@ import { preparePhasingCues } from "../animation/phasingCues";
 import { startRegenerationRings, type RegenerationRingTarget } from "../animation/regenerationRings";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
 import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
+import { isMomentEvent, type MomentEvent } from "../animation/momentTable";
 import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
 import { director } from "../animation/director";
 import { skipsDrawMotion } from "../animation/cardFlightTiming";
@@ -348,6 +349,34 @@ const MAX_ANIMATED_BACKLOG = 4;
 /** True while the tab is in the background, where timers are throttled and nobody watches. */
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
+}
+
+// A merged queue entry replaces its winning snapshot. Keep the exact arrival
+// association without retaining each replaced board in the queue.
+const queuedArrivalsByBoard = new WeakMap<EngineSnapshot, WeakSet<UpdateArrival>>();
+
+function advancedMomentReceipt(
+  snapshot: EngineSnapshot,
+  floor: number,
+  own: EventArrival,
+  ordered: boolean,
+): readonly MomentEvent[] | undefined {
+  const exact = ordered ? undefined : queuedArrivalsByBoard.get(snapshot);
+  if (!ordered && !exact) return;
+  let sources = ordered && own.events.some(isMomentEvent) ? [own] : undefined;
+  for (const entry of pendingQueue) {
+    if (entry.kind !== "remote") continue;
+    for (const arrival of entry.arrivals) {
+      // An unordered adapter can only speak for the exact cached frame.
+      const onBoard = ordered ? arrival.seq <= snapshot.seq : exact?.has(arrival);
+      if (!onBoard || arrival.seq < floor || arrival.events === own.events
+        || isDeliveryRecorded(arrival) || (ordered && !arrival.events.some(isMomentEvent))) continue;
+      (sources ??= []).push(arrival);
+    }
+  }
+  // An empty receipt still fences off the reply's news if the arrivals were
+  // overtaken by a disconnect or undo before this board could commit.
+  return sources && announcedSince(...sources).filter(isMomentEvent);
 }
 
 /** Bind surviving cues to the occurrences on the board this batch publishes. */
@@ -1403,6 +1432,10 @@ async function runAction(
           ? { status: "superseded", cause: "later-board" }
           : { status: "applied" };
     const committedSeqBefore = useGameStore.getState().lastCommittedSeq;
+    const advancedMoments = snapshotResult.seq > committedSeqBefore
+      ? advancedMomentReceipt(snapshotResult, committedSeqBefore, arrival,
+        result.delivery === "advanced" && !result.stale && adapter.queuedMomentPublication === "ordered-authority")
+      : undefined;
     // The disposition is recorded at the store's commit boundary, before any
     // subscriber hears of the new board, so work a subscriber starts on it
     // (even synchronously) cannot settle an accepted board as abandoned.
@@ -1410,6 +1443,7 @@ async function runAction(
       deliveries: [{ events, logEntries: result.log_entries }],
       presentedEvents: shown.status === "applied" ? events : undefined,
       announcedEvents: announcedSince(arrival),
+      advancedMoments,
       undoCheckpoint: checkpoint ?? undefined,
       turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
       extraState: { restoredStackAutomation: null },
@@ -2115,6 +2149,11 @@ function enqueueRemoteUpdate(
   arrival: UpdateArrival,
   rewindPublication: RewindPublication | undefined,
 ): Promise<void> {
+  if (arrival.events.some(isMomentEvent)) {
+    let exact = queuedArrivalsByBoard.get(snapshot);
+    if (!exact) queuedArrivalsByBoard.set(snapshot, exact = new WeakSet());
+    exact.add(arrival);
+  }
   return new Promise<void>((resolve, reject) => {
     const last = pendingQueue[pendingQueue.length - 1];
     const hiddenAtArrival = isDocumentHidden();

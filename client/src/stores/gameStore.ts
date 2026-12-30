@@ -32,6 +32,7 @@ import type {
 } from "../adapter/types";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
+import type { MomentEvent } from "../animation/momentTable";
 import { MAX_UNDO_HISTORY, PLAYER_ID } from "../constants/game";
 import { presentBatchOnce } from "../game/batchPresentation";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
@@ -279,6 +280,8 @@ interface GameStoreState {
    *  unanimated catch-up included. A stale reply's events, and those a lost
    *  connection or an undo overtook, reach only the history. */
   announcedEvents: readonly GameEvent[] | null;
+  /** Designation news for a board accepted before its queued publication. */
+  advancedMoments: readonly MomentEvent[] | null;
   /** Presentation eligibility of `events`; history remains available when false. */
   eventsPresented: boolean;
   eventHistory: GameEvent[];
@@ -431,6 +434,7 @@ interface GameStoreState {
 type CommitExtraState = Partial<Omit<GameStoreState,
   | "gameState"
   | "announcedEvents"
+  | "advancedMoments"
   | "eventsPresented"
   | "localPosition"
   | "waitingFor"
@@ -522,6 +526,7 @@ interface GameStoreActions {
       presentedEvents?: readonly GameEvent[];
       /** The part of `events` that may be announced as news; all of it when omitted. */
       announcedEvents?: readonly GameEvent[];
+      advancedMoments?: readonly MomentEvent[];
       /** Seq-stamped and appended to `logHistory`. Applied even when the pair is dropped. */
       logEntries?: GameLogEntry[];
       /**
@@ -1944,6 +1949,7 @@ const initialState: GameStoreState = {
   aiSeatIds: [],
   lastCommittedSeq: 0,
   engineCommitEpoch: 0,
+  advancedMoments: null,
   presentedEvents: null,
   manaPaymentPreviewSourceIds: [],
 };
@@ -2088,6 +2094,7 @@ export const useGameStore = create<GameStore>()(
                 engineCommitEpoch: prev.engineCommitEpoch + 1,
                 // An init/resume/restore reset wins here just as it does for history.
                 announcedEvents: opts?.extraState?.events === undefined ? opts?.announcedEvents ?? opts?.events ?? null : null,
+                advancedMoments: opts?.extraState?.events === undefined ? opts?.advancedMoments ?? null : null,
                 presentedEvents: opts?.presentedEvents?.length ? new Set(opts.presentedEvents) : null,
                 manaPaymentPreviewSourceIds: [],
               }

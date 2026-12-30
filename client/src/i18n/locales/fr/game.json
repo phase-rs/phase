@@ -713,8 +713,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Règles du deck de la Horde",
     "monarch": "Monarque",
+    "monarchAnnouncement": "{{name}} devient le monarque.",
+    "monarchAnnouncementSelf": "Vous êtes désormais le monarque.",
     "monarchTooltip": "Le Monarque — pioche une carte supplémentaire en fin de tour",
     "initiative": "Initiative",
+    "initiativeAnnouncement": "{{name}} a l’initiative.",
+    "initiativeAnnouncementSelf": "Vous avez l’initiative.",
     "initiativeTooltip": "Détient l'Initiative — s'aventure dans la Ville souterraine au début de l'entretien",
     "cityBlessing": "Bénédiction de la cité",
     "cityBlessingTooltip": "Bénédiction de la cité — contrôle dix permanents ou plus (Ascension)",

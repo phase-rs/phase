@@ -107,6 +107,19 @@ describe("OpponentHud", () => {
     expect(screen.getByTitle("This player's turn is next.")).toHaveTextContent("Next Up");
   });
 
+  it("describes the designations on the holder's board tab without changing its action label", () => {
+    const { playerNames } = useMultiplayerStore.getState();
+    useMultiplayerStore.setState({ playerNames: new Map([[1, "Ada"], [2, "Lin"]]) });
+    useGameStore.setState({ gameState: createGameState({ monarch: 1, initiative: 1 }) });
+    try {
+      render(<OpponentHud />);
+      expect(screen.getByRole("button", { name: "View Ada's board" })).toHaveAccessibleDescription("Monarch, Initiative");
+      expect(screen.getByRole("button", { name: "View Lin's board" })).not.toHaveAccessibleDescription();
+    } finally {
+      useMultiplayerStore.setState({ playerNames });
+    }
+  });
+
   it("draws a life bar under the name in a comfortable tab and none in a compact or split tab", () => {
     // Seat 2 holds 63 of a 40 start: its 2x layer is drawn; the staging servers
     // show the same bar under the tab's name row.

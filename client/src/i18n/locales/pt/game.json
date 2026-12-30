@@ -713,8 +713,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Regras do baralho da Horda",
     "monarch": "Monarca",
+    "monarchAnnouncement": "{{name}} se torna o monarca.",
+    "monarchAnnouncementSelf": "Você é agora o monarca.",
     "monarchTooltip": "O Monarca — compra uma carta extra no fim do turno",
     "initiative": "Iniciativa",
+    "initiativeAnnouncement": "{{name}} tem a iniciativa.",
+    "initiativeAnnouncementSelf": "Você tem a iniciativa.",
     "initiativeTooltip": "Tem a Iniciativa — aventura-se na Subcidade no início da manutenção",
     "cityBlessing": "Bênção da Cidade",
     "cityBlessingTooltip": "Bênção da Cidade — controla dez ou mais permanentes (Ascender)",
