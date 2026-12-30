@@ -326,7 +326,7 @@ fn innocence_exiled_from_graveyard_in_response_stays_exiled() {
     exiled_in_response_stays_exiled(Card::Innocence);
 }
 
-// T6: CR 111.7, a dead token copy does not come back.
+// T6: CR 111.8, a dead token copy does not come back.
 fn token_copy_does_not_return(card: Card) {
     let mut scenario = board();
     let enduring = card.on_battlefield(&mut scenario);
@@ -436,6 +436,7 @@ fn innocence_draws_once_each_turn_for_small_creatures() {
     let mut scenario = board();
     Card::Innocence.on_battlefield(&mut scenario);
     let big = creature(&mut scenario, P0, 3);
+    let opposing = creature(&mut scenario, P1, 2);
     let first = creature(&mut scenario, P0, 2);
     let second = creature(&mut scenario, P0, 2);
     let next_turn = creature(&mut scenario, P0, 2);
@@ -445,9 +446,14 @@ fn innocence_draws_once_each_turn_for_small_creatures() {
     // Each cast takes one card out of P0's hand.
     enter(&mut runner, big);
     assert_eq!(hand(&runner, P0), mine - 1, "power 3 draws nothing");
+    give_turn(&mut runner, P1);
+    enter(&mut runner, opposing);
+    assert_eq!(hand(&runner, P0), mine - 1, "not under your control");
+    assert_eq!(hand(&runner, P1), theirs - 1, "only the card cast");
+    give_turn(&mut runner, P0);
     enter(&mut runner, first);
     assert_eq!(hand(&runner, P0), mine - 1, "one out, one drawn");
-    assert_eq!(hand(&runner, P1), theirs);
+    assert_eq!(hand(&runner, P1), theirs - 1);
     enter(&mut runner, second);
     assert_eq!(hand(&runner, P0), mine - 2, "once each turn");
 
@@ -521,20 +527,20 @@ fn courage_ignores_innocence_returning_as_an_enchantment() {
 }
 
 #[test]
-fn innocence_ignores_courage_returning_as_an_enchantment() {
+fn innocence_ignores_another_innocence_returning_as_an_enchantment() {
     let mut scenario = board();
     Card::Innocence.on_battlefield(&mut scenario);
-    let courage = Card::Courage.on_battlefield(&mut scenario);
+    let dying = Card::Innocence.on_battlefield(&mut scenario);
     let later = creature(&mut scenario, P0, 2);
     let murder = spell(&mut scenario, P0, "Murder", MURDER);
     let mut runner = scenario.build();
 
     // Murder leaves P0's hand; nothing is drawn.
     let start = hand(&runner, P0);
-    die(&mut runner, murder, courage);
-    assert_returned_enchantment(&runner, courage);
+    die(&mut runner, murder, dying);
+    assert_returned_enchantment(&runner, dying);
     assert_eq!(hand(&runner, P0), start - 1);
 
     enter(&mut runner, later);
-    assert_eq!(hand(&runner, P0), start - 1, "one out, one drawn");
+    assert_eq!(hand(&runner, P0), start, "one out, one drawn by each");
 }
