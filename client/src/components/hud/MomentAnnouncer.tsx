@@ -51,10 +51,11 @@ export function MomentAnnouncer() {
         const { res, usedLng } = self
           ? t(`badges.${designation}AnnouncementSelf`, { returnDetails: true })
           : t(`badges.${designation}Announcement`, { name: slots.player, returnDetails: true });
-        const text = self ? res : fill(
-          res.replace(slots.player, t("markers.playerAtSeat", { name: slots.player, seat: holder + 1, lng: usedLng })),
-          getPlayerDisplayName(holder, undefined, "seat"),
-        );
+        const name = getPlayerDisplayName(holder, undefined, "seat");
+        // A player without a readable name already goes by the seat.
+        const named = name === t("player.seat", { seat: holder + 1 }) ? res
+          : res.replace(slots.player, t("markers.playerAtSeat", { name: slots.player, seat: holder + 1, lng: usedLng }));
+        const text = self ? res : fill(named, name);
         return { key: ++nextKey.current, lang: usedLng, text };
       };
       const newMonarch = changedMonarch !== null ? makeLine("monarch", changedMonarch) : null;

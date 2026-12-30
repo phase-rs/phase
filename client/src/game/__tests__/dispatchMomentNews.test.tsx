@@ -155,6 +155,15 @@ it("distinguishes two holders whose names sound the same", () => {
   spoken(status, `${second} (Seat 3) is now the monarch.`);
 });
 
+it("names a player without a readable name by the seat once", () => {
+  useMultiplayerStore.setState({ playerNames: new Map([[1, "\u2800"]]) });
+  commit(board.build());
+  const status = renderNews();
+  commit(board.build({ monarch: 1, initiative: 1 }));
+  spoken(status, "Seat 2 is now the monarch.");
+  spoken(status, "Seat 2 has the initiative.");
+});
+
 it("distinguishes an opponent named 'you' from the viewer in Japanese", async () => {
   const { language, setLanguage } = usePreferencesStore.getState();
   try {
