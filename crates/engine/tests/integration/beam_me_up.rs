@@ -16,6 +16,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, CastingVariant, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -1171,4 +1172,171 @@ fn cancel_in_the_mana_window_reverses_the_cast() {
             usize::from(forest_tapped)
         );
     }
+}
+
+/// Open Communications in the graveyard with `islands` Islands and `creature`.
+fn communications_board(
+    mut scenario: GameScenario,
+    islands: usize,
+    creature: &str,
+) -> (GameRunner, ObjectId, ObjectId) {
+    add_n(&mut scenario, P0, "Island", islands);
+    let creature = add(&mut scenario, P0, creature, Zone::Battlefield);
+    add(&mut scenario, P0, "Island", Zone::Library);
+    let communications = add(&mut scenario, P0, "Open Communications", Zone::Graveyard);
+    (scenario.build(), communications, creature)
+}
+
+/// A returned commander may go to the command zone instead (CR 903.9b). The
+/// cast waits for that choice and completes with either answer.
+#[test]
+fn returned_commander_may_go_to_the_command_zone() {
+    for (index, destination) in [(0, Zone::Command), (1, Zone::Hand)] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let (mut runner, communications, bears) =
+            communications_board(scenario, 3, "Grizzly Bears");
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&bears)
+            .expect("the Bears exist")
+            .is_commander = true;
+
+        announce(&mut runner, communications);
+        assert_eq!(return_prompt(&runner), Some(vec![bears]));
+        runner
+            .act(GameAction::SelectCards { cards: vec![bears] })
+            .expect("the commander is returned");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("the owner chooses the zone");
+
+        assert_eq!(zone(&runner, bears), destination);
+        assert_eq!(zone(&runner, communications), Zone::Stack);
+        resolve_all(&mut runner);
+        assert_eq!(zone(&runner, communications), Zone::Exile);
+    }
+}
+
+/// A returned token pays the cost and ceases to exist (CR 111.7).
+#[test]
+fn returned_token_pays_the_cost() {
+    let mut scenario = main_phase();
+    add_n(&mut scenario, P0, "Mountain", 5);
+    let action = add(&mut scenario, P0, "Boarding Action", Zone::Hand);
+    let mut runner = scenario.build();
+    runner.cast(action).resolve();
+    let tokens = |runner: &GameRunner| -> Vec<ObjectId> {
+        let state = runner.state();
+        (state.battlefield.iter().copied())
+            .filter(|id| state.objects[id].is_token)
+            .collect()
+    };
+    let warrior = tokens(&runner)[0];
+
+    let trace = beam_cast(
+        &mut runner,
+        action,
+        &Answers {
+            returned: Some(warrior),
+            ..Answers::default()
+        },
+    );
+
+    assert_eq!(trace.return_choices, vec![warrior]);
+    assert!(runner.state().players[0].hand.is_empty());
+    assert!(tokens(&runner).is_empty());
+    resolve_all(&mut runner);
+    assert_eq!(tokens(&runner).len(), 1);
+    assert_eq!(zone(&runner, action), Zone::Exile);
+}
+
+/// Thragtusk's leaves-the-battlefield trigger goes on the stack above the
+/// spell it was returned for (CR 603.3).
+#[test]
+fn leaves_trigger_of_the_returned_creature_resolves_first() {
+    let (mut runner, communications, thragtusk) =
+        communications_board(main_phase(), 3, "Thragtusk");
+
+    beam_cast(
+        &mut runner,
+        communications,
+        &Answers {
+            returned: Some(thragtusk),
+            ..Answers::default()
+        },
+    );
+
+    let stack: Vec<_> = (runner.state().stack.iter())
+        .map(|entry| entry.source_id)
+        .collect();
+    assert_eq!(stack, vec![communications, thragtusk]);
+}
+
+/// The total cost is locked in before it is paid (CR 601.2f), so Baral's
+/// reduction still applies when Baral is the creature returned.
+#[test]
+fn returned_cost_reducer_still_reduces_the_cost() {
+    let (mut runner, communications, baral) =
+        communications_board(main_phase(), 2, "Baral, Chief of Compliance");
+    assert!(offered(&runner, communications));
+
+    beam_cast(
+        &mut runner,
+        communications,
+        &Answers {
+            returned: Some(baral),
+            ..Answers::default()
+        },
+    );
+
+    assert_eq!(zone(&runner, baral), Zone::Hand);
+    assert_eq!(zone(&runner, communications), Zone::Stack);
+}
+
+/// Lier gives Open Communications flashback {U} beside its own beam me up.
+/// Choosing flashback pays {U} and returns nothing (CR 118.9a).
+#[test]
+fn granted_flashback_beside_beam_me_up_returns_nothing() {
+    let (mut runner, communications, lier) =
+        communications_board(main_phase(), 3, "Lier, Disciple of the Drowned");
+
+    announce(&mut runner, communications);
+    let WaitingFor::CastingVariantChoice { options, .. } = runner.state().waiting_for.clone()
+    else {
+        panic!("a menu, got {:?}", runner.state().waiting_for);
+    };
+    let menu: Vec<_> = options
+        .iter()
+        .map(|o| (o.variant, o.mana_cost.clone(), o.additional_cost.is_some()))
+        .collect();
+    let flashback = (
+        CastingVariant::Flashback,
+        cost(0, &[ManaCostShard::Blue]),
+        false,
+    );
+    assert_eq!(menu.len(), 2);
+    assert!(menu.contains(&(
+        CastingVariant::BeamMeUp,
+        cost(2, &[ManaCostShard::Blue]),
+        true
+    )));
+    let index = (menu.iter().position(|option| *option == flashback)).expect("flashback {U}");
+    runner
+        .act(GameAction::ChooseCastingVariant { index })
+        .expect("flashback is chosen");
+
+    assert_eq!(runner.state().waiting_for.variant_name(), "Priority");
+    assert_eq!(zone(&runner, lier), Zone::Battlefield);
+    let tapped = (runner.state().battlefield.iter())
+        .filter(|id| runner.state().objects[id].tapped)
+        .count();
+    assert_eq!(tapped, 1);
+    resolve_all(&mut runner);
+    assert_eq!(zone(&runner, communications), Zone::Exile);
 }
