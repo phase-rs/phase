@@ -27719,10 +27719,15 @@ fn auto_tap_mana_sources_inner(
         residual_plans.borrow_mut().push((candidate.clone(), plan));
         covers_cost
     };
+    let floating_pool = state
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .map(|p| &p.mana_pool);
+    let least_owed = pool_residual.mana_value();
     // CR 107.4e + CR 609.4b: pool allocations are scratch continuations;
     // the same source planner decides which complete residual it can fund.
     let alternate_pool_assignment = if let ManaCost::Cost { shards, .. } = cost {
-        let floating = state.players.iter().find(|p| p.id == player);
         shards.iter().any(|&shard| {
             use mana_payment::ShardRequirement;
             let requirement = mana_payment::shard_to_mana_type(shard);
@@ -27731,68 +27736,69 @@ fn auto_tap_mana_sources_inner(
                 ShardRequirement::Hybrid(..)
                     | ShardRequirement::HybridPhyrexian(..)
                     | ShardRequirement::ColorlessHybrid(..)
-            ) || floating.is_some_and(|p| {
-                mana_payment::filtered_single_policy(
-                    &requirement,
-                    mana_spend_permission,
-                    &p.mana_pool,
-                )
-                .is_some()
+            ) || floating_pool.is_some_and(|pool| {
+                mana_payment::residual_searched_symbol(&requirement, mana_spend_permission, pool)
+                    .is_some()
             })
         })
     } else {
         false
     };
-    let residual = if alternate_pool_assignment && pool_residual != *cost {
+    let alternate_pool =
+        floating_pool.filter(|_| alternate_pool_assignment && pool_residual != *cost);
+    let residual = if let Some(pool) = alternate_pool {
         #[cfg(test)]
         PHASE_ONE_RESIDUAL_PLAN_WORK.with_borrow_mut(|counts| {
             if let (Some(counts), Some(invocation)) = (counts, invocation) {
                 counts.alternatives.push(invocation);
             }
         });
-        state
-            .players
-            .iter()
-            .find(|p| p.id == player)
-            .map(|p| {
-                mana_payment::reduce_cost_by_pool_with_fundability(
-                    &p.mana_pool,
-                    cost,
-                    effective_ctx,
-                    mana_spend_permission,
-                    sub_cost_demand,
-                    Some(mana_payment::ResidualSearch {
-                        accepts: &fundable,
-                        defer: mana_payment::SymbolDeferral::FlexibleSymbols,
-                    }),
-                )
-            })
-            .unwrap_or_else(|| cost.clone())
+        let search = |accepts: &dyn Fn(&ManaCost) -> bool| {
+            mana_payment::reduce_cost_by_pool_with_fundability(
+                pool,
+                cost,
+                effective_ctx,
+                mana_spend_permission,
+                sub_cost_demand,
+                Some(mana_payment::ResidualSearch {
+                    accepts,
+                    defer: mana_payment::SymbolDeferral::FlexibleSymbols,
+                }),
+            )
+        };
+        if mana_payment::holds_typed_only(pool) {
+            // CR 106.6: the first fundable split can strand floating mana that
+            // can't pay generic costs and tap a source in its place.
+            mana_payment::least_residual(least_owed, fundable, search).unwrap_or(pool_residual)
+        } else {
+            search(&fundable)
+        }
     } else {
         pool_residual
     };
     // CR 106.6 + CR 601.2g: a floating unit spent on a symbol can leave the
     // generic portion to a source whose mana can't pay it. Leave symbols to that
-    // source only when the ordinary residual can't be funded.
+    // source only when the ordinary residual can't be funded, and no more of
+    // them than it takes.
     let residual = if residual != *cost
         && available
             .iter()
             .any(|option| option_adds_typed_only_mana(option, output_projection))
         && !fundable(&residual)
     {
-        state
-            .players
-            .iter()
-            .find(|p| p.id == player)
-            .and_then(|p| {
-                mana_payment::reduce_cost_deferring_typed_symbols(
-                    &p.mana_pool,
-                    cost,
-                    effective_ctx,
-                    mana_spend_permission,
-                    sub_cost_demand,
-                    &fundable,
-                )
+        floating_pool
+            .and_then(|pool| {
+                mana_payment::least_residual(least_owed, fundable, |accepts| {
+                    mana_payment::reduce_cost_deferring_typed_symbols(
+                        pool,
+                        cost,
+                        effective_ctx,
+                        mana_spend_permission,
+                        sub_cost_demand,
+                        accepts,
+                    )
+                    .unwrap_or_else(|| residual.clone())
+                })
             })
             .unwrap_or(residual)
     } else {

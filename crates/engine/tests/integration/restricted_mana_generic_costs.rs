@@ -105,6 +105,18 @@ impl Table {
         self.r.state().objects[&self.id(name)].tapped
     }
 
+    /// How many of `names`, listed with repeats, are tapped.
+    fn tapped_of(&self, names: &[&str]) -> usize {
+        names
+            .iter()
+            .enumerate()
+            .filter(|&(i, name)| {
+                let copy = names[..i].iter().filter(|other| *other == name).count();
+                self.r.state().objects[&self.nth(name, copy)].tapped
+            })
+            .count()
+    }
+
     fn act(&mut self, action: GameAction) {
         self.try_act(action.clone())
             .unwrap_or_else(|e| panic!("{action:?}: {e}"));
@@ -883,9 +895,148 @@ fn automatic_payment_sees_that_phyrexian_symbols_are_covered() {
     assert!(!t.tapped("Swamp"));
 }
 
+/// CR 107.4e + CR 601.2g: Jegantha's {W} and {G} pay Heartmender's hybrids and
+/// the Forest's {G} pays {1}, so automatic payment taps one land for the other
+/// {1}. Spending both {G} on the hybrids would strand the {W} and tap two.
+#[test]
+fn automatic_payment_leaves_the_least_to_tap_lands_for() {
+    const LANDS: [&str; 5] = ["Mountain", "Swamp", "Mountain", "Island", "Plains"];
+    for restricted in [true, false] {
+        let mut cards = vec![(JEGANTHA, B), ("Heartmender", H)];
+        cards.extend(LANDS.map(|land| (land, B)));
+        let mut t = table(&cards);
+        if restricted {
+            t.tap(JEGANTHA);
+        } else {
+            for land in ["Plains", "Island", "Swamp", "Mountain", "Forest"] {
+                t.float(land, 1);
+            }
+        }
+        t.float("Forest", 1);
+        t.cast("Heartmender", &[]);
+        if restricted {
+            assert_eq!(t.tapped_of(&LANDS), 1);
+            assert_eq!(t.pool(), (vec![Blue, Black, Red], vec![]));
+        } else {
+            // All six units can pay {2}, so no land is needed.
+            assert_eq!(t.tapped_of(&LANDS), 0);
+            assert_eq!(t.pool().1.len(), 2);
+        }
+    }
+}
+
+/// CR 601.2g + CR 609.4b: with Suppression Field's {2} added, the floating mana
+/// covers all but {2} of each gained ability, whether or not its {U} is barred
+/// from generic costs.
+#[test]
+fn automatic_payment_spends_restricted_substitutes_before_tapping() {
+    const SWAMPS: [(PlayerId, &str, Zone); 3] = [(P0, "Swamp", B); 3];
+    let pay = |donor, cost, float: &'static str, count, choices: &[ShardChoice]| {
+        for restricted in [true, false] {
+            let mut others = vec![
+                (P0, "Suppression Field", B),
+                (P0, "Wastes", H),
+                (P0, "Forest", H),
+            ];
+            others.extend(SWAMPS);
+            let (mut t, index) = quicksilver_with(donor, cost, 3, &others);
+            if restricted {
+                t.tap(JEGANTHA);
+                t.keep_typed(&[Blue]);
+            } else {
+                t.float("Island", 1);
+            }
+            t.float(float, count);
+            if choices.is_empty() {
+                t.try_activate("Quicksilver Elemental", index, &[]).unwrap();
+            } else {
+                pay_gained_ability(&mut t, index, choices, &["Wastes", "Forest"]).unwrap();
+            }
+            assert_eq!(t.r.state().stack.len(), 1, "{donor}");
+            assert_eq!(t.r.state().players[0].life, 20, "{donor}");
+            assert_eq!(t.pool(), (vec![], vec![]), "{donor} {restricted}");
+            assert_eq!(t.tapped_of(&["Swamp"; 3]), 2, "{donor} {restricted}");
+        }
+    };
+    pay("Heron of Hope", "{1}{W}", "Plains", 1, &[]);
+    pay(
+        "Solphim, Mayhem Dominus",
+        "{1}{R/P}{R/P}",
+        "Mountain",
+        2,
+        &[ShardChoice::PayMana; 2],
+    );
+}
+
+/// CR 107.4e + CR 609.4b: two {U} pay two of Tazri's {2/C} symbols, {R} and {G}
+/// pay their own, and {W}{B} pay Suppression Field's {2}. Automatic payment must
+/// see that the pool covers the cost and leave the Wastes alone.
+#[test]
+fn automatic_payment_sees_that_two_generic_hybrids_are_covered() {
+    for restricted in [true, false] {
+        let (mut t, index) = quicksilver_with(
+            "Tazri, Beacon of Unity",
+            "{2/U}{2/B}{2/R}{2/G}",
+            3,
+            &[
+                (P0, INTELLIGENCE, B),
+                (P0, "Suppression Field", B),
+                (P0, "Wastes", B),
+            ],
+        );
+        if restricted {
+            t.tap(JEGANTHA);
+            t.tap(INTELLIGENCE);
+            t.keep_typed(&[Blue]);
+        } else {
+            t.float("Island", 2);
+        }
+        for land in ["Plains", "Swamp", "Mountain", "Forest"] {
+            t.float(land, 1);
+        }
+        t.try_activate("Quicksilver Elemental", index, &[]).unwrap();
+        assert_eq!(t.r.state().stack.len(), 1);
+        assert_eq!(t.pool(), (vec![], vec![]), "restricted {restricted}");
+        assert!(!t.tapped("Wastes"), "restricted {restricted}");
+    }
+}
+
+/// CR 107.4f + CR 609.4b: K'rrik, Son of Yawgmoth makes the {B} of Vizkopa
+/// Guildmage's {1}{W}{B} payable with life. Two restricted {U} pay {W}{B} and
+/// the Plains' {W} pays {1}, so paying {B} with mana must be offered.
+#[test]
+fn a_phyrexian_prompt_offers_mana_whenever_the_payer_accepts_it() {
+    use engine::types::game_state::ShardOptions;
+    let (mut t, index) = quicksilver_with(
+        "Vizkopa Guildmage",
+        "{1}{W}{B}",
+        1,
+        &[(P0, INTELLIGENCE, B), (P0, "K'rrik, Son of Yawgmoth", B)],
+    );
+    t.tap(JEGANTHA);
+    t.tap(INTELLIGENCE);
+    t.keep_typed(&[Blue]);
+    t.float("Plains", 1);
+    let target = t.id("Quicksilver Elemental");
+    t.try_activate("Quicksilver Elemental", index, &[target])
+        .unwrap();
+    let WaitingFor::PhyrexianPayment { shards, .. } = &t.r.state().waiting_for else {
+        panic!("{:?}", t.r.state().waiting_for);
+    };
+    let options: Vec<_> = shards.iter().map(|shard| shard.options).collect();
+    assert_eq!(options, [ShardOptions::ManaOrLife]);
+    t.act(GameAction::SubmitPhyrexianChoices {
+        choices: vec![ShardChoice::PayMana],
+    });
+    assert_eq!(t.r.state().stack.len(), 1);
+    assert_eq!(t.r.state().players[0].life, 20);
+    assert_eq!(t.pool(), (vec![], vec![]));
+}
+
 /// CR 107.4e + CR 107.4f: K'rrik, Son of Yawgmoth makes the {2/B} of Tazri,
 /// Beacon of Unity payable with life. Paid with mana, it takes Jegantha's {U}
-/// and leaves the Swamp's {B} for Suppression Field's {2}.
+/// and leaves the Swamp's {B} for Suppression Field's {2}, with no need for the
+/// Wastes.
 #[test]
 fn a_life_payable_two_generic_hybrid_paid_with_mana_shares_the_search() {
     let (mut t, index) = quicksilver_with(
@@ -896,6 +1047,7 @@ fn a_life_payable_two_generic_hybrid_paid_with_mana_shares_the_search() {
             (P0, INTELLIGENCE, B),
             (P0, "K'rrik, Son of Yawgmoth", B),
             (P0, "Suppression Field", B),
+            (P0, "Wastes", B),
         ],
     );
     t.tap(JEGANTHA);
@@ -906,6 +1058,7 @@ fn a_life_payable_two_generic_hybrid_paid_with_mana_shares_the_search() {
     pay_gained_ability(&mut t, index, &[ShardChoice::PayMana], &[]).unwrap();
     assert_eq!(t.r.state().players[0].life, 20);
     assert_eq!(t.pool(), (vec![Red, Green], vec![]));
+    assert!(!t.tapped("Wastes"));
 }
 
 /// CR 702.132a: a helper pays only generic mana.
@@ -1057,6 +1210,17 @@ fn floating_mana_waits_for_the_part_only_it_can_pay() {
     t.float("Island", 1);
     t.cast("Inzerva, Master of Insights", &[]);
     assert_eq!(t.pool(), (vec![White, Black, Green], vec![]));
+}
+
+/// CR 601.2g: one Forest pays {1} and the other pays {G}, so only one {G} is
+/// left to a restricted source. Leaving both would tap the second one too.
+#[test]
+fn only_the_symbols_floating_mana_cannot_cover_wait_for_a_source() {
+    let mut t = table(&[(JEGANTHA, B), (INTELLIGENCE, B), ("Trained Armodon", H)]);
+    t.float("Forest", 2);
+    t.cast("Trained Armodon", &[]);
+    assert_eq!(t.tapped_of(&[JEGANTHA, INTELLIGENCE]), 1);
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
 }
 
 /// CR 601.2g + CR 605.3a: the same division when a source has to be activated
