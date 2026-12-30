@@ -744,7 +744,7 @@ fn resolve_starting_voter(
 /// CR 101.4 + CR 103.1: Build a turn-order voter sequence beginning with
 /// `start`, walking in the current turn-order direction and skipping eliminated
 /// players. Supports arbitrary player counts (multiplayer).
-fn apnap_order_from(state: &GameState, start: PlayerId) -> Vec<PlayerId> {
+pub(crate) fn apnap_order_from(state: &GameState, start: PlayerId) -> Vec<PlayerId> {
     let seat_order = &state.seat_order;
     let n = seat_order.len();
     if n == 0 {

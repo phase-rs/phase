@@ -676,7 +676,8 @@ fn apply_recorded(
 }
 
 /// Earlier formats lacked player votes and started secret votes with the
-/// controller. Stop if the first voter changes under APNAP order (CR 101.4).
+/// controller, going around the table by seat. Stop if APNAP order (CR 101.4, by team
+/// under CR 805.6) asks the players in another order.
 fn reject_incompatible_vote_prompt(
     version: Option<u32>,
     state: &GameState,
@@ -700,10 +701,9 @@ fn reject_incompatible_vote_prompt(
     } else if *visibility == VoteVisibility::Secret
         && ballots.is_empty()
         && players::apnap_order(state)
-            .first()
-            .is_some_and(|first| first != controller)
+            != crate::game::effects::vote::apnap_order_from(state, *controller)
     {
-        "secret voting now starts with the active player instead of the controller"
+        "players now vote secretly in APNAP order instead of from the controller"
     } else {
         return Ok(());
     };
@@ -2368,7 +2368,7 @@ mod tests {
         ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, TapsForManaSelection,
     };
     use crate::types::match_config::{DeckCardCount, MatchConfig, MatchType};
-    use crate::types::phase::Phase;
+    use crate::types::phase::{Phase, TurnDirection};
     use crate::types::replay::RecordedResolveAll;
     use crate::types::zones::Zone;
 
@@ -4919,9 +4919,10 @@ mod tests {
         }
     }
 
+    const TRUTH: &str = "Secret council — Each player secretly votes for truth or consequences, then those votes are revealed. You draw cards equal to the number of truth votes. Then choose an opponent at random. Truth or Consequences deals 3 damage to that player for each consequences vote.";
+
     #[test]
     fn legacy_secret_vote_replays_only_when_the_first_voter_is_unchanged() {
-        const TRUTH: &str = "Secret council — Each player secretly votes for truth or consequences, then those votes are revealed. You draw cards equal to the number of truth votes. Then choose an opponent at random. Truth or Consequences deals 3 damage to that player for each consequences vote.";
         const LEYLINE: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
         for caster in [PlayerId(0), PlayerId(1)] {
             let mut scenario = GameScenario::new();
@@ -5003,6 +5004,43 @@ mod tests {
             } else {
                 assert_eq!(older.unwrap(), live);
             }
+        }
+    }
+
+    /// With the turn order reversed, the seats after P0 went around as P3, P2, P1. By team
+    /// (CR 805.6), P1 votes right after P0.
+    #[test]
+    fn legacy_secret_vote_is_refused_when_only_a_later_voter_changes() {
+        for (turn_direction, refused) in [
+            (TurnDirection::Normal, false),
+            (TurnDirection::Reversed, true),
+        ] {
+            let mut scenario =
+                GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 5);
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(PlayerId(0), "Truth or Consequences", false, TRUTH)
+                .id();
+            let mut runner = scenario.build();
+            runner.state_mut().turn_direction = turn_direction;
+            runner.cast(spell).commit();
+            let mut before = runner.state().clone();
+            while let Some((_, pass)) = next_priority_pass(runner.state()) {
+                before = runner.state().clone();
+                runner.act(pass).unwrap();
+            }
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::VoteChoice {
+                    player: PlayerId(0),
+                    ..
+                }
+            ));
+            let (live, log) = record_steps(&before, &[next_priority_pass(&before).unwrap()]);
+            let current = replay_at(&before, &log, PLAYER_VOTE_FORMAT_VERSION);
+            assert_eq!(current.unwrap(), live);
+            let older = replay_at(&before, &log, PLAYER_VOTE_FORMAT_VERSION - 1);
+            assert_eq!(older.is_err(), refused, "{turn_direction:?}");
         }
     }
 
