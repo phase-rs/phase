@@ -36,7 +36,7 @@ use seat_reducer::types::DeckChoice;
 use tracing::warn;
 
 use crate::deck_resolve::{self, deck_data_from_payload};
-use crate::reconnect::{ReconnectManager, SeatAbsence};
+use crate::reconnect::{ReconnectManager, SeatAbsence, FULL_EXPIRY_MARGIN};
 use crate::session::{FullSessionKey, GameSession, SessionManager};
 
 /// How long a hosted table may stand with no entrant ever attaching before it
@@ -232,7 +232,7 @@ impl TableDisposition {
     /// not won, unless they turn up before the sweep closes the table.
     fn for_seats(seats: [SeatPresence; 2], unclaimed_at: Instant, now: Instant) -> Self {
         use SeatPresence::{Attached, Away, NeverAttached};
-        let lapsed = |absence: SeatAbsence| absence.full_expiry_is_due(now);
+        let lapsed = |absence: SeatAbsence| now > absence.lapses_at + FULL_EXPIRY_MARGIN;
         let forfeits_to = |absence: SeatAbsence, opponent: SeatAbsence| {
             lapsed(absence) && opponent.left_at >= absence.lapses_at
         };
@@ -1082,7 +1082,7 @@ mod tests {
             TableDisposition::for_seats(
                 [away(10, 12), Attached],
                 unclaimed_at,
-                at(12) + crate::reconnect::FULL_EXPIRY_MARGIN - Duration::from_millis(1)
+                at(12) + FULL_EXPIRY_MARGIN
             ),
             TableDisposition::Keep
         );

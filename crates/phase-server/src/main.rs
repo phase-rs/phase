@@ -543,7 +543,7 @@ async fn prepare_full_disconnect_expiry(
         tournament_hosting,
         &expired,
         &rules,
-        Instant::now(),
+        Instant::now,
     )
     .await;
     Some((expired, terminals))
@@ -8669,7 +8669,7 @@ async fn prepare_disconnect_terminals(
     tournament_hosting: &SharedTournamentHosting,
     expired: &[ExpiredDisconnect],
     rules: &HashMap<String, LapseRule>,
-    as_of: Instant,
+    now: impl Fn() -> Instant,
 ) -> DisconnectTerminals {
     let terminal_candidates = {
         let mgr = state.lock().await;
@@ -8691,6 +8691,7 @@ async fn prepare_disconnect_terminals(
                 if !session.game_started {
                     return None;
                 }
+                let as_of = now();
                 if !a_seat_still_in_has_lapsed(&mgr.reconnect, &session, as_of) {
                     return None;
                 }
@@ -35445,7 +35446,41 @@ mod issue_4548_full_create_tests {
             assert_eq!(room.drop_host(&app).await, ["Removed"]);
             assert!(!snapshot_lists(&url, build_commit(), &room.code).await);
 
-            let _host = return_as(&url, None, &room.reconnect()).await;
+            let work = app.context.socket_hooks.arm_parser_work();
+            let mut host = connect_and_hello(url.clone()).await;
+            work.wait_completed(1).await;
+            let decode = app
+                .context
+                .socket_hooks
+                .arm_resync(socket_test_hooks::ResyncPoint::Decode);
+            let reconnect = room.reconnect();
+            send_test_message(&mut host, &reconnect, false).await;
+            decode.entered.notified().await;
+
+            // End grace after the queued return reached the server.
+            {
+                let mut mgr = app.sessions.lock().await;
+                let player = PlayerId(0);
+                let left_at = mgr.reconnect.absence(&room.code, player).unwrap().left_at;
+                mgr.reconnect.record_disconnect(
+                    &room.code,
+                    player,
+                    left_at.elapsed(),
+                    left_at,
+                );
+            }
+            assert_eq!(
+                refusal(fresh_attempt(&url, &reconnect).await),
+                "Reconnect grace period expired"
+            );
+            assert_eq!(
+                app.sessions.lock().await.reconnect.check_expired(),
+                [room.code.clone()]
+            );
+            full_grace_sweep(&app).await;
+
+            decode.release.notify_one();
+            assert_eq!(attached_token(settled_reply(&mut host).await), room.host_token);
             assert_eq!(room.listing().await, ["Added"]);
             assert!(snapshot_lists(&url, build_commit(), &room.code).await);
         })
@@ -36195,7 +36230,7 @@ mod issue_4548_full_create_tests {
                 &app.tournament_hosting,
                 &expired,
                 &HashMap::new(),
-                Instant::now(),
+                Instant::now,
             )
             .await;
             assert!(terminals
@@ -42951,9 +42986,23 @@ mod issue_4548_full_create_tests {
             let present = seat_index(&pod, forfeit.players[1]);
             attach_match(&mut pod, present).await;
             lapse_full_seat(&app, &forfeit_game, PlayerId(0)).await;
-            for player in [PlayerId(0), PlayerId(1)] {
-                lapse_full_seat(&app, &absent_game, player).await;
-            }
+            lapse_full_seat(&app, &absent_game, PlayerId(0)).await;
+            let pending = saved_pairing_json(&app, &code, &absent.match_id);
+            app.sessions.lock().await.reconnect.record_unattached(
+                &absent_game,
+                PlayerId(1),
+                Duration::ZERO,
+                Instant::now() - Duration::from_millis(1),
+            );
+            full_grace_sweep(&app).await;
+            assert_eq!(saved_pairing_json(&app, &code, &absent.match_id), pending);
+            assert!(app
+                .game_db
+                .full_terminal_display(&absent_game, None)
+                .unwrap()
+                .is_none());
+
+            lapse_full_seat(&app, &absent_game, PlayerId(1)).await;
             full_grace_sweep(&app).await;
             let won = saved_pairing_json(&app, &code, &forfeit.match_id);
             assert_eq!(
@@ -63456,7 +63505,7 @@ mod eliminated_seat_grace_tests {
                 &t.app.tournament_hosting,
                 &expired,
                 &rules,
-                as_of,
+                move || as_of,
             )
         };
         assert!(prepare(deadline + Duration::from_secs(1))
@@ -63655,7 +63704,7 @@ mod eliminated_seat_grace_tests {
             &t.app.tournament_hosting,
             &expired,
             &HashMap::new(),
-            Instant::now(),
+            Instant::now,
         )
         .await;
         assert!(terminals.prepared.is_empty());
