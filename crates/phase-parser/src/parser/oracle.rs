@@ -10137,17 +10137,32 @@ fn parse_normalized_oracle_ir(
             // the ability-word merge and the cross-line binder below exactly like any
             // other override — the binder wraps it in `ConditionInstead` and parks the
             // printed Dig as the `else_ability` fallback.
+            //
+            // A search antecedent has the same problem and the same answer: "search
+            // your library for up to three basic Forest cards instead of two" (Nissa's
+            // Pilgrimage) and "put that card onto the battlefield instead of putting it
+            // into your hand" (Caravan Vigil) name one part of the printed search.
+            // `try_parse_search_instead_alternative` rebuilds the whole ability with
+            // that part changed.
             let previous_spell = emitter.last_ability_definition();
-            let dig_alt = previous_spell.as_ref().and_then(|previous| {
+            let override_alternative = previous_spell.as_ref().and_then(|previous| {
                 crate::parser::oracle_effect::conditions::try_parse_dig_instead_alternative(
                     &effect_line,
                     Some(previous),
                     AbilityKind::Spell,
                     &mut ctx,
                 )
+                .or_else(|| {
+                    crate::parser::oracle_effect::conditions::try_parse_search_instead_alternative(
+                        &effect_line,
+                        Some(previous),
+                        AbilityKind::Spell,
+                        &mut ctx,
+                    )
+                })
             });
-            let is_cross_line_dig_alt = dig_alt.is_some();
-            if let Some(alt) = dig_alt {
+            let is_cross_line_alternative = override_alternative.is_some();
+            if let Some(alt) = override_alternative {
                 ability_ir = alt;
             }
 
@@ -10175,10 +10190,11 @@ fn parse_normalized_oracle_ir(
             };
             // CR 614.6 + CR 614.15: a bound override carries its paragraph selector
             // to the fold rather than merging it into the body's own guard.
-            let binds_override =
-                (is_instead || is_cross_line_dig_alt || is_instead_replacement_line(&effect_line))
-                    && emitter.last_ability_id().is_some()
-                    && (selector.is_some() || lower_ability_ir(&ability_ir).condition.is_some());
+            let binds_override = (is_instead
+                || is_cross_line_alternative
+                || is_instead_replacement_line(&effect_line))
+                && emitter.last_ability_id().is_some()
+                && (selector.is_some() || lower_ability_ir(&ability_ir).condition.is_some());
             if !binds_override {
                 if let Some(ability_word_condition) = ability_word_condition {
                     ability_ir
@@ -10206,12 +10222,11 @@ fn parse_normalized_oracle_ir(
             // CR 614.15: the residual self-replacement printings. The three gates above
             // recognize the shapes we can BIND: the whole-clause forms (bare trailing
             // "instead", ", instead <effect>", "<effect> instead if <cond>") and the
-            // partial quantity form with a Dig antecedent. Everything else that is
-            // still a self-replacement override reaches here — e.g. a partial override
-            // whose antecedent is NOT a Dig ("search your library for up to three basic
-            // Forest cards instead of two"), or one that replaces a NON-first clause of
-            // the base chain ("You may put that card onto the battlefield instead of
-            // putting it into your hand").
+            // partial forms whose antecedent is a Dig or a library search. Everything
+            // else that is still a self-replacement override reaches here — e.g. a
+            // partial override whose replaced instruction is not the first of its
+            // ability (Talent of the Telepath: "you may cast up to two instant and/or
+            // sorcery spells from among the revealed cards instead of one").
             //
             // Those need a clause-level antecedent selection and a tail that survives in
             // BOTH branches, which the FirstEmitted binder cannot express. We do NOT
@@ -10227,7 +10242,8 @@ fn parse_normalized_oracle_ir(
             let is_unbindable_self_replacement = scan_contains(&effect_line_lower, "instead")
                 && !scan_contains(&effect_line_lower, "would");
 
-            if is_instead || is_cross_line_dig_alt || is_instead_replacement_line(&effect_line) {
+            if is_instead || is_cross_line_alternative || is_instead_replacement_line(&effect_line)
+            {
                 if binds_override {
                     // CR 601.2c + CR 614.15: The alternate damage uses the
                     // original recipient. Until the compound recipient and its
@@ -10296,18 +10312,17 @@ fn parse_normalized_oracle_ir(
                 }
             } else if is_unbindable_self_replacement && emitter.last_ability_node().is_some() {
                 // CR 614.6 + CR 614.15: the residual self-replacement printings — a
-                // PARTIAL override whose antecedent is not a Dig ("search your library
-                // for up to three basic Forest cards instead of two"), or one that
-                // replaces a NON-FIRST clause of the base chain ("You may put that card
-                // onto the battlefield instead of putting it into your hand").
+                // PARTIAL override that neither alternative builder above could rebuild,
+                // e.g. one whose replaced instruction is not the first of its ability
+                // (Talent of the Telepath: "you may cast up to two instant and/or
+                // sorcery spells from among the revealed cards instead of one").
                 //
                 // These have a perfectly good condition, so it is tempting to hand them to
                 // the binder above. That would be WRONG, and silently so: the binder binds
                 // the FIRST emitted clause and parks the base's tail in `else_ability`,
-                // which the runtime walks ONLY when the swap does not fire. Nissa's
-                // Pilgrimage would search for three basic Forests and then never reveal
-                // them, put one onto the battlefield, or shuffle. That trades a
-                // double-execution for an effect LOSS — a different silent wrong.
+                // which the runtime walks ONLY when the swap does not fire. Talent
+                // of the Telepath would then cast from cards it never revealed. That
+                // trades a double-execution for an effect LOSS — a different silent wrong.
                 //
                 // A faithful bind needs clause-level antecedent selection plus a tail that
                 // survives in BOTH branches. Until that exists, fail honestly: the base

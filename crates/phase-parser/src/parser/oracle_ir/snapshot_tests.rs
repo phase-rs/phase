@@ -12,11 +12,12 @@ use crate::parser::oracle_ir::trigger::TriggerNodeIr;
 use crate::parser::{parse_oracle_text, parse_oracle_text_traced};
 use crate::types::ability::MultiTargetSpec;
 use crate::types::ability::{
-    AbilityCost, ActivationRestriction, ControllerRef, Effect, FilterProp, QuantityExpr,
-    QuantityRef, TargetChoiceTiming, TargetFilter, TriggerCondition, TypedFilter,
+    AbilityCondition, AbilityCost, ActivationRestriction, ControllerRef, Effect, FilterProp,
+    QuantityExpr, QuantityRef, TargetChoiceTiming, TargetFilter, TriggerCondition, TypedFilter,
 };
 use crate::types::game_state_kinds::DistributionUnit;
 use crate::types::mana::{ManaCost, ManaCostShard};
+use crate::types::zones::Zone;
 
 fn ability_has_unimplemented(def: &crate::types::ability::AbilityDefinition) -> bool {
     matches!(def.effect.as_ref(), Effect::Unimplemented { .. })
@@ -2202,19 +2203,174 @@ fn roll_text_without_typed_roll_die_does_not_consume_result_rows() {
     assert_eq!(roll_die_result_count(&lowered.abilities[0]), None);
 }
 
-/// CR 614.6 + CR 614.15: the native override floor retains the root clause's
-/// resolution metadata while making the unsupported replacement explicit.
+/// The effects of `def` and its `sub_ability` chain, in order.
+fn chain_effects(def: &crate::types::ability::AbilityDefinition) -> Vec<&Effect> {
+    std::iter::successors(Some(def), |node| node.sub_ability.as_deref())
+        .map(|node| node.effect.as_ref())
+        .collect()
+}
+
+/// CR 614.15: the one spell ability of a card whose own-line override binds, and the
+/// bound override (its replacement branch).
+fn assert_bound_override(
+    lowered: &ParsedAbilities,
+) -> (
+    &crate::types::ability::AbilityDefinition,
+    &crate::types::ability::AbilityDefinition,
+) {
+    assert_eq!(lowered.abilities.len(), 1);
+    let printed = &lowered.abilities[0];
+    assert!(!ability_has_unimplemented(printed), "{printed:?}");
+    let replacement = printed
+        .sub_ability
+        .as_deref()
+        .expect("the override hangs under the ability it replaces");
+    assert!(matches!(
+        replacement.condition,
+        Some(AbilityCondition::ConditionInstead { .. })
+    ));
+    assert!(!matches!(replacement.effect.as_ref(), Effect::NoOp));
+    (printed, replacement)
+}
+
+/// SHAPE. CR 614.15 + CR 608.2d: "instead of putting it into your hand" changes only
+/// the delivery. Accepting, declining and the unreplaced branch each shuffle once.
 #[test]
-fn caravan_vigil_unbindable_override_retains_optional() {
+fn caravan_vigil_override_replaces_only_the_search_delivery() {
     let (_, lowered) = parse_two_layer(
         "Search your library for a basic land card, reveal it, put it into your hand, then shuffle.\nMorbid — You may put that card onto the battlefield instead of putting it into your hand if a creature died this turn.",
         "Caravan Vigil",
         &["Sorcery"],
         &[],
     );
-    let override_def = &lowered.abilities[1];
-    assert_unbindable_override(override_def);
-    assert!(override_def.optional);
+    let (printed, replacement) = assert_bound_override(&lowered);
+    assert_eq!(replacement.effect, printed.effect);
+
+    let accept = replacement.sub_ability.as_deref().expect("replaced put");
+    assert!(accept.optional);
+    assert!(accept.condition.is_none());
+    let decline = accept.else_ability.as_deref().expect("declined put");
+    let unreplaced = replacement.else_ability.as_deref().expect("printed put");
+    for (put, zone) in [(accept, Zone::Battlefield), (decline, Zone::Hand)] {
+        assert!(
+            matches!(
+                chain_effects(put).as_slice(),
+                [
+                    Effect::ChangeZone {
+                        origin: None,
+                        destination,
+                        target: TargetFilter::ParentTarget,
+                        enter_tapped,
+                        ..
+                    },
+                    Effect::Shuffle { .. },
+                ] if *destination == zone && !enter_tapped.is_tapped()
+            ),
+            "{put:?}"
+        );
+    }
+    assert!(matches!(
+        chain_effects(unreplaced).as_slice(),
+        [
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                ..
+            },
+            Effect::Shuffle { .. },
+        ]
+    ));
+}
+
+/// SHAPE. CR 614.15 + CR 608.2c: "two … instead of one" leaves out "from among them"
+/// and changes only the keep count of the printed reveal.
+#[test]
+fn see_the_unwritten_override_replaces_only_the_keep_count() {
+    let (_, lowered) = parse_two_layer(
+        "Reveal the top eight cards of your library. You may put a creature card from among them onto the battlefield. Put the rest into your graveyard.\nFerocious — If you control a creature with power 4 or greater, you may put two creature cards onto the battlefield instead of one.",
+        "See the Unwritten",
+        &["Sorcery"],
+        &[],
+    );
+    let (printed, replacement) = assert_bound_override(&lowered);
+    let mut expected = (*printed.effect).clone();
+    let Effect::Dig {
+        keep_count,
+        up_to: true,
+        reveal: true,
+        destination: Some(Zone::Battlefield),
+        rest_destination: Some(Zone::Graveyard),
+        ..
+    } = &mut expected
+    else {
+        panic!("printed reveal: {expected:?}");
+    };
+    assert_eq!(*keep_count, Some(1));
+    *keep_count = Some(2);
+    assert_eq!(*replacement.effect, expected);
+    assert!(!replacement.optional);
+    assert!(replacement.sub_ability.is_none());
+    assert!(replacement.else_ability.is_none());
+}
+
+/// SHAPE. CR 614.15 + CR 701.23a: "up to three … instead of two" changes only the
+/// search bound. The split delivery happens inside the search, once, in both branches.
+#[test]
+fn nissas_pilgrimage_override_replaces_only_the_search_bound() {
+    let (_, lowered) = parse_two_layer(
+        "Search your library for up to two basic Forest cards, reveal those cards, and put one onto the battlefield tapped and the rest into your hand. Then shuffle.\nSpell mastery — If there are two or more instant and/or sorcery cards in your graveyard, search your library for up to three basic Forest cards instead of two.",
+        "Nissa's Pilgrimage",
+        &["Sorcery"],
+        &[],
+    );
+    let (printed, replacement) = assert_bound_override(&lowered);
+    let up_to = |value| QuantityExpr::UpTo {
+        max: Box::new(QuantityExpr::Fixed { value }),
+    };
+    let mut expected = (*printed.effect).clone();
+    let Effect::SearchLibrary {
+        count,
+        reveal: true,
+        split: Some(_),
+        ..
+    } = &mut expected
+    else {
+        panic!("printed search: {expected:?}");
+    };
+    assert_eq!(*count, up_to(2));
+    *count = up_to(3);
+    assert_eq!(*replacement.effect, expected);
+    for tail in [&replacement.sub_ability, &replacement.else_ability] {
+        let tail = tail.as_deref().expect("printed shuffle");
+        assert!(
+            matches!(chain_effects(tail).as_slice(), [Effect::Shuffle { .. }]),
+            "{tail:?}"
+        );
+    }
+}
+
+/// SHAPE. CR 608.2c: the split search already puts one card onto the battlefield, so
+/// the clause that states the split is not a second move; the shuffle and scry stay.
+#[test]
+fn peregrination_split_clause_is_not_a_second_move() {
+    let (_, lowered) = parse_two_layer(
+        "Search your library for up to two basic land cards, reveal those cards, and put one onto the battlefield tapped and the other into your hand. Shuffle, then scry 1. (Look at the top card of your library. You may put that card on the bottom.)",
+        "Peregrination",
+        &["Sorcery"],
+        &[],
+    );
+    assert_eq!(lowered.abilities.len(), 1);
+    assert!(
+        matches!(
+            chain_effects(&lowered.abilities[0]).as_slice(),
+            [
+                Effect::SearchLibrary { split: Some(_), .. },
+                Effect::Shuffle { .. },
+                Effect::Scry { .. },
+            ]
+        ),
+        "{:?}",
+        lowered.abilities[0]
+    );
 }
 
 /// CR 614.6 + CR 614.15: partial cross-line replacements preserve a parsed
@@ -2234,16 +2390,22 @@ fn talent_of_the_telepath_unbindable_override_retains_optional() {
 
 /// CR 614.6 + CR 614.15: an unbindable partial replacement keeps the original
 /// root's resolution-time selection stamp instead of inferring it from the floor.
+///
+/// The pairing is synthetic: Gather the Pack's first line with See the Unwritten's
+/// second. The destinations differ, so the override does not restate the keep. See the
+/// Unwritten is the nearest printed card, and it binds.
 #[test]
-fn see_the_unwritten_unbindable_override_retains_target_choice_timing() {
+fn dig_override_with_another_destination_keeps_target_choice_timing() {
     let (_, lowered) = parse_two_layer(
-        "Reveal the top eight cards of your library. You may put a creature card from among them onto the battlefield. Put the rest into your graveyard.\nFerocious — If you control a creature with power 4 or greater, you may put two creature cards onto the battlefield instead of one.",
-        "See the Unwritten",
+        "Reveal the top five cards of your library. You may put a creature card from among them into your hand. Put the rest into your graveyard.\nFerocious — If you control a creature with power 4 or greater, you may put two creature cards onto the battlefield instead of one.",
+        "Mismatched Override Fixture",
         &["Sorcery"],
         &[],
     );
+    assert_eq!(lowered.abilities.len(), 2);
     let override_def = &lowered.abilities[1];
     assert_unbindable_override(override_def);
+    assert!(override_def.optional);
     assert_eq!(
         override_def.target_choice_timing,
         TargetChoiceTiming::Resolution

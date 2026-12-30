@@ -33,10 +33,15 @@ use super::super::oracle_target::{
 use super::super::oracle_util::{parse_comparison_suffix, parse_subtype, TextPair};
 #[cfg(test)]
 use super::parse_effect_chain;
-use super::sequence::parse_dig_from_among;
+use super::search::{parse_search_filter_in_full, search_filter_region};
+use super::sequence::{
+    parse_dig_from_among, parse_dig_keep_without_source,
+    parse_search_result_put_onto_battlefield_restatement, parse_search_result_referent,
+    PutAgreement, SearchResultReferent,
+};
 use super::subject;
 use super::{parse_effect_clause_inner, scan_contains_phrase, ParseContext};
-use crate::parser::oracle_ir::ast::{parsed_clause, ContinuationAst};
+use crate::parser::oracle_ir::ast::{parsed_clause, ContinuationAst, PutCount};
 use crate::parser::oracle_ir::context::{
     SpellAnaphorBinding, TriggerConditionScope, TriggerZoneChangeProvenance,
 };
@@ -50,18 +55,18 @@ use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin,
     AttachCardinality, AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid,
     CoinFlipFilter, CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope,
-    DamageChannel, DieResultFilter, DieResultTally, DigSource, Duration, Effect,
+    DamageChannel, DieResultFilter, DieResultTally, DigRestOrder, DigSource, Duration, Effect,
     EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectProperty, ObjectScope,
-    ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef, SharedQuality,
-    SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter,
-    TypedFilter,
+    ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef,
+    SearchSelectionConstraint, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming,
+    TargetFilter, TargetSelectionMode, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::phase::{Phase, PhaseGroup};
-use crate::types::zones::Zone;
+use crate::types::zones::{EtbTapState, Zone};
 
 /// CR 608.2c + CR 400.7 + CR 603.2: THE writer of a referent predicate — the only place in
 /// the parser that constructs `AbilityCondition::TargetMatchesFilter`. Every recognizer
@@ -8029,6 +8034,17 @@ fn build_instead_def(
     InsteadLowering::Branch(Box::new(result))
 }
 
+/// CR 614.15: the part of the preceding instruction an "instead" override replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplacedPart {
+    /// A bare "instead": the whole instruction.
+    Whole,
+    /// "instead of <N>": the printed count `N`.
+    Count(u32),
+    /// "instead of putting <it> into <zone>": the printed delivery to that zone.
+    Destination(Zone),
+}
+
 /// CR 614.15: an "instead" marker replaces "part or all" of the ability's effect,
 /// and the printed grammar says WHICH. A bare trailing "instead" replaces the whole
 /// clause ("create two of those tokens instead"). A trailing "instead of <N>"
@@ -8036,23 +8052,149 @@ fn build_instead_def(
 /// displacing ("put up to two creature cards … into your hand instead of one",
 /// "search your library for up to three basic Forest cards instead of two").
 ///
-/// That trailing "of <N>" is redundant with the antecedent, which still holds the old
-/// value, so it carries nothing the branch needs: it is a marker, not an operand.
-/// This recognizes both printings as the same replacement marker so the alternative
-/// grammar is not blocked by the one that spells out what it replaces.
+/// That old value lets a caller check that the override really names the printed
+/// instruction before rebuilding it.
 ///
-/// Anything else after "instead" ("instead of putting it into your hand") names a
-/// non-quantity part and is NOT accepted here — that is a different replacement axis,
-/// and silently treating it as a whole-clause marker would drop the part it names.
-fn is_replacement_marker_tail(after_instead_lower: &str) -> bool {
-    let tail = after_instead_lower.trim().trim_end_matches('.').trim();
-    if tail.is_empty() {
-        return true;
+/// A destination ("instead of putting it into your hand") is a different replacement
+/// axis and is returned as its own part. A caller that cannot rebuild the returned
+/// part must refuse: treating it as a whole-clause marker would drop the part it names.
+///
+/// `after_instead` starts right after "instead". The second value is a condition
+/// printed after the marker (" if <condition>").
+fn parse_replacement_marker_tail(after_instead: &str) -> Option<(ReplacedPart, Option<&str>)> {
+    let tail = after_instead.trim_end().trim_end_matches('.').trim_end();
+    let lower = tail.to_lowercase();
+    let ((part, conditioned), rest) = nom_on_lower(tail, &lower, |input| {
+        (
+            alt((
+                preceded(
+                    tag(" of "),
+                    alt((
+                        map(nom_primitives::parse_number, ReplacedPart::Count),
+                        value(
+                            ReplacedPart::Destination(Zone::Hand),
+                            (
+                                tag("putting "),
+                                parse_search_result_referent,
+                                tag("into your hand"),
+                            ),
+                        ),
+                    )),
+                ),
+                value(ReplacedPart::Whole, tag("")),
+            )),
+            alt((value(true, tag(" if ")), value(false, eof))),
+        )
+            .parse(input)
+    })?;
+    let condition = rest.trim();
+    if conditioned && condition.is_empty() {
+        return None;
     }
-    nom_parse_lower(tail, |input| {
-        all_consuming(preceded(tag("of "), nom_primitives::parse_number)).parse(input)
+    Some((part, conditioned.then_some(condition)))
+}
+
+/// An "instead" override split into its printed parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InsteadOverrideText {
+    /// The condition, without its "if".
+    condition: String,
+    /// The replacing instruction, without "you may" and the marker.
+    body: String,
+    /// CR 608.2d: the replacing instruction was printed with "you may".
+    optional: bool,
+    replaced: ReplacedPart,
+}
+
+/// CR 614.15 + CR 608.2c: split an "instead" override into condition, replacing
+/// instruction and replaced part. Returns `None` when there is no readable marker.
+///
+/// Printed orders:
+/// - "If <cond>, [you may] [instead] <body> [instead [of <part>]]"
+/// - "[you may] <body> instead if <cond>"
+/// - "[you may] <body> instead of <part> if <cond>" (Caravan Vigil)
+fn split_instead_override(text: &str) -> Option<InsteadOverrideText> {
+    fn strip_you_may(body: &str) -> (bool, &str) {
+        nom_on_lower(body, &body.to_lowercase(), |i| {
+            value((), tag("you may ")).parse(i)
+        })
+        .map_or((false, body), |((), rest)| (true, rest))
+    }
+
+    if let Some((condition_fragment, raw_body)) = split_leading_conditional(text) {
+        let condition_lower = condition_fragment.to_lowercase();
+        let condition = nom_on_lower(&condition_fragment, &condition_lower, |i| {
+            value((), tag("if ")).parse(i)
+        })
+        .map(|((), rest)| rest)
+        .unwrap_or(&condition_fragment)
+        .trim()
+        .to_string();
+
+        // Strip "you may instead " / "instead " / "you may " from the body to
+        // get the bare replacing instruction. Composed with nom combinators;
+        // the "you may instead" arm is first so it wins over "you may ". Some
+        // cards print the replacement marker at the end instead ("put two ...
+        // instead"), so accept a trailing marker as the same alternative grammar.
+        let trimmed_body = raw_body.trim_end_matches('.').trim();
+        let body_lower = trimmed_body.to_lowercase();
+        let ((optional, leading_marker), body) = nom_on_lower(trimmed_body, &body_lower, |i| {
+            alt((
+                value(
+                    (true, true),
+                    tag::<_, _, OracleError<'_>>("you may instead "),
+                ),
+                value((false, true), tag("instead ")),
+                value((true, false), tag("you may ")),
+            ))
+            .parse(i)
+        })
+        .unwrap_or(((false, false), trimmed_body));
+
+        let body_lower = body.to_lowercase();
+        let trailing_marker = TextPair::new(body, &body_lower)
+            .split_around(" instead")
+            .and_then(
+                |(before, after)| match parse_replacement_marker_tail(after.original)? {
+                    (part, None) => Some((before.original.trim(), part)),
+                    (_, Some(_)) => None,
+                },
+            );
+        let (body, replaced) = match trailing_marker {
+            Some(marked) => marked,
+            None if leading_marker => (body, ReplacedPart::Whole),
+            None => return None,
+        };
+        return Some(InsteadOverrideText {
+            condition,
+            body: body.to_string(),
+            optional,
+            replaced,
+        });
+    }
+
+    if let Some((condition, effect_text)) = split_inverted_instead_clause(text) {
+        let (optional, body) = strip_you_may(effect_text.trim_end_matches('.').trim());
+        return Some(InsteadOverrideText {
+            condition,
+            body: body.trim().to_string(),
+            optional,
+            replaced: ReplacedPart::Whole,
+        });
+    }
+
+    let lower = text.to_lowercase();
+    let (before, after) = TextPair::new(text, &lower).split_around(" instead")?;
+    let (replaced, Some(condition)) = parse_replacement_marker_tail(after.original)? else {
+        return None;
+    };
+    let (optional, body) = strip_you_may(before.original.trim());
+    Some(InsteadOverrideText {
+        condition: condition.to_string(),
+        body: body.trim().to_string(),
+        optional,
+        replaced,
     })
-    .is_some()
 }
 
 // Keep gap construction off the conditional parser's recursive frame.
@@ -8081,6 +8223,69 @@ fn unreadable_dig_alternative(
             .collect(),
         modal: None,
     }
+}
+
+/// CR 614.15 + CR 608.2c: the keep of an "instead of <N>" override that names no
+/// pile (See the Unwritten: "you may put two creature cards onto the battlefield
+/// instead of one"), accepted only when it restates the preceding `Dig`'s own keep
+/// with another count. The remainder is left unset, so the caller inherits it.
+///
+/// CR 608.2d: declining the larger keep leaves the printed "you may put a creature
+/// card", so an optional clause on either side makes every smaller count legal.
+///
+/// `source` and `constraint` are checked because the caller writes those values
+/// instead of copying them.
+fn restated_dig_keep(
+    previous: &Effect,
+    replaced_count: u32,
+    optional: bool,
+    body_lower: &str,
+    ctx: &mut ParseContext,
+) -> Option<ContinuationAst> {
+    let Effect::Dig {
+        destination: Some(printed_destination),
+        keep_count: Some(printed_count),
+        keep_count_expr: None,
+        up_to,
+        filter: printed_filter,
+        enter_tapped,
+        enters_attacking,
+        source: DigSource::Library,
+        second_keep: None,
+        constraint: None,
+        ..
+    } = previous
+    else {
+        return None;
+    };
+    if *printed_count != replaced_count {
+        return None;
+    }
+    let (count, filter, destination) = parse_dig_keep_without_source(body_lower, ctx)?;
+    if filter != *printed_filter || destination != *printed_destination {
+        return None;
+    }
+    Some(ContinuationAst::DigFromAmong {
+        quantity: if optional || *up_to {
+            PutCount::up(count)
+        } else {
+            PutCount::exactly(count)
+        },
+        filter,
+        destination: Some(destination),
+        rest_destination: None,
+        rest_split_top_count: None,
+        rest_order: DigRestOrder::Preserve,
+        rest_library_position: None,
+        enters_under: None,
+        face_down_profile: None,
+        enter_tapped: *enter_tapped,
+        enters_attacking: *enters_attacking,
+        reveal_verb: false,
+        caused_by: None,
+        enter_with_counters: Vec::new(),
+        constraint: None,
+    })
 }
 
 /// CR 608.2c: "If <cond>, you may instead <reveal-N-from-among-body>" — conditional
@@ -8120,71 +8325,25 @@ pub(crate) fn try_parse_dig_instead_alternative(
         return None;
     };
 
-    let (cond_text, body_rest, has_instead_marker) =
-        if let Some((condition_fragment, raw_body)) = split_leading_conditional(text) {
-            let condition_lower = condition_fragment.to_lowercase();
-            let cond_text = nom_on_lower(&condition_fragment, &condition_lower, |i| {
-                value((), tag("if ")).parse(i)
-            })
-            .map(|((), rest)| rest)
-            .unwrap_or(&condition_fragment)
-            .trim()
-            .to_string();
-
-            // Strip "you may instead " / "instead " / "you may " from the body to
-            // get the bare reveal-from-among clause. Composed with nom combinators;
-            // the "you may instead" arm is first so it wins over "you may ". Some
-            // cards print the replacement marker at the end instead ("put two ...
-            // instead"), so accept a trailing marker as the same alternative grammar.
-            let trimmed_body = raw_body.trim_end_matches('.').trim();
-            let body_lower = trimmed_body.to_lowercase();
-            let (prefix_had_instead, body_rest) = nom_on_lower(trimmed_body, &body_lower, |i| {
-                alt((
-                    value(true, tag::<_, _, OracleError<'_>>("you may instead ")),
-                    value(true, tag("instead ")),
-                    value(false, tag("you may ")),
-                ))
-                .parse(i)
-            })
-            .unwrap_or((false, trimmed_body));
-
-            let body_rest_lower = body_rest.to_lowercase();
-            let body_rest_pair = TextPair::new(body_rest, &body_rest_lower);
-            let (body_rest, suffix_had_instead) =
-                if let Some((before, after)) = body_rest_pair.split_around(" instead") {
-                    if is_replacement_marker_tail(after.lower) {
-                        (before.original.trim(), true)
-                    } else {
-                        (body_rest, false)
-                    }
-                } else {
-                    (body_rest, false)
-                };
-            (
-                cond_text,
-                body_rest.to_string(),
-                prefix_had_instead || suffix_had_instead,
-            )
-        } else if let Some((cond_text, effect_text)) = split_inverted_instead_clause(text) {
-            let trimmed_body = effect_text.trim_end_matches('.').trim();
-            let body_lower = trimmed_body.to_lowercase();
-            let body_rest = nom_on_lower(trimmed_body, &body_lower, |i| {
-                value((), tag::<_, _, OracleError<'_>>("you may ")).parse(i)
-            })
-            .map(|((), rest)| rest)
-            .unwrap_or(trimmed_body)
-            .trim()
-            .to_string();
-            (cond_text, body_rest, true)
-        } else {
-            return None;
-        };
-    if !has_instead_marker {
-        return None;
-    }
-
-    let body_rest_lower = body_rest.to_lowercase();
-    let alt_continuation = parse_dig_from_among(&body_rest_lower, &body_rest, ctx)?;
+    let InsteadOverrideText {
+        condition: cond_text,
+        body,
+        optional,
+        replaced,
+    } = split_instead_override(text)?;
+    let body_lower = body.to_lowercase();
+    // Known gap: `parse_dig_from_among` reads the count without the "you may" that
+    // was stripped above, so Follow the Lumarets' "you may instead reveal two" is
+    // built as exactly two (CR 608.2d). Only the omitted-source keep reads `optional`.
+    let alt_continuation = match replaced {
+        // CR 614.15: a keep is rebuilt whole or by its count, never by a delivery.
+        ReplacedPart::Destination(_) => return None,
+        ReplacedPart::Whole => parse_dig_from_among(&body_lower, &body, ctx)?,
+        ReplacedPart::Count(replaced_count) => parse_dig_from_among(&body_lower, &body, ctx)
+            .or_else(|| {
+                restated_dig_keep(&prev.effect, replaced_count, optional, &body_lower, ctx)
+            })?,
+    };
     // CR 601.2f + CR 608.2c: a teamwork-gated "put ... from among them ...
     // instead" alternative reuses the preceding Dig's source; the base
     // selection runs from else_ability when Teamwork wasn't paid. Appended
@@ -8349,6 +8508,216 @@ pub(crate) fn try_parse_dig_instead_alternative(
         die_results: vec![],
         root_transforms: vec![AbilityRootTransform::AppendCondition(condition)],
         modal: None,
+    })
+}
+
+/// CR 614.15 + CR 614.6 + CR 608.2c: an override printed on its own line that
+/// replaces one part of a preceding library search. The alternative is the whole
+/// preceding ability with only that part changed, so its reveal, delivery and
+/// shuffle happen once in either branch.
+///
+/// A whole-instruction override is refused here: it is complete on its own and binds
+/// without its antecedent (Traverse the Ulvenwald).
+pub(crate) fn try_parse_search_instead_alternative(
+    text: &str,
+    previous: Option<&AbilityDefinition>,
+    kind: AbilityKind,
+    ctx: &mut ParseContext,
+) -> Option<AbilityIr> {
+    let previous = previous?;
+    if !matches!(&*previous.effect, Effect::SearchLibrary { .. })
+        || previous.condition.is_some()
+        || previous.else_ability.is_some()
+        || previous.optional
+    {
+        return None;
+    }
+    let InsteadOverrideText {
+        condition,
+        body,
+        optional,
+        replaced,
+    } = split_instead_override(text)?;
+    let body_lower = body.to_lowercase();
+    let (effect, tail) = match replaced {
+        ReplacedPart::Whole => return None,
+        // CR 608.2d: no printed count override is optional; its decline would need
+        // the printed bound as its own branch.
+        ReplacedPart::Count(_) if optional => return None,
+        ReplacedPart::Count(replaced_count) => (
+            search_with_replaced_bound(&previous.effect, replaced_count, &body_lower, ctx)?,
+            previous.sub_ability.clone(),
+        ),
+        ReplacedPart::Destination(zone) => (
+            (*previous.effect).clone(),
+            Some(Box::new(search_delivery_with_replaced_destination(
+                previous,
+                zone,
+                optional,
+                &body_lower,
+                kind,
+            )?)),
+        ),
+    };
+    let condition = lower_instead_condition(&condition, ctx)?;
+    let mut parsed = parsed_clause(effect);
+    parsed.sub_ability = tail;
+    Some(AbilityIr {
+        source_text: text.to_string(),
+        body: EffectChainIr::single_clause(text, kind, parsed, None, None, false),
+        shell: AbilityShellIr::default(),
+        die_results: vec![],
+        root_transforms: vec![AbilityRootTransform::AppendCondition(condition)],
+        modal: None,
+    })
+}
+
+/// CR 614.15 + CR 701.23a: the preceding "up to <N>" search with the bound of
+/// "search your library for up to <M> <cards> instead of <N>" (Nissa's Pilgrimage).
+/// `None` unless the clause restates the printed search and holds nothing else.
+fn search_with_replaced_bound(
+    previous: &Effect,
+    replaced_count: u32,
+    body_lower: &str,
+    ctx: &mut ParseContext,
+) -> Option<Effect> {
+    let Effect::SearchLibrary {
+        source_zones,
+        filter: printed_filter,
+        count: QuantityExpr::UpTo { max },
+        target_player: None,
+        selection_constraint: SearchSelectionConstraint::None,
+        ..
+    } = previous
+    else {
+        return None;
+    };
+    if source_zones.as_slice() != [Zone::Library]
+        || **max
+            != (QuantityExpr::Fixed {
+                value: replaced_count as i32,
+            })
+    {
+        return None;
+    }
+    let (filter_text, (_, _, bound, _)) = (
+        tag::<_, _, OracleError<'_>>("search your library for "),
+        tag("up to "),
+        nom_primitives::parse_number,
+        tag(" "),
+    )
+        .parse(body_lower)
+        .ok()?;
+    // The filter reader stops at a following clause without reporting it, so a clause
+    // after the filter must be refused here or it would be dropped.
+    let holds_another_clause = search_filter_region(filter_text) != filter_text
+        || take_until::<_, _, OracleError<'_>>(",")
+            .parse(filter_text)
+            .is_ok()
+        || nom_primitives::scan_at_word_boundaries(filter_text, |input| {
+            alt((
+                tag::<_, _, OracleError<'_>>("then "),
+                tag("reveal "),
+                tag("put "),
+                tag("puts "),
+                tag("exile "),
+            ))
+            .parse(input)
+        })
+        .is_some();
+    if holds_another_clause || parse_search_filter_in_full(filter_text, ctx)? != *printed_filter {
+        return None;
+    }
+    let mut effect = previous.clone();
+    if let Effect::SearchLibrary { count, .. } = &mut effect {
+        *count = QuantityExpr::UpTo {
+            max: Box::new(QuantityExpr::Fixed {
+                value: bound as i32,
+            }),
+        };
+    }
+    Some(effect)
+}
+
+/// CR 614.15 + CR 608.2c + CR 608.2d: the delivery of a one-card search whose printed
+/// put into `replaced_zone` becomes "[you may] put that card onto the battlefield"
+/// (Caravan Vigil). Declining an optional put leaves the printed delivery. The rest
+/// of the printed tail follows either way.
+///
+/// Both moves name the found card as `ParentTarget`: the decline path hands the card
+/// on only to an effect that refers to it, and an empty search then makes the optional
+/// put impossible, so no choice is offered.
+fn search_delivery_with_replaced_destination(
+    previous: &AbilityDefinition,
+    replaced_zone: Zone,
+    optional: bool,
+    body_lower: &str,
+    kind: AbilityKind,
+) -> Option<AbilityDefinition> {
+    let Effect::SearchLibrary {
+        count: QuantityExpr::Fixed { value: 1 },
+        split: None,
+        ..
+    } = &*previous.effect
+    else {
+        return None;
+    };
+    let printed_put = previous.sub_ability.as_deref()?;
+    if printed_put.condition.is_some() || printed_put.else_ability.is_some() || printed_put.optional
+    {
+        return None;
+    }
+    let Effect::ChangeZone {
+        destination,
+        target: TargetFilter::Any | TargetFilter::ParentTarget,
+        ..
+    } = &*printed_put.effect
+    else {
+        return None;
+    };
+    if *destination != replaced_zone {
+        return None;
+    }
+    let (
+        _,
+        (PutAgreement::Bare, SearchResultReferent::ThatCard | SearchResultReferent::It, tapped),
+    ) = all_consuming(parse_search_result_put_onto_battlefield_restatement)
+        .parse(body_lower)
+        .ok()?
+    else {
+        return None;
+    };
+
+    let deliver = |destination: Zone, enter_tapped: EtbTapState| {
+        let mut put = AbilityDefinition::new(
+            kind,
+            Effect::ChangeZone {
+                actor: Default::default(),
+                origin: None,
+                destination,
+                target: TargetFilter::ParentTarget,
+                owner_library: false,
+                library_shuffle: Default::default(),
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: Vec::new(),
+                conditional_enter_with_counters: Vec::new(),
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+        );
+        put.sub_ability = printed_put.sub_ability.clone();
+        put
+    };
+    let put = deliver(Zone::Battlefield, EtbTapState::from_legacy_bool(tapped));
+    Some(if optional {
+        put.optional()
+            .with_else_ability(deliver(replaced_zone, EtbTapState::Unspecified))
+    } else {
+        put
     })
 }
 
@@ -23575,5 +23944,244 @@ mod spell_copula_tests {
                 "existing cost-paid rows stay claimed"
             );
         }
+    }
+
+    /// CR 614.15: every printed order of an own-line override, with the part it names.
+    #[test]
+    fn instead_override_splits_every_printed_order_and_part() {
+        let hand = ReplacedPart::Destination(Zone::Hand);
+        for (text, condition, body, optional, replaced) in [
+            (
+                "If C, do X instead.",
+                "C",
+                "do X",
+                false,
+                ReplacedPart::Whole,
+            ),
+            (
+                "If C, instead do X.",
+                "C",
+                "do X",
+                false,
+                ReplacedPart::Whole,
+            ),
+            (
+                "If C, you may instead do X.",
+                "C",
+                "do X",
+                true,
+                ReplacedPart::Whole,
+            ),
+            (
+                "If C, do X instead of two.",
+                "C",
+                "do X",
+                false,
+                ReplacedPart::Count(2),
+            ),
+            (
+                "If C, you may do X instead of one.",
+                "C",
+                "do X",
+                true,
+                ReplacedPart::Count(1),
+            ),
+            (
+                "If C, do X instead of putting them into your hand.",
+                "C",
+                "do X",
+                false,
+                hand,
+            ),
+            (
+                "Do X instead if C.",
+                "C",
+                "Do X",
+                false,
+                ReplacedPart::Whole,
+            ),
+            (
+                "You may do X instead if C.",
+                "C",
+                "do X",
+                true,
+                ReplacedPart::Whole,
+            ),
+            (
+                "Do X instead of one if C.",
+                "C",
+                "Do X",
+                false,
+                ReplacedPart::Count(1),
+            ),
+            (
+                "You may do X instead of putting it into your hand if C.",
+                "C",
+                "do X",
+                true,
+                hand,
+            ),
+        ] {
+            assert_eq!(
+                split_instead_override(text),
+                Some(InsteadOverrideText {
+                    condition: condition.to_string(),
+                    body: body.to_string(),
+                    optional,
+                    replaced,
+                }),
+                "{text}"
+            );
+        }
+        for refused in [
+            "If C, do X.",
+            "You may do X.",
+            "Do X instead of putting it into your graveyard if C.",
+            "If C, do X instead of putting it into your graveyard.",
+            "Do X instead of one.",
+        ] {
+            assert_eq!(split_instead_override(refused), None, "{refused}");
+        }
+    }
+
+    const PILGRIMAGE_SEARCH: &str = "Search your library for up to two basic Forest cards, reveal those cards, and put one onto the battlefield tapped and the rest into your hand. Then shuffle.";
+    const PILGRIMAGE_OVERRIDE: &str = "If there are two or more instant and/or sorcery cards in your graveyard, search your library for up to three basic Forest cards instead of two.";
+    const VIGIL_SEARCH: &str = "Search your library for a basic land card, reveal it, put it into your hand, then shuffle.";
+    const VIGIL_OVERRIDE: &str = "You may put that card onto the battlefield instead of putting it into your hand if a creature died this turn.";
+    const UNWRITTEN_REVEAL: &str = "Reveal the top eight cards of your library. You may put a creature card from among them onto the battlefield. Put the rest into your graveyard.";
+    const UNWRITTEN_OVERRIDE: &str = "If you control a creature with power 4 or greater, you may put two creature cards onto the battlefield instead of one.";
+
+    fn search_alternative(text: &str, previous: &AbilityDefinition) -> Option<AbilityIr> {
+        try_parse_search_instead_alternative(
+            text,
+            Some(previous),
+            AbilityKind::Spell,
+            &mut ParseContext::default(),
+        )
+    }
+
+    fn dig_alternative(text: &str, previous: &AbilityDefinition) -> Option<AbilityIr> {
+        try_parse_dig_instead_alternative(
+            text,
+            Some(previous),
+            AbilityKind::Spell,
+            &mut ParseContext::default(),
+        )
+    }
+
+    /// CR 614.15 + CR 608.2c: a search override binds only when it restates the printed
+    /// part and holds nothing the alternative would drop.
+    #[test]
+    fn search_instead_alternative_refuses_what_it_cannot_restate() {
+        let pilgrimage = parse_effect_chain(PILGRIMAGE_SEARCH, AbilityKind::Spell);
+        let vigil = parse_effect_chain(VIGIL_SEARCH, AbilityKind::Spell);
+        assert!(search_alternative(PILGRIMAGE_OVERRIDE, &pilgrimage).is_some());
+        assert!(search_alternative(VIGIL_OVERRIDE, &vigil).is_some());
+
+        // Synthetic variants of Nissa's Pilgrimage's second line, the nearest printed
+        // card. Each differs from the accepted line in one place.
+        for refused in [
+            "If there are two or more instant and/or sorcery cards in your graveyard, search your library for up to three basic Forest cards instead of three.",
+            "If there are two or more instant and/or sorcery cards in your graveyard, search your library for up to three basic Plains cards instead of two.",
+            "If there are two or more instant and/or sorcery cards in your graveyard, you may search your library for up to three basic Forest cards instead of two.",
+            "If there are two or more instant and/or sorcery cards in your graveyard, search your library for up to three basic Forest cards, put them onto the battlefield tapped instead of two.",
+            "If there are two or more instant and/or sorcery cards in your graveyard, search your library for up to three basic Forest cards, tap them instead of two.",
+            "If there are two or more instant and/or sorcery cards in your graveyard, search your library for up to three basic Forest cards then shuffle instead of two.",
+            "If the cracks in this artifact's art are completely covered, search your library for up to three basic Forest cards instead of two.",
+        ] {
+            assert!(search_alternative(refused, &pilgrimage).is_none(), "{refused}");
+        }
+        // Synthetic variants of Caravan Vigil's second line.
+        for refused in [
+            "You may put that card onto the battlefield instead of putting it into your graveyard if a creature died this turn.",
+            "You may put that card onto the battlefield with a +1/+1 counter on it instead of putting it into your hand if a creature died this turn.",
+            "You may put that card onto the battlefield instead of putting it into your hand if the cracks in this artifact's art are completely covered.",
+        ] {
+            assert!(search_alternative(refused, &vigil).is_none(), "{refused}");
+        }
+        // The split search has no single put to replace, and a draw is not a search.
+        assert!(search_alternative(VIGIL_OVERRIDE, &pilgrimage).is_none());
+        let draw = parse_effect_chain("Draw a card.", AbilityKind::Spell);
+        assert!(search_alternative(VIGIL_OVERRIDE, &draw).is_none());
+        assert!(search_alternative(PILGRIMAGE_OVERRIDE, &draw).is_none());
+    }
+
+    /// CR 614.15: the count override is rebuilt only from a plain search of the
+    /// caster's own library.
+    #[test]
+    fn search_instead_alternative_refuses_a_narrowed_printed_search() {
+        let pilgrimage = parse_effect_chain(PILGRIMAGE_SEARCH, AbilityKind::Spell);
+        assert!(search_alternative(PILGRIMAGE_OVERRIDE, &pilgrimage).is_some());
+        let narrowed = |narrow: fn(&mut Effect)| {
+            let mut previous = pilgrimage.clone();
+            narrow(&mut previous.effect);
+            assert_ne!(previous.effect, pilgrimage.effect);
+            search_alternative(PILGRIMAGE_OVERRIDE, &previous)
+        };
+        assert!(narrowed(|effect| {
+            if let Effect::SearchLibrary { target_player, .. } = effect {
+                *target_player = Some(TargetFilter::Player);
+            }
+        })
+        .is_none());
+        assert!(narrowed(|effect| {
+            if let Effect::SearchLibrary {
+                selection_constraint,
+                ..
+            } = effect
+            {
+                *selection_constraint = SearchSelectionConstraint::MatchEachFilter {
+                    filters: Vec::new(),
+                };
+            }
+        })
+        .is_none());
+        assert!(narrowed(|effect| {
+            if let Effect::SearchLibrary { source_zones, .. } = effect {
+                *source_zones = vec![Zone::Graveyard, Zone::Library];
+            }
+        })
+        .is_none());
+    }
+
+    /// CR 614.15 + CR 608.2c: a keep without "from among them" binds only to a printed
+    /// keep it restates.
+    #[test]
+    fn dig_instead_alternative_checks_an_omitted_source_against_the_printed_keep() {
+        let reveal = parse_effect_chain(UNWRITTEN_REVEAL, AbilityKind::Spell);
+        assert!(dig_alternative(UNWRITTEN_OVERRIDE, &reveal).is_some());
+        // Synthetic variants of See the Unwritten's second line.
+        for refused in [
+            "If you control a creature with power 4 or greater, you may put two creature cards onto the battlefield instead of two.",
+            "If you control a creature with power 4 or greater, you may put two artifact cards onto the battlefield instead of one.",
+            "If you control a creature with power 4 or greater, you may put two creature cards into your hand instead of one.",
+            "If you control a creature with power 4 or greater, you may put two creature cards onto the battlefield instead.",
+        ] {
+            assert!(dig_alternative(refused, &reveal).is_none(), "{refused}");
+        }
+        let narrowed = |narrow: fn(&mut Effect)| {
+            let mut previous = reveal.clone();
+            narrow(&mut previous.effect);
+            assert_ne!(previous.effect, reveal.effect);
+            dig_alternative(UNWRITTEN_OVERRIDE, &previous)
+        };
+        assert!(narrowed(|effect| {
+            if let Effect::Dig { constraint, .. } = effect {
+                *constraint = Some(
+                    crate::types::ability::ChooseFromZoneConstraint::MatchEachFilter {
+                        filters: Vec::new(),
+                    },
+                );
+            }
+        })
+        .is_none());
+        assert!(narrowed(|effect| {
+            if let Effect::Dig { source, .. } = effect {
+                *source = DigSource::PriorLook;
+            }
+        })
+        .is_none());
+        let draw = parse_effect_chain("Draw a card.", AbilityKind::Spell);
+        assert!(dig_alternative(UNWRITTEN_OVERRIDE, &draw).is_none());
     }
 }

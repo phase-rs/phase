@@ -366,8 +366,8 @@ fn assert_uncommitted_battlefield_search(search: &ClauseIr, put: &ClauseIr, shuf
 // following controls whose printed delivery is only partly represented there:
 //
 // Caravan Vigil says morbid “You may put that card onto the battlefield
-// instead of putting it into your hand if a creature died this turn.” The
-// default reveal/Hand/shuffle resolves, but the morbid override is a gap.
+// instead of putting it into your hand if a creature died this turn.” Both
+// branches are now represented, each with the reveal and the shuffle.
 // Nazahn says “If you reveal a card named Hammer of Nazahn this way, put it
 // onto the battlefield. Otherwise, put that card into your hand.” Its named
 // guard is now represented: both moves, with the shuffle in both branches.
