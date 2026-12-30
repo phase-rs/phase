@@ -863,6 +863,23 @@ fn herald_of_amity_entering_on_an_opponents_turn_offers_the_aura_there() {
     }
 }
 
+// No Aura among the eight: there is nothing to cast, and all eight are the rest.
+#[test]
+fn herald_of_amity_without_an_aura_among_the_eight_bottoms_them_all() {
+    let mut s = table(2);
+    let herald = card(&mut s, P0, "Herald of Amity", Zone::Hand);
+    let ninth = card(&mut s, P0, "Holy Strength", Zone::Library);
+    let mut r = s.build();
+    let mut forests: Vec<_> = r.state().library_of(P0).iter().copied().collect();
+    forests.retain(|id| *id != ninth);
+    r.state_mut().players[0].library = forests.iter().chain([&ninth]).copied().collect();
+
+    r.cast(herald).commit();
+    finish(&mut r);
+    assert_eq!(zone(&r, herald), Zone::Battlefield);
+    assert_bottomed(&r, &[ninth], &forests);
+}
+
 // CR 109.5: "you" is Herald's controller. P0 attacks with it, then P1 steals it, attacks
 // with it and blinks it.
 #[test]
