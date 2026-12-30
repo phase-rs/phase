@@ -1143,10 +1143,9 @@ fn ordering_parity_sweep() {
             "same-event member-bound over-prompt class floor: {} < 35",
             se_member_bound_class.len()
         );
-        // R4: the same-event event-object GENUINE exact-set — the Ordeals. A future
-        // genuine flip (parse/corpus drift) lands in `se_event_object_class` and trips the
-        // STRICT PROOF-GATE only if not added HERE — so this exact-set forces the §8 honesty
-        // bookkeeping.
+        // R4: the same-event event-object GENUINE exact-set — the Ordeals. It fails when a
+        // listed card stops flipping. A new genuine flip is not caught here: unlisted, it
+        // lands in `se_event_object_class`, so read that class's emitted membership.
         let expected_se_event_object_genuine: BTreeSet<String> = SAME_EVENT_EVENT_OBJECT_GENUINE
             .iter()
             .map(|s| s.to_string())
