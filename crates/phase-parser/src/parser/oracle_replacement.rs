@@ -28278,9 +28278,9 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         }
     }
 
-    /// The definition "if a creature <controller> would die this turn, exile it
-    /// instead" installs (CR 700.4 + CR 614.1a + CR 514.2).
-    fn assert_windowed_die_exile(def: &ReplacementDefinition, controller: Option<ControllerRef>) {
+    /// The definition of "if a creature <controller> would die, exile it instead"
+    /// (CR 700.4 + CR 614.1a), whatever its window.
+    fn assert_die_exile(def: &ReplacementDefinition, controller: Option<ControllerRef>) {
         assert_eq!(def.event, ReplacementEvent::Moved);
         assert_eq!(def.destination_zone, Some(Zone::Graveyard));
         let mut subject = TypedFilter::creature().properties(vec![FilterProp::InZone {
@@ -28298,13 +28298,21 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             }
         ));
         assert!(execute.sub_ability.is_none());
-        assert_eq!(def.expiry, Some(RestrictionExpiry::EndOfTurn));
         assert!(!def.consume_on_apply);
         assert_eq!(def.condition, None);
     }
 
+    /// The definition "if a creature <controller> would die this turn, exile it
+    /// instead" installs (CR 700.4 + CR 614.1a + CR 514.2).
+    fn assert_windowed_die_exile(def: &ReplacementDefinition, controller: Option<ControllerRef>) {
+        assert_die_exile(def, controller);
+        assert_eq!(def.expiry, Some(RestrictionExpiry::EndOfTurn));
+    }
+
     /// CR 611.2a: a windowed die-exile clause belongs to the install door, and
-    /// only when its subject is not bound to an earlier object (CR 608.2c).
+    /// only when its subject is not bound to an earlier object (CR 608.2c). A
+    /// clause with no window is a static ability's (CR 604.2) and stays with the
+    /// static parser.
     #[test]
     fn windowed_die_exile_uses_the_install_door_only() {
         let line = "If a creature would die this turn, exile it instead.";
@@ -28322,7 +28330,6 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             "If that creature would die this turn, exile it instead.",
             "If the creature an opponent controls would die this turn, exile it instead.",
             "If a creature dealt damage this way would die this turn, exile it instead.",
-            "If a creature would die, exile it instead.",
         ] {
             assert_eq!(
                 parse_windowed_graveyard_redirect_install(declined),
@@ -28330,6 +28337,17 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                 "{declined}"
             );
         }
+
+        // Vren, the Relentless.
+        let printed_static = "If a creature an opponent controls would die, exile it instead.";
+        let def = parse_replacement_line(printed_static, "Vren, the Relentless")
+            .expect("the static parser reads the printed clause");
+        assert_die_exile(&def, Some(ControllerRef::Opponent));
+        assert_eq!(def.expiry, None);
+        assert_eq!(
+            parse_windowed_graveyard_redirect_install(printed_static),
+            None
+        );
     }
 
     #[test]
