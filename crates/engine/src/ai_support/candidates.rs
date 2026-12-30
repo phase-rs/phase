@@ -4960,15 +4960,10 @@ fn auction_cap(
                 .map_or(0, |o| o.spell_mana_value().saturating_mul(2).max(2)),
             _ => 0,
         };
-        // A choice such as dredge or the order of two doublers decides the number of
-        // draws, so don't pay for them.
-        let cards = match after.waiting_for {
-            WaitingFor::Priority { .. } => std::iter::zip(&state.players, &after.players)
-                .filter(|(p, _)| ours(p.id))
-                .map(|(p, q)| q.cards_drawn_this_turn - p.cards_drawn_this_turn)
-                .sum(),
-            _ => 0u32,
-        };
+        let cards: u32 = std::iter::zip(&state.players, &after.players)
+            .filter(|(p, _)| ours(p.id))
+            .map(|(p, q)| q.cards_drawn_this_turn - p.cards_drawn_this_turn)
+            .sum();
         cards.saturating_mul(2).saturating_add(object)
     };
     let (our_seats, their_seats): (Vec<_>, Vec<_>) = state
@@ -4981,7 +4976,6 @@ fn auction_cap(
         let Some(mut after) = preview_winning_bid(state, bid) else {
             return AuctionResult::Worth(0);
         };
-        let worth = worth(&after);
         // CR 704.3: state-based actions wait for a resolution that stopped at a choice.
         if matches!(after.waiting_for, WaitingFor::Priority { .. }) {
             sba::check_state_based_actions(&mut after, &mut Vec::new());
@@ -5002,8 +4996,12 @@ fn auction_cap(
             AuctionResult::Loss
         } else if any_lost(&their_seats) {
             AuctionResult::OpponentOut
+        } else if matches!(after.waiting_for, WaitingFor::Priority { .. }) {
+            AuctionResult::Worth(worth(&after))
         } else {
-            AuctionResult::Worth(worth)
+            // A choice such as dredge or the legend rule still decides what the side has,
+            // so don't pay for it.
+            AuctionResult::Worth(0)
         }
     };
     let own_bid = |amount| HighBid {

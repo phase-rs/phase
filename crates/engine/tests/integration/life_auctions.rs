@@ -694,6 +694,51 @@ fn ai_bids_only_for_a_surviving_prize() {
 }
 
 #[test]
+fn ai_does_not_bid_for_a_creature_it_cannot_keep() {
+    const SHADOW: &str = "This creature gets -X/-X, where X is your life total.";
+    const THALIA: &str = "First strike\nNoncreature spells cost {1} more to cast.";
+    let shadow = ("Death's Shadow", 13, SHADOW, false);
+    let thalia = ("Thalia, Guardian of Thraben", 2, THALIA, false);
+    for ((name, size, text, owns_one), life, raises) in [
+        // Under P1's control it would be 0/0 or smaller.
+        (shadow, 20, false),
+        (shadow, 10, true),
+        (thalia, 20, true),
+        // The legend rule would take one of the two.
+        (("Thalia, Guardian of Thraben", 2, THALIA, true), 20, false),
+    ] {
+        let mut s = table(3);
+        s.with_life(P1, life);
+        s.with_life(P2, 12);
+        let mut add = |seat| {
+            let mut card = s.add_creature_from_oracle(seat, name, size, size, text);
+            if size == 2 {
+                card.as_legendary();
+            }
+            card.id()
+        };
+        let prize = add(P2);
+        if owns_one {
+            add(P1);
+        }
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Illicit Auction", false, AUCTION)
+            .id();
+        let mut r = s.build();
+        r.cast(spell).target_object(prize).commit();
+        r.resolve_top();
+        assert_eq!(ai_offers_a_raise(&r), raises, "{name} {life} {owns_one}");
+        if name == shadow.0 {
+            bid(&mut r, P1, Some(1));
+            bid(&mut r, P2, None);
+            bid(&mut r, P0, None);
+            let zone = r.state().objects[&prize].zone;
+            assert_eq!(zone == Zone::Battlefield, raises);
+        }
+    }
+}
+
+#[test]
 fn ai_counts_a_shared_library_before_bidding_for_draws() {
     for (cards, bids) in [(3, 1), (4, 2)] {
         let mut s = GameScenario::new_with_format(FormatConfig::dandan(), 2, 4131);

@@ -557,7 +557,8 @@ fn choose_action_with_session_inner(
     }
 
     if matches!(state.waiting_for, WaitingFor::AuctionBid { .. }) {
-        // The ceiling leaves one life before replacement effects. The fallback is zero or decline.
+        // The engine offers a raise only when winning beats what declining leaves the AI with,
+        // and its other candidate is to bid zero or decline.
         let bid = contract
             .candidates
             .iter()
