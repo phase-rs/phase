@@ -111795,8 +111795,8 @@ fn singular_attack_head_binds_those_players_to_the_event_attackers() {
 /// on creatures you control — combat damage only, player recipients only, one
 /// occurrence for the whole combat damage step — with no player set on any
 /// link. Contaminant Grafter's body is `Proliferate`. The Destined Thief's body
-/// is not asserted: its "instead" branch is a pre-existing suspicion this
-/// change does not touch.
+/// (draw, then discard, or three draws with a full party) is covered at runtime
+/// by `one_or_more_players_combat_damage_trigger.rs`.
 #[test]
 fn plural_player_damage_heads_trigger_once_for_the_whole_batch() {
     use crate::types::ability::{DamageKindFilter, DamageReceivedGrouping};

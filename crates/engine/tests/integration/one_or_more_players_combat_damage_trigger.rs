@@ -612,7 +612,7 @@ fn destined_thief_makes_another_creature_unblockable() {
 
 /// V9. "If you have a full party, instead draw three cards": with a Cleric
 /// (Ramunap Excavator), a Rogue (the Thief), a Warrior (Goblin Piker) and a
-/// Wizard (Fugitive Wizard), P0 has a full party (CR 700.8 + CR 700.8a), so the
+/// Wizard (Fugitive Wizard), P0 has a full party (CR 700.8 + CR 700.8c), so the
 /// trigger draws three cards instead of drawing one and discarding: no discard
 /// prompt opens although P0 holds cards it could discard.
 #[test]
