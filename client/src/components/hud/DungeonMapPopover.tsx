@@ -110,7 +110,11 @@ export function DungeonMapPopover({ anchorEl, view, panelRef, announceAllRooms }
         total: view.room_count,
       })}
     >
-      <div className="rounded-xl border border-violet-300/25 bg-slate-950/95 p-3 shadow-[0_18px_50px_rgba(0,0,0,0.6)] backdrop-blur-sm">
+      {/* As wide as the card, so a long room name wraps instead of widening the panel past the gutter. */}
+      <div
+        className="box-content rounded-xl border border-violet-300/25 bg-slate-950/95 p-3 shadow-[0_18px_50px_rgba(0,0,0,0.6)] backdrop-blur-sm"
+        style={{ width: CARD_WIDTH_PX }}
+      >
         <div className="mb-2 flex items-baseline justify-between gap-3">
           <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-violet-200">
             {view.dungeon_name}
