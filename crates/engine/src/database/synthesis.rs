@@ -7450,7 +7450,7 @@ fn is_self_last_time_counter_removal(t: &TriggerDefinition) -> bool {
 /// keeps a printed last-time-counter trigger on a suspend card (Riftmarked
 /// Knight, Veiling Oddity) from being mistaken for the keyword trigger, which
 /// would stop `synthesize_suspend` from adding the real one.
-fn is_suspend_last_counter_trigger(t: &TriggerDefinition) -> bool {
+pub(crate) fn is_suspend_last_counter_trigger(t: &TriggerDefinition) -> bool {
     is_self_last_time_counter_removal(t)
         && t.trigger_zones == vec![Zone::Exile]
         && matches!(

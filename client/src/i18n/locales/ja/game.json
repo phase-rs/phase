@@ -2945,6 +2945,9 @@
     "keep": "土地を捨てない"
   },
   "choicePrompt": {
+    "castQuestion": "{{card}}をマナ・コストを支払うことなく唱えますか？",
+    "cast": "{{card}}を唱える",
+    "leaveExiled": "{{card}}を追放領域に残す",
     "move": {
       "hand": "{{card}}をあなたの手札に戻す",
       "handQuestion": "{{card}}をあなたの手札に戻しますか？",

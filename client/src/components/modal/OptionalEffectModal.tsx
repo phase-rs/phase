@@ -94,6 +94,7 @@ function validConsequence(value: PaymentConsequence | null, payer: PlayerRef, so
   }
 }
 
+type Cast = Extract<ChoicePresentation["question"], { type: "CastWithoutPaying" }>;
 type Move = Extract<ChoicePresentation["question"], { type: "MoveCard" }>;
 type Search = Extract<ChoicePresentation["question"], { type: "SearchLibrary" }>;
 
@@ -104,6 +105,23 @@ function samePlayer(a: PlayerRef, b: PlayerRef) {
 function isAsked(ref: PlayerRef, player: PlayerId, submitter: PlayerId | undefined) {
   return validPlayerId(submitter) && (player === submitter
     ? ref.type === "You" : ref.type === "Player" && ref.id === player);
+}
+
+function validCast(
+  question: Cast,
+  data: Extract<OptionalEffectWaitingFor, { type: "OptionalEffectChoice" }>["data"],
+  { objects, submitter, presentation }: OptionalEffectModalProps,
+) {
+  const { card } = question;
+  const source = presentation?.source;
+  const preview = objects?.[data.source_id];
+  return fields(question, "type", "card") && fields(card, "object_id", "name")
+    && validPlayerId(submitter) && source?.object_id != null && card.object_id === data.decision_subject_id
+    && card.object_id === source.object_id && card.name === source.name
+    && (objects === undefined || (preview?.id === card.object_id && preview.name === card.name))
+    && (data.description == null || typeof data.description === "string")
+    && (data.may_trigger_key == null || (data.may_trigger_key.player === data.player
+      && data.may_trigger_key.source_id === data.source_id));
 }
 
 function validMove(question: Move, { waitingFor: { data }, objects, submitter }: OptionalEffectModalProps) {
@@ -152,13 +170,14 @@ function validateOptionalPrompt(props: OptionalEffectModalProps): ValidatedPromp
     && ["DrawCards", "ShuffleLibrary", "Generic"].includes(question?.type)
     && Array.isArray(outcomes) && !outcomes.some(o =>
       [o?.label, o?.remembered_label].some(label =>
-        label && ["ResolutionPayment", "MoveCard", "SearchLibrary", "DontSearch"].includes(label.type)))) {
+        label && ["ResolutionPayment", "CastWithoutPaying", "MoveCard", "SearchLibrary", "DontSearch"].includes(label.type)))) {
     return source === authorized ? props : { ...props, presentation: { ...view, source: null } };
   }
 
   const occurrence = promptOccurrence(id);
   const keyed = wait.type === "OptionalEffectChoice" && wait.data.may_trigger_key != null;
-  if (wait.type === "OptionalEffectChoice" && (question?.type === "PayResolutionMana" || question?.type === "MoveCard" || question?.type === "SearchLibrary")
+  if (wait.type === "OptionalEffectChoice" && (question?.type === "PayResolutionMana" || question?.type === "MoveCard"
+    || question?.type === "CastWithoutPaying" || question?.type === "SearchLibrary")
     && fields(view, "question", "source", "trigger_events", "done_steps", "later_steps", "outcomes", "default_answer",
       ...(id === undefined ? [] : ["interaction_id"]))
     && (id === undefined || occurrence !== undefined) && source === authorized
@@ -169,6 +188,7 @@ function validateOptionalPrompt(props: OptionalEffectModalProps): ValidatedPromp
         && (wait.data.may_trigger_key == null || (wait.data.may_trigger_key.player === wait.data.player
           && wait.data.may_trigger_key.source_id === wait.data.source_id))
         && validSearch(question, props)
+      : question.type === "CastWithoutPaying" ? validCast(question, wait.data, props)
       : question.type === "MoveCard"
         ? (source !== null || !wait.data.source_display_name) && validMove(question, props)
         : fields(question, "type", "payer", "cost", "description", "consequence")
@@ -190,7 +210,7 @@ function validateOptionalPrompt(props: OptionalEffectModalProps): ValidatedPromp
             ? fields(row.label, "type", "library") && row.label.type === "SearchLibrary"
               && validPlayer(row.label.library) && samePlayer(row.label.library, question.library)
             : fields(row.label, "type") && row.label.type === "DontSearch"
-          : fields(row.label, "type", "answer") && row.label?.type === (question.type === "MoveCard" ? "MoveCard" : "ResolutionPayment")
+          : fields(row.label, "type", "answer") && row.label?.type === (question.type === "PayResolutionMana" ? "ResolutionPayment" : question.type)
             && fields(row.label.answer, "type") && row.label.answer?.type === answer)
         && (keyed ? fields(row.remembered_label, "type") && row.remembered_label?.type === `Always${answer}`
           : row.remembered_label === null);
@@ -242,9 +262,10 @@ function OptionalEffectPrompt({
   const previewObj = presentation?.rules_text || decisionSubjectObj?.id !== waitingFor.data.decision_subject_id
     ? sourceObj : decisionSubjectObj ?? sourceObj;
   const question = presentation?.question;
-  const rawDescription = question && question.type !== "MoveCard" && question.type !== "SearchLibrary"
-    ? question.type === "Generic" || question.type === "PayResolutionMana" ? question.description : undefined
-    : waitingFor.data.description;
+  const previewCard = question?.type === "MoveCard" || question?.type === "CastWithoutPaying" ? question.card : undefined;
+  const rawDescription = question?.type === "Generic" || question?.type === "PayResolutionMana"
+    ? question.description
+    : !question || previewCard || question.type === "SearchLibrary" ? waitingFor.data.description : undefined;
   const seat = (id: number) => getPlayerDisplayName(id, undefined, "seat");
   const cost = question?.type === "PayResolutionMana"
     ? manaCostToShards(question.cost).map(shard => `{${shard}}`).join("") || "{0}" : "";
@@ -279,6 +300,7 @@ function OptionalEffectPrompt({
   };
   const questionText = (size: "md" | "xs") => {
     switch (question?.type) {
+      case "CastWithoutPaying": return fill(t("choicePrompt.castQuestion", slots), "", undefined, question.card.name);
       case "MoveCard": return moveText(question, "Question");
       case "PayResolutionMana": return paymentText("question", size);
       case "SearchLibrary": {
@@ -311,6 +333,8 @@ function OptionalEffectPrompt({
       : fill(t("choicePrompt.drawPlayer", { ...slots, count }), seat(player.id));
   const labelText = (label: ChoiceOutcomeLabel, answer: AutoMayChoice) => {
     switch (label.type) {
+      case "CastWithoutPaying": return question?.type === "CastWithoutPaying"
+        && fill(t(label.answer.type === "Accept" ? "choicePrompt.cast" : "choicePrompt.leaveExiled", slots), "", undefined, question.card.name);
       case "MoveCard": return question?.type === "MoveCard" && moveText(question, label.answer.type);
       case "ResolutionPayment": {
         if (label.answer.type === "Accept") return paymentText("answer", "sm");
@@ -396,8 +420,8 @@ function OptionalEffectPrompt({
       trapFocus={presentation?.default_answer != null}
       subtitle={description}
       previewContent={presentation?.rules_text && <RulesPreview name={sourceName} text={presentation.rules_text} />}
-      previewCardName={question?.type === "MoveCard" ? question.card.name : previewObj?.name}
-      previewObjectId={question?.type === "MoveCard" ? question.card.object_id : previewObj?.id}
+      previewCardName={previewCard?.name ?? previewObj?.name}
+      previewObjectId={previewCard?.object_id ?? previewObj?.id}
       layout={isShortLandscape ? "columns" : "stacked"}
       options={presentation?.outcomes.map(({ answer, label, remembered_label, tone }) => ({
         id: answer.type,

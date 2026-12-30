@@ -1050,6 +1050,10 @@ pub enum ChoiceQuestion {
         library: PlayerRef,
         find: Option<SearchedCard>,
     },
+    /// CR 702.62a: offer the exiled card when its last time counter is removed.
+    CastWithoutPaying {
+        card: VisibleCard,
+    },
     /// CR 400.6: identify the proposed move between zones.
     MoveCard {
         card: VisibleCard,
@@ -1115,6 +1119,10 @@ pub enum ChoiceOutcomeLabel {
         library: PlayerRef,
     },
     DontSearch,
+    /// CR 702.62a: cast the card or leave it in exile.
+    CastWithoutPaying {
+        answer: AutoMayChoice,
+    },
     /// CR 603.5: choose whether to perform the move as the trigger resolves.
     MoveCard {
         answer: AutoMayChoice,
@@ -1288,6 +1296,7 @@ fn choice_default(
 ) -> Option<AutoMayChoice> {
     match question {
         ChoiceQuestion::SearchLibrary { .. }
+        | ChoiceQuestion::CastWithoutPaying { .. }
         | ChoiceQuestion::MoveCard { .. }
         | ChoiceQuestion::PayResolutionMana { .. }
         | ChoiceQuestion::ChooseCastingCost { .. }
@@ -2324,7 +2333,7 @@ fn own_graveyard_target(target: &TargetFilter) -> bool {
 
 // CR 120.1: a player can be the recipient of damage. Stack resolution
 // stamps that recipient as scoped_player even on an unscoped instruction.
-fn unscoped_return(
+fn unscoped_trigger(
     state: &GameState,
     head: &crate::types::ability::ResolvedAbility,
     event: &GameEvent,
@@ -2358,12 +2367,34 @@ fn unscoped_return(
         && head.scoped_player == Some(*player)
 }
 
-fn isolated_move_root(
+fn isolated_optional_trigger(
     state: &GameState,
-    head: &crate::types::ability::ResolvedAbility,
+    frame: &crate::types::resolution::OptionalEffectFrame,
     trigger: &crate::types::ability::TriggerDefinition,
 ) -> bool {
     use super::engine_resolution_choices;
+    let head = &frame.ability;
+    let (Some(event), Some(context), Some(definition)) = (
+        frame.trigger_event.as_ref(),
+        head.trigger_source.as_ref(),
+        head.trigger_definition_ref.as_ref(),
+    ) else {
+        return false;
+    };
+    let captured = context.identity.reference;
+    if frame.replacement_action.is_some()
+        || frame.return_result_occurrence.is_some()
+        || frame.completed_look.get().is_some()
+        || (!frame.trigger_events.is_empty()
+            && frame.trigger_events.as_slice() != std::slice::from_ref(event))
+        || frame.trigger_match_count.is_some_and(|n| n != 1)
+        || captured.object_id != head.source_id
+        || definition.source != captured
+        || head.delayed_origin.is_some()
+        || !unscoped_trigger(state, head, event)
+    {
+        return false;
+    }
     let Some(root) = trigger.execute.as_deref() else {
         return false;
     };
@@ -2394,6 +2425,109 @@ fn isolated_move_root(
         && head.multi_target.is_none()
         && !head.optional_targeting
         && state.ability_continuation_at_top_or_parent().is_none()
+}
+
+// CR 702.62a: the choice belongs to the last-counter trigger, even though
+// the card no longer needs to have any time counters at resolution.
+fn suspended_cast(
+    state: &GameState,
+    filtered: &GameState,
+    frame: &crate::types::resolution::OptionalEffectFrame,
+    source: &ChoiceSourceView,
+) -> Option<ChoiceQuestion> {
+    use crate::types::ability::{CardPlayMode, CastFromZoneDriver};
+    let head = &frame.ability;
+    let id = head.source_id;
+    let trigger = head.triggered_definition()?;
+    let captured = head.trigger_source.as_ref()?.identity;
+    let root = trigger.execute.as_deref()?;
+    let Effect::CastFromZone {
+        target: _,
+        without_paying_mana_cost: _,
+        mode: CardPlayMode::Cast,
+        cast_transformed: false,
+        alt_ability_cost: None,
+        constraint: None,
+        duration: None,
+        driver: CastFromZoneDriver::DuringResolution,
+        mana_spend_permission: None,
+        additional_cost: None,
+        cast_cost_modifier: None,
+    } = &head.effect
+    else {
+        return None;
+    };
+    if !crate::database::synthesis::is_suspend_last_counter_trigger(trigger)
+        || !isolated_optional_trigger(state, frame, trigger)
+        || !super::players::is_alive(state, head.controller)
+        || trigger.condition.is_some()
+        || trigger.unless_pay.is_some()
+        || root.repeat_for.is_some()
+        || root.repeat_until.is_some()
+        || root.optional_for.is_some()
+        || root.unless_pay.is_some()
+        || !root.mode_abilities.is_empty()
+        || root.target_chooser.is_some()
+        || !root.target_constraints.is_empty()
+        || !root.target_selection_mode.is_chosen()
+        || !matches!(frame.trigger_event.as_ref(), Some(GameEvent::CounterRemoved {
+            object_id, counter_type: CounterType::Time, zone: Some(Zone::Exile), count: 1.., ..
+        }) if *object_id == id)
+        || head
+            .source_incarnation
+            .is_some_and(|n| n != captured.reference.incarnation)
+        || !head.self_ref_is_current(state)
+        || !head.target_constraints.is_empty()
+        || !head.chosen_target_slots.slots().is_empty()
+        || !head.declared_player_target_slots.is_empty()
+        || !(head.targets.is_empty() || head.targets == [TargetRef::Object(id)])
+        || head
+            .target_incarnations
+            .iter()
+            .chain(head.target_pins.iter().flatten())
+            .any(|pin| *pin != captured.reference)
+        || source.object_id != Some(id)
+        || source.name.trim().is_empty()
+    {
+        return None;
+    }
+
+    for view in [state, filtered] {
+        let WaitingFor::OptionalEffectChoice {
+            player,
+            source_id,
+            decision_subject_id: Some(subject),
+            ..
+        } = &view.waiting_for
+        else {
+            return None;
+        };
+        let object = view.objects.get(&id)?;
+        if *player != head.controller
+            || *source_id != id
+            || *subject != id
+            || object.id != id
+            || object.incarnation != captured.reference.incarnation
+            || object.owner != *player
+            || object.zone != Zone::Exile
+            || !view.exile.contains(&id)
+            || !object.is_represented_by_a_card()
+            || object.face_down
+            || object.name != source.name
+            || object.card_types.core_types.contains(&CoreType::Land)
+            || object.transformed
+            || object.modal_back_face
+            || object.back_face.is_some()
+        {
+            return None;
+        }
+    }
+    Some(ChoiceQuestion::CastWithoutPaying {
+        card: VisibleCard {
+            object_id: id,
+            name: source.name.clone(),
+        },
+    })
 }
 
 /// CR 603.5: the optional instruction is decided at resolution.
@@ -2439,18 +2573,8 @@ fn graveyard_return(
         // other player, and announces its choice.
         || head.controller != *asked
         || !players::is_alive(state, *asked)
-        || frame.replacement_action.is_some()
-        || frame.return_result_occurrence.is_some()
-        || frame.completed_look.get().is_some()
-        || (!frame.trigger_events.is_empty()
-            && frame.trigger_events.as_slice() != std::slice::from_ref(event))
-        || frame.trigger_match_count.is_some_and(|n| n != 1)
-        || captured.object_id != head.source_id
-        || head.trigger_definition_ref.as_ref()?.source != captured
         || matches!(trigger.mode, TriggerMode::Unknown(_))
-        || head.delayed_origin.is_some()
-        || !unscoped_return(state, head, event)
-        || !isolated_move_root(state, head, trigger)
+        || !isolated_optional_trigger(state, frame, trigger)
     {
         return None;
     }
@@ -2678,6 +2802,20 @@ fn typed_choice(
                 ),
             ))
         }
+        Effect::CastFromZone { .. } => Some((
+            suspended_cast(state, filtered, frame, source?)?,
+            neutral_outcomes(
+                remember,
+                Label::CastWithoutPaying {
+                    answer: AutoMayChoice::Accept,
+                },
+                Label::AlwaysAccept,
+                Label::CastWithoutPaying {
+                    answer: AutoMayChoice::Decline,
+                },
+                Label::AlwaysDecline,
+            ),
+        )),
         Effect::ChangeZone { .. } => Some((
             graveyard_return(state, filtered, frame, viewer)?,
             neutral_outcomes(

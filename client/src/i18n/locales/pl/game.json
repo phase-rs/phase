@@ -2901,6 +2901,9 @@
     "keep": "Nie odrzucaj lądu"
   },
   "choicePrompt": {
+    "castQuestion": "Rzucić {{card}} bez płacenia kosztu many?",
+    "cast": "Rzuć {{card}}",
+    "leaveExiled": "Zostaw {{card}} na wygnaniu",
     "move": {
       "hand": "Przywróć {{card}} na twoją rękę",
       "handQuestion": "Przywrócić {{card}} na twoją rękę?",

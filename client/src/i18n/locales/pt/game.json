@@ -2901,6 +2901,9 @@
     "keep": "Não descartar um terreno"
   },
   "choicePrompt": {
+    "castQuestion": "Conjurar {{card}} sem pagar seu custo de mana?",
+    "cast": "Conjurar {{card}}",
+    "leaveExiled": "Deixar {{card}} no exílio",
     "move": {
       "hand": "Devolver {{card}} para sua mão",
       "handQuestion": "Devolver {{card}} para sua mão?",

@@ -2606,6 +2606,9 @@
     "keep": "不弃地牌"
   },
   "choicePrompt": {
+    "castQuestion": "不支付法术力费用施放{{card}}吗？",
+    "cast": "施放{{card}}",
+    "leaveExiled": "将{{card}}留在放逐区",
     "move": {
       "hand": "将{{card}}移回你手上",
       "handQuestion": "将{{card}}移回你手上吗？",

@@ -25,7 +25,7 @@ fn start(s: GameScenario) -> GameRunner {
     r
 }
 
-fn funds(s: &mut GameScenario, colors: &[ManaType]) {
+pub(super) fn funds(s: &mut GameScenario, colors: &[ManaType]) {
     s.with_mana_pool(
         P0,
         colors
@@ -35,7 +35,7 @@ fn funds(s: &mut GameScenario, colors: &[ManaType]) {
     );
 }
 
-fn finished(r: &GameRunner) {
+pub(super) fn finished(r: &GameRunner) {
     assert!(r.state().stack.is_empty());
     assert!(
         matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
@@ -1986,7 +1986,9 @@ fn graveyard_return_frames() {
     captures(CaptureMode::Verify);
 }
 
-fn definition(frame: &mut OptionalEffectFrame) -> &mut engine::types::ability::TriggerDefinition {
+pub(super) fn definition(
+    frame: &mut OptionalEffectFrame,
+) -> &mut engine::types::ability::TriggerDefinition {
     let h = &mut frame.ability;
     let occurrence = &h.trigger_definition_ref.as_ref().unwrap().occurrence;
     &mut h

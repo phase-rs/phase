@@ -2901,6 +2901,9 @@
     "keep": "Ne pas se défausser d’un terrain"
   },
   "choicePrompt": {
+    "castQuestion": "Lancer {{card}} sans payer son coût de mana ?",
+    "cast": "Lancer {{card}}",
+    "leaveExiled": "Laisser {{card}} en exil",
     "move": {
       "hand": "Renvoyer {{card}} dans votre main",
       "handQuestion": "Renvoyer {{card}} dans votre main ?",

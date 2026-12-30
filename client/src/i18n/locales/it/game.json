@@ -2901,6 +2901,9 @@
     "keep": "Non scartare una terra"
   },
   "choicePrompt": {
+    "castQuestion": "Vuoi lanciare {{card}} senza pagare il suo costo di mana?",
+    "cast": "Lancia {{card}}",
+    "leaveExiled": "Lascia {{card}} in esilio",
     "move": {
       "hand": "Riprendi {{card}} in mano",
       "handQuestion": "Vuoi riprendere {{card}} in mano?",

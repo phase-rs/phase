@@ -2901,6 +2901,9 @@
     "keep": "Kein Land abwerfen"
   },
   "choicePrompt": {
+    "castQuestion": "{{card}} wirken, ohne seine Manakosten zu bezahlen?",
+    "cast": "{{card}} wirken",
+    "leaveExiled": "{{card}} im Exil lassen",
     "move": {
       "hand": "{{card}} auf deine Hand zurückbringen",
       "handQuestion": "{{card}} auf deine Hand zurückbringen?",
