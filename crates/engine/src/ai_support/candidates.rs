@@ -27,7 +27,7 @@ use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
     CastOfferKind, CastPaymentMode, CollectEvidenceResume, CompanionDeclaration, ConvokeMode,
     CostResume, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse,
-    DamageRow, DistributionScope, GameState, MulliganDecisionPhase, PayCostKind,
+    DamageRow, DistributionScope, GameState, HighBid, MulliganDecisionPhase, PayCostKind,
     PendingMulliganAction, RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
@@ -2224,9 +2224,10 @@ pub fn candidate_actions_broad_with_probe(
             player,
             high,
             raise,
+            controller,
             ..
         } => {
-            let cap = auction_cap(state, *player);
+            let cap = auction_cap(state, *player, *high, *controller);
             let fallback = high.is_none().then_some(0);
             let jump = match raise {
                 Some(crate::types::ability::FreeEntry::Number { min, max })
@@ -4902,38 +4903,84 @@ fn candidate(
     }
 }
 
-// Value the prize once per decision, independently of the standing bid.
-// While valuations and life totals stay stable, each seat raises at most once.
-fn auction_cap(state: &GameState, player: PlayerId) -> u32 {
-    use crate::game::effects::{counter, first_object_target, gain_control};
+// The most life `player` should bid: what winning is worth beyond declining, which
+// leaves the prize to the standing bidder. The amount of the standing bid doesn't
+// count, so while valuations and life totals stay stable each seat raises at most once.
+fn auction_cap(
+    state: &GameState,
+    player: PlayerId,
+    high: Option<HighBid>,
+    controller: PlayerId,
+) -> u32 {
+    use crate::game::effects::{counter, draw, first_object_target, gain_control};
+    use crate::game::players::{is_alive, is_opponent};
     use crate::types::ability::{Effect, QuantityExpr};
+    // CR 800.4i: a substitute opens for the controller who left, so a high opening
+    // wins it nothing and only raises the price of its own later bid.
+    if high.is_none() && player != controller {
+        return 0;
+    }
     let Some(tail) = state.active_ability_continuation().map(|p| &p.chain) else {
         return 0;
     };
+    // CR 800.4i: a departed player's bid stands, but that player can't take the prize.
+    let rival = high.map(|h| h.bidder).filter(|p| is_alive(state, *p));
     let value = match tail.sub_ability.as_deref().map(|a| &a.effect) {
         Some(Effect::Draw {
             count: QuantityExpr::Fixed { value },
             ..
         }) => {
-            // CR 704.5b: don't bid for more draws than the library can supply.
-            let draws = (*value).max(0) as u32;
-            if state.library_of(player).len() < draws as usize {
-                return 0;
+            // CR 704.5b: how many cards `seat` would draw, or `None` when it would draw
+            // from an empty library and lose.
+            let drawn = |seat: PlayerId| {
+                let mut won = state.clone();
+                won.waiting_for = WaitingFor::Priority { player: seat };
+                let requested = (*value).max(0) as u32;
+                let (after, preview) = draw::preview_draw(won, seat, requested);
+                match preview {
+                    _ if after.players[seat.0 as usize].drew_from_empty_library => None,
+                    draw::DrawDeliveryPreview::Exact { delivered } => Some(delivered),
+                    // A choice such as dredge or the order of two doublers decides the
+                    // number, so don't pay for it.
+                    draw::DrawDeliveryPreview::Unknown => Some(0),
+                }
+            };
+            let teammate = rival.filter(|p| !is_opponent(state, player, *p));
+            match (drawn(player), teammate.map(drawn)) {
+                (None, _) => 0,
+                // The teammate would lose the game with that bid: any raise rescues it.
+                (Some(cards), Some(None)) => cards
+                    .saturating_mul(2)
+                    .max(high.map_or(0, |h| h.amount.saturating_add(1))),
+                // The teammate's win is as good as this seat's own.
+                (Some(cards), Some(Some(theirs))) if theirs >= cards => 0,
+                (Some(cards), _) => cards.saturating_mul(2),
             }
-            draws.saturating_mul(2)
         }
         Some(Effect::GiveControl { target, .. }) => {
             gain_control::give_control_object_targets(state, tail, target)
                 .first()
                 .and_then(|id| state.objects.get(id))
+                // CR 800.4b: with the standing bidder gone, the creature stays where it is.
+                .filter(|o| is_opponent(state, player, rival.unwrap_or(o.controller)))
                 .map_or(0, |o| {
                     let power = o.power(Reader::Outside).unwrap_or(0).max(0) as u32;
                     o.effective_mana_value().saturating_add(power).max(1)
                 })
         }
+        // CR 608.2c + CR 101.2: only a win by "you" counters the spell, and only one that
+        // can be countered. A raise matters when it changes that, and pays off when it
+        // counters an opponent's spell or saves one that isn't an opponent's.
         Some(Effect::Counter { .. }) => first_object_target(&tail.targets)
             .filter(|id| counter::countered_stack_index(state, *id).is_some())
+            .filter(|id| !counter::spell_cant_be_countered(state, *id))
             .and_then(|id| state.objects.get(&id))
+            .filter(|spell| {
+                let countered_by_winning = player == controller;
+                let countered_by_declining = high.is_some_and(|h| h.bidder == controller);
+                countered_by_winning != countered_by_declining
+                    && countered_by_winning == is_opponent(state, player, spell.controller)
+            })
             .map_or(0, |o| o.spell_mana_value().saturating_mul(2).max(2)),
         _ => 0,
     };

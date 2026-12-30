@@ -101,10 +101,19 @@ pub fn preview_draw_delivery(
     player: crate::types::player::PlayerId,
     requested: u32,
 ) -> DrawDeliveryPreview {
-    let mut preview_state = state.clone();
+    preview_draw(state.clone(), player, requested).1
+}
+
+/// [`preview_draw_delivery`] on a state the caller gives up, returned as the draws
+/// left it, so that a caller can also read what else they did.
+pub(crate) fn preview_draw(
+    mut preview_state: GameState,
+    player: crate::types::player::PlayerId,
+    requested: u32,
+) -> (GameState, DrawDeliveryPreview) {
     let mut events = Vec::new();
 
-    match start_draw_sequence_with_origin_outcome(
+    let preview = match start_draw_sequence_with_origin_outcome(
         &mut preview_state,
         player,
         requested,
@@ -124,7 +133,8 @@ pub fn preview_draw_delivery(
         DrawSequenceOutcome::Completed { .. } | DrawSequenceOutcome::Parked(_) => {
             DrawDeliveryPreview::Unknown
         }
-    }
+    };
+    (preview_state, preview)
 }
 
 /// Private completion carrier for the draw-sequence owner. Live callers retain

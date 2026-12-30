@@ -18,6 +18,10 @@ const CONTEST: &str = "You and target spell's controller bid life. You start the
 const IMP: &str = "Flying\nWhenever this creature deals combat damage to a creature, destroy that creature.\nDredge 5 (If you would draw a card, you may mill five cards instead. If you do, return this card from your graveyard to your hand.)";
 const COPY: &str = "Copy target instant or sorcery spell. You may choose new targets for the copy.";
 const THEFT: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)";
+const MARALEN: &str = "Players can't draw cards.\nAt the beginning of each player's draw step, that player loses 3 life, searches their library for a card, puts it into their hand, then shuffles.";
+const SPIRIT: &str = "Each player can't draw more than one card each turn.";
+const INSIGHT: &str = "If you would draw a card except the first one you draw in each of your draw steps, draw two cards instead.";
+const REFLECTION: &str = "If you would draw a card, draw two cards instead.";
 const REVITALIZE: &str = "You gain 3 life.\nDraw a card.";
 
 fn table(n: u8) -> GameScenario {
@@ -401,6 +405,7 @@ fn departed_high_bid_stands_until_topped_without_feeding_notion_thief() {
         bid(&mut r, P1, Some(5));
         concede(&mut r, P1);
         assert!(r.act(GameAction::SubmitBid { amount: Some(5) }).is_err());
+        assert!(!ai_offers_a_raise(&r), "the Thief would draw P2's cards");
         bid(&mut r, P2, raise);
         let events = bid(&mut r, P0, None);
         payoff_finished(&r);
@@ -434,6 +439,8 @@ fn substitute_chooses_for_departed_opener_without_becoming_bidder() {
     );
     r.act(GameAction::ChooseZoneOpponentChooser { opponent: P2 })
         .unwrap();
+    // P2 names P0's bid here, so opening high would only raise its own price.
+    assert_eq!(ai_bids(&r), [Some(0)]);
     bid(&mut r, P2, Some(4));
     assert!(matches!(
         r.state().waiting_for,
@@ -697,6 +704,143 @@ fn ai_counts_a_shared_library_before_bidding_for_draws() {
         assert!(r.state().players[1].library.is_empty());
         assert_eq!(r.state().library_of(P1).len(), cards);
         assert_eq!(candidate_actions(r.state()).len(), bids, "{cards} cards");
+    }
+}
+
+fn ai_bids(r: &GameRunner) -> Vec<Option<u32>> {
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::AuctionBid { .. }
+    ));
+    candidate_actions(r.state())
+        .iter()
+        .map(|c| match c.action {
+            GameAction::SubmitBid { amount } => amount,
+            _ => panic!("{:?}", c.action),
+        })
+        .collect()
+}
+
+fn ai_offers_a_raise(r: &GameRunner) -> bool {
+    ai_bids(r).iter().flatten().any(|&n| n > 0)
+}
+
+#[test]
+fn ai_does_not_bid_for_what_declining_leaves_it() {
+    // The high bidder is gone, so the creature stays with P1 unless another player wins.
+    let (mut r, _) = auction(3, TurnDirection::Normal);
+    assert!(ai_offers_a_raise(&r));
+    concede(&mut r, P0);
+    assert!(!ai_offers_a_raise(&r));
+    bid(&mut r, P1, None);
+    assert!(ai_offers_a_raise(&r));
+
+    // Teammates share their life total, so topping each other's bid only costs life.
+    for (name, text) in [("Pain's Reward", REWARD), ("Illicit Auction", AUCTION)] {
+        let mut s = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 4131);
+        s.at_phase(Phase::PreCombatMain);
+        for seat in 0..4 {
+            s.with_library_top(PlayerId(seat), &["Forest"; 12]);
+        }
+        let bear = s
+            .add_creature_from_oracle(P2, "Grizzly Bears", 2, 2, "")
+            .id();
+        let spell = s.add_spell_to_hand_from_oracle(P0, name, false, text).id();
+        let mut r = s.build();
+        let cast = r.cast(spell);
+        if text == AUCTION {
+            cast.target_object(bear).commit();
+        } else {
+            cast.commit();
+        }
+        r.resolve_top();
+        if text == REWARD {
+            bid(&mut r, P0, Some(0));
+        }
+        for (seat, raises) in [(P1, false), (P2, true)] {
+            assert_eq!(ai_offers_a_raise(&r), raises, "{name} {seat:?}");
+            bid(&mut r, seat, None);
+        }
+    }
+}
+
+type Permanents = &'static [(&'static str, &'static str)];
+
+// Pain's Reward cast by P0, who has `cards` left, with `permanents` under P0's control.
+fn short_library_reward(mut s: GameScenario, cards: usize, permanents: Permanents) -> GameRunner {
+    s.at_phase(Phase::PreCombatMain);
+    s.with_library_top(P0, &["Forest"; 8][..cards]);
+    s.with_library_top(P1, &["Forest"; 8]);
+    for (name, text) in permanents {
+        s.add_enchantment_from_oracle(P0, name, text);
+    }
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
+        .id();
+    let mut r = s.build();
+    r.cast(spell).commit();
+    r.resolve_top();
+    r
+}
+
+#[test]
+fn ai_raises_a_teammate_whose_draws_would_lose_the_game() {
+    let insight: Permanents = &[("Teferi's Ageless Insight", INSIGHT)];
+    let reflections: Permanents = &[("Thought Reflection", REFLECTION); 2];
+    let spirit: Permanents = &[("Spirit of the Labyrinth", SPIRIT)];
+    let cases: [(Permanents, usize, u32, Vec<Option<u32>>); 7] = [
+        (&[], 3, 0, vec![None, Some(8)]),
+        (&[], 4, 0, vec![None]),
+        (insight, 7, 0, vec![None, Some(8)]),
+        (insight, 8, 0, vec![None]),
+        // P0 has to order its doublers, so P1 can't count on those draws.
+        (reflections, 8, 0, vec![None, Some(8)]),
+        // P1 can't draw again this turn, so winning costs it only the life.
+        (spirit, 0, 1, vec![None, Some(1)]),
+        (spirit, 1, 1, vec![None]),
+    ];
+    for (permanents, cards, drew, bids) in cases {
+        let s = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 4131);
+        let mut r = short_library_reward(s, cards, permanents);
+        r.state_mut().players[1].cards_drawn_this_turn = drew;
+        bid(&mut r, P0, Some(0));
+        assert_eq!(ai_bids(&r), bids, "{permanents:?} {cards}");
+    }
+}
+
+#[test]
+fn ai_bids_only_for_draws_it_can_make() {
+    let cases: [(Permanents, usize, Vec<Option<u32>>); 8] = [
+        (&[], 4, vec![Some(0), Some(8)]),
+        (&[], 3, vec![Some(0)]),
+        (&[("Maralen of the Mornsong", MARALEN)], 4, vec![Some(0)]),
+        // One permitted draw, so three cards are enough.
+        (
+            &[("Spirit of the Labyrinth", SPIRIT)],
+            3,
+            vec![Some(0), Some(2)],
+        ),
+        (&[("Spirit of the Labyrinth", SPIRIT)], 0, vec![Some(0)]),
+        // Twice as many draws need twice as many cards.
+        (&[("Teferi's Ageless Insight", INSIGHT)], 7, vec![Some(0)]),
+        (&[("Thought Reflection", REFLECTION); 2], 8, vec![Some(0)]),
+        (
+            &[("Teferi's Ageless Insight", INSIGHT)],
+            8,
+            vec![Some(0), Some(16)],
+        ),
+    ];
+    for (permanents, cards, bids) in cases {
+        let r = short_library_reward(GameScenario::new(), cards, permanents);
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::AuctionBid {
+                player: P0,
+                high: None,
+                ..
+            }
+        ));
+        assert_eq!(ai_bids(&r), bids, "{permanents:?} {cards}");
     }
 }
 

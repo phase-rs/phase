@@ -22,7 +22,7 @@ use crate::types::zones::Zone;
 
 /// CR 101.2: intrinsic, permanent-granted and resolution-created prohibitions
 /// all prevent countering through the same guard, without making targeting illegal.
-fn spell_cant_be_countered(state: &GameState, object_id: ObjectId) -> bool {
+pub(crate) fn spell_cant_be_countered(state: &GameState, object_id: ObjectId) -> bool {
     let ctx = StaticCheckContext {
         source_id: Some(object_id),
         target_id: Some(object_id),

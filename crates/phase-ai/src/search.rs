@@ -18153,6 +18153,124 @@ mod tests {
         assert_eq!(runner.state().players[3].hand.len(), 4);
     }
 
+    /// Mages' Contest counters the spell only if the contest's controller wins, and
+    /// never a spell that can't be countered (CR 101.2).
+    #[test]
+    fn contest_bid_policy_pays_only_to_change_the_result() {
+        #[derive(Clone, Copy, Debug)]
+        enum Decision {
+            Defend,
+            DefendUncounterable,
+            AnswerDefense,
+            InheritContestOnOwnSpell,
+        }
+        const P2: PlayerId = PlayerId(2);
+        for (decision, expected) in [
+            (Decision::Defend, Some(4)),
+            (Decision::DefendUncounterable, None),
+            (Decision::AnswerDefense, Some(4)),
+            (Decision::InheritContestOnOwnSpell, None),
+        ] {
+            let mut scenario = GameScenario::new_n_player(3, 4131);
+            scenario.at_phase(Phase::PreCombatMain);
+            for seat in [P0, P1, P2] {
+                scenario.with_library_top(seat, &["Forest"; 5]);
+            }
+            let spell = match decision {
+                Decision::DefendUncounterable => scenario.add_creature_to_hand_from_oracle(
+                    P0,
+                    "Carnage Tyrant",
+                    7,
+                    6,
+                    "This spell can't be countered.\nTrample, hexproof",
+                ),
+                _ => scenario.add_spell_to_hand_from_oracle(
+                    P0,
+                    "Revitalize",
+                    true,
+                    "You gain 3 life.\nDraw a card.",
+                ),
+            }
+            .id();
+            let caster = match decision {
+                Decision::InheritContestOnOwnSpell => P0,
+                _ => P1,
+            };
+            let contest = scenario
+                .add_spell_to_hand_from_oracle(
+                    caster,
+                    "Mages' Contest",
+                    true,
+                    "You and target spell's controller bid life. You start the bidding with a bid of 1. In turn order, each player may top the high bid. The bidding ends if the high bid stands. The high bidder loses life equal to the high bid. If you win the bidding, counter that spell.",
+                )
+                .id();
+            let commandeer = scenario
+                .add_spell_to_hand_from_oracle(
+                    P2,
+                    "Commandeer",
+                    true,
+                    "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)",
+                )
+                .id();
+            let mut runner = scenario.build();
+            let priority = |runner: &mut GameRunner, seat: PlayerId| {
+                while runner.state().waiting_for != (WaitingFor::Priority { player: seat }) {
+                    runner.act(GameAction::PassPriority).unwrap();
+                }
+            };
+            runner.cast(spell).commit();
+            // The bid is worth twice the spell's mana value, known once it is on the stack.
+            runner.state_mut().objects[&spell].mana_cost = match decision {
+                Decision::DefendUncounterable => ManaCost::generic(6),
+                _ => ManaCost::generic(2),
+            };
+            priority(&mut runner, caster);
+            runner.cast(contest).target_object(spell).commit();
+            let ai = match decision {
+                Decision::AnswerDefense => P1,
+                Decision::Defend
+                | Decision::DefendUncounterable
+                | Decision::InheritContestOnOwnSpell => P0,
+            };
+            if matches!(decision, Decision::InheritContestOnOwnSpell) {
+                priority(&mut runner, P2);
+                runner.cast(commandeer).target_object(contest).commit();
+                runner.resolve_top();
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .unwrap();
+            }
+            runner.resolve_top();
+            match decision {
+                Decision::AnswerDefense => {
+                    let raise = GameAction::SubmitBid { amount: Some(2) };
+                    runner.act(raise).unwrap();
+                }
+                Decision::InheritContestOnOwnSpell => {
+                    runner.act(GameAction::Concede { player_id: P2 }).unwrap();
+                }
+                Decision::Defend | Decision::DefendUncounterable => {}
+            }
+            let config = create_config(AiDifficulty::Hard, Platform::Native);
+            let mut rng = SmallRng::seed_from_u64(4131);
+            let action = choose_action(runner.state(), ai, &config, &mut rng).expect("an answer");
+            assert_eq!(
+                action,
+                GameAction::SubmitBid { amount: expected },
+                "{decision:?}"
+            );
+            runner.act(action).unwrap();
+            if expected.is_none() {
+                assert_eq!(runner.life(ai), 20, "{decision:?}");
+                assert_eq!(
+                    runner.state().objects[&spell].zone,
+                    Zone::Stack,
+                    "{decision:?}"
+                );
+            }
+        }
+    }
+
     // --- ControllerLabels (Battlebond friend-or-foe) AI heuristic ---
 
     /// Build a 2-player `VoteChoice` representing one step of a
