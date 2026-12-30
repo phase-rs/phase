@@ -26,7 +26,7 @@ import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
-import { useLongPress } from "../../hooks/useLongPress.ts";
+import { OWNS_TAP_ATTRIBUTE, useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
@@ -1331,6 +1331,9 @@ export const PermanentCard = memo(function PermanentCard({
       ref={cardRef}
       data-object-id={objectId}
       data-permanent-card={objectId}
+      // Keep the host from recapturing a mouse press on the attachment's peek.
+      // Touch already delivers the tap to the attachment, so leave its press alone.
+      {...(isAttachment ? { [OWNS_TAP_ATTRIBUTE]: "mouse" } : {})}
       data-fan={obj.attachments.length > 1 && attachmentsExpanded ? "true" : undefined}
       data-fan-reserve={fanReserve || undefined}
       data-fan-down={fanDown ? "" : undefined}
