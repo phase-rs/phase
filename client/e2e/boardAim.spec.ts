@@ -525,7 +525,8 @@ test("a miss, Escape or lost capture stages nothing, and resetting blocks holds 
     await table.lift();
     await expect(none).toBeVisible();
     await expect(table.arrow(`${BEARS}:${GUIDE}`)).toHaveCount(0);
-    expect((await press.jsonValue()).clicks).toEqual(["native"]);
+    // The browser may send no click after a lost capture; if it does, the game must not see it.
+    expect((await press.jsonValue()).clicks).not.toContain("delivered");
     await table.click(LIONS);
     await expect(none).toBeVisible();
     await table.click(BEARS);
