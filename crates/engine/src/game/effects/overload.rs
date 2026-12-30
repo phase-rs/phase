@@ -26,6 +26,9 @@
 //!   `enters_under`/`enters_attacking`/`up_to`/`enter_with_counters` are
 //!   dropped — `ChangeZoneAll` does not carry them and the overload corpus
 //!   exiles to a hidden zone where they have no semantics.)
+//! - `TargetOnly { target }` + `CopyTokenOf { target: ParentTarget }` →
+//!   `CopyTokenOf { source_filter }` (March of Progress: copy each artifact
+//!   creature you control).
 //!
 //! Effects with no all-matching counterpart (e.g. `Counter` — Counterflux)
 //! are preserved unchanged; the overloaded cast simply has no useful effect
