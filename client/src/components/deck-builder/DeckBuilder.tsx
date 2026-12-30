@@ -396,11 +396,13 @@ export function DeckBuilder({
     </div>
   ) : null;
 
-  // Keep search ownership mounted while the filter panel is closed so results
-  // stay aligned with the current legal scope (commander identity + browse
-  // format). Only one CardSearch is mounted at a time: the visible panel when
-  // open, this hidden owner when closed.
-  const hiddenSearchOwner = !filtersOpen ? (
+  // Keep search ownership mounted while the filter panel is closed so active
+  // results stay aligned with the current legal scope (commander identity +
+  // browse format). Only one CardSearch is mounted at a time: the visible
+  // panel when open, this hidden owner when closed. With no active search the
+  // grid shows the deck, so mount nothing (this also avoids firing searches
+  // — and result callbacks — for an empty filter set).
+  const hiddenSearchOwner = !filtersOpen && searchActive ? (
     <div className="hidden" aria-hidden="true">
       <CardSearch
         onResults={handleSearchResults}
