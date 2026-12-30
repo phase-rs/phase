@@ -234,7 +234,7 @@ fn fatal_grudge_is_cast_from_hand_and_the_opponent_chooses() {
 
 /// CR 101.4 + CR 101.4b: every opponent chooses in turn order, knowing the earlier
 /// choices, then the permanents leave together. A face-down permanent has no name to
-/// show (CR 708.2a); Cyber Conversion turned P2's face down.
+/// show (CR 708.2); Cyber Conversion turned P2's face down.
 #[test]
 fn fatal_grudge_opponents_choose_in_turn_order_before_any_sacrifice() {
     let mut scenario = scenario(4);
