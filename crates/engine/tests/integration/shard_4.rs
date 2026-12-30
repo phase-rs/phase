@@ -612,6 +612,7 @@ mod optional_payment_counted_scale;
 mod optional_replacement_decline_keeps_resident_drain;
 mod optional_replacement_decline_unreplaced_event;
 mod oracle_of_the_alpha_conjure_power_nine;
+mod ordeal_cycle_sacrifice_threshold;
 mod orzhov_advokist;
 mod other_than_attached_host_exclusion;
 mod otherwise_conditional_effects;
