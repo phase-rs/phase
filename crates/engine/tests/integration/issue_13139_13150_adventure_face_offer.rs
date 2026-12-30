@@ -1,0 +1,432 @@
+//! Issues #13139 and #13150: the Adventure face wasn't offered (a) when the card's
+//! normal face is itself an instant or sorcery, and (b) when an effect other than
+//! the card's own Adventure lets a player cast it from exile.
+//!
+//! CR 716.3a: casting a card as an Adventure evaluates only the alternative
+//! characteristics. CR 716.3d: a card exiled by its own Adventure can't be cast
+//! as an Adventure that way, although other effects that allow a player to cast
+//! it may allow them to.
+
+use engine::ai_support::legal_actions;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{
+    CardPlayMode, CastingPermission, Duration, ExileGrantCostProvenance, PlayFromExileProvenance,
+    TargetFilter, TargetRef, TypeFilter, TypedFilter,
+};
+use engine::types::actions::GameAction;
+use engine::types::game_state::{
+    CastOfferKind, CastPaymentMode, CastingVariant, StackEntryKind, WaitingFor,
+};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::statics::CastFrequency;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+fn set_mana(runner: &mut GameRunner, mana: &[ManaType]) {
+    let pool = &mut runner
+        .state_mut()
+        .players
+        .iter_mut()
+        .find(|p| p.id == P0)
+        .unwrap()
+        .mana_pool;
+    pool.clear();
+    for m in mana {
+        pool.add(ManaUnit::new(*m, ObjectId(0), false, vec![]));
+    }
+}
+
+fn cast_listed(runner: &GameRunner, object_id: ObjectId) -> bool {
+    legal_actions(runner.state()).iter().any(
+        |action| matches!(action, GameAction::CastSpell { object_id: id, .. } if *id == object_id),
+    )
+}
+
+/// Announce the cast and, when the face prompt opens, report the offered faces
+/// (`true` is the normal face).
+fn begin_cast(runner: &mut GameRunner, object_id: ObjectId) -> Vec<bool> {
+    let card_id = runner.state().objects[&object_id].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("listed cast should be accepted");
+    legal_actions(runner.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseAdventureFace { creature } => Some(creature),
+            _ => None,
+        })
+        .collect()
+}
+
+fn face_prompt_open(runner: &GameRunner) -> bool {
+    matches!(
+        runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            kind: CastOfferKind::Adventure { .. },
+            ..
+        }
+    )
+}
+
+fn stack_variant(runner: &GameRunner, object_id: ObjectId) -> Option<CastingVariant> {
+    runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == object_id)
+        .and_then(|entry| match entry.kind {
+            StackEntryKind::Spell {
+                casting_variant, ..
+            } => Some(casting_variant),
+            _ => None,
+        })
+}
+
+fn zone_of(runner: &GameRunner, object_id: ObjectId) -> Zone {
+    runner.state().objects[&object_id].zone
+}
+
+/// Cast Stomp from exile after `object_id` was exiled by another card's effect.
+fn assert_stomp_castable_from_exile(runner: &mut GameRunner, giant: ObjectId) {
+    assert_eq!(zone_of(runner, giant), Zone::Exile, "reach: giant exiled");
+    set_mana(runner, &[ManaType::Red, ManaType::Red]);
+    assert!(cast_listed(runner, giant), "Stomp costs {{1}}{{R}}");
+    let faces = begin_cast(runner, giant);
+    assert!(face_prompt_open(runner), "{:?}", runner.state().waiting_for);
+    assert!(faces.contains(&false), "Stomp must be offered: {faces:?}");
+    runner
+        .act(GameAction::ChooseAdventureFace { creature: false })
+        .expect("choose Stomp");
+    let target = legal_actions(runner.state())
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::ChooseTarget { target: Some(TargetRef::Player(p)) } if *p == P1)
+        })
+        .expect("Stomp targets a player");
+    runner.act(target).expect("target the opponent");
+    assert_eq!(
+        stack_variant(runner, giant),
+        Some(CastingVariant::Adventure)
+    );
+}
+
+fn scenario_with_hand_card(
+    name: &str,
+) -> Option<(
+    GameScenario,
+    ObjectId,
+    &'static engine::database::CardDatabase,
+)> {
+    let db = shared_card_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let id = scenario.add_real_card(P0, name, Zone::Hand, db);
+    Some((scenario, id, db))
+}
+
+fn build(scenario: GameScenario, db: &engine::database::CardDatabase) -> GameRunner {
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner
+}
+
+#[test]
+fn retrieve_prey_grant_offers_the_adventure_face() {
+    let Some((mut scenario, hunter, db)) = scenario_with_hand_card("Tlincalli Hunter") else {
+        return;
+    };
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Graveyard, db);
+    let mut runner = build(scenario, db);
+    set_mana(
+        &mut runner,
+        &[ManaType::Green, ManaType::Green, ManaType::Green],
+    );
+    runner
+        .cast(hunter)
+        .adventure_face(false)
+        .target_object(giant)
+        .resolve();
+    assert_stomp_castable_from_exile(&mut runner, giant);
+}
+
+#[test]
+fn savvy_trader_grant_offers_the_adventure_face() {
+    let Some((mut scenario, trader, db)) = scenario_with_hand_card("Savvy Trader") else {
+        return;
+    };
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Graveyard, db);
+    let mut runner = build(scenario, db);
+    set_mana(
+        &mut runner,
+        &[
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Green,
+        ],
+    );
+    runner.cast(trader).target_object(giant).resolve();
+    assert_stomp_castable_from_exile(&mut runner, giant);
+}
+
+#[test]
+fn author_of_shadows_grant_offers_the_adventure_face() {
+    let Some((mut scenario, author, db)) = scenario_with_hand_card("Author of Shadows") else {
+        return;
+    };
+    let giant = scenario.add_real_card(P1, "Bonecrusher Giant", Zone::Graveyard, db);
+    let mut runner = build(scenario, db);
+    set_mana(
+        &mut runner,
+        &[
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Black,
+        ],
+    );
+    runner.cast(author).resolve();
+    runner
+        .act(GameAction::SelectCards { cards: vec![giant] })
+        .expect("choose the exiled giant");
+    assert_eq!(zone_of(&runner, giant), Zone::Exile, "reach: giant exiled");
+    // The grant's any-color permission covers the Adventure too: {1}{R} from
+    // black mana.
+    set_mana(&mut runner, &[ManaType::Black, ManaType::Black]);
+    set_mana(&mut runner, &[ManaType::Black, ManaType::Black]);
+    assert!(cast_listed(&runner, giant));
+    assert_stomp_castable_from_exile(&mut runner, giant);
+}
+
+/// CR 716.3d: the permission the Adventure itself grants casts only the creature.
+#[test]
+fn own_adventure_exile_offers_only_the_normal_face() {
+    let Some((scenario, giant, db)) = scenario_with_hand_card("Bonecrusher Giant") else {
+        return;
+    };
+    let mut runner = build(scenario, db);
+    set_mana(&mut runner, &[ManaType::Red, ManaType::Red]);
+    runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_player(P1)
+        .resolve();
+    assert_eq!(
+        zone_of(&runner, giant),
+        Zone::Exile,
+        "reach: went on an adventure"
+    );
+
+    set_mana(&mut runner, &[ManaType::Red, ManaType::Red]);
+    assert!(
+        !cast_listed(&runner, giant),
+        "two red mana pays Stomp but not the creature"
+    );
+    set_mana(&mut runner, &[ManaType::Red, ManaType::Red, ManaType::Red]);
+    assert!(cast_listed(&runner, giant));
+    begin_cast(&mut runner, giant);
+    assert!(!face_prompt_open(&runner));
+    assert_eq!(stack_variant(&runner, giant), Some(CastingVariant::Normal));
+}
+
+/// CR 716.3a: Unlikely Meeting is evaluated on its own characteristics, so Twice
+/// Upon a Time's "cast this spell only if you control two or more Doctors"
+/// doesn't apply to it.
+#[test]
+fn sorcery_front_adventurer_can_be_cast_as_its_adventure() {
+    let Some((scenario, card, db)) = scenario_with_hand_card("Twice Upon a Time") else {
+        return;
+    };
+    let mut runner = build(scenario, db);
+    set_mana(
+        &mut runner,
+        &[ManaType::Blue, ManaType::Blue, ManaType::Blue],
+    );
+    assert!(
+        cast_listed(&runner, card),
+        "Unlikely Meeting costs {{2}}{{U}}"
+    );
+    begin_cast(&mut runner, card);
+    if face_prompt_open(&runner) {
+        runner
+            .act(GameAction::ChooseAdventureFace { creature: false })
+            .expect("choose Unlikely Meeting");
+    }
+    assert_eq!(
+        stack_variant(&runner, card),
+        Some(CastingVariant::Adventure)
+    );
+    assert_eq!(runner.state().objects[&card].name, "Unlikely Meeting");
+}
+
+/// CR 716.3d: after Unlikely Meeting resolves, its own exile permission still
+/// casts the normal sorcery face, under that face's casting restriction.
+#[test]
+fn sorcery_front_adventurer_casts_its_normal_face_from_its_adventure_exile() {
+    let Some((mut scenario, card, db)) = scenario_with_hand_card("Twice Upon a Time") else {
+        return;
+    };
+    scenario
+        .add_creature(P0, "First Doctor", 2, 2)
+        .with_subtypes(vec!["Doctor"]);
+    scenario
+        .add_creature(P0, "Second Doctor", 2, 2)
+        .with_subtypes(vec!["Doctor"]);
+    let mut runner = build(scenario, db);
+    set_mana(
+        &mut runner,
+        &[ManaType::Blue, ManaType::Blue, ManaType::Blue],
+    );
+    runner.cast(card).adventure_face(false).resolve();
+    assert_eq!(
+        zone_of(&runner, card),
+        Zone::Exile,
+        "reach: went on an adventure"
+    );
+
+    set_mana(&mut runner, &[ManaType::Blue; 6]);
+    assert!(cast_listed(&runner, card));
+    begin_cast(&mut runner, card);
+    assert!(!face_prompt_open(&runner));
+    assert_eq!(runner.state().objects[&card].name, "Twice Upon a Time");
+    assert_eq!(stack_variant(&runner, card), Some(CastingVariant::Normal));
+}
+
+/// Pushes a standing grant onto an exiled Bonecrusher Giant.
+fn exiled_giant_with(
+    grants: impl FnOnce(ObjectId) -> Vec<CastingPermission>,
+) -> Option<(GameRunner, ObjectId)> {
+    let db = shared_card_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Exile, db);
+    let mut runner = build(scenario, db);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&giant)
+        .expect("giant exists")
+        .casting_permissions = grants(giant);
+    Some((runner, giant))
+}
+
+/// The airbend shape: "its owner may cast it for {2} rather than its mana cost".
+/// Stomp is cast for {2} as well, not for its printed {1}{R}.
+#[test]
+fn alternative_cost_grant_prices_the_adventure_face() {
+    let Some((mut runner, giant)) = exiled_giant_with(|_| {
+        vec![CastingPermission::ExileWithAltCost {
+            cost: ManaCost::generic(2),
+            cost_provenance: ExileGrantCostProvenance::Alternative,
+            cast_transformed: false,
+            constraint: None,
+            granted_to: Some(P0),
+            resolution_cleanup: None,
+            duration: None,
+            graveyard_replacement: None,
+            single_use_group: None,
+            enters_with_counter: None,
+            enters_with_modifications: Default::default(),
+            mana_spend_permission: None,
+            cast_cost_modifier: None,
+            alt_ability_cost: None,
+            source_id: None,
+        }]
+    }) else {
+        return;
+    };
+    set_mana(&mut runner, &[ManaType::Colorless, ManaType::Colorless]);
+    assert!(cast_listed(&runner, giant));
+    begin_cast(&mut runner, giant);
+    assert!(
+        face_prompt_open(&runner),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseAdventureFace { creature: false })
+        .expect("choose Stomp");
+    let target = legal_actions(runner.state())
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::ChooseTarget { target: Some(TargetRef::Player(p)) } if *p == P1)
+        })
+        .expect("Stomp targets a player");
+    runner.act(target).expect("Stomp is paid with {2}");
+    assert_eq!(
+        stack_variant(&runner, giant),
+        Some(CastingVariant::Adventure)
+    );
+}
+
+fn impulse_grant(card_filter: TargetFilter) -> CastingPermission {
+    CastingPermission::PlayFromExile {
+        graveyard_replacement: None,
+        provenance: PlayFromExileProvenance::Impulse,
+        mode: CardPlayMode::Cast,
+        duration: Duration::Permanent,
+        granted_to: P0,
+        frequency: CastFrequency::Unlimited,
+        source_id: None,
+        invalidation: None,
+        source_name: None,
+        exiled_by_ability_controller: None,
+        mana_spend_permission: None,
+        card_filter: Some(card_filter),
+        single_use_group: None,
+        single_use: false,
+        cast_cost_modifier: None,
+        alt_ability_cost: None,
+        without_paying_mana_cost: false,
+        land_enter_tapped: Default::default(),
+        play_window: None,
+    }
+}
+
+/// CR 716.3a: a grant for instant spells admits Stomp although it doesn't admit
+/// Bonecrusher Giant.
+#[test]
+fn grant_admitting_only_the_adventure_lists_the_cast() {
+    let Some((mut runner, giant)) = exiled_giant_with(|_| {
+        vec![impulse_grant(TargetFilter::Typed(TypedFilter::new(
+            TypeFilter::Instant,
+        )))]
+    }) else {
+        return;
+    };
+    set_mana(&mut runner, &[ManaType::Red; 3]);
+    assert!(cast_listed(&runner, giant));
+    let faces = begin_cast(&mut runner, giant);
+    assert_eq!(faces, vec![false], "only Stomp: {faces:?}");
+}
+
+/// CR 716.3d: the card's own Adventure permission doesn't lend the Adventure face
+/// to a sibling grant that admits only the creature.
+#[test]
+fn own_adventure_permission_does_not_admit_the_adventure_beside_a_creature_grant() {
+    let Some((mut runner, giant)) = exiled_giant_with(|_| {
+        vec![
+            CastingPermission::AdventureCreature,
+            impulse_grant(TargetFilter::Typed(TypedFilter::creature())),
+        ]
+    }) else {
+        return;
+    };
+    set_mana(&mut runner, &[ManaType::Red, ManaType::Red]);
+    assert!(!cast_listed(&runner, giant), "Stomp has no permission");
+    set_mana(&mut runner, &[ManaType::Red; 3]);
+    assert!(
+        cast_listed(&runner, giant),
+        "reach: the creature is castable"
+    );
+}

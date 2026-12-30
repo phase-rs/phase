@@ -375,7 +375,8 @@ mod twice_upon_a_time {
     #[test]
     fn grants_an_extra_turn_and_exiles_itself_with_two_doctors() {
         let (mut runner, twice) = board(2);
-        let outcome = runner.cast(twice).resolve();
+        // CR 716.3: Twice Upon a Time or its Adventure.
+        let outcome = runner.cast(twice).adventure_face(true).resolve();
 
         assert_eq!(outcome.zone_of(twice), Zone::Exile);
         let extra_turns = &outcome.state().extra_turns;
@@ -400,7 +401,13 @@ mod twice_upon_a_time {
                 )),
             "the restriction parsed"
         );
-        assert!(runner.cast(twice).try_resolve().is_err());
+        // CR 716.3a: the Adventure is still castable, so the face is asked, and
+        // the restricted face is refused.
+        assert!(runner
+            .cast(twice)
+            .adventure_face(true)
+            .try_resolve()
+            .is_err());
         assert_eq!(runner.state().objects[&twice].zone, Zone::Hand);
         assert!(runner.state().extra_turns.is_empty());
         assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 6);

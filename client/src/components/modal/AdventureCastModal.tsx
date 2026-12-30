@@ -53,6 +53,8 @@ function AdventureCastContent({
 
   if (!obj) return null;
 
+  // The normal half of an adventurer card can be a sorcery (Twice Upon a Time).
+  const isCreature = obj.card_types.core_types.includes("Creature");
   const creatureName = obj.name;
   const adventureName = obj.back_face?.name ?? t("adventureCast.adventureFallback");
 
@@ -60,7 +62,9 @@ function AdventureCastContent({
     <DialogShell
       eyebrow={t("adventureCast.eyebrow")}
       title={t("adventureCast.title")}
-      subtitle={creatureAction && adventureAction ? t("adventureCast.subtitle") : undefined}
+      subtitle={
+        isCreature && creatureAction && adventureAction ? t("adventureCast.subtitle") : undefined
+      }
       previewObjectId={objectId}
     >
       <div className="flex flex-col gap-2 px-3 py-3 lg:px-5 lg:py-5">
@@ -72,9 +76,11 @@ function AdventureCastContent({
             <span className="font-semibold text-white">
               {t("adventureCast.castNamed", { name: creatureName })}
             </span>
-            <span className="ml-2 text-xs text-slate-400">
-              {t("adventureCast.creatureTag")}
-            </span>
+            {isCreature && (
+              <span className="ml-2 text-xs text-slate-400">
+                {t("adventureCast.creatureTag")}
+              </span>
+            )}
           </button>
         )}
         {adventureAction && (

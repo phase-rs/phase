@@ -8,13 +8,13 @@ use crate::types::ability::{
     CardPlayMode, CardSelectionMode, CardTypeSetSource, CastCostModifier, CastTimingPermission,
     CastingPermission, ChoiceType, CombatRelationSubject, ContinuousModification, ControllerRef,
     CostMoveOutcome, CostObjectCount, CostPaidObjectSnapshot, CostReduction, CountScope,
-    CounterCostSelection, Duration, Effect, EffectKind, FilterProp, GameRestriction,
-    ModalSelectionCondition, NameStickerSet, ObjectScope, ObjectSelectionCardinality,
-    ParsedCondition, PlayFromExileProvenance, PlayWindow, PlayerFilter, PlayerScope,
-    ProhibitedActivity, QuantityExpr, QuantityRef, ResolvedAbility, RestrictionPlayerScope,
-    SacrificeCost, SacrificeRequirement, StaticCondition, StaticDefinition, SubAbilityLink,
-    TapCreaturesRequirement, TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef,
-    TypeFilter, TypedFilter,
+    CounterCostSelection, Duration, Effect, EffectKind, ExileGrantCostProvenance, FilterProp,
+    GameRestriction, ModalSelectionCondition, NameStickerSet, ObjectScope,
+    ObjectSelectionCardinality, ParsedCondition, PlayFromExileProvenance, PlayWindow, PlayerFilter,
+    PlayerScope, ProhibitedActivity, QuantityExpr, QuantityRef, ResolvedAbility,
+    RestrictionPlayerScope, SacrificeCost, SacrificeRequirement, StaticCondition, StaticDefinition,
+    SubAbilityLink, TapCreaturesRequirement, TapCreaturesSelectionMode, TapStateChange,
+    TargetFilter, TargetRef, TypeFilter, TypedFilter,
 };
 use crate::types::actions::{AlternativeCastDecision, GameAction};
 use crate::types::card::LayoutKind;
@@ -1783,8 +1783,10 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
     // cancel; both exile passes exclude it.
     objects.extend(state.exile.iter().copied().filter(|&obj_id| {
         state.objects.get(&obj_id).is_some_and(|obj| {
+            // CR 716.3a: a grant may admit only the Adventure's characteristics.
             !crate::game::effects::prepare::is_linked_prepared_copy(obj)
-                && exile_object_castable_by_permission(state, obj, player)
+                && (exile_object_castable_by_permission(state, obj, player)
+                    || exile_alternative_face_offered(state, obj, player))
         })
     }));
 
@@ -4610,7 +4612,11 @@ fn object_permission_grants_cast(
         return false;
     };
     match permission {
-        CastingPermission::AdventureCreature => obj.owner == player,
+        // CR 716.3d: the permission an Adventure grants as it resolves casts the
+        // card, never the Adventure again.
+        CastingPermission::AdventureCreature => {
+            obj.owner == player && !shows_alternative_spell_face(obj)
+        }
         CastingPermission::ExileWithAltCost { .. }
         | CastingPermission::ExileWithAltAbilityCost { .. } => {
             exile_alt_cost_grant(state, player, permission).is_some()
@@ -5212,7 +5218,11 @@ pub(super) fn cast_pays_nonexistent_printed_cost(
                     crate::types::ability::ExileGrantCostProvenance::NormalCost
                 ) || matches!(cost, ManaCost::SelfManaCost))
                     && matches!(
-                        resolve_exile_with_alt_cost_permission_mana_cost(cost, obj),
+                        resolve_exile_with_alt_cost_permission_mana_cost(
+                            cost,
+                            *cost_provenance,
+                            obj
+                        ),
                         ManaCost::NoCost
                     )
             }
@@ -5245,6 +5255,7 @@ pub(super) fn cast_pays_nonexistent_printed_cost(
 /// cost (CR 118.9a).
 fn resolve_exile_with_alt_cost_permission_mana_cost(
     permission_cost: &ManaCost,
+    cost_provenance: ExileGrantCostProvenance,
     obj: &crate::game::game_object::GameObject,
 ) -> ManaCost {
     if permission_cost.is_without_paying_mana() {
@@ -5252,7 +5263,11 @@ fn resolve_exile_with_alt_cost_permission_mana_cost(
     }
     match permission_cost {
         ManaCost::SelfManaCost => obj.mana_cost.clone(),
-        _ if obj.modal_back_face
+        // CR 716.3a / CR 721.3a: an Adventure or Omen is priced on its own
+        // characteristics under a grant that restates the card's printed cost.
+        _ if (obj.modal_back_face
+            || (cost_provenance == ExileGrantCostProvenance::NormalCost
+                && shows_alternative_spell_face(obj)))
             && exile_alt_cost_permission_uses_casting_cards_mana_cost(permission_cost, obj) =>
         {
             obj.mana_cost.clone()
@@ -6244,7 +6259,16 @@ pub(super) fn selected_object_cast_permission_index(
     }
 
     let selected_alt_cost = match selected_variant {
-        None | Some(CastingVariant::Normal | CastingVariant::Suspend) => obj
+        // CR 716.3a / CR 721.3a: casting as an Adventure or Omen changes which
+        // characteristics are used, not how the spell is paid for, so the
+        // grant's cost applies to it as to a normal cast.
+        None
+        | Some(
+            CastingVariant::Normal
+            | CastingVariant::Suspend
+            | CastingVariant::Adventure
+            | CastingVariant::Omen,
+        ) => obj
             .casting_permissions
             .iter()
             .enumerate()
@@ -10438,7 +10462,7 @@ pub fn for_each_structurally_selectable_alternate_spell_payload(
 
     if ((owned_hand_card || owned_commander) && alternative_spell_layout(object).is_some())
         || graveyard_adventure_face_offered(state, object, player)
-        || warped_adventure_face_offered(state, object, player)
+        || exile_alternative_face_offered(state, object, player)
     {
         if let Some(back_face) = object.back_face.as_ref() {
             visit(StructurallySelectableAlternateSpellPayload::BackFace(
@@ -12405,11 +12429,18 @@ fn prepare_spell_cast_announced_inner(
         selected_permission
             .into_iter()
             .find_map(|p| match p {
-                crate::types::ability::CastingPermission::ExileWithAltCost { cost, .. }
-                    if variant_override != Some(CastingVariant::FaceDown)
-                        && exile_alt_cost_permission_supports_cast(state, obj, player, p, None) =>
+                crate::types::ability::CastingPermission::ExileWithAltCost {
+                    cost,
+                    cost_provenance,
+                    ..
+                } if variant_override != Some(CastingVariant::FaceDown)
+                    && exile_alt_cost_permission_supports_cast(state, obj, player, p, None) =>
                 {
-                    Some(resolve_exile_with_alt_cost_permission_mana_cost(cost, obj))
+                    Some(resolve_exile_with_alt_cost_permission_mana_cost(
+                        cost,
+                        *cost_provenance,
+                        obj,
+                    ))
                 }
                 crate::types::ability::CastingPermission::Foretold { cost, .. } => {
                     Some(cost.clone())
@@ -18550,9 +18581,16 @@ fn alternative_spell_layout(obj: &crate::game::game_object::GameObject) -> Optio
         .core_types
         .iter()
         .any(|ct| matches!(ct, CoreType::Instant | CoreType::Sorcery));
-    // CR 716.3: Adventure permanents (creature or enchantment) may cast their
-    // inset instant/sorcery spell face from hand.
-    if !back_is_spell || front_is_spell {
+    let back_is_adventure = back
+        .card_types
+        .subtypes
+        .iter()
+        .any(|subtype| subtype.eq_ignore_ascii_case("Adventure"));
+    // CR 716.3: the inset face is an instant or sorcery. The normal face is
+    // usually a permanent; when it is an instant or sorcery too (Twice Upon a
+    // Time // Unlikely Meeting), only the printed Adventure subtype tells the
+    // card from a split or modal card.
+    if !back_is_spell || (front_is_spell && !back_is_adventure) {
         return None;
     }
 
@@ -18564,12 +18602,7 @@ fn alternative_spell_layout(obj: &crate::game::game_object::GameObject) -> Optio
     {
         return Some(LayoutKind::Omen);
     }
-    if back
-        .card_types
-        .subtypes
-        .iter()
-        .any(|subtype| subtype.eq_ignore_ascii_case("Adventure"))
-    {
+    if back_is_adventure {
         return Some(LayoutKind::Adventure);
     }
 
@@ -18579,6 +18612,14 @@ fn alternative_spell_layout(obj: &crate::game::game_object::GameObject) -> Optio
         Some(_) => None,
         None => Some(LayoutKind::Adventure),
     }
+}
+
+/// CR 716.3b / CR 721.3b: whether `obj` currently has the characteristics of its
+/// inset Adventure or Omen spell.
+fn shows_alternative_spell_face(obj: &GameObject) -> bool {
+    obj.card_types.subtypes.iter().any(|subtype| {
+        subtype.eq_ignore_ascii_case("Adventure") || subtype.eq_ignore_ascii_case("Omen")
+    })
 }
 
 /// CR 709.3 / CR 709.3a-b: Split cards whose two faces are both castable
@@ -20938,27 +20979,47 @@ fn graveyard_aftermath_half_offered(state: &GameState, obj: &GameObject, player:
         && back_half_has_aftermath(obj)
 }
 
-/// CR 702.185a + CR 716.3 / CR 721.3: a warped card in exile may be cast by its owner
-/// on a later turn, and that permission doesn't name a face, so the owner may cast it
-/// as its Adventure or Omen. The permission an Adventure grants as it resolves never
-/// does: the card "can't be cast as an Adventure this way" (CR 716.3d).
-fn warped_adventure_face_offered(state: &GameState, obj: &GameObject, player: PlayerId) -> bool {
-    obj.zone == Zone::Exile
-        && alternative_spell_layout(obj).is_some()
-        && obj
-            .casting_permissions
-            .iter()
-            .enumerate()
-            .any(|(index, permission)| {
-                matches!(permission, CastingPermission::WarpExile { .. })
-                    && object_permission_grants_cast(
-                        state,
-                        obj,
-                        player,
-                        CastingPermissionIndex(index),
-                        state.turn_number,
-                    )
-            })
+/// CR 716.3d + CR 702.185a: whether a permission on the exiled card lets
+/// `player` cast it as its Adventure or Omen. Such a permission names no face,
+/// so it is asked about the alternative characteristics (CR 716.3a). The
+/// permission an Adventure grants as it resolves never admits them, and plotted
+/// and foretold cards are cast through their own casting methods.
+fn exile_alternative_face_offered(state: &GameState, obj: &GameObject, player: PlayerId) -> bool {
+    let may_name_the_card = |permission: &CastingPermission| {
+        matches!(
+            permission,
+            CastingPermission::PlayFromExile { .. }
+                | CastingPermission::ExileWithAltCost { .. }
+                | CastingPermission::ExileWithAltAbilityCost { .. }
+                | CastingPermission::WarpExile { .. }
+        )
+    };
+    if obj.zone != Zone::Exile
+        || !obj.casting_permissions.iter().any(may_name_the_card)
+        || alternative_spell_layout(obj).is_none()
+    {
+        return false;
+    }
+    let mut sim = state.clone();
+    let Some(face) = sim.objects.get_mut(&obj.id) else {
+        return false;
+    };
+    swap_to_alternative_spell_face(face);
+    let Some(face) = sim.objects.get(&obj.id) else {
+        return false;
+    };
+    face.casting_permissions
+        .iter()
+        .enumerate()
+        .any(|(index, permission)| {
+            let index = CastingPermissionIndex(index);
+            match permission {
+                CastingPermission::WarpExile { .. } => {
+                    object_permission_grants_cast(&sim, face, player, index, sim.turn_number)
+                }
+                _ => indexed_object_grant_supports_normal_cast(&sim, face, player, index),
+            }
+        })
 }
 
 /// CR 716.3a / CR 721.3a: A library permission can admit either face
@@ -20973,7 +21034,7 @@ fn adventure_face_choice_offered_from_zone(
     }
     cast_face_choice_offered_from_zone(state, obj)
         || graveyard_adventure_face_offered(state, obj, player)
-        || warped_adventure_face_offered(state, obj, player)
+        || exile_alternative_face_offered(state, obj, player)
         || (obj.zone == Zone::Library
             && (top_of_library_grant_for_object(state, player, obj.id, CardPlayMode::Cast)
                 .is_some()
