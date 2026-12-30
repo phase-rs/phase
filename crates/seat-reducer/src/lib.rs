@@ -1,6 +1,7 @@
 pub mod types;
 
 use engine::types::format::{FormatConfig, GameFormat};
+use engine::types::player::PlayerId;
 
 use types::{ReducerCtx, SeatDelta, SeatError, SeatKind, SeatMutation, SeatState};
 
@@ -124,13 +125,22 @@ fn apply_set_kind(
     }
 }
 
-/// The format as the session rebuilds it once `seat` is removed. A Horde room
-/// anchors its Horde through [`FormatConfig::horde_anchor`], so the anchor must
-/// be recomputed over the smaller roster rather than read from the room's
-/// current format.
-fn roster_after_removal(state: &SeatState, seat: usize) -> FormatConfig {
+/// The room's format once `seat` is removed. A Horde room anchors its Horde
+/// through [`FormatConfig::horde_anchor`], so the anchor must be recomputed over
+/// the smaller roster rather than read from the room's current format.
+///
+/// CR 904.2a: any other designated archenemy is one player, who keeps the role
+/// when a removal below them renumbers their seat. Removing the designated seat
+/// itself passes the role to the seat that takes its number, or to the last seat
+/// when none does.
+fn format_after_removal(state: &SeatState, seat: usize) -> FormatConfig {
     let mut format = state.format.clone();
     if format.format != GameFormat::Horde {
+        format.archenemy_player = format.archenemy_player.map(|PlayerId(archenemy)| {
+            let last = state.seats.len().saturating_sub(2) as u8;
+            let shifted = archenemy - u8::from(archenemy as usize > seat);
+            PlayerId(shifted.min(last))
+        });
         return format;
     }
     let mut is_ai: Vec<bool> = state
@@ -163,12 +173,14 @@ fn apply_remove(state: &mut SeatState, seat_index: u8) -> Result<SeatDelta, Seat
     // pool below 1 at N-1. Refuse here, before any seat is dropped, so the
     // session rebuild never sees a roster the engine would panic on. This runs
     // after the seat-kind checks so an unremovable seat keeps its own error.
-    // The check reads the format the session will rebuild, not the one the
-    // room holds now: removing a lower seat moves the Horde down with it.
-    roster_after_removal(state, seat)
+    // The check reads the format of the smaller room, not the one the room
+    // holds now: removing a lower seat moves the Horde or archenemy down with it.
+    let format = format_after_removal(state, seat);
+    format
         .validate_restored_for_player_count((state.seats.len() - 1) as u8)
         .map_err(SeatError::InvalidRoster)?;
 
+    state.format = format;
     let removed_kind = state.seats.remove(seat);
     state.tokens.remove(seat);
 

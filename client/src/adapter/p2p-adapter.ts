@@ -3937,7 +3937,8 @@ export class P2PHostAdapter implements EngineAdapter {
       // the wrong player (or tripping the engine's past-the-edge gate with
       // a seat number from the wrong numbering).
       if (formatConfigForInit && isArchenemyFamilyFormat(formatConfigForInit.format)) {
-        const picked = formatConfigForInit.archenemy_player ?? 0;
+        // Removing a lobby seat renumbers the pick in the seat state, not in this.formatConfig.
+        const picked = this.pregameSeatState.format.archenemy_player ?? 0;
         const remapped = remapArchenemySeat(this.pregameSeatState.seats, picked);
         if (remapped < 0) {
           throw new AdapterError(

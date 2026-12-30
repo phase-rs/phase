@@ -8949,6 +8949,35 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     });
 
+    it("starts with the archenemy the seat reducer moved when an open seat was removed", async () => {
+      const { adapter, emitConnection } = makeHost(4, 5_000, {
+        ...commanderConfig(), format: "Archenemy", archenemy_player: 3,
+      });
+      await adapter.initialize();
+      await joinGuest(emitConnection, EMPTY_DECK);
+      await joinGuest(emitConnection, EMPTY_DECK);
+      mocks.applySeatMutation.mockImplementationOnce(async (stateJson: string) => {
+        const state = JSON.parse(stateJson) as { seats: unknown[]; tokens: string[]; format: FormatConfig };
+        expect(state.format.archenemy_player).toBe(3);
+        state.seats.pop();
+        state.tokens.pop();
+        state.format.archenemy_player = 2;
+        return {
+          state,
+          delta: {
+            mutatedSeats: [], invalidatedTokens: [], removedAi: [], newAi: [],
+            renumbering: { removedIndex: 3, remapping: [] }, nowStarted: false,
+          },
+        } as unknown as Awaited<ReturnType<typeof mocks.applySeatMutation>>;
+      });
+      await adapter.applySeatMutation({ type: "Remove", data: { seatIndex: 3 } });
+
+      await pressStart(adapter);
+      const [, format] = mockInitializeHostGame.mock.calls[0] as unknown as [unknown, FormatConfig];
+      expect(format.archenemy_player).toBe(2);
+      adapter.dispose();
+    });
+
     it("asks for the AI's key by its engine seat after a deliberate partial start", async () => {
       const { adapter, emitConnection } = makeHost(4);
       await adapter.initialize();
