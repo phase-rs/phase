@@ -9794,9 +9794,15 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { source } => Axes::CONSERVATIVE.or(
             scan_target_filter(source, FilterReadContext::SnapshotOrEvent, mode),
         ),
-        // CR 502.3 + CR 701.43a: a granted untap prohibition reads no history.
+        // CR 500.5 + CR 502.3 + CR 701.43a: a granted untap prohibition or handling of unspent
+        // mana reads no history.
         ContinuousModification::AddStaticMode {
-            mode: StaticMode::CantUntap,
+            mode:
+                StaticMode::CantUntap
+                | StaticMode::StepEndUnspentMana {
+                    filter: _,
+                    action: _,
+                },
         } => Axes {
             history: HistoryReads::NONE,
             ..Axes::CONSERVATIVE
@@ -9936,13 +9942,31 @@ fn scan_resolved_continuous_static(
             history: attack_defended_history(attack_defended.as_ref()),
             ..Axes::CONSERVATIVE
         },
-        // CR 701.21a + CR 401.5 + CR 601.3: a sacrifice prohibition and an unlimited library
-        // permission read history only through their own fields; every other axis stays
-        // fail-closed.
+        // CR 101.2 + CR 401.5 + CR 402.2 + CR 500.5 + CR 601.2f + CR 601.3 + CR 601.3b + CR 602.5
+        // + CR 614.10 + CR 701.21a + CR 704.5j: each of these reads history only through its own
+        // fields; every other axis stays fail-closed.
         crate::types::statics::StaticMode::CantSacrifice { filter: _, who: _ }
         | crate::types::statics::StaticMode::MayLookAtTopOfLibrary { library: _ }
         | crate::types::statics::StaticMode::TopOfLibraryCastPermission {
             frequency: CastFrequency::Unlimited,
+            ..
+        }
+        | crate::types::statics::StaticMode::RevealTopOfLibrary { all_players: _ }
+        | crate::types::statics::StaticMode::NoMaximumHandSize
+        | crate::types::statics::StaticMode::StepEndUnspentMana {
+            filter: _,
+            action: _,
+        }
+        | crate::types::statics::StaticMode::SkipStep { step: _ }
+        | crate::types::statics::StaticMode::RuleModExemption {
+            action: crate::types::statics::RuleModExemptionAction::LegendRule,
+        }
+        | crate::types::statics::StaticMode::CantBeCountered
+        | crate::types::statics::StaticMode::CastWithFlash
+        | crate::types::statics::StaticMode::CantCastFrom { who: _ }
+        | crate::types::statics::StaticMode::CantBeActivated { .. }
+        | crate::types::statics::StaticMode::ReduceAbilityCost {
+            frequency: None | Some(CastFrequency::Unlimited),
             ..
         } => Axes {
             history: static_mode_axes(static_mode, mode).history,
@@ -13247,56 +13271,66 @@ mod tests {
         assert!(scan_resolved_continuous_static(&quark, ScanMode::LoopFirewall).projected);
     }
 
-    /// CR 401.5 + CR 601.3: Bolas's Citadel's "You may look at the top card of your library any
-    /// time." and "You may play lands and cast spells from the top of your library." read no
-    /// history, where a permission limited to once each turn, a combat restriction and a cast limit
-    /// are taken to read every member.
+    /// CR 611.3a + CR 733.2a: a printed static whose rule consults no record of the turn or the game
+    /// reads no history; one that is spent or counted each turn, a combat restriction and a life
+    /// exemption are taken to read every member.
     #[test]
-    fn an_unlimited_library_permission_reads_no_history() {
-        let statics = |name: &str| {
+    fn a_static_whose_rule_consults_no_record_reads_no_history() {
+        use crate::types::statics::StaticModeKind as Kind;
+        let printed = |name: &str, kind: Kind| {
             let face = crate::test_support::shared_card_db()
                 .get_face_by_name(name)
                 .unwrap_or_else(|| panic!("{name} is in the card fixture"));
-            face.static_abilities.clone()
+            let def = face
+                .static_abilities
+                .iter()
+                .find(|def| def.mode.kind() == kind);
+            def.unwrap_or_else(|| panic!("reach: {name}'s {kind:?}"))
+                .clone()
         };
-        let citadel = statics("Bolas's Citadel");
-        let [StaticDefinition {
-            mode: StaticMode::MayLookAtTopOfLibrary { .. },
-            ..
-        }, StaticDefinition {
-            mode:
-                StaticMode::TopOfLibraryCastPermission {
-                    frequency: CastFrequency::Unlimited,
-                    ..
-                },
-            ..
-        }] = &citadel[..]
-        else {
-            panic!("reach: {citadel:?}");
-        };
-        for permission in &citadel {
-            assert_eq!(static_definition_history(permission), HistoryReads::NONE);
-            // Every other axis stays fail-closed.
-            assert!(scan_resolved_continuous_static(permission, ScanMode::LoopFirewall).projected);
-        }
-
-        let johann = statics("Johann, Apprentice Sorcerer");
-        let once = johann.iter().find(|def| {
-            matches!(
-                def.mode,
-                StaticMode::TopOfLibraryCastPermission {
-                    frequency: CastFrequency::OncePerTurn,
-                    ..
-                }
-            )
-        });
-        for closed in [
-            once.expect("reach: Johann's permission"),
-            &statics("Goblin Raider")[0],
-            &statics("Rule of Law")[0],
+        for (name, kind) in [
+            ("Bolas's Citadel", Kind::MayLookAtTopOfLibrary),
+            ("Bolas's Citadel", Kind::TopOfLibraryCastPermission),
+            ("Future Sight", Kind::RevealTopOfLibrary),
+            ("Reliquary Tower", Kind::NoMaximumHandSize),
+            ("Upwelling", Kind::StepEndUnspentMana),
+            ("Eon Hub", Kind::SkipStep),
+            ("Mirror Gallery", Kind::RuleModExemption),
+            ("Rhythm of the Wild", Kind::CantBeCountered),
+            ("Vedalken Orrery", Kind::CastWithFlash),
+            ("Pithing Needle", Kind::CantBeActivated),
+            ("Training Grounds", Kind::ReduceAbilityCost),
         ] {
+            let open = printed(name, kind);
             assert_eq!(
-                static_definition_history(closed),
+                static_definition_history(&open),
+                HistoryReads::NONE,
+                "{open:?}"
+            );
+            // Every other axis stays fail-closed.
+            assert!(scan_resolved_continuous_static(&open, ScanMode::LoopFirewall).projected);
+        }
+        // Drannith Magistrate's own filter names graveyards, and no other member is read.
+        assert_eq!(
+            static_definition_history(&printed("Drannith Magistrate", Kind::CantCastFrom)),
+            HistoryReads::of(HistoryMember::PlayerGraveyards)
+        );
+        for (name, kind) in [
+            (
+                "Johann, Apprentice Sorcerer",
+                Kind::TopOfLibraryCastPermission,
+            ),
+            ("Goblin Raider", Kind::CantBlock),
+            ("Rule of Law", Kind::PerTurnCastLimit),
+            ("Exploration", Kind::MayPlayAdditionalLand),
+            ("Azusa, Lost but Seeking", Kind::AdditionalLandDrop),
+            ("Panharmonicon", Kind::DoubleTriggers),
+            ("Professor Hojo", Kind::ReduceAbilityCost),
+            ("Lich", Kind::RuleModExemption),
+        ] {
+            let closed = printed(name, kind);
+            assert_eq!(
+                static_definition_history(&closed),
                 HistoryReads::ALL,
                 "{closed:?}"
             );

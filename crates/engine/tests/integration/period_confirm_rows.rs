@@ -22307,3 +22307,52 @@ fn a_loop_whose_copies_deal_more_each_time_is_offered_at_the_one_that_wins() {
     }
     assert_marked_loop_wins_at_its_repetitions(runner.state(), 14);
 }
+
+/// Ghostly Flicker's board at its offer beside `beside`: five Islands pay for each Flicker on
+/// Archaeomancer and Peregrine Drake ("When this creature enters, untap up to five lands."), so a
+/// repetition floats two more {U}; the repetitions the offer performed, and its count.
+fn flicker_drake_offer(beside: &[&str]) -> (u64, IterationCount) {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let islands = [(); 5].map(|_| scenario.add_real_card(P0, "Island", Zone::Battlefield, db));
+    for name in ["Archaeomancer", "Peregrine Drake"].iter().chain(beside) {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let flicker = scenario.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let before = perf_counters::period_batch_counters();
+    for _ in 0..6 {
+        for island in islands {
+            let make = ability(runner.state(), island, true);
+            activate(&mut runner, island, make);
+        }
+        let creatures =
+            ["Archaeomancer", "Peregrine Drake"].map(|name| on_battlefield(runner.state(), name));
+        let first = [creatures[0], creatures[1], flicker];
+        let score = |action: &GameAction| 2 * names(&first)(action) + names(&islands)(action);
+        cast(
+            &mut runner,
+            flicker,
+            creatures.to_vec(),
+            CastPaymentMode::Auto,
+        );
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            let batch = perf_counters::period_batch_counters().since(before);
+            return (batch.performed, offer_of(runner.state()).1);
+        }
+    }
+    panic!("no offer: {:?}", latest_verdict(runner.state()));
+}
+
+/// CR 402.2 + CR 733.2a: Reliquary Tower ("You have no maximum hand size.") reads nothing a
+/// Ghostly Flicker loop grows, so the loop is offered as often beside it as without it, and the
+/// offer performs no repetition.
+#[test]
+fn a_loop_beside_reliquary_tower_is_offered_without_performing_it() {
+    let alone = flicker_drake_offer(&[]);
+    assert_eq!(alone.0, 0);
+    assert_eq!(flicker_drake_offer(&["Reliquary Tower"]), alone);
+}
