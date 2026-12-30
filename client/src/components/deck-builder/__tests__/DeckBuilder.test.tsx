@@ -879,15 +879,18 @@ describe("DeckBuilder", () => {
       expect(onFormatChange).not.toHaveBeenCalled();
     });
 
-    it("goes through the page's current callback, not the one the Load started with", async () => {
+    it.each([
+      ["Elves", "Freeform"],
+      ["Precon", "Commander"],
+    ])("for %s goes once through the page's current callback, not the one the Load started with", async (name, format) => {
       const started = vi.fn();
       const current = vi.fn();
       const release = heldCatalog();
-      const { rerender } = render(builder("Standard", "Elves", started));
-      rerender(builder("Standard", "Elves", current));
+      const { rerender } = render(builder("Standard", name, started));
+      rerender(builder("Standard", name, current));
       await release();
 
-      expect(current).toHaveBeenCalledExactlyOnceWith("Freeform");
+      expect(current).toHaveBeenCalledExactlyOnceWith(format);
       expect(started).not.toHaveBeenCalled();
     });
 

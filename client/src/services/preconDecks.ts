@@ -23,6 +23,11 @@ export function preconDisplayName(deck: Pick<DeckEntry, "name" | "product" | "co
   return `${preconTitle(deck)} (${deck.code})`;
 }
 
+/** The library name of the copy made when a precon is picked straight from a deck selector. */
+export function preconCopyName(deck: Pick<DeckEntry, "name" | "product" | "code">): string {
+  return PRECON_DECK_PREFIX + preconDisplayName(deck);
+}
+
 export function preconDeckEntryToParsedDeck(deck: DeckEntry): ParsedDeck {
   return {
     main: deck.mainBoard.map((c) => ({ name: c.name, count: c.count })),

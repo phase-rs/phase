@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import type { GameFormat } from "../adapter/types";
+import { DECKS_CHANGED_EVENT } from "../constants/storage";
 import { isDuelDeck, withDuelDeckProducts } from "../services/duelDecks";
 
 export interface DeckCardEntry {
@@ -42,6 +43,7 @@ export function preconFormat(deck: DeckEntry): GameFormat | undefined {
 
 let cached: DeckMap | null = null;
 let fetchPromise: Promise<DeckMap | null> | null = null;
+let lastLoadFailed = false;
 
 function isDeckMap(value: unknown): value is DeckMap {
   if (!value || typeof value !== "object" || Array.isArray(value) || !Object.keys(value).length) {
@@ -83,7 +85,14 @@ export function loadPreconDeckMap(): Promise<DeckMap | null> {
       .catch(() => null);
     fetchPromise = pending;
     void pending.then((data) => {
-      if (!data && fetchPromise === pending) fetchPromise = null;
+      if (!data) {
+        lastLoadFailed = true;
+        if (fetchPromise === pending) fetchPromise = null;
+      } else if (lastLoadFailed) {
+        // The AI deck catalog built from the failed load holds no precons; have it scan again.
+        lastLoadFailed = false;
+        window.dispatchEvent(new Event(DECKS_CHANGED_EVENT));
+      }
     });
   }
   return fetchPromise;
@@ -103,22 +112,28 @@ export interface UseDecksResult {
  * entry carries a `coveragePct`, so consumers (e.g. the precon picker) can
  * apply their own coverage-floor filter rather than dropping decks at build
  * time.
+ *
+ * Loads when `active` turns true, so a picker that stays mounted while closed
+ * tries again after a failed load each time it is opened.
  */
-export function useDecks(): UseDecksResult {
-  const [decks, setDecks] = useState<DeckMap | null>(cached);
-  const [status, setStatus] = useState<UseDecksStatus>(cached ? "success" : "loading");
+export function useDecks(active: boolean): UseDecksResult {
+  const [loaded, setLoaded] = useState<DeckMap | null>(null);
+  const [status, setStatus] = useState<UseDecksStatus>("loading");
+  const decks = loaded ?? cached;
 
   useEffect(() => {
-    if (cached) return;
-    loadPreconDeckMap().then((d) => {
-      if (d) {
-        setDecks(d);
-        setStatus("success");
-        return;
-      }
-      setStatus("error");
+    if (!active || decks) return;
+    let current = true;
+    setStatus("loading");
+    void loadPreconDeckMap().then((d) => {
+      if (!current) return;
+      setLoaded(d);
+      setStatus(d ? "success" : "error");
     });
-  }, []);
+    return () => {
+      current = false;
+    };
+  }, [active, decks]);
 
-  return { decks, status };
+  return { decks, status: decks ? "success" : status };
 }

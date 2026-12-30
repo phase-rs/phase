@@ -206,6 +206,7 @@
     "subtitle": "Wybierz talię, którą zagrasz. AI zagra drugą. Obowiązują zasady Freeform.",
     "matchup": "{{first}} kontra {{second}}",
     "play": "Zagraj: {{name}}",
+    "savedCopy": "Używa kopii zapisanej w twoich taliach, razem z wprowadzonymi w niej zmianami.",
     "showLists": "Pokaż listy kart",
     "hideLists": "Ukryj listy kart",
     "unsupportedCard": "jeszcze nie w pełni obsługiwana",

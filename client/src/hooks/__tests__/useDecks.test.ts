@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { DECKS_CHANGED_EVENT } from "../../constants/storage";
+
 async function loadDecksModule() {
   vi.resetModules();
   return import("../useDecks.ts");
@@ -89,5 +91,21 @@ describe("loadPreconDeckMap", () => {
     const { loadPreconDeckMap } = await loadDecksModule();
 
     expect((await loadPreconDeckMap())?.Goblins_DD1.product).toBe("Elves vs. Goblins");
+  });
+
+  it("has the AI deck catalog scan again once a load succeeds after a failure", async () => {
+    const changed = vi.fn();
+    window.addEventListener(DECKS_CHANGED_EVENT, changed);
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", fetchMock);
+    const { loadPreconDeckMap } = await loadDecksModule();
+
+    await expect(loadPreconDeckMap()).resolves.toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(validDeckMap()), { status: 200 }));
+    await expect(loadPreconDeckMap()).resolves.not.toBeNull();
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    window.removeEventListener(DECKS_CHANGED_EVENT, changed);
   });
 });

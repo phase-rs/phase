@@ -2,7 +2,9 @@ import { useId, useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useDecks, type DeckEntry } from "../../hooks/useDecks";
+import { deduplicateEntries } from "../../services/deckParser";
 import { duelDeckMatchups, type DuelDeckHalf, type DuelDeckMatchup } from "../../services/duelDecks";
+import { preconCopyName, preconExists } from "../../services/preconDecks";
 import { ModalPanelShell } from "../ui/ModalPanelShell";
 import { menuButtonClass } from "./buttonStyles";
 import { coverageTone, mainBoardCount } from "./deckHelpers";
@@ -24,7 +26,7 @@ interface DuelDeckPickerProps {
  */
 export function DuelDeckPicker({ open, eyebrow, onClose, onPick, returnFocusRef }: DuelDeckPickerProps) {
   const { t } = useTranslation("menu");
-  const { decks, status } = useDecks();
+  const { decks, status } = useDecks(open);
   const matchups = useMemo(() => (decks ? duelDeckMatchups(decks) : []), [decks]);
 
   return (
@@ -97,20 +99,12 @@ function MatchupRow({
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {([[first, second], [second, first]] as const).map(([chosen, opposing]) => (
-          <button
+          <PlayHalfButton
             key={chosen.deckId}
-            type="button"
-            aria-describedby={headingId}
-            onClick={() => onPick(chosen, opposing)}
-            className={menuButtonClass({ tone: "neutral", size: "sm" })}
-          >
-            <span className="flex w-full min-w-0 items-baseline justify-between gap-3">
-              <span className="min-w-0 truncate">{t("duelDecks.play", { name: chosen.deck.name })}</span>
-              <span className={`shrink-0 text-[11px] font-semibold ${coverageTone(chosen.deck.coveragePct)}`}>
-                {chosen.deck.coveragePct}%
-              </span>
-            </span>
-          </button>
+            half={chosen}
+            headingId={headingId}
+            onPick={() => onPick(chosen, opposing)}
+          />
         ))}
       </div>
 
@@ -127,6 +121,45 @@ function MatchupRow({
   );
 }
 
+function PlayHalfButton({
+  half: { deck },
+  headingId,
+  onPick,
+}: {
+  half: DuelDeckHalf;
+  headingId: string;
+  onPick: () => void;
+}) {
+  const { t } = useTranslation("menu");
+  const savedCopyId = useId();
+  // Picking a half never overwrites a copy the player already has, so the match uses that
+  // copy and not the list shown here.
+  const hasSavedCopy = preconExists(preconCopyName(deck));
+
+  return (
+    <div className="flex flex-col gap-1">
+      <button
+        type="button"
+        aria-describedby={hasSavedCopy ? `${headingId} ${savedCopyId}` : headingId}
+        onClick={onPick}
+        className={menuButtonClass({ tone: "neutral", size: "sm" })}
+      >
+        <span className="flex w-full min-w-0 items-baseline justify-between gap-3">
+          <span className="min-w-0 truncate">{t("duelDecks.play", { name: deck.name })}</span>
+          <span className={`shrink-0 text-[11px] font-semibold ${coverageTone(deck.coveragePct)}`}>
+            {deck.coveragePct}%
+          </span>
+        </span>
+      </button>
+      {hasSavedCopy && (
+        <p id={savedCopyId} className="px-1 text-[11px] leading-4 text-amber-200/80">
+          {t("duelDecks.savedCopy")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function DeckListColumn({ deck }: { deck: DeckEntry }) {
   const { t } = useTranslation("menu");
   const unsupported = new Set(deck.unsupported);
@@ -140,7 +173,8 @@ function DeckListColumn({ deck }: { deck: DeckEntry }) {
         </span>
       </h4>
       <ul className="mt-1.5 flex flex-col gap-0.5 text-xs text-slate-300">
-        {deck.mainBoard.map((card) => (
+        {/* The catalog lists a card once per printing. */}
+        {deduplicateEntries(deck.mainBoard).map((card) => (
           <li key={card.name} className="flex gap-2">
             <span className="w-5 shrink-0 text-right text-slate-500">{card.count}</span>
             <span className={unsupported.has(card.name) ? "text-amber-300" : undefined}>

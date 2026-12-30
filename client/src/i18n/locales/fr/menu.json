@@ -206,6 +206,7 @@
     "subtitle": "Choisissez le deck que vous jouerez. L'IA joue l'autre. Les règles Freeform s'appliquent.",
     "matchup": "{{first}} contre {{second}}",
     "play": "Jouer {{name}}",
+    "savedCopy": "Utilise la copie enregistrée dans vos decks, avec les modifications que vous y avez apportées.",
     "showLists": "Afficher les listes de decks",
     "hideLists": "Masquer les listes de decks",
     "unsupportedCard": "pas encore entièrement prise en charge",

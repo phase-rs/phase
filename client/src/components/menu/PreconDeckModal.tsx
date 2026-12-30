@@ -32,7 +32,7 @@ function matchesQuery(deck: DeckEntry, q: string): boolean {
 
 export function PreconDeckModal({ open, onClose, onImported }: PreconDeckModalProps) {
   const { t } = useTranslation(["menu", "common"]);
-  const { decks, status } = useDecks();
+  const { decks, status } = useDecks(open);
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>(ALL_TYPES);
   // Multi-select state. Keyed by deck id (filename stem) so it survives the

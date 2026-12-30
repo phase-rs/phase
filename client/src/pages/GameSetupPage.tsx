@@ -58,7 +58,7 @@ import { useCardDataStore } from "../stores/cardDataStore";
 import { launchAiGame } from "../services/aiGameLaunch";
 import { preconDeckCatalogId } from "../services/deckCatalog";
 import type { DuelDeckHalf } from "../services/duelDecks";
-import { PRECON_DECK_PREFIX, preconDisplayName, savePreconDeck } from "../services/preconDecks";
+import { preconCopyName, savePreconDeck } from "../services/preconDecks";
 import { attemptSavedDeckWrite } from "../services/savedDeckWriteFailure";
 import type { DeckCompatibilityResult } from "../services/deckCompatibility";
 import { DEFAULT_PILE_CHOICE, pileSourceParam, type PileChoice } from "../services/pileSource";
@@ -282,8 +282,8 @@ export function GameSetupPage() {
     const format = preconFormat(chosen.deck);
     if (!format) return;
     const request = ++duelDeckRequest.current;
-    const deckName = PRECON_DECK_PREFIX + preconDisplayName(chosen.deck);
-    // "keep": a copy the player already has may carry their own edits.
+    const deckName = preconCopyName(chosen.deck);
+    // "keep": a copy the player already has may carry their own edits. The picker says it is used.
     const saved = await attemptSavedDeckWrite("save", () =>
       savePreconDeck(deckName, chosen.deck, { type: "keep" }),
     );

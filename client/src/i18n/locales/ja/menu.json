@@ -206,6 +206,7 @@
     "subtitle": "使用するデッキを選択してください。もう一方はAIが使用します。Freeformのルールで対戦します。",
     "matchup": "{{first}} 対 {{second}}",
     "play": "{{name}}を使用",
+    "savedCopy": "デッキに保存済みのコピーを、変更を加えた状態のまま使用します。",
     "showLists": "デッキリストを表示",
     "hideLists": "デッキリストを隠す",
     "unsupportedCard": "まだ完全には対応していません",

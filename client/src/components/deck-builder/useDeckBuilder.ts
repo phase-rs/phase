@@ -666,7 +666,10 @@ export function useDeckBuilder({
     setComboDeclaration(next);
   }, [comboDeclaration, markDirty]);
 
-  const applyDeckToEditor = useCallback((next: ParsedDeck, targetFormat: GameFormat = format) => {
+  // A caller that passes the deck's own format also announces it; without one, a deck with a
+  // commander moves the page to Commander here.
+  const applyDeckToEditor = useCallback((next: ParsedDeck, deckFormat?: GameFormat) => {
+    const targetFormat = deckFormat ?? format;
     const projected = projectSignatureSpellForFormat(next, targetFormat);
     // This editor's companion slot is the commander family's (CommanderPanel).
     const targetHasDedicatedSlot =
@@ -697,7 +700,7 @@ export function useDeckBuilder({
       revision,
       commanderTargets: retargetCommanders(slots, identity, revision),
     });
-    if (projected.commander?.length && !isCommander) onFormatChange("Commander");
+    if (!deckFormat && projected.commander?.length && !isCommander) onFormatChange("Commander");
   }, [format, isCommander, onFormatChange, publishEditor]);
 
   const handleImport = useCallback((imported: ParsedDeck) => {

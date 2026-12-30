@@ -2,6 +2,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { STORAGE_KEY_PREFIX } from "../../../constants/storage";
 import type { DeckMap, UseDecksResult } from "../../../hooks/useDecks";
 import { DuelDeckPicker } from "../DuelDeckPicker";
 
@@ -12,7 +13,14 @@ const decks: DeckMap = {
     type: "Duel Deck",
     releaseDate: "2007-11-16",
     coveragePct: 100,
-    mainBoard: [{ name: "Llanowar Elves", count: 4 }, { name: "Forest", count: 56 }],
+    // One row per printing, the way the published DD1 list repeats Forest.
+    mainBoard: [
+      { name: "Llanowar Elves", count: 41 },
+      { name: "Forest", count: 5 },
+      { name: "Forest", count: 5 },
+      { name: "Forest", count: 5 },
+      { name: "Forest", count: 4 },
+    ],
   },
   Goblins_DD1: {
     code: "DD1",
@@ -32,6 +40,7 @@ vi.mock("../../../hooks/useDecks", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
+  localStorage.clear();
   catalog.useDecks.mockReturnValue({ decks, status: "success" });
 });
 afterEach(cleanup);
@@ -60,13 +69,24 @@ describe("DuelDeckPicker", () => {
     const elves = within(screen.getByRole("region", { name: "Elves" }));
     const goblins = within(screen.getByRole("region", { name: "Goblins" }));
     expect(elves.getByText("60 cards")).toBeInTheDocument();
-    expect(elves.getByText("Llanowar Elves").closest("li")).toHaveTextContent("4Llanowar Elves");
+    expect(elves.getByText("Llanowar Elves").closest("li")).toHaveTextContent("41Llanowar Elves");
+    expect(elves.getAllByRole("listitem").map((row) => row.textContent)).toEqual(["41Llanowar Elves", "19Forest"]);
     expect(elves.queryByText(/not fully supported yet/)).not.toBeInTheDocument();
     expect(goblins.getByText(/Ib Halfheart/).closest("li")).toHaveTextContent("not fully supported yet");
     expect(goblins.getByText("Mountain").closest("li")).not.toHaveTextContent("not fully supported yet");
 
     await user.click(screen.getByRole("button", { name: "Hide deck lists" }));
     expect(screen.queryByText("Llanowar Elves")).not.toBeInTheDocument();
+  });
+
+  it("says which half would be played from the player's saved copy", () => {
+    localStorage.setItem(`${STORAGE_KEY_PREFIX}[Pre-built] Elves (DD1)`, JSON.stringify({ main: [], sideboard: [] }));
+    render(<DuelDeckPicker open eyebrow="Match Setup" onClose={vi.fn()} onPick={vi.fn()} />);
+
+    expect(screen.getByRole("button", { name: /^Play Elves/ }))
+      .toHaveAccessibleDescription(/Uses the copy saved in your decks/);
+    expect(screen.getByRole("button", { name: /^Play Goblins/ }))
+      .toHaveAccessibleDescription("Elves vs. Goblins");
   });
 
   it.each([

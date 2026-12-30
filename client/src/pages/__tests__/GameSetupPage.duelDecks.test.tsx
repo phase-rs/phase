@@ -156,12 +156,15 @@ describe("GameSetupPage Duel Decks", () => {
     await waitFor(() => expect(usePreferencesStore.getState().aiSeats[0].deckId).toBe("precon:Goblins_DD1"));
   });
 
-  it("keeps the player's own edits to a deck picked before", async () => {
+  it("plays the player's edited copy of a deck picked before, and says so in the picker", async () => {
     const key = `${STORAGE_KEY_PREFIX}[Pre-built] Elves vs. Goblins - Elves (DD1)`;
     const edited = JSON.stringify({ main: [{ name: "Island", count: 60 }], sideboard: [] });
     localStorage.setItem(key, edited);
     renderSetup();
-    await pick("Elves");
+    await openDuelDecks();
+    const play = screen.getByRole("button", { name: /^Play Elves/ });
+    expect(play).toHaveAccessibleDescription(/Uses the copy saved in your decks, with any changes you made/);
+    await user.click(play);
 
     await waitFor(() => expect(localStorage.getItem(ACTIVE_DECK_KEY)).toBe("[Pre-built] Elves vs. Goblins - Elves (DD1)"));
     expect(localStorage.getItem(key)).toBe(edited);

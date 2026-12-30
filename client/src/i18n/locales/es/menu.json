@@ -206,6 +206,7 @@
     "subtitle": "Elige el mazo que jugarás. La IA juega el otro. Se usan las reglas de Freeform.",
     "matchup": "{{first}} contra {{second}}",
     "play": "Jugar {{name}}",
+    "savedCopy": "Usa la copia guardada en tus mazos, con los cambios que le hayas hecho.",
     "showLists": "Mostrar listas de mazos",
     "hideLists": "Ocultar listas de mazos",
     "unsupportedCard": "aún sin compatibilidad completa",
