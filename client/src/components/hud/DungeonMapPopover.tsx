@@ -67,7 +67,9 @@ export function DungeonMapPopover({ anchorEl, view, panelRef, announceAllRooms }
       const rect = anchorEl.getBoundingClientRect();
       const placement: "above" | "below" =
         rect.top < window.innerHeight / 2 ? "below" : "above";
-      const left = rect.left + rect.width / 2;
+      // Half the card plus the panel's padding, border and 8px viewport gutter.
+      const inset = Math.min(window.innerWidth / 2, CARD_WIDTH_PX / 2 + 12 + 1 + 8);
+      const left = Math.max(inset, Math.min(rect.left + rect.width / 2, window.innerWidth - inset));
       const top = placement === "above" ? rect.top - ANCHOR_GAP_PX : rect.bottom + ANCHOR_GAP_PX;
       setPos({ left, top, placement });
     }

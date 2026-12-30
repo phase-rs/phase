@@ -1158,9 +1158,8 @@ function OpponentTab({
     </button>
   );
 
-  if (!phoneLayout) return tab;
   return (
-    <div data-tap-through="" className={`relative ${sizeClass}`}>
+    <div data-tap-through={phoneLayout ? "" : undefined} className={phoneLayout ? `relative ${sizeClass}` : "contents"}>
       {tab}
       {phoneBadges && (
         <OpponentTabBadges

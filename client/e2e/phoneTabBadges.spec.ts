@@ -174,23 +174,57 @@ function pilePrompt(state: BoardState): WaitingFor {
   };
 }
 
-for (const [width, height] of [[375, 812], [390, 844]] as const) {
+for (const [width, height, seats] of [[375, 812, 4], [390, 844, 4], [600, 800, 3]] as const) {
   test.describe(`badge list ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
 
     test("the Dungeon button takes taps across 44px in the list", async ({ page }) => {
-      await openOnlineFixture(page, dungeonState(4), {
-        database, playerCount: 4, preferences: { multiplayerBoardLayout: "focused" },
+      await openOnlineFixture(page, dungeonState(seats), {
+        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
       });
-      const tab = await onScreenTab(page);
+      const tab = page.locator("[data-opponent-strip] button[data-player-hud]").first();
       await tapRow(page, tab.locator("..").getByTestId("tab-more-badges"));
       const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
       const dungeon = list.getByRole("button", { name: /^Venturing in Tomb of Annihilation, / });
       await expect(dungeon).toBeVisible();
       await expectReach44(dungeon);
+      await dungeon.tap();
+      const map = page.getByRole("dialog", { name: /^Venturing in Tomb of Annihilation, / });
+      await expect(map).toBeVisible();
+      const box = (await map.boundingBox())!;
+      const gutter = Math.min(8, (width - box.width) / 2);
+      expect(box.x).toBeGreaterThanOrEqual(gutter);
+      expect(box.x + box.width).toBeLessThanOrEqual(width - gutter);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(height);
     });
   });
 }
+
+test.describe("touch phone breakpoint", () => {
+  test.use({ viewport: { width: 640, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("the focused opponent tab keeps Space across the phone breakpoint both ways", async ({ page }) => {
+    const { passes } = await openOnlineFixture(page, { ...bareState(3), monarch: 2 }, {
+      database, playerCount: 3, offersPass: true, preferences: { multiplayerBoardLayout: "focused" },
+    });
+    const tabs = page.locator("[data-opponent-strip] button[data-player-hud]");
+    const rows = page.locator("[data-hud-tab-badges]");
+    await expect(rows).toHaveCount(2);
+    await expect(page.getByTestId("player-area-1")).toBeVisible();
+    await tabs.first().focus();
+    await page.keyboard.press("Tab");
+    await expect(tabs.nth(1)).toBeFocused();
+    for (const width of [720, 640]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(rows).toHaveCount(width === 720 ? 0 : 2);
+      await expect(tabs.nth(1)).toBeFocused();
+    }
+    await page.keyboard.press("Space");
+    await expect(page.getByTestId("player-area-2")).toBeVisible();
+    expect(passes).toEqual([]);
+  });
+});
 
 test.describe("phone 320x568, 5 players", () => {
   test.use({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
