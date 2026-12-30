@@ -2146,7 +2146,7 @@ fn refused_recipient_cost_still_reports_the_may_have_clause() {
     );
     let gaps = card_face_gaps(&face);
     assert!(
-        gaps.contains(&"Swallow:Optional_MayHave".to_string()),
+        gaps.iter().any(|gap| gap == "Swallow:Optional_MayHave"),
         "{gaps:?}"
     );
 }
