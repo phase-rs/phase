@@ -310,7 +310,7 @@ fn timely_reinforcements_compares_life_at_resolution_time() {
 
 #[test]
 fn timely_reinforcements_excludes_eliminated_opponent_life() {
-    // VM-R7 — CR 104.3a + CR 104.5 + CR 800.4a + CR 119: an eliminated
+    // VM-R7 — CR 102.1 + CR 806.1 + CR 104.3 + CR 104.5 + CR 800.4 + CR 119: an eliminated
     // opponent (P2 at 25 with 0 creatures) has left the game and must not
     // satisfy "an opponent" for the life comparison, while living opponent P1
     // (10 life, 2 creatures vs P0's 1 creature) still drives the 3 Soldiers.
