@@ -1964,6 +1964,9 @@ async function tearDownHostAdapter(adapter: DraftPodHostAdapter, preserveSession
 async function finishLeftHost(adapter: DraftPodHostAdapter, persistenceId: string | null): Promise<void> {
   const outcome = await adapter.settleRetriedEnd();
   if (outcome === null || outcome === "takenOver") return;
+  // Another Leave has begun and is still waiting to end this pod. It finds the
+  // record kept, reports that, and its own follow-up sets the pod down.
+  if (outcome === "kept" && leftHostAdapters.has(adapter)) return;
   if (outcome === "deleted") {
     leftHostAdapters.set(adapter, persistenceId);
     // A teardown that only set the pod down left its locator.

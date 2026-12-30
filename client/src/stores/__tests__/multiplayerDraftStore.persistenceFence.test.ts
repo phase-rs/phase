@@ -3177,7 +3177,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         await fallback();
       };
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      // The player hears of the failure at once.
+      // The Leave's caller hears of the failure at once.
       await expect(store().leave(false)).rejects.toThrow("delete failed");
       expect(idbState.store.has(RECORD)).toBe(true);
       expect(store().role).toBe("host");
@@ -3219,6 +3219,25 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         expect(idbState.deletes.filter((key) => key === RECORD)).toHaveLength(1);
       },
     );
+
+    it("ends a Commander game being launched once a later try deletes the record", async () => {
+      await refusedLeave(1);
+      useMultiplayerDraftStore.setState({
+        pickInteractionLocked: false,
+        seatIndex: 0,
+        view: { status: "Complete", launch_capability: "CommanderMultiplayer", seats: [{}, {}] } as never,
+      });
+      hostRoom.mockImplementationOnce(() => new Promise(() => {}));
+      void store().launchCommanderGame(vi.fn());
+      await vi.waitFor(() => expect(hostRoom).toHaveBeenCalledTimes(2));
+      const launch = hostRoom.mock.calls[1]![0] as AbortSignal;
+      expect(launch.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+      expect(launch.aborted).toBe(true);
+    });
 
     it("tears the pod down once however many Leaves were refused before a try deletes the record", async () => {
       const dispose = vi.spyOn(DraftPodHostAdapter.prototype, "dispose");
@@ -3359,6 +3378,30 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         expect(store()).toMatchObject({ role: "host", phase: "lobby", roomCode: saved.roomCode });
       },
     );
+
+    it("lets a second Leave that was still waiting at the last failed try report that the record was kept", async () => {
+      await refusedLeave(Number.POSITIVE_INFINITY);
+      await vi.advanceTimersByTimeAsync(60_000);
+      let endGame!: () => void;
+      const terminateGame = vi.fn(() => new Promise<void>((resolve) => { endGame = resolve; }));
+      useMultiplayerDraftStore.setState({
+        matchAdapter: { terminateGame, dispose: vi.fn() } as never,
+        matchPairing: { type: "HumanHost", roomAdmission: { binding: {} } } as never,
+      });
+      // It first ends the match the pod still plays, and the last try fails meanwhile.
+      const second = store().leave(false).then(() => "left", (error: Error) => error.message);
+      expect(terminateGame).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1_000);
+      endGame();
+
+      await expect(second).resolves.toBe("Persistent draft host lacks storage rights");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+      expect((await room(0)).destroy).toHaveBeenCalledOnce();
+      expect(idbState.store.has(RECORD)).toBe(true);
+      expect(locatorId()).toBe("left-pod");
+    });
 
     it("keeps a pod whose record another tab took as its refused Leave left it", async () => {
       // Its record stays blocked in this tab, so no other case may use this id.
