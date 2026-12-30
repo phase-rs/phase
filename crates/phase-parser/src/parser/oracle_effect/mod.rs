@@ -5978,15 +5978,8 @@ fn try_parse_global_damage_modification_replacement(text: &str) -> Option<Effect
     {
         return None;
     }
-    // CR 614.1a: fail closed on an unreadable antecedent subject (Jeska,
-    // Thrice Reborn's anaphoric "that creature"). `parse_replacement_line`
-    // collapses `DamageSourceScope::Unrecognized` to no filter — the same
-    // absence a genuinely unscoped "a source" carries — so lifting here
-    // would emit a replacement tripling/doubling EVERY source's damage.
-    // Declining restores the honest `unparsed_replacement` gap (V18 guard).
-    if super::oracle_replacement::damage_source_subject_unrecognized(&lower) {
-        return None;
-    }
+    // `parse_replacement_line` declines a source it cannot read (Jeska, Thrice
+    // Reborn's "that creature"), so that clause stays an `unparsed_replacement` gap.
     let mut replacement = parse_replacement_line(text, "")?;
     // Only lift damage-modification replacements — other shapes (zone
     // redirection, life-gain replacements, etc.) have different runtime
@@ -6444,6 +6437,57 @@ fn try_parse_next_time_source_damage_replacement(lower: &str) -> Option<Effect> 
         replacement: Box::new(replacement),
         target: TargetFilter::TriggeringSource.into(),
     })
+}
+
+/// CR 611.2a + CR 614.1a: "each time <source> would deal damage … this turn, it deals double
+/// that damage [instead]" — a replacement for every matching damage event of the turn.
+/// "Target permanent" announces the source (Overblaze); a described source ("a source you
+/// control", Dual Doomsuits) is checked as each damage event happens. "Instead" is not
+/// required: `strip_instead_clause` has already removed it from a one-sentence spell line.
+fn try_parse_each_time_damage_modification(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<ParsedEffectClause> {
+    let (_, body) = nom_on_lower(text, &text.to_lowercase(), |input| {
+        value((), tag("each time ")).parse(input)
+    })?;
+    let body_lower = body.to_lowercase();
+    // CR 611.2a: the clause must state its window.
+    if !nom_primitives::scan_contains(&body_lower, "this turn") {
+        return None;
+    }
+    let (_, (subject_lower, _)) =
+        nom_primitives::split_once_on(&body_lower, " would deal ").ok()?;
+    let install = |mut replacement: ReplacementDefinition| {
+        // CR 514.2: "this turn" ends at cleanup.
+        replacement.expiry = Some(RestrictionExpiry::EndOfTurn);
+        Effect::AddTargetReplacement {
+            replacement: Box::new(replacement),
+            target: TargetFilter::None.into(),
+        }
+    };
+    if nom_target::parse_declared_target_prefix(subject_lower).is_err() {
+        return super::oracle_replacement::parse_damage_modification_replacement(&body_lower, body)
+            .map(|replacement| parsed_clause(install(replacement)));
+    }
+
+    let replacement = super::oracle_replacement::damage_modification_from_source(
+        &body_lower,
+        body,
+        Some(TargetFilter::ParentTarget),
+    )?;
+    let mut trial = ctx.clone();
+    let (target, remainder) = parse_target_with_ctx(body.get(..subject_lower.len())?, &mut trial);
+    if !remainder.trim().is_empty() || matches!(target, TargetFilter::Any) {
+        return None;
+    }
+    *ctx = trial;
+    let mut declaration = parsed_clause(Effect::TargetOnly { target });
+    declaration.sub_ability = Some(Box::new(AbilityDefinition::new(
+        AbilityKind::Spell,
+        install(replacement),
+    )));
+    Some(declaration)
 }
 
 /// CR 400.7 + CR 614.1c + CR 603.7c: Parse "that creature enters with an
@@ -14768,6 +14812,12 @@ fn parse_effect_clause_inner_with_damage_context(
         if matches!(clause.effect, Effect::Unimplemented { .. }) {
             return clause;
         }
+    }
+
+    // CR 614.1a: "each time <source> would deal damage" names an event, not a set of
+    // sources, so it is read before the "each <objects> deals damage" reader below.
+    if let Some(clause) = try_parse_each_time_damage_modification(text, ctx) {
+        return clause;
     }
 
     // CR 120.1 + CR 608.2c: "each <object-class filter> [you control] deals N damage

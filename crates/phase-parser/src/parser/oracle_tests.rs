@@ -42766,17 +42766,13 @@ fn void_winnower_scopes_both_prohibitions_and_requires_a_complete_blocker_filter
 ///
 /// One suffix grammar feeds the `affected` filters of both a casting prohibition
 /// and a blocking restriction (Void Winnower), a target filter (Desecrate Reality),
-/// a tracked-set filter inside a trigger's sub-ability (Gyruda), and a spell-cast
-/// trigger's `valid_card` (Soundwave).
+/// a tracked-set filter inside a trigger's sub-ability (Gyruda), a spell-cast
+/// trigger's `valid_card` (Soundwave), and a damage replacement's
+/// `damage_source_filter` (Obosh).
 ///
-/// The three EXCLUSIONS are asserted too, because "no parity anywhere" is the
+/// The EXCLUSIONS are asserted too, because "no parity anywhere" is the
 /// correct answer for them and a greedier head would wrongly claim them:
 ///
-///   * Obosh, the Preypiercer — "a source you control with an odd mana value
-///     would deal damage" is a REPLACEMENT's damage-source filter
-///     (`damage_source_filter`), which is `None` for reasons that have nothing
-///     to do with this suffix (the whole source filter is dropped, the
-///     "you control" half included). A separate seam; see the follow-up note.
 ///   * Gyruda / Obosh companion lines — "Your starting deck contains only cards
 ///     with even mana values" is a CR 702.139a DECKBUILDING constraint, not a
 ///     filter over game objects, and is carried by the `Companion` keyword
@@ -42866,12 +42862,12 @@ fn fixed_mana_value_parity_conjunct_reaches_every_filter_call_site() {
             expected: &["Fixed(Even)", "Fixed(Odd)"],
         },
         Case {
-            // Both lines are off this seam: a companion constraint and a
-            // replacement-effect damage-source filter.
+            // ONE conjunct: the replacement's damage-source filter. The
+            // companion line contributes none.
             name: "Obosh, the Preypiercer",
             types: &["Creature"],
             subtypes: &["Hellion", "Horror"],
-            expected: &[],
+            expected: &["Fixed(Odd)"],
         },
         // CR 702.16e: "Protection from odd/even mana values" is the PROTECTION
         // keyword's quality slot, not a postnominal filter suffix — there is no

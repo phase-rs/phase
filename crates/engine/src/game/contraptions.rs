@@ -361,8 +361,6 @@ fn crank_selected_contraptions(
             contraption_id,
         });
     }
-
-    super::triggers::process_triggers(state, events);
 }
 
 fn prompt_reassemble_sprocket_choice(

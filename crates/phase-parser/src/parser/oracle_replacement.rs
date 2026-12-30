@@ -48,9 +48,9 @@ use super::oracle_nom::target::{
 };
 use super::oracle_quantity::capitalize_first;
 use super::oracle_target::{
-    parse_color_disjunction, parse_declared_damage_source_target, parse_target,
-    parse_target_with_ctx, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    parse_type_phrase_union, scope_target_spell_phrase,
+    parse_color_disjunction, parse_declared_damage_source_target, parse_mana_value_suffix,
+    parse_target, parse_target_with_ctx, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_type_phrase_union, scope_target_spell_phrase,
 };
 use super::oracle_trigger::self_recursion_trigger_zone;
 use super::oracle_util::{
@@ -750,6 +750,11 @@ fn parse_replacement_line_inner(
         // (Soul-Scar Mage) — the damage event is replaced by a counter placement.
         if let Some(def) = parse_damage_to_counters_substitution(&norm_lower, &text) {
             return Some(def);
+        }
+        // CR 614.1a: the modification was read but its source or its "while" gate was not.
+        // Decline, so the line is recorded as a gap; the stub below counts as support.
+        if scan_damage_modification(&norm_lower).is_some() {
+            return None;
         }
         // Exotic pattern (coin-flip, redirection, etc.) — keep as no-op stub
         return Some(
@@ -9956,24 +9961,39 @@ fn parse_damage_modification_recipient(
 }
 
 /// CR 614.1a: Parse damage boost/reduction replacement effects.
-/// Extracts modification formula, source filter, target filter, and combat scope.
-fn parse_damage_modification_replacement(
+pub(crate) fn parse_damage_modification_replacement(
     norm_lower: &str,
     original_text: &str,
+) -> Option<ReplacementDefinition> {
+    // CR 609.7b + CR 609.7c: the effect applies only to the sources the text names. A
+    // printed source the parser cannot read is declined; no filter means every source.
+    if damage_source_subject_unrecognized(norm_lower) {
+        return None;
+    }
+    damage_modification_from_source(
+        norm_lower,
+        original_text,
+        parse_damage_source_filter(norm_lower),
+    )
+}
+
+/// CR 614.1a: `parse_damage_modification_replacement` for a caller that has already read the
+/// damage source. Extracts modification formula, target filter, and combat scope.
+pub(crate) fn damage_modification_from_source(
+    norm_lower: &str,
+    original_text: &str,
+    source_filter: Option<TargetFilter>,
 ) -> Option<ReplacementDefinition> {
     // --- 1. Extract modification formula from the result clause ---
     // Scan for the modification formula at word boundaries using nom combinators.
     let modification = scan_damage_modification(norm_lower)?;
 
-    // --- 2. Extract source filter from the subject clause (before "would deal") ---
-    let source_filter = parse_damage_source_filter(norm_lower);
-
-    // --- 3. Extract combat scope ---
+    // --- 2. Extract combat scope ---
     // Scan for "noncombat damage" / "combat damage" at word boundaries.
     // "noncombat" is tried first since "combat damage" is a substring of "noncombat damage".
     let combat_scope = scan_combat_scope(norm_lower);
 
-    // --- 4. Extract recipient ---
+    // --- 3. Extract recipient ---
     let (damage_target_filter, object_recipient) = parse_damage_modification_recipient(norm_lower);
 
     let mut def = ReplacementDefinition::new(ReplacementEvent::DamageDone)
@@ -12160,19 +12180,17 @@ fn parse_damage_source_filter(norm_lower: &str) -> Option<TargetFilter> {
         .or_else(|| parse_damage_source_filter_passive(norm_lower))
 }
 
-/// CR 614.1a: fail-closed reader for the chain-position damage-modification
-/// lift (`try_parse_global_damage_modification_replacement`). Reports whether
-/// the antecedent's damage-source subject is printed but unreadable
-/// (`DamageSourceScope::Unrecognized` — e.g. Jeska, Thrice Reborn's anaphoric
-/// "that creature"), so the lift can decline and record the honest gap
+/// CR 614.1a: whether a damage-modification antecedent prints a damage source the parser
+/// cannot read (`DamageSourceScope::Unrecognized` — e.g. Jeska, Thrice Reborn's anaphoric
+/// "that creature"), so `parse_damage_modification_replacement` declines
 /// instead of emitting an unscoped replacement that would triple/double every
 /// source's damage. Mirrors the `WhileAntecedent::Unparsed` fail-closed arm in
-/// `parse_damage_modification_replacement`. Genuinely unscoped subjects ("a
+/// `damage_modification_from_source`. Genuinely unscoped subjects ("a
 /// source" — Rankle and Torbran, Approach My Molten Realm) read `AnySource`
 /// and pass; the passive-voice fallback ("...would be dealt ... by
 /// <subject>") rescues clauses whose active subject is empty but whose "by"
 /// subject parses.
-pub(crate) fn damage_source_subject_unrecognized(norm_lower: &str) -> bool {
+fn damage_source_subject_unrecognized(norm_lower: &str) -> bool {
     let Ok((_, (subject, _))) = nom_primitives::split_once_on(norm_lower, "would deal") else {
         return false;
     };
@@ -12360,6 +12378,14 @@ fn parse_damage_source_subject(subject: &str) -> Option<TargetFilter> {
         return Some(TargetFilter::And {
             filters: vec![TargetFilter::Typed(filter), TargetFilter::HasChosenName],
         });
+    } else if let Some((prop, consumed)) =
+        parse_mana_value_suffix(tail, &mut ParseContext::default())
+    {
+        // CR 202.3 + CR 609.7c: "with an odd mana value" is a property of the source.
+        if !tail[consumed..].trim().is_empty() {
+            return None;
+        }
+        props.push(prop);
     } else if !tail.is_empty() {
         return None;
     }
@@ -18877,10 +18903,10 @@ mod tests {
         }
     }
 
-    /// CR 614.1a: the chain-position damage-modification lift's fail-closed
-    /// gate. An anaphoric active-voice subject ("that creature" — Jeska,
-    /// Thrice Reborn's duration-stripped `[0]` clause) reads unrecognized so
-    /// the lift declines and records the honest gap, instead of emitting an
+    /// CR 614.1a: the damage-modification reader's fail-closed gate. An anaphoric
+    /// active-voice subject ("that creature" — Jeska, Thrice Reborn's
+    /// duration-stripped `[0]` clause) reads unrecognized so
+    /// the reader declines and the line stays an honest gap, instead of emitting an
     /// unscoped replacement that would triple every source's damage. The
     /// positive legs pin the corpus subjects that must keep lifting.
     #[test]
