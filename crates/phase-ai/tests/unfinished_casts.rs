@@ -20,6 +20,7 @@ use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use phase_ai::config::{create_config, AiConfig, AiDifficulty, Platform};
 use phase_ai::{
     choose_action, choose_action_with_session, score_candidates, select_from_worker_scores,
@@ -498,6 +499,65 @@ fn fireball_rejects_a_target_that_wastes_its_damage() {
             "stopping at one target stays available"
         );
     }
+}
+
+/// CR 704.5a: with X = 4, a second target cuts the share of a targeted Centaur Courser
+/// from a lethal 4 to 2, but those 2 eliminate an opponent at 2 life. The AI takes the win.
+#[test]
+fn fireball_adds_the_opponent_its_smaller_share_eliminates() {
+    for (life, rejected) in [(2, false), (3, true)] {
+        let mut scenario = board(&[ManaColor::Red; 6]);
+        scenario.with_life(P1, life);
+        let courser = scenario.add_creature(P1, "Centaur Courser", 3, 3).id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Fireball", false, FIREBALL)
+            .with_mana_cost(cost(0, &[ManaCostShard::X, ManaCostShard::Red]))
+            .id();
+        let mut runner = scenario.build();
+        let action = cast(runner.state(), spell);
+        act(&mut runner, action);
+        act(&mut runner, GameAction::ChooseX { value: 4 });
+        let target = Some(TargetRef::Object(courser));
+        act(&mut runner, GameAction::ChooseTarget { target });
+        let opponent = TargetRef::Player(P1);
+        assert_eq!(rejects(runner.state(), opponent.clone()), rejected);
+        for difficulty in LEVELS {
+            for seed in FEWER_SEEDS {
+                let mut rng = SmallRng::seed_from_u64(seed);
+                let action = choose_action(runner.state(), P0, &config(difficulty), &mut rng);
+                let target = (!rejected).then(|| opponent.clone());
+                assert_eq!(
+                    action,
+                    Some(GameAction::ChooseTarget { target }),
+                    "{difficulty:?}, seed {seed}, opponent at {life}"
+                );
+            }
+        }
+    }
+}
+
+/// With X = 4, adding an opponent at 2 life would spare the targeted one at 4 life.
+#[test]
+fn fireball_does_not_trade_one_opponent_for_another() {
+    let other = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..6 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    scenario.with_life(P1, 4);
+    scenario.with_life(other, 2);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Fireball", false, FIREBALL)
+        .with_mana_cost(cost(0, &[ManaCostShard::X, ManaCostShard::Red]))
+        .id();
+    let mut runner = scenario.build();
+    let action = cast(runner.state(), spell);
+    act(&mut runner, action);
+    act(&mut runner, GameAction::ChooseX { value: 4 });
+    let target = Some(TargetRef::Player(P1));
+    act(&mut runner, GameAction::ChooseTarget { target });
+    assert!(rejects(runner.state(), TargetRef::Player(other)));
 }
 
 /// Every further target raises Fireball to the same cost, so whether the AI can pay

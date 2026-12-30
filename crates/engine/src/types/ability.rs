@@ -4786,6 +4786,11 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
         ability
             .normalize_decoded_target_pins()
             .map_err(de::Error::custom)?;
+        // CR 601.2d: damage "divided evenly" has no division to announce. v0.153.0 asked
+        // for one (Fireball); that answer is dropped and the damage split as it is dealt.
+        if ability.distribute == Some(DistributionUnit::EvenSplitDamage) {
+            ability.distribution = None;
+        }
         // CR 702.21a: a ward trigger saved before the modifier recorded its
         // origin decodes as a printed "unless" cost.
         if ability.is_ward_counter() {

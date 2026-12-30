@@ -9,7 +9,10 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, DistributionScope, DistributionUnit, GameState, PersistedGameState,
+    PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -27,7 +30,7 @@ struct Board {
     spell: ObjectId,
     unsummon: ObjectId,
     guile: ObjectId,
-    carom: ObjectId,
+    caroms: [ObjectId; 2],
     /// Three creatures of one opponent, then the caster's and the other opponent's.
     creatures: Vec<ObjectId>,
 }
@@ -55,7 +58,7 @@ fn board(name: &str, is_instant: bool, text: &str) -> Board {
             generic: 0,
         })
         .id();
-    scenario.with_library_top(P0, &["Mountain"]);
+    scenario.with_library_top(P0, &["Mountain"; 2]);
     let mut in_hand = |player, name: &str, text: &str, cost| {
         scenario
             .add_spell_to_hand_from_oracle(player, name, true, text)
@@ -64,13 +67,13 @@ fn board(name: &str, is_instant: bool, text: &str) -> Board {
     };
     let unsummon = in_hand(P0, "Unsummon", UNSUMMON, ManaCost::generic(0));
     let guile = in_hand(P1, "Ranger's Guile", RANGERS_GUILE, ManaCost::generic(0));
-    let carom = in_hand(P0, "Carom", CAROM, ManaCost::generic(0));
+    let caroms = [(); 2].map(|()| in_hand(P0, "Carom", CAROM, ManaCost::generic(0)));
     Board {
         runner: scenario.build(),
         spell,
         unsummon,
         guile,
-        carom,
+        caroms,
         creatures,
     }
 }
@@ -86,16 +89,23 @@ fn cast(runner: &mut GameRunner, spell: ObjectId, x: u32, targets: &[TargetRef])
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("the cast is legal");
+    // CR 601.2b, then CR 601.2c: X is announced before the targets.
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ChooseXValue { .. }),
+        "X comes first, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseX { value: x })
+        .expect("X can be paid");
     let mut chosen = targets.iter().cloned();
-    loop {
-        let action = match runner.state().waiting_for {
-            WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: x },
-            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+    while let WaitingFor::TargetSelection { target_slots, .. } = &runner.state().waiting_for {
+        assert!(target_slots.iter().all(|slot| slot.legal_targets.len() > 1));
+        runner
+            .act(GameAction::ChooseTarget {
                 target: chosen.next(),
-            },
-            _ => break,
-        };
-        runner.act(action).expect("the announcement is legal");
+            })
+            .expect("the target is legal");
     }
     assert_eq!(chosen.next(), None, "every target is chosen");
     assert!(
@@ -183,7 +193,7 @@ fn fireball_is_divided_once_when_damage_is_redirected() {
     let creatures = board.creatures.clone();
     board
         .runner
-        .cast(board.carom)
+        .cast(board.caroms[0])
         .target_objects(&[creatures[0], creatures[2]])
         .resolve();
     let targets = [creatures[0], creatures[1]].map(TargetRef::Object);
@@ -220,4 +230,129 @@ fn dwarven_catapult_divides_among_the_targeted_opponents_creatures_as_it_resolve
     assert_eq!(dealt(&mut board), [0, 3, 3, 0, 0]);
 
     assert_eq!(dealt(&mut dwarven_catapult(2)), [0, 0, 0, 0, 0]);
+}
+
+/// The game after a save, with `edit` applied to what is written, and a load.
+fn reload(
+    state: &GameState,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> Result<GameRunner, String> {
+    let mut save = serde_json::to_value(PersistedGameState::capture(state.clone()))
+        .expect("the game serializes");
+    edit(&mut save["state"]);
+    serde_json::from_value::<PersistedGameState>(save)
+        .map_err(|error| error.to_string())?
+        .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+        .map_err(|error| error.to_string())?
+        .finalize_immediately()
+        .map(GameRunner::from_state)
+        .map_err(|error| error.to_string())
+}
+
+/// v0.153.0 asked how to divide Fireball's damage and saved the answer with the spell.
+#[test]
+fn a_fireball_saved_with_a_manual_split_is_divided_evenly() {
+    let mut board = fireball(6, 2);
+    let manual: Vec<_> = board.creatures[..2]
+        .iter()
+        .map(|&id| TargetRef::Object(id))
+        .zip([1u32, 5])
+        .collect();
+    board.runner = reload(board.runner.state(), |state| {
+        let ability = &mut state["stack"][0]["kind"]["data"]["ability"];
+        assert_eq!(ability["distribute"]["type"], "EvenSplitDamage");
+        ability["distribution"] = serde_json::to_value(manual).expect("the split serializes");
+    })
+    .expect("the save restores");
+    assert_eq!(dealt(&mut board), [3, 3, 0, 0, 0]);
+}
+
+fn assert_refused(state: &GameState, edit: impl FnOnce(&mut serde_json::Value)) {
+    let error = reload(state, edit).err().expect("the save is refused");
+    assert!(error.contains("RESTORE_INCOMPATIBLE_EVEN_SPLIT"), "{error}");
+}
+
+/// A save v0.153.0 made while it asked for that division, or while it dealt the shares it
+/// had asked for, can't be continued.
+#[test]
+fn a_manual_split_being_asked_for_or_dealt_is_refused() {
+    let board = fireball(6, 2);
+    let targets = [board.creatures[0], board.creatures[1]].map(TargetRef::Object);
+    let asked = WaitingFor::DistributeAmong {
+        player: P0,
+        total: 6,
+        targets: targets.to_vec(),
+        unit: DistributionUnit::EvenSplitDamage,
+        scope: DistributionScope::AnnouncedTargets,
+    };
+    assert_refused(board.runner.state(), |state| {
+        state["waiting_for"] = serde_json::to_value(asked).expect("the prompt serializes");
+    });
+
+    // Two redirections of the same damage: its order is asked for as Fireball resolves.
+    let mut board = self::board("Fireball", false, FIREBALL);
+    let creatures = board.creatures.clone();
+    for carom in board.caroms {
+        board
+            .runner
+            .cast(carom)
+            .target_objects(&[creatures[0], creatures[2]])
+            .resolve();
+    }
+    cast(&mut board.runner, board.spell, 6, &targets);
+    board.runner.advance_until_stack_empty();
+    let state = board.runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
+        "reach guard: {:?}",
+        state.waiting_for
+    );
+    assert!(reload(state, |_| {}).is_ok());
+    let manual: Vec<_> = targets.into_iter().zip([1u32, 5]).collect();
+    assert_refused(state, |state| {
+        let ability = &mut state["resolving_stack_entry"]["kind"]["data"]["ability"];
+        assert_eq!(ability["distribute"]["type"], "EvenSplitDamage");
+        ability["distribution"] = serde_json::to_value(manual).expect("the split serializes");
+    });
+}
+
+/// v0.153.0 aimed Dwarven Catapult at the opponent and one creature. Such a save is
+/// refused while the spell waits to resolve, and loads once it has resolved.
+#[test]
+fn a_dwarven_catapult_aimed_at_one_creature_is_refused_until_it_has_resolved() {
+    fn misread(value: &mut serde_json::Value, targets: &serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Object(object) => {
+                let is_catapult = object.contains_key("targets")
+                    && object["effect"]["type"] == "DamageAll"
+                    && object["distribute"]["type"] == "EvenSplitDamage";
+                if is_catapult {
+                    object["effect"]["type"] = "DealDamage".into();
+                    object["targets"] = targets.clone();
+                    object.remove("target_pins");
+                    return 1;
+                }
+                object
+                    .values_mut()
+                    .map(|value| misread(value, targets))
+                    .sum()
+            }
+            serde_json::Value::Array(values) => {
+                values.iter_mut().map(|value| misread(value, targets)).sum()
+            }
+            _ => 0,
+        }
+    }
+    let mut board = dwarven_catapult(7);
+    let targets = [TargetRef::Player(P1), TargetRef::Object(board.creatures[0])];
+    let targets = serde_json::to_value(targets).expect("the targets serialize");
+    assert_refused(board.runner.state(), |state| {
+        assert_eq!(misread(&mut state["stack"], &targets), 1);
+    });
+
+    assert_eq!(dealt(&mut board), [2, 2, 2, 0, 0]);
+    let resolved = reload(board.runner.state(), |state| {
+        assert!(misread(&mut state["resolved_rules_journal"], &targets) > 0);
+    });
+    assert!(resolved.is_ok(), "{:?}", resolved.err());
 }

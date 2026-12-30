@@ -8447,7 +8447,8 @@ fn ability_distribution_pool_needs_chosen_x(
         return false;
     }
     let amount = match &ability.effect {
-        Effect::DealDamage { amount, .. } => amount,
+        // `DamageAll`: Dwarven Catapult, whose target is the opponent.
+        Effect::DealDamage { amount, .. } | Effect::DamageAll { amount, .. } => amount,
         Effect::PutCounter { count, .. } => count,
         _ => return false,
     };

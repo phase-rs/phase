@@ -558,9 +558,11 @@ pub(super) fn declared_targets_share_damage(ctx: &PolicyContext<'_>) -> bool {
 
 /// What `candidate` does to damage "divided evenly, rounded down" (Fireball) after the
 /// targets already declared. `CannotKill` when it leaves every target with nothing, when
-/// a declared opposing creature would survive only because of it, or when it is an
-/// opposing creature that survives its own share. `None` for other damage, for the first
-/// target, for a recipient with no lethality to model, and while its result is unknown.
+/// a declared opponent or opposing creature would survive only because of it, or when it
+/// is an opposing creature that survives its own share. An opponent its share eliminates
+/// (CR 704.5a) is worth sparing creatures for, so it is `Lethal` unless it spares another
+/// opponent. `None` for other damage, for the first target, for a recipient with no
+/// lethality to model, and while its result is unknown.
 pub(super) fn even_split_verdict_in_sweep(
     ctx: &PolicyContext<'_>,
     sweep: &mut PolicySweep<'_>,
@@ -580,8 +582,14 @@ pub(super) fn even_split_verdict_in_sweep(
         return Some(DividedDamage::CannotKill);
     }
     let mut dies_to = |target: &TargetRef, share: u32| {
-        let TargetRef::Object(id) = target else {
-            return None;
+        let id = match target {
+            TargetRef::Object(id) => id,
+            TargetRef::Player(player) => {
+                return is_opponent(ctx.state, ctx.ai_player, *player)
+                    .then(|| facts.damage.try_forecast(target, share))
+                    .flatten()
+                    .map(|hit| hit.lethal_to_player)
+            }
         };
         let creature = ctx.state.objects.get(id).filter(|object| {
             object.card_types.core_types.contains(&CoreType::Creature)
@@ -590,19 +598,27 @@ pub(super) fn even_split_verdict_in_sweep(
         let requirement = divided_lethal_requirement(&mut facts, creature, share).ok()?;
         Some(requirement.is_some())
     };
-    let spares_a_declared_target = declared.iter().any(|target| {
-        dies_to(target, share) == Some(true) && dies_to(target, next_share) == Some(false)
-    });
-    if spares_a_declared_target {
+    let spared: Vec<_> = declared
+        .iter()
+        .filter(|target| {
+            dies_to(target, share) == Some(true) && dies_to(target, next_share) == Some(false)
+        })
+        .collect();
+    let candidate_dies = dies_to(candidate, next_share);
+    let eliminates_a_player =
+        matches!(candidate, TargetRef::Player(_)) && candidate_dies == Some(true);
+    let spares_a_player = spared
+        .iter()
+        .any(|target| matches!(target, TargetRef::Player(_)));
+    if !spared.is_empty() && (spares_a_player || !eliminates_a_player) {
         return Some(DividedDamage::CannotKill);
     }
-    dies_to(candidate, next_share).map(|dies| {
-        if dies {
-            DividedDamage::Lethal
-        } else {
-            DividedDamage::CannotKill
-        }
-    })
+    match (candidate, candidate_dies?) {
+        (_, true) => Some(DividedDamage::Lethal),
+        (TargetRef::Object(_), false) => Some(DividedDamage::CannotKill),
+        // Damage that doesn't eliminate the player is still worth something.
+        (TargetRef::Player(_), false) => None,
+    }
 }
 
 /// CR 120.3 + CR 601.2d: everything a divided-damage pool's lethality maths
