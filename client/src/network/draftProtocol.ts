@@ -1280,12 +1280,34 @@ function boundedDeckText(value: unknown, maxBytes: number): value is string {
     && deckTextEncoder.encode(value).length <= maxBytes;
 }
 
+// @sync-with: crates/draft-core/src/types.rs `MAX_DRAFT_ID_BYTES`
+const MAX_DRAFT_ID_BYTES = 128;
+
+/** Core's rule for a session or card id: 1 to 128 UTF-8 bytes and no control character. */
+// @sync-with: crates/draft-core/src/types.rs `valid_draft_id`
+function isDraftId(value: unknown): value is string {
+  return boundedDeckText(value, MAX_DRAFT_ID_BYTES) && value.length > 0 && !/\p{Cc}/u.test(value);
+}
+
+/**
+ * An id core issued, in a FIFO message. A string that holds a lone surrogate is
+ * refused too: no Rust string can hold one. A `requestId` or a `submissionId`
+ * is not such an id. It pairs a reply with its request, core never sees it, and
+ * it keeps the bound it has in every other message.
+ */
+function requireFifoIdentity(value: unknown, field: string, context: string): string {
+  if (!isDraftId(value) || /\p{Cs}/u.test(value)) {
+    throw new Error(`Invalid ${context}: ${field} must be a valid draft id`);
+  }
+  return value;
+}
+
 export function validateDraftDeckExactIntent(raw: Record<string, unknown>): DraftDeckExactIntent {
   const { copySelection, printings } = raw;
   if (copySelection !== undefined && (
     !Array.isArray(copySelection) || copySelection.length > MAX_EXACT_DECK_SLOTS
     || !Array.from(copySelection).every((id) => id === null
-      || (boundedDeckText(id, 128) && id.length > 0 && !/\p{Cc}/u.test(id)))
+      || isDraftId(id))
   )) throw new Error("Invalid draft deck copy selection");
   if (printings !== undefined && (
     !Array.isArray(printings) || printings.length > MAX_OWNER_ART_ROWS
@@ -2504,8 +2526,8 @@ const readText: FieldReader<string> = (value, field) => {
   return value;
 };
 
-/** Reads a session or card identity under the bound every other wire identity has. */
-const readIdentity: FieldReader<string> = (value, field) => requireDraftCardInstanceId(value, "identity", field);
+/** Reads a session, card or match id under core's rule. */
+const readIdentity: FieldReader<string> = (value, field) => requireFifoIdentity(value, "identity", field);
 
 function readBoundedText(max: number): FieldReader<string> {
   return (value, field) => requireBoundedString(value, "text", field, max);
@@ -2531,7 +2553,7 @@ const readU32 = readInteger(U32_MAX);
 /** The engine's `usize` and `u64` fields. */
 const readCount = readInteger(Number.MAX_SAFE_INTEGER);
 
-/** A drafted card, under the bounds `normalizeDraftLogCardInstance` gives the same card in the log. */
+/** A drafted card: its id under core's rule, its text under the bounds `normalizeDraftLogCardInstance` gives it in the log. */
 const readCard = readRecord<DraftCardInstance>({
   instance_id: readIdentity,
   name: requireCardName,
@@ -2653,14 +2675,23 @@ const readSharedStack = readRecord<SharedStackView>({
   forced_draw: readNullable(readCard),
 });
 
+/** The pick log. Its lists' bounds are the shared normalizer's. */
 const readDraftLog = readRecord<DraftLogView>({
   visibility: normalizeDraftLogVisibility,
   seats: readList(readRecord<SeatDraftLogView>({
     seat_index: readU8,
-    packs: readList(normalizeDraftLogPackGroup),
+    packs: readList(readRecord<DraftLogPackGroupView>({
+      pack_number: readU8,
+      picks: readList(readRecord<DraftLogPickView>({
+        pack_number: readU8,
+        pick_number: readU8,
+        pack_cards: readList(readRecord<DraftLogPackCardView>({ instance_id: readIdentity, picked: readFlag })),
+        picked_instance_ids: readList(readIdentity),
+      })),
+    })),
   })),
   cards: (value, field) => Object.fromEntries(Object.entries(requireObject(value, field))
-    .map(([id, card]) => [id, readCard(card, `${field}[${id}]`)])),
+    .map(([id, card]) => [readIdentity(id, `${field} key`), readCard(card, `${field}[${id}]`)])),
 });
 
 /** Every field of a filtered FIFO player view, to the depth its type states. */
@@ -2747,7 +2778,7 @@ const readFifoPlayerView = readRecord<DraftPlayerViewFields & FifoPlayerDraftVie
     name_a: readText,
     seat_b: readU8,
     name_b: readText,
-    match_id: readText,
+    match_id: readIdentity,
     status: readOneOf(membersOf<PairingStatus>({ Pending: true, InProgress: true, Complete: true })),
     winner_seat: readNullable(readU8),
     score_a: readNullable(readU8),
@@ -2798,26 +2829,50 @@ function decodeFifoCarriedView(raw: unknown): DraftFifoCarriedView {
   }
 }
 
-/** A prompt identity exactly as core serializes it; the host issues every one. */
+/** A prompt identity exactly as core serializes it; the host issues every one, from generation 1. */
 function requireFifoPromptId(value: unknown, context: string): FifoPromptId {
   const prompt = requireExactOwnKeyRecord(value, ["session_id", "seat", "generation"], context);
   return {
-    session_id: requireDraftCardInstanceId(prompt.session_id, "session_id", context),
+    session_id: requireFifoIdentity(prompt.session_id, "session_id", context),
     seat: requireBoundedInt(prompt, "seat", context, 0, U8_MAX),
-    generation: requireBoundedInt(prompt, "generation", context, 0, Number.MAX_SAFE_INTEGER),
+    generation: requireBoundedInt(prompt, "generation", context, 1, Number.MAX_SAFE_INTEGER),
   };
 }
 
 /**
- * A list of card ids a FIFO frame names. A transport bound, not a count: a
- * head pack holds at most `u8` cards and never outgrows its original size, and
- * core alone decides how many cards a selection takes.
+ * A list of card ids a FIFO frame names. A head pack holds at most `u8` cards
+ * and never outgrows its original size.
  */
 function requireFifoIdList(value: unknown, field: string, context: string): string[] {
   if (!Array.isArray(value) || value.length > U8_MAX) {
     throw new Error(`Invalid ${context}: ${field} must hold at most ${U8_MAX} cards`);
   }
-  return value.map((cardId, index) => requireDraftCardInstanceId(cardId, `${field}[${index}]`, context));
+  return value.map((cardId, index) => requireFifoIdentity(cardId, `${field}[${index}]`, context));
+}
+
+/**
+ * Bounds the picks of a FIFO selection by the draft-effect cards it uses, as
+ * the native transport does: a pick step some draft kind takes, plus one card
+ * for each draft-effect card. A transport bound, not the count: core alone
+ * knows the session's kind and head pack.
+ */
+// @sync-with: crates/draft-core/src/types.rs `select_pick_count_is_admitted`
+function requireFifoPickCount(picked: readonly string[], effects: readonly string[], context: string): void {
+  const pickStep = picked.length - effects.length;
+  if (pickStep < 1 || pickStep > MAX_CARDS_PER_PICK) {
+    throw new Error(
+      `Invalid ${context}: a pick step holds 1..${MAX_CARDS_PER_PICK} cards, plus one for each draft-effect card`,
+    );
+  }
+}
+
+/** An accepted deck's owner in a FIFO frame. Every copy it names is a card of the FIFO session. */
+function requireFifoDeckOwner(value: unknown, context: string): AcceptedDraftDeckOwner {
+  const owner = validateWireAcceptedDraftDeckOwner(value);
+  for (const id of [...(owner.copySelection ?? []), ...(owner.sideboardCopyIds ?? [])]) {
+    if (id !== null) requireFifoIdentity(id, "acceptedDeckOwner", context);
+  }
+  return owner;
 }
 
 function requireDistinctIds(lists: readonly (readonly string[])[], context: string): void {
@@ -2852,14 +2907,15 @@ function validateFifoSelectionOutcome(raw: unknown, promptId: FifoPromptId): Dra
       }
       const picked = requireFifoIdList(selection.picked_card_instance_ids, "picked_card_instance_ids", context);
       const burned = requireFifoIdList(selection.burned_card_instance_ids, "burned_card_instance_ids", context);
-      requireDistinctIds([picked, burned], context);
-      // Each list names a card once, but the two may share one: a draft-effect
-      // card put back into the pack joins the remainder, which the discard
-      // threshold may then discard.
+      // The cards returned are the selection's draft-effect cards, so the
+      // selection core accepted keeps the bounds of the one it was sent.
       const returned = requireFifoIdList(selection.returned_card_instance_ids, "returned_card_instance_ids", context);
+      requireDistinctIds([picked, burned, returned], context);
+      requireFifoPickCount(picked, returned, context);
+      // The cards discarded are what the picks and burns left in the pack. A
+      // returned card may be one of them: it joins that remainder first.
       const discarded = requireFifoIdList(selection.discarded_card_instance_ids, "discarded_card_instance_ids", context);
-      requireDistinctIds([returned], context);
-      requireDistinctIds([discarded], context);
+      requireDistinctIds([picked, burned, discarded], context);
       return {
         type: "Accepted",
         data: {
@@ -2921,6 +2977,7 @@ function validateFifoMessage(raw: Record<string, unknown>, type: DraftFifoMessag
       // Picks and burns are disjoint, and a draft-effect card is a pool card,
       // never a card of the head pack.
       requireDistinctIds([picked, burned, effects], context);
+      requireFifoPickCount(picked, effects, context);
       return {
         type: "draft_fifo_select",
         requestId: requireDraftCardInstanceId(request.requestId, "requestId", context),
@@ -2941,7 +2998,7 @@ function validateFifoMessage(raw: Record<string, unknown>, type: DraftFifoMessag
         context,
       );
       const hostNowMs = requireBoundedInt(snapshot, "hostNowMs", context, 0, Number.MAX_SAFE_INTEGER);
-      const acceptedDeckOwner = hasOwner ? validateWireAcceptedDraftDeckOwner(snapshot.acceptedDeckOwner) : undefined;
+      const acceptedDeckOwner = hasOwner ? requireFifoDeckOwner(snapshot.acceptedDeckOwner, context) : undefined;
       return {
         type: "draft_fifo_snapshot",
         ...decodeFifoCarriedView(snapshot.view),

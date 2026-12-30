@@ -139,11 +139,14 @@ function reviewFifoView(): Record<string, unknown> {
   return fifoFixtureView("review_view");
 }
 
+function repoFile(path: string): string {
+  return readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../../", path), "utf8");
+}
+
 function fifoFixtureView(name: "queued_view" | "review_view"): Record<string, unknown> {
-  const fixture = JSON.parse(readFileSync(resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    "../../../../fixtures/draft-contract/fifo_legacy_admission.json",
-  ), "utf8")) as Record<typeof name, Record<string, unknown>>;
+  const fixture = JSON.parse(
+    repoFile("fixtures/draft-contract/fifo_legacy_admission.json"),
+  ) as Record<typeof name, Record<string, unknown>>;
   return fixture[name];
 }
 
@@ -177,7 +180,8 @@ type Populated<T> = T extends readonly (infer Entry)[] ? [Populated<Entry>]
  * A FIFO player view with every field its type names, optional ones included:
  * a field the type gains later does not compile here until it has a value, and
  * the rows below then try it missing and of another type. A string that starts
- * with `any-` is free text; every other string is a member of a closed set.
+ * with `any-` is free text, or an id if `ANY_ID` matches it; every other string
+ * is a member of a closed set.
  */
 function populatedFifoView(): Populated<DraftPlayerViewFields & FifoPlayerDraftViewArm> {
   const printing: Populated<NonNullable<DraftPlayerViewFields["pool"][number]["printing"]>> = {
@@ -335,8 +339,19 @@ const NULLABLE_VIEW_PATHS = [
   /^pool_groups\.workspace_capabilities\.rarity_group_order$/,
 ];
 
-/** The paths that hold an identity or a card name, never empty, and those that hold a card's other text. */
-const NAMING_PATH = /(instance_id|instance_ids\.0|session_id|\.name)$/;
+/** The strings a populated view holds in place of an id. */
+const ANY_ID = /^any-(card|session|match)$/;
+
+/** Ids core's `valid_draft_id` admits: 128 UTF-8 bytes of one to four a character, the characters next to its controls, and a format character. */
+const VALID_IDS = ["x".repeat(128), "é".repeat(64), `${"語".repeat(42)}ab`, "😀".repeat(32), " ~\u00a0\u200b"];
+
+/** Ids it refuses, the ends of both control ranges included, and one no Rust string can hold. */
+const INVALID_IDS = [
+  "", "x".repeat(129), "語".repeat(43), "a\u0000", "a\nb", "\u001fa", "a\u007f", "a\u0080", "a\u009f", "a\ud800",
+];
+
+/** The paths that hold a card name, never empty, and those that hold a card's other text. */
+const NAME_PATH = /\.name$/;
 const CARD_TEXT_PATH = /\.(set_code|collector_number|rarity|type_line|colors\.0)$/;
 
 /** The number paths core declares `u32`, and those it declares `u64` or `usize`. Every other number is a `u8`. */
@@ -376,7 +391,17 @@ function populatedViewWith(path: string, value: unknown): Record<string, unknown
   const last = keys.pop()!;
   const parent = keys.reduce((record, key) => record[key] as Record<string, unknown>, view);
   parent[last] = value;
+  // The log keys a card by its id, so the key changes with it.
+  if (path === "draft_log.cards.any-card.instance_id" && typeof value === "string") {
+    (view.draft_log as Record<string, unknown>).cards = { [value]: parent };
+  }
   return JSON.parse(JSON.stringify(view)) as Record<string, unknown>;
+}
+
+/** A frame as the wire carries it, with every id that `ids` matches replaced, record keys included. */
+function withIds(frame: unknown, ids: RegExp, id: string): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(frame).replace(/"([^"\\]*)"/g, (text, held: string) =>
+    (ids.test(held) ? JSON.stringify(id) : text))) as Record<string, unknown>;
 }
 
 /** Values of another type than the one a path holds. */
@@ -389,8 +414,8 @@ function valuesOfAnotherType(value: unknown): unknown[] {
 
 /**
  * Every fault of one top-level field: each required path missing, and each path
- * holding another type, a number beyond core's type for it, or an unbounded text
- * or color list.
+ * holding another type, a number beyond core's type for it, a prompt generation
+ * core never issues, an id core refuses, or an unbounded text or color list.
  */
 function faultsOf(field: PopulatedField): [path: string, value: unknown][] {
   return pathsFrom(field, populatedFifoView()[field]).flatMap(([path, value]) => [
@@ -398,8 +423,10 @@ function faultsOf(field: PopulatedField): [path: string, value: unknown][] {
     // A finish is any JSON value.
     ...(path.endsWith(".finish") ? [] : [...(mayBeNull(path) ? [] : [null]), ...valuesOfAnotherType(value)]),
     ...(typeof value === "number" ? [largestAt(path) + 1] : []),
-    ...(NAMING_PATH.test(path) ? [""] : []),
-    ...(NAMING_PATH.test(path) || CARD_TEXT_PATH.test(path) ? ["x".repeat(257)] : []),
+    ...(path.endsWith(".generation") ? [0] : []),
+    ...(typeof value === "string" && ANY_ID.test(value) ? INVALID_IDS : []),
+    ...(NAME_PATH.test(path) ? [""] : []),
+    ...(NAME_PATH.test(path) || CARD_TEXT_PATH.test(path) ? ["x".repeat(257)] : []),
     ...(path.endsWith(".colors") ? [Array.from({ length: 17 }, () => "any-color")] : []),
   ].map((fault): [string, unknown] => [path, fault]));
 }
@@ -1157,10 +1184,6 @@ describe("draftProtocol", () => {
     // A peer's view names the deck workspace's additions, which the engine's
     // policy and analysis read in full: a guest bounds the lists and every name.
     describe("the deck workspace's addition lists", () => {
-      const repoFile = (path: string) => readFileSync(
-        resolve(dirname(fileURLToPath(import.meta.url)), "../../../../", path),
-        "utf8",
-      );
       const name = (length: number) => "N".repeat(length);
       const grant = (card_name: string, max_copies = 2) => ({ card_name, max_copies });
       const viewWith = (overrides: Record<string, unknown>) => validateDraftMessage({
@@ -2054,7 +2077,7 @@ describe("draftProtocol", () => {
     const prompt = { session_id: "incarnation-one", seat: 2, generation: 1 };
     const selection = {
       prompt_id: prompt,
-      picked_card_instance_ids: ["c1"],
+      picked_card_instance_ids: ["c1", "c3"],
       burned_card_instance_ids: ["c2"],
       effect_card_instance_ids: ["e1"],
     };
@@ -2072,18 +2095,10 @@ describe("draftProtocol", () => {
       expect(() => validateDraftMessage(withSelection({ seat: 2 }))).toThrow();
     });
 
-    it("accepts empty lists, leaving the counts to the engine", () => {
-      const empty = withSelection({
-        picked_card_instance_ids: [],
-        burned_card_instance_ids: [],
-        effect_card_instance_ids: [],
-      });
-      expect(validateDraftMessage(empty)).toEqual(empty);
-    });
-
     it.each([
       ["a card both picked and burned", withSelection({ burned_card_instance_ids: ["c1"] }), "a card may be named once"],
       ["a card both picked and used for its effect", withSelection({ effect_card_instance_ids: ["c1"] }), "a card may be named once"],
+      ["a card both burned and used for its effect", withSelection({ effect_card_instance_ids: ["c2"] }), "a card may be named once"],
       ["a card picked twice", withSelection({ picked_card_instance_ids: ["c1", "c1"] }), "a card may be named once"],
       [
         "more picks than a pack can hold",
@@ -2096,7 +2111,7 @@ describe("draftProtocol", () => {
         withSelection({ prompt_id: { ...prompt, generation: 2 ** 53 } }),
         "generation must be an integer",
       ],
-      ["a card id that is not a string", withSelection({ picked_card_instance_ids: [7] }), "must be a bounded string"],
+      ["a card id that is not a string", withSelection({ picked_card_instance_ids: [7] }), "must be a valid draft id"],
       ["an empty request id", { ...select, requestId: "" }, "requestId must be a bounded string"],
       ["a missing list", { ...select, selection: { prompt_id: prompt, picked_card_instance_ids: [], burned_card_instance_ids: [] } }, "invalid fields"],
       ["an extra top-level key", { ...select, seat: 2 }, "invalid fields"],
@@ -2110,7 +2125,7 @@ describe("draftProtocol", () => {
     const acceptedSelection = {
       prompt_id: prompt,
       seat: 2,
-      picked_card_instance_ids: ["c1"],
+      picked_card_instance_ids: ["c1", "c2"],
       burned_card_instance_ids: [],
       returned_card_instance_ids: ["e1"],
       discarded_card_instance_ids: ["e1", "c3"],
@@ -2201,6 +2216,14 @@ describe("draftProtocol", () => {
       }
     });
 
+    it.each(carriers)("carries the ids core admits at every id path on %s", async (carrier) => {
+      for (const id of VALID_IDS) {
+        const view = withIds(populatedFifoView(), ANY_ID, id);
+        expect(JSON.stringify(view)).not.toMatch(/"any-(card|session|match)"/);
+        expect((await carriedOverWire[carrier](view)).view).toEqual(view);
+      }
+    });
+
     it.each(carriers.flatMap((carrier) =>
       (Object.keys(fifoViewsByStatus) as (keyof typeof fifoViewsByStatus)[]).map((status) => [status, carrier] as const)))(
       "carries draft-core's %s view whole on %s",
@@ -2254,6 +2277,126 @@ describe("draftProtocol", () => {
       expect(() => validateDraftMessage(message)).toThrow(error);
     });
 
+    const idPrompt = { session_id: "id-session", seat: 2, generation: 1 };
+    /** Every id a FIFO frame names outside its view, each a string that starts with `id-`. */
+    const framesNamingIds = {
+      "a selection": {
+        type: "draft_fifo_select",
+        requestId: "r-1",
+        selection: {
+          prompt_id: idPrompt,
+          picked_card_instance_ids: ["id-picked", "id-picked-too"],
+          burned_card_instance_ids: ["id-burned"],
+          effect_card_instance_ids: ["id-effect"],
+        },
+      },
+      "an accepted selection": {
+        ...accepted(queuedFifoView(), {
+          prompt_id: idPrompt,
+          seat: 2,
+          picked_card_instance_ids: ["id-picked", "id-picked-too"],
+          burned_card_instance_ids: ["id-burned"],
+          returned_card_instance_ids: ["id-returned"],
+          discarded_card_instance_ids: ["id-discarded"],
+        }),
+        prompt_id: idPrompt,
+      },
+      "a rejected selection": {
+        ...result({ type: "Rejected", data: { reason: FIFO_UNSUPPORTED_BY_RUNTIME } }),
+        prompt_id: idPrompt,
+      },
+      "an accepted deck's owner": {
+        ...snapshot(queuedFifoView()),
+        acceptedDeckOwner: {
+          seat: 2, revision: 1, mainDeck: ["Island"], commanders: [], companion: null,
+          copySelection: ["id-main"], sideboardCopyIds: ["id-side"],
+        },
+      },
+    };
+    /** One id of one frame, with every place that names it. */
+    const namedIds = Object.entries(framesNamingIds).flatMap(([name, frame]) =>
+      [...new Set(JSON.stringify(frame).match(/(?<=")id-[a-z-]+(?=")/g))].map((held) => [held, name, frame] as const));
+
+    it.each(namedIds)("admits %s in %s only as an id core admits", async (held, _name, frame) => {
+      const ids = new RegExp(`^${held}$`);
+      for (const id of VALID_IDS) {
+        const message = withIds(frame, ids, id);
+        expect(message).not.toEqual(frame);
+        expect(await overWire(message)).toEqual(message);
+      }
+      for (const id of INVALID_IDS) {
+        // Only the id differs from the frames admitted above.
+        await expect(overWire(withIds(frame, ids, id)), JSON.stringify(id)).rejects.toThrow();
+      }
+    });
+
+    it("keeps the wire's own bound for a request id and for ids outside FIFO messages", async () => {
+      const longest = "x".repeat(256);
+      for (const message of [
+        { ...framesNamingIds["a selection"], requestId: longest },
+        { ...framesNamingIds["a rejected selection"], requestId: longest },
+        { type: "draft_pick", cardInstanceIds: [longest] },
+      ]) {
+        expect(await overWire(message)).toEqual(message);
+      }
+      const { acceptedDeckOwner } = framesNamingIds["an accepted deck's owner"];
+      const owner = { ...acceptedDeckOwner, sideboardCopyIds: [longest] };
+      expect(await overWire({ type: "draft_deck_submit_ack", submissionId: "s-1", view: validDraftView, acceptedDeckOwner: owner }))
+        .toMatchObject({ acceptedDeckOwner: owner });
+    });
+
+    it("bounds ids and generations by core's own limits", () => {
+      const types = repoFile("crates/draft-core/src/types.rs");
+      const limit = (declaration: string) =>
+        Number(new RegExp(`pub const ${declaration} = ([\\d_]+);`).exec(types)?.[1].replaceAll("_", ""));
+      // The rows here admit exactly these and refuse one more.
+      expect(limit("MAX_DRAFT_ID_BYTES: usize")).toBe(128);
+      expect(limit("MAX_DRAFT_JSON_INTEGER: u64")).toBe(Number.MAX_SAFE_INTEGER);
+    });
+
+    it.each(Object.entries(framesNamingIds).filter(([name]) => name !== "an accepted deck's owner"))(
+      "admits the prompt of %s from generation 1",
+      async (_name, frame) => {
+        const issued = (generation: number) =>
+          JSON.parse(JSON.stringify(frame).replaceAll(JSON.stringify(idPrompt), JSON.stringify({ ...idPrompt, generation })));
+        for (const generation of [1, Number.MAX_SAFE_INTEGER]) {
+          expect(await overWire(issued(generation))).toEqual(issued(generation));
+        }
+        await expect(overWire(issued(0))).rejects.toThrow("generation must be an integer in [1, ");
+      },
+    );
+
+    /** The same selection as a guest sends it and as the host reports it accepted. */
+    const selectionsOf = (picks: number, effects: number, burns: number) => {
+      const named = (kind: string, count: number) => Array.from({ length: count }, (_, index) => `${kind}-${index}`);
+      const lists = { picked_card_instance_ids: named("pick", picks), burned_card_instance_ids: named("burn", burns) };
+      return [
+        {
+          type: "draft_fifo_select", requestId: "r-1",
+          selection: { prompt_id: prompt, ...lists, effect_card_instance_ids: named("effect", effects) },
+        },
+        acceptedWith({ ...lists, returned_card_instance_ids: named("effect", effects), discarded_card_instance_ids: [] }),
+      ];
+    };
+
+    // The native transport's own bounds: a pick step of one or two cards, one more
+    // for each draft-effect card, and at most 255 picks and 255 burns.
+    it.each([[1, 0, 0], [2, 0, 255], [2, 1, 0], [3, 1, 0], [10, 9, 0], [11, 9, 0], [255, 254, 0], [255, 253, 0]])(
+      "admits %i picks with %i draft-effect cards and %i burns",
+      async (picks, effects, burns) => {
+        for (const message of selectionsOf(picks, effects, burns)) expect(await overWire(message)).toEqual(message);
+      },
+    );
+
+    it.each([
+      [0, 0, 0, "a pick step holds 1..2 cards"], [3, 0, 0, "a pick step holds 1..2 cards"],
+      [1, 1, 0, "a pick step holds 1..2 cards"], [4, 1, 0, "a pick step holds 1..2 cards"],
+      [9, 9, 0, "a pick step holds 1..2 cards"], [12, 9, 0, "a pick step holds 1..2 cards"],
+      [256, 254, 0, "must hold at most 255 cards"], [1, 0, 256, "must hold at most 255 cards"],
+    ])("refuses %i picks with %i draft-effect cards and %i burns", async (picks, effects, burns, error) => {
+      for (const message of selectionsOf(picks, effects, burns)) await expect(overWire(message)).rejects.toThrow(error);
+    });
+
     it("round-trips each selection outcome", async () => {
       const outcomes = [
         accepted(queuedFifoView()),
@@ -2291,6 +2434,14 @@ describe("draftProtocol", () => {
     it.each([
       ["a selection seat other than the prompt's", acceptedWith({ seat: 1 }), "must answer its prompt"],
       ["a card both picked and burned", acceptedWith({ burned_card_instance_ids: ["c1"] }), "a card may be named once"],
+      ["a card both picked and returned", acceptedWith({ returned_card_instance_ids: ["c1"] }), "a card may be named once"],
+      ["a card both burned and returned", acceptedWith({ burned_card_instance_ids: ["e1"], discarded_card_instance_ids: [] }), "a card may be named once"],
+      ["a card both picked and discarded", acceptedWith({ discarded_card_instance_ids: ["c1"] }), "a card may be named once"],
+      [
+        "a card both burned and discarded",
+        acceptedWith({ burned_card_instance_ids: ["c3"] }),
+        "a card may be named once",
+      ],
       ["a reason of 1025 characters", result({ type: "Rejected", data: { reason: "x".repeat(1025) } }), "reason must be a bounded string"],
       ["an empty reason", result({ type: "Rejected", data: { reason: "" } }), "reason must be a bounded string"],
       ["an unsaved result with data", result({ type: "ResultUnsaved", data: {} }), "invalid fields"],
