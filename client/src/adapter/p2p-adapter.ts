@@ -1998,7 +1998,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private pregameReady!: Promise<void>;
   private allowPartialStart = false;
   /** The seats filled when the host pressed Start; a partial start refuses if one has since emptied. */
-  private seatsFilledAtStart: number[] = [];
+  private seatsFilledAtStart = new Set<PlayerId>();
 
   /**
    * Identifier used as the key when this adapter writes its resume
@@ -2678,8 +2678,8 @@ export class P2PHostAdapter implements EngineAdapter {
    */
   startNow(): void {
     this.allowPartialStart = true;
-    this.seatsFilledAtStart = this.pregameSeatState.seats.flatMap((seat, index) =>
-      seat.type === "WaitingHuman" ? [] : [index]);
+    this.seatsFilledAtStart = new Set(this.pregameSeatState.seats.flatMap((seat, index) =>
+      seat.type === "WaitingHuman" ? [] : [index]));
     const resolvers = this.guestDeckResolvers.splice(0);
     for (const r of resolvers) r();
   }
@@ -2805,7 +2805,7 @@ export class P2PHostAdapter implements EngineAdapter {
       }
 
       if (result.delta.renumbering) {
-        const { remapping } = result.delta.renumbering;
+        const { removedIndex, remapping } = result.delta.renumbering;
         this.guestSessions = remapSeatMap(this.guestSessions, remapping);
         this.guestDecks = remapSeatMap(this.guestDecks, remapping);
         this.aiDecks = remapSeatMap(this.aiDecks, remapping);
@@ -2813,6 +2813,9 @@ export class P2PHostAdapter implements EngineAdapter {
         this.guestNames = remapSeatMap(this.guestNames, remapping);
         this.disconnectedSeats = remapSeatMap(this.disconnectedSeats, remapping);
         this.eliminatedSeats = this.remapSeatSet(this.eliminatedSeats, remapping);
+        // Start may already have been pressed while this removal was waiting.
+        this.seatsFilledAtStart.delete(removedIndex);
+        this.seatsFilledAtStart = this.remapSeatSet(this.seatsFilledAtStart, remapping);
         this.nativeBridge?.reseatGuests(remapping);
       }
 
@@ -3838,13 +3841,13 @@ export class P2PHostAdapter implements EngineAdapter {
       const allowPartialStart = this.allowPartialStart;
       this.allowPartialStart = false;
       const seatsFilledAtStart = this.seatsFilledAtStart;
-      this.seatsFilledAtStart = [];
+      this.seatsFilledAtStart = new Set();
       const hasWaitingSeats = this.pregameSeatState.seats.some((seat) => seat.type === "WaitingHuman");
       if (hasWaitingSeats && !allowPartialStart) {
         throw new AdapterError("P2P_ERROR", "Fill or remove all open seats before starting", false);
       }
       // A seat emptied after Start would renumber every later seat in the compacted engine order.
-      if (allowPartialStart && seatsFilledAtStart.some((seat) => this.pregameSeatState.seats[seat]?.type === "WaitingHuman")) {
+      if (allowPartialStart && [...seatsFilledAtStart].some((seat) => this.pregameSeatState.seats[seat]?.type === "WaitingHuman")) {
         throw new AdapterError("P2P_ERROR", i18n.t("multiplayer:p2pPlayerLeftDuringStart"), false);
       }
 

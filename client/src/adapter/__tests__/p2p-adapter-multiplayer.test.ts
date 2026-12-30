@@ -9114,6 +9114,24 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     });
 
+    it("refuses a start pressed during a removal when a guest's disconnect empties its seat", async () => {
+      const { adapter, first, joinSecond, openSeatOne, removeSeatOne } = await archenemyLobby();
+      await joinSecond();
+      await openSeatOne();
+      let resume!: () => void;
+      const calls = mocks.applySeatMutation.mock.calls.length;
+      const removal = removeSeatOne(new Promise<void>((resolve) => { resume = resolve; }));
+      await vi.waitFor(() => expect(mocks.applySeatMutation).toHaveBeenCalledTimes(calls + 1));
+
+      first.simulateClose();
+      const start = expect(pressStart(adapter)).rejects.toThrow("A player left while the game was starting");
+      resume();
+      await removal;
+      await start;
+      expect(nativeWebSocketMocks.sendSeatMutation).not.toHaveBeenCalledWith({ type: "Start" });
+      adapter.dispose();
+    });
+
     it("rejects a guest's illegal deck at the seat it moved to before the check ran", async () => {
       const { adapter, joinSecond, openSeatOne, removeSeatOne } = await archenemyLobby();
       // The host opens and removes seat 1 while the second guest is still joining, so both
@@ -9121,7 +9139,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       let admit!: () => void;
       const held = new Promise<void>((resolve) => { admit = resolve; });
       mocks.admitDeckPrintings.mockImplementationOnce(async (printings) => { await held; return printings ?? []; });
-      mocks.evaluateDeckFormatGate.mockResolvedValue({ compatible: false, reasons: ["Banned card"] });
+      mocks.evaluateDeckFormatGate.mockResolvedValueOnce({ compatible: false, reasons: ["Banned card"] });
       const second = await joinSecond();
       const changes = [openSeatOne(), removeSeatOne()];
       admit();
