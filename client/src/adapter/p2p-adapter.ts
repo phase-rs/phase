@@ -2684,6 +2684,16 @@ export class P2PHostAdapter implements EngineAdapter {
     for (const r of resolvers) r();
   }
 
+  /** The seat a guest's token holds now. A queued operation looks it up when it runs, because an
+   * earlier seat removal can renumber or drop the guest it was queued for. */
+  private seatForToken(token: string | undefined): PlayerId | undefined {
+    if (token === undefined) return undefined;
+    for (const [pid, seatToken] of this.playerTokens) {
+      if (seatToken === token) return pid;
+    }
+    return undefined;
+  }
+
   private enqueuePregameOp<T>(work: () => Promise<T>): Promise<T> {
     const next = this.pregameOpQueue.then(work, work);
     this.pregameOpQueue = next.then(() => undefined, () => undefined);
@@ -3633,7 +3643,7 @@ export class P2PHostAdapter implements EngineAdapter {
       this.syncLobbyMetadata(!draftRoom && reservationToken ? [reservationToken] : []);
 
       if (this.formatConfig) {
-        void this.validateGuestDeck(pid, guestDeck);
+        void this.validateGuestDeck(token, guestDeck);
       }
 
       if (this.firstWaitingSeat() === null) {
@@ -3707,13 +3717,14 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   private async validateGuestDeck(
-    pid: PlayerId,
+    token: string,
     deck: DeckListPayload["player"],
   ): Promise<void> {
     await this.enqueuePregameOp(async () => {
       if (!this.ownsAuthority()) return;
       if (this.gameStarted) return;
-      if (this.pregameSeatState.seats[pid]?.type !== "JoinedHuman") return;
+      const pid = this.seatForToken(token);
+      if (pid === undefined || this.pregameSeatState.seats[pid]?.type !== "JoinedHuman") return;
 
       try {
         // This is a SECURITY GATE, not a UI hint: a guest whose deck fails is
@@ -7105,19 +7116,22 @@ export class P2PHostAdapter implements EngineAdapter {
 
     if (!this.gameStarted) {
       if (this.draftRoom) return;
+      const token = this.playerTokens.get(pid);
       void this.enqueuePregameOp(async () => {
         if (!this.ownsAuthority()) return;
         if (this.gameStarted) return;
-        await this.releaseNativePregameSeat(pid, "disconnect");
+        const seat = this.seatForToken(token);
+        if (seat === undefined) return;
+        await this.releaseNativePregameSeat(seat, "disconnect");
         if (!this.ownsAuthority()) return;
         // Pre-game disconnect: free the seat back to the lobby. Drop the token
         // (no reconnect path before game start). The seat number is reused via
         // `nextSeat` rewind so the next joiner takes the same slot.
-        this.playerTokens.delete(pid);
-        this.guestDecks.delete(pid);
-        this.guestNames.delete(pid);
-        this.pregameSeatState.seats[pid] = { type: "WaitingHuman" };
-        this.pregameSeatState.tokens[pid] = "";
+        this.playerTokens.delete(seat);
+        this.guestDecks.delete(seat);
+        this.guestNames.delete(seat);
+        this.pregameSeatState.seats[seat] = { type: "WaitingHuman" };
+        this.pregameSeatState.tokens[seat] = "";
         await this.refreshPregameSeatView();
         this.saveSession();
         this.broadcastSeatSnapshot();

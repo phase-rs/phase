@@ -8979,7 +8979,24 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     });
 
-    it("starts a desktop Archenemy game after removing an open seat moves the seated guests", async () => {
+    const guestDeckNamed = (card: string) =>
+      ({ type: "guest_deck", deckData: { player: { main_deck: [card], sideboard: [] } } }) as const;
+
+    /** The host's last save, with the parts keyed by seat. */
+    function lastSave() {
+      const saves = persistenceMocks.saveP2PHostSession.mock.calls as unknown as Array<[string, {
+        playerTokens: Record<number, string>;
+        guestDecks: Record<number, { main_deck: string[] }>;
+        nativeSession: { playerTokens: Record<number, string> };
+      }]>;
+      return saves.at(-1)![1];
+    }
+
+    /**
+     * A four-seat desktop Archenemy lobby with seat 3 picked, an AI at seat 1 and a guest at
+     * seat 2. The next guest takes seat 3; then the host can open and remove seat 1.
+     */
+    async function archenemyLobby() {
       const { adapter, emitConnection } = makeNativeHost(4, { gameId: "reseat", roomCode: "ABCDE" }, {
         ...commanderConfig(), format: "Archenemy", archenemy_player: 3,
       });
@@ -8991,8 +9008,13 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         });
       }
       type Lobby = { seats: Array<{ type: string; data?: unknown }>; tokens: string[]; format: FormatConfig };
-      const reduceOnce = (edit: (state: Lobby) => void, remapping?: Array<[number, number]>) =>
+      const reduceOnce = (
+        edit: (state: Lobby) => void,
+        remapping?: Array<[number, number]>,
+        until: Promise<void> = Promise.resolve(),
+      ) =>
         mocks.applySeatMutation.mockImplementationOnce(async (stateJson: string) => {
+          await until;
           const state = JSON.parse(stateJson) as Lobby;
           edit(state);
           return {
@@ -9003,21 +9025,35 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
             },
           } as unknown as Awaited<ReturnType<typeof mocks.applySeatMutation>>;
         });
-      const ai: SeatKind = { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } };
+      const setSeatOne = (kind: SeatKind) => {
+        reduceOnce((state) => { state.seats[1] = kind; });
+        return adapter.applySeatMutation({ type: "SetKind", data: { seatIndex: 1, kind } });
+      };
 
       await adapter.initialize();
-      reduceOnce((state) => { state.seats[1] = ai; });
-      await adapter.applySeatMutation({ type: "SetKind", data: { seatIndex: 1, kind: ai } });
-      const guests = [await joinGuest(emitConnection, EMPTY_DECK), await joinGuest(emitConnection, EMPTY_DECK)];
-      const open: SeatKind = { type: "WaitingHuman" };
-      reduceOnce((state) => { state.seats[1] = open; });
-      await adapter.applySeatMutation({ type: "SetKind", data: { seatIndex: 1, kind: open } });
-      reduceOnce((state) => {
-        state.seats.splice(1, 1);
-        state.tokens.splice(1, 1);
-        state.format.archenemy_player = 2;
-      }, [[2, 1], [3, 2]]);
-      await adapter.applySeatMutation({ type: "Remove", data: { seatIndex: 1 } });
+      await setSeatOne({ type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } });
+      const join = (seat: number) => joinGuest(emitConnection, guestDeckNamed(`deck-${seat}`));
+      const first = await join(2);
+      await vi.waitFor(() => expect(mocks.evaluateDeckFormatGate).toHaveBeenCalledTimes(1));
+      const openSeatOne = () => setSeatOne({ type: "WaitingHuman" });
+
+      /** Removes the opened seat 1. The seat reducer answers once `until` settles. */
+      const removeSeatOne = (until?: Promise<void>) => {
+        reduceOnce((state) => {
+          state.seats.splice(1, 1);
+          state.tokens.splice(1, 1);
+          state.format.archenemy_player = 2;
+        }, [[2, 1], [3, 2]], until);
+        return adapter.applySeatMutation({ type: "Remove", data: { seatIndex: 1 } });
+      };
+      return { adapter, first, joinSecond: () => join(3), openSeatOne, removeSeatOne };
+    }
+
+    it("starts a desktop Archenemy game after removing an open seat moves the seated guests", async () => {
+      const { adapter, first, joinSecond, openSeatOne, removeSeatOne } = await archenemyLobby();
+      const guests = [first, await joinSecond()];
+      await openSeatOne();
+      await removeSeatOne();
       expect(nativeWebSocketMocks.sendSeatMutation).toHaveBeenLastCalledWith({ type: "Remove", data: { seatIndex: 1 } });
 
       const start = pressStart(adapter);
@@ -9043,12 +9079,61 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           state: expect.objectContaining({ format_config: expect.objectContaining({ archenemy_player: 2 }) }),
         })));
       }
-      const saves = persistenceMocks.saveP2PHostSession.mock.calls as unknown as Array<
-        [string, { nativeSession: { playerTokens: Record<number, string> } }]
-      >;
-      expect(saves.at(-1)![1].nativeSession.playerTokens).toEqual({
+      expect(lastSave().nativeSession.playerTokens).toEqual({
         0: "native-host-token", 1: "native-guest-2", 2: "native-guest-3",
       });
+      adapter.dispose();
+    });
+
+    it("frees the departed guest's own seat when it disconnects while an open seat is being removed", async () => {
+      const { adapter, first, joinSecond, openSeatOne, removeSeatOne } = await archenemyLobby();
+      await joinSecond();
+      await openSeatOne();
+      const survivor = lastSave().playerTokens[3];
+      let resume!: () => void;
+      const calls = mocks.applySeatMutation.mock.calls.length;
+      const removal = removeSeatOne(new Promise<void>((resolve) => { resume = resolve; }));
+      await vi.waitFor(() => expect(mocks.applySeatMutation).toHaveBeenCalledTimes(calls + 1));
+
+      first.simulateClose();
+      resume();
+      await removal;
+
+      // The guest that left sat at seat 2, which is seat 1 once the removal lands.
+      const reopened = { type: "SetKind", data: { seatIndex: 1, kind: { type: "WaitingHuman" } } };
+      await vi.waitFor(() => expect(nativeWebSocketMocks.sendSeatMutation).toHaveBeenLastCalledWith(reopened));
+      await vi.waitFor(() => expect(lastSave().nativeSession.playerTokens).toEqual({
+        0: "native-host-token", 2: "native-guest-3",
+      }));
+      expect(adapter.getPlayerSlots().map((slot) => slot.kind.type)).toEqual(["HostHuman", "WaitingHuman", "JoinedHuman"]);
+      expect(lastSave().playerTokens[1]).toBeUndefined();
+      expect(lastSave().playerTokens[2]).toBe(survivor);
+      expect(lastSave().guestDecks).toEqual({ 2: expect.objectContaining({ main_deck: ["deck-3"] }) });
+      // The stand-in socket keeps the number it first attached with: the host's and the survivor's stay open.
+      expect([...nativeWebSocketMocks.openSockets].sort()).toEqual([0, 3]);
+      adapter.dispose();
+    });
+
+    it("rejects a guest's illegal deck at the seat it moved to before the check ran", async () => {
+      const { adapter, joinSecond, openSeatOne, removeSeatOne } = await archenemyLobby();
+      // The host opens and removes seat 1 while the second guest is still joining, so both
+      // changes run ahead of that guest's deck check.
+      let admit!: () => void;
+      const held = new Promise<void>((resolve) => { admit = resolve; });
+      mocks.admitDeckPrintings.mockImplementationOnce(async (printings) => { await held; return printings ?? []; });
+      mocks.evaluateDeckFormatGate.mockResolvedValue({ compatible: false, reasons: ["Banned card"] });
+      const second = await joinSecond();
+      const changes = [openSeatOne(), removeSeatOne()];
+      admit();
+      await Promise.all(changes);
+
+      await vi.waitFor(async () => expect(await second.getSentMessages()).toContainEqual(
+        expect.objectContaining({ type: "kick", reason: "Deck rejected: Banned card" }),
+      ));
+      await vi.waitFor(() => expect(lastSave().guestDecks).toEqual({
+        1: expect.objectContaining({ main_deck: ["deck-2"] }),
+      }));
+      expect(adapter.getPlayerSlots().map((slot) => slot.kind.type)).toEqual(["HostHuman", "JoinedHuman", "WaitingHuman"]);
       adapter.dispose();
     });
 
