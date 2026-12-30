@@ -13815,6 +13815,11 @@ fn subject_plan(
             .get(&id)
             .map(|obj| i128::from(obj.incarnation))
     };
+    // CR 400.7: the live read names the live object's incarnation.
+    let live_incarnation = |held: u64, a: ObjectId, b: ObjectId| -> Result<u64, BatchRefusal> {
+        let moved = i128::from(held) + differ(incarnation(from, a), incarnation(to, b))?;
+        u64::try_from(moved).map_err(|_| REFUSED)
+    };
     let mut registers = Vec::new();
     let plan = side
         .slots
@@ -13855,12 +13860,9 @@ fn subject_plan(
                                 .filter(|(moved, _)| moved == balance)
                                 .map(|(_, by)| by)
                                 .sum();
-                            // CR 400.7: the live read names the live object's incarnation.
                             let live_held = match (balance, live_balance, *live_held) {
                                 (Balance::Counters(a, _), Balance::Counters(b, _), Some(held)) => {
-                                    let moved = i128::from(held)
-                                        + differ(incarnation(from, *a), incarnation(to, *b))?;
-                                    Some(u64::try_from(moved).map_err(|_| REFUSED)?)
+                                    Some(live_incarnation(held, *a, *b)?)
                                 }
                                 (_, _, held) => held,
                             };
@@ -13872,19 +13874,30 @@ fn subject_plan(
                             index(*sequence, *value)?
                         }
                         (ReadingSubject::Count(count), ReadingSubject::Count(live_count)) => {
-                            // CR 400.7: the live read names the live object's incarnation.
                             let live_count = match (count, live_count) {
                                 (
                                     Count::AttackDeclarations(a, held),
                                     Count::AttackDeclarations(b, _),
                                 ) => {
-                                    let moved = i128::from(*held)
-                                        + differ(incarnation(from, *a), incarnation(to, *b))?;
-                                    Count::AttackDeclarations(
-                                        *b,
-                                        u64::try_from(moved).map_err(|_| REFUSED)?,
-                                    )
+                                    Count::AttackDeclarations(*b, live_incarnation(*held, *a, *b)?)
                                 }
+                                (
+                                    Count::TurnTally(ResolvedTurnTally::AbilityResolved {
+                                        key: a,
+                                        departed_incarnation: Some(held),
+                                    }),
+                                    Count::TurnTally(ResolvedTurnTally::AbilityResolved {
+                                        key: b,
+                                        departed_incarnation: Some(_),
+                                    }),
+                                ) => Count::TurnTally(ResolvedTurnTally::AbilityResolved {
+                                    key: b.clone(),
+                                    departed_incarnation: Some(live_incarnation(
+                                        *held,
+                                        a.source(),
+                                        b.source(),
+                                    )?),
+                                }),
                                 _ => live_count.clone(),
                             };
                             differ(count.read(from), live_count.read(to))?
