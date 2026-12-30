@@ -108,6 +108,7 @@ mod display_identity_serde;
 mod display_mana_value;
 mod display_of_power_copies_each_target;
 mod disturbing_conversion;
+mod divergent_growth_batch_mana;
 mod divided_spell_without_targets;
 mod divine_gambit_metamorphose_prompt_8257;
 mod divine_visitation_token_substitution;

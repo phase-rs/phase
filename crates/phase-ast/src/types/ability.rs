@@ -6256,6 +6256,23 @@ impl AbilityDefinition {
             concession: self.activation_mana_spend_concession?,
         })
     }
+    /// CR 113.2c + CR 609.4b: strip per-instance grant identity
+    /// (`activated_ability_grant`) while preserving the ability body and any
+    /// payment concession (`activation_mana_spend_concession`). Callers grouping
+    /// abilities across permanents pair this with [`Self::concession_beneficiary`]
+    /// so grants carrying a payment concession still distinguish their beneficiary.
+    pub fn without_grant_identity(&self) -> AbilityDefinition {
+        let mut out = self.clone();
+        out.activated_ability_grant = None;
+        out
+    }
+
+    /// CR 609.4b: the beneficiary of a bound activation mana-spend concession,
+    /// when both a concession and its grant identity are present.
+    pub fn concession_beneficiary(&self) -> Option<PlayerId> {
+        self.activation_mana_spend_concession?;
+        self.activated_ability_grant.map(|grant| grant.beneficiary)
+    }
 }
 
 impl ManaSpendPermission {

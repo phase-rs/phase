@@ -2968,6 +2968,10 @@ pub(crate) fn finalize_persisted_restore(
     super::combat::restore_declared_block_pairs(state)
         .map_err(PersistedRestoreError::RehydrationFailed)?;
     finalize_rules_state(state);
+    // CR 602.5c + CR 113.2c: re-key legacy activation budgets (pre-grant-identity
+    // saves) onto the live grant instances re-stamped by the layer pass above,
+    // before settlement or display finalization reads activation restrictions.
+    super::restrictions::migrate_legacy_activation_budgets(state)?;
     super::casting_costs::restore_additional_cost_prompt_key(state);
     super::casting_costs::validate_restored_replicate_payment(state)
         .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;

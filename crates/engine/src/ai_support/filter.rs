@@ -769,6 +769,12 @@ struct ObjectFingerprint {
     /// stays a subset of `PartialEq`.
     granted_abilities_from: Option<usize>,
     abilities: Arc<Vec<AbilityDefinition>>,
+    /// CR 609.4b: per-ability beneficiary for bound activation mana-spend
+    /// concessions. `abilities` strips `activated_ability_grant` so identical
+    /// granted abilities across permanents share a fingerprint, while keeping
+    /// both `activation_mana_spend_concession` and its beneficiary distinct.
+    /// `Eq`-only: the `Hash` impl stays a subset of `PartialEq`.
+    ability_concession_beneficiaries: Vec<(usize, PlayerId)>,
     trigger_definitions: Definitions<TriggerDefinition>,
     replacement_definitions: Definitions<ReplacementDefinition>,
     static_definitions: Definitions<StaticDefinition>,
@@ -908,7 +914,30 @@ fn object_fingerprint(state: &GameState, id: ObjectId) -> Option<ObjectFingerpri
         loyalty_activations_this_turn: obj.loyalty_activations_this_turn,
         extra_loyalty_activations_this_turn: obj.extra_loyalty_activations_this_turn,
         granted_abilities_from: obj.granted_abilities_from,
-        abilities: obj.abilities.clone(),
+        abilities: if obj
+            .abilities
+            .iter()
+            .any(|ability| ability.activated_ability_grant.is_some())
+        {
+            Arc::new(
+                obj.abilities
+                    .iter()
+                    .map(AbilityDefinition::without_grant_identity)
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            obj.abilities.clone()
+        },
+        ability_concession_beneficiaries: obj
+            .abilities
+            .iter()
+            .enumerate()
+            .filter_map(|(index, ability)| {
+                ability
+                    .concession_beneficiary()
+                    .map(|beneficiary| (index, beneficiary))
+            })
+            .collect(),
         trigger_definitions: obj
             .trigger_definitions
             .iter_all()
@@ -3955,5 +3984,150 @@ mod tests {
                 "the probe must refuse {label} too, or the hatch offers what the reducer rejects"
             );
         }
+    }
+
+    /// CR 605.3a + CR 113.2c + CR 609.4b: identical tokens granted the same
+    /// mana ability by one resolved effect (e.g. Song of Freyalise: "Until your
+    /// next turn, creatures you control gain \"{T}: Add one mana of any color.\"")
+    /// carry distinct per-recipient `activated_ability_grant` stamps after layer
+    /// evaluation, yet must still collapse into one AI legality equivalence class.
+    /// Differing payment concessions (or concession beneficiaries) stay distinct.
+    #[test]
+    fn identical_tokens_with_granted_mana_ability_share_one_legality_class() {
+        use crate::types::ability::{
+            AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, Duration, Effect,
+            ManaContribution, ManaProduction, ManaSpendConcession, ManaSpendPermission,
+            TargetFilter, TypedFilter,
+        };
+        use crate::types::card_type::CoreType;
+        use crate::types::mana::ManaColor;
+
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.turn_number = 2;
+
+        let make_token = |state: &mut GameState| {
+            let id = make_object(state, 500, 0, "Saproling");
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.is_token = true;
+            obj.card_types.core_types = vec![CoreType::Creature];
+            obj.base_card_types = obj.card_types.clone();
+            obj.base_abilities = Arc::new(Vec::new());
+            obj.abilities = Arc::new(Vec::new());
+            obj.entered_battlefield_turn = Some(1);
+            id
+        };
+        let token_a = make_token(&mut state);
+        let token_b = make_token(&mut state);
+
+        // Song of Freyalise chapter I/II grant:
+        // Until your next turn, creatures you control gain "{T}: Add one mana of any color."
+        let mut granted_mana = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: ManaProduction::AnyOneColor {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    color_options: ManaColor::ALL.to_vec(),
+                    contribution: ManaContribution::Base,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        );
+        granted_mana.cost = Some(AbilityCost::Tap);
+
+        state.add_transient_continuous_effect(
+            ObjectId(900),
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            TargetFilter::Typed(
+                TypedFilter::creature().controller(crate::types::ability::ControllerRef::You),
+            ),
+            vec![ContinuousModification::GrantAbility {
+                definition: Box::new(granted_mana.clone()),
+            }],
+            None,
+        );
+        crate::game::layers::evaluate_layers(&mut state);
+
+        let grant_a = state.objects[&token_a].abilities[0]
+            .activated_ability_grant
+            .expect("layer 6 stamps per-recipient grant identity on token A");
+        let grant_b = state.objects[&token_b].abilities[0]
+            .activated_ability_grant
+            .expect("layer 6 stamps per-recipient grant identity on token B");
+        assert_ne!(
+            grant_a.recipient, grant_b.recipient,
+            "reach guard: the two tokens carry distinct grant identities"
+        );
+
+        assert_eq!(
+            object_fingerprint(&state, token_a),
+            object_fingerprint(&state, token_b),
+            "identical tokens with the same granted mana ability must share a fingerprint"
+        );
+
+        let pipeline = FilterPipeline::default_pipeline();
+        let candidates = vec![
+            cand(GameAction::ActivateAbility {
+                source_id: token_a,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            }),
+            cand(GameAction::ActivateAbility {
+                source_id: token_b,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            }),
+        ];
+        crate::game::perf_counters::reset();
+        let filtered = pipeline.apply(&state, candidates);
+        assert_eq!(
+            filtered.len(),
+            2,
+            "both tokens remain legal mana activations"
+        );
+        let clones = crate::game::perf_counters::snapshot().state_clone_for_legality;
+        assert_eq!(
+            clones, 1,
+            "identical tokens with a granted mana ability must share one legality class; got {clones}"
+        );
+
+        // CR 609.4b: a payment concession difference (or different beneficiary)
+        // must still distinguish the two objects in ObjectFingerprint.
+        let concession = ManaSpendConcession {
+            input_type: None,
+            permission: ManaSpendPermission::AnyColor,
+        };
+        Arc::make_mut(&mut state.objects.get_mut(&token_b).unwrap().abilities)[0]
+            .activation_mana_spend_concession = Some(concession);
+        assert_ne!(
+            object_fingerprint(&state, token_a),
+            object_fingerprint(&state, token_b),
+            "a bound mana-spend concession must stay part of the fingerprint"
+        );
+
+        Arc::make_mut(&mut state.objects.get_mut(&token_a).unwrap().abilities)[0]
+            .activation_mana_spend_concession = Some(concession);
+        assert_eq!(
+            object_fingerprint(&state, token_a),
+            object_fingerprint(&state, token_b),
+            "equal concessions with the same beneficiary share a fingerprint"
+        );
+
+        Arc::make_mut(&mut state.objects.get_mut(&token_b).unwrap().abilities)[0]
+            .activated_ability_grant
+            .as_mut()
+            .unwrap()
+            .beneficiary = PlayerId(1);
+        assert_ne!(
+            object_fingerprint(&state, token_a),
+            object_fingerprint(&state, token_b),
+            "concessions with different beneficiaries must not share a fingerprint"
+        );
     }
 }

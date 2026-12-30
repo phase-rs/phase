@@ -301,10 +301,7 @@ mod tests {
     /// CR 113.2c: the installed ability without its grant-instance identity,
     /// for comparison with the donor's definition.
     fn granted_body(ability: &AbilityDefinition) -> AbilityDefinition {
-        AbilityDefinition {
-            activated_ability_grant: None,
-            ..ability.clone()
-        }
+        ability.without_grant_identity()
     }
 
     fn create_creature(
@@ -1111,7 +1108,7 @@ mod tests {
             state.objects[&recipient]
                 .abilities
                 .iter()
-                .all(|a| *a != find_new_host_analog()),
+                .all(|a| granted_body(a) != find_new_host_analog()),
             "the recipient must NOT gain the granting ability itself"
         );
     }
