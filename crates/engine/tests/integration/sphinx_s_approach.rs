@@ -715,11 +715,11 @@ fn cast_borrowed_to_optional(runner: &mut GameRunner, spell: ObjectId) {
     panic!("the borrowed spell did not reach its optional prompt");
 }
 
-/// CR 800.4f: P1 takes P0's Sphinx's Approach with Commandeer, accepts, and leaves while
-/// choosing the four copies. Nothing is paid, so the spell isn't exiled either, and P0, who
-/// controls it again, gets no search.
+/// CR 609.3: P1 takes P0's Sphinx's Approach with Commandeer, accepts, and leaves while
+/// choosing the four copies. The resolution ends without another pass. Only the spell can still
+/// be exiled, so P0, who controls it again, gets no search.
 #[test]
-fn a_thief_leaving_at_the_card_choice_pays_nothing() {
+fn a_thief_leaving_at_the_card_choice_gets_no_search() {
     const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this \
 spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. \
 (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your \
@@ -761,13 +761,7 @@ control.)";
 
     runner.act(GameAction::Concede { player_id: P1 }).unwrap();
     assert_priority(&runner);
-    // The next pass finishes the resolution.
-    runner.act(GameAction::PassPriority).unwrap();
-    assert_priority(&runner);
-    assert_eq!(zone(&runner, spell), Zone::Graveyard);
-    assert!(runner.state().players[P0.0 as usize]
-        .graveyard
-        .contains(&spell));
+    assert_eq!(zone(&runner, spell), Zone::Exile);
 }
 
 /// CR 800.4a + CR 118.12: the closing regression for the borrowed-spell case.

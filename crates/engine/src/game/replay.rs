@@ -62,7 +62,6 @@ use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
 use super::effects::cast_copy_of_card::departed_player_had_card_to_copy;
-use super::effects::change_zone::absorbed_self_move_member;
 use super::effects::copy_spell::{copied_no_linked_card, exiled_card_copies};
 use super::effects::flip_coin::pays_wins_together;
 use super::effects::token::is_intrinsic_equip_grant;
@@ -724,8 +723,7 @@ fn reject_incompatible_vote_prompt(
 
 /// CR 800.4a: whether `action` is the concession of a player who is choosing an exact number of
 /// cards to move that all leave with them, so nothing is moved. The choice before the game
-/// begins has its own rule (`reject_pre_expiry_begin_game_concession`), and one that is part of
-/// "exile this spell and four cards named …" still ends the resolution.
+/// begins has its own rule (`reject_pre_expiry_begin_game_concession`).
 fn concedes_at_an_exact_card_choice(state: &GameState, action: &GameAction) -> bool {
     let (
         GameAction::Concede { player_id },
@@ -748,9 +746,6 @@ fn concedes_at_an_exact_card_choice(state: &GameState, action: &GameAction) -> b
             .iter()
             .filter_map(|card| state.objects.get(card))
             .all(|card| leaving.contains(&card.owner))
-        && state
-            .active_ability_continuation()
-            .is_none_or(|pending| absorbed_self_move_member(&pending.chain).is_none())
 }
 
 /// CR 800.4a + CR 117.2e: formats before `PLAYER_VOTE_FORMAT_VERSION` gave a player priority
@@ -4988,98 +4983,52 @@ mod tests {
         }
     }
 
-    /// Show and Tell: P1 accepts, then leaves with two lands to choose from.
+    /// Show and Tell: P1 accepts, then leaves with two lands to choose from. In a duel that
+    /// ends the game, as it did when recorded.
     #[test]
     fn a_concession_at_an_exact_card_choice_is_refused_in_an_older_recording() {
-        let mut scenario = GameScenario::new_n_player(3, 5);
-        scenario.at_phase(Phase::PreCombatMain);
-        for seat in [0, 1, 2].map(PlayerId) {
-            scenario.add_land_to_hand(seat, "Forest");
-            scenario.add_land_to_hand(seat, "Plains");
-        }
-        let spell = scenario.add_spell_to_hand_from_oracle(PlayerId(0), "Show and Tell", false, "Each player may put an artifact, creature, enchantment, or land card from their hand onto the battlefield.").id();
-        let mut runner = scenario.build();
-        runner.cast(spell).commit();
-        while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-            runner.act(GameAction::PassPriority).unwrap();
-        }
-        for accept in [false, true] {
-            runner
-                .act(GameAction::DecideOptionalEffect { accept })
-                .unwrap();
-        }
-        let chooser = PlayerId(1);
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::EffectZoneChoice { player, up_to: false, .. } if player == chooser
-        ));
-        let concede = |player_id| (player_id, GameAction::Concede { player_id });
-        for (steps, refused) in [([concede(chooser)], true), ([concede(PlayerId(2))], false)] {
-            let (live, log) = record_steps(runner.state(), &steps);
-            let replayed = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION);
-            assert_eq!(replayed.unwrap(), live);
-            let older = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION - 1);
-            if refused {
-                assert!(matches!(
-                    live.waiting_for,
-                    WaitingFor::OptionalEffectChoice {
-                        player: PlayerId(2),
-                        ..
-                    }
-                ));
-                assert!(matches!(older, Err(ReplayError::Desync { index: 0, .. })));
-            } else {
-                assert_eq!(older.unwrap(), live);
-            }
-        }
-    }
-
-    /// The chooser's concession ends a duel. In Sphinx's Approach the choice is part of one
-    /// payment with the spell. Neither replays differently than it was recorded.
-    #[test]
-    fn a_concession_at_an_exact_card_choice_that_changes_nothing_still_replays() {
-        const SHOW: &str = "Each player may put an artifact, creature, enchantment, or land card from their hand onto the battlefield.";
-        const APPROACH: &str = "Draw two cards. Then you may exile this spell and four cards named Sphinx's Approach from your graveyard. If you do, search your library for a Sphinx creature card, put it onto the battlefield, then shuffle.\nA deck can have any number of cards named Sphinx's Approach.";
-        for (name, text, players, chooser) in [
-            ("Show and Tell", SHOW, 2, PlayerId(1)),
-            ("Sphinx's Approach", APPROACH, 3, PlayerId(0)),
+        let (chooser, bystander) = (PlayerId(1), PlayerId(2));
+        for (players, leaves, refused) in [
+            (3, chooser, true),
+            (3, bystander, false),
+            (2, chooser, false),
         ] {
             let mut scenario = GameScenario::new_n_player(players, 5);
             scenario.at_phase(Phase::PreCombatMain);
             for seat in (0..players).map(PlayerId) {
                 scenario.add_land_to_hand(seat, "Forest");
                 scenario.add_land_to_hand(seat, "Plains");
-                scenario.with_library_top(seat, &["Island"; 6]);
             }
-            for _ in 0..5 {
-                scenario.add_spell_to_graveyard(PlayerId(0), "Sphinx's Approach", false);
-            }
-            let spell = scenario
-                .add_spell_to_hand_from_oracle(PlayerId(0), name, false, text)
-                .id();
+            let spell = scenario.add_spell_to_hand_from_oracle(PlayerId(0), "Show and Tell", false, "Each player may put an artifact, creature, enchantment, or land card from their hand onto the battlefield.").id();
             let mut runner = scenario.build();
             runner.cast(spell).commit();
-            while !matches!(
-                runner.state().waiting_for,
-                WaitingFor::EffectZoneChoice { .. }
-            ) {
-                let action = match runner.state().waiting_for {
-                    WaitingFor::Priority { .. } => GameAction::PassPriority,
-                    _ => GameAction::DecideOptionalEffect {
-                        accept: runner.state().waiting_for.acting_player() == Some(chooser),
-                    },
-                };
-                runner.act(action).unwrap();
+            while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            for accept in [false, true] {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept })
+                    .unwrap();
             }
             assert!(matches!(
                 runner.state().waiting_for,
                 WaitingFor::EffectZoneChoice { player, up_to: false, .. } if player == chooser
             ));
-            let concession = GameAction::Concede { player_id: chooser };
-            let (live, log) = record_steps(runner.state(), &[(chooser, concession)]);
+            let concession = GameAction::Concede { player_id: leaves };
+            let (live, log) = record_steps(runner.state(), &[(leaves, concession)]);
             assert_eq!(live.game_end.is_some(), players == 2);
+            let replayed = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION);
+            assert_eq!(replayed.unwrap(), live);
             let older = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION - 1);
-            assert_eq!(older.unwrap(), live, "{name}");
+            if refused {
+                assert!(matches!(
+                    live.waiting_for,
+                    WaitingFor::OptionalEffectChoice { player, .. } if player == bystander
+                ));
+                assert!(matches!(older, Err(ReplayError::Desync { index: 0, .. })));
+            } else {
+                assert_eq!(older.unwrap(), live);
+            }
         }
     }
 

@@ -1828,14 +1828,7 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
-    // CR 800.4f: "exile this spell and four cards named …" (Sphinx's Approach) is one
-    // payment, so an empty choice must not exile the spell alone.
-    let exact_part_of_payment = !*up_to
-        && state.active_ability_continuation().is_some_and(|pending| {
-            effects::change_zone::absorbed_self_move_member(&pending.chain).is_some()
-        });
-    if exact_part_of_payment
-        || (*up_to && *min_count != 0)
+    if (*up_to && *min_count != 0)
         || super::players::is_alive(state, *player)
         || cards.iter().any(|card| {
             state
