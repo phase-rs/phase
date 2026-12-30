@@ -24,8 +24,8 @@ use nom::sequence::{preceded, terminated};
 use nom::{IResult, Parser};
 
 use super::ability::{
-    AttachmentKind, AttackerBlockStatus, Comparator, ControllerRef, FilterProp, TargetFilter,
-    TypeFilter, TypedFilter,
+    AttachmentKind, AttackerBlockStatus, Comparator, ControllerRef, ControllerScope, FilterProp,
+    TargetFilter, TypeFilter, TypedFilter,
 };
 use super::card_type::{
     fixed_noncreature_subtypes, noncreature_subtype_set, SubtypeSet, Supertype,
@@ -1470,11 +1470,16 @@ fn parse_enchant_negated_subtype_prefix(input: &str) -> OracleResult<'_, TypeFil
 
 /// Optional trailing controller clause. Ordered longest-first so
 /// "an opponent controls" isn't shadowed by "opponent controls".
-pub fn parse_enchant_controller_suffix(input: &str) -> OracleResult<'_, ControllerRef> {
+pub fn parse_enchant_controller_suffix(input: &str) -> OracleResult<'_, ControllerScope> {
+    let player = |controller| ControllerScope::Player(controller);
     alt((
-        value(ControllerRef::You, tag(" you control")),
-        value(ControllerRef::Opponent, tag(" an opponent controls")),
-        value(ControllerRef::Opponent, tag(" opponent controls")),
+        value(player(ControllerRef::You), tag(" you control")),
+        value(
+            player(ControllerRef::Opponent),
+            tag(" an opponent controls"),
+        ),
+        value(player(ControllerRef::Opponent), tag(" opponent controls")),
+        value(ControllerScope::NotYou, tag(" you don't control")),
     ))
     .parse(input)
 }

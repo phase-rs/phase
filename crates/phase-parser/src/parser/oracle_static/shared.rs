@@ -12,7 +12,7 @@ use crate::parser::oracle_target::{
 use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{cost_modifier_caster_scope, CostModifierCasterScope};
-use crate::types::ability::{BlockPairDirection, PlayerScope, ThisWayCause};
+use crate::types::ability::{BlockPairDirection, ControllerScope, PlayerScope, ThisWayCause};
 use crate::types::source_zone::{
     collect_named_zones, prop_zone_truth, source_zone_truth, SourceZoneTruth,
 };
@@ -6525,15 +6525,18 @@ pub(crate) fn descriptor_is_supertype(descriptor: &str) -> bool {
 /// controller scopes this static subject seam can actually resolve:
 ///
 /// - `ControllerRef::You` — "you control"
-/// - `ControllerRef::Opponent` — "your opponents control" / "you don't control"
+/// - `ControllerRef::Opponent` — "your opponents control"
 /// - `ControllerRef::EnchantedPlayer` — "enchanted player controls" (CR 303.4b)
-fn parse_static_controller_suffix(input: &str) -> OracleResult<'_, ControllerRef> {
+/// - `ControllerScope::NotYou` — "you don't control"
+fn parse_static_controller_suffix(input: &str) -> OracleResult<'_, ControllerScope> {
     map_opt(nom_target::parse_controller_phrase, |phrase| {
         match (phrase.subject, phrase.tense) {
             (
                 nom_target::ControllerSubject::Direct(controller),
                 nom_target::ControllerTense::Present,
-            ) => admits_static_subject_controller(&controller, phrase.form).then_some(controller),
+            ) => admits_static_subject_controller(&controller, phrase.form)
+                .then_some(ControllerScope::Player(controller)),
+            (nom_target::ControllerSubject::NotYou, _) => Some(ControllerScope::NotYou),
             (nom_target::ControllerSubject::Direct(_), nom_target::ControllerTense::Past)
             | (nom_target::ControllerSubject::Anaphoric(_), _) => None,
         }
@@ -6551,10 +6554,9 @@ fn admits_static_subject_controller(
         // CR 303.4b + CR 702.5a: "enchanted player controls" — the controller
         // scope is the player the source Aura is attached to.
         ControllerRef::You | ControllerRef::EnchantedPlayer => true,
-        // "your opponents control" / "you don't control"; "an opponent
-        // controls" is not admitted.
+        // "your opponents control"; "an opponent controls" is not admitted.
         ControllerRef::Opponent => match form {
-            nom_target::ControllerForm::Plural | nom_target::ControllerForm::Negated => true,
+            nom_target::ControllerForm::Plural => true,
             nom_target::ControllerForm::Singular | nom_target::ControllerForm::Passive => false,
         },
         // `TargetPlayer` and `DefendingPlayer { .. }` (either reading) are deliberately
@@ -6582,16 +6584,16 @@ fn admits_static_subject_controller(
 fn strip_subject_controller_suffix<'a>(
     original: &'a str,
     lower: &str,
-) -> (&'a str, Option<ControllerRef>) {
+) -> (&'a str, Option<ControllerScope>) {
     // Try each space-delimited split point (left to right) and check if the
     // remainder is a complete controller suffix.
     let mut start = 0;
     while let Some(pos) = lower[start..].find(' ') {
         let abs_pos = start + pos;
         let suffix_lower = &lower[abs_pos + 1..];
-        if let Ok((rest, ctrl)) = parse_static_controller_suffix(suffix_lower) {
+        if let Ok((rest, scope)) = parse_static_controller_suffix(suffix_lower) {
             if rest.is_empty() {
-                return (original[..abs_pos].trim(), Some(ctrl));
+                return (original[..abs_pos].trim(), Some(scope));
             }
         }
         start = abs_pos + 1;
@@ -6615,18 +6617,18 @@ pub(crate) fn bulk_type_subject_base(word: &str) -> Option<TypedFilter> {
 }
 
 /// Apply the shared subject scope to a base subject filter: the controller
-/// suffix ("you control" → `ControllerRef`, CR 109.5) and the leading "Other "
-/// exclusion (`FilterProp::Another`).
+/// suffix ("you control", CR 109.5) and the leading "Other " exclusion
+/// (`FilterProp::Another`).
 fn scoped_subject_filter(
     mut typed: TypedFilter,
-    controller: Option<ControllerRef>,
+    controller: Option<ControllerScope>,
     has_other: bool,
 ) -> TargetFilter {
-    if let Some(controller) = controller {
-        typed = typed.controller(controller);
+    if let Some(scope) = controller {
+        typed = scope.restrict(typed);
     }
     if has_other {
-        typed = typed.properties(vec![FilterProp::Another]);
+        typed.properties.push(FilterProp::Another);
     }
     TargetFilter::Typed(typed)
 }
@@ -6702,7 +6704,7 @@ pub(crate) fn parse_creature_subject_filter(subject: &str) -> Option<TargetFilte
     // CR 109.5 + CR 303.4b: Split the subject into a descriptor core and an
     // optional controller suffix. Uses `parse_static_controller_suffix`, a
     // restricted nom grammar that only accepts the controller scopes this
-    // static seam can resolve (You, Opponent, EnchantedPlayer).
+    // static seam can resolve.
     let (subject_core, controller) = strip_subject_controller_suffix(tp.original, &lower);
 
     let subject_core_lower = subject_core.to_lowercase();
@@ -6755,14 +6757,8 @@ pub(crate) fn parse_creature_subject_filter(subject: &str) -> Option<TargetFilte
     }
 
     if let Some(color) = parse_named_color(descriptor) {
-        let mut typed = TypedFilter::creature().properties(vec![FilterProp::HasColor { color }]);
-        if let Some(controller) = controller {
-            typed = typed.controller(controller);
-        }
-        if has_other {
-            typed.properties.push(FilterProp::Another);
-        }
-        return Some(TargetFilter::Typed(typed));
+        let typed = TypedFilter::creature().properties(vec![FilterProp::HasColor { color }]);
+        return Some(scoped_subject_filter(typed, controller, has_other));
     }
 
     // CR 111.1 / CR 205.3 / CR 205.4a: A `non`/`non-` negation descriptor
@@ -6776,15 +6772,8 @@ pub(crate) fn parse_creature_subject_filter(subject: &str) -> Option<TargetFilte
     }
 
     if is_capitalized_words(descriptor) {
-        let subtype = descriptor.to_string();
-        let mut typed = TypedFilter::creature().subtype(subtype);
-        if let Some(controller) = controller {
-            typed = typed.controller(controller);
-        }
-        if has_other {
-            typed.properties.push(FilterProp::Another);
-        }
-        return Some(TargetFilter::Typed(typed));
+        let typed = TypedFilter::creature().subtype(descriptor.to_string());
+        return Some(scoped_subject_filter(typed, controller, has_other));
     }
 
     None

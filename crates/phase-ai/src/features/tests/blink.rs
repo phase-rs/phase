@@ -289,24 +289,27 @@ fn compound_and_etb_filter_opponent_scoped_is_not_payoff() {
     // An And filter where a conjunct is opponent-scoped must be rejected even if
     // another conjunct names a creature — the opponent-scope check uses .all() so
     // any opponent-scoped conjunct disqualifies the whole filter.
-    let mut c = face("Opponent ETB Engine", vec![CoreType::Creature]);
-    c.triggers.push(
-        TriggerDefinition::new(TriggerMode::ChangesZone)
-            .valid_card(TargetFilter::And {
-                filters: vec![
-                    TargetFilter::Typed(
-                        TypedFilter::creature().controller(ControllerRef::Opponent),
-                    ),
-                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
-                ],
-            })
-            .destination(Zone::Battlefield)
-            .execute(spell(Effect::Draw {
-                count: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::Controller,
-            })),
-    );
-    assert!(!is_etb_payoff(&c));
+    for theirs in [
+        TypedFilter::creature().controller(ControllerRef::Opponent),
+        TypedFilter::creature().not_controlled_by_you(),
+    ] {
+        let mut c = face("Opponent ETB Engine", vec![CoreType::Creature]);
+        c.triggers.push(
+            TriggerDefinition::new(TriggerMode::ChangesZone)
+                .valid_card(TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::Typed(theirs),
+                        TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
+                    ],
+                })
+                .destination(Zone::Battlefield)
+                .execute(spell(Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                })),
+        );
+        assert!(!is_etb_payoff(&c));
+    }
 }
 
 // ─── default / inert ────────────────────────────────────────────────────────────

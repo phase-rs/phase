@@ -8989,6 +8989,32 @@ impl FilterProp {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 
+    /// CR 109.5 + CR 102.3: "you don't control" — controlled by any player
+    /// other than the ability's controller, a teammate included. "An opponent
+    /// controls" (`ControllerRef::Opponent`) leaves a teammate out.
+    pub fn not_controlled_by_you() -> Self {
+        Self::Not {
+            prop: Box::new(Self::ControllerMatches {
+                player: Box::new(PlayerFilter::Controller),
+            }),
+        }
+    }
+
+    /// Whether this is the "you don't control" property
+    /// ([`Self::not_controlled_by_you`]).
+    pub fn is_not_controlled_by_you(&self) -> bool {
+        matches!(self, Self::Not { prop } if prop.is_controlled_by_you())
+    }
+
+    /// Whether this property asks only that the ability's controller control the
+    /// object, unlike a `ControllerMatches` that reads some other fact about a player.
+    pub fn is_controlled_by_you(&self) -> bool {
+        matches!(
+            self,
+            Self::ControllerMatches { player } if **player == PlayerFilter::Controller
+        )
+    }
+
     /// True when this property restricts membership to a resolution-chain
     /// tracked set, at any nesting depth. See
     /// [`TargetFilter::references_tracked_set`](TargetFilter::references_tracked_set).
@@ -9165,6 +9191,38 @@ pub struct TypedFilter {
     pub properties: Vec<FilterProp>,
 }
 
+/// A controller clause bound for an object filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControllerScope {
+    Player(ControllerRef),
+    /// "you don't control" ([`FilterProp::not_controlled_by_you`]).
+    NotYou,
+}
+
+impl ControllerScope {
+    /// The clause `filter` carries, if any.
+    pub fn of(filter: &TypedFilter) -> Option<Self> {
+        match &filter.controller {
+            Some(controller) => Some(Self::Player(controller.clone())),
+            None => filter.has_controller_clause().then_some(Self::NotYou),
+        }
+    }
+
+    /// Record the clause on the two filter fields that carry one.
+    pub fn record(self, controller: &mut Option<ControllerRef>, properties: &mut Vec<FilterProp>) {
+        match self {
+            Self::Player(player) => *controller = Some(player),
+            Self::NotYou => properties.push(FilterProp::not_controlled_by_you()),
+        }
+    }
+
+    /// Restrict `filter` to this clause.
+    pub fn restrict(self, mut filter: TypedFilter) -> TypedFilter {
+        self.record(&mut filter.controller, &mut filter.properties);
+        filter
+    }
+}
+
 impl TypedFilter {
     pub fn new(card_type: TypeFilter) -> Self {
         Self {
@@ -9248,6 +9306,31 @@ impl TypedFilter {
                 .properties
                 .iter()
                 .all(|property| *property == FilterProp::Another)
+    }
+
+    /// Restrict to objects "you don't control" ([`FilterProp::not_controlled_by_you`]).
+    pub fn not_controlled_by_you(mut self) -> Self {
+        self.properties.push(FilterProp::not_controlled_by_you());
+        self
+    }
+
+    /// Whether the filter carries a controller clause: a `controller`, or the
+    /// "you don't control" property, which names no single player.
+    pub fn has_controller_clause(&self) -> bool {
+        self.controller.is_some()
+            || self
+                .properties
+                .iter()
+                .any(FilterProp::is_not_controlled_by_you)
+    }
+
+    /// CR 109.5: whether the controller clause leaves out everything the ability's
+    /// controller controls: "an opponent controls" or "you don't control".
+    pub fn excludes_your_objects(&self) -> bool {
+        matches!(
+            ControllerScope::of(self),
+            Some(ControllerScope::Player(ControllerRef::Opponent) | ControllerScope::NotYou)
+        )
     }
 
     pub fn normalized(mut self) -> Self {

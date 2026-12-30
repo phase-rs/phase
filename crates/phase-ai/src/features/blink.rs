@@ -33,7 +33,7 @@
 //! unaffected.
 
 use engine::game::DeckEntry;
-use engine::types::ability::{ControllerRef, Effect, TargetFilter, TriggerDefinition, TypeFilter};
+use engine::types::ability::{Effect, TargetFilter, TriggerDefinition, TypeFilter};
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::triggers::TriggerMode;
@@ -282,7 +282,7 @@ fn type_filter_is_creature(tf: &TypeFilter) -> bool {
 /// for value). `And` rejects if any conjunct is opponent-scoped.
 fn target_is_not_opponent_scoped(filter: &TargetFilter) -> bool {
     match filter {
-        TargetFilter::Typed(typed) => !matches!(typed.controller, Some(ControllerRef::Opponent)),
+        TargetFilter::Typed(typed) => !typed.excludes_your_objects(),
         TargetFilter::Or { filters } => filters.iter().any(target_is_not_opponent_scoped),
         TargetFilter::And { filters } => filters.iter().all(target_is_not_opponent_scoped),
         // SelfRef / Any / unscoped references are friendly-usable.

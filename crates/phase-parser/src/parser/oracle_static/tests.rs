@@ -40305,21 +40305,18 @@ fn static_creatures_an_opponent_controls_not_via_suffix_parser() {
 #[test]
 fn static_creatures_controller_suffix_admits_its_set() {
     for (subject, expected) in [
-        ("Creatures you don't control", ControllerRef::Opponent),
+        (
+            "Creatures you don't control",
+            TypedFilter::creature().not_controlled_by_you(),
+        ),
         (
             "Creatures enchanted player controls",
-            ControllerRef::EnchantedPlayer,
+            TypedFilter::creature().controller(ControllerRef::EnchantedPlayer),
         ),
     ] {
         let filter = parse_creature_subject_filter(subject)
             .unwrap_or_else(|| panic!("{subject:?} should parse"));
-        assert!(
-            matches!(
-                &filter,
-                TargetFilter::Typed(TypedFilter { controller: Some(c), .. }) if *c == expected
-            ),
-            "{subject:?} → {filter:?}"
-        );
+        assert_eq!(filter, TargetFilter::Typed(expected), "{subject:?}");
     }
 }
 #[test]

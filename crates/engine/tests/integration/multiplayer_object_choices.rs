@@ -1179,8 +1179,10 @@ fn shared_chapter_faces_bind_only_the_whole_set_reader() {
             let choice = &result["abilities"][0];
             assert_eq!(choice["starting_with"], "NextOpponentAfterController");
             assert_eq!(effect["chooser"], json!({"Each": "AllPlayers"}));
-            assert_eq!(effect["filter"]["filters"][1]["type"], "Not");
-            assert_eq!(effect["filter"]["filters"][1]["filter"]["controller"], "You");
+            assert_eq!(
+                effect["filter"]["properties"],
+                json!([{"type": "Not", "prop": {"type": "ControllerMatches", "player": {"type": "Controller"}}}])
+            );
             assert_eq!(choice["sub_ability"]["effect"]["type"], "DestroyAll");
         }
     }

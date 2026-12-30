@@ -319,6 +319,8 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         FilterProp::CanEnchant { target } => retarget_dependencies(target),
         FilterProp::Counters { count, .. } => quantity_deps(count),
         FilterProp::Cmc { value, .. } => quantity_deps(value),
+        // CR 109.5: "you (don't) control" reads no target.
+        prop if prop.is_controlled_by_you() => RetargetDeps::Independent,
         FilterProp::ControllerMatches { .. } => RetargetDeps::AllPositions,
         FilterProp::HasAnyAttachmentOf { controller, .. }
         | FilterProp::AttackedThisTurn {

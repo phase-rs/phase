@@ -12,12 +12,12 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AggregateFunction, AttachmentKind, AttachmentReferent, AttackDefenderMatch, BlockPairDirection,
     CardTypeSetSource, ChoiceType, CombatHistoryScope, CombatRelation, CombatRelationSubject,
-    Comparator, ControllerRef, CostCategory, CountScope, CrewRelation, DamageKindFilter,
-    FilterProp, LinkedExileReturn, NameStickerSet, ObjectProperty, ObjectScope, Parity,
-    ParitySource, PlayerFilter, PlayerRelation, PropertyAggregate, ProtectionSourceRead, PtStat,
-    PtValueScope, QuantityExpr, QuantityRef, SeatDirection, SharedQuality, SharedQualityRelation,
-    TargetFilter, TargetSelectionMode, ThisWayCause, TypeFilter, TypedFilter,
-    ZoneChoiceCandidateSource,
+    Comparator, ControllerRef, ControllerScope, CostCategory, CountScope, CrewRelation,
+    DamageKindFilter, FilterProp, LinkedExileReturn, NameStickerSet, ObjectProperty, ObjectScope,
+    Parity, ParitySource, PlayerFilter, PlayerRelation, PropertyAggregate, ProtectionSourceRead,
+    PtStat, PtValueScope, QuantityExpr, QuantityRef, SeatDirection, SharedQuality,
+    SharedQualityRelation, TargetFilter, TargetSelectionMode, ThisWayCause, TypeFilter,
+    TypedFilter, ZoneChoiceCandidateSource,
 };
 use crate::types::card_type::{noncreature_subtype_set, SubtypeSet, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
@@ -2829,7 +2829,7 @@ pub(super) struct DefiniteAnaphor {
     /// The controller qualifier of the noun phrase ("the creature you
     /// control"). Always `None` for a possessive ("that creature's
     /// controller"), whose continuation stays in the remainder.
-    pub(super) controller: Option<ControllerRef>,
+    pub(super) controller: Option<ControllerScope>,
 }
 
 impl DefiniteAnaphor {
@@ -2840,7 +2840,7 @@ impl DefiniteAnaphor {
         let controller_matches = self
             .controller
             .as_ref()
-            .is_none_or(|controller| slot_controller_matches_anaphor(slot, controller));
+            .is_none_or(|scope| slot_controller_matches_anaphor(slot, scope));
         controller_matches && slot_matches_anaphor(&self.noun, self.zone_class, slot)
     }
 }
@@ -2973,18 +2973,18 @@ pub(super) fn slot_zone_class(slot: &TargetFilter) -> AnaphorZoneClass {
 /// anaphor's printed controller qualifier. A disjunctive slot qualifies only
 /// when every branch carries the same controller; a conjunctive slot qualifies
 /// when any branch does.
-fn slot_controller_matches_anaphor(slot: &TargetFilter, controller: &ControllerRef) -> bool {
+fn slot_controller_matches_anaphor(slot: &TargetFilter, scope: &ControllerScope) -> bool {
     match slot {
-        TargetFilter::Typed(tf) => tf.controller.as_ref() == Some(controller),
+        TargetFilter::Typed(tf) => ControllerScope::of(tf).as_ref() == Some(scope),
         TargetFilter::Or { filters } => {
             !filters.is_empty()
                 && filters
                     .iter()
-                    .all(|filter| slot_controller_matches_anaphor(filter, controller))
+                    .all(|filter| slot_controller_matches_anaphor(filter, scope))
         }
         TargetFilter::And { filters } => filters
             .iter()
-            .any(|filter| slot_controller_matches_anaphor(filter, controller)),
+            .any(|filter| slot_controller_matches_anaphor(filter, scope)),
         TargetFilter::None
         | TargetFilter::Any
         | TargetFilter::Player
@@ -5382,8 +5382,10 @@ fn parse_type_phrase_folding_unbound<'a>(
         if let Ok((after_that, _)) =
             tag::<_, _, OracleError<'_>>("that ").parse(remaining_that_ctrl)
         {
-            if let Some((ctrl, consumed)) = bind_population_controller_suffix(after_that, ctx) {
-                controller = ctrl;
+            if let Some((scope, consumed)) = bind_population_controller_suffix(after_that, ctx) {
+                if let Some(scope) = scope {
+                    scope.record(&mut controller, &mut properties);
+                }
                 pos += that_ctrl_offset + "that ".len() + consumed;
 
                 // A predicate relative clause can follow the controller clause —
@@ -5861,10 +5863,12 @@ fn parse_type_phrase_folding_unbound<'a>(
             });
             pos += named_offset + "named ".len() + name_end;
             if ctx.population_controller_binding.is_some() && controller.is_none() {
-                if let Some((ctrl, consumed)) =
+                if let Some((scope, consumed)) =
                     bind_population_controller_suffix(&lower[pos..], ctx)
                 {
-                    controller = ctrl;
+                    if let Some(scope) = scope {
+                        scope.record(&mut controller, &mut properties);
+                    }
                     pos += consumed;
                 }
             }
@@ -7035,6 +7039,9 @@ pub(crate) fn is_adjective_prefix_prop(prop: &FilterProp) -> bool {
             | FilterProp::FaceDown
             | FilterProp::InZone { zone: Zone::Exile }
     ) || is_negated_adjective_prefix_prop(prop)
+        // CR 109.5: "you don't control" is a controller clause, which
+        // `distribute_controller_to_or` carries across the legs.
+        || prop.is_not_controlled_by_you()
 }
 
 /// CR 406.3 + CR 508.1k + CR 509.1g: negated adjective prefixes ("face-up",
@@ -7789,8 +7796,8 @@ pub(crate) fn distribute_properties_to_or(filter: TargetFilter) -> TargetFilter 
     TargetFilter::Or { filters }
 }
 
-/// Distribute the controller from the last `Typed` element in an `Or` filter
-/// to all preceding `Typed` elements that have `controller: None`.
+/// Distribute the controller clause from the last `Typed` element in an `Or`
+/// filter to all preceding `Typed` elements that carry none.
 /// Handles "artifacts, creatures, and lands your opponents control" where only
 /// the final type parses the controller suffix.
 ///
@@ -7803,24 +7810,19 @@ pub(crate) fn distribute_controller_to_or(filter: TargetFilter) -> TargetFilter 
         return filter;
     };
 
-    // Find the controller from the last Typed element (reverse search)
-    let controller = filters.iter().rev().find_map(|f| {
-        if let TargetFilter::Typed(TypedFilter {
-            controller: Some(ref ctrl),
-            ..
-        }) = f
-        {
-            Some(ctrl.clone())
-        } else {
-            None
-        }
+    // Find the clause from the last Typed element (reverse search)
+    let scope = filters.iter().rev().find_map(|f| match f {
+        TargetFilter::Typed(typed) => ControllerScope::of(typed),
+        _ => None,
     });
 
-    if let Some(ctrl) = controller {
+    if let Some(scope) = scope {
         for f in &mut filters {
             if let TargetFilter::Typed(ref mut typed) = f {
-                if typed.controller.is_none() {
-                    typed.controller = Some(ctrl.clone());
+                if !typed.has_controller_clause() {
+                    scope
+                        .clone()
+                        .record(&mut typed.controller, &mut typed.properties);
                 }
             }
         }
@@ -7954,17 +7956,20 @@ pub(crate) fn distribute_neg_type_filters_to_or(filter: TargetFilter) -> TargetF
 }
 
 /// Parse a controller suffix like " you control", " that player controls",
-/// " they controlled". Returns `(ControllerRef, bytes_consumed)` where consumed
+/// " they controlled". Returns `(ControllerScope, bytes_consumed)` where consumed
 /// includes leading whitespace.
 ///
 /// Reads the phrase through `nom_target::parse_controller_phrase`, binds it with
 /// `bind_controller_phrase`, and applies this reader's named anaphor seeds only
 /// when the binder finds no antecedent.
-fn parse_controller_suffix(text: &str, ctx: &ParseContext) -> Option<(ControllerRef, usize)> {
+fn parse_controller_suffix(text: &str, ctx: &ParseContext) -> Option<(ControllerScope, usize)> {
     let (phrase, consumed) = read_controller_suffix(text)?;
-    let ctrl = bind_controller_phrase(&phrase, &ctx.player_antecedents())
+    if phrase.subject == ControllerSubject::NotYou {
+        return Some((ControllerScope::NotYou, consumed));
+    }
+    let player = bind_controller_phrase(&phrase, &ctx.player_antecedents())
         .or_else(|| legacy_reader_anaphor_seed(&phrase))?;
-    Some((ctrl, consumed))
+    Some((ControllerScope::Player(player), consumed))
 }
 
 fn read_controller_suffix(text: &str) -> Option<(nom_target::ControllerPhrase, usize)> {
@@ -7987,7 +7992,7 @@ fn is_population_player_anaphor(phrase: &nom_target::ControllerPhrase) -> bool {
 fn bind_population_controller_suffix(
     text: &str,
     ctx: &mut ParseContext,
-) -> Option<(Option<ControllerRef>, usize)> {
+) -> Option<(Option<ControllerScope>, usize)> {
     if let Some(binding) = &mut ctx.population_controller_binding {
         let (phrase, consumed) = read_controller_suffix(text)?;
         if is_population_player_anaphor(&phrase) {
@@ -7998,10 +8003,10 @@ fn bind_population_controller_suffix(
                     .map(|_| ())
                     .ok_or(super::oracle_nom::quantity::InvalidWhereXPlayerPopulation),
             );
-            return Some((controller, consumed));
+            return Some((controller.map(ControllerScope::Player), consumed));
         }
     }
-    parse_controller_suffix(text, ctx).map(|(controller, len)| (Some(controller), len))
+    parse_controller_suffix(text, ctx).map(|(scope, len)| (Some(scope), len))
 }
 
 #[cfg(test)]
@@ -8020,14 +8025,17 @@ fn demonstrative_controller_suffix_requires_an_antecedent_for_that_opponent() {
         assert_eq!(parse_controller_suffix(text, &unbound), None, "{text}");
         assert_eq!(
             parse_controller_suffix(text, &bound),
-            Some((ControllerRef::TriggeringPlayer, text.len())),
+            Some((
+                ControllerScope::Player(ControllerRef::TriggeringPlayer),
+                text.len(),
+            )),
             "{text}",
         );
     }
     let legacy = " that player controls";
     assert_eq!(
         parse_controller_suffix(legacy, &unbound),
-        Some((ControllerRef::You, legacy.len())),
+        Some((ControllerScope::Player(ControllerRef::You), legacy.len())),
     );
 
     let speculative = ParseContext {
@@ -8042,7 +8050,10 @@ fn demonstrative_controller_suffix_requires_an_antecedent_for_that_opponent() {
     };
     assert_eq!(
         parse_controller_suffix(text, &declared),
-        Some((ControllerRef::TargetOpponent, text.len())),
+        Some((
+            ControllerScope::Player(ControllerRef::TargetOpponent),
+            text.len(),
+        )),
     );
 }
 
@@ -8058,6 +8069,7 @@ fn legacy_reader_admits(phrase: &nom_target::ControllerPhrase) -> bool {
         (ControllerSubject::Direct(controller), ControllerTense::Past) => {
             admits_past_direct_controller(controller)
         }
+        (ControllerSubject::NotYou, _) => true,
         (
             ControllerSubject::Anaphoric(
                 PlayerAnaphor::ThatPlayer | PlayerAnaphor::ThatOpponent | PlayerAnaphor::They,
@@ -8125,6 +8137,7 @@ fn interim_you_anaphor_seed(phrase: &nom_target::ControllerPhrase) -> Option<Con
         )
         | (
             ControllerSubject::Direct(_)
+            | ControllerSubject::NotYou
             | ControllerSubject::Anaphoric(
                 PlayerAnaphor::ItsController | PlayerAnaphor::ThatOpponent,
             ),
@@ -8153,6 +8166,7 @@ fn look_back_scoped_player_seed(phrase: &nom_target::ControllerPhrase) -> Option
         )
         | (
             ControllerSubject::Direct(_)
+            | ControllerSubject::NotYou
             | ControllerSubject::Anaphoric(
                 PlayerAnaphor::ItsController | PlayerAnaphor::ThatOpponent,
             ),
@@ -10782,7 +10796,7 @@ fn parse_ownership_or_controller_suffix(
         properties.push(FilterProp::Owned {
             controller: ControllerRef::You,
         });
-        properties.push(super::oracle_util::not_controlled_by());
+        properties.push(FilterProp::not_controlled_by_you());
         return own_ctrl_offset + (own_ctrl.len() - rest.len());
     }
     if tag::<_, _, OracleError<'_>>("you own")
@@ -10930,11 +10944,11 @@ fn parse_ownership_or_controller_suffix(
         return own_ctrl_offset + (own_ctrl.len() - rest.len());
     }
 
-    let (ctrl, ctrl_len) = bind_population_controller_suffix(text, ctx).unwrap_or((None, 0));
-    if ctrl.is_some() {
-        *controller = ctrl;
+    let (scope, scope_len) = bind_population_controller_suffix(text, ctx).unwrap_or((None, 0));
+    if let Some(scope) = scope {
+        scope.record(controller, properties);
     }
-    ctrl_len
+    scope_len
 }
 
 /// CR 109.4 + CR 608.2i: object-side bridge parsing "controlled by a player who
@@ -18049,7 +18063,7 @@ mod tests {
 
         assert_eq!(
             filter,
-            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent))
+            TargetFilter::Typed(TypedFilter::creature().not_controlled_by_you())
         );
         assert_eq!(rest, "");
         assert_eq!(ctx.target_chooser, Some(TargetFilter::Opponent));
@@ -20917,11 +20931,14 @@ mod tests {
 
     #[test]
     fn each_of_those_creatures_filters_the_tracked_set_by_controller() {
-        for (text, controller) in [
-            ("each of those creatures you control", ControllerRef::You),
+        for (text, expected) in [
+            (
+                "each of those creatures you control",
+                TypedFilter::creature().controller(ControllerRef::You),
+            ),
             (
                 "each of those creatures you don't control",
-                ControllerRef::Opponent,
+                TypedFilter::creature().not_controlled_by_you(),
             ),
         ] {
             let (filter, rest) = parse_target(text);
@@ -20933,11 +20950,7 @@ mod tests {
                     caused_by: None,
                 } => {
                     assert_eq!(id, TrackedSetId(0), "{text}");
-                    assert_eq!(
-                        *filter,
-                        TargetFilter::Typed(TypedFilter::creature().controller(controller)),
-                        "{text}"
-                    );
+                    assert_eq!(*filter, TargetFilter::Typed(expected), "{text}");
                 }
                 other => {
                     panic!("expected a controller-filtered tracked set for {text}, got {other:?}")
@@ -21125,7 +21138,6 @@ mod tests {
                 " if it fights",
             ),
             ("the creature an opponent controls", 1, ""),
-            ("the creature you don't control.", 1, "."),
         ] {
             assert_eq!(
                 parse_definite_parent_reference(input, &you_vs_opponent),
@@ -21133,6 +21145,14 @@ mod tests {
                 "{input}"
             );
         }
+        let you_vs_not_you = vec![
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            TargetFilter::Typed(TypedFilter::creature().not_controlled_by_you()),
+        ];
+        assert_eq!(
+            parse_definite_parent_reference("the creature you don't control.", &you_vs_not_you),
+            Some((TargetFilter::ParentTargetSlot { index: 1 }, "."))
+        );
         // A qualifier that names no declared slot never guesses one.
         let you_only = vec![you_vs_opponent[0].clone()];
         assert_eq!(
@@ -21191,7 +21211,10 @@ mod tests {
         assert_eq!(rest, "");
         assert_eq!(anaphor.noun, AnaphorNoun::Type(TypeFilter::Creature));
         assert_eq!(anaphor.zone_class, AnaphorZoneClass::BattlefieldPermanent);
-        assert_eq!(anaphor.controller, Some(ControllerRef::Opponent));
+        assert_eq!(
+            anaphor.controller,
+            Some(ControllerScope::Player(ControllerRef::Opponent))
+        );
     }
 
     #[test]
@@ -23602,9 +23625,9 @@ mod tests {
             .expect("defending player controls should resolve a controller scope");
         assert_eq!(
             ctrl,
-            ControllerRef::DefendingPlayer {
+            ControllerScope::Player(ControllerRef::DefendingPlayer {
                 reading: AttackRelationReading::Current
-            }
+            })
         );
         assert_eq!(len, "defending player controls".len());
 
@@ -23615,9 +23638,9 @@ mod tests {
             .expect("leading-space variant should resolve");
         assert_eq!(
             ctrl_ws,
-            ControllerRef::DefendingPlayer {
+            ControllerScope::Player(ControllerRef::DefendingPlayer {
                 reading: AttackRelationReading::Current
-            }
+            })
         );
         assert_eq!(len_ws, " defending player controls".len());
     }
@@ -23638,13 +23661,19 @@ mod tests {
         };
         let (ctrl, len) = parse_controller_suffix("its controller controls", &trigger_ctx)
             .expect("its controller controls should resolve a controller scope");
-        assert_eq!(ctrl, ControllerRef::TriggeringPlayer);
+        assert_eq!(
+            ctrl,
+            ControllerScope::Player(ControllerRef::TriggeringPlayer)
+        );
         assert_eq!(len, "its controller controls".len());
 
         // "their controller controls" is the same anaphor (plural pronoun).
         let (ctrl_their, _) =
             parse_controller_suffix("their controller controls", &trigger_ctx).unwrap();
-        assert_eq!(ctrl_their, ControllerRef::TriggeringPlayer);
+        assert_eq!(
+            ctrl_their,
+            ControllerScope::Player(ControllerRef::TriggeringPlayer)
+        );
 
         // No-subject context → ParentTargetController (compound-effect anaphor),
         // mirroring `resolve_pronoun_target`'s `None`/`SelfRef`/`Any` arm.
@@ -23652,7 +23681,10 @@ mod tests {
         let (ctrl_parent, len_parent) =
             parse_controller_suffix(" its controller controls", &default_ctx)
                 .expect("no-subject variant should resolve");
-        assert_eq!(ctrl_parent, ControllerRef::ParentTargetController);
+        assert_eq!(
+            ctrl_parent,
+            ControllerScope::Player(ControllerRef::ParentTargetController)
+        );
         assert_eq!(len_parent, " its controller controls".len());
 
         // SelfRef subject is a self-ETB context — no non-source triggering
@@ -23663,7 +23695,10 @@ mod tests {
         };
         let (ctrl_self, _) =
             parse_controller_suffix("its controller controls", &selfref_ctx).unwrap();
-        assert_eq!(ctrl_self, ControllerRef::ParentTargetController);
+        assert_eq!(
+            ctrl_self,
+            ControllerScope::Player(ControllerRef::ParentTargetController)
+        );
     }
 
     /// The legacy reader's anaphor defaults are named seeds keyed on tense, and
@@ -23683,13 +23718,16 @@ mod tests {
         ] {
             assert_eq!(
                 parse_controller_suffix(text, &default_ctx),
-                Some((unscoped, text.len())),
+                Some((ControllerScope::Player(unscoped), text.len())),
                 "{text:?} without an antecedent"
             );
             // The binder wins over the seed.
             assert_eq!(
                 parse_controller_suffix(text, &scoped_ctx),
-                Some((ControllerRef::TargetPlayer, text.len())),
+                Some((
+                    ControllerScope::Player(ControllerRef::TargetPlayer),
+                    text.len()
+                )),
                 "{text:?} with an antecedent"
             );
         }
@@ -23703,7 +23741,7 @@ mod tests {
         ] {
             assert_eq!(
                 parse_controller_suffix(text, &default_ctx),
-                Some((expected, text.len())),
+                Some((ControllerScope::Player(expected), text.len())),
                 "{text:?}"
             );
         }

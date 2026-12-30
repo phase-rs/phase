@@ -10764,10 +10764,7 @@ fn try_parse_put_counter_choice(
         || nom_primitives::scan_contains(target_tp.lower.trim(), "target");
     let recipient_is_described_controller_scoped = matches!(
         &shared_target,
-        TargetFilter::Typed(TypedFilter {
-            controller: Some(_),
-            ..
-        })
+        TargetFilter::Typed(typed) if typed.has_controller_clause()
     );
     let suppress_lift = !recipient_is_targeted && recipient_is_described_controller_scoped;
 
@@ -12925,7 +12922,7 @@ fn parse_choose_object_selection_filter(
     let TargetFilter::Typed(ref tf) = filter else {
         return None;
     };
-    if tf.controller.is_some() || tf.type_filters.is_empty() {
+    if tf.has_controller_clause() || tf.type_filters.is_empty() {
         return None;
     }
     // `Effect::ChooseObjectsIntoTrackedSet` scans the BATTLEFIELD, so reject
@@ -33554,9 +33551,9 @@ fn rebind_anaphoric_generic_effect_subject_to_parent(lower: &str, def: &mut Abil
 /// target, or a player) structurally distinct from the anaphoric "It" subject an earlier
 /// clause established — it declares its own recipient, not the boosted/
 /// counter'd object. Three shapes witness this: (1) "creature an opponent
-/// controls" / "creature you don't control" (canonicalize to
-/// `ControllerRef::Opponent`) — a different player's permanent can never be
-/// the subject's own controller's chosen object; (2) "each other creature" /
+/// controls" / "creature you don't control" (`TypedFilter::excludes_your_objects`)
+/// — a different player's permanent can never be the subject's own controller's
+/// chosen object; (2) "each other creature" /
 /// "all other creatures" (`FilterProp::Another`) — CR 115.10a: an "other"/
 /// "another" exclusion excludes the referenced object *by definition*, so a
 /// board-sweep recipient (Chandra's Ignition class: "target creature you
@@ -33585,8 +33582,7 @@ fn target_filter_is_distinct_recipient(filter: &TargetFilter) -> bool {
     }
     match filter {
         TargetFilter::Typed(tf) => {
-            tf.controller == Some(ControllerRef::Opponent)
-                || tf.properties.contains(&FilterProp::Another)
+            tf.excludes_your_objects() || tf.properties.contains(&FilterProp::Another)
         }
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
             filters.iter().any(target_filter_is_distinct_recipient)
@@ -35024,19 +35020,17 @@ fn chain_declared_object_target(clauses: &[ClauseIr]) -> Option<&TargetFilter> {
 }
 
 /// CR 608.2c + CR 109.4: an earlier object target described by its controller
-/// as an indefinite player ("target creature an opponent controls") introduces
-/// that player, so a later "that player" / "they" names the target's controller
-/// (Craterous Stomp: "… target creature an opponent controls. Each other
-/// creature that player controls …").
+/// as an indefinite player ("target creature an opponent controls", "target
+/// artifact you don't control") introduces that player, so a later "that player"
+/// / "they" names the target's controller (Craterous Stomp: "… target creature
+/// an opponent controls. Each other creature that player controls …").
 fn declared_object_target_controller_antecedent(clauses: &[ClauseIr]) -> Option<ControllerRef> {
-    let TargetFilter::Typed(TypedFilter {
-        controller: Some(ControllerRef::Opponent),
-        ..
-    }) = chain_declared_object_target(clauses)?
-    else {
+    let TargetFilter::Typed(target) = chain_declared_object_target(clauses)? else {
         return None;
     };
-    Some(ControllerRef::ParentTargetController)
+    target
+        .excludes_your_objects()
+        .then_some(ControllerRef::ParentTargetController)
 }
 
 /// CR 608.2c + CR 118.12a + CR 109.4: the payer an earlier `unless_pay` clause
@@ -40473,7 +40467,7 @@ fn rewrite_filter_controller(filter: &mut TargetFilter, from: &ControllerRef, to
 /// "creature you control" clause is never silently rewritten.
 pub(super) fn attach_controller_if_absent(filter: &mut TargetFilter, ctrl: ControllerRef) {
     match filter {
-        TargetFilter::Typed(tf) if tf.controller.is_none() => {
+        TargetFilter::Typed(tf) if !tf.has_controller_clause() => {
             tf.controller = Some(ctrl);
         }
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
@@ -47115,11 +47109,10 @@ fn is_choose_as_targeting(rest: &str) -> bool {
         // Must reference controller to be targeting-like.
         // "they control" covers "target opponent chooses a creature they control"
         // where "they" refers to the targeted player (CR 608.2d).
-        // CR 109.4 + CR 102.2: the NEGATED controller form "a creature you
-        // don't control" is equally a controller-scoped selection — only this
-        // exact phrase is admitted, because `nom_target::parse_controller_phrase`
-        // (`oracle_nom/target.rs`) maps `"you don't control"` →
-        // `ControllerRef::Opponent` and nothing else. Broader negated forms
+        // CR 109.4: the NEGATED controller form "a creature you don't control" is
+        // equally a controller-scoped selection — only this exact phrase is
+        // admitted, because `nom_target::parse_controller_phrase`
+        // (`oracle_nom/target.rs`) reads no other negated form. Broader ones
         // ("they don't control", "an opponent doesn't control") are NOT
         // consumed by `parse_target`, so admitting them here would route the
         // choice as targeting-like while silently dropping the controller

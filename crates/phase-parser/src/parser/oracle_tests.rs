@@ -5464,7 +5464,7 @@ fn cavernous_maw_still_a_cave_land_clause_has_no_unimplemented() {
 /// lumbering_laundry_reveals_opponent_face_down_until_end_of_turn`.
 #[test]
 fn lumbering_laundry_look_at_face_down_until_eot_parses() {
-    use crate::types::ability::{ContinuousModification, ControllerRef, Duration, FilterProp};
+    use crate::types::ability::{ContinuousModification, Duration, FilterProp};
     use crate::types::statics::StaticMode;
 
     let parsed = parse_oracle_text(
@@ -5528,10 +5528,9 @@ fn lumbering_laundry_look_at_face_down_until_eot_parses() {
                     .any(|p| matches!(p, FilterProp::FaceDown)),
                 "affected filter must carry FaceDown, got {t:?}"
             );
-            assert_eq!(
-                t.controller,
-                Some(ControllerRef::Opponent),
-                "'you don't control' must scope to Opponent"
+            assert!(
+                t.properties.contains(&FilterProp::not_controlled_by_you()),
+                "affected filter must carry \"you don't control\", got {t:?}"
             );
         }
         other => panic!("expected Typed affected filter, got {other:?}"),

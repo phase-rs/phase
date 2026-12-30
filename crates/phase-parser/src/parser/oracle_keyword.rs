@@ -691,7 +691,7 @@ use super::oracle_nom::enchant::{parse_enchant_controller_suffix, parse_enchant_
 /// can legally target any permanent matching any listed type. Single-type
 /// lines are left to the legacy `parse_enchant_target` path — this helper only
 /// claims the multi-type union the generic path cannot represent. An optional
-/// trailing controller clause ("you control" / "an opponent controls") applies
+/// trailing controller clause ("you control" / "you don't control") applies
 /// uniformly to every leg.
 fn try_parse_multi_type_enchant(line: &str) -> Option<Keyword> {
     let lower = line.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -717,7 +717,7 @@ fn try_parse_multi_type_enchant(line: &str) -> Option<Keyword> {
         .into_iter()
         .map(|mut leg| {
             if let Some(ref c) = controller {
-                leg = leg.controller(c.clone());
+                leg = c.clone().restrict(leg);
             }
             TargetFilter::Typed(leg)
         })

@@ -1022,10 +1022,14 @@ fn filter_prop_characteristic_reads_at(
         // ---- Undeterminable: conservatively every kind. ----
         // CR 109.4: an arbitrary player predicate over the object's controller
         // can read anything about the boards those players control.
-        FilterProp::ControllerMatches { .. }
+        prop @ FilterProp::ControllerMatches { .. } if !prop.is_controlled_by_you() => {
+            CharacteristicKinds::ALL
+        }
+        // CR 109.5: "you (don't) control" reads only the object's controller.
+        FilterProp::ControllerMatches { .. } => CharacteristicKinds::CONTROLLER,
         // CR 115.1 + CR 707.10: evaluates the triggering spell's OWN target
         // filter, which is not reachable from this AST node.
-        | FilterProp::CouldBeTargetedByTriggeringSpell
+        FilterProp::CouldBeTargetedByTriggeringSpell
         // CR 701.15b: Printed sources and their affected filters can read
         // controller, type, abilities, or other layered characteristics.
         | FilterProp::Goaded => CharacteristicKinds::ALL,
@@ -5698,6 +5702,9 @@ fn matches_stack_entry_filter(
                 ),
                 FilterProp::InZone { zone } => *zone == Zone::Stack,
                 FilterProp::InAnyZone { zones } => zones.contains(&Zone::Stack),
+                prop if prop.is_not_controlled_by_you() => {
+                    ctx.source_controller.is_some_and(|you| you != controller)
+                }
                 _ => {
                     state.objects.contains_key(&stack_obj_id)
                         && matches_target_filter(state, stack_obj_id, filter, ctx)
@@ -5858,7 +5865,8 @@ pub enum FaceControllerScope {
     /// The controller is genuinely unknown: any controller-scoped filter fails.
     Reject,
     /// The face is known to be the querying player's own card, so
-    /// `ControllerRef::You` is satisfied and `ControllerRef::Opponent` is not.
+    /// `ControllerRef::You` is satisfied and `ControllerRef::Opponent` is not, nor is
+    /// [`FilterProp::not_controlled_by_you`].
     /// Any other `ControllerRef` remains unanswerable and fails.
     AssumeOwn,
 }
@@ -6017,7 +6025,7 @@ pub(crate) fn object_face_state(
                 typed
                     .properties
                     .iter()
-                    .map(|property| object_prop_state(face, status, property)),
+                    .map(|property| object_prop_state(face, status, property, scope)),
             );
             kleene_and(terms)
         }
@@ -6043,21 +6051,26 @@ pub(crate) fn object_face_state(
     }
 }
 
-/// One `FilterProp` against an object's face, when known, and its token status.
+/// One `FilterProp` against an object's face, when known, its token status and its
+/// controller per `scope`.
 fn object_prop_state(
     face: Option<&CardFace>,
     status: ObjectStatus,
     prop: &FilterProp,
+    scope: FaceControllerScope,
 ) -> Option<bool> {
     match prop {
+        prop if prop.is_controlled_by_you() => {
+            controller_ref_face_state(Some(&ControllerRef::You), scope)
+        }
         // CR 111.1 + CR 108.2: a token is not represented by a card.
         FilterProp::Token => Some(status == ObjectStatus::Token),
         FilterProp::NonToken | FilterProp::RepresentedByCard => Some(status == ObjectStatus::Card),
-        FilterProp::Not { prop } => object_prop_state(face, status, prop).map(|m| !m),
+        FilterProp::Not { prop } => object_prop_state(face, status, prop, scope).map(|m| !m),
         FilterProp::AnyOf { props } => kleene_or(
             props
                 .iter()
-                .map(|inner| object_prop_state(face, status, inner)),
+                .map(|inner| object_prop_state(face, status, inner, scope)),
         ),
         _ => face.and_then(|face| context_free_prop_matches_face(face, prop)),
     }
@@ -9527,6 +9540,13 @@ fn filter_inner_for_object(
                         owned_axis_admits(state, &source_ctx, controller, owner)
                     })
                 }
+                // CR 608.2h + CR 800.4: judged like the controller check above.
+                p if p.is_not_controlled_by_you() => {
+                    let holder = effective_controller(state, obj, object_id, controller_lookup);
+                    zone_axis_admits(state, licensed, holder, |seat| {
+                        source_controller != Some(seat) && super::players::is_alive(state, seat)
+                    })
+                }
                 _ => matches_filter_prop(p, state, obj, object_id, held, &source_ctx),
             })
         }
@@ -11366,6 +11386,9 @@ fn spell_object_matches_filter_inner_unchecked(
             type_filters.iter().all(|type_filter| {
                 spell_record_matches_type_filter(record, type_filter, all_creature_types)
             }) && properties.iter().all(|prop| {
+                if prop.is_not_controlled_by_you() {
+                    return caster != source_controller;
+                }
                 spell_object_matches_property(
                     record,
                     zone,
@@ -12075,6 +12098,9 @@ fn spell_record_matches_property(
         // SpellCastRecord does not retain the copy/representation bit. Fail
         // closed rather than treating every cast spell as card-represented.
         FilterProp::RepresentedByCard => false,
+        // A record does not name its caster, so, like `ControllerRef::You` above, this
+        // assumes your own history.
+        prop if prop.is_controlled_by_you() => true,
         // CR 601.2a + CR 400.11: a spell cast from a zone carries that
         // origin in its cast-time snapshot; an outside-the-game cast has no
         // zone and therefore cannot satisfy this predicate.
@@ -15056,6 +15082,11 @@ fn zone_change_record_matches_property(
         // Zone-change records do not currently snapshot copy identity. Fail
         // closed; live layer filters use the object path above.
         FilterProp::RepresentedByCard => false,
+        // CR 603.10a + CR 109.5: the snapshot holds the controller, so "a creature
+        // you don't control dies" is answered from it.
+        prop if prop.is_controlled_by_you() => {
+            source.controller == Some(record.arrival.controller)
+        }
         // CR 305.1 + CR 601.2a: zone-change snapshots carry cast/play provenance
         // when the object was cast or played — not mere zone moves (reanimate).
         FilterProp::CastThisTurn { .. } => false,
@@ -15612,6 +15643,7 @@ fn zone_change_record_matches_property(
         | FilterProp::ControllerChoseLabel { .. }
         // CR 608.2c + CR 608.2i: the controller's look-back player predicate is a
         // live turn-history read; a zone-change snapshot does not carry it. Fail closed.
+        // "You (don't) control" is answered by its own arm above.
         | FilterProp::ControllerMatches { .. }
         // CR 608.2c: Tracked-set membership is a live resolution-chain selection
         // over battlefield objects; a zone-change snapshot is not consulted for
@@ -32766,6 +32798,16 @@ mod tests {
             "own-face knowledge makes the opponent scope definitely false, so \
              its negation is a definite match"
         );
+    }
+
+    #[test]
+    fn you_dont_control_under_assume_own_is_definitely_false_not_unknown() {
+        let theirs = TargetFilter::Typed(
+            TypedFilter::new(crate::types::ability::TypeFilter::Instant).not_controlled_by_you(),
+        );
+        let state = |scope| target_filter_face_state(&tri_state_face(), &theirs, scope);
+        assert_eq!(state(FaceControllerScope::AssumeOwn), Some(false));
+        assert_eq!(state(FaceControllerScope::Reject), None);
     }
 
     #[test]

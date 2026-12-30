@@ -32,8 +32,7 @@ use std::collections::BTreeMap;
 use engine::game::DeckEntry;
 use engine::parser::oracle_util::canonicalize_subtype_name;
 use engine::types::ability::{
-    ContinuousModification, ControllerRef, Effect, StaticDefinition, TargetFilter, TypeFilter,
-    TypedFilter,
+    ContinuousModification, Effect, StaticDefinition, TargetFilter, TypeFilter, TypedFilter,
 };
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
@@ -387,7 +386,7 @@ fn filter_references_tribe_you_control(filter: &TargetFilter, tribe: &str) -> bo
 
 fn typed_filter_references_tribe_you_control(typed: &TypedFilter, tribe: &str) -> bool {
     // Reject opponent-scoped filters.
-    if matches!(typed.controller, Some(ControllerRef::Opponent)) {
+    if typed.excludes_your_objects() {
         return false;
     }
     typed
@@ -679,22 +678,25 @@ mod tests {
 
     #[test]
     fn opponent_scope_lord_ignored() {
-        let mut face = creature_face("Anti-Lord", vec!["Elf"]);
-        face.static_abilities.push(
-            StaticDefinition::new(StaticMode::Continuous)
-                .affected(TargetFilter::Typed(
-                    TypedFilter::new(TypeFilter::Subtype("Elf".to_string()))
-                        .controller(ControllerRef::Opponent),
-                ))
-                .modifications(vec![ContinuousModification::AddPower { value: 1 }]),
-        );
+        let elves = TypedFilter::new(TypeFilter::Subtype("Elf".to_string()));
+        for theirs in [
+            elves.clone().controller(ControllerRef::Opponent),
+            elves.not_controlled_by_you(),
+        ] {
+            let mut face = creature_face("Anti-Lord", vec!["Elf"]);
+            face.static_abilities.push(
+                StaticDefinition::new(StaticMode::Continuous)
+                    .affected(TargetFilter::Typed(theirs))
+                    .modifications(vec![ContinuousModification::AddPower { value: 1 }]),
+            );
 
-        let plain_elf = creature_face("Plain Elf", vec!["Elf"]);
-        let deck = vec![entry(face, 4), entry(plain_elf, 4)];
+            let plain_elf = creature_face("Plain Elf", vec!["Elf"]);
+            let deck = vec![entry(face, 4), entry(plain_elf, 4)];
 
-        let feature = detect(&deck);
-        let elf = feature.tribes.iter().find(|t| t.subtype == "Elf").unwrap();
-        assert_eq!(elf.lord_count, 0, "opponent-scoped lord must be ignored");
+            let feature = detect(&deck);
+            let elf = feature.tribes.iter().find(|t| t.subtype == "Elf").unwrap();
+            assert_eq!(elf.lord_count, 0, "opponent-scoped lord must be ignored");
+        }
     }
 
     #[test]

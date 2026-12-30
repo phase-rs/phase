@@ -17,7 +17,8 @@ use super::primitives::{parse_color, parse_number, scan_preceded};
 use crate::parser::oracle_util::GRANTING_SELF_PLACEHOLDER;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    Comparator, ControllerRef, FilterProp, StackAbilityKind, TargetFilter, TypeFilter, TypedFilter,
+    Comparator, ControllerRef, ControllerScope, FilterProp, StackAbilityKind, TargetFilter,
+    TypeFilter, TypedFilter,
 };
 use crate::types::card_type::Supertype;
 use crate::types::mana::ManaColor;
@@ -73,9 +74,9 @@ pub fn parse_type_phrase(input: &str) -> OracleResult<'_, TargetFilter> {
     let (rest, types) = parse_type_list(rest)?;
 
     // Optional controller suffix
-    let (rest, controller) = opt(preceded(space1, parse_controller_suffix)).parse(rest)?;
+    let (rest, scope) = opt(preceded(space1, parse_controller_suffix)).parse(rest)?;
 
-    let mut filter = build_type_filter(types, color_opt, supertype_opt, controller);
+    let mut filter = build_type_filter(types, color_opt, supertype_opt, scope);
 
     if let Some(prop) = color_quality_opt {
         if let TargetFilter::Typed(ref mut tf) = filter {
@@ -222,24 +223,25 @@ pub(crate) enum PlayerAnaphor {
     ItsController,
 }
 
-/// Who a controller phrase names: a player the phrase itself identifies, or an
-/// anaphor that must be bound against the parse context.
+/// Who a controller phrase names: a player the phrase itself identifies, an
+/// anaphor that must be bound against the parse context, or everyone but you.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ControllerSubject {
     Direct(ControllerRef),
     Anaphoric(PlayerAnaphor),
+    /// "you don't control". CR 102.3: a teammate is neither you nor an
+    /// opponent, so no `ControllerRef` names this group.
+    NotYou,
 }
 
 /// The clause shape the grammar matched: the subject's grammatical number for
-/// an active clause, else the negated or passive construction. Several phrases
-/// share one `ControllerRef` ("an opponent controls", "your opponents control"
-/// and "you don't control" are all `Opponent`), so a projection that admits
-/// only some of them keys on this.
+/// an active clause, else the passive construction. "an opponent controls" and
+/// "your opponents control" are both `Opponent`, so a projection that admits
+/// only one of them keys on this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ControllerForm {
     Singular,
     Plural,
-    Negated,
     Passive,
 }
 
@@ -387,17 +389,7 @@ fn plural_controller_subject(input: &str) -> OracleResult<'_, ControllerSubject>
 pub(crate) fn parse_controller_phrase(input: &str) -> OracleResult<'_, ControllerPhrase> {
     terminated(
         alt((
-            // "you don't control": every player other than you. `Opponent` is
-            // evaluated as "not the source's controller" (game/filter.rs), which
-            // covers it outside team play.
-            value(
-                ControllerPhrase {
-                    subject: ControllerSubject::Direct(ControllerRef::Opponent),
-                    form: ControllerForm::Negated,
-                    tense: ControllerTense::Present,
-                },
-                tag("you don't control"),
-            ),
+            value(ControllerPhrase::YOU_DONT_CONTROL, tag("you don't control")),
             map(
                 preceded(tag("controlled by "), demonstrative_controller_subject),
                 |subject| ControllerPhrase {
@@ -432,6 +424,12 @@ impl ControllerPhrase {
     /// "you control".
     pub(crate) const YOU_CONTROL: Self = Self {
         subject: ControllerSubject::Direct(ControllerRef::You),
+        form: ControllerForm::Plural,
+        tense: ControllerTense::Present,
+    };
+    /// "you don't control".
+    pub(crate) const YOU_DONT_CONTROL: Self = Self {
+        subject: ControllerSubject::NotYou,
         form: ControllerForm::Plural,
         tense: ControllerTense::Present,
     };
@@ -499,13 +497,17 @@ pub(crate) fn controller_phrase_among_mixed_case<'a>(
 ///
 /// Anaphors are declined: they need the parse context to bind, which this
 /// context-free combinator does not have.
-pub fn parse_controller_suffix(input: &str) -> OracleResult<'_, ControllerRef> {
+pub fn parse_controller_suffix(input: &str) -> OracleResult<'_, ControllerScope> {
     map_opt(parse_controller_phrase, |phrase| match phrase {
         ControllerPhrase {
             subject: ControllerSubject::Direct(controller),
             tense: ControllerTense::Present,
             ..
-        } => admits_suffix_controller(&controller).then_some(controller),
+        } => admits_suffix_controller(&controller).then_some(ControllerScope::Player(controller)),
+        ControllerPhrase {
+            subject: ControllerSubject::NotYou,
+            ..
+        } => Some(ControllerScope::NotYou),
         ControllerPhrase {
             subject: ControllerSubject::Direct(_),
             tense: ControllerTense::Past,
@@ -1027,20 +1029,20 @@ pub fn parse_the_player_recipient(input: &str) -> OracleResult<'_, TargetFilter>
 /// [only] …" clause is consumed and conjoined onto every leg.
 pub fn parse_stack_object_target(input: &str) -> OracleResult<'_, TargetFilter> {
     let (rest, mut legs) = parse_stack_object_legs(input)?;
-    let (rest, controller) = opt(preceded(tag(" "), parse_controller_suffix)).parse(rest)?;
+    let (rest, scope) = opt(preceded(tag(" "), parse_controller_suffix)).parse(rest)?;
     let (rest, properties) =
         match crate::parser::oracle_target::parse_that_clause_suffix(rest, None) {
             Some((properties, consumed)) => (&rest[consumed..], properties),
             None => (rest, Vec::new()),
         };
-    if controller.is_some() || !properties.is_empty() {
+    if scope.is_some() || !properties.is_empty() {
         // CR 115.1 + CR 115.9b + CR 113.8 / CR 405.4: a trailing controller phrase and/or
         // "that targets …" clause restricts every leg; each leg stays a top-level
         // `Or` branch because legal-target enumeration dispatches per branch.
-        let qualifier = TargetFilter::Typed(TypedFilter {
-            type_filters: Vec::new(),
-            controller,
-            properties,
+        let qualifier = TypedFilter::default().properties(properties);
+        let qualifier = TargetFilter::Typed(match scope {
+            Some(scope) => scope.restrict(qualifier),
+            None => qualifier,
         });
         legs = legs
             .into_iter()
@@ -1414,7 +1416,7 @@ fn build_type_filter(
     types: Vec<TypeFilter>,
     color: Option<ManaColor>,
     supertype: Option<Supertype>,
-    controller: Option<ControllerRef>,
+    scope: Option<ControllerScope>,
 ) -> TargetFilter {
     let type_filters: Vec<TypeFilter> = if types.len() == 1 {
         types
@@ -1430,10 +1432,14 @@ fn build_type_filter(
         properties.push(FilterProp::HasSupertype { value: st });
     }
 
-    TargetFilter::Typed(TypedFilter {
+    let typed = TypedFilter {
         type_filters,
-        controller,
+        controller: None,
         properties,
+    };
+    TargetFilter::Typed(match scope {
+        Some(scope) => scope.restrict(typed),
+        None => typed,
     })
 }
 
@@ -1826,15 +1832,15 @@ mod tests {
     #[test]
     fn test_parse_controller_suffix() {
         let (rest, c) = parse_controller_suffix("you control stuff").unwrap();
-        assert_eq!(c, ControllerRef::You);
+        assert_eq!(c, ControllerScope::Player(ControllerRef::You));
         assert_eq!(rest, " stuff");
 
         let (rest2, c2) = parse_controller_suffix("an opponent controls").unwrap();
-        assert_eq!(c2, ControllerRef::Opponent);
+        assert_eq!(c2, ControllerScope::Player(ControllerRef::Opponent));
         assert_eq!(rest2, "");
 
         let (rest3, c3) = parse_controller_suffix("each opponent controls").unwrap();
-        assert_eq!(c3, ControllerRef::Opponent);
+        assert_eq!(c3, ControllerScope::Player(ControllerRef::Opponent));
         assert_eq!(rest3, "");
     }
 
@@ -1848,14 +1854,13 @@ mod tests {
     fn parse_controller_suffix_is_the_direct_present_projection() {
         // Positive guard: the projection is reached and keeps the remainder.
         let (rest, c) = parse_controller_suffix("you control stuff").unwrap();
-        assert_eq!(c, ControllerRef::You);
+        assert_eq!(c, ControllerScope::Player(ControllerRef::You));
         assert_eq!(rest, " stuff");
 
         // CR 608.2i: a past-tense look-back is not a present-tense "you control".
         assert!(parse_controller_suffix("you controlled").is_err());
 
         for (text, expected, expected_rest) in [
-            ("you don't control", ControllerRef::Opponent, ""),
             (
                 "defending player controls",
                 ControllerRef::DefendingPlayer {
@@ -1898,9 +1903,14 @@ mod tests {
         ] {
             let (rest, c) = parse_controller_suffix(text)
                 .unwrap_or_else(|e| panic!("{text:?} should project: {e:?}"));
-            assert_eq!(c, expected, "{text:?}");
+            assert_eq!(c, ControllerScope::Player(expected), "{text:?}");
             assert_eq!(rest, expected_rest, "{text:?}");
         }
+
+        // CR 102.3: a teammate is not an opponent, so the negated phrase is its own scope.
+        let (rest, c) = parse_controller_suffix("you don't control").unwrap();
+        assert_eq!(c, ControllerScope::NotYou);
+        assert_eq!(rest, "");
 
         for declined in [
             "that player controls",
@@ -1916,7 +1926,7 @@ mod tests {
 
     #[test]
     fn controller_phrase_table() {
-        use ControllerForm::{Negated, Passive, Plural, Singular};
+        use ControllerForm::{Passive, Plural, Singular};
         use ControllerTense::{Past, Present};
         let direct = |c: ControllerRef, form, tense| ControllerPhrase {
             subject: ControllerSubject::Direct(c),
@@ -1930,10 +1940,7 @@ mod tests {
         };
         let rows = [
             ("you control", direct(ControllerRef::You, Plural, Present)),
-            (
-                "you don't control",
-                direct(ControllerRef::Opponent, Negated, Present),
-            ),
+            ("you don't control", ControllerPhrase::YOU_DONT_CONTROL),
             (
                 "your opponents control",
                 direct(ControllerRef::Opponent, Plural, Present),
@@ -2737,11 +2744,7 @@ mod tests {
                 TargetFilter::And {
                     filters: vec![
                         stack_ability_leg(),
-                        TargetFilter::Typed(TypedFilter {
-                            type_filters: vec![],
-                            controller: Some(ControllerRef::Opponent),
-                            properties: vec![],
-                        }),
+                        TargetFilter::Typed(TypedFilter::default().not_controlled_by_you()),
                     ],
                 },
             ),

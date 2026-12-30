@@ -849,8 +849,8 @@ fn node_can_reach_ai(
         effect => effect.target_filter(),
     };
     // CR 608.2c: "that player" names the controller of the target an earlier instruction chose.
-    // CR 608.2b: a target an opponent must control is illegal under the AI's control, so that
-    // player can't be the AI.
+    // CR 608.2b: a target that can't be one of the AI's own objects is illegal under its
+    // control, so that player can't be the AI.
     if slot == Some(&TargetFilter::ParentTargetController)
         && filter_is_opponent_scoped(parent_slot(chain, node))
     {

@@ -137,7 +137,7 @@ As you audit cards, group issues by the **underlying parser gap** — the root c
 
 A "pattern" is a class of Oracle text that the parser handles incorrectly in the same way. For example:
 - "X and Y" conjunction in a single clause → only X is parsed, Y is dropped (affects Blood Artist, Cauldron Familiar, Guide of Souls, etc.)
-- "you don't control" controller filter → controller field is null instead of Opponent (affects Celestial Regulator, Devoted Grafkeeper, etc.)
+- "you don't control" controller filter → no `Not(ControllerMatches(Controller))` property on the filter (affects Celestial Regulator, Devoted Grafkeeper, etc.)
 
 **If a card has a truly unique one-off issue** (not a systemic pattern), record it as its own pattern with one example.
 

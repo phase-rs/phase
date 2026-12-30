@@ -1,0 +1,402 @@
+//! "You don't control" takes in everything another player controls, a teammate's
+//! objects included. CR 102.3: in a team game a teammate is not an opponent, so
+//! "an opponent controls" is the narrower phrase.
+//!
+//! Two-Headed Giant seating: P0 + P1 against P2 + P3 (CR 810.1). Each card is
+//! built from its printed Oracle text; the other creatures are textless, with
+//! chosen power and toughness, so damage shows who was hit.
+
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaColor;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
+
+const WARBRIAR_BLESSING: &str = "Enchant creature you control\nWhen this Aura enters, enchanted creature fights up to one target creature you don't control. (Each deals damage equal to its power to the other.)\nEnchanted creature gets +0/+2.";
+const SMELL_FEAR: &str = "Proliferate. (Choose any number of permanents and/or players, then give each another counter of each kind already there.)\nTarget creature you control fights up to one target creature you don't control.";
+const THORN_MAMMOTH: &str = "Trample\nWhenever this creature or another creature you control enters, this creature fights up to one target creature you don't control.";
+const STUMP_STOMP: &str = "Target creature you control deals damage equal to its power to target creature or planeswalker you don't control.";
+const AGGRESSIVE_INSTINCT: &str = "Target creature you control deals damage equal to its power to target creature you don't control.";
+const TITANIC_BRAWL: &str = "This spell costs {1} less to cast if it targets a creature you control with a +1/+1 counter on it.\nTarget creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)";
+const JOUST: &str = "Choose target creature you control and target creature you don't control. The creature you control gets +2/+1 until end of turn if it's a Knight. Then those creatures fight each other. (Each deals damage equal to its power to the other.)";
+const SYLVAN_SMITE: &str = "Put a +1/+1 counter on target creature you control if you weren't the starting player. Then that creature deals damage equal to its power to target creature you don't control.";
+const PEEL_FROM_REALITY: &str = "Return target creature you control and target creature you don't control to their owners' hands.";
+const AETHER_TRADEWINDS: &str = "Return target permanent you control and target permanent you don't control to their owners' hands.";
+const BOOM: &str = "Destroy target land you control and target land you don't control.";
+const ROCKY_REBUKE: &str = "Target creature you control deals damage equal to its power to target creature an opponent controls.";
+const PLAGUE_WIND: &str = "Destroy all creatures you don't control. They can't be regenerated.";
+const GRAVE_BETRAYAL: &str = "Whenever a creature you don't control dies, return it to the battlefield under your control with an additional +1/+1 counter on it at the beginning of the next end step. That creature is a black Zombie in addition to its other colors and types.";
+const COUNTERFLUX: &str = "This spell can't be countered.\nCounter target spell you don't control.\nOverload {1}{U}{U}{R} (You may cast this spell for its overload cost. If you do, change \"target\" in its text to \"each.\")";
+const ENERGY_FIELD: &str = "Prevent all damage that would be dealt to you by sources you don't control.\nWhen a card is put into your graveyard from anywhere, sacrifice this enchantment.";
+const CAPTURED_BY_THE_CONSULATE: &str = "Enchant creature you don't control\nEnchanted creature can't attack.\nWhenever an opponent casts a spell, if it has a single target, change the target to enchanted creature if able.";
+const SEATOWER_IMPRISONMENT: &str = "Enchant creature or planeswalker you don't control\nWhen this Aura enters, conjure a card named Soldiers of the Watch onto the battlefield.\nEnchanted permanent can't attack or block, and its activated abilities can't be activated.";
+const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+const MURDER: &str = "Destroy target creature.";
+
+/// A 2/9 creature for P0 and a 3/9 for everyone else, P0 to act in their main phase.
+struct Table {
+    sc: GameScenario,
+    mine: ObjectId,
+    teammates: ObjectId,
+    theirs: [ObjectId; 2],
+}
+
+fn table() -> Table {
+    let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 12141);
+    sc.at_phase(Phase::PreCombatMain);
+    let [mine, teammates, p2s, p3s] = [(P0, 2), (P1, 3), (P2, 3), (P3, 3)]
+        .map(|(player, power)| sc.add_vanilla(player, power, 9));
+    Table {
+        sc,
+        mine,
+        teammates,
+        theirs: [p2s, p3s],
+    }
+}
+
+fn aura_in_hand(sc: &mut GameScenario, name: &str, oracle: &str) -> ObjectId {
+    sc.add_spell_to_hand(P0, name, false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["enchant"], oracle)
+        .id()
+}
+
+fn cast(runner: &mut GameRunner, spell: ObjectId) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the spell is cast");
+}
+
+/// The legal objects for the target slot now being filled.
+fn offered(runner: &GameRunner) -> Vec<ObjectId> {
+    let (WaitingFor::TargetSelection { selection, .. }
+    | WaitingFor::TriggerTargetSelection { selection, .. }) = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a target prompt, got {}",
+            runner.waiting_for_kind()
+        );
+    };
+    let mut ids: Vec<ObjectId> = selection
+        .current_legal_targets
+        .iter()
+        .map(|target| match target {
+            TargetRef::Object(id) => *id,
+            other => panic!("only objects are legal here, got {other:?}"),
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn sorted(mut ids: Vec<ObjectId>) -> Vec<ObjectId> {
+    ids.sort();
+    ids
+}
+
+fn choose(runner: &mut GameRunner, target: ObjectId) {
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("the target is legal");
+}
+
+/// A lone legal target is chosen without a prompt.
+fn choose_if_asked(runner: &mut GameRunner, only: ObjectId) {
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        assert_eq!(offered(runner), vec![only]);
+        choose(runner, only);
+    }
+}
+
+/// Pass for the holding team until the stack is empty or a target is asked for.
+fn settle(runner: &mut GameRunner) {
+    for _ in 0..64 {
+        match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                return;
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    panic!("the stack did not settle");
+}
+
+fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner.state().objects[&id].damage_marked(Reader::Outside)
+}
+
+/// The second target may be a teammate's creature, never your own, and the fight
+/// or damage reaches it.
+#[test]
+fn fight_and_bite_spells_reach_a_teammates_creature() {
+    for (name, oracle, fights) in [
+        ("Smell Fear", SMELL_FEAR, true),
+        ("Stump Stomp", STUMP_STOMP, false),
+        ("Aggressive Instinct", AGGRESSIVE_INSTINCT, false),
+        ("Titanic Brawl", TITANIC_BRAWL, true),
+        ("Joust", JOUST, true),
+        // P0 is the starting player, so there is no counter and the power stays 2.
+        ("Sylvan Smite", SYLVAN_SMITE, false),
+    ] {
+        let mut t = table();
+        let spell =
+            t.sc.add_spell_to_hand_from_oracle(P0, name, false, oracle)
+                .id();
+        let mut runner = t.sc.build();
+        cast(&mut runner, spell);
+        assert_eq!(offered(&runner), vec![t.mine], "{name}: your creature");
+        choose(&mut runner, t.mine);
+        assert_eq!(
+            offered(&runner),
+            sorted(vec![t.teammates, t.theirs[0], t.theirs[1]]),
+            "{name}: every creature you don't control"
+        );
+        choose(&mut runner, t.teammates);
+        settle(&mut runner);
+        assert_eq!(damage(&runner, t.teammates), 2, "{name}");
+        assert_eq!(
+            damage(&runner, t.mine),
+            if fights { 3 } else { 0 },
+            "{name}"
+        );
+    }
+}
+
+/// Peel from Reality, Aether Tradewinds and Boom: the same pair of targets on a
+/// zone change.
+#[test]
+fn paired_targets_reach_a_teammates_permanent() {
+    for (name, oracle, lands, end) in [
+        ("Peel from Reality", PEEL_FROM_REALITY, false, Zone::Hand),
+        ("Aether Tradewinds", AETHER_TRADEWINDS, false, Zone::Hand),
+        ("Boom", BOOM, true, Zone::Graveyard),
+    ] {
+        let mut t = table();
+        let (mine, teammates, theirs) = if lands {
+            let [mine, teammates, p2s, p3s] =
+                [P0, P1, P2, P3].map(|player| t.sc.add_basic_land(player, ManaColor::Green));
+            (mine, teammates, [p2s, p3s])
+        } else {
+            (t.mine, t.teammates, t.theirs)
+        };
+        let spell =
+            t.sc.add_spell_to_hand_from_oracle(P0, name, true, oracle)
+                .id();
+        let mut runner = t.sc.build();
+        cast(&mut runner, spell);
+        assert_eq!(offered(&runner), vec![mine], "{name}: yours");
+        choose(&mut runner, mine);
+        assert_eq!(
+            offered(&runner),
+            sorted(vec![teammates, theirs[0], theirs[1]]),
+            "{name}: everything you don't control"
+        );
+        choose(&mut runner, teammates);
+        settle(&mut runner);
+        for id in [mine, teammates] {
+            assert_eq!(runner.state().objects[&id].zone, end, "{name}");
+        }
+    }
+}
+
+/// CR 102.3: the narrower printed phrase still leaves the teammate out.
+#[test]
+fn an_opponent_controls_leaves_the_teammate_out() {
+    let mut t = table();
+    let spell =
+        t.sc.add_spell_to_hand_from_oracle(P0, "Rocky Rebuke", true, ROCKY_REBUKE)
+            .id();
+    let mut runner = t.sc.build();
+    cast(&mut runner, spell);
+    choose(&mut runner, t.mine);
+    assert_eq!(offered(&runner), sorted(t.theirs.to_vec()));
+}
+
+/// Warbriar Blessing and Thorn Mammoth: the same phrase on a triggered ability.
+#[test]
+fn fight_triggers_reach_a_teammates_creature() {
+    let mut t = table();
+    let aura = aura_in_hand(&mut t.sc, "Warbriar Blessing", WARBRIAR_BLESSING);
+    let mut runner = t.sc.build();
+    cast(&mut runner, aura);
+    choose_if_asked(&mut runner, t.mine);
+    settle(&mut runner);
+    assert_eq!(
+        offered(&runner),
+        sorted(vec![t.teammates, t.theirs[0], t.theirs[1]])
+    );
+    choose(&mut runner, t.teammates);
+    settle(&mut runner);
+    assert_eq!(damage(&runner, t.teammates), 2);
+    assert_eq!(damage(&runner, t.mine), 3);
+
+    let mut t = table();
+    let mammoth =
+        t.sc.add_creature_to_hand_from_oracle(P0, "Thorn Mammoth", 6, 6, THORN_MAMMOTH)
+            .id();
+    let mut runner = t.sc.build();
+    cast(&mut runner, mammoth);
+    settle(&mut runner);
+    assert_eq!(
+        offered(&runner),
+        sorted(vec![t.teammates, t.theirs[0], t.theirs[1]])
+    );
+    choose(&mut runner, t.teammates);
+    settle(&mut runner);
+    assert_eq!(damage(&runner, t.teammates), 6);
+    assert_eq!(damage(&runner, mammoth), 3);
+}
+
+/// Plague Wind: an untargeted set takes in the teammate's creature too.
+#[test]
+fn plague_wind_destroys_everyone_elses_creatures() {
+    let mut t = table();
+    let spell =
+        t.sc.add_spell_to_hand_from_oracle(P0, "Plague Wind", false, PLAGUE_WIND)
+            .id();
+    let mut runner = t.sc.build();
+    cast(&mut runner, spell);
+    settle(&mut runner);
+    let zone = |id: ObjectId| runner.state().objects[&id].zone;
+    assert_eq!(zone(t.mine), Zone::Battlefield);
+    for id in [t.teammates, t.theirs[0], t.theirs[1]] {
+        assert_eq!(zone(id), Zone::Graveyard);
+    }
+}
+
+/// Grave Betrayal: "dies" looks back at who controlled the creature (CR 603.10a).
+#[test]
+fn grave_betrayal_watches_creatures_you_dont_control() {
+    for (victim_of, triggers) in [(P0, false), (P1, true), (P2, true)] {
+        let mut t = table();
+        t.sc.add_enchantment_from_oracle(P0, "Grave Betrayal", GRAVE_BETRAYAL);
+        let spell =
+            t.sc.add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
+                .id();
+        let victim = match victim_of {
+            P0 => t.mine,
+            P1 => t.teammates,
+            _ => t.theirs[0],
+        };
+        let mut runner = t.sc.build();
+        cast(&mut runner, spell);
+        choose(&mut runner, victim);
+        settle(&mut runner);
+        assert_eq!(runner.state().objects[&victim].zone, Zone::Graveyard);
+        assert_eq!(
+            runner.state().delayed_triggers.len(),
+            usize::from(triggers),
+            "{victim_of:?}'s creature died"
+        );
+    }
+}
+
+/// Counterflux: a teammate's spell on the stack is one you don't control, your
+/// own is not.
+#[test]
+fn counterflux_targets_a_teammates_spell() {
+    let mut t = table();
+    let bolts = [P0, P1].map(|player| {
+        t.sc.add_spell_to_hand_from_oracle(player, "Lightning Bolt", true, LIGHTNING_BOLT)
+            .id()
+    });
+    let flux =
+        t.sc.add_spell_to_hand_from_oracle(P0, "Counterflux", true, COUNTERFLUX)
+            .id();
+    let mut runner = t.sc.build();
+    for (player, bolt) in [P0, P1].into_iter().zip(bolts) {
+        runner.state_mut().priority_player = player;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player };
+        cast(&mut runner, bolt);
+        choose(&mut runner, t.theirs[0]);
+    }
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    cast(&mut runner, flux);
+    choose_if_asked(&mut runner, bolts[1]);
+    settle(&mut runner);
+    assert_eq!(
+        damage(&runner, t.theirs[0]),
+        3,
+        "only the teammate's Lightning Bolt was countered"
+    );
+}
+
+/// Energy Field prevents a teammate's damage to you as well, not your own.
+#[test]
+fn energy_field_prevents_a_teammates_damage() {
+    for (caster, lost) in [(P0, 3), (P1, 0), (P2, 0)] {
+        let mut t = table();
+        t.sc.add_enchantment_from_oracle(P0, "Energy Field", ENERGY_FIELD);
+        let bolt =
+            t.sc.add_spell_to_hand_from_oracle(caster, "Lightning Bolt", true, LIGHTNING_BOLT)
+                .id();
+        let mut runner = t.sc.build();
+        let before = engine::game::players::team_life_total(runner.state(), P0);
+        runner.state_mut().priority_player = caster;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: caster };
+        cast(&mut runner, bolt);
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P0)),
+            })
+            .expect("P0 is a legal target");
+        settle(&mut runner);
+        assert_eq!(
+            before - engine::game::players::team_life_total(runner.state(), P0),
+            lost,
+            "{caster:?}'s Lightning Bolt"
+        );
+    }
+}
+
+/// CR 303.4a: "Enchant creature you don't control" limits what the Aura can target.
+#[test]
+fn auras_enchant_a_creature_you_dont_control() {
+    for (name, oracle) in [
+        ("Captured by the Consulate", CAPTURED_BY_THE_CONSULATE),
+        ("Seatower Imprisonment", SEATOWER_IMPRISONMENT),
+    ] {
+        let mut t = table();
+        let aura = aura_in_hand(&mut t.sc, name, oracle);
+        let mut runner = t.sc.build();
+        cast(&mut runner, aura);
+        assert_eq!(
+            offered(&runner),
+            sorted(vec![t.teammates, t.theirs[0], t.theirs[1]]),
+            "{name}"
+        );
+        choose(&mut runner, t.teammates);
+        settle(&mut runner);
+        assert_eq!(
+            runner.state().objects[&aura].zone,
+            Zone::Battlefield,
+            "{name} stays attached to the teammate's creature"
+        );
+    }
+}

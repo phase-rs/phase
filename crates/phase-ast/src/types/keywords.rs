@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use super::ability::ControllerRef;
 use super::ability::{
-    AbilityCost, ActivationRestriction, CardSelectionMode, Comparator, CostObjectCount,
-    CostReduction, FilterProp, QuantityExpr, QuantityRef, TargetFilter, TypeFilter, TypedFilter,
+    AbilityCost, ActivationRestriction, CardSelectionMode, Comparator, ControllerScope,
+    CostObjectCount, CostReduction, FilterProp, QuantityExpr, QuantityRef, TargetFilter,
+    TypeFilter, TypedFilter,
 };
 use super::card_type::CoreType;
 use super::counter::{parse_counter_type, CounterType};
@@ -3212,7 +3213,7 @@ fn parse_enchant_target(s: &str) -> Option<TargetFilter> {
         return Some(match (base, controller) {
             // "Enchant player you control" / "Enchant player an opponent controls"
             // narrows the player axis via the controller-on-typed branch.
-            (TargetFilter::Player, Some(c)) => {
+            (TargetFilter::Player, Some(ControllerScope::Player(c))) => {
                 TargetFilter::Typed(TypedFilter::default().controller(c))
             }
             // Bare "Enchant player" → any player at the table.
@@ -3221,7 +3222,11 @@ fn parse_enchant_target(s: &str) -> Option<TargetFilter> {
             // restriction in its typed filter; an explicit controller suffix
             // here is grammatically odd, but defer to the more specific
             // clause if present.
-            (_, Some(c)) => TargetFilter::Typed(TypedFilter::default().controller(c)),
+            (_, Some(ControllerScope::Player(c))) => {
+                TargetFilter::Typed(TypedFilter::default().controller(c))
+            }
+            // "You don't control" describes an object, never a player.
+            (_, Some(ControllerScope::NotYou)) => return None,
             (base, None) => base,
         });
     }
@@ -3268,7 +3273,7 @@ fn parse_enchant_target(s: &str) -> Option<TargetFilter> {
     }
     filter.properties.extend(without_keyword);
     if let Some(c) = controller {
-        filter = filter.controller(c);
+        filter = c.restrict(filter);
     }
     Some(TargetFilter::Typed(filter))
 }
@@ -6424,6 +6429,13 @@ mod tests {
             enchant,
             Keyword::Enchant(TargetFilter::Typed(
                 TypedFilter::creature().controller(ControllerRef::You)
+            ))
+        );
+        // Captured by the Consulate.
+        assert_eq!(
+            Keyword::from_str("Enchant:creature you don't control").unwrap(),
+            Keyword::Enchant(TargetFilter::Typed(
+                TypedFilter::creature().not_controlled_by_you()
             ))
         );
     }
