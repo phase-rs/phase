@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { FOCUS_INSPECT_ATTRIBUTE } from "../../utils/cardHoverProbe.ts";
 import { menuButtonClass } from "../menu/buttonStyles.ts";
 import { useChoiceCardLayout } from "../../hooks/useChoiceCardLayout.ts";
 import { useHorizontalScroll } from "../../hooks/useHorizontalScroll.ts";
@@ -193,13 +194,16 @@ export function ChoiceOverlay({
   const subtitleId = useId();
   const id = source?.object_id;
   const hoverProps = useInspectHoverProps(undefined, "pointerHover");
+  const peek = useOptionalDialogPeek();
   const label = source && (
     <bdi
       id={sourceId}
       className={`order-first block min-w-0 truncate text-sm font-semibold text-slate-300 ${headerActions === undefined ? "" : "max-w-[35%]"}`}
       {...(id != null && {
         ...hoverProps(id),
-        tabIndex: 0,
+        // Peeked, the name is off screen and must not open a preview over the board.
+        tabIndex: peek?.peeked ? -1 : 0,
+        [FOCUS_INSPECT_ATTRIBUTE]: id,
         onFocus: () => useUiStore.getState().inspectObject(id, undefined, "immediate", "side", "pointerHover"),
         onBlur: () => useUiStore.getState().leaveInspect(id),
       })}
@@ -208,7 +212,6 @@ export function ChoiceOverlay({
     </bdi>
   );
   const contentRef = useRef<HTMLDivElement>(null);
-  const peek = useOptionalDialogPeek();
   const scrollEdges = useScrollEdges(contentRef, children);
   const { dialogRef, onFocus } = useFocusKeptInDialog();
 

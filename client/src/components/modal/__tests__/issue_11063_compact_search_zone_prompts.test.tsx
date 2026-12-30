@@ -2,11 +2,12 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, WaitingFor } from "../../../adapter/types.ts";
+import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -14,6 +15,7 @@ import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts"
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
+import { DialogPeekCtx } from "../dialogPeekContext.ts";
 import { ChoiceCards, ChoiceHeaderConfirm, type ChoiceCardEntry, ChoiceOverlay, ConfirmButton } from "../ChoiceOverlay.tsx";
 
 // Issue #11063: on a landscape phone (about 390 CSS px tall) the Search Library
@@ -310,6 +312,23 @@ it("tabs to the compact confirm before the preview when no cards are selectable"
   useUiStore.getState().dismissPreview();
 });
 
+it.each([true, false])("tabs to the source name only while its dialog is on screen, peeked %s", async (peeked) => {
+  const user = userEvent.setup();
+  render(
+    <DialogPeekCtx.Provider value={{ peeked, togglePeek: vi.fn(), setPeeked: vi.fn() }}>
+      <ChoiceOverlay title="Choose" source={{ name: "Source", object_id: 6 }}><span>No cards</span></ChoiceOverlay>
+    </DialogPeekCtx.Provider>,
+  );
+  const visited = new Set<Element | null>();
+  for (let i = 0; i < 5; i++) {
+    await user.tab();
+    visited.add(document.activeElement);
+  }
+  expect(visited.has(screen.getByText("Source"))).toBe(!peeked);
+  if (peeked) expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  useUiStore.getState().dismissPreview();
+});
+
 it("lets a long compact instruction wrap beside an enabled confirm", () => {
   setViewport({ width: 480, height: 320 });
   const state = tableState().searchChoice({
@@ -343,6 +362,10 @@ it.each([LANDSCAPE_PHONE, DESKTOP])("keeps the source before the instruction at 
   try {
     const ui = useUiStore.getState;
 
+    // The check that closes a preview once the pointer leaves its card runs while this one is open.
+    const dismiss = renderHook(() => usePreviewDismiss());
+    act(() => vi.advanceTimersByTime(2000));
+    dismiss.unmount();
     expect(ui().inspectedObjectId).toBe(6);
     expect(ui().previewPlacement).toBe("side");
     expect(ui().previewSource).toBe("pointerHover");
