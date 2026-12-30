@@ -1253,19 +1253,45 @@ fn grant_already_effective(
                     .contains(&Keyword::HexproofFrom(filter.clone()))
                 || restriction_blocks_threat(state, object, threat_controller)
         }
-        DefensiveGrant::Protection(protection) => object.keywords.iter().any(|keyword| {
-            matches!(
-                keyword,
-                Keyword::Protection(existing)
-                    if existing == protection || *existing == ProtectionTarget::Everything
-            )
-        }),
+        DefensiveGrant::Protection(protection) => {
+            object.keywords.iter().any(|keyword| {
+                matches!(
+                    keyword,
+                    Keyword::Protection(existing)
+                        if existing == protection || *existing == ProtectionTarget::Everything
+                )
+            }) || (*protection == ProtectionTarget::FromPlayer(ControllerRef::Opponent)
+                && protected_from_opposing_players(state, object, threat_controller))
+        }
         DefensiveGrant::Indestructible => object.has_keyword(&Keyword::Indestructible),
         // One shield is enough: priority returns before a second threat resolves.
         DefensiveGrant::Regeneration => {
             object.has_keyword(&Keyword::Indestructible) || object_has_live_regen_shield(object)
         }
         DefensiveGrant::PreventDamage => false,
+    }
+}
+
+/// CR 702.16i + CR 608.2h: a resolved "protection from each of your opponents" (Cliffside Rescuer)
+/// names the players it is from. Whether `object` has it from `threat_controller`, or from every
+/// opponent where the threat's controller is unknown.
+fn protected_from_opposing_players(
+    state: &GameState,
+    object: &engine::game::game_object::GameObject,
+    threat_controller: Option<PlayerId>,
+) -> bool {
+    let from = |id: PlayerId| {
+        object
+            .keywords
+            .contains(&Keyword::Protection(ProtectionTarget::FromPlayer(
+                ControllerRef::SpecificPlayer { id },
+            )))
+    };
+    match threat_controller {
+        Some(id) => from(id),
+        None => engine::game::players::opponents(state, object.controller)
+            .into_iter()
+            .all(from),
     }
 }
 
@@ -2133,6 +2159,33 @@ mod tests {
             &DefensiveGrant::Protection(ProtectionTarget::Color(ManaColor::Red)),
             None
         ));
+    }
+
+    /// CR 702.16i + CR 608.2h: one Cliffside Rescuer's resolved protection makes a second
+    /// activation redundant against a player it names, and against an unknown one only if it names
+    /// every opponent.
+    #[test]
+    fn protection_from_each_opponent_is_redundant_once_resolved() {
+        let mut state = GameState::new_two_player(42);
+        let recipient = create_test_creature(&mut state, PlayerId(0));
+        let grant =
+            DefensiveGrant::Protection(ProtectionTarget::FromPlayer(ControllerRef::Opponent));
+        let redundant =
+            |state: &GameState, threat| grant_already_effective(state, recipient, &grant, threat);
+        let threats = [Some(PlayerId(1)), None];
+        assert_eq!(threats.map(|threat| redundant(&state, threat)), [false; 2]);
+
+        for (id, expected) in [(PlayerId(2), [false; 2]), (PlayerId(1), [true; 2])] {
+            state
+                .objects
+                .get_mut(&recipient)
+                .unwrap()
+                .keywords
+                .push(Keyword::Protection(ProtectionTarget::FromPlayer(
+                    ControllerRef::SpecificPlayer { id },
+                )));
+            assert_eq!(threats.map(|threat| redundant(&state, threat)), expected);
+        }
     }
 
     #[test]

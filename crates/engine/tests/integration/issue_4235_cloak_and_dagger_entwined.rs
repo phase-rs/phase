@@ -711,11 +711,12 @@ fn decline_cloak_exile(runner: &mut GameRunner, controller: PlayerId, revealed: 
     assert_eq!(zone_of(runner, revealed), Zone::Hand);
 }
 
+/// CR 608.2h: P0's resolved "protection from each of your opponents" names P1.
 fn assert_opponent_protection(runner: &GameRunner, bearer: ObjectId) {
     assert!(runner.state().objects[&bearer]
         .keywords
         .contains(&Keyword::Protection(ProtectionTarget::FromPlayer(
-            ControllerRef::Opponent
+            ControllerRef::SpecificPlayer { id: P1 }
         ))));
 }
 

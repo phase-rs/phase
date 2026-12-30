@@ -3703,7 +3703,7 @@ mod tests {
     }
 
     /// Issue #767 / CR 702.16k: "protection from each of your opponents"
-    /// (Figure of Fable's Avatar form) — a source controlled by an opponent of
+    /// read against the live controller — a source controlled by an opponent of
     /// the protected permanent's controller matches; a source the protected
     /// permanent's own controller controls does not.
     #[test]

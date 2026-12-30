@@ -600,6 +600,8 @@ fn cliffside_rescuers_protection_outlasts_a_change_of_control() {
         .from_oracle_text_with_keywords(&["Vigilance"], CLIFFSIDE_RESCUER)
         .id();
     let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    // Beast Within always has a choice of targets.
+    let _others = [(); 2].map(|()| scenario.add_basic_land(P1, ManaColor::Green));
     let donate = scenario
         .add_spell_to_hand_from_oracle(P0, "Donate", false, DONATE)
         .id();
@@ -623,7 +625,7 @@ fn cliffside_rescuers_protection_outlasts_a_change_of_control() {
                     targets: Vec::new(),
                     payment_mode: CastPaymentMode::Auto,
                 })
-                .expect("Beast Within has another legal target");
+                .expect("Beast Within has other legal targets");
             let WaitingFor::TargetSelection { selection, .. } = &branch.state().waiting_for else {
                 panic!("expected Beast Within's target choice");
             };
