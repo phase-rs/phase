@@ -2767,7 +2767,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
         // Each try first tells a guest still seated, which takes real time.
         for (const left of [0, -1]) {
           await vi.advanceTimersByTimeAsync(2_000);
-          for (let turn = 0; turn < 200 && refusals > left; turn++) {
+          for (const limit = performance.now() + 2_000; refusals > left && performance.now() < limit;) {
             await new Promise((resolve) => setImmediate(resolve));
           }
         }
