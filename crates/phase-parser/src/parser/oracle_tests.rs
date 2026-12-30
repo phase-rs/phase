@@ -40633,6 +40633,51 @@ fn outcome_sentence_after_otherwise_follows_the_otherwise_branch_only() {
     }
 }
 
+/// CR 614.1a + CR 608.2c: an outcome sentence after an "instead" selection is not
+/// taken off the override branch, although that head has an ordinary condition.
+///
+/// Synthetic: Follow the Lumarets with its last sentence replaced. No printed card
+/// puts an outcome sentence after an "instead" that overrides an earlier
+/// instruction of the same ability; Follow the Lumarets is the nearest with this
+/// kind of head.
+#[test]
+fn outcome_sentence_after_instead_selection_stays_on_the_override_branch() {
+    let r = parse(
+        "Infusion — Look at the top four cards of your library. You may reveal a creature or land card from among them and put it into your hand. If you gained life this turn, you may instead reveal two creature and/or land cards from among them and put them into your hand. If you do, draw a card.",
+        "Follow the Lumarets",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    let [selection] = r.abilities.as_slice() else {
+        panic!("expected one spell ability: {r:#?}");
+    };
+    assert!(
+        matches!(
+            selection.condition,
+            Some(AbilityCondition::QuantityCheck { .. })
+        ),
+        "{selection:#?}"
+    );
+    let earlier = selection
+        .else_ability
+        .as_deref()
+        .expect("the earlier selection");
+    for (branch, keep) in [(selection, 2), (earlier, 1)] {
+        assert!(
+            matches!(branch.effect.as_ref(), Effect::Dig { keep_count: Some(k), .. } if *k == keep),
+            "{branch:#?}"
+        );
+        let draw = branch.sub_ability.as_deref().expect("If you do, draw");
+        assert!(
+            matches!(draw.effect.as_ref(), Effect::Draw { .. }),
+            "{draw:#?}"
+        );
+        assert_eq!(draw.condition, Some(AbilityCondition::effect_performed()));
+        assert_eq!(draw.sub_ability, None);
+    }
+}
+
 /// CR 608.2c: an independent sentence printed after the reflexive one still
 /// follows both branches.
 ///

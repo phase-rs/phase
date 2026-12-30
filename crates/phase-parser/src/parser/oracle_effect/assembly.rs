@@ -361,6 +361,39 @@ fn def_witness(def: &AbilityDefinition) -> DefWitness {
     DefWitness(std::ptr::from_ref(&*def.effect) as usize)
 }
 
+/// CR 608.2c: the `else_ability` branches that hold a printed "Otherwise"
+/// instruction, by identity. An "instead" override keeps the EARLIER instruction
+/// in the same field, sometimes under an ordinary condition, so neither the field
+/// nor the head's condition says which of the two a branch is.
+///
+/// A branch is recorded where it is attached and found again in the chain fold,
+/// after passes that move definitions and rewrite their contents in place. A
+/// branch that no longer hangs on a top-level definition is forgotten at the next
+/// `retain_attached`, so its address cannot stand for a later branch.
+#[derive(Debug, Default)]
+struct OtherwiseBranches(Vec<DefWitness>);
+
+impl OtherwiseBranches {
+    fn record(&mut self, branch: &AbilityDefinition) {
+        self.0.push(def_witness(branch));
+    }
+
+    /// Whether the `else_ability` of `head` is a recorded branch.
+    fn is_else_of(&self, head: &AbilityDefinition) -> bool {
+        head.else_ability
+            .as_deref()
+            .is_some_and(|branch| self.0.contains(&def_witness(branch)))
+    }
+
+    fn retain_attached(&mut self, defs: &[AbilityDefinition]) {
+        self.0.retain(|recorded| {
+            defs.iter()
+                .filter_map(|def| def.else_ability.as_deref())
+                .any(|branch| def_witness(branch) == *recorded)
+        });
+    }
+}
+
 /// Stable-id mirror of `defs`. `order` is the live top-level sequence; it is the
 /// ONLY positional truth in the arena, and it is append-only in the sense that
 /// matters (a node leaving `order` keeps its id and gains a terminal status).
@@ -3012,6 +3045,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // `defs.len()` — a pop followed by a push inside one region would otherwise
     // let the new node silently inherit the popped node's provenance.
     let mut env = AssemblyEnv::default();
+    let mut otherwise_branches = OtherwiseBranches::default();
     // CR 608.2c: Boundary that followed the previous normal-path clause. Used to
     // stamp each clause's `sub_link` — a `Sentence` boundary before this clause
     // makes it a `SequentialSibling` (independent following instruction); a
@@ -3089,6 +3123,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // self-healed by `sync_len` (which would push a fresh node carrying the wrong
         // provenance and hand it to role membership).
         env.arena.assert_mirrors(&defs);
+        otherwise_branches.retain_attached(&defs);
 
         // CR 608.2c: Handle absorbed clauses and special (rider) clauses that
         // modify previous defs rather than emitting new sibling defs. Each path
@@ -3211,6 +3246,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                                 {
                                     rewrite_else_event_context_to_stable(&mut else_def, &stable);
                                 }
+                                otherwise_branches.record(&else_def);
                                 d.else_ability = Some(else_def);
                                 attached = true;
                             }
@@ -5457,6 +5493,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         }
     }
     env.arena.assert_mirrors(&defs);
+    otherwise_branches.retain_attached(&defs);
 
     // ── Phase 2: Post-loop assembly (unchanged) ────────────────────────
     let kind = ir.kind;
@@ -5656,7 +5693,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // resolves after either branch (for example, Wedding Announcement's
             // three-counter transform also follows its Human-token branch).
             if chain.sub_link == SubAbilityLink::SequentialSibling && prev.else_ability.is_some() {
-                let else_only = follows_else_branch_only(&prev, &chain);
+                let else_only = follows_else_branch_only(&prev, &chain, &otherwise_branches);
                 if let Some(else_chain) = prev.else_ability.as_mut() {
                     append_to_deepest_sub_ability(else_chain, Some(Box::new(chain.clone())));
                 }
@@ -6402,14 +6439,14 @@ fn reads_preceding_action(def: &AbilityDefinition) -> bool {
 
 /// CR 608.2c: whether `next`, printed after a two-branch instruction, belongs
 /// to the `else_ability` branch alone.
-fn follows_else_branch_only(head: &AbilityDefinition, next: &AbilityDefinition) -> bool {
+fn follows_else_branch_only(
+    head: &AbilityDefinition,
+    next: &AbilityDefinition,
+    otherwise_branches: &OtherwiseBranches,
+) -> bool {
     // CR 614.1a: under an "instead" override `else_ability` holds the EARLIER
     // printed instruction, so the next sentence does not belong to it alone.
-    !head
-        .condition
-        .as_ref()
-        .is_some_and(AbilityCondition::is_instead_override)
-        && reads_preceding_action(next)
+    otherwise_branches.is_else_of(head) && reads_preceding_action(next)
 }
 
 /// CR 608.2c: the first later sentence of `chain` that does not read the
@@ -6683,7 +6720,7 @@ fn bind_instruction_amount_reader(def: &mut AbilityDefinition, id: ReturnResultI
 #[cfg(test)]
 mod arena_tests {
     use super::*;
-    use crate::parser::oracle_effect::parse_effect_chain_ir;
+    use crate::parser::oracle_effect::{parse_effect_chain, parse_effect_chain_ir};
     use crate::parser::oracle_ir::ast::parsed_clause;
     use crate::parser::oracle_ir::effect_chain::{
         ClauseIr, ClauseIrBuilder, InjectedColorChoice, RepeatCount,
@@ -6701,33 +6738,92 @@ mod arena_tests {
 
     /// CR 614.1a + CR 608.2c: under an "instead" override `else_ability` holds
     /// the instruction printed EARLIER, so a following "If you do" stays on the
-    /// override branch. Under a plain gate it holds the "Otherwise" branch, which
-    /// the following "If you do" belongs to alone.
+    /// override branch, whatever condition the head has. A recorded branch is a
+    /// printed "Otherwise", which the following "If you do" belongs to alone.
     ///
     /// Synthetic: no printed card puts an "if you do" sentence after an "instead"
-    /// override. The nearest is Torch the Tower ("If this spell was bargained,
-    /// instead it deals 3 damage to that permanent and you scry 1.").
+    /// that overrides an earlier instruction of the same ability. (Replacement
+    /// effects do print one, as in Mox Diamond's "you may discard a land card
+    /// instead. If you do, ...", but they have no earlier instruction.) The nearest
+    /// is Torch the Tower ("If this spell was bargained, instead it deals 3 damage
+    /// to that permanent and you scry 1.").
     #[test]
     fn follows_else_branch_only_excludes_instead_overrides() {
-        let mut head = AbilityDefinition::new(
-            AbilityKind::Spell,
-            Effect::Scry {
-                count: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::Controller,
-            },
-        );
-        let mut next = head.clone();
-        next.condition = Some(AbilityCondition::effect_performed());
+        let scry = || {
+            AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Scry {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+            )
+        };
+        let gated = |condition| {
+            let mut head = scry();
+            head.condition = Some(condition);
+            head.else_ability = Some(Box::new(scry()));
+            head
+        };
+        let next = gated(AbilityCondition::effect_performed());
+        let independent = scry();
 
-        head.condition = Some(AbilityCondition::AbilityUseCountThisTurn {
+        let mut otherwise = OtherwiseBranches::default();
+        let head = gated(AbilityCondition::AbilityUseCountThisTurn {
             tally: AbilityUseTally::Resolved,
             comparator: Comparator::LE,
             n: 2,
         });
-        assert!(follows_else_branch_only(&head, &next));
+        otherwise.record(head.else_ability.as_deref().expect("just attached"));
+        assert!(follows_else_branch_only(&head, &next, &otherwise));
+        assert!(!follows_else_branch_only(&head, &independent, &otherwise));
 
-        head.condition = Some(AbilityCondition::AdditionalCostPaidInstead);
-        assert!(!follows_else_branch_only(&head, &next));
+        let torch_the_tower = gated(AbilityCondition::AdditionalCostPaidInstead);
+        assert!(!follows_else_branch_only(
+            &torch_the_tower,
+            &next,
+            &otherwise
+        ));
+
+        // Follow the Lumarets, verbatim after its ability word: the "instead" head
+        // has an ordinary condition, not one of the "instead" conditions.
+        let lumarets = parse_effect_chain(
+            "Look at the top four cards of your library. You may reveal a creature or land card from among them and put it into your hand. If you gained life this turn, you may instead reveal two creature and/or land cards from among them and put them into your hand. Put the rest on the bottom of your library in a random order.",
+            AbilityKind::Spell,
+        );
+        let keeps = |def: &AbilityDefinition| match def.effect.as_ref() {
+            Effect::Dig { keep_count, .. } => *keep_count,
+            other => panic!("expected a Dig, got {other:?}"),
+        };
+        assert!(matches!(
+            lumarets.condition,
+            Some(AbilityCondition::QuantityCheck { .. })
+        ));
+        assert_eq!(keeps(&lumarets), Some(2));
+        let earlier = lumarets.else_ability.as_deref().expect("the earlier Dig");
+        assert_eq!(keeps(earlier), Some(1));
+        assert!(!follows_else_branch_only(&lumarets, &next, &otherwise));
+    }
+
+    /// A recorded "Otherwise" branch stays recorded while its head moves, and is
+    /// forgotten once it no longer hangs on a top-level definition.
+    #[test]
+    fn otherwise_branch_record_follows_the_branch_not_the_slot() {
+        let mut head = shuffle_def();
+        head.else_ability = Some(Box::new(shuffle_def()));
+        let mut otherwise = OtherwiseBranches::default();
+        otherwise.record(head.else_ability.as_deref().expect("just attached"));
+
+        let mut defs = vec![shuffle_def(), head];
+        defs.remove(0);
+        otherwise.retain_attached(&defs);
+        assert!(otherwise.is_else_of(&defs[0]));
+
+        // Another branch on the same head is not the recorded one.
+        let replaced = defs[0].else_ability.replace(Box::new(shuffle_def()));
+        assert!(!otherwise.is_else_of(&defs[0]));
+        otherwise.retain_attached(&defs);
+        defs[0].else_ability = replaced;
+        assert!(!otherwise.is_else_of(&defs[0]));
     }
 
     /// CR 603.4 + CR 603.7c + CR 603.7e + CR 400.7: the production assembly
