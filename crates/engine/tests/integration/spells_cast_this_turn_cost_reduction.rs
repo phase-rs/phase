@@ -160,7 +160,7 @@ fn play_to(runner: &mut GameRunner, active: PlayerId, phase: Phase) {
                 attacks: vec![],
                 bands: vec![],
             },
-            // CR 805.4b: an Archenemy team orders its own draws.
+            // CR 121.2d + CR 805.6a: a team sharing a turn chooses the order of its draws.
             WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
                 GameAction::ChooseDrawStepPlayer {
                     player: candidates[0],
