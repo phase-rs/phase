@@ -1499,7 +1499,6 @@ face = [
   { key = "serra bestiary", class = "wrong_object", clauses = ["Enchanted creature can't attack or block,", "and its activated abilities with {T} in their costs can't be activated."] },
   { key = "serra inquisitors", class = "dropped_qualifier", clauses = ["Whenever this creature blocks or becomes blocked by one or more black creatures, this creature gets +2/+0 until end of turn."] },
   { key = "serra's hymn", class = "wrong_count", clauses = ["Sacrifice this enchantment: Prevent the next X damage that would be dealt this turn to any number of targets, divided as you choose, where X is the number of verse counters on this enchantment."] },
-  { key = "seton's desire", class = "missing_effect", clauses = ["Threshold — As long as there are seven or more cards in your graveyard, all creatures able to block enchanted creature do so."] },
   { key = "seven of nine", class = "other", clauses = ["Whenever you face a dilemma, draw a card."] },
   { key = "sewers of estark", class = "wrong_object", clauses = ["If it's blocking, prevent all combat damage that would be dealt this combat by it and each creature it's blocking."] },
   { key = "shadow of the enemy", class = "target_wrong", clauses = ["Exile all creature cards from target player's graveyard.", "You may cast spells from among those cards for as long as they remain exiled,"] },
@@ -1645,7 +1644,6 @@ face = [
   { key = "stolen vitality", class = "missing_effect", clauses = ["Otherwise, it gains first strike until end of turn."] },
   # Manual #12575: the revealed pile goes to the bottom without asking its controller for an order.
   { key = "stomping slabs", class = "dropped_qualifier", clauses = ["then put those cards on the bottom of your library in any order."] },
-  { key = "stone-tongue basilisk", class = "missing_effect", clauses = ["Threshold — As long as there are seven or more cards in your graveyard, all creatures able to block this creature do so."] },
   { key = "storage matrix", class = "missing_effect", clauses = ["As long as this artifact is untapped, each player chooses artifact, creature, or land during their untap step.", "That player can untap only permanents of the chosen type this step."] },
   { key = "storm fleet negotiator", class = "extra_effect", clauses = ["For each nonland card revealed this way, you create a Map token."] },
   { key = "storm herald", class = "missing_effect", clauses = ["When this creature enters, return any number of Aura cards from your graveyard to the battlefield attached to creatures you control."] },
