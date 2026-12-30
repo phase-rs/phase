@@ -348,6 +348,7 @@ describe("P2PDraftHost server backup", () => {
       await vi.waitFor(() => expect(seen()).toEqual(["POST given up", "DELETE open"]));
       bounds.shift()?.abort();
       expect(seen()).toEqual(["POST given up", "DELETE given up"]);
+      expect(vi.mocked(AbortSignal.timeout).mock.calls).toEqual([[30_000], [30_000]]);
       expect(warn).toHaveBeenCalledOnce();
     });
   });

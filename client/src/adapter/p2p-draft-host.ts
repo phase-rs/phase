@@ -7428,10 +7428,11 @@ export class P2PDraftHost {
    * schedule of a failed save, whether or not the page that asked for it is
    * still there. After the last try a host that was set down releases the owner,
    * so the record it could not delete can be opened again; until then a player's
-   * own Leave may still end it.
+   * own Leave may still end it. An end still under way comes back here itself
+   * if it fails.
    */
   private retryTerminalClear(): void {
-    if (!this.terminalOwner || this.terminalRetryTimer !== null) return;
+    if (!this.terminalOwner || this.terminalSettlement || this.terminalRetryTimer !== null) return;
     const delay = P2PDraftHost.DURABILITY_RETRY_DELAYS_MS[this.terminalRetryStep];
     if (delay !== undefined && this.resultState.kind !== "blocked") {
       this.terminalRetryStep++;

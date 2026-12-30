@@ -2244,12 +2244,13 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       await pod.dispose({ preserveSession: true });
     };
 
-    it.each(["is closed", "loses the engine to another draft"] as const)(
+    it.each(["is closed", "loses the engine to another draft", "is blocked"] as const)(
       "saves an unsaved pick once more when it %s, then gives up its record",
       async (end) => {
-        const key = end === "is closed" ? "last-closed" : "last-retired";
+        const key = `last-${end}`;
         const pod = await openUnsavedPod(key, "HASTX");
-        if (end !== "is closed") await takeEngine();
+        if (end === "is blocked") internalHost(pod).blockInstallation();
+        else if (end !== "is closed") await takeEngine();
 
         await pod.dispose({ preserveSession: true });
 
@@ -2434,6 +2435,25 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
         await reopen(key, "HENDE");
       },
     );
+
+    it("still deletes its record when it is set down during its last try", async () => {
+      let refusals = 6;
+      idbState.delHook = async (_key, fallback) => {
+        if (refusals-- > 0) throw new Error("delete failed");
+        await fallback();
+      };
+      const pod = await failedEnd("end-last", "HENDF");
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(refusals).toBe(0);
+
+      // The last try begins, and the page is left before it reaches the record.
+      vi.advanceTimersByTime(30_000);
+      await pod.dispose({ preserveSession: true });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(storedPod("end-last")).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
 
     it("does not try again to delete a record another tab has taken over", async () => {
       const key = "phase-draft-host:end-lost";
