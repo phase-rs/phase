@@ -4,9 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ability::{AbilityTag, Comparator, TriggerDefinitionOccurrenceRef};
 use super::events::GameEvent;
-use super::game_state::{
-    omit_client_unread_or_empty_vec, ManaSpentSourceSnapshot, ProductionOverride,
-};
+use super::game_state::{omit_client_unread, ManaSpentSourceSnapshot, ProductionOverride};
 use super::identifiers::{ObjectId, ObjectIncarnationRef};
 use super::phase::Phase;
 use super::player::PlayerId;
@@ -649,8 +647,9 @@ enum PoolProvenance {
 #[derive(Serialize, Deserialize)]
 struct ManaPoolWire {
     mana: Vec<ManaUnit>,
-    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_vec")]
-    sources: Vec<ManaProduction>,
+    /// Missing in a save written before sources were recorded, and in a client's copy.
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
+    sources: Option<Vec<ManaProduction>>,
 }
 
 /// CR 106.3 + CR 113.7a: what one source was when it made its units from pip `first` on.
@@ -673,7 +672,8 @@ impl From<ManaPool> for ManaPoolWire {
     fn from(pool: ManaPool) -> Self {
         ManaPoolWire {
             mana: pool.units().collect(),
-            sources: pool.sources,
+            // Written even when empty, because a missing key marks an old save.
+            sources: Some(pool.sources.unwrap_or_default()),
         }
     }
 }
@@ -697,7 +697,8 @@ pub struct ManaPool {
     next_slot: u64,
     provenance: PoolProvenance,
     /// In pip order: a unit's record is its source's latest at or before the unit's pip.
-    sources: Vec<ManaProduction>,
+    /// `None` if nothing recorded them: no unit was inserted yet, or an old save was loaded.
+    sources: Option<Vec<ManaProduction>>,
 }
 
 // Counts the slots a copy does not share with its original.
@@ -791,15 +792,17 @@ impl ManaPool {
         unit: ManaUnit,
         source: Option<ManaSpentSourceSnapshot>,
     ) {
-        if let Some(source) = source {
-            self.record_production(unit.pip_id, source);
-        }
+        self.record_production(unit.pip_id, source);
         self.push_merged(unit);
     }
 
-    fn record_production(&mut self, first: ManaPipId, source: ManaSpentSourceSnapshot) {
-        let latest = self
-            .sources
+    fn record_production(&mut self, first: ManaPipId, source: Option<ManaSpentSourceSnapshot>) {
+        // Before the return, so mana from an unknown source isn't taken for an old save's.
+        let sources = self.sources.get_or_insert_default();
+        let Some(source) = source else {
+            return;
+        };
+        let latest = sources
             .iter()
             .rfind(|made| made.source.source_id == source.source_id);
         if latest.is_some_and(|made| made.source == source) {
@@ -811,9 +814,8 @@ impl ManaPool {
             .iter()
             .map(|entry| entry.shape.source_id)
             .collect();
-        self.sources
-            .retain(|made| held.contains(&made.source.source_id));
-        self.sources.push(ManaProduction { first, source });
+        sources.retain(|made| held.contains(&made.source.source_id));
+        sources.push(ManaProduction { first, source });
     }
 
     /// CR 106.3 + CR 113.7a: what the source of `unit` was when it made `unit`, which this
@@ -821,12 +823,22 @@ impl ManaPool {
     pub(crate) fn source_when_made(&self, unit: &ManaUnit) -> Option<&ManaSpentSourceSnapshot> {
         self.sources
             .iter()
+            .flatten()
             .rfind(|made| made.source.source_id == unit.source_id && made.first <= unit.pip_id)
             .map(|made| &made.source)
     }
 
     pub(crate) fn sources_mut(&mut self) -> impl Iterator<Item = &mut ManaSpentSourceSnapshot> {
-        self.sources.iter_mut().map(|made| &mut made.source)
+        self.sources
+            .iter_mut()
+            .flatten()
+            .map(|made| &mut made.source)
+    }
+
+    /// Whether this holds mana loaded from a save that didn't record what made it. Payments
+    /// by convoke, improvise and delve aren't mana (CR 702.51a, CR 702.126a, CR 702.66a).
+    pub(crate) fn has_unrecorded_mana(&self) -> bool {
+        self.sources.is_none() && self.produced_mana_total() > 0
     }
 
     fn push_merged(&mut self, unit: ManaUnit) -> PoolSlot {
@@ -1128,7 +1140,7 @@ impl ManaPool {
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.sources.clear();
+        self.sources = None;
     }
 
     /// CR 500.5 + CR 703.4q: End-of-combat retention expires before constructing
@@ -2099,7 +2111,7 @@ mod tests {
         }
         assert_eq!(
             serde_json::to_value(pool).unwrap(),
-            serde_json::json!({ "mana": reference.0 }),
+            serde_json::json!({ "mana": reference.0, "sources": [] }),
             "{step}: serialized pool"
         );
         assert_eq!(

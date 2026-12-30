@@ -573,8 +573,9 @@ pub(crate) fn spell_cast_record_for(
     }
 }
 
-/// CR 106.3 + CR 601.2i: refuse a save whose casts this turn lack the sources of
-/// their mana when an ability in the game, or on a card it can bring in, may ask.
+/// CR 106.3 + CR 601.2i: refuse a save that lacks the sources of the mana spent on a spell
+/// this turn, or of mana still in a pool, when an ability in the game, or on a card it can
+/// bring in, may ask. Mana in a pool may be from an earlier turn.
 pub(crate) fn validate_legacy_mana_sources(
     state: &crate::types::game_state::GameState,
     outside: super::effects::deal_damage::OutsideCards<'_>,
@@ -584,11 +585,15 @@ pub(crate) fn validate_legacy_mana_sources(
         quantity_expr_grammar_any, FilterGrammarNode, FilterProp, StaticCondition,
     };
 
-    let unrecorded = state
+    let unrecorded_cast = state
         .spells_cast_this_turn_by_player
         .values()
         .flatten()
         .any(|record| record.mana_source_types.is_none());
+    let unrecorded_mana = state
+        .players
+        .iter()
+        .any(|player| player.mana_pool.has_unrecorded_mana());
     let probe = HistoryReaderProbe {
         static_condition: Some(|condition| {
             condition.any_leaf(|leaf| {
@@ -608,7 +613,7 @@ pub(crate) fn validate_legacy_mana_sources(
         trigger_condition: None,
         outside: Some(outside),
     };
-    if unrecorded && game_has_history_reader(state, probe) {
+    if (unrecorded_cast || unrecorded_mana) && game_has_history_reader(state, probe) {
         Err(crate::types::game_state::PersistedRestoreError::LegacyCastManaSourcesNotRestorable)
     } else {
         Ok(())

@@ -30201,9 +30201,9 @@ pub enum PersistedRestoreError {
     /// (`combat::validate_legacy_attack_requirements`).
     #[error("RESTORE_INCOMPATIBLE_ATTACK_REQUIREMENTS: This saved game was made during combat by an earlier version of the game that did not record which creatures had to attack. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save from before attackers were declared or start a new game.")]
     LegacyAttackRequirementsNotRestorable,
-    /// CR 106.3 + CR 601.2i: a save written before a cast recorded what made its
-    /// mana, with a spell cast this turn and an ability that may ask.
-    #[error("RESTORE_INCOMPATIBLE_CAST_MANA_SOURCES: This saved game was made by an earlier version of the game that did not record which mana paid for the spells cast this turn. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save from before the first spell of the turn was cast or start a new game.")]
+    /// CR 106.3 + CR 601.2i: a save written before the game recorded what made mana, with
+    /// a spell cast this turn or mana still in a pool, and an ability that may ask.
+    #[error("RESTORE_INCOMPATIBLE_CAST_MANA_SOURCES: This saved game was made by an earlier version of the game that did not record what made the mana spent on spells this turn or still unspent. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save made before the first spell of a turn was cast, while no player had unspent mana, or start a new game.")]
     LegacyCastManaSourcesNotRestorable,
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
@@ -40059,11 +40059,11 @@ fn without_client_unread_journals<T>(serialize: impl FnOnce() -> T) -> T {
     serialize()
 }
 
-fn omit_client_unread<T: ?Sized>(_: &T) -> bool {
+pub(crate) fn omit_client_unread<T: ?Sized>(_: &T) -> bool {
     OMIT_CLIENT_UNREAD_JOURNALS.get()
 }
 
-pub(crate) fn omit_client_unread_or_empty_vec<T>(journal: &[T]) -> bool {
+fn omit_client_unread_or_empty_vec<T>(journal: &[T]) -> bool {
     journal.is_empty() || omit_client_unread(journal)
 }
 
@@ -97167,7 +97167,7 @@ mod client_unread_journal_tests {
     use crate::types::events::PlayerActionKind;
     use crate::types::identifiers::{ObjectIncarnationRef, TrackedSetId};
 
-    /// Every field whose `skip_serializing_if` names an `omit_client_unread` predicate.
+    /// Every `GameState` field whose `skip_serializing_if` names an `omit_client_unread` predicate.
     const MEMBERS: &[&str] = &[
         "zone_changes_this_turn",
         "created_tokens_this_turn",
@@ -97406,8 +97406,8 @@ mod client_unread_journal_tests {
         state.trigger_fire_counts_this_turn.insert(trigger, 1);
     }
 
-    /// Asserts the projection serializes as its in-memory content minus the members; returns the
-    /// members that content carries.
+    /// Asserts the projection serializes as its in-memory content minus the members and the
+    /// sources of each mana pool; returns the members that content carries.
     fn assert_trims_exactly_the_members(projection: &GameState) -> BTreeSet<&'static str> {
         let viewer = serde_json::to_value(projection).unwrap();
         let Value::Object(mut plain) = projection.to_value_with_client_unread_journals().unwrap()
@@ -97419,6 +97419,13 @@ mod client_unread_journal_tests {
             .copied()
             .filter(|member| plain.remove(*member).is_some())
             .collect();
+        for player in plain["players"].as_array_mut().expect("players") {
+            player["mana_pool"]
+                .as_object_mut()
+                .expect("a pool")
+                .remove("sources")
+                .expect("in-memory content always has a pool's sources");
+        }
         assert_eq!(viewer, Value::Object(plain));
         carried
     }

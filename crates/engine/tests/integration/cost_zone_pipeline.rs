@@ -9164,16 +9164,6 @@ fn committed_assist_retries_remaining_sources_after_serialized_ordinary_pause() 
     assert!(runner.state().objects[&helper_sources[1]].tapped);
     assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
     assert!(runner.state().pending_cast.is_none());
-    let recorded = &runner.state().objects[&spell];
-    assert_eq!(recorded.mana_spent_to_cast_amount, 2);
-    assert_eq!(
-        recorded
-            .mana_spent_source_snapshots
-            .iter()
-            .map(|made| (made.source_id, made.lki.card_types.as_slice()))
-            .collect::<Vec<_>>(),
-        helper_sources.map(|source| (source, [CoreType::Creature].as_slice()))
-    );
 }
 
 #[test]
