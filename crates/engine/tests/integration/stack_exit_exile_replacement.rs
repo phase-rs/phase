@@ -1157,6 +1157,7 @@ impl ExitRecording {
         for version in [
             TARGET_LIFE_CHECK_FORMAT_VERSION,
             SOLVED_TRIGGER_FORMAT_VERSION,
+            STACK_EXIT_EXILE_FORMAT_VERSION,
             REPLAY_FORMAT_VERSION,
         ] {
             let mut log = self.log.clone();
@@ -1463,9 +1464,40 @@ fn older_recordings_stop_at_wrexials_cast_from_another_graveyard() {
         .stack
         .iter()
         .all(|entry| entry.source_id != secrets));
-    recording.log.format_version = Some(TARGET_LIFE_CHECK_FORMAT_VERSION);
-    let mut legacy = ReplayPlayer::from_test_checkpoint(recording.log, recording.initial);
-    ExitRecording::assert_refused(&mut legacy, 0, TARGET_LIFE_CHECK_FORMAT_VERSION);
+    const {
+        assert!(STACK_EXIT_EXILE_FORMAT_VERSION == 23);
+        assert!(REPLAY_FORMAT_VERSION > STACK_EXIT_EXILE_FORMAT_VERSION);
+    }
+    for version in [
+        TARGET_LIFE_CHECK_FORMAT_VERSION,
+        STACK_EXIT_EXILE_FORMAT_VERSION - 1,
+    ] {
+        let mut legacy_log = recording.log.clone();
+        legacy_log.format_version = Some(version);
+        let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+        ExitRecording::assert_refused(&mut legacy, 0, version);
+    }
+    for version in [STACK_EXIT_EXILE_FORMAT_VERSION, REPLAY_FORMAT_VERSION] {
+        let mut accepted_log = recording.log.clone();
+        accepted_log.format_version = Some(version);
+        let mut player =
+            ReplayPlayer::from_test_checkpoint(accepted_log, recording.initial.clone());
+        let replayed = player.seek(player.len()).unwrap_or_else(|error| {
+            panic!("format {version} should replay Wrexial's cast: {error}")
+        });
+        assert!(
+            replayed.stack.iter().any(|entry| entry.id == stolen),
+            "format {version}: Wrexial's cast is on the stack"
+        );
+        assert!(
+            replayed
+                .stack
+                .iter()
+                .all(|entry| entry.source_id != secrets),
+            "format {version}: Secrets of the Dead did not trigger for an opponent's graveyard"
+        );
+        assert_eq!(replayed.waiting_for, recording.runner.state().waiting_for);
+    }
 
     let mut scenario = board();
     let secrets = scenario.add_real_card(P0, "Secrets of the Dead", Zone::Battlefield, db());

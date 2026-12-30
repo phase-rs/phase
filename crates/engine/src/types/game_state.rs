@@ -27677,6 +27677,7 @@ impl GameState {
         self.card_identity_rules = CardIdentityRules::default();
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
         self.solved_trigger_rules = SolvedTriggerRules::default();
+        self.departed_owned_objects_rules = DepartedOwnedObjectsRules::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -40329,6 +40330,19 @@ pub enum SolvedTriggerRules {
     AlsoWhileUnsolved,
 }
 
+/// Whether objects owned by a player who leaves a multiplayer game leave the game or remain in
+/// exile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DepartedOwnedObjectsRules {
+    /// CR 800.4a + CR 400.11: owned objects leave the game and are removed from every zone and
+    /// `state.objects`.
+    #[default]
+    LeaveTheGame,
+    /// As games were played before replay format version 24: a leaving player's owned objects
+    /// remained in exile as ordinary objects.
+    RetainedInExile,
+}
+
 /// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
 /// the ability holds neither.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42880,6 +42894,10 @@ declare_game_state! {
     /// set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub solved_trigger_rules: SolvedTriggerRules,
+    /// Whether a leaving player's owned objects leave the game or stay in exile. Fixed when the
+    /// game is set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub departed_owned_objects_rules: DepartedOwnedObjectsRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -55242,6 +55260,7 @@ impl GameState {
             copied_card_data: CopiedCardData::default(),
             stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
             solved_trigger_rules: SolvedTriggerRules::default(),
+            departed_owned_objects_rules: DepartedOwnedObjectsRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -60179,6 +60198,7 @@ impl GameState {
             copied_card_data: _,
             stored_face_cleanup_rules: _,
             solved_trigger_rules: _,
+            departed_owned_objects_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -61734,6 +61754,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         copied_card_data: _,
         stored_face_cleanup_rules: _,
         solved_trigger_rules: _,
+        departed_owned_objects_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,

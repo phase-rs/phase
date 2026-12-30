@@ -1176,6 +1176,7 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.copied_card_data = live.copied_card_data;
     shadow.stored_face_cleanup_rules = live.stored_face_cleanup_rules;
     shadow.solved_trigger_rules = live.solved_trigger_rules;
+    shadow.departed_owned_objects_rules = live.departed_owned_objects_rules;
     shadow.card_face_registry = live.card_face_registry.clone();
     shadow.meld_pair_registry = live.meld_pair_registry.clone();
     shadow.outside_game_back_faces = live.outside_game_back_faces.clone();
@@ -1599,6 +1600,22 @@ mod tests {
         assert_eq!(
             shadow.solved_trigger_rules,
             SolvedTriggerRules::AlsoWhileUnsolved
+        );
+    }
+
+    /// CR 800.4a: a payment shadow of a replayed game also applies the recording's rule for
+    /// objects owned by a leaving player.
+    #[test]
+    fn a_shadow_takes_the_live_departed_owned_objects_rule() {
+        use crate::types::game_state::DepartedOwnedObjectsRules;
+
+        let mut live = GameState::new_two_player(7);
+        let mut shadow = live.clone();
+        live.departed_owned_objects_rules = DepartedOwnedObjectsRules::RetainedInExile;
+        hydrate_runtime_authorities(&mut shadow, &live);
+        assert_eq!(
+            shadow.departed_owned_objects_rules,
+            DepartedOwnedObjectsRules::RetainedInExile
         );
     }
 

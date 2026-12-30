@@ -6,8 +6,8 @@ use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     AbandonedCast, AbandonedCastDebt, ActiveSearchDecisionAuthority, CastingVariant, CostResume,
-    EventLosses, GameEnd, GameEndCause, GameState, LeavingGameDeparture, PayCostKind,
-    PayableResource, PendingCast, PendingCastOwner, PendingCostMoveResume,
+    DepartedOwnedObjectsRules, EventLosses, GameEnd, GameEndCause, GameState, LeavingGameDeparture,
+    PayCostKind, PayableResource, PendingCast, PendingCastOwner, PendingCostMoveResume,
     PendingDiscardForCostResume, PendingSacrificeCostCompletion, SpellAlternativeCostElection,
     StackEntryKind, WaitingFor, ZoneDeparture,
 };
@@ -1160,7 +1160,10 @@ pub(crate) fn eliminate_players(
     let mut looked_back_observers = (!leaving_set.is_empty())
         .then(|| super::triggers::ImmediatelyBeforeObservers::latch(state));
 
-    if object_departure == ObjectDeparture::LeaveTheGame && !leaving_set.is_empty() {
+    if object_departure == ObjectDeparture::LeaveTheGame
+        && state.departed_owned_objects_rules == DepartedOwnedObjectsRules::LeaveTheGame
+        && !leaving_set.is_empty()
+    {
         // CR 800.4a: the leavers' cards go, but not what other players copy from them.
         super::effects::cast_copy_of_card::copy_cards_of_leaving_players(state, &leaving_set);
     }
@@ -1771,36 +1774,45 @@ pub(crate) fn eliminate_players(
         // CR 707.2 + CR 800.4a: an object that left with its owner can't be copied any more
         // (Clone). The prompt has no answer for "nothing", so if none is left it stays as it is,
         // and naming the departed object copies nothing.
-        if let WaitingFor::CopyTargetChoice { valid_targets, .. } = &state.waiting_for {
-            let left: Vec<_> = valid_targets
-                .iter()
-                .copied()
-                .filter(|id| state.objects.contains_key(id))
-                .collect();
-            if !left.is_empty() && left != *valid_targets {
-                state.edit_waiting_for(|waiting| {
-                    if let WaitingFor::CopyTargetChoice { valid_targets, .. } = waiting {
-                        *valid_targets = left;
-                    }
-                });
+        if state.departed_owned_objects_rules == DepartedOwnedObjectsRules::LeaveTheGame {
+            if let WaitingFor::CopyTargetChoice { valid_targets, .. } = &state.waiting_for {
+                let left: Vec<_> = valid_targets
+                    .iter()
+                    .copied()
+                    .filter(|id| state.objects.contains_key(id))
+                    .collect();
+                if !left.is_empty() && left != *valid_targets {
+                    state.edit_waiting_for(|waiting| {
+                        if let WaitingFor::CopyTargetChoice { valid_targets, .. } = waiting {
+                            *valid_targets = left;
+                        }
+                    });
+                }
             }
         }
 
         // CR 118.3 + CR 800.4a: an open choice of what to sacrifice or return for an unless
         // cost loses the permanents that left with their owner.
         let unless_selection =
-            match super::engine_payment_choices::settle_unless_selection_after_departure(
-                state, events,
-            ) {
-                Ok(settlement) => settlement,
-                Err(error) => {
-                    tracing::error!(%error, "unless selection was not reconciled after a departure");
-                    debug_assert!(
-                        false,
-                        "unless selection was not reconciled after a departure: {error}"
-                    );
-                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+            if state.departed_owned_objects_rules == DepartedOwnedObjectsRules::LeaveTheGame {
+                match super::engine_payment_choices::settle_unless_selection_after_departure(
+                    state, events,
+                ) {
+                    Ok(settlement) => settlement,
+                    Err(error) => {
+                        tracing::error!(
+                            %error,
+                            "unless selection was not reconciled after a departure"
+                        );
+                        debug_assert!(
+                            false,
+                            "unless selection was not reconciled after a departure: {error}"
+                        );
+                        super::engine_resolution_choices::DepartureSettlement::NotSettled
+                    }
                 }
+            } else {
+                super::engine_resolution_choices::DepartureSettlement::NotSettled
             };
 
         // CR 117.2e + CR 608.2c + CR 117.5: a delivered choose-all-then-act poll leaves
@@ -3789,7 +3801,11 @@ fn remove_owned_objects_on_player_left_game(
                 .product_knowledge_state
                 .departed_hidden_cards
                 .push(mark);
-            state.remember_card_identities(seats.iter().copied().chain([player]), &[id]);
+            if state.departed_owned_objects_rules == DepartedOwnedObjectsRules::LeaveTheGame {
+                state.remember_card_identities(seats.iter().copied().chain([player]), &[id]);
+            } else {
+                state.remember_card_identities(seats.iter().copied(), &[id]);
+            }
         }
     }
     for component in absorbed {
@@ -3808,7 +3824,9 @@ fn remove_owned_objects_on_player_left_game(
             );
         }
     }
-    remove_departed_objects_from_game(state, player);
+    if state.departed_owned_objects_rules == DepartedOwnedObjectsRules::LeaveTheGame {
+        remove_departed_objects_from_game(state, player);
+    }
 }
 
 /// CR 800.4a + CR 400.11: the last step of [`remove_owned_objects_on_player_left_game`]. Its
@@ -4740,7 +4758,9 @@ fn do_eliminate(
             // conspiracies to all players, while they are still in the command
             // zone.
             super::conspiracy::reveal_face_down_conspiracies(state, player, events);
-            reveal_face_down_objects_leaving_game(state, player, events);
+            if state.departed_owned_objects_rules == DepartedOwnedObjectsRules::LeaveTheGame {
+                reveal_face_down_objects_leaving_game(state, player, events);
+            }
             // CR 800.4a: All objects the player owns leave the game.
             // Route each through the zone pipeline under the `PlayerLeftGame`
             // exempt cause — "This is not a state-based action", and no

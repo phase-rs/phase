@@ -30,9 +30,9 @@ use crate::types::events::{
     CoinFlipReading, EventObjectSnapshot, GameEvent, StackResolutionOutcome,
 };
 use crate::types::game_state::{
-    ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
-    PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StoredFaceCleanupRules,
-    WaitingFor,
+    ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, DepartedOwnedObjectsRules,
+    GameState, PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules,
+    StoredFaceCleanupRules, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
@@ -43,9 +43,10 @@ use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
     CARD_IDENTITY_FORMAT_VERSION, CHOSEN_NUMBER_COUNT_FORMAT_VERSION,
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
-    DEPARTED_CARD_COPY_FORMAT_VERSION, EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
-    EXILE_CARD_COPY_FORMAT_VERSION, EXPLORE_COMPLETION_FORMAT_VERSION,
-    FACE_ONLY_COIN_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    DEPARTED_CARD_COPY_FORMAT_VERSION, DEPARTED_OWNED_OBJECTS_FORMAT_VERSION,
+    EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
+    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
+    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
@@ -168,6 +169,9 @@ fn reconstruct_initial_state_for_version(
     }
     if format_version < SOLVED_TRIGGER_FORMAT_VERSION {
         state.solved_trigger_rules = SolvedTriggerRules::AlsoWhileUnsolved;
+    }
+    if format_version < DEPARTED_OWNED_OBJECTS_FORMAT_VERSION {
+        state.departed_owned_objects_rules = DepartedOwnedObjectsRules::RetainedInExile;
     }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
@@ -3763,7 +3767,18 @@ mod tests {
         let concession_seq = log.actions.last().unwrap().seq;
         let after_concession = log.actions.len() as u32;
 
-        for version in [10, AUTO_PASS_EXPIRY_FORMAT_VERSION] {
+        let mut legacy_live = reconstruct_initial_state_for_version(
+            &log.header,
+            Some(&db),
+            &combos,
+            AUTO_PASS_EXPIRY_FORMAT_VERSION,
+        )
+        .expect("the header starts under format 11");
+        for recorded in &log.actions {
+            apply_recorded(&mut legacy_live, recorded).expect("legacy action applies");
+        }
+
+        for version in [10, AUTO_PASS_EXPIRY_FORMAT_VERSION, REPLAY_FORMAT_VERSION] {
             log.format_version = Some(version);
             let decoded: ReplayLog =
                 serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
@@ -3785,8 +3800,16 @@ mod tests {
                         if index == concession_seq && message.contains("replay format version 11")
                 ));
             } else {
-                let replayed = after.expect("format 11 replays the concession");
-                assert_eq!(replayed, &live);
+                let replayed = after.expect("format replays the concession");
+                if version == REPLAY_FORMAT_VERSION {
+                    assert_eq!(replayed, &live);
+                } else {
+                    assert_eq!(replayed, &legacy_live);
+                    assert_eq!(
+                        replayed.departed_owned_objects_rules,
+                        DepartedOwnedObjectsRules::RetainedInExile
+                    );
+                }
                 assert_eq!(
                     (
                         replayed.turn_number,
@@ -3818,13 +3841,46 @@ mod tests {
             WaitingFor::EffectZoneChoice { player, .. } if player == PlayerId(1)
         ));
 
+        // Format 24 replays to the exact current state (P2's cards leave the game).
+        let current_decoded: ReplayLog =
+            serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        let mut current_player = ReplayPlayer::load(current_decoded, Some(&db), &combos).unwrap();
+        assert_eq!(
+            current_player
+                .seek(current_player.len())
+                .expect("the current format replays"),
+            &live
+        );
+
+        // Format 10 also replays the bystander's concession without desync, preserving
+        // format-10 exile retention for P2's owned cards.
+        let mut legacy_live =
+            reconstruct_initial_state_for_version(&log.header, Some(&db), &combos, 10)
+                .expect("the header starts under format 10");
+        for recorded in &log.actions {
+            apply_recorded(&mut legacy_live, recorded).expect("legacy action applies");
+        }
         log.format_version = Some(10);
         let decoded: ReplayLog =
             serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
         let mut player = ReplayPlayer::load(decoded, Some(&db), &combos).unwrap();
+        let replayed = player.seek(player.len()).expect("the exile prompt remains");
+        assert_eq!(replayed, &legacy_live);
         assert_eq!(
-            player.seek(player.len()).expect("the exile prompt remains"),
-            &live
+            replayed.departed_owned_objects_rules,
+            DepartedOwnedObjectsRules::RetainedInExile
+        );
+        assert!(replayed.resolving_begin_game_abilities);
+        assert!(matches!(
+            replayed.waiting_for,
+            WaitingFor::EffectZoneChoice { player, .. } if player == PlayerId(1)
+        ));
+        assert!(
+            replayed
+                .exile
+                .iter()
+                .any(|id| replayed.objects[id].owner == p2),
+            "format 10 retains the bystander's owned cards in exile"
         );
     }
 
@@ -4757,6 +4813,248 @@ mod tests {
             .clone();
 
         assert_eq!(reconstructed, live);
+    }
+
+    /// CR 800.4a + CR 400.11: a lethal spell resolving inside a recorded legacy
+    /// `resolve_all_boundaries` (`resolve_all_ready_prefix`) batch eliminates P1 while P0 and P2
+    /// play on. Formats before 24 retain P1's owned cards in exile; format 24 removes them from
+    /// the game.
+    #[test]
+    fn resolve_all_ready_boundary_honors_departed_owned_objects_format_version() {
+        let names = ["Mountain", "Lightning Bolt", "Shivan Dragon", "Plains"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
+        let db = Arc::new(
+            CardDatabase::from_json_str(&shared_card_db().export_subset_json(&names))
+                .expect("subset card db"),
+        );
+        let combos = ComboTable::default();
+        let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
+        let mut p0_deck = vec!["Mountain".to_owned(); 30];
+        p0_deck.extend(std::iter::repeat_n("Lightning Bolt".to_owned(), 30));
+        let mut p1_deck = vec!["Shivan Dragon".to_owned(); 30];
+        p1_deck.extend(std::iter::repeat_n("Mountain".to_owned(), 30));
+        let p2_deck = vec!["Plains".to_owned(); 60];
+        let mut format_config = FormatConfig::free_for_all();
+        format_config.starting_life = 3;
+        let mut header = ReplayHeader {
+            format_config,
+            match_config: MatchConfig::default(),
+            player_count: 3,
+            first_player: Some(0),
+            seed: 0,
+            deck_data: Some(DeckList {
+                player: PlayerDeckList {
+                    main_deck: p0_deck,
+                    ..Default::default()
+                },
+                opponent: PlayerDeckList {
+                    main_deck: p1_deck,
+                    ..Default::default()
+                },
+                ai_decks: vec![PlayerDeckList {
+                    main_deck: p2_deck,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            accepted_registrations: None,
+        };
+        let has_in_hand = |state: &GameState, seat: usize, name: &str| {
+            state.players[seat]
+                .hand
+                .iter()
+                .any(|id| state.objects[id].name == name)
+        };
+        header.seed = (0..256)
+            .find(|&seed| {
+                header.seed = seed;
+                let state =
+                    reconstruct_initial_state(&header, Some(&db), &combos).expect("header starts");
+                has_in_hand(&state, 0, "Mountain")
+                    && has_in_hand(&state, 0, "Lightning Bolt")
+                    && has_in_hand(&state, 1, "Shivan Dragon")
+            })
+            .expect("seed gives P0 Mountain+Bolt and P1 Shivan Dragon");
+
+        let setup_to_consent = |version: u32| -> (GameState, u64) {
+            let mut state =
+                reconstruct_initial_state_for_version(&header, Some(&db), &combos, version)
+                    .expect("header reconstructs");
+            while let WaitingFor::MulliganDecision { pending, .. } = &state.waiting_for {
+                let seat = pending[0].player;
+                apply(
+                    &mut state,
+                    seat,
+                    GameAction::MulliganDecision {
+                        choice: MulliganChoice::Keep,
+                    },
+                )
+                .expect("keep hand");
+            }
+            while state.phase != Phase::PreCombatMain {
+                let WaitingFor::Priority { player } = state.waiting_for else {
+                    panic!(
+                        "expected priority before main phase, got {:?}",
+                        state.waiting_for
+                    );
+                };
+                apply(&mut state, player, GameAction::PassPriority).expect("pass to main");
+            }
+            let mountain = state.players[0]
+                .hand
+                .iter()
+                .copied()
+                .find(|id| state.objects[id].name == "Mountain")
+                .expect("Mountain in hand");
+            let mountain_card = state.objects[&mountain].card_id;
+            apply(
+                &mut state,
+                p0,
+                GameAction::PlayLand {
+                    object_id: mountain,
+                    card_id: mountain_card,
+                },
+            )
+            .expect("play Mountain");
+            let bolt = state.players[0]
+                .hand
+                .iter()
+                .copied()
+                .find(|id| state.objects[id].name == "Lightning Bolt")
+                .expect("Lightning Bolt in hand");
+            let bolt_card = state.objects[&bolt].card_id;
+            apply(
+                &mut state,
+                p0,
+                GameAction::CastSpell {
+                    object_id: bolt,
+                    card_id: bolt_card,
+                    targets: Vec::new(),
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            )
+            .expect("announce Lightning Bolt");
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::TargetSelection { player, .. } if player == p0
+            ));
+            apply(
+                &mut state,
+                p0,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(p1)),
+                },
+            )
+            .expect("target P1 with Lightning Bolt");
+            for player in [p0, p1, p2] {
+                state.auto_pass.insert(
+                    player,
+                    AutoPassMode::UntilTurnBoundary {
+                        until: TurnBoundary::EndOfCurrentTurn,
+                    },
+                );
+            }
+            apply(
+                &mut state,
+                p0,
+                GameAction::BeginResolveAll {
+                    max_resolutions: 0,
+                    scope: ResolveAllScope::Shared,
+                },
+            )
+            .expect("begin Resolve All consent");
+            let WaitingFor::ResolveAllConsent { epoch, .. } = state.waiting_for else {
+                panic!("expected consent prompt, got {:?}", state.waiting_for);
+            };
+            // Legacy Ready latch path: no auto-pass baseline, so consent parks at ResolveAllReady.
+            state
+                .resolve_all_consent_run
+                .as_mut()
+                .expect("consent run")
+                .auto_pass_baseline = None;
+            state.auto_pass.remove(&p0);
+            (state, epoch)
+        };
+
+        for (version, expected_retained) in [
+            (SOLVED_TRIGGER_FORMAT_VERSION, true),
+            (STACK_EXIT_EXILE_FORMAT_VERSION, true),
+            (REPLAY_FORMAT_VERSION, false),
+        ] {
+            let (initial, epoch) = setup_to_consent(version);
+            let mut log = ReplayLog::new(header.clone());
+            log.format_version = Some(version);
+            let mut live = initial.clone();
+            while let WaitingFor::ResolveAllConsent { representative, .. } = live.waiting_for {
+                let grant = GameAction::RespondResolveAllConsent {
+                    epoch,
+                    decision: ResolveAllConsentDecision::Grant,
+                };
+                apply(&mut live, representative, grant.clone()).expect("grant consent");
+                log.push_action(representative, grant);
+            }
+            assert!(
+                matches!(live.waiting_for, WaitingFor::ResolveAllReady { .. }),
+                "format {version}: expected ResolveAllReady, got {:?}",
+                live.waiting_for
+            );
+            resolve_all_ready_prefix(&mut live, p0).expect("resolve_all_ready_prefix succeeds");
+            log.push_resolve_all_boundary(p0);
+
+            let mut replay = ReplayPlayer::load(log, Some(&db), &combos)
+                .unwrap_or_else(|error| panic!("format {version} recording loads: {error}"));
+            replay.checkpoints.insert(0, initial);
+            let end = replay.len();
+            let replayed = replay
+                .seek(end)
+                .expect("Resolve All boundary replays")
+                .clone();
+
+            assert_eq!(replayed, live, "format {version}: replay matches live");
+            assert!(
+                replayed.players[1].is_eliminated,
+                "format {version}: P1 lost"
+            );
+            assert!(
+                replayed.game_end.is_none(),
+                "format {version}: P0 and P2 play on"
+            );
+            let p1_exiled = replayed
+                .exile
+                .iter()
+                .filter(|id| replayed.objects[id].owner == p1)
+                .count();
+            let p1_objects = replayed
+                .objects
+                .values()
+                .filter(|object| object.owner == p1)
+                .count();
+            if expected_retained {
+                assert_eq!(
+                    replayed.departed_owned_objects_rules,
+                    DepartedOwnedObjectsRules::RetainedInExile
+                );
+                assert!(
+                    p1_exiled > 0,
+                    "format {version} retains P1's cards in exile"
+                );
+                assert_eq!(p1_objects, p1_exiled);
+                assert!(replayed.players[1].departed_objects.is_empty());
+            } else {
+                assert_eq!(
+                    replayed.departed_owned_objects_rules,
+                    DepartedOwnedObjectsRules::LeaveTheGame
+                );
+                assert_eq!(
+                    p1_exiled, 0,
+                    "format {version} removes P1's cards from exile"
+                );
+                assert_eq!(p1_objects, 0, "format {version} removes P1's objects");
+                assert!(!replayed.players[1].departed_objects.is_empty());
+            }
+        }
     }
 
     /// CR 601.2: Memory Plunder resolves inside a recorded Resolve All boundary. True Believer

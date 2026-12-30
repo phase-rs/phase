@@ -2074,3 +2074,614 @@ fn a_departed_players_creature_is_no_longer_offered_to_clone() {
         }
     }
 }
+
+mod replay_compatibility {
+    use std::sync::Arc;
+
+    use engine::database::{CardDatabase, ComboTable};
+    use engine::game::deck_loading::{DeckList, PlayerDeckList};
+    use engine::game::engine::apply;
+    use engine::game::printed_cards::{
+        rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+    };
+    use engine::game::replay::{reconstruct_initial_state, ReplayPlayer};
+    use engine::types::ability::TargetRef;
+    use engine::types::actions::{
+        GameAction, MulliganChoice, ResolveAllConsentDecision, ResolveAllScope,
+    };
+    use engine::types::format::FormatConfig;
+    use engine::types::game_state::{
+        CastPaymentMode, DepartedOwnedObjectsRules, GameState, PersistedGameState,
+        PersistedRestoreFinalization, WaitingFor,
+    };
+    use engine::types::identifiers::ObjectId;
+    use engine::types::match_config::MatchConfig;
+    use engine::types::phase::Phase;
+    use engine::types::player::PlayerId;
+    use engine::types::replay::{
+        ReplayHeader, ReplayLog, DEPARTED_OWNED_OBJECTS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+        SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
+    };
+    use engine::types::zones::Zone;
+
+    use super::{P0, P1};
+    use crate::support::shared_card_db;
+
+    fn subset_db(names: &[&str]) -> Arc<CardDatabase> {
+        let full = shared_card_db().expect("the integration card fixture is committed");
+        let set = names.iter().map(|name| (*name).to_owned()).collect();
+        Arc::new(
+            CardDatabase::from_json_str(&full.export_subset_json(&set))
+                .expect("subset card db loads"),
+        )
+    }
+
+    fn record_action(
+        live: &mut GameState,
+        log: &mut ReplayLog,
+        actor: PlayerId,
+        action: GameAction,
+    ) {
+        apply(live, actor, action.clone()).expect("recorded action applies");
+        log.push_action(actor, action);
+    }
+
+    fn keep_opening_hands_and_enter_main(live: &mut GameState, log: &mut ReplayLog) {
+        while let WaitingFor::MulliganDecision { pending, .. } = &live.waiting_for {
+            let seat = pending[0].player;
+            record_action(
+                live,
+                log,
+                seat,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            );
+        }
+        while live.phase != Phase::PreCombatMain {
+            let WaitingFor::Priority { player } = live.waiting_for else {
+                panic!(
+                    "expected priority before PreCombatMain, got {:?}",
+                    live.waiting_for
+                );
+            };
+            record_action(live, log, player, GameAction::PassPriority);
+        }
+    }
+
+    fn find_hand_card(state: &GameState, seat: usize, name: &str) -> Option<ObjectId> {
+        state.players[seat]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].name == name)
+    }
+
+    fn load_at_version(log: &ReplayLog, version: u32, db: &Arc<CardDatabase>) -> ReplayPlayer {
+        let mut versioned = log.clone();
+        versioned.format_version = Some(version);
+        let bytes = serde_json::to_vec(&versioned).expect("serialize ReplayLog");
+        let decoded: ReplayLog = serde_json::from_slice(&bytes).expect("deserialize ReplayLog");
+        ReplayPlayer::load(decoded, Some(db), &ComboTable::default())
+            .unwrap_or_else(|error| panic!("format {version} recording should load: {error}"))
+    }
+
+    fn riftsweeper_header(player_count: u8, db: &Arc<CardDatabase>) -> ReplayHeader {
+        let mut p0_deck = vec!["Forest".to_owned(); 20];
+        p0_deck.extend(std::iter::repeat_n("Lotus Petal".to_owned(), 20));
+        p0_deck.extend(std::iter::repeat_n("Riftsweeper".to_owned(), 20));
+        let mut p1_deck = vec!["Shivan Dragon".to_owned(); 30];
+        p1_deck.extend(std::iter::repeat_n("Mountain".to_owned(), 30));
+        let p2_deck = vec!["Plains".to_owned(); 60];
+        let mut header = ReplayHeader {
+            format_config: FormatConfig::free_for_all(),
+            match_config: MatchConfig::default(),
+            player_count,
+            first_player: Some(0),
+            seed: 0,
+            deck_data: Some(DeckList {
+                player: PlayerDeckList {
+                    main_deck: p0_deck,
+                    ..Default::default()
+                },
+                opponent: PlayerDeckList {
+                    main_deck: p1_deck,
+                    ..Default::default()
+                },
+                ai_decks: if player_count > 2 {
+                    vec![PlayerDeckList {
+                        main_deck: p2_deck,
+                        ..Default::default()
+                    }]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            }),
+            accepted_registrations: None,
+        };
+        let combos = ComboTable::default();
+        header.seed = (0..256)
+            .find(|&seed| {
+                header.seed = seed;
+                let state =
+                    reconstruct_initial_state(&header, Some(db), &combos).expect("header starts");
+                find_hand_card(&state, 0, "Forest").is_some()
+                    && find_hand_card(&state, 0, "Lotus Petal").is_some()
+                    && find_hand_card(&state, 0, "Riftsweeper").is_some()
+                    && find_hand_card(&state, 1, "Shivan Dragon").is_some()
+            })
+            .expect("seed deals Forest, Lotus Petal, Riftsweeper to P0 and Shivan Dragon to P1");
+        header
+    }
+
+    fn play_forest_petal_and_cast_riftsweeper(
+        live: &mut GameState,
+        log: &mut ReplayLog,
+        concede_p1_first: bool,
+    ) -> (Option<u32>, ObjectId) {
+        let forest = find_hand_card(live, 0, "Forest").expect("Forest in hand");
+        let forest_card = live.objects[&forest].card_id;
+        record_action(
+            live,
+            log,
+            P0,
+            GameAction::PlayLand {
+                object_id: forest,
+                card_id: forest_card,
+            },
+        );
+        let petal = find_hand_card(live, 0, "Lotus Petal").expect("Lotus Petal in hand");
+        let petal_card = live.objects[&petal].card_id;
+        record_action(
+            live,
+            log,
+            P0,
+            GameAction::CastSpell {
+                object_id: petal,
+                card_id: petal_card,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        while !live.stack.is_empty() {
+            let WaitingFor::Priority { player } = live.waiting_for else {
+                panic!(
+                    "expected priority resolving Lotus Petal, got {:?}",
+                    live.waiting_for
+                );
+            };
+            record_action(live, log, player, GameAction::PassPriority);
+        }
+        let concession_step = if concede_p1_first {
+            record_action(live, log, P1, GameAction::Concede { player_id: P1 });
+            Some(log.actions.len() as u32)
+        } else {
+            None
+        };
+        let sweeper = find_hand_card(live, 0, "Riftsweeper").expect("Riftsweeper in hand");
+        let sweeper_card = live.objects[&sweeper].card_id;
+        record_action(
+            live,
+            log,
+            P0,
+            GameAction::CastSpell {
+                object_id: sweeper,
+                card_id: sweeper_card,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        while !live.stack.is_empty() {
+            let WaitingFor::Priority { player } = live.waiting_for else {
+                break;
+            };
+            record_action(live, log, player, GameAction::PassPriority);
+        }
+        (concession_step, sweeper)
+    }
+
+    /// CR 104.3a + CR 800.4a + CR 603.3d: a plain continuing three-player concession recorded
+    /// before format 24 retains the departing player's owned cards (including Shivan Dragon) in
+    /// exile so Riftsweeper's ETB trigger still opens a target choice and can shuffle Shivan
+    /// Dragon into P1's library, matching the v0.153.0 writer. Under format 24, P1's cards leave
+    /// the game and Riftsweeper's ETB trigger is removed for lack of a target.
+    #[test]
+    fn pre_24_replay_preserves_departed_cards_in_exile_for_riftsweeper() {
+        let db = subset_db(&[
+            "Forest",
+            "Lotus Petal",
+            "Riftsweeper",
+            "Shivan Dragon",
+            "Mountain",
+            "Plains",
+        ]);
+        let combos = ComboTable::default();
+        let header = riftsweeper_header(3, &db);
+
+        // 1. Current format (24): P1's cards leave the game; Riftsweeper has no target.
+        let mut live_v24 =
+            reconstruct_initial_state(&header, Some(&db), &combos).expect("header starts");
+        let mut log_v24 = ReplayLog::new(header.clone());
+        keep_opening_hands_and_enter_main(&mut live_v24, &mut log_v24);
+        let dragon = find_hand_card(&live_v24, 1, "Shivan Dragon").expect("P1 holds Shivan Dragon");
+        let (concession_step, sweeper) =
+            play_forest_petal_and_cast_riftsweeper(&mut live_v24, &mut log_v24, true);
+        let concession_step = concession_step.expect("P1 conceded");
+        assert_eq!(live_v24.objects[&sweeper].zone, Zone::Battlefield);
+        assert!(live_v24.stack.is_empty());
+        assert_eq!(live_v24.waiting_for, WaitingFor::Priority { player: P0 });
+
+        let mut player_v24 = load_at_version(&log_v24, REPLAY_FORMAT_VERSION, &db);
+        let after_concede_v24 = player_v24
+            .seek(concession_step)
+            .expect("format 24 replays concession");
+        assert_eq!(
+            after_concede_v24.departed_owned_objects_rules,
+            DepartedOwnedObjectsRules::LeaveTheGame
+        );
+        assert!(after_concede_v24.players[1].is_eliminated);
+        assert!(after_concede_v24.game_end.is_none());
+        assert!(!after_concede_v24.objects.contains_key(&dragon));
+        assert!(!after_concede_v24.exile.contains(&dragon));
+        assert!(
+            after_concede_v24
+                .exile
+                .iter()
+                .all(|id| after_concede_v24.objects[id].owner != P1),
+            "format 24 removes every P1-owned card from exile"
+        );
+        assert!(
+            after_concede_v24
+                .objects
+                .values()
+                .all(|object| object.owner != P1),
+            "format 24 removes every P1-owned object from state.objects"
+        );
+
+        let end_v24 = player_v24
+            .seek(player_v24.len())
+            .expect("format 24 replays through Riftsweeper");
+        assert_eq!(end_v24, &live_v24);
+        assert_eq!(end_v24.waiting_for, WaitingFor::Priority { player: P0 });
+
+        // 2. Pre-24 formats (22 and 23): P1's cards stay in exile and Riftsweeper offers
+        //    Shivan Dragon, then shuffles it into P1's library when chosen.
+        let mut legacy_log = log_v24.clone();
+        let mut probe_v22 = load_at_version(&legacy_log, SOLVED_TRIGGER_FORMAT_VERSION, &db);
+        let at_trigger = probe_v22
+            .seek(probe_v22.len())
+            .expect("format 22 replays through Riftsweeper ETB")
+            .clone();
+        assert!(
+            matches!(
+                at_trigger.waiting_for,
+                WaitingFor::TriggerTargetSelection { player: P0, .. }
+            ),
+            "format 22 should open Riftsweeper's target choice, got {:?}",
+            at_trigger.waiting_for
+        );
+        assert!(
+            super::offered_targets(&at_trigger).contains(&dragon),
+            "format 22 Riftsweeper offers P1's retained Shivan Dragon"
+        );
+        let mut legacy_live = at_trigger;
+        record_action(
+            &mut legacy_live,
+            &mut legacy_log,
+            P0,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(dragon)),
+            },
+        );
+        while !legacy_live.stack.is_empty() {
+            let WaitingFor::Priority { player } = legacy_live.waiting_for else {
+                panic!(
+                    "expected priority resolving Riftsweeper trigger, got {:?}",
+                    legacy_live.waiting_for
+                );
+            };
+            record_action(
+                &mut legacy_live,
+                &mut legacy_log,
+                player,
+                GameAction::PassPriority,
+            );
+        }
+        assert_eq!(legacy_live.objects[&dragon].zone, Zone::Library);
+        assert!(legacy_live.library_of(P1).contains(&dragon));
+
+        for version in [
+            SOLVED_TRIGGER_FORMAT_VERSION,
+            STACK_EXIT_EXILE_FORMAT_VERSION,
+            DEPARTED_OWNED_OBJECTS_FORMAT_VERSION - 1,
+        ] {
+            let mut player = load_at_version(&legacy_log, version, &db);
+            let after_concede = player
+                .seek(concession_step)
+                .expect("pre-24 replays plain continuing concession");
+            assert_eq!(
+                after_concede.departed_owned_objects_rules,
+                DepartedOwnedObjectsRules::RetainedInExile
+            );
+            assert!(after_concede.players[1].is_eliminated);
+            assert!(after_concede.game_end.is_none());
+            assert_eq!(after_concede.objects[&dragon].zone, Zone::Exile);
+            assert!(after_concede.exile.contains(&dragon));
+            assert!(
+                after_concede
+                    .objects
+                    .values()
+                    .filter(|object| object.owner == P1)
+                    .all(|object| object.zone == Zone::Exile),
+                "format {version} keeps P1's owned objects in exile"
+            );
+
+            let end = player
+                .seek(player.len())
+                .expect("pre-24 replays through Riftsweeper target and resolution")
+                .clone();
+            assert_eq!(
+                end, legacy_live,
+                "format {version} preserves v0.153.0 state"
+            );
+            assert_eq!(end.objects[&dragon].zone, Zone::Library);
+
+            // Backward and forward seek stay consistent across checkpoints.
+            let back = player
+                .seek(concession_step)
+                .expect("backward seek succeeds");
+            assert!(back.exile.contains(&dragon));
+            let forward = player.seek(player.len()).expect("forward seek succeeds");
+            assert_eq!(forward, &end);
+
+            // Saving a replayed pre-24 state restores under today's rules.
+            let saved =
+                serde_json::to_string(&PersistedGameState::capture(end)).expect("save serializes");
+            let restored = serde_json::from_str::<PersistedGameState>(&saved)
+                .expect("save decodes")
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .expect("save prepares")
+                .finalize_after_rehydration(|state| {
+                    rehydrate_game_from_card_db_with_finalization(
+                        state,
+                        &db,
+                        CardDbRehydrationFinalization::Defer,
+                    );
+                    Ok(())
+                })
+                .expect("save restores");
+            assert_eq!(
+                restored.departed_owned_objects_rules,
+                DepartedOwnedObjectsRules::LeaveTheGame
+            );
+        }
+    }
+
+    /// Unaffected legacy controls: a two-player concession that ends the game (CR 800.1,
+    /// `StayWhereTheGameEnded`) and a three-player game with no departure replay identically
+    /// across formats 22, 23, and 24.
+    #[test]
+    fn unaffected_legacy_controls_replay_identically_across_format_24() {
+        let db = subset_db(&[
+            "Forest",
+            "Lotus Petal",
+            "Riftsweeper",
+            "Shivan Dragon",
+            "Mountain",
+            "Plains",
+        ]);
+        let combos = ComboTable::default();
+
+        // Control A: 2-player concession ends the game immediately.
+        let header_2p = riftsweeper_header(2, &db);
+        let mut live_2p =
+            reconstruct_initial_state(&header_2p, Some(&db), &combos).expect("2p starts");
+        let mut log_2p = ReplayLog::new(header_2p);
+        keep_opening_hands_and_enter_main(&mut live_2p, &mut log_2p);
+        let dragon = find_hand_card(&live_2p, 1, "Shivan Dragon").expect("P1 holds Shivan Dragon");
+        record_action(
+            &mut live_2p,
+            &mut log_2p,
+            P1,
+            GameAction::Concede { player_id: P1 },
+        );
+        assert!(live_2p.game_end.is_some());
+        assert_eq!(live_2p.objects[&dragon].zone, Zone::Hand);
+
+        for version in [
+            SOLVED_TRIGGER_FORMAT_VERSION,
+            STACK_EXIT_EXILE_FORMAT_VERSION,
+            REPLAY_FORMAT_VERSION,
+        ] {
+            let mut player = load_at_version(&log_2p, version, &db);
+            let end = player.seek(player.len()).expect("2p concession replays");
+            assert_eq!(
+                end, &live_2p,
+                "2p game-ending concession matches at format {version}"
+            );
+        }
+
+        // Control B: 3-player game with no departure (Riftsweeper resolves with empty exile).
+        let header_3p = riftsweeper_header(3, &db);
+        let mut live_3p =
+            reconstruct_initial_state(&header_3p, Some(&db), &combos).expect("3p starts");
+        let mut log_3p = ReplayLog::new(header_3p);
+        keep_opening_hands_and_enter_main(&mut live_3p, &mut log_3p);
+        let (_, sweeper) = play_forest_petal_and_cast_riftsweeper(&mut live_3p, &mut log_3p, false);
+        assert_eq!(live_3p.objects[&sweeper].zone, Zone::Battlefield);
+        assert!(live_3p.eliminated_players.is_empty());
+
+        for version in [
+            SOLVED_TRIGGER_FORMAT_VERSION,
+            STACK_EXIT_EXILE_FORMAT_VERSION,
+            REPLAY_FORMAT_VERSION,
+        ] {
+            let mut player = load_at_version(&log_3p, version, &db);
+            let end = player.seek(player.len()).expect("3p no-departure replays");
+            assert_eq!(
+                end, &live_3p,
+                "3p no-departure game matches at format {version}"
+            );
+        }
+    }
+
+    /// Batched production replay boundary: a lethal Lightning Bolt resolved through
+    /// `BeginResolveAll` + `RespondResolveAllConsent` eliminates P1 in a three-player game loaded
+    /// through `ReplayPlayer::load`. Pre-24 formats retain P1's cards in exile; format 24 removes
+    /// them from the game.
+    #[test]
+    fn batched_resolve_all_departure_preserves_pre_24_exile_and_removes_in_24() {
+        let db = subset_db(&["Mountain", "Lightning Bolt", "Shivan Dragon", "Plains"]);
+        let combos = ComboTable::default();
+        let mut p0_deck = vec!["Mountain".to_owned(); 30];
+        p0_deck.extend(std::iter::repeat_n("Lightning Bolt".to_owned(), 30));
+        let mut p1_deck = vec!["Shivan Dragon".to_owned(); 30];
+        p1_deck.extend(std::iter::repeat_n("Mountain".to_owned(), 30));
+        let p2_deck = vec!["Plains".to_owned(); 60];
+        let mut format_config = FormatConfig::free_for_all();
+        format_config.starting_life = 3;
+        let mut header = ReplayHeader {
+            format_config,
+            match_config: MatchConfig::default(),
+            player_count: 3,
+            first_player: Some(0),
+            seed: 0,
+            deck_data: Some(DeckList {
+                player: PlayerDeckList {
+                    main_deck: p0_deck,
+                    ..Default::default()
+                },
+                opponent: PlayerDeckList {
+                    main_deck: p1_deck,
+                    ..Default::default()
+                },
+                ai_decks: vec![PlayerDeckList {
+                    main_deck: p2_deck,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            accepted_registrations: None,
+        };
+        header.seed = (0..256)
+            .find(|&seed| {
+                header.seed = seed;
+                let state =
+                    reconstruct_initial_state(&header, Some(&db), &combos).expect("header starts");
+                find_hand_card(&state, 0, "Mountain").is_some()
+                    && find_hand_card(&state, 0, "Lightning Bolt").is_some()
+                    && find_hand_card(&state, 1, "Shivan Dragon").is_some()
+            })
+            .expect("seed gives P0 Mountain+Bolt and P1 Shivan Dragon");
+
+        let mut live = reconstruct_initial_state(&header, Some(&db), &combos).expect("starts");
+        let mut log = ReplayLog::new(header);
+        keep_opening_hands_and_enter_main(&mut live, &mut log);
+        let dragon = find_hand_card(&live, 1, "Shivan Dragon").expect("P1 holds Shivan Dragon");
+        let mountain = find_hand_card(&live, 0, "Mountain").expect("Mountain in hand");
+        let mountain_card = live.objects[&mountain].card_id;
+        record_action(
+            &mut live,
+            &mut log,
+            P0,
+            GameAction::PlayLand {
+                object_id: mountain,
+                card_id: mountain_card,
+            },
+        );
+        let bolt = find_hand_card(&live, 0, "Lightning Bolt").expect("Lightning Bolt in hand");
+        let bolt_card = live.objects[&bolt].card_id;
+        record_action(
+            &mut live,
+            &mut log,
+            P0,
+            GameAction::CastSpell {
+                object_id: bolt,
+                card_id: bolt_card,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        assert!(matches!(
+            live.waiting_for,
+            WaitingFor::TargetSelection { player: P0, .. }
+        ));
+        record_action(
+            &mut live,
+            &mut log,
+            P0,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+        );
+        record_action(
+            &mut live,
+            &mut log,
+            P0,
+            GameAction::BeginResolveAll {
+                max_resolutions: 0,
+                scope: ResolveAllScope::Shared,
+            },
+        );
+        while let WaitingFor::ResolveAllConsent {
+            epoch,
+            representative,
+        } = live.waiting_for
+        {
+            record_action(
+                &mut live,
+                &mut log,
+                representative,
+                GameAction::RespondResolveAllConsent {
+                    epoch,
+                    decision: ResolveAllConsentDecision::Grant,
+                },
+            );
+        }
+        assert!(
+            live.players[1].is_eliminated,
+            "reach: Resolve All killed P1"
+        );
+        assert!(live.game_end.is_none(), "reach: P0 and P2 keep playing");
+        assert!(live.stack.is_empty());
+
+        for version in [
+            SOLVED_TRIGGER_FORMAT_VERSION,
+            STACK_EXIT_EXILE_FORMAT_VERSION,
+        ] {
+            let mut player = load_at_version(&log, version, &db);
+            let end = player
+                .seek(player.len())
+                .expect("pre-24 Resolve All departure replays");
+            assert_eq!(
+                end.departed_owned_objects_rules,
+                DepartedOwnedObjectsRules::RetainedInExile
+            );
+            assert!(end.players[1].is_eliminated);
+            assert!(end.game_end.is_none());
+            assert_eq!(end.objects[&dragon].zone, Zone::Exile);
+            assert!(end.exile.contains(&dragon));
+            assert!(
+                end.objects
+                    .values()
+                    .filter(|object| object.owner == P1)
+                    .all(|object| object.zone == Zone::Exile),
+                "format {version} keeps P1's owned objects in exile"
+            );
+        }
+
+        let mut player_v24 = load_at_version(&log, REPLAY_FORMAT_VERSION, &db);
+        let end_v24 = player_v24
+            .seek(player_v24.len())
+            .expect("format 24 Resolve All departure replays");
+        assert_eq!(end_v24, &live);
+        assert_eq!(
+            end_v24.departed_owned_objects_rules,
+            DepartedOwnedObjectsRules::LeaveTheGame
+        );
+        assert!(!end_v24.objects.contains_key(&dragon));
+        assert!(!end_v24.exile.contains(&dragon));
+        assert!(end_v24.objects.values().all(|object| object.owner != P1));
+    }
+}
