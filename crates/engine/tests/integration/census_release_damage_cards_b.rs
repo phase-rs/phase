@@ -6,8 +6,11 @@
 //! Flames of the Raze-Boar follows the target's controller. Hakka,
 //! Whispering Raven returns to its owner before its controller scries.
 //! Ill-Gotten Inheritance separates upkeep from its paid drain.
-//! Intervention of Keranos lasts through extra combat. Jeska and Kamahl
-//! hits opponents, battles and planeswalkers.
+//! Jeska and Kamahl hits opponents, battles and planeswalkers.
+//!
+//! Intervention of Keranos keeps its census row: it is a Battle the Horde
+//! card, and no supported entry path brings it into a game. Its test here
+//! covers only how long its delayed trigger lasts.
 //!
 //! All gameplay uses GameRunner actions and printed cards from the shared
 //! fixture. The fresh parse check ties those runtime witnesses to Oracle text.
@@ -935,6 +938,8 @@ fn stolen_hakka_returns_before_its_controller_scries_only_on_a_player_hit() {
     }
 }
 
+// Duration coverage only. CR 108.2a: Intervention of Keranos is a Battle the Horde card,
+// which no player's deck includes, and no supported path casts it. Its census row stays.
 // CR 118.6a: Electrodominance casts the sorcery with no mana cost.
 // CR 603.7b: "this turn" covers each beginning of combat until cleanup.
 #[test]

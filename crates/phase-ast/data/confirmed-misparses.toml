@@ -811,6 +811,7 @@ face = [
   { key = "inspire awe", class = "condition_wrong", clauses = ["Prevent all combat damage that would be dealt this turn except combat damage that would be dealt by enchanted creatures and enchantment creatures."] },
   { key = "instill energy", class = "extra_effect", clauses = ["Enchanted creature can attack as though it had haste."] },
   { key = "interdict", class = "target_wrong", clauses = ["Counter target activated ability from an artifact, creature, enchantment, or land.", "That permanent's activated abilities can't be activated this turn."] },
+  { key = "intervention of keranos", class = "wrong_duration", clauses = ["At the beginning of combat this turn, Intervention of Keranos deals 3 damage to each creature."] },
   { key = "intimidation bolt", class = "wrong_object", clauses = ["Other creatures can't attack this turn."] },
   { key = "into the pit", class = "cost_wrong", clauses = ["You may cast spells from the top of your library by sacrificing a nonland permanent in addition to paying their other costs."] },
   { key = "intrude on the mind", class = "missing_effect", clauses = ["Reveal the top five cards of your library and separate them into two piles.", "An opponent chooses one of those piles.", "Put that pile into your hand and the other into your graveyard.", "then put a +1/+1 counter on it for each card put into your graveyard this way."] },

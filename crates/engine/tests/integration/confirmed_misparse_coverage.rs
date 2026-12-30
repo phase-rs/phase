@@ -1659,7 +1659,6 @@ fn damage_card_b_census_rows_are_retired() {
         ("frilled deathspitter", MisparseClass::TargetWrong),
         ("hakka, whispering raven", MisparseClass::WrongObject),
         ("ill-gotten inheritance", MisparseClass::TargetWrong),
-        ("intervention of keranos", MisparseClass::WrongDuration),
         ("jeska and kamahl", MisparseClass::TargetWrong),
         ("lancers en-kor", MisparseClass::WrongDuration),
     ] {
