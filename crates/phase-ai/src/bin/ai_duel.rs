@@ -11,10 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, DeckList, DeckPayload, PlayerDeckList,
-    PlayerDeckPayload, DEFAULT_PLANAR_DECK_NAMES,
+    PlayerDeckPayload,
 };
 use engine::game::deck_validation::validate_player_deck_for_format;
-use engine::types::card_type::CoreType;
 use engine::types::format::{FormatConfig, FormatTopology, GameFormat};
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::log::{GameLogEntry, LogCategory, LogSegment};
@@ -148,12 +147,6 @@ fn main() {
             std::process::exit(1);
         }
     };
-    if let Some(format) = cli.format.as_ref() {
-        if let Err(message) = check_engine_dealt_cards(&db, format, &export_path) {
-            eprintln!("{message}");
-            std::process::exit(1);
-        }
-    }
     let combos = match harness_combo_table::load(cli.combo_table.as_deref()) {
         Ok(table) => table,
         Err(error) => {
@@ -420,6 +413,12 @@ fn parse_difficulty_checked(flag: &str, label: &str) -> Result<AiDifficulty, Str
 /// i.e. Commander Draft) is refused too: its deck rules read the draft's set codes
 /// (CR 903.13e's added commanders, CR 903.13f(3)'s partner grant), and a feed
 /// deck carries no draft, so the validator could not recognise a legal deck.
+///
+/// The Planechase family (`GameFormat::is_planechase_family`, i.e. Planechase
+/// Commander) is refused as well: a Planechase game needs a planar deck
+/// (CR 901.3), a feed deck carries none, and these modes do not run Planechase
+/// variants. The non-Commander Planechase format never reaches that check,
+/// because the `uses_commander` refusal above stops it first.
 fn parse_commander_format(label: &str) -> Result<FormatConfig, String> {
     let format: GameFormat = label
         .parse()
@@ -437,6 +436,13 @@ fn parse_commander_format(label: &str) -> Result<FormatConfig, String> {
             "--format {format} builds decks from a draft, and its deck rules depend on the \
              draft's sets (CR 903.13e, CR 903.13f(3)); a feed carries no draft, so the \
              Commander modes cannot validate its decks"
+        ));
+    }
+    if format.is_planechase_family() {
+        return Err(format!(
+            "--format {format} is a Planechase variant, which needs a planar deck \
+             (CR 901.3); a feed supplies no planar deck, and the Commander modes do \
+             not run Planechase variants"
         ));
     }
     Ok(config)
@@ -485,50 +491,6 @@ fn validate_format_for_mode(mode: Mode, format: Option<&FormatConfig>) -> Result
 /// The format a Commander run plays: the requested `--format`, else Commander.
 fn played_format(requested: Option<&FormatConfig>) -> FormatConfig {
     requested.cloned().unwrap_or_else(FormatConfig::commander)
-}
-
-/// Checks that the card data holds every card the engine deals itself for
-/// `format` because a feed deck cannot supply it.
-///
-/// CR 901.3: a Planechase game needs a planar deck. A feed deck carries none, so
-/// for the Planechase family (`GameFormat::is_planechase_family`) the engine deals
-/// its default planar deck (`DEFAULT_PLANAR_DECK_NAMES`) at setup and stops the
-/// process on the first plane the card data lacks. Checking those planes here,
-/// before any game is built, turns a partial export into a refusal that names
-/// what is missing. The engine's other dealt components need no check: the
-/// Archenemy family's scheme deck is behind a one-vs-many topology that
-/// `validate_format_for_mode` refuses, and Momir, Dandân and Horde are not
-/// Commander variants, so `parse_commander_format` refuses them.
-fn check_engine_dealt_cards(
-    db: &CardDatabase,
-    format: &FormatConfig,
-    export_path: &std::path::Path,
-) -> Result<(), String> {
-    if !format.format.is_planechase_family() {
-        return Ok(());
-    }
-    let missing: Vec<&str> = DEFAULT_PLANAR_DECK_NAMES
-        .iter()
-        .copied()
-        .filter(|name| {
-            !db.get_face_by_name(name)
-                .is_some_and(|face| face.card_type.core_types.contains(&CoreType::Plane))
-        })
-        .collect();
-    if missing.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "--format {}: a feed deck has no planar deck, so the engine deals its default \
-         planar deck, but {} of its {} planes are not in {}: {}. Load the full card data \
-         (generate it with ./scripts/gen-card-data.sh) and point the data root or \
-         PHASE_CARDS_PATH at it",
-        format.format,
-        missing.len(),
-        DEFAULT_PLANAR_DECK_NAMES.len(),
-        export_path.display(),
-        missing.join(", ")
-    ))
 }
 
 /// Checks one deck against an explicitly requested format through the engine's
@@ -1961,11 +1923,10 @@ fn print_usage() {
     eprintln!("  --output PATH      Write JSON report to PATH (default: stdout)");
     eprintln!("  --format NAME      Free-for-all Commander variant: Commander (default),");
     eprintln!("                     DuelCommander, PauperCommander, Brawl, HistoricBrawl,");
-    eprintln!("                     FreeformCommander, PlanechaseCommander (its default");
-    eprintln!("                     planar deck must be in the card data). Also for");
-    eprintln!("                     --commander-suite when the format seats four. Refused:");
-    eprintln!("                     CommanderDraft (decks need draft context) and team or");
-    eprintln!("                     Archenemy variants");
+    eprintln!("                     FreeformCommander. Also for --commander-suite when");
+    eprintln!("                     the format seats four. Refused: CommanderDraft (decks");
+    eprintln!("                     need draft context), PlanechaseCommander (a feed has no");
+    eprintln!("                     planar deck) and team or Archenemy variants");
     eprintln!();
     eprintln!("Commander suite mode:");
     eprintln!("  --commander-suite  Run 4-player Commander candidate-seat rotations");
@@ -2310,46 +2271,23 @@ mod tests {
         }
     }
 
-    /// PlanechaseCommander needs every default plane the engine deals (CR 901.3)
-    /// in the card data: a partial export is refused naming each missing plane,
-    /// an export holding all of them as Planes is admitted, and a format that
-    /// deals no cards is admitted by any export.
+    /// A Planechase game needs a planar deck (CR 901.3), which a feed
+    /// cannot supply, so both modes refuse Planechase Commander at parse time.
+    /// Plain Planechase is not a Commander variant and is refused before that.
     #[test]
-    fn planechase_needs_the_engines_default_planes_in_the_card_data() {
-        let export = std::path::Path::new("card-data.json");
-        let planechase = FormatConfig::for_format(GameFormat::PlanechaseCommander)
-            .expect("PlanechaseCommander has a registry config");
-        let err = check_engine_dealt_cards(&fixture_db(), &planechase, export)
-            .expect_err("the fixture export holds no planes");
-        for name in DEFAULT_PLANAR_DECK_NAMES {
-            assert!(err.contains(name), "{name} is named: {err}");
+    fn format_refuses_planechase_variants() {
+        for mode in ["--commander-1v1", "--commander-suite"] {
+            let err = parse_cli(&args(&[mode, "--format", "PlanechaseCommander"]))
+                .expect_err("a feed has no planar deck");
+            assert!(
+                err.contains("--format PlanechaseCommander is a Planechase variant"),
+                "{mode}: {err}"
+            );
+            assert!(err.contains("CR 901.3"), "{mode}: {err}");
+            let err = parse_cli(&args(&[mode, "--format", "Planechase"]))
+                .expect_err("not a Commander variant");
+            assert!(err.contains("is not a Commander variant"), "{mode}: {err}");
         }
-        assert!(err.contains("./scripts/gen-card-data.sh"), "{err}");
-        check_engine_dealt_cards(&fixture_db(), &FormatConfig::commander(), export)
-            .expect("Commander deals no cards");
-
-        let planes: serde_json::Map<String, serde_json::Value> = DEFAULT_PLANAR_DECK_NAMES
-            .iter()
-            .map(|name| {
-                let plane = serde_json::json!({
-                    "name": name,
-                    "mana_cost": { "type": "NoCost" },
-                    "card_type": {
-                        "supertypes": [], "core_types": ["Plane"], "subtypes": []
-                    },
-                    "power": null, "toughness": null, "loyalty": null, "defense": null,
-                    "oracle_text": null, "non_ability_text": null, "flavor_name": null,
-                    "keywords": [], "abilities": [], "triggers": [],
-                    "static_abilities": [], "replacements": [],
-                    "color_override": null, "scryfall_oracle_id": null
-                });
-                (name.to_lowercase(), plane)
-            })
-            .collect();
-        let db = CardDatabase::from_json_str(&serde_json::Value::Object(planes).to_string())
-            .expect("plane fixture parses");
-        check_engine_dealt_cards(&db, &planechase, export)
-            .expect("every default plane is in the card data");
     }
 
     fn fixture_deck(lands: usize) -> PlayerDeckList {

@@ -6,8 +6,8 @@
 //! `run_commander_duel` / `run_commander_suite`, which own the hand-off from the
 //! parsed `--format` to each game. These tests spawn the binary against a
 //! temporary data root so a run that played Commander under another format's
-//! header fails here, and a run whose decks or card data the format refuses
-//! stops before its first game.
+//! header fails here, and a run whose format or decks the CLI refuses stops
+//! before its first game.
 //!
 //! `FreeformCommander` is the format under test: it is a free-for-all Commander
 //! variant (CR 903) that seats four, so the suite accepts it, and it has no
@@ -241,19 +241,12 @@ fn a_commander_duel_refuses_when_only_p1s_deck_breaks_the_format() {
     assert!(!report_written, "no game is played");
 }
 
-/// Planechase Commander over a partial export: the feed supplies no planar deck,
-/// so the engine would deal its default one (CR 901.3), whose planes this export
-/// lacks. The run must be refused before any game with exit 1, naming the
-/// missing planes and how to supply them — never a setup panic.
+/// Planechase Commander needs a planar deck (CR 901.3), which a feed cannot
+/// supply, so the request is refused at parse time, with the usage exit code 2,
+/// before the card data loads or any game is built — never a setup panic.
 #[test]
-fn planechase_commander_over_a_partial_export_is_refused_naming_the_missing_planes() {
-    // Two 100-card Commander decks (CR 903.5a) of one legal commander and 99
-    // basics, so the decks pass validation and only the planar deck is missing.
-    let feed = vec![
-        deck("a", "Test Commander", 99),
-        deck("b", "Test Commander", 99),
-    ];
-    let root = write_root("planechase_partial", fixture_cards(), feed);
+fn planechase_commander_is_refused_before_any_game() {
+    let root = data_root("planechase_commander", 1);
     let output = spawn(
         &root,
         "PlanechaseCommander",
@@ -273,18 +266,15 @@ fn planechase_commander_over_a_partial_export_is_refused_naming_the_missing_plan
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "a refusal, not a panic: {stderr}"
+        Some(2),
+        "a parse-time refusal: {stderr}"
     );
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert!(
-        stderr.contains("Academy at Tolaria West"),
-        "the refusal names the missing planes: {stderr}"
+        stderr.contains("--format PlanechaseCommander is a Planechase variant"),
+        "{stderr}"
     );
-    assert!(
-        stderr.contains("./scripts/gen-card-data.sh"),
-        "the refusal says how to supply them: {stderr}"
-    );
+    assert!(stderr.contains("not run Planechase variants"), "{stderr}");
     assert!(!report_written, "no game is played");
 }
 
