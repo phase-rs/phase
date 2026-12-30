@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { isInFocusScope } from "../ui/FocusScope.tsx";
 import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 
 /** The element Tab reaches after `anchor` in the page's tab order, outside any open menu. */
@@ -56,8 +57,8 @@ interface PopoverMenuProps {
    *  out of global game shortcuts, and keep an open menu's Escape to closing
    *  it. A `renderTrigger` element handles its own activation keys. */
   ownsActivationKeys?: boolean;
-  /** Ignore Escape from outside the panel and its trigger. */
-  escapeFromInsideOnly?: boolean;
+  /** Leave Escape to a focused dialog or one of its portal branches. */
+  deferEscapeToFocusScope?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
   /** Match HUD zoom / widget scale when portaling out of the trigger's tree. */
@@ -107,7 +108,7 @@ export function PopoverMenu({
   ariaLabel,
   variant = "menu",
   ownsActivationKeys = false,
-  escapeFromInsideOnly = false,
+  deferEscapeToFocusScope = false,
   focusWhenTriggerHidden,
   menuWidthPx = 224,
   matchTriggerScale = false,
@@ -280,7 +281,7 @@ export function PopoverMenu({
   const isInside = useCallback((target: EventTarget | null) =>
     target instanceof Node && Boolean(triggerRef.current?.contains(target) || menuRef.current?.contains(target)), []);
   const acceptsEscape = useCallback((target: EventTarget | null) =>
-    !escapeFromInsideOnly || isInside(target), [escapeFromInsideOnly, isInside]);
+    !deferEscapeToFocusScope || !(target instanceof Node && isInFocusScope(target)), [deferEscapeToFocusScope]);
 
   useEffect(() => {
     if (!open) return;

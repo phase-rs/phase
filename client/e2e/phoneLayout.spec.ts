@@ -242,9 +242,7 @@ async function expectBadgeReach(row: Locator, badgeDepth: number, badgeWidth: nu
     for (const [axis, size] of [["width", badgeWidth], ["depth", badgeDepth]] as const) {
       if (size === 44) continue;
       const largest = await largestAllowedBadgeSize(style, axis, size, newLosses);
-      // The 2px grid may see a loss one pixel late, but a 43px cap needs the 44px trial to fail.
-      expect.soft(largest - size, `badge ${axis}: ships ${size}px; largest allowed is ${largest}px`)
-        .toBeLessThanOrEqual(size === 43 ? 0 : 1);
+      expect.soft(largest, `badge ${axis}: ships ${size}px; largest allowed is ${largest}px`).toBe(size);
     }
   } finally {
     await style.evaluate((tag) => { tag.parentNode?.removeChild(tag); });
@@ -715,15 +713,13 @@ for (const { width, height, badgeDepth, badgeWidth } of PHONES) {
     for (const scene of ["board", "stack", "target", "attackers", "scry", "mode", "cost", "bottom"] as const) {
       test(`added tap areas leave controls all their taps and cards a usable share on the ${scene} screen`, async ({ page }) => {
         // Four seats: the opponent tabs are there too.
-        const landscapeBadge = scene === "board" && height < width;
         await openScene(page, scene, 4);
         await settled(page);
-        if (landscapeBadge) {
+        expect(await stolenTaps(page, true)).toEqual([]);
+        if (scene === "board" && height < width) {
           const row = page.getByTestId("tab-more-badges");
           await expect(row.locator("[data-hud-badge]")).toHaveCount(1);
           await expectBadgeReach(row, badgeDepth, badgeWidth, true);
-        } else {
-          expect(await stolenTaps(page, true)).toEqual([]);
         }
       });
     }

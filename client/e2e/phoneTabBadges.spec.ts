@@ -311,6 +311,32 @@ test.describe("short landscape phone", () => {
   });
 });
 
+test.describe("phone 390x844, 3 players", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("when either opponent concedes, focus leaves the badge list for the game menu but stays in a prompt", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const state = sceneState("board", 3);
+    const { deliver, sockets } = await openOnlineFixture(page, state, {
+      database, playerCount: 3, preferences: { multiplayerBoardLayout: "focused" },
+    });
+    const row = page.getByTestId("tab-more-badges");
+    const list = page.getByRole("dialog", { name: /^More badges for / });
+    const menu = page.getByRole("button", { name: "Game menu", exact: true });
+    for (const [opponent, prompted] of [[1, false], [2, false], [2, true]] as const) {
+      await row.press("Enter");
+      await expect(list).toBeFocused();
+      const target = prompted ? requestTakeback(page, sockets[0], [0, 2]) : menu;
+      if (prompted) await expect(target).toBeFocused();
+      deliver({ ...state, eliminated_players: [opponent] }, []);
+      await expect(list).toHaveCount(0);
+      await expect(row).toHaveCount(0);
+      await expect(target).toBeFocused();
+      if (!prompted) deliver(state, []);
+    }
+  });
+});
+
 test.describe("phone 390x844, 4 players", () => {
     const width = 390, height = 844, seats = 4;
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
@@ -457,22 +483,20 @@ test.describe("phone 390x844, 4 players", () => {
       await expect(map).toBeVisible();
       expect(cancellations()).toBe(0);
 
-      // The global game shortcut stays suppressed while the list owns Escape, even on the board.
-      const board = page.locator("[data-game-board-column]");
-      await board.focus();
-      await expect(board).toBeFocused();
-      await page.keyboard.press("Escape");
-      await expect(list).toBeVisible();
-      expect(cancellations()).toBe(0);
-
+      // Tabbing back to the board leaves the list, not the cast, first in line for Escape.
       await list.focus();
+      await page.keyboard.press("Shift+Tab");
+      await expect(page.locator("body :focus")).toHaveCount(1);
+      await expect(list).not.toBeFocused();
+      await expect(row).not.toBeFocused();
+      await expect(list).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(list).toHaveCount(0);
       await expect(map).toHaveCount(0);
       expect(cancellations()).toBe(0);
 
       // Once the list is closed, a fresh Escape on the board can cancel the cast.
-      await board.focus();
+      await page.locator("[data-game-board-column]").focus();
       await page.keyboard.press("Escape");
       await expect.poll(cancellations).toBe(1);
     });
