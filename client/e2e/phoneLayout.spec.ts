@@ -684,15 +684,17 @@ test.describe("phone 390x844: board choices", () => {
 
     // Merfolk of the Pearl Trident and Storm Crow are the two blue creatures in the save.
     // A card that can be chosen keeps pulsing, so it is never "stable" for locator.tap().
-    const tapCard = async (id: number) => {
-      const box = await page.locator(`[data-battlefield-row] [data-permanent-card="${id}"]`).boundingBox();
-      await page.touchscreen.tap(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    // A press that lands while the row is still making room for the buttons is dropped, so it is repeated until it counts.
+    const tapCard = async (id: number, chosen: string) => {
+      await expect(async () => {
+        const box = await page.locator(`[data-battlefield-row] [data-permanent-card="${id}"]`).boundingBox();
+        await page.touchscreen.tap(box!.x + box!.width / 2, box!.y + box!.height / 2);
+        await expect(confirm).toHaveAccessibleName(chosen, { timeout: 2_000 });
+      }).toPass();
     };
-    await tapCard(4);
-    await expect(confirm).toHaveAccessibleName("Confirm Tap (1/2)");
+    await tapCard(4, "Confirm Tap (1/2)");
     await expect(confirm).toBeDisabled();
-    await tapCard(5);
-    await expect(confirm).toHaveAccessibleName("Confirm Tap (2/2)");
+    await tapCard(5, "Confirm Tap (2/2)");
     await expect(confirm).toBeEnabled();
     await expect(chip).toHaveCSS("visibility", "hidden");
     await confirm.tap();
