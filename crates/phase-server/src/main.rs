@@ -35462,12 +35462,8 @@ mod issue_4548_full_create_tests {
                 let mut mgr = app.sessions.lock().await;
                 let player = PlayerId(0);
                 let left_at = mgr.reconnect.absence(&room.code, player).unwrap().left_at;
-                mgr.reconnect.record_disconnect(
-                    &room.code,
-                    player,
-                    left_at.elapsed(),
-                    left_at,
-                );
+                mgr.reconnect
+                    .record_disconnect(&room.code, player, left_at.elapsed(), left_at);
             }
             assert_eq!(
                 refusal(fresh_attempt(&url, &reconnect).await),
@@ -35480,7 +35476,10 @@ mod issue_4548_full_create_tests {
             full_grace_sweep(&app).await;
 
             decode.release.notify_one();
-            assert_eq!(attached_token(settled_reply(&mut host).await), room.host_token);
+            assert_eq!(
+                attached_token(settled_reply(&mut host).await),
+                room.host_token
+            );
             assert_eq!(room.listing().await, ["Added"]);
             assert!(snapshot_lists(&url, build_commit(), &room.code).await);
         })
