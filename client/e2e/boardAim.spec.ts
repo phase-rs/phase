@@ -498,9 +498,15 @@ test("a miss, Escape or lost capture stages nothing, and resetting blocks holds 
     await expect(line).toBeVisible();
     await expect(line).not.toHaveAttribute("stroke-dasharray", /\S/);
 
-    // Reset the draft without moving or lifting the mouse. The staged Bears
-    // would normally move back, but its row must keep the current order.
-    await page.getByRole("button", { name: "Reset Blocks", exact: true }).press("Enter");
+    // Tab to Reset Blocks without moving or lifting the mouse. Scripted focus
+    // alone leaves Enter with the game's shortcut after a pointer press.
+    const reset = page.getByRole("button", { name: "Reset Blocks", exact: true });
+    for (let presses = 0; presses < 60; presses++) {
+      await page.keyboard.press("Tab");
+      if (await reset.evaluate((button) => button === document.activeElement)) break;
+    }
+    await expect(reset).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(none).toBeVisible();
     await expect(table.arrow(`${BEARS}:${LIONS}`)).toHaveCount(0);
     await expect(marked(GUIDE)).toHaveCount(1);
