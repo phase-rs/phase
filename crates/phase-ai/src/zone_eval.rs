@@ -115,7 +115,7 @@ fn graveyard_value(state: &GameState, player: PlayerId, weights: &ZoneWeights) -
         .filter_map(|&oid| state.objects.get(&oid))
         .map(|obj| {
             let base = weights.graveyard_base;
-            let recursion = if has_recursion_keyword(obj) {
+            let recursion = if has_recursion_keyword(state, obj) {
                 weights.recursion_bonus
             } else {
                 0.0
@@ -126,9 +126,11 @@ fn graveyard_value(state: &GameState, player: PlayerId, weights: &ZoneWeights) -
 }
 
 /// Check if a game object has any graveyard-recursion keyword.
-pub(crate) fn has_recursion_keyword(obj: &engine::game::game_object::GameObject) -> bool {
-    obj.keywords_with_split_half()
-        .any(is_graveyard_recursion_keyword)
+pub(crate) fn has_recursion_keyword(
+    state: &GameState,
+    obj: &engine::game::game_object::GameObject,
+) -> bool {
+    engine::game::keywords::keywords_with_split_half(state, obj).any(is_graveyard_recursion_keyword)
 }
 
 /// A keyword that lets its card be cast from a graveyard, or activated there to return it or a
@@ -354,6 +356,7 @@ mod tests {
                 "reach: held by the canonical seat"
             );
             assert!(has_recursion_keyword(
+                &state,
                 &state.objects[&state.graveyard_of(PlayerId(0))[0]]
             ));
             assert_eq!(zone_bonus(&state, PlayerId(0), archetype), 0.0);
@@ -631,16 +634,22 @@ mod tests {
 
     /// `zone_bonus` for P0 with `name` alone in P0's graveyard and nothing else in play.
     fn lone_graveyard_bonus(name: &str) -> f64 {
+        graveyard_bonus_beside(name, &[])
+    }
+
+    /// `zone_bonus` for P0 with `name` alone in P0's graveyard and P0 controlling `permanents`.
+    fn graveyard_bonus_beside(name: &str, permanents: &[&str]) -> f64 {
         use engine::game::scenario::{GameScenario, P0};
         use engine::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_integration_card_db();
         let mut scenario = GameScenario::new();
-        scenario.add_real_card(
-            P0,
-            name,
-            Zone::Graveyard,
-            crate::test_support::shared_integration_card_db(),
-        );
-        zone_bonus(scenario.build().state(), P0, DeckArchetype::Midrange)
+        scenario.add_real_card(P0, name, Zone::Graveyard, db);
+        for permanent in permanents {
+            scenario.add_real_card(P0, permanent, Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        zone_bonus(runner.state(), P0, DeckArchetype::Midrange)
     }
 
     #[test]
@@ -687,5 +696,18 @@ mod tests {
         // Mayhem needs a discard this turn, which a graveyard card does not show.
         let mayhem = lone_graveyard_bonus("Sadistic Slash");
         assert!((mayhem - plain).abs() < 1e-9, "{mayhem} vs {plain}");
+    }
+
+    // CR 113.6 + CR 709.4: Yixlid Jailer strips both halves of a split card in a graveyard.
+    #[test]
+    fn yixlid_jailer_removes_recursion_bonus_from_either_split_half() {
+        let jailer = &["Yixlid Jailer"];
+        let plain = graveyard_bonus_beside("Divination", jailer);
+        let recursive: Vec<_> = ["Think Twice", "Commit // Memory", "Commit", "Memory"]
+            .into_iter()
+            .inspect(|name| assert!(lone_graveyard_bonus(name) > plain, "{name}"))
+            .filter(|name| graveyard_bonus_beside(name, jailer) > plain)
+            .collect();
+        assert!(recursive.is_empty(), "{recursive:?}");
     }
 }

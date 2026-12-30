@@ -5924,7 +5924,7 @@ fn adventure_face_own_graveyard_permission(
 /// CR 113.6 + CR 604.1: whether a functioning effect strips the abilities of
 /// the card `obj` in the graveyard (Yixlid Jailer: "Cards in graveyards lose
 /// all abilities."), so an ability of the card's own can't authorize a cast.
-fn graveyard_abilities_removed(state: &GameState, obj: &GameObject) -> bool {
+pub(super) fn graveyard_abilities_removed(state: &GameState, obj: &GameObject) -> bool {
     obj.zone == Zone::Graveyard
         && super::functioning_abilities::battlefield_active_statics(state).any(
             |(source, definition)| {
