@@ -82,8 +82,8 @@ pub fn stack_entry_node_reach<'a>(state: &GameState, entry: &'a StackEntry) -> V
 /// nothing (CR 614.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReplacementGate {
-    /// A node a replacement may apply to answers nothing. A sweep's damage that is only
-    /// prevented leaves out its recipient instead.
+    /// A node a replacement may apply to answers nothing. Where only protection or a shield
+    /// counter prevents a sweep's damage, that recipient alone is left out.
     Applies,
     /// A node answers what its resolver acts on whatever replacement may apply.
     ReadThrough,

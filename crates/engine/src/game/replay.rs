@@ -1247,7 +1247,9 @@ fn object_sweeps_target_player(object: &GameObject) -> bool {
 /// side's permanents (Flame Wave) as one event. Such a recording is refused in the step that puts
 /// the spell or ability onto the stack. That step may also resolve it, through automatic passes;
 /// then its source shows what resolved, and a source that is gone (a copy of the spell) is taken
-/// to be one unless it was in `on_stack_before`, on the stack at the end of an earlier step.
+/// to be one unless it was in `on_stack_before`, on the stack at the end of an earlier step. A
+/// permanent that had the ability only as a copy (Spark Double) and left in that step isn't
+/// recognized.
 fn reject_pre_target_sweep_recording(
     format_version: Option<u32>,
     on_stack_before: &[ObjectId],
