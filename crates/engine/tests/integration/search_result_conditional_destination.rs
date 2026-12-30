@@ -4436,6 +4436,8 @@ struct TransmuteTable {
     found: ObjectId,
     cover: ObjectId,
     lands: Vec<ObjectId>,
+    /// The opponent's artifact the found card enters as a copy of, if any.
+    copy_model: Option<ObjectId>,
 }
 
 fn transmute_setup(
@@ -4443,6 +4445,16 @@ fn transmute_setup(
     board: &[ArtifactSpec],
     found: ArtifactSpec,
     lands: usize,
+) -> TransmuteTable {
+    transmute_setup_against(oracle, board, found, lands, None)
+}
+
+fn transmute_setup_against(
+    oracle: &str,
+    board: &[ArtifactSpec],
+    found: ArtifactSpec,
+    lands: usize,
+    opponent: Option<ArtifactSpec>,
 ) -> TransmuteTable {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -4467,12 +4479,18 @@ fn transmute_setup(
                 .id()
         })
         .collect();
+    let copy_model = opponent.map(|(name, text, mv)| {
+        scenario
+            .add_artifact_from_oracle(P1, name, text)
+            .with_mana_cost(cost(mv))
+            .id()
+    });
     let found = scenario
         .add_artifact_to_hand_from_oracle(P0, found.0, found.1)
         .with_mana_cost(cost(found.2))
         .id();
     let lands = (0..lands)
-        .map(|_| scenario.add_basic_land(P0, ManaColor::Green))
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
         .collect();
     let cover = scenario.add_basic_land(P0, ManaColor::White);
     let mut runner = scenario.build();
@@ -4490,6 +4508,7 @@ fn transmute_setup(
         found,
         cover,
         lands,
+        copy_model,
     }
 }
 
@@ -4499,10 +4518,11 @@ struct TransmuteRun {
     sacrifice_prompts: u32,
     search_prompts: u32,
     optional_prompts: u32,
+    copy_prompts: u32,
 }
 
-/// Casts the spell and answers only the sacrifice, search and optional prompts;
-/// any other prompt (an amount choice, say) fails the test.
+/// Casts the spell and answers only the sacrifice, search, optional and (for a
+/// table with a copy model) entry-copy prompts; any other prompt (an amount choice, say) fails the test.
 fn transmute_drive(
     table: &mut TransmuteTable,
     sacrifice: Option<ObjectId>,
@@ -4530,6 +4550,15 @@ fn transmute_drive(
             WaitingFor::OptionalEffectChoice { .. } => {
                 run.optional_prompts += 1;
                 GameAction::DecideOptionalEffect { accept }
+            }
+            WaitingFor::ReplacementChoice { .. } if table.copy_model.is_some() => {
+                GameAction::ChooseReplacement { index: 0 }
+            }
+            WaitingFor::CopyTargetChoice { .. } => {
+                run.copy_prompts += 1;
+                GameAction::ChooseTarget {
+                    target: table.copy_model.map(TargetRef::Object),
+                }
             }
             other => panic!("unexpected prompt {other:?}"),
         };
@@ -4680,4 +4709,37 @@ fn transmute_artifact_sacrificed_mana_source_is_not_the_compared_artifact() {
     let run = transmute_drive(&mut t, Some(sacrifice), true, true);
     assert_eq!(t.runner.state().objects[&t.board[1]].zone, Zone::Graveyard);
     assert_transmute(&t, &run, Zone::Battlefield, 1, 0);
+}
+
+const SCULPTING_STEEL: &str =
+    "You may have this artifact enter as a copy of any artifact on the battlefield.";
+const DARKSTEEL_FORGE: &str = "Artifacts you control have indestructible.";
+const STEEL_MV3: ArtifactSpec = ("Sculpting Steel", SCULPTING_STEEL, 3);
+const FORGE_MV9: ArtifactSpec = ("Darksteel Forge", DARKSTEEL_FORGE, 9);
+
+/// CR 608.2c + CR 707.5: the card is compared once, in the library. A free entry
+/// stays free when the card enters as a more expensive copy.
+#[test]
+fn transmute_artifact_free_entry_as_dearer_copy_offers_no_payment() {
+    let board = [("Crystal Ball", CRYSTAL_BALL, 3)];
+    let mut t = transmute_setup_against(TRANSMUTE, &board, STEEL_MV3, 6, Some(FORGE_MV9));
+    let run = transmute_drive(&mut t, None, true, true);
+    assert_eq!(run.copy_prompts, 1);
+    assert_eq!(t.runner.state().objects[&t.found].name, "Darksteel Forge");
+    assert_eq!(t.runner.state().objects[&t.board[0]].zone, Zone::Graveyard);
+    assert_transmute(&t, &run, Zone::Battlefield, 0, 0);
+}
+
+/// CR 608.2c + CR 707.5: a paid entry keeps the difference read in the library,
+/// whatever mana value the card enters with.
+#[test]
+fn transmute_artifact_paid_entry_as_copy_charges_the_library_difference() {
+    for model in [("Lotus Petal", LOTUS_PETAL, 0), FORGE_MV9] {
+        let board = [("Bonesplitter", BONESPLITTER, 1)];
+        let mut t = transmute_setup_against(TRANSMUTE, &board, STEEL_MV3, 6, Some(model));
+        let run = transmute_drive(&mut t, None, true, true);
+        assert_eq!(run.copy_prompts, 1);
+        assert_eq!(t.runner.state().objects[&t.found].name, model.0);
+        assert_transmute(&t, &run, Zone::Battlefield, 1, 2);
+    }
 }

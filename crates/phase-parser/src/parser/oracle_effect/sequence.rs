@@ -13370,29 +13370,49 @@ mod tests {
             "Sacrifice an artifact. If you do, search your library for an artifact card. If that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. If it's greater, you may pay {X}, where X is the difference. If you do, put it onto the battlefield. If you don't, put it into its owner's graveyard. Then shuffle.",
             AbilityKind::Spell,
         );
-        let mut nodes = vec![&parsed];
+        let free = parsed
+            .sub_ability
+            .as_deref()
+            .and_then(|search| search.sub_ability.as_deref())
+            .expect("sacrifice, search, free put");
+        assert!(
+            matches!(
+                &free.condition,
+                Some(AbilityCondition::QuantityCheck {
+                    comparator: Comparator::LE,
+                    ..
+                })
+            ),
+            "no ungated default put: {parsed:?}"
+        );
+        let tail = free.sub_ability.as_deref().expect("shuffle after free put");
+        assert!(matches!(tail.effect.as_ref(), Effect::Shuffle { .. }));
+        assert!(tail.sub_ability.is_none());
+
+        let mut nodes = vec![free.else_ability.as_deref().expect("greater branch")];
         while let Some(next) = nodes.last().and_then(|node| node.sub_ability.as_deref()) {
             nodes.push(next);
         }
-        assert_eq!(nodes.len(), 7, "no ungated default put: {parsed:?}");
-        let Some(AbilityCondition::QuantityCheck { comparator, .. }) = &nodes[3].condition else {
+        assert_eq!(nodes.len(), 4, "pay, put, graveyard, shuffle: {parsed:?}");
+        let Some(AbilityCondition::QuantityCheck { comparator, .. }) = &nodes[0].condition else {
             panic!("greater gate: {parsed:?}");
         };
         assert_eq!(*comparator, Comparator::GT);
-        assert!(nodes[3].optional);
+        assert!(nodes[0].optional);
         assert!(matches!(
-            nodes[3].effect.as_ref(),
+            nodes[0].effect.as_ref(),
             Effect::PayCost {
                 scale: Some(QuantityExpr::Difference { .. }),
                 ..
             }
         ));
-        for rider in &nodes[4..6] {
+        for rider in &nodes[1..3] {
             assert!(
                 matches!(&rider.condition, Some(AbilityCondition::And { conditions }) if conditions.len() == 2),
                 "{rider:?}"
             );
         }
+        assert!(matches!(nodes[3].effect.as_ref(), Effect::Shuffle { .. }));
         for unbound in [
             "You may pay {X}, where X is the difference.",
             "Draw a card. If it's greater, you may pay {1}.",
