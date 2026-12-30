@@ -374,6 +374,7 @@ async fn run_background_reaper(
             &bg_game_db,
             &bg_tournament_hosting,
             draft_settlement.as_ref(),
+            Instant::now,
         )
         .await;
 
@@ -488,10 +489,11 @@ async fn sweep_full_disconnect_expiry(
     game_db: &SharedGameDb,
     tournament_hosting: &SharedTournamentHosting,
     draft: Option<&DraftSettlement>,
+    now: impl Fn() -> Instant + Copy,
 ) {
     stand_down_out_seats(state, connections).await;
     let Some((expired, terminals)) =
-        prepare_full_disconnect_expiry(state, game_db, tournament_hosting, draft).await
+        prepare_full_disconnect_expiry(state, game_db, tournament_hosting, draft, now).await
     else {
         return;
     };
@@ -506,6 +508,7 @@ async fn sweep_full_disconnect_expiry(
         draft,
         expired,
         terminals,
+        now,
     )
     .await;
 }
@@ -518,6 +521,7 @@ async fn prepare_full_disconnect_expiry(
     game_db: &SharedGameDb,
     tournament_hosting: &SharedTournamentHosting,
     draft: Option<&DraftSettlement>,
+    now: impl Fn() -> Instant,
 ) -> Option<(Vec<ExpiredDisconnect>, DisconnectTerminals)> {
     // Check reconnect grace period expiry. The read is non-destructive:
     // a code this tick cannot act on is reported again by the next one.
@@ -537,15 +541,9 @@ async fn prepare_full_disconnect_expiry(
         Some(draft) => draft_match_lapse_rules(draft, &expired).await,
         None => HashMap::new(),
     };
-    let terminals = prepare_disconnect_terminals(
-        state,
-        game_db,
-        tournament_hosting,
-        &expired,
-        &rules,
-        Instant::now,
-    )
-    .await;
+    let terminals =
+        prepare_disconnect_terminals(state, game_db, tournament_hosting, &expired, &rules, now)
+            .await;
     Some((expired, terminals))
 }
 
@@ -564,10 +562,11 @@ async fn retire_full_disconnect_expiry(
     draft: Option<&DraftSettlement>,
     expired: Vec<ExpiredDisconnect>,
     terminals: DisconnectTerminals,
+    now: impl Fn() -> Instant,
 ) {
     let (removed, deferred) = {
         let mut mgr = state.lock().await;
-        let sweep = reap_expired_disconnects(&mut mgr, game_db, &expired, &terminals);
+        let sweep = reap_expired_disconnects(&mut mgr, game_db, &expired, &terminals, now);
         let removed = if sweep.acted.is_empty() {
             Vec::new()
         } else {
@@ -719,10 +718,10 @@ fn lapse_rule_for(session: &DraftSession, match_id: &str) -> Option<Option<Playe
 
 /// The winner the grace sweep's terminal for `session` names, read under the
 /// game's lease at `as_of`. For the lifetime a draft pairing is bound to
-/// (`rule`), the lapse decides it from both seats' reconnect records: the
-/// present seat's player when one seat lapsed, the rule's when both did, and
-/// `None` (the game is left for a later tick) when neither has. Any other
-/// game's terminal names no winner.
+/// (`rule`), the other seat wins when one seat is due for expiry, and the rule
+/// decides when both are due. Return `None` to defer when neither is due or
+/// either is past its deadline but still inside the dispatch margin. Any
+/// other game's terminal names no winner.
 fn grace_terminal_winner(
     registry: &SessionManager,
     session: &GameSession,
@@ -9536,6 +9535,7 @@ fn reap_expired_disconnects(
     game_db: &SharedGameDb,
     expired: &[ExpiredDisconnect],
     terminals: &DisconnectTerminals,
+    now: impl Fn() -> Instant,
 ) -> ExpirySweep<RetiredDisconnect> {
     let mut removed = Vec::new();
     let mut deferred = 0usize;
@@ -9594,7 +9594,7 @@ fn reap_expired_disconnects(
                 };
                 (Some(key), Some(handoff))
             } else {
-                if !a_seat_still_in_has_lapsed(&mgr.reconnect, &session, Instant::now()) {
+                if !a_seat_still_in_has_lapsed(&mgr.reconnect, &session, now()) {
                     continue;
                 }
                 retire_unstarted_session_async(game_db, &session);
@@ -35458,12 +35458,13 @@ mod issue_4548_full_create_tests {
             decode.entered.notified().await;
 
             // End grace after the queued return reached the server.
+            let deadline = Instant::now();
             {
                 let mut mgr = app.sessions.lock().await;
                 let player = PlayerId(0);
                 let left_at = mgr.reconnect.absence(&room.code, player).unwrap().left_at;
                 mgr.reconnect
-                    .record_disconnect(&room.code, player, left_at.elapsed(), left_at);
+                    .record_disconnect(&room.code, player, deadline - left_at, left_at);
             }
             assert_eq!(
                 refusal(fresh_attempt(&url, &reconnect).await),
@@ -35473,7 +35474,7 @@ mod issue_4548_full_create_tests {
                 app.sessions.lock().await.reconnect.check_expired(),
                 [room.code.clone()]
             );
-            full_grace_sweep(&app).await;
+            full_grace_sweep_with_clock(&app, || deadline + Duration::from_secs(1)).await;
 
             decode.release.notify_one();
             assert_eq!(
@@ -36244,6 +36245,7 @@ mod issue_4548_full_create_tests {
                 &app.game_db,
                 &expired,
                 &terminals,
+                Instant::now,
             );
             assert_eq!(retired_disconnect_codes(&sweep.acted), vec![code.clone()]);
         })
@@ -38502,6 +38504,7 @@ mod issue_4548_full_create_tests {
                 &app.game_db,
                 &expired,
                 &DisconnectTerminals::default(),
+                Instant::now,
             );
             assert_eq!(
                 retired_disconnect_codes(&reaped.acted),
@@ -42295,6 +42298,10 @@ mod issue_4548_full_create_tests {
 
     /// One tick of the production Full grace sweep over a test server.
     async fn full_grace_sweep(app: &AppState) {
+        full_grace_sweep_with_clock(app, Instant::now).await;
+    }
+
+    async fn full_grace_sweep_with_clock(app: &AppState, now: impl Fn() -> Instant + Copy) {
         sweep_full_disconnect_expiry(
             &app.sessions,
             &app.connections,
@@ -42304,6 +42311,7 @@ mod issue_4548_full_create_tests {
             &app.game_db,
             &app.tournament_hosting,
             Some(&test_settlement(app)),
+            now,
         )
         .await;
     }
@@ -42987,13 +42995,15 @@ mod issue_4548_full_create_tests {
             lapse_full_seat(&app, &forfeit_game, PlayerId(0)).await;
             lapse_full_seat(&app, &absent_game, PlayerId(0)).await;
             let pending = saved_pairing_json(&app, &code, &absent.match_id);
+            let as_of = Instant::now();
+            let deadline = as_of - Duration::from_secs(1);
             app.sessions.lock().await.reconnect.record_unattached(
                 &absent_game,
                 PlayerId(1),
                 Duration::ZERO,
-                Instant::now() - Duration::from_millis(1),
+                deadline,
             );
-            full_grace_sweep(&app).await;
+            full_grace_sweep_with_clock(&app, || as_of).await;
             assert_eq!(saved_pairing_json(&app, &code, &absent.match_id), pending);
             assert!(app
                 .game_db
@@ -43001,8 +43011,7 @@ mod issue_4548_full_create_tests {
                 .unwrap()
                 .is_none());
 
-            lapse_full_seat(&app, &absent_game, PlayerId(1)).await;
-            full_grace_sweep(&app).await;
+            full_grace_sweep_with_clock(&app, || deadline + FULL_EXPIRY_MARGIN).await;
             let won = saved_pairing_json(&app, &code, &forfeit.match_id);
             assert_eq!(
                 won["winner"],
@@ -46027,6 +46036,7 @@ mod issue_4548_full_create_tests {
                 &app.game_db,
                 &app.tournament_hosting,
                 Some(&settlement),
+                Instant::now,
             )
             .await
             .expect("a lapsed seat");
@@ -46060,6 +46070,7 @@ mod issue_4548_full_create_tests {
                 Some(&settlement),
                 expired,
                 terminals,
+                Instant::now,
             )
             .await;
             assert!(
@@ -46102,6 +46113,7 @@ mod issue_4548_full_create_tests {
                 &app.game_db,
                 &app.tournament_hosting,
                 Some(&settlement),
+                Instant::now,
             )
             .await
             .expect("a lapsed seat");
@@ -46122,6 +46134,7 @@ mod issue_4548_full_create_tests {
                 Some(&settlement),
                 expired,
                 terminals,
+                Instant::now,
             )
             .await;
             assert!(app.sessions.lock().await.contains_game(&game), "deferred");
@@ -52810,6 +52823,7 @@ mod game_submission_tests {
             &app.game_db,
             &app.tournament_hosting,
             None,
+            Instant::now,
         )
         .await;
         sweep_hosted_tables(
@@ -53974,6 +53988,7 @@ mod game_submission_tests {
                         prepared,
                         ..Default::default()
                     },
+                    Instant::now,
                 );
                 assert!(sweep.acted.is_empty());
                 assert!(session_is_current(&registry, game_code, &current_session));
@@ -57190,6 +57205,7 @@ mod issue_4548_deadlock_tests {
                 &game_db,
                 &expired,
                 &DisconnectTerminals::default(),
+                Instant::now,
             )
         };
         assert!(
@@ -57223,6 +57239,7 @@ mod issue_4548_deadlock_tests {
                 &game_db,
                 &expired,
                 &DisconnectTerminals::default(),
+                Instant::now,
             )
         };
         assert_eq!(
@@ -57278,6 +57295,7 @@ mod issue_4548_deadlock_tests {
             &game_db,
             &expired,
             &DisconnectTerminals::default(),
+            Instant::now,
         );
         assert!(sweep.acted.is_empty(), "there was no session to remove");
         assert_eq!(
@@ -57334,6 +57352,7 @@ mod issue_4548_deadlock_tests {
             &game_db,
             &expired,
             &DisconnectTerminals::default(),
+            Instant::now,
         );
         let removed = retired_disconnect_codes(&sweep.acted);
         assert_eq!(removed, vec![code.clone()]);
@@ -57600,6 +57619,7 @@ mod issue_4548_deadlock_tests {
                 prepared,
                 ..Default::default()
             },
+            Instant::now,
         );
         assert!(
             sweep.acted.is_empty(),
@@ -57684,6 +57704,7 @@ mod issue_4548_deadlock_tests {
                 prepared,
                 ..Default::default()
             },
+            Instant::now,
         );
         assert_eq!(
             retired_disconnect_codes(&sweep.acted),
@@ -62610,6 +62631,7 @@ mod eliminated_seat_grace_tests {
                 &app.game_db,
                 &app.tournament_hosting,
                 None,
+                Instant::now,
             );
             within("the sweep", sweep).await;
         }
