@@ -1316,17 +1316,14 @@ fn sacrifice_resolutions(
 /// **THE REVERT-FAILING ASSERTION** is the `EffectResolved { Sacrifice }` in
 /// the event trail. It cannot be a board delta: the sacrifice itself is a
 /// legitimate no-op here (CR 701.21a — the Drake's controller is P1, not the
-/// ability's controller P0, so `sacrifice::resolve`'s controller guard skips
-/// it), which makes the board BYTE-IDENTICAL pre- and post-fix. Pre-fix
+/// ability's controller P0, so `sacrifice::resolve` finds nothing P0 can
+/// sacrifice), which makes the board BYTE-IDENTICAL pre- and post-fix. Pre-fix
 /// `mandatory_parent_effect_performed` fell into `_ => true`, the
 /// `Not(IfYouDo)` gate read false, and the sub never ran at all.
 ///
-/// NEGATIVE CO-ASSERTION — no `PermanentSacrificed` at all. Once this sub
-/// actually runs, the walker propagates the parent's declared target (the
-/// BEAR) into the `Sacrifice { target: SelfRef }` sub, and only the CR 701.21a
-/// controller guard stops the Drake's rider from eating P1's bear. If that
-/// guard is ever weakened this row fails loudly instead of silently
-/// sacrificing the wrong permanent.
+/// NEGATIVE CO-ASSERTION: no `PermanentSacrificed` at all. The rider inherits the
+/// parent's declared target (the BEAR), but "sacrifice this creature" names the
+/// Drake (CR 700.7), which P0 no longer controls (CR 701.21a).
 #[test]
 fn gilded_drake_sacrifice_rider_fires_when_the_exchange_does_nothing() {
     use engine::types::ability::ContinuousModification;

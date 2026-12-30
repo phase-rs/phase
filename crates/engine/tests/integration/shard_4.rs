@@ -316,6 +316,7 @@ mod lasting_cast_from_hand_permission;
 mod lasting_play_from_exile_permission;
 mod latched_control_lifetimes;
 mod latched_redirect_controller;
+mod later_self_sacrifice_ignores_earlier_targets;
 mod lathiel_distribute_among_concede_panic;
 mod lazav_clue;
 mod lead_the_stampede_reveal_visibility_2005;
