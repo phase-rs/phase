@@ -30893,6 +30893,25 @@ fn reject_legacy_raw_prompt_authority(value: &serde_json::Value) -> Result<(), S
         }
         return Ok(());
     }
+    // CR 601.2c: v0.153.0 offered Fireball no more targets than X. The choice can go on
+    // only if that left out no legal target.
+    if kind == "TargetSelection" {
+        let selection = &waiting_for["data"];
+        let ability = &selection["pending_cast"]["ability"];
+        let offered = |slots: &serde_json::Value| slots.as_array().map_or(0, Vec::len);
+        let slots = &selection["target_slots"];
+        if ability["distribute"]["type"] == "EvenSplitDamage"
+            && !ability["multi_target"]["max"].is_null()
+            && offered(slots) < offered(&slots[0]["legal_targets"])
+        {
+            return Err(
+                "RESTORE_INCOMPATIBLE_EVEN_SPLIT: the save asks for fewer targets than a spell \
+                 that divides its damage evenly may have"
+                    .into(),
+            );
+        }
+        return Ok(());
+    }
     // CR 601.2d: v0.153.0 asked the player to divide damage "divided evenly" (Fireball).
     if kind == "DistributeAmong" && waiting_for["data"]["unit"]["type"] == "EvenSplitDamage" {
         return Err(

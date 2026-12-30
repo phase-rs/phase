@@ -78,8 +78,8 @@ fn board(name: &str, is_instant: bool, text: &str) -> Board {
     }
 }
 
-/// Announces `spell` for `x` with `targets`. No prompt follows the last of them.
-fn cast(runner: &mut GameRunner, spell: ObjectId, x: u32, targets: &[TargetRef]) {
+/// Announces `spell`, up to the choice of X.
+fn announce(runner: &mut GameRunner, spell: ObjectId) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -95,9 +95,23 @@ fn cast(runner: &mut GameRunner, spell: ObjectId, x: u32, targets: &[TargetRef])
         "X comes first, got {:?}",
         runner.state().waiting_for
     );
+}
+
+fn choose_x(runner: &mut GameRunner, x: u32) {
     runner
         .act(GameAction::ChooseX { value: x })
         .expect("X can be paid");
+}
+
+/// Announces `spell` for `x` with `targets`. No prompt follows the last of them.
+fn cast(runner: &mut GameRunner, spell: ObjectId, x: u32, targets: &[TargetRef]) {
+    announce(runner, spell);
+    choose_x(runner, x);
+    choose_targets(runner, targets);
+}
+
+/// Chooses `targets` and no more. The spell then goes on the stack without a prompt.
+fn choose_targets(runner: &mut GameRunner, targets: &[TargetRef]) {
     let mut chosen = targets.iter().cloned();
     while let WaitingFor::TargetSelection { target_slots, .. } = &runner.state().waiting_for {
         assert!(target_slots.iter().all(|slot| slot.legal_targets.len() > 1));
@@ -314,6 +328,65 @@ fn a_manual_split_being_asked_for_or_dealt_is_refused() {
         assert_eq!(ability["distribute"]["type"], "EvenSplitDamage");
         ability["distribution"] = serde_json::to_value(manual).expect("the split serializes");
     });
+}
+
+/// v0.153.0 allowed no more targets than X. A save with that limit loads if X is still to
+/// be chosen or the limit left no legal target out, and is refused if it did.
+#[test]
+fn a_fireball_save_made_while_targets_are_chosen_offers_them_all_or_is_refused() {
+    fn cap_at_x(pending_cast: &mut serde_json::Value) {
+        let ability = &mut pending_cast["ability"];
+        assert_eq!(ability["distribute"]["type"], "EvenSplitDamage");
+        assert!(ability["multi_target"]["max"].is_null());
+        ability["multi_target"]["max"] = ability["effect"]["amount"].clone();
+    }
+    fn offer_no_more_than(x: usize) -> impl FnOnce(&mut serde_json::Value) {
+        move |state| {
+            let prompt = &mut state["waiting_for"]["data"];
+            cap_at_x(&mut prompt["pending_cast"]);
+            let slots = prompt["target_slots"].as_array_mut().expect("targets");
+            slots.truncate(x);
+        }
+    }
+    let finish = |mut runner: GameRunner, creatures: &[ObjectId]| {
+        let targets = [
+            TargetRef::Object(creatures[0]),
+            TargetRef::Object(creatures[1]),
+            TargetRef::Player(P1),
+        ];
+        choose_targets(&mut runner, &targets);
+        assert_eq!(mana_spent(&runner), 2 + 1 + 2);
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.life(P1), 20, "three targets share 2 damage");
+    };
+
+    let Board {
+        mut runner,
+        spell,
+        creatures,
+        ..
+    } = board("Fireball", false, FIREBALL);
+    announce(&mut runner, spell);
+    let mut restored = reload(runner.state(), |state| {
+        cap_at_x(&mut state["waiting_for"]["data"]["pending_cast"]);
+    })
+    .expect("X is still to be chosen");
+    choose_x(&mut restored, 2);
+    finish(restored, &creatures);
+
+    let mut roomy = GameRunner::from_state(runner.state().clone());
+    choose_x(&mut roomy, 8);
+    choose_x(&mut runner, 2);
+    for runner in [&roomy, &runner] {
+        let WaitingFor::TargetSelection { target_slots, .. } = &runner.state().waiting_for else {
+            panic!("expected targets, got {:?}", runner.state().waiting_for);
+        };
+        assert_eq!(target_slots.len(), 8, "five creatures and three players");
+    }
+    assert!(reload(roomy.state(), offer_no_more_than(8)).is_ok());
+    assert_refused(runner.state(), offer_no_more_than(2));
+    let restored = reload(runner.state(), |_| {}).expect("a save of this version restores");
+    finish(restored, &creatures);
 }
 
 /// v0.153.0 aimed Dwarven Catapult at the opponent and one creature. Such a save is

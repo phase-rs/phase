@@ -13092,7 +13092,7 @@ pub(super) fn try_parse_distribute_damage(
                 } else {
                     MultiTargetSpec::unlimited(0)
                 };
-                // CR 115.1d: Detect the target-count quantifier before the target phrase.
+                // CR 601.2c: Detect the target-count quantifier before the target phrase.
                 let (stripped_target_text, multi_target) =
                     strip_distribute_among_target_quantifier(target_text, any_number);
                 let (target, _) = parse_target(stripped_target_text);

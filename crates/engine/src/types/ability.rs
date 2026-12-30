@@ -4788,8 +4788,14 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
             .map_err(de::Error::custom)?;
         // CR 601.2d: damage "divided evenly" has no division to announce. v0.153.0 asked
         // for one (Fireball); that answer is dropped and the damage split as it is dealt.
+        // CR 601.2c: it also allowed no more targets than X, a limit no card prints.
         if ability.distribute == Some(DistributionUnit::EvenSplitDamage) {
             ability.distribution = None;
+            if let (Effect::DealDamage { amount, .. }, Some(targets)) =
+                (&ability.effect, ability.multi_target.as_mut())
+            {
+                targets.max.take_if(|max| max == amount);
+            }
         }
         // CR 702.21a: a ward trigger saved before the modifier recorded its
         // origin decodes as a printed "unless" cost.
