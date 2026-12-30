@@ -6,6 +6,7 @@ import type {
   EmergeSacrificeQuality,
   GameAction,
   ManaCost,
+  ResolutionCastCost,
   SerializedAbilityCost,
   WaitingFor,
 } from "../../adapter/types.ts";
@@ -15,7 +16,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { assertNever } from "../../utils/assertNever.ts";
 import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
 import { CardTextboxPreview } from "./CardTextboxPreview.tsx";
-import { describeAdditionalCost } from "./describeAdditionalCost.ts";
+import { describeAdditionalCost, describeResolutionCastCost } from "./describeAdditionalCost.ts";
 import { DialogShell } from "./DialogShell.tsx";
 
 type AlternativeCastChoice = Extract<
@@ -284,6 +285,7 @@ export function AlternativeCostModal() {
       alternativeCost={data.alternative_cost}
       alternativeAdditionalCost={data.alternative_additional_cost}
       alternativeAdditionalCostDescription={data.alternative_additional_cost_description}
+      resolutionCost={data.resolution_cost}
       cancelAction={cancelAction}
       dispatch={dispatch}
     />
@@ -297,6 +299,7 @@ function AlternativeCostContent({
   alternativeCost,
   alternativeAdditionalCost,
   alternativeAdditionalCostDescription,
+  resolutionCost,
   cancelAction,
   dispatch,
 }: {
@@ -306,6 +309,9 @@ function AlternativeCostContent({
   alternativeCost: ManaCost | null;
   alternativeAdditionalCost: SerializedAbilityCost | null;
   alternativeAdditionalCostDescription: AlternativeAdditionalCostDescription | null;
+  // CR 118.9 + CR 608.2g: set for a cast made during a resolution. The two mana
+  // costs then describe the forms, and this is what the player pays.
+  resolutionCost: ResolutionCastCost | undefined;
   cancelAction: CancelCastAction | undefined;
   dispatch: (action: GameAction) => Promise<unknown>;
 }) {
@@ -315,12 +321,21 @@ function AlternativeCostContent({
   if (!obj) return null;
 
   const cardName = obj.name;
+  const paymentSuffix = resolutionCost && (
+    <span className="ml-2 text-xs text-slate-400">
+      {describeResolutionCastCost(resolutionCost, t)}
+    </span>
+  );
   const copy = keywordCopy(keyword, cardName, alternativeAdditionalCostDescription, t);
 
   return (
     <DialogShell
       eyebrow={copy.eyebrow}
-      title={t("alternativeCost.title")}
+      title={
+        resolutionCost
+          ? t("cascadeChoice.title", { name: cardName })
+          : t("alternativeCost.title")
+      }
       subtitle={copy.subtitle}
       previewObjectId={objectId}
       onClose={cancelAction ? () => dispatch(cancelAction) : undefined}
@@ -344,6 +359,7 @@ function AlternativeCostContent({
           <span className="ml-2">
             <ManaCostSymbols cost={normalCost} />
           </span>
+          {paymentSuffix}
         </button>
         <button
           onClick={() =>
@@ -360,6 +376,7 @@ function AlternativeCostContent({
               <ManaCostSymbols cost={alternativeCost} />
             </span>
           )}
+          {paymentSuffix}
           {alternativeAdditionalCost && (
             <span className="ml-2 text-xs text-slate-300">
               {alternativeAdditionalCostDescription

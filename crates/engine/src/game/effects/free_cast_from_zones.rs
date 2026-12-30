@@ -346,9 +346,12 @@ pub(in crate::game) fn eligible_candidates(
     for id in candidate_ids {
         // CR 108.2 + CR 109.1: the pool is the CARDS in the named zones; the
         // CR 723.3c retained prepare copy in exile is not a card and is cast
-        // only through its own CR 723.3c permission.
+        // only through its own CR 723.3c permission. CR 800.4a: a card left the
+        // game with its owner, although its record stays in exile.
         if !state.objects.get(&id).is_some_and(|object| {
-            zones.contains(&object.zone) && object.is_card_population_member()
+            zones.contains(&object.zone)
+                && object.is_card_population_member()
+                && crate::game::players::is_alive(state, object.owner)
         }) {
             continue;
         }

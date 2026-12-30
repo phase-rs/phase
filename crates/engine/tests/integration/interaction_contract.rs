@@ -1942,6 +1942,7 @@ fn alternative_cast_siblings_use_stable_typed_codes() {
         alternative_cost: Some(ManaCost::NoCost),
         alternative_additional_cost: None,
         alternative_additional_cost_description: None,
+        resolution_cost: None,
     };
     bind(runner.state_mut(), "alternative-cast-codes");
 

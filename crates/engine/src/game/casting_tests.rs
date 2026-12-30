@@ -47601,6 +47601,7 @@ fn bestow_cost_choice_legal_actions_includes_both_paths() {
         alternative_additional_cost: None,
         alternative_additional_cost_description: None,
         payment_mode: CastPaymentMode::Auto,
+        resolution_cost: None,
     };
     let cands = candidate_actions_broad(&state);
     let mut saw_yes = false;

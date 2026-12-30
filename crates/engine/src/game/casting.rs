@@ -11186,6 +11186,7 @@ fn casting_cost_prompt(
                 alternative_cost: Some(warp.mana_cost.clone()),
                 alternative_additional_cost: None,
                 alternative_additional_cost_description: None,
+                resolution_cost: None,
             }
         }
         _ => WaitingFor::CastingVariantChoice {
@@ -23797,7 +23798,7 @@ pub(super) fn initiate_resolution_election(
     }
     if legality.front == Some(ResolutionFaceAction::Cast) && legality.prototyped {
         // CR 719.3: the player chooses between the two forms. Each cost shown is
-        // that form's own mana cost, not what this permission charges for it.
+        // that form's own mana cost; `resolution_cost` is what is paid for it.
         let object = &state.objects[&hit_card];
         return Ok(ResolutionElectionInitiation::Cast(
             ResolutionCastInitiation::WaitingFor(Box::new(WaitingFor::AlternativeCastChoice {
@@ -23810,6 +23811,7 @@ pub(super) fn initiate_resolution_election(
                 alternative_cost: prototype_form_from_object(object).map(|form| form.mana_cost),
                 alternative_additional_cost: None,
                 alternative_additional_cost_description: None,
+                resolution_cost: Some(request.cost),
             })),
         ));
     }
@@ -24538,6 +24540,7 @@ fn continue_cast_after_face_choice(
                 alternative_cost: Some(surge_cost),
                 alternative_additional_cost: None,
                 alternative_additional_cost_description: None,
+                resolution_cost: None,
             });
         }
         return continue_cast_with_variant(
@@ -24586,6 +24589,7 @@ fn continue_cast_after_face_choice(
                 alternative_cost: offer.alternative_cost,
                 alternative_additional_cost: offer.alternative_additional_cost,
                 alternative_additional_cost_description: None,
+                resolution_cost: None,
             });
         }
         if !eligibility.normal_affordable && eligibility.evoke_affordable {
@@ -24641,6 +24645,7 @@ fn continue_cast_after_face_choice(
                         alternative_additional_cost_description: emerge_sacrifice_description(
                             &emerge_cost.sacrifice_filter,
                         ),
+                        resolution_cost: None,
                     });
                 }
                 if !normal_affordable && emerge_affordable {
@@ -24691,6 +24696,7 @@ fn continue_cast_after_face_choice(
                         alternative_cost: Some(dash_eff),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 if !normal_affordable && dash_affordable {
@@ -24759,6 +24765,7 @@ fn continue_cast_after_face_choice(
                     alternative_cost: blitz_mana_eff,
                     alternative_additional_cost: blitz_non_mana_part,
                     alternative_additional_cost_description: None,
+                    resolution_cost: None,
                 });
             }
             if !normal_affordable && blitz_affordable {
@@ -24818,6 +24825,7 @@ fn continue_cast_after_face_choice(
                         alternative_cost: Some(spectacle_eff),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 if !normal_affordable && spectacle_affordable {
@@ -24874,6 +24882,7 @@ fn continue_cast_after_face_choice(
                         alternative_cost: Some(prowl_eff),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 if !normal_affordable && prowl_affordable {
@@ -24924,6 +24933,7 @@ fn continue_cast_after_face_choice(
                         alternative_cost: Some(overload_cost_eff),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 if !normal_affordable && overload_affordable {
@@ -24987,6 +24997,7 @@ fn continue_cast_after_face_choice(
                         alternative_cost: Some(mtmte_cost_eff),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 if !normal_affordable && mtmte_affordable {
@@ -25044,6 +25055,7 @@ fn continue_cast_after_face_choice(
                         alternative_cost: Some(cleave_cost_eff),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 if !normal_affordable && cleave_affordable {
@@ -25118,6 +25130,7 @@ fn continue_cast_after_face_choice(
                     alternative_cost: bestow_mana_eff,
                     alternative_additional_cost: bestow_non_mana_part,
                     alternative_additional_cost_description: None,
+                    resolution_cost: None,
                 });
             }
             if bestow_offerable {
@@ -25206,6 +25219,7 @@ fn continue_cast_after_face_choice(
                         alternative_cost: Some(mutate_cost_eff),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 if has_legal_mutate_target && !normal_affordable && mutate_affordable {
@@ -25274,6 +25288,7 @@ fn continue_cast_after_face_choice(
                         alternative_cost: Some(awaken_cost_eff),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 if has_legal_land && !normal_affordable && awaken_affordable {
@@ -25322,6 +25337,7 @@ fn continue_cast_after_face_choice(
                         alternative_cost: Some(impending_cost_eff),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 if !normal_affordable && impending_affordable {
@@ -25391,6 +25407,7 @@ fn continue_cast_after_face_choice(
                         alternative_cost: Some(prototype_cost_eff),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 if !normal_affordable && prototype_affordable {
@@ -25458,6 +25475,7 @@ fn continue_cast_after_face_choice(
                         )),
                         alternative_additional_cost: None,
                         alternative_additional_cost_description: None,
+                        resolution_cost: None,
                     });
                 }
                 // Only the face-down {3} is affordable — proceed face down.

@@ -1801,6 +1801,76 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+/// CR 608.2g: an open face or form choice for a card cast during a resolution
+/// (The Caretaker casting an opponent's prototype card), with the cleanup that
+/// says how the resolution goes on if the card isn't cast. Read before players
+/// leave, because the cleanup is kept in a permission on the card.
+pub(crate) struct ResolutionCastElection {
+    player: crate::types::player::PlayerId,
+    hit_card: ObjectId,
+    cleanup: crate::types::ability::ResolutionCastCleanup,
+}
+
+/// The [`ResolutionCastElection`] that is open now, if any.
+pub(crate) fn capture_resolution_cast_election(
+    state: &GameState,
+) -> Option<ResolutionCastElection> {
+    let (hit_card, permission_index) =
+        casting::resolution_owned_election_permission(state, &state.waiting_for)?;
+    let player = state.waiting_for.acting_player()?;
+    let card_id = state.objects.get(&hit_card)?.card_id;
+    let cleanup =
+        casting::resolution_cast_cleanup(state, player, hit_card, card_id, permission_index)
+            .ok()??
+            .clone();
+    Some(ResolutionCastElection {
+        player,
+        hit_card,
+        cleanup,
+    })
+}
+
+/// CR 800.4a + CR 608.2c: after players leave, end a [`ResolutionCastElection`]
+/// whose card left with its owner. The card can't be cast, so the choice is
+/// settled as if its player had declined, and the resolution goes on. A choice
+/// whose card is still there, or whose own player left, is not settled here.
+pub(crate) fn settle_resolution_cast_election_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    election: Option<ResolutionCastElection>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let Some(ResolutionCastElection {
+        player,
+        hit_card,
+        cleanup,
+    }) = election
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let still_open = matches!(
+        &state.waiting_for,
+        WaitingFor::ModalFaceChoice { object_id, .. }
+            | WaitingFor::AlternativeCastChoice { object_id, .. } if *object_id == hit_card
+    );
+    if !still_open
+        || !super::players::is_alive(state, player)
+        || casting::resolution_owned_election_permission(state, &state.waiting_for).is_some()
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let event_start = events.len();
+    let waiting_for = abort_resolution_cast(state, player, hit_card, cleanup, events)?;
+    state.set_waiting_for(waiting_for);
+    if departure_triggers == DepartureTriggers::CollectedByDeparture
+        && matches!(state.waiting_for, WaitingFor::Priority { .. })
+    {
+        super::triggers::collect_unclaimed_triggers_into_deferred(state, events, event_start, None);
+    }
+    super::triggers::park_observer_triggers_if_paused(state, events, event_start);
+    Ok(DepartureSettlement::Settled)
+}
+
 /// CR 800.4a + CR 101.4 + CR 608.2m + CR 102.1: after a player leaves, settle
 /// the open "up to" zone choice of an "each player" seat that player held
 /// (Sail into the West's "each player returns up to two cards from their

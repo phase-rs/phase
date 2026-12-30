@@ -888,6 +888,9 @@ pub(crate) fn eliminate_players(
     let fanout_labels = (!leaving_set.is_empty())
         .then(|| fanout_mode_labels(state))
         .flatten();
+    let resolution_cast_election = (!leaving_set.is_empty())
+        .then(|| super::engine_resolution_choices::capture_resolution_cast_election(state))
+        .flatten();
     super::game_record::record_departure(state, &leaving, losses);
     // CR 104.3: every leaving player loses the game. Emitted inside
     // `events[first_event..]`, which a concession's own trigger collection
@@ -1618,6 +1621,27 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        // CR 800.4a + CR 608.2g: an open face or form choice for a card that left
+        // with its owner is settled as declined, and its resolution goes on. Placed
+        // with the settlements above, for the same reasons.
+        let resolution_cast_choice =
+            match super::engine_resolution_choices::settle_resolution_cast_election_after_departure(
+                state,
+                events,
+                resolution_cast_election,
+                departure_triggers,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "resolution cast choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "resolution cast choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+
         // CR 117.2e + CR 608.2c + CR 117.5: a delivered choose-all-then-act poll leaves
         // its resolution's tail owed; the caller resumes it and settles the action.
         if simultaneous_unless == DepartureResume::ResolutionTail {
@@ -2158,6 +2182,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    resolution_cast_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     scoped_unless_poll,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -2233,6 +2261,7 @@ pub(crate) fn eliminate_players(
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
                 zone_choice_candidates,
+                resolution_cast_choice,
                 staged_batch_settlement,
                 scoped_unless_poll,
                 token_unless_poll,

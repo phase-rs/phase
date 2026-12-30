@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -6,6 +6,7 @@ import type {
   GameAction,
   GameObject,
   ManaCost,
+  ResolutionCastCost,
   WaitingFor,
 } from "../../../adapter/types.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -45,6 +46,7 @@ function setSpectacleChoice(
   keyword: AltKeyword,
   alternativeAdditionalCostDescription: AlternativeAdditionalCostDescription | null = null,
   legalActions: GameAction[] = [],
+  resolutionCost?: ResolutionCastCost,
 ) {
   const waitingFor: WaitingFor = {
     type: "AlternativeCastChoice",
@@ -57,6 +59,7 @@ function setSpectacleChoice(
       alternative_cost: RED_COST,
       alternative_additional_cost: null,
       alternative_additional_cost_description: alternativeAdditionalCostDescription,
+      resolution_cost: resolutionCost,
     },
   };
 
@@ -184,6 +187,45 @@ describe("AlternativeCostModal", () => {
     const subtitle = screen.getByText(/as a prototyped spell/);
     expect(subtitle).toHaveTextContent(/smaller mana cost, power, and toughness/);
     expect(subtitle).not.toHaveTextContent(/\bpay\b/i);
+  });
+
+  // The mana cost on each button describes the form; the text after it says what the
+  // player pays (CR 118.9).
+  it.each<[string, ResolutionCastCost, RegExp]>([
+    ["nothing", { type: "Free" }, /\(without paying its mana cost\)/],
+    ["its mana cost", { type: "FullCost" }, /\(pay its mana cost\)/],
+    [
+      "life",
+      {
+        type: "Alternative",
+        cost: { type: "PayLife", amount: { type: "Ref", qty: { type: "SelfManaValue" } } },
+      },
+      /\(paying life equal to its mana value instead of its mana cost\)/,
+    ],
+  ])("says that a cast made during a resolution costs %s", (_label, cost, payment) => {
+    setSpectacleChoice("Prototype", null, [], cost);
+    render(<AlternativeCostModal />);
+
+    expect(screen.queryByText("Choose Casting Cost")).not.toBeInTheDocument();
+    expect(screen.getByText("Cast Light Up the Stage?")).toBeInTheDocument();
+    // {3}{R} is the card's own mana cost, {R} the prototyped form's.
+    for (const [form, symbols] of [
+      [/Cast Normally/, ["3", "R"]],
+      [/Cast with Prototype/, ["R"]],
+    ] as const) {
+      const button = screen.getByRole("button", { name: form });
+      expect(within(button).getAllByRole("img").map((symbol) => symbol.getAttribute("alt")))
+        .toEqual(symbols);
+      expect(button).toHaveTextContent(payment);
+    }
+  });
+
+  it("shows only the two costs for a cast from hand", () => {
+    setSpectacleChoice("Prototype");
+    render(<AlternativeCostModal />);
+
+    expect(screen.getByText("Choose Casting Cost")).toBeInTheDocument();
+    expect(screen.queryByText(/\((without paying|pay|paying) /)).not.toBeInTheDocument();
   });
 
   it("renders Emerge's engine-provided sacrifice description", () => {

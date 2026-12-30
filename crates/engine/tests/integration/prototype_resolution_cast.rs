@@ -18,7 +18,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
-use engine::types::ability::Effect;
+use engine::types::ability::{AbilityCost, Effect, ResolutionCastCost, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
@@ -495,9 +495,17 @@ fn only_a_resolution_form_choice_offers_cancel() {
 /// P0 faced a dilemma (Abzan Charm) this turn, and at `active`'s end step The
 /// Caretaker exiled Combat Thresher from P1's library. P0 has accepted the cast.
 fn caretaker_cast(active: PlayerId) -> (GameRunner, ObjectId) {
-    let mut scenario = main_phase();
+    caretaker_cast_of(main_phase(), "Combat Thresher", active)
+}
+
+/// The same with `card` in P1's library.
+fn caretaker_cast_of(
+    mut scenario: GameScenario,
+    card: &str,
+    active: PlayerId,
+) -> (GameRunner, ObjectId) {
     library(&mut scenario, P0, []);
-    let [_, _, thresher] = library(&mut scenario, P1, ["Island", "Island", "Combat Thresher"]);
+    let [_, _, exiled] = library(&mut scenario, P1, ["Island", "Island", card]);
     scenario.add_real_card(P0, "The Caretaker", Zone::Battlefield, db());
     for color in [ManaColor::White, ManaColor::Black, ManaColor::Green] {
         lands(&mut scenario, color, 1);
@@ -514,7 +522,7 @@ fn caretaker_cast(active: PlayerId) -> (GameRunner, ObjectId) {
     assert_eq!(runner.state().active_player, active, "REACH");
     run(&mut runner);
     accept_optional(&mut runner);
-    (runner, thresher)
+    (runner, exiled)
 }
 
 /// CR 719.3 + CR 608.2g: P0 chooses the form of P1's card, on either player's
@@ -540,6 +548,104 @@ fn cancelling_caretakers_form_choice_leaves_the_card_exiled_as_printed() {
     act(&mut runner, GameAction::CancelCast);
     assert_at_rest(&runner);
     assert_uncast(&runner, thresher, Zone::Exile, thresher_as(Normal));
+}
+
+const P2: PlayerId = PlayerId(2);
+
+fn three_players() -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    library(&mut scenario, P2, []);
+    scenario
+}
+
+fn concede(runner: &mut GameRunner, player_id: PlayerId) {
+    act(runner, GameAction::Concede { player_id });
+}
+
+/// CR 104.3a + CR 800.4a: P1 concedes while P0 chooses the form of P1's card, or
+/// the face of P1's modal double-faced card. The card leaves the game, so the
+/// choice ends, nothing is cast, and P0 has priority.
+#[test]
+fn a_form_choice_ends_when_the_cards_owner_leaves() {
+    for card in ["Combat Thresher", "Birgi, God of Storytelling"] {
+        let (mut runner, exiled) = caretaker_cast_of(three_players(), card, P0);
+        match card {
+            "Combat Thresher" => assert_form_prompt(&runner, exiled, "{2}{W}"),
+            _ => assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::ModalFaceChoice { .. }
+                ),
+                "REACH: {:?}",
+                runner.state().waiting_for
+            ),
+        }
+        let cast = runner.state().spells_cast_this_turn;
+        concede(&mut runner, P1);
+        assert_at_rest(&runner);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ),
+            "{card}: {:?}",
+            runner.state().waiting_for
+        );
+        assert!(runner.state().resolving_stack_entry.is_none(), "{card}");
+        assert_eq!(runner.state().spells_cast_this_turn, cast, "{card}");
+        assert!(!runner.state().battlefield.contains(&exiled), "{card}");
+        // The game goes on to the next player's turn.
+        walk(&mut runner, |state| state.active_player == P2);
+    }
+}
+
+/// The choice stays open when another player leaves. When P0 leaves, it ends with
+/// P1's card still exiled.
+#[test]
+fn a_form_choice_outlasts_only_other_players() {
+    let (mut runner, thresher) = caretaker_cast_of(three_players(), "Combat Thresher", P0);
+    concede(&mut runner, P2);
+    elect(&mut runner, thresher, Alternative);
+    run(&mut runner);
+    assert_entered(&runner, thresher, thresher_as(Alternative));
+
+    let (mut runner, thresher) = caretaker_cast_of(three_players(), "Combat Thresher", P0);
+    assert_form_prompt(&runner, thresher, "{2}{W}");
+    concede(&mut runner, P0);
+    assert_at_rest(&runner);
+    assert_eq!(runner.state().objects[&thresher].zone, Zone::Exile);
+    assert_eq!(look(&runner, thresher), thresher_as(Normal));
+    walk(&mut runner, |state| state.active_player == P2);
+}
+
+/// CR 608.2c: Etali, Primal Conqueror offers the first nonland card of every
+/// library. When P1 leaves during the form choice of P1's card, P0 can still cast
+/// P2's.
+#[test]
+fn the_other_offered_cards_remain_when_one_owner_leaves() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let [own] = library(&mut scenario, P0, ["Grizzly Bears"]);
+    let [thresher] = library(&mut scenario, P1, ["Combat Thresher"]);
+    let [elves] = library(&mut scenario, P2, ["Llanowar Elves"]);
+    let etali = scenario.add_real_card(P0, "Etali, Primal Conqueror", Zone::Hand, db());
+    lands(&mut scenario, ManaColor::Red, 7);
+    let mut runner = scenario.build();
+    cast_from_hand(&mut runner, etali);
+    run(&mut runner);
+    assert_window(&runner, &[own, thresher, elves], None);
+    pick(&mut runner, thresher);
+    assert_form_prompt(&runner, thresher, "{2}{W}");
+    concede(&mut runner, P1);
+    assert_window(&runner, &[own, elves], None);
+    pick(&mut runner, elves);
+    assert_window(&runner, &[own], None);
+    decline_window(&mut runner);
+    run(&mut runner);
+    assert_at_rest(&runner);
+    assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
+    assert!(!runner.state().battlefield.contains(&thresher));
 }
 
 /// Only P0 may answer or cancel, also for a card that P1 owns.
@@ -809,7 +915,7 @@ fn primeval_spawn_total_counts_the_form_that_was_cast() {
 }
 
 /// CR 709.3a: a split card counts the half being cast (2 for either half of
-/// Fire // Ice), not both halves (4).
+/// Fire // Ice), not both halves (4). With 3 left, Ice can be cast and leaves 1.
 #[test]
 fn primeval_spawn_total_counts_one_half_of_a_split_card() {
     let (mut runner, [thresher, fire, bears, elves]) =
@@ -823,7 +929,24 @@ fn primeval_spawn_total_counts_one_half_of_a_split_card() {
     pick(&mut runner, thresher);
     elect(&mut runner, thresher, Normal);
     assert_window(&runner, &[fire, bears, elves], Some(3));
-    pick(&mut runner, bears);
+    pick(&mut runner, fire);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ModalFaceChoice { object_id, .. } if object_id == fire),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    act(&mut runner, GameAction::ChooseModalFace { back_face: true });
+    let land = runner.state().battlefield[0];
+    act(
+        &mut runner,
+        GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(land)],
+        },
+    );
+    let ice = &runner.state().objects[&fire];
+    assert_eq!((ice.zone, ice.name.as_str()), (Zone::Stack, "Ice"));
+    assert_eq!(look(&runner, fire).mana_value, 2);
+    // Grizzly Bears (2) no longer fits.
     assert_window(&runner, &[elves], Some(1));
 }
 
@@ -1216,6 +1339,60 @@ fn mindrender_cast(life: i32) -> (GameRunner, ObjectId) {
     });
     accept_paid_offer(&mut runner, thresher);
     (runner, thresher)
+}
+
+/// CR 118.9: the prompt shows each form's mana cost, and says apart from that what
+/// the effect charges: nothing (The Caretaker), the mana cost (Chandra), or life
+/// (Bismuth Mindrender). A cast from hand is charged the costs shown.
+#[test]
+fn the_form_prompt_says_what_is_paid() {
+    let paid = |runner: &GameRunner, card: ObjectId, prototype_cost: &str| {
+        assert_form_prompt(runner, card, prototype_cost);
+        let WaitingFor::AlternativeCastChoice {
+            resolution_cost, ..
+        } = &runner.state().waiting_for
+        else {
+            unreachable!("asserted above");
+        };
+        resolution_cost.clone()
+    };
+
+    let (runner, thresher) = caretaker_cast(P0);
+    assert_eq!(
+        paid(&runner, thresher, "{2}{W}"),
+        Some(ResolutionCastCost::Free)
+    );
+
+    let mut scenario = main_phase();
+    let [thresher] = library(&mut scenario, P0, ["Combat Thresher"]);
+    let chandra = scenario.add_real_card(P0, "Chandra, Torch of Defiance", Zone::Battlefield, db());
+    lands(&mut scenario, ManaColor::White, 8);
+    let mut runner = scenario.build();
+    activate(&mut runner, chandra, 0);
+    run(&mut runner);
+    accept_paid_offer(&mut runner, thresher);
+    assert_eq!(
+        paid(&runner, thresher, "{2}{W}"),
+        Some(ResolutionCastCost::FullCost {
+            mana_spend_permission: None,
+            additional_cost: None,
+        })
+    );
+
+    let (runner, thresher) = mindrender_cast(20);
+    assert!(matches!(
+        paid(&runner, thresher, "{2}{W}"),
+        Some(ResolutionCastCost::Alternative {
+            cost: AbilityCost::PayLife { .. }
+        })
+    ));
+
+    let mut scenario = main_phase();
+    let fleshgorger = scenario.add_real_card(P0, "Phyrexian Fleshgorger", Zone::Hand, db());
+    lands(&mut scenario, ManaColor::Black, 7);
+    let mut runner = scenario.build();
+    cast_from_hand(&mut runner, fleshgorger);
+    assert_eq!(paid(&runner, fleshgorger, "{1}{B}{B}"), None);
 }
 
 /// CR 118.9 + CR 719.3a: "life equal to the spell's mana value" is read from the
