@@ -295,7 +295,7 @@ pub(crate) fn check_swallowed_clauses(
         detect_combat_pairing_relation(&cleaned, fragment, &evidence, &mut found);
         detect_cast_mana_source_qualifier(&cleaned, fragment, &evidence, &mut found);
         detect_duration_next_turn(&cleaned, fragment, &evidence, &mut found);
-        detect_optional_may_have(&cleaned, fragment, &evidence, &mut found);
+        detect_optional_may_have(&cleaned, fragment, &scoped, &evidence, &mut found);
         detect_apnap(&cleaned, fragment, &scoped, &mut found);
         detect_modal_dynamic_max_dropped(&cleaned, fragment, &evidence, &mut found);
         detect_damage_subject_conjunction(&cleaned, fragment, &scoped, &mut found);
@@ -7051,6 +7051,7 @@ fn detect_duration_next_turn(
 fn detect_optional_may_have(
     cleaned: &str,
     original: &str,
+    parsed: &ParsedAbilities,
     evidence: &UnitEvidence,
     diagnostics: &mut Vec<OracleDiagnostic>,
 ) {
@@ -7064,7 +7065,7 @@ fn detect_optional_may_have(
     // CR 603.5. THREE of this detector's six markers were DEAD — `Causative`,
     // `HaveCausative` and `HaveItVerb` name no type in the engine (0 pool hits each), so
     // half its evidence list could never have matched anything. Its real evidence is only
-    // the three carriers below.
+    // the typed carriers below.
     if evidence.any::<AbilityDefinition>(|d| d.optional) {
         return;
     }
@@ -7080,6 +7081,18 @@ fn detect_optional_may_have(
     // per-combat player decision.
     if evidence.any::<ContinuousModification>(|m| {
         matches!(m, ContinuousModification::AssignDamageAsThoughUnblocked)
+    }) {
+        return;
+    }
+    // CR 118.9: "rather than pay this spell's mana cost, you may have an opponent gain 3 life"
+    // (Invigorate) is an alternative cost, so the choice lives on the casting option, not on
+    // `def.optional`. Only a cost that acts on another player represents "have"; any other
+    // casting option leaves the clause swallowed.
+    if parsed.casting_options.iter().any(|option| {
+        option
+            .cost
+            .as_ref()
+            .is_some_and(|cost| cost.player_recipient_cost().is_some())
     }) {
         return;
     }
@@ -9325,9 +9338,10 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
     }
 
-    /// The eight detector labels that pass `None` and are measured present in the phase-base
-    /// corpus. `ActivateLimit`, `ModalDynamicMaxDropped`, `CombatHistoryRelation` and
-    /// `CastManaSourceQualifier` are deliberately absent: none has a corpus warning.
+    /// The eight detector labels that pass `None`, all but `Optional_MayHave` measured
+    /// present in the phase-base corpus. `ActivateLimit`, `ModalDynamicMaxDropped`,
+    /// `CombatHistoryRelation` and `CastManaSourceQualifier` are deliberately absent: none
+    /// has a corpus warning.
     /// Every printed `CombatHistoryRelation` clause is represented or fails closed,
     /// its filter-subject form included; all three `CastManaSourceQualifier` clauses
     /// are represented. No corpus fixture can reach these detectors. They are bought
@@ -9338,6 +9352,10 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     /// CR 611.2a) and no corpus card still emits the detector; the detector grammar
     /// stays pinned by the existing duration tests
     /// (`duration_next_turn_accepts_amplifire_upkeep_pt_set`) and the detector code.
+    /// `Optional_MayHave` has no corpus warning: on its last three witnesses
+    /// (Invigorate, Reverent Silence, Skyshroud Cutter) the choice is an alternative cost
+    /// the audit now reads (CR 118.9). It stays in the set because The Legend of Yangchen's
+    /// row, parsed here without its Saga subtype, still fires it; the printed Saga does not.
     ///
     /// "Non-phrase" here means "no gap axis wired at the push site", NOT "no phrase is
     /// nameable". `Replacement` is in this set and its axis names phrases perfectly well —
