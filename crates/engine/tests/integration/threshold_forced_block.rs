@@ -8,7 +8,6 @@
 use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::zones::move_to_zone;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -21,6 +20,8 @@ const SETONS_DESIRE: &str = "Enchant creature\nEnchanted creature gets +2/+2.\n\
      Threshold — As long as there are seven or more cards in your graveyard, all creatures able to block enchanted creature do so.";
 const STONE_TONGUE_BASILISK: &str = "Whenever this creature deals combat damage to a creature, destroy that creature at end of combat.\n\
      Threshold — As long as there are seven or more cards in your graveyard, all creatures able to block this creature do so.";
+const RELIC_OF_PROGENITUS: &str = "{T}: Target player exiles a card from their graveyard.\n\
+     {1}, Exile this artifact: Exile all graveyards. Draw a card.";
 
 fn fill_graveyard(scenario: &mut GameScenario, player: PlayerId, cards: usize) {
     for _ in 0..cards {
@@ -36,16 +37,19 @@ fn libraries(scenario: &mut GameScenario) {
     }
 }
 
-/// Attacks with `attacker` on `player`'s turn and stops at the declaration of blockers.
-fn attack(runner: &mut GameRunner, player: PlayerId, attacker: ObjectId) {
+/// Attacks with `attacker` on `player`'s turn and stops as that player gets priority (CR 508.2).
+fn declare_attack(runner: &mut GameRunner, player: PlayerId, attacker: ObjectId) {
     let defender = if player == P0 { P1 } else { P0 };
     for _ in 0..200 {
         match runner.state().waiting_for {
-            WaitingFor::DeclareBlockers { .. } => return,
-            WaitingFor::DeclareAttackers { player: active, .. } => {
-                let attacks = [(attacker, AttackTarget::Player(defender))];
-                let attacks: &[_] = if active == player { &attacks } else { &[] };
-                runner.declare_attackers(attacks).unwrap();
+            WaitingFor::DeclareAttackers { player: active, .. } if active == player => {
+                runner
+                    .declare_attackers(&[(attacker, AttackTarget::Player(defender))])
+                    .unwrap();
+                return;
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).unwrap();
             }
             WaitingFor::Priority { .. } => {
                 runner.act(GameAction::PassPriority).unwrap();
@@ -53,7 +57,24 @@ fn attack(runner: &mut GameRunner, player: PlayerId, attacker: ObjectId) {
             ref other => panic!("unexpected prompt {other:?}"),
         }
     }
-    panic!("never reached the declaration of blockers");
+    panic!("never reached the declaration of attackers");
+}
+
+/// Both players pass priority after attacks, which leads to the declaration of blockers.
+fn pass_to_blocks(runner: &mut GameRunner) {
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { .. }
+    ));
+}
+
+/// Attacks with `attacker` on `player`'s turn and stops at the declaration of blockers.
+fn attack(runner: &mut GameRunner, player: PlayerId, attacker: ObjectId) {
+    declare_attack(runner, player, attacker);
+    pass_to_blocks(runner);
 }
 
 /// Both blockers must block: neither none nor one of them is a legal declaration.
@@ -65,16 +86,21 @@ fn assert_both_must_block(runner: &mut GameRunner, attacker: ObjectId, blockers:
         .expect("every creature able to block does");
 }
 
-/// P0 attacks with Stone-Tongue Basilisk into two creatures.
-fn basilisk(graveyard: usize) -> (GameRunner, ObjectId, [ObjectId; 2]) {
-    let mut scenario = GameScenario::new();
+/// P0's Stone-Tongue Basilisk faces two creatures. P0's graveyard holds `graveyard` cards.
+fn add_basilisk_board(scenario: &mut GameScenario, graveyard: usize) -> (ObjectId, [ObjectId; 2]) {
     scenario.at_phase(Phase::PreCombatMain);
-    libraries(&mut scenario);
-    fill_graveyard(&mut scenario, P0, graveyard);
+    libraries(scenario);
+    fill_graveyard(scenario, P0, graveyard);
     let attacker = scenario
         .add_creature_from_oracle(P0, "Stone-Tongue Basilisk", 4, 5, STONE_TONGUE_BASILISK)
         .id();
     let blockers = [(); 2].map(|()| scenario.add_creature(P1, "Grizzly Bears", 2, 2).id());
+    (attacker, blockers)
+}
+
+fn basilisk(graveyard: usize) -> (GameRunner, ObjectId, [ObjectId; 2]) {
+    let mut scenario = GameScenario::new();
+    let (attacker, blockers) = add_basilisk_board(&mut scenario, graveyard);
     (scenario.build(), attacker, blockers)
 }
 
@@ -92,13 +118,45 @@ fn stone_tongue_basilisk_forces_nothing_at_six_cards() {
     runner.declare_blockers(&[]).expect("no one has to block");
 }
 
+/// CR 508.2: after attacks the defending player can still act. P1 activates Relic of Progenitus, P0
+/// exiles the seventh card, and the requirement is gone when blockers are declared (CR 509.1c).
 #[test]
 fn stone_tongue_basilisk_stops_forcing_blocks_when_the_seventh_card_leaves() {
-    let (mut runner, attacker, _) = basilisk(7);
-    attack(&mut runner, P0, attacker);
-    assert!(runner.declare_blockers(&[]).is_err());
-    let card = runner.state().players[0].graveyard[0];
-    move_to_zone(runner.state_mut(), card, Zone::Exile, &mut Vec::new());
+    let mut scenario = GameScenario::new();
+    let (attacker, blockers) = add_basilisk_board(&mut scenario, 7);
+    let relic = scenario
+        .add_artifact_from_oracle(P1, "Relic of Progenitus", RELIC_OF_PROGENITUS)
+        .id();
+    let built = scenario.build();
+
+    // Control: Relic stays unused, so P0 still has seven cards.
+    let mut control = GameRunner::from_state(built.state().clone());
+    attack(&mut control, P0, attacker);
+    assert_eq!(control.state().players[0].graveyard.len(), 7);
+    assert_both_must_block(&mut control, attacker, blockers);
+
+    let mut runner = built;
+    declare_attack(&mut runner, P0, attacker);
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    runner.activate(relic, 0).target_player(P0).resolve();
+    let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("Relic asks for a card: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!((*player, cards.len()), (P0, 7));
+    let exiled = cards[6];
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![exiled],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&exiled].zone, Zone::Exile);
+    assert_eq!(runner.state().players[0].graveyard.len(), 6);
+    pass_to_blocks(&mut runner);
+    assert_eq!(runner.state().players[0].graveyard.len(), 6);
     runner.declare_blockers(&[]).expect("no one has to block");
 }
 
