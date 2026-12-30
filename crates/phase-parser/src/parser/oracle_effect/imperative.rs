@@ -25219,8 +25219,11 @@ mod tests {
         }
     }
 
-    /// CR 105.2b: Glittering Wish and Wizened Arbiter name a color quality, not a
-    /// subtype.
+    /// CR 105.2b: The outside-game reader treats multicolored and white as color
+    /// qualities. The white row is synthetic: Wizened Arbiter is the nearest
+    /// printed card, and the checked Oracle corpus has no standalone white reveal
+    /// instruction of this form. This row isolates the reveal grammar. The full
+    /// Arbiter trigger is covered separately by the exchange fence regression.
     #[test]
     fn parse_outside_game_color_qualities() {
         for (text, quality) in [
