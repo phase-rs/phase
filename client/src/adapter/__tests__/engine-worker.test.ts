@@ -20,6 +20,8 @@ const wasm = vi.hoisted(() => ({
   get_legal_actions_js: vi.fn(),
   get_legal_actions_for_viewer_js: vi.fn(),
   local_game_position: vi.fn(),
+  capture_local_checkpoint: vi.fn(),
+  eligible_local_checkpoints: vi.fn(),
   resume_restored_game_state: vi.fn(),
   resume_multiplayer_host_state: vi.fn(),
   restore_game_state: vi.fn(),
