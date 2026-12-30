@@ -935,6 +935,8 @@ fn ai_keeps_the_creature_that_keeps_it_in_the_game() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     s.with_life(P1, 0);
+    // P0 can also bid any amount, and wins with P1's Angel.
+    s.add_creature_from_oracle(P0, "Platinum Angel", 4, 4, ANGEL);
     let angel = s
         .add_creature_from_oracle(P1, "Platinum Angel", 4, 4, ANGEL)
         .id();
@@ -944,38 +946,45 @@ fn ai_keeps_the_creature_that_keeps_it_in_the_game() {
     let mut r = s.build();
     r.cast(spell).target_object(angel).commit();
     r.resolve_top();
-    assert_eq!(ai_bids(&r), [None, Some(1)]);
+    assert_eq!(ai_bids(&r), [None, Some(u32::MAX)]);
     let mut declined = GameRunner::from_state(r.state().clone());
     bid(&mut declined, P1, None);
     assert!(won_by(&declined, P0));
-    bid(&mut r, P1, Some(1));
+    bid(&mut r, P1, Some(u32::MAX));
+    assert_eq!(ai_bids(&r), [None]);
     bid(&mut r, P0, None);
     settled(&r);
-    assert_eq!(r.life(P1), -1);
+    assert!(r.life(P1) <= 0);
     assert_eq!(r.state().objects[&angel].controller, P1);
 }
 
-// P0 can only stay in the game with Platinum Angel, which leaves with its owner.
+// P0 can only stay in the game with Platinum Angel, which leaves with its owner. So P1
+// can't rely on it either.
 #[test]
 fn ai_stays_alive_when_its_new_creature_leaves_with_the_owner() {
-    let mut s = table(3);
-    s.with_life(P0, 0);
-    let angel = s
-        .add_creature_from_oracle(P0, "Platinum Angel", 4, 4, ANGEL)
-        .id();
-    let spell = s
-        .add_spell_to_hand_from_oracle(P0, "Illicit Auction", false, AUCTION)
-        .id();
-    let mut r = s.build();
-    r.cast(spell).target_object(angel).commit();
-    r.resolve_top();
-    assert_eq!(ai_bids(&r), [None, Some(1)]);
-    bid(&mut r, P1, Some(1));
-    bid(&mut r, P2, None);
-    bid(&mut r, P0, None);
-    assert!(r.state().players[0].is_eliminated);
-    assert!(!r.state().players[1].is_eliminated);
-    assert_eq!(r.life(P1), 19);
+    for (life, bids) in [(20, vec![None, Some(1)]), (1, vec![None])] {
+        let mut s = table(3);
+        s.with_life(P0, 0);
+        s.with_life(P1, life);
+        let angel = s
+            .add_creature_from_oracle(P0, "Platinum Angel", 4, 4, ANGEL)
+            .id();
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Illicit Auction", false, AUCTION)
+            .id();
+        let mut r = s.build();
+        r.cast(spell).target_object(angel).commit();
+        r.resolve_top();
+        assert_eq!(ai_bids(&r), bids, "{life}");
+        if let Some(&raise @ Some(_)) = bids.last() {
+            bid(&mut r, P1, raise);
+            bid(&mut r, P2, None);
+            bid(&mut r, P0, None);
+            assert!(r.state().players[0].is_eliminated);
+            assert!(!r.state().players[1].is_eliminated);
+            assert_eq!(r.life(P1), 19);
+        }
+    }
 }
 
 #[test]
@@ -983,11 +992,17 @@ fn ai_raises_for_a_draw_that_wins_the_game() {
     // P1 wins by drawing, before its life total matters. So would P0, but nobody can top
     // the highest bid there is.
     let maniacs = [P1, P0].map(|seat| (seat, "Laboratory Maniac", MANIAC));
-    for (creatures, cards) in [(&maniacs[..1], 8), (&maniacs[..], 0)] {
-        let mut r = opened_reward(creatures, [cards, 0], [20, 20]);
-        assert_eq!(ai_bids(&r), [None, Some(u32::MAX)], "{creatures:?}");
-        bid(&mut r, P1, Some(u32::MAX));
-        assert_eq!(ai_bids(&r), [None]);
+    for (creatures, cards, life, raise) in [
+        (&maniacs[..1], 8, 20, 2),
+        (&maniacs[..1], 8, 2, u32::MAX),
+        (&maniacs[..], 0, 2, u32::MAX),
+    ] {
+        let mut r = opened_reward(creatures, [cards, 0], [20, life]);
+        assert_eq!(ai_bids(&r), [None, Some(raise)], "{creatures:?} {life}");
+        bid(&mut r, P1, Some(raise));
+        if raise == u32::MAX {
+            assert_eq!(ai_bids(&r), [None]);
+        }
         bid(&mut r, P0, None);
         assert!(won_by(&r, P1));
     }

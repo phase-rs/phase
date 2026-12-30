@@ -4904,14 +4904,12 @@ fn candidate(
 }
 
 /// How a side comes out of an auction, from worst to best: a player of its own loses the
-/// game, it has something worth this much life, only an opponent loses, or an effect wins
-/// it the game before anybody's life total is checked.
+/// game, it has something worth this much life, or only an opponent loses.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum AuctionResult {
     Loss,
     Worth(u32),
     Win,
-    WinAtOnce,
 }
 
 // The most life `player` should bid: what winning is worth beyond declining, which lets the
@@ -4985,7 +4983,7 @@ fn auction_cap(
         // CR 104.2b: an effect can win the game at once.
         if let WaitingFor::GameOver { winner } = after.waiting_for {
             return match winner {
-                Some(winner) if ours(winner) => AuctionResult::WinAtOnce,
+                Some(winner) if ours(winner) => AuctionResult::Win,
                 Some(_) => AuctionResult::Loss,
                 None => AuctionResult::Worth(0),
             };
@@ -5020,10 +5018,13 @@ fn auction_cap(
     let most = match (raise(next_bid), declining) {
         (winning, declining) if winning <= declining => return 0,
         (AuctionResult::Worth(won), AuctionResult::Worth(left)) => affordable(won - left),
-        // Somebody loses the game over this bid: any raise is worth it.
+        // Somebody loses the game over this bid: any raise is worth it. When the bidder
+        // can do without the life, it takes a bid nobody can top: two such players would
+        // go on raising by one.
+        _ if i64::from(next_bid) >= i64::from(life) && raise(u32::MAX) > declining => {
+            return u32::MAX;
+        }
         (AuctionResult::Worth(won), _) => affordable(won).max(next_bid),
-        // The life loss comes too late to matter, so take a bid nobody can top.
-        (AuctionResult::WinAtOnce, _) => return u32::MAX,
         (AuctionResult::Loss | AuctionResult::Win, _) => next_bid,
     };
     // A replacement can make the bidder lose more life than the bid (CR 614.6).
