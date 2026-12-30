@@ -305,3 +305,45 @@ fn two_life_floors_apply_without_an_ordering_choice() {
     assert_eq!(life_changes(outcome.events(), P1), vec![-1]);
     assert_eq!(runner.life(P1), 1);
 }
+
+/// The same choice opens in the middle of combat damage, and the batch resumes
+/// after the answer.
+#[test]
+fn life_floor_ordering_choice_resumes_combat() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_vanilla(P0, 2, 2);
+    scenario.add_creature_from_oracle(P0, "Bloodletter of Aclazotz", 2, 4, BLOODLETTER);
+    scenario.add_creature_from_oracle(P1, "Ali from Cairo", 0, 1, ALI_FROM_CAIRO);
+    scenario.with_life(P1, 2);
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("attack is legal");
+    runner.pass_both_players();
+    runner.declare_blockers(&[]).expect("no blocks is legal");
+    runner.combat_damage();
+
+    let WaitingFor::ReplacementChoice { candidates, .. } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected an ordering choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let doubler_first = candidates
+        .iter()
+        .position(|candidate| !format!("{candidate:?}").contains("Ali from Cairo"))
+        .expect("the doubler is listed");
+    runner
+        .act(GameAction::ChooseReplacement {
+            index: doubler_first,
+        })
+        .expect("a listed choice");
+    runner.combat_damage();
+
+    assert_eq!(runner.life(P1), 1);
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+}

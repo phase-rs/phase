@@ -286,8 +286,14 @@ pub(crate) fn life_gain_may_prompt(state: &GameState, player_id: PlayerId, amoun
 
 /// CR 616.1: can the life-loss event itself open a replacement choice?
 /// CR 119.8: a player who can't lose life never reaches the pipeline.
-pub(crate) fn life_loss_may_prompt(state: &GameState, player_id: PlayerId, amount: u32) -> bool {
-    proposed_life_loss(state, player_id, amount)
+pub(crate) fn life_loss_may_prompt(
+    state: &GameState,
+    player_id: PlayerId,
+    source_id: ObjectId,
+    amount: u32,
+) -> bool {
+    // The loss names its damage source: life floors are offered only then.
+    proposed_damage_life_loss(state, player_id, source_id, amount)
         .is_some_and(|event| proposed_event_may_prompt(state, &event))
 }
 
@@ -1947,7 +1953,7 @@ mod tests {
 
         let none = board(&[], false, &[]);
         assert!(!life_gain_may_prompt(none.state(), P0, 2));
-        assert!(!life_loss_may_prompt(none.state(), P1, 2));
+        assert!(!life_loss_may_prompt(none.state(), P1, ObjectId(0), 2));
 
         let lone = board(&[PLUS_ONE], true, &[]);
         assert_eq!(
@@ -1960,7 +1966,10 @@ mod tests {
             "reach-guard: both lone modifiers parsed into replacements"
         );
         assert!(!life_gain_may_prompt(lone.state(), P0, 2), "lone +1 gain");
-        assert!(!life_loss_may_prompt(lone.state(), P1, 2), "lone x2 loss");
+        assert!(
+            !life_loss_may_prompt(lone.state(), P1, ObjectId(0), 2),
+            "lone x2 loss"
+        );
 
         let competing = board(&[PLUS_ONE, TWICE], true, &[ReplacementEvent::LoseLife]);
         assert!(
@@ -1972,11 +1981,11 @@ mod tests {
             "amount 0 gain"
         );
         assert!(
-            life_loss_may_prompt(competing.state(), P0, 2),
+            life_loss_may_prompt(competing.state(), P0, ObjectId(0), 2),
             "optional loss (its controller's)"
         );
         assert!(
-            !life_loss_may_prompt(competing.state(), P0, 0),
+            !life_loss_may_prompt(competing.state(), P0, ObjectId(0), 0),
             "amount 0 loss"
         );
 
@@ -1996,7 +2005,10 @@ mod tests {
             ControllerRef::You,
         );
         assert!(!life_gain_may_prompt(&locked, P0, 2), "can't gain life");
-        assert!(!life_loss_may_prompt(&locked, P0, 2), "can't lose life");
+        assert!(
+            !life_loss_may_prompt(&locked, P0, ObjectId(0), 2),
+            "can't lose life"
+        );
 
         // A typed optional life-gain replacement opens a choice on its own.
         let optional = board(&[], false, &[ReplacementEvent::GainLife]);

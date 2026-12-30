@@ -3341,6 +3341,9 @@ fn fire_floored_gain_riders(
     damage_batch_id: Option<u32>,
     events: &mut Vec<GameEvent>,
 ) {
+    if prevention_tally.is_empty() {
+        return;
+    }
     let floored: Vec<PlayerId> = legs
         .iter()
         .filter_map(|leg| match &leg.survivor {

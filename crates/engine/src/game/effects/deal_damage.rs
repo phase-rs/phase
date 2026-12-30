@@ -2084,7 +2084,7 @@ fn damage_result_may_prompt(
     let result_may_prompt = if damage_results_in_counters(state, ctx, target) {
         may_prompt(&poison(amount))
     } else {
-        super::life::life_loss_may_prompt(state, player_id, amount)
+        super::life::life_loss_may_prompt(state, player_id, ctx.source_id, amount)
             || (crate::game::horde::player_has_no_life_total(state, player_id)
                 && may_prompt(&ProposedEvent::Mill {
                     player_id,
