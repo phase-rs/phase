@@ -1802,11 +1802,15 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
 }
 
 /// CR 800.4a + CR 101.4 + CR 608.2m + CR 102.1: after a player leaves, settle
-/// the open "up to" zone choice of an "each player" seat that player held
-/// (Sail into the West's "each player returns up to two cards from their
-/// graveyard to their hand"). Every candidate left the game with its owner, so
-/// the departed seat's prompt admits only the empty answer; answering it
-/// continues the walk for the players still in the game. Reports whether it
+/// the open zone choice that player held: an "each player" seat's (Sail into the
+/// West's "each player returns up to two cards from their graveyard to their
+/// hand") or a target opponent's (Tasha, Unholy Archmage's "target opponent puts
+/// a creature card of their choice from their graveyard onto the battlefield").
+/// When every candidate left the game with its owner, nothing can be chosen, even
+/// by a mandatory choice (CR 609.3); answering with nothing continues the
+/// resolution for the players still in the game. A choice with a candidate that
+/// stays (a creature the departed player controlled but didn't own) is not
+/// settled here. Reports whether it
 /// settled, so a departed controller's spell the walk continued is not retired
 /// as eliminated.
 pub(crate) fn settle_departed_seat_zone_choice_after_departure(
@@ -1817,8 +1821,6 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     let WaitingFor::EffectZoneChoice {
         player,
         cards,
-        min_count: 0,
-        up_to: true,
         effect_kind: EffectKind::ChangeZone,
         is_cost_payment: false,
         mass_library_order: None,
@@ -1838,6 +1840,21 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     {
         return Ok(DepartureSettlement::NotSettled);
     }
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::EffectZoneChoice {
+            cards,
+            count,
+            min_count,
+            entry_withheld,
+            ..
+        } = waiting
+        {
+            cards.clear();
+            *count = 0;
+            *min_count = 0;
+            *entry_withheld = None;
+        }
+    });
     let waiting_for = state.waiting_for.clone();
     let event_start = events.len();
     let outcome = handle_resolution_choice(
