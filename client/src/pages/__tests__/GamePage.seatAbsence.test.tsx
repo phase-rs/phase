@@ -216,7 +216,7 @@ afterEach(() => {
   });
 });
 
-it("announces the monarch from a socket update on the mounted game page", async () => {
+it("announces the monarch from a socket update and keeps the line across connection loss", async () => {
   const { adapter, ws } = await connectAdapter();
   const unsubscribe = adapter.onEvent((event) => {
     if (event.type === "stateChanged") {
@@ -233,6 +233,17 @@ it("announces the monarch from a socket update on the mounted game page", async 
     const status = line.closest('[role="status"]');
     expect(status).toHaveTextContent(/^Ann \(Seat 2\) is now the monarch\.$/);
     expect(status).toHaveAttribute("aria-live", "polite");
+
+    const committedBoard = useGameStore.getState().gameState;
+    act(() => {
+      ws.readyState = MockWebSocket.CLOSED;
+      ws.dispatchSynthetic("close");
+    });
+
+    expect(screen.getByText("Connection lost")).toBeInTheDocument();
+    expect(useGameStore.getState().gameState).toBe(committedBoard);
+    expect(screen.getByText("(Seat 2) is now the monarch.")).toBe(line);
+    expect(status).toHaveTextContent(/^Ann \(Seat 2\) is now the monarch\.$/);
   } finally {
     unsubscribe();
     adapter.dispose();

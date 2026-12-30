@@ -40,22 +40,28 @@ afterEach(() => {
   useMultiplayerStore.setState(previousView);
 });
 
-it("announces both changed holders once, but not the same holders on a newer board", () => {
+it("announces both changed holders once, using the viewer's assigned seat", () => {
+  useGameStore.setState({ gameMode: "online" });
+  useMultiplayerStore.setState({ activePlayerId: 1 });
   commit(board.build());
   const status = renderNews();
   expect(status).toHaveAttribute("aria-live", "polite");
 
   commit(board.build({ monarch: 0, initiative: 1 }));
-  const own = within(status).getByText("You are now the monarch.");
-  const other = spoken(status, "Ada (Seat 2) has the initiative.");
+  const monarch = spoken(status, "Sam (Seat 1) is now the monarch.");
+  const initiative = spoken(status, "You have the initiative.");
 
   act(() => {
     useGameStore.getState().commitEngineSnapshot(snapshot(board.onTurn(2).build({ monarch: 0, initiative: 1 })), {
       events: [{ type: "InitiativeTaken", data: { player_id: 1 } }],
     });
   });
-  expect(within(status).getByText("You are now the monarch.")).toBe(own);
-  expect(spoken(status, "Ada (Seat 2) has the initiative.")).toBe(other);
+  expect(spoken(status, "Sam (Seat 1) is now the monarch.")).toBe(monarch);
+  expect(spoken(status, "You have the initiative.")).toBe(initiative);
+
+  commit(board.onTurn(3).build({ monarch: 0, initiative: 0 }));
+  expect(initiative).not.toBeInTheDocument();
+  spoken(status, "Sam (Seat 1) has the initiative.");
 });
 
 it("is silent on the first board and on the first board of another game", () => {
