@@ -416,6 +416,21 @@ pub(crate) fn moves_the_pick(effect: &Effect) -> bool {
     )
 }
 
+/// CR 608.2c + CR 609.3: whether the preceding choice's pick is the one object
+/// `effect` acts on, so an empty pick does nothing: a move of the pick
+/// ([`moves_the_pick`]) or a perpetual change to it (Wingbright Thief's "that
+/// card perpetually gains").
+pub(crate) fn acts_on_the_pick(effect: &Effect) -> bool {
+    moves_the_pick(effect)
+        || matches!(
+            effect,
+            Effect::ApplyPerpetual {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )
+}
+
 /// CR 608.2d: the one object a mandatory "one of them" pick has left,
 /// with the move it feeds, so that the controller is not asked a question with
 /// one answer. `None` when the choice is real, or when what follows is not a

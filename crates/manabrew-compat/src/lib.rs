@@ -915,7 +915,7 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.prompt-unsupported",
         area: "prompts",
-        reason: "Narrowed: this is no longer the wildcard arm's blanket answer. The wildcard now routes to interaction_prompt(), which serves any waiting state the engine projects as a finite ExactChoices list — the largest response class by far — so an unnamed WaitingFor is no longer unmapped by default. What remains here is the degenerate projection: no opportunity for this viewer, or an opportunity whose choice list is empty. Neither is a missing protocol shape; both mean there is nothing for this seat to answer, which is an engine or sequencing condition rather than a capability gap.",
+        reason: "Narrowed: this is no longer the wildcard arm's blanket answer. The wildcard now routes to interaction_prompt(), which serves any waiting state the engine projects as a finite ExactChoices list — the largest response class by far — so an unnamed WaitingFor is no longer unmapped by default. What remains here is the degenerate projection: no opportunity for this viewer, or an opportunity that needs a pick from an empty choice list. Neither is a missing protocol shape; both mean there is nothing for this seat to answer, which is an engine or sequencing condition rather than a capability gap.",
         suggested_protocol_extension: "None needed upstream. If this is observed while the seat genuinely owes a decision, it is an interaction-projection defect to fix, not a family to add.",
     },
     UnsupportedCapability {
@@ -2009,7 +2009,10 @@ fn interaction_prompt(
             return unsupported_prompt(waiting_for, "local.interaction-schema-response-unmapped")
         }
     };
-    if choices.is_empty() {
+    // CR 107.1c: an empty list is answered by choosing nothing when zero is
+    // allowed. The engine still asks, because what a hidden zone holds is not
+    // public (CR 400.2): Metalworker with no artifact card in hand.
+    if choices.is_empty() && min_total > 0 {
         return unsupported_prompt(waiting_for, "local.prompt-unsupported");
     }
     // A subset over a list of objects is a card selection, which `ChooseCards`
@@ -7689,6 +7692,114 @@ mod tests {
             vec![vec![first], vec![second]],
             "the two options must denote the two revealable cards, one card each"
         );
+    }
+
+    /// CR 605.3b + CR 701.20a + CR 107.1c: Metalworker's "reveal any number of
+    /// artifact cards" with a hand that holds none. The engine still asks, because
+    /// what the hand holds is hidden (CR 400.2), and the only answer is to reveal
+    /// nothing. The second board offers its two artifacts and reveals the second.
+    #[test]
+    fn metalworker_with_only_a_forest_in_hand_is_answered_with_no_cards() {
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::game_state::CastPaymentMode;
+
+        for artifacts in [
+            &[][..],
+            &[("Phyrexian Walker", 0, 3), ("Memnite", 1, 1)][..],
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let metalworker = scenario
+                .add_creature_from_oracle(
+                    P0,
+                    "Metalworker",
+                    1,
+                    2,
+                    "{T}: Reveal any number of artifact cards in your hand. Add {C}{C} for \
+                     each card revealed this way.",
+                )
+                .as_artifact()
+                .id();
+            let forest = scenario.add_land_to_hand(P0, "Forest").id();
+            let artifacts: Vec<ObjectId> = artifacts
+                .iter()
+                .map(|&(name, power, toughness)| {
+                    scenario
+                        .add_creature_to_hand(P0, name, power, toughness)
+                        .as_artifact()
+                        .id()
+                })
+                .collect();
+            let mut runner = scenario.build();
+            bind_interaction_authority(
+                runner.state_mut(),
+                InteractionSessionId("metalworker".to_string()),
+            )
+            .expect("valid interaction authority binding");
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: metalworker,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("Metalworker's ability can be activated");
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::RevealChoice { player: P0, cards, .. } if *cards == artifacts
+                ),
+                "reach: P0 is asked which artifact cards to reveal, got {:?}",
+                runner.state().waiting_for
+            );
+
+            let prepared =
+                prepare_snapshot_with_prompt_id(runner.state(), P0, "game-a", 42).unwrap();
+            let prompt = build_prompt(&prepared, &lookup).unwrap().input;
+            let PromptInput::Upstream(UpstreamPromptInput::ChooseCards(input)) = prompt else {
+                panic!("the reveal is served as a card selection, got {prompt:?}");
+            };
+            assert_eq!(
+                (input.cards.len(), input.min, input.max),
+                (artifacts.len(), 0, artifacts.len())
+            );
+
+            let picked = artifacts.last().copied();
+            let action = translate_response(
+                42,
+                PromptOutput::ChooseCards(ChooseCardsOutput::ChooseCardsDecision {
+                    chosen_card_ids: input
+                        .cards
+                        .last()
+                        .map(|card| card.id.clone())
+                        .into_iter()
+                        .collect(),
+                }),
+                &prepared.prompt_context(),
+                runner.state(),
+            )
+            .expect("the selection resolves back through the engine");
+            assert_eq!(
+                action,
+                GameAction::SelectCards {
+                    cards: picked.into_iter().collect(),
+                }
+            );
+            runner.act(action).expect("the engine accepts the answer");
+
+            let state = runner.state();
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+            let pool = &state.players[0].mana_pool;
+            assert_eq!(
+                (pool.total(), pool.count_color(ManaType::Colorless)),
+                if picked.is_some() { (2, 2) } else { (0, 0) }
+            );
+            assert!(state.objects[&metalworker].tapped);
+            for card in artifacts.iter().chain([&forest]) {
+                assert_eq!(state.objects[card].zone, Zone::Hand);
+            }
+            assert!(state.stack.is_empty());
+            assert!(state.resolution_stack.is_empty());
+        }
     }
 
     /// The optional branch of the same prompt, which is what makes the

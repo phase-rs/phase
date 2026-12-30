@@ -31,6 +31,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
+use engine::types::counter::parse_counter_type;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -51,6 +52,7 @@ const KRENKO_BARON_OF_TIN_STREET: &str = "Haste\n{T}, Sacrifice an artifact: Put
 const KALASTRIA_HIGHBORN: &str = "Whenever this creature or another Vampire you control dies, you may pay {B}. If you do, target player loses 2 life and you gain 2 life.";
 const HELLKITE_CHARGER: &str = "Flying, haste\nWhenever this creature attacks, you may pay {5}{R}{R}. If you do, untap all attacking creatures and after this phase, there is an additional combat phase.";
 const HOLLOW_SPECTER: &str = "Flying\nWhenever this creature deals combat damage to a player, you may pay {X}. If you do, that player reveals X cards from their hand and you choose one of them. That player discards that card.";
+const PEAT_BOG: &str = "This land enters tapped with two depletion counters on it.\n{T}, Remove a depletion counter from this land: Add {B}{B}. If there are no depletion counters on this land, sacrifice it.";
 const ARDENT_DUSTSPEAKER: &str = "Whenever this creature attacks, you may put an instant or sorcery card from your graveyard on the bottom of your library. If you do, exile the top two cards of your library. You may play those cards this turn.";
 const KHERU_LICH_LORD: &str = "At the beginning of your upkeep, you may pay {2}{B}. If you do, return a creature card at random from your graveyard to the battlefield. It gains flying, trample, and haste. Exile that card at the beginning of your next end step. If it would leave the battlefield, exile it instead of putting it anywhere else.";
 const LOYAL_UNICORN: &str = "Vigilance\nLieutenant — At the beginning of combat on your turn, if you control your commander, prevent all combat damage that would be dealt to creatures you control this turn. Other creatures you control gain vigilance until end of turn.";
@@ -86,7 +88,7 @@ fn grant_priority(runner: &mut GameRunner, player: PlayerId) {
 }
 
 /// Drives the game until the stack is empty or a player must pick cards to reveal
-/// (the caller answers from there). Targets are chosen in `wants`
+/// or choose among revealed ones (the caller answers from there). Targets are chosen in `wants`
 /// order (then none), the optional action is answered `accept`, and `pay` is
 /// added to the deciding player's pool when the action is accepted. Every
 /// submitted action must be accepted.
@@ -141,7 +143,9 @@ fn drive(
                 return events;
             }
             WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority),
-            WaitingFor::RevealChoice { .. } => return events,
+            WaitingFor::RevealChoice { .. } | WaitingFor::ChooseFromZoneChoice { .. } => {
+                return events
+            }
             other => panic!("unexpected wait {other:?}"),
         };
         events.extend(result.expect("the action is accepted").events);
@@ -1059,6 +1063,97 @@ fn hollow_specter_paid_x1_discards_the_one_revealed_card() {
     assert!(runner.state().stack.is_empty());
     assert_eq!(runner.state().objects[&giant].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+}
+
+/// J-6 (b2) paid at X = 2 against a two-card hand: the whole hand is revealed without
+/// asking its owner. CR 608.2c: "one of them" is one of those two cards, and only the
+/// chosen one is discarded.
+#[test]
+fn hollow_specter_paid_x2_offers_the_whole_two_card_hand() {
+    let (mut runner, [bears, giant], _) = hollow_specter(true, 2);
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("P0 must choose, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!((*player, cards.as_slice()), (P0, [bears, giant].as_slice()));
+    runner
+        .act(GameAction::SelectCards { cards: vec![giant] })
+        .expect("P0 chooses Hill Giant");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+}
+
+/// CR 605.3b + CR 701.21a + CR 608.2c + CR 609.3: Hollow Specter's {X} is paid with a
+/// Peat Bog on its last depletion counter, whose own text sacrifices it during the
+/// payment. "One of them" still names only the cards that player revealed: none from an
+/// empty hand, so P0 is offered nothing, and never the Peat Bog.
+#[test]
+fn hollow_specter_paid_with_a_sacrificed_peat_bog_offers_nothing_from_an_empty_hand() {
+    for hand in [&[][..], &["Grizzly Bears", "Hill Giant", "Gray Ogre"][..]] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::DeclareAttackers);
+        let specter = scenario
+            .add_creature_from_oracle(P0, "Hollow Specter", 2, 2, HOLLOW_SPECTER)
+            .id();
+        let peat_bog = scenario.add_land_from_oracle(P0, "Peat Bog", PEAT_BOG).id();
+        scenario.with_counter(peat_bog, parse_counter_type("depletion"), 1);
+        let hand: Vec<ObjectId> = hand
+            .iter()
+            .map(|name| scenario.add_creature_to_hand(P1, name, 2, 2).id())
+            .collect();
+        let mut runner = scenario.build();
+        attack_with(&mut runner, specter);
+        let events = drive(&mut runner, &[], true, vec![]);
+        assert_eq!(runner.life(P1), 18, "combat damage was dealt");
+        assert!(!resolved(&events).is_empty());
+        assert_eq!(runner.state().objects[&peat_bog].zone, Zone::Graveyard);
+
+        if let [bears, giant, ogre] = hand[..] {
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::RevealChoice {
+                        player: P1,
+                        cardinality: ObjectSelectionCardinality::Exactly { count: 2 },
+                        ..
+                    }
+                ),
+                "X = 2 was paid with the Peat Bog, got {:?}",
+                runner.state().waiting_for
+            );
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![giant, ogre],
+                })
+                .expect("P1 reveals two cards");
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. }
+                        if *cards == [giant, ogre]
+                ),
+                "{:?}",
+                runner.state().waiting_for
+            );
+            runner
+                .act(GameAction::SelectCards { cards: vec![ogre] })
+                .expect("P0 chooses Gray Ogre");
+            assert_eq!(runner.state().objects[&ogre].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&giant].zone, Zone::Hand);
+            assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        assert!(runner.state().stack.is_empty());
+        assert!(runner.state().active_ability_continuation().is_none());
+        let owner = &runner.state().players[1];
+        let discarded = usize::from(!hand.is_empty());
+        assert_eq!(owner.graveyard.len(), discarded);
+        assert_eq!(owner.hand.len(), hand.len() - discarded);
+    }
 }
 
 /// J-6 (b2) paid at X = 0. CR 609.3: no card is revealed, so none is discarded.

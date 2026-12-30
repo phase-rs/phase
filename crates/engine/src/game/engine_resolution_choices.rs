@@ -1848,7 +1848,11 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
             pending_mana_ability: None,
             ..
         } if purpose.selection_is_the_reveal(*cardinality) => {
-            if super::players::is_alive(state, *player) {
+            let revealer = *player;
+            // CR 109.5 + CR 800.4a: when the departed player had only taken control
+            // of the spell, "you choose one of them" is its controller's now.
+            effects::rebind_departed_controllers_instructions(state);
+            if super::players::is_alive(state, revealer) {
                 return Ok(DepartureSettlement::NotSettled);
             }
             state.edit_waiting_for(|waiting| {
@@ -1897,9 +1901,10 @@ enum ZoneChoiceDepartureRefresh {
     /// nothing when nothing is chosen (CR 609.3). Plargg and Nassari's cast
     /// window over "the other cards exiled this way" (`FreeCastFromZones`)
     /// receives its batch even when it is empty, so it offers nothing rather
-    /// than reading an unrestricted exile scan. A move of the pick (Godsend's
-    /// "you may exile one of those creatures": `ChangeZone`, `Bounce` or
-    /// `DiscardCard` of the pick) is told that nothing was chosen, so it moves nothing.
+    /// than reading an unrestricted exile scan. An instruction that acts on the
+    /// pick (Godsend's "you may exile one of those creatures", Blackmail's "that
+    /// player discards that card", Wingbright Thief's "that card perpetually
+    /// gains") is told that nothing was chosen, so it does nothing.
     StoredCandidates,
     /// CR 701.39a: Bolster's tie-break. Its candidates are the creatures tied
     /// for least toughness, a fact of the live battlefield, so they are
@@ -1907,11 +1912,13 @@ enum ZoneChoiceDepartureRefresh {
     BolsterTie,
 }
 
-/// The departure refresh for the open zone choice of `chooser` whose answer
-/// `chain` consumes, or `None` when the prompt is left as it is.
+/// The departure refresh for the open zone choice of `chooser` among `offered`
+/// whose answer `chain` consumes, or `None` when the prompt is left as it is.
 fn zone_choice_departure_refresh(
+    state: &GameState,
     chain: &ResolvedAbility,
     chooser: crate::types::player::PlayerId,
+    offered: &[ObjectId],
 ) -> Option<ZoneChoiceDepartureRefresh> {
     match &chain.effect {
         Effect::GainControl {
@@ -1921,12 +1928,20 @@ fn zone_choice_departure_refresh(
         Effect::Bolster { .. } if effects::bolster::awaits_tie_break(chain) => {
             Some(ZoneChoiceDepartureRefresh::BolsterTie)
         }
-        // CR 800.4a + CR 608.2d: "you choose one of them", then move it. When
-        // another player chooses among the controller's cards (Steam Augury), only
-        // the controller's own departure takes candidates away, and the resolving
-        // object goes with them; that prompt is left as it is.
+        // CR 800.4a + CR 608.2d: one of them is chosen, then acted on, by the
+        // controller or by a substitute for a departed one (Blackmail). When another
+        // player chooses among the controller's cards (Steam Augury), only the
+        // controller's own departure takes candidates away, and the resolving object
+        // goes with them; that prompt is left as it is.
         effect
-            if chain.controller == chooser && effects::choose_from_zone::moves_the_pick(effect) =>
+            if effects::choose_from_zone::acts_on_the_pick(effect)
+                && (chain.controller == chooser
+                    || !offered.iter().all(|id| {
+                        state
+                            .objects
+                            .get(id)
+                            .is_some_and(|card| card.owner == chain.controller)
+                    })) =>
         {
             Some(ZoneChoiceDepartureRefresh::StoredCandidates)
         }
@@ -1941,11 +1956,11 @@ fn zone_choice_departure_refresh(
 ///
 /// - Expropriate's money ballot ("For each money vote, choose a permanent
 ///   owned by the voter and gain control of it"), Plargg and Nassari's
-///   choice of a nonland card exiled this way, and the controller's own choice
-///   of an object to move (Godsend's "one of those creatures", Cannibalize's
-///   "one of those creatures"). Their candidates were stored
-///   when the prompt was raised; every one this departure moved out of its
-///   zone (an object its departed owner took out of the game, or one the
+///   choice of a nonland card exiled this way, and the choice by the controller,
+///   or by a substitute for a departed one, of an object the next instruction
+///   acts on (Godsend's "one of those creatures", Blackmail's "one of them").
+///   Their candidates were stored when the prompt was raised; every one this
+///   departure moved out of its zone (an object its departed owner took out of the game, or one the
 ///   departed player still controlled and that was exiled) is a new object
 ///   and can't be chosen. With some left, the prompt is re-offered with them,
 ///   asking for no more than remain (CR 609.3). With none left, the choice is
@@ -1959,7 +1974,12 @@ fn zone_choice_departure_refresh(
 ///   bolster does nothing.
 ///
 /// An open `ChangeZone` `EffectZoneChoice` is refreshed by
-/// [`settle_zone_pick_candidates_after_departure`].
+/// [`settle_zone_pick_candidates_after_departure`], and an open election of who
+/// makes such a choice by [`settle_substitute_election_after_departure`].
+///
+/// CR 109.5 + CR 800.4a: a chooser who left having only taken control of the
+/// resolving spell passes the choice to its controller now, in the cases
+/// [`rebind_departed_controllers_pick`] covers (Blackmail, Memory Leak).
 ///
 /// Every other `ChooseFromZoneChoice` is left alone. A per-player iteration and an untargeted
 /// `TargetOnly` object choice have their own departure handling (see
@@ -1987,6 +2007,12 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
             departure_triggers,
         );
     }
+    if matches!(
+        state.waiting_for,
+        WaitingFor::ChooseFromZoneOpponentChooser { .. }
+    ) {
+        return settle_substitute_election_after_departure(state, events, departure_sweep);
+    }
     let WaitingFor::ChooseFromZoneChoice {
         player,
         cards,
@@ -1996,16 +2022,29 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
-    let player = *player;
-    if !super::players::is_alive(state, player)
-        || state.active_per_player_zone_choice().is_some()
+    if state.active_per_player_zone_choice().is_some()
         || state.active_per_category_zone_choice().is_some()
     {
         return Ok(DepartureSettlement::NotSettled);
     }
+    let cards = cards.clone();
+    let mut player = *player;
+    if !super::players::is_alive(state, player) {
+        let Some(live) = rebind_departed_controllers_pick(state, player) else {
+            return Ok(DepartureSettlement::NotSettled);
+        };
+        state.edit_waiting_for(|waiting| {
+            if let WaitingFor::ChooseFromZoneChoice { player, .. } = waiting {
+                *player = live;
+            }
+        });
+        player = live;
+    }
     let Some(refresh) = state
         .active_ability_continuation()
-        .and_then(|continuation| zone_choice_departure_refresh(&continuation.chain, player))
+        .and_then(|continuation| {
+            zone_choice_departure_refresh(state, &continuation.chain, player, &cards)
+        })
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
@@ -2023,7 +2062,7 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
             effects::bolster::least_toughness_creatures(state, player)
         }
     };
-    if live == *cards {
+    if live == cards {
         return Ok(DepartureSettlement::NotSettled);
     }
     // A Bolster with one creature left gets it without a prompt, as an untied
@@ -2043,16 +2082,8 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     let Some(answer) = answer else {
         return Ok(DepartureSettlement::NotSettled);
     };
-    // CR 608.2c + CR 609.3: a move of a pick nobody could make names no object,
-    // not the trigger's event or the ability's source.
     if answer.is_empty() {
-        if let Some(frame) = state.active_ability_continuation_frame_mut() {
-            let chain = &mut frame.pending.chain;
-            if effects::choose_from_zone::moves_the_pick(&chain.effect) {
-                chain.parent_target_missing_reason =
-                    Some(ParentTargetMissingReason::ChooseFromZone);
-            }
-        }
+        record_impossible_pick(state);
     }
     // CR 608.2d + CR 609.3: the choice is settled with what is left to choose
     // (nothing, or Bolster's one creature); the answer continues the resolution.
@@ -2074,6 +2105,100 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     }
     adopt_departure_choice_outcome(state, events, outcome, event_start);
     Ok(DepartureSettlement::Settled)
+}
+
+/// CR 109.5 + CR 800.4a: `departed` left with a pick open. When they had only taken
+/// control of the resolving spell, and an earlier instruction of it published the
+/// objects it affected, the pick and the instructions after it belong to the spell's
+/// controller now, who is returned: Blackmail's revealed cards, or Memory Leak's
+/// "from that player's graveyard or hand" after the reveal. Candidates that left with
+/// the departed player (Cauldron's Gift picks from their own graveyard) are then
+/// dropped by the refresh; the pool is not gathered again for the new controller. A
+/// spell that published nothing before the pick (Eerie Ultimatum's "from your
+/// graveyard") is not covered.
+fn rebind_departed_controllers_pick(
+    state: &mut GameState,
+    departed: crate::types::player::PlayerId,
+) -> Option<crate::types::player::PlayerId> {
+    let chain = &state.active_ability_continuation()?.chain;
+    if chain.controller != departed
+        || state.chain_tracked_set_id.is_none()
+        || !effects::choose_from_zone::acts_on_the_pick(&chain.effect)
+    {
+        return None;
+    }
+    effects::rebind_departed_controllers_instructions(state)
+}
+
+/// CR 608.2c + CR 609.3: an instruction that acts on a pick nobody could make
+/// names no object, not the trigger's event or the ability's source.
+fn record_impossible_pick(state: &mut GameState) {
+    if let Some(frame) = state.active_ability_continuation_frame_mut() {
+        let chain = &mut frame.pending.chain;
+        if effects::choose_from_zone::acts_on_the_pick(&chain.effect) {
+            chain.parent_target_missing_reason = Some(ParentTargetMissingReason::ChooseFromZone);
+        }
+    }
+}
+
+/// CR 800.4a + CR 800.4g + CR 800.4h + CR 608.2d + CR 609.3: after a player
+/// leaves, bring an open election of who makes a departed controller's single zone
+/// choice (Blackmail's "you choose one of them") back in line with the game. With
+/// nothing left to choose from, nothing is chosen and the resolution goes on. When
+/// the player naming the substitute, or one who could be named, left, the
+/// substitute is elected anew among the players still in the game.
+fn settle_substitute_election_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_sweep: std::ops::Range<usize>,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::ChooseFromZoneOpponentChooser {
+        player,
+        candidates,
+        ability,
+        purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+        suspended_vote: None,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    if state.active_per_player_zone_choice().is_some()
+        || !matches!(
+            ability.effect,
+            Effect::ChooseFromZone {
+                chooser: crate::types::ability::ZoneChoiceChooser::Controller,
+                reciprocal_role: None,
+                ..
+            }
+        )
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let election_stands = std::iter::once(player)
+        .chain(candidates)
+        .all(|&player| super::players::is_alive(state, player));
+    let ability = ability.clone();
+    let departed = moved_by_departure(&events[departure_sweep]);
+    if effects::choose_from_zone::zone_choice_candidates(state, &ability)
+        .iter()
+        .all(|id| departed.contains(id))
+    {
+        record_impossible_pick(state);
+        set_priority(state, super::engine::living_priority_seat(state));
+        resume_instructions_after_departure(state, events)?;
+        return Ok(DepartureSettlement::Settled);
+    }
+    if !election_stands {
+        set_priority(state, super::engine::living_priority_seat(state));
+        if let Some(only) =
+            effects::choose_from_zone::seat_living_chooser(state, &ability, ability.controller)
+        {
+            effects::choose_from_zone::resolve_with_choosing_player(state, &ability, only, events)
+                .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+        }
+    }
+    Ok(DepartureSettlement::NotSettled)
 }
 
 /// CR 800.4a + CR 400.7: Object IDs in the departure sweep's zone-change records are stale for
