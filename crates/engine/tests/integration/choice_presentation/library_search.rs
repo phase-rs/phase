@@ -328,6 +328,104 @@ fn excluded_searches_keep_the_original_decision() {
     }
 }
 
+/// Claim Jumper: "Then if an opponent controls more lands than you, repeat this process once."
+#[test]
+fn repeated_search_stays_generic_at_both_offers() {
+    for answers in [[false, false], [false, true], [true, false], [true, true]] {
+        let (mut s, jumper) = board("Claim Jumper", "WWW");
+        let plains = [0, 1].map(|_| card(&mut s, P0, "Plains", Zone::Library));
+        for _ in 0..2 {
+            card(&mut s, P1, "Forest", Zone::Battlefield);
+        }
+        let mut r = build(s);
+        r.cast(jumper).commit();
+        r.advance_until_stack_empty();
+        for (accept, plains) in answers.into_iter().zip(plains) {
+            // CR 603.5: each pass of the process offers its own choice. The parked
+            // pass no longer carries the repeat, only the printed trigger does.
+            let ability = head(r.state_mut());
+            assert!(ability.repeat_until.is_none());
+            let printed = ability.triggered_definition().unwrap();
+            assert!(printed.execute.as_ref().unwrap().repeat_until.is_some());
+            generic_search(&r, P0);
+            decide(&mut r, accept);
+            if accept {
+                select(&mut r, P0, vec![plains]);
+            }
+        }
+        finish_draw(&mut r);
+        for (accept, plains) in answers.into_iter().zip(plains) {
+            let zone = r.state().objects[&plains].zone;
+            assert_eq!(zone == Zone::Battlefield, accept);
+        }
+        assert_eq!(searched(&r, P0), answers.contains(&true));
+    }
+}
+
+/// Old-Growth Dryads: "each opponent may search their library for a basic land card".
+#[test]
+fn search_offered_to_each_opponent_stays_generic() {
+    let (mut s, dryads) = board("Old-Growth Dryads", "G");
+    let plains = card(&mut s, P1, "Plains", Zone::Library);
+    let mut r = build(s);
+    r.cast(dryads).commit();
+    r.advance_until_stack_empty();
+    generic_search(&r, P1);
+    check_answers(&r, P1, Some(plains));
+}
+
+/// Fierce Empath: "a creature card with mana value 6 or greater".
+#[test]
+fn trigger_search_for_a_creature_asks_the_general_question() {
+    let (mut s, empath) = board("Fierce Empath", "GGG");
+    let dragon = card(&mut s, P0, "Shivan Dragon", Zone::Library);
+    let mut r = build(s);
+    r.cast(empath).commit();
+    r.advance_until_stack_empty();
+    offer(&r, P0, P0, false);
+    check_answers(&r, P0, Some(dragon));
+}
+
+/// Boseiju, Who Endures finds "a land card with a basic land type". Dire-Strain Rampage finds
+/// "up to two basic land cards" after destroying a land.
+#[test]
+fn printed_controller_searches_do_not_claim_one_basic_land() {
+    const BOSEIJU: &str = "Boseiju, Who Endures";
+    // CR 205.4c: Underground Sea has basic land types and is not a basic land.
+    for (name, library) in [
+        (BOSEIJU, &["Underground Sea"][..]),
+        ("Dire-Strain Rampage", &["Plains", "Island"]),
+    ] {
+        for accept in [false, true] {
+            let (mut s, source) = board(name, "RGG");
+            let target = card(&mut s, P1, "City of Brass", Zone::Battlefield);
+            let found: Vec<_> = library
+                .iter()
+                .map(|name| card(&mut s, P1, name, Zone::Library))
+                .collect();
+            let mut r = build(s);
+            if name == BOSEIJU {
+                activate(&mut r, source, 1, TargetRef::Object(target));
+            } else {
+                r.cast(source).target_object(target).commit();
+            }
+            resolve(&mut r, source);
+            assert_eq!(r.state().objects[&target].zone, Zone::Graveyard);
+            offer(&r, P1, P1, false);
+            decide(&mut r, accept);
+            if accept {
+                select(&mut r, P1, found.clone());
+            }
+            finish_draw(&mut r);
+            assert_eq!(searched(&r, P1), accept);
+            for id in found {
+                let zone = r.state().objects[&id].zone;
+                assert_eq!(zone == Zone::Battlefield, accept);
+            }
+        }
+    }
+}
+
 #[test]
 fn delegated_search_uses_the_asked_players_library() {
     for accept in [false, true] {
