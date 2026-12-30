@@ -51,7 +51,6 @@ rtk cargo run --release --bin ai-duel -- client/public --commander-suite --games
 | `--commander-suite` | Run 4-player Commander candidate-seat rotations | off |
 | `--baseline-difficulty LEVEL` | Baseline seats for `--commander-suite` | Medium |
 | `--feed PATH` | Commander feed under data root | `feeds/mtggoldfish-commander.json` |
-| `--format NAME` | Commander variant for `--commander-1v1`/`--commander-suite` (`Commander`, `DuelCommander`, `Brawl`, `HistoricBrawl`, ...); decks are validated against it; free-for-all variants only; refused by other modes | Commander (decks unvalidated) |
 
 ## Measurement And Gates
 
@@ -185,12 +184,6 @@ across P0-P3. Metrics are candidate win rate, survival turns, and elimination
 order. Use this as the first strength signal for multiplayer/Commander changes;
 it is slower than the two-player suite and should run nightly or on targeted AI
 changes rather than on every parser-only change.
-
-Both Commander modes play Commander unless `--format` names another Commander
-variant (e.g. `--commander-1v1 --format HistoricBrawl` for 25 life and no
-commander-damage loss). A requested format is enforced on the decks: the suite
-skips feed decks it refuses, and the 1v1 refuses a named deck it does not admit.
-Brawl seats at most two, so `--commander-suite --format Brawl` is refused.
 
 ## Interpreting Results
 
