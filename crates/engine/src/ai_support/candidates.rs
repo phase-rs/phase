@@ -4903,26 +4903,25 @@ fn candidate(
     }
 }
 
-/// CR 704.5b: what winning an auction for card draws gives a side, from worst to best:
-/// a player of its own would draw from an empty library and lose, it draws cards, or
-/// only an opponent would lose.
+/// How a side comes out of an auction, from worst to best: a player of its own loses the
+/// game, it gets something worth this much life, or only an opponent loses.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum DrawPrize {
+enum AuctionResult {
     Loss,
-    Cards(u32),
+    Worth(u32),
     Win,
 }
 
 // The most life `player` should bid: what winning is worth beyond declining, which
-// leaves the prize to the standing bidder. The amount of the standing bid doesn't
-// count, so while valuations and life totals stay stable each seat raises at most once.
+// leaves the prize and its price to the standing bidder. While valuations and life
+// totals stay stable each seat raises at most once, unless a raise decides who loses.
 fn auction_cap(
     state: &GameState,
     player: PlayerId,
     high: Option<HighBid>,
     controller: PlayerId,
 ) -> u32 {
-    use crate::game::effects::{counter, draw, first_object_target, gain_control};
+    use crate::game::effects::{counter, draw, first_object_target, gain_control, life};
     use crate::game::players::{is_alive, is_opponent};
     use crate::game::sba;
     use crate::types::ability::{Effect, QuantityExpr};
@@ -4934,53 +4933,19 @@ fn auction_cap(
     let Some(tail) = state.active_ability_continuation().map(|p| &p.chain) else {
         return 0;
     };
+    let Some(prize) = tail.sub_ability.as_deref() else {
+        return 0;
+    };
     // CR 800.4i: a departed player's bid stands, but that player can't take the prize.
-    let rival = high.map(|h| h.bidder).filter(|p| is_alive(state, *p));
-    let value = match tail.sub_ability.as_deref().map(|a| &a.effect) {
-        Some(Effect::Draw {
-            count: QuantityExpr::Fixed { value },
-            ..
-        }) => {
-            let ours = |seat: PlayerId| !is_opponent(state, player, seat);
-            // What `player`'s side gets when `seat` wins the draws, which a replacement
-            // can hand to somebody else (CR 614.6).
-            let prize = |seat: PlayerId| {
-                let mut won = state.clone();
-                won.waiting_for = WaitingFor::Priority { player: seat };
-                let requested = (*value).max(0) as u32;
-                let (after, preview) = draw::preview_draw(won, seat, requested);
-                let losers = sba::collect_draw_from_empty_losers(&after);
-                match preview {
-                    _ if losers.iter().copied().any(ours) => DrawPrize::Loss,
-                    _ if !losers.is_empty() => DrawPrize::Win,
-                    draw::DrawDeliveryPreview::Exact { .. } => DrawPrize::Cards(
-                        std::iter::zip(&state.players, &after.players)
-                            .filter(|(p, _)| ours(p.id))
-                            .map(|(p, q)| q.cards_drawn_this_turn - p.cards_drawn_this_turn)
-                            .sum(),
-                    ),
-                    // A choice such as dredge or the order of two doublers decides the
-                    // number, so don't pay for it.
-                    draw::DrawDeliveryPreview::Unknown => DrawPrize::Cards(0),
-                }
-            };
-            let next_bid = high.map_or(1, |h| h.amount.saturating_add(1));
-            match (prize(player), rival.map_or(DrawPrize::Cards(0), prize)) {
-                (winning, declining) if winning <= declining => 0,
-                (DrawPrize::Cards(cards), DrawPrize::Cards(without)) => {
-                    (cards - without).saturating_mul(2)
-                }
-                // Somebody loses the game over this bid: any raise is worth it.
-                (DrawPrize::Cards(cards), _) => cards.saturating_mul(2).max(next_bid),
-                (DrawPrize::Loss | DrawPrize::Win, _) => next_bid,
-            }
-        }
-        Some(Effect::GiveControl { target, .. }) => {
+    let rival = high.filter(|h| is_alive(state, h.bidder));
+    // What `player` gets for winning a prize other than cards.
+    let taken = match &prize.effect {
+        Effect::GiveControl { target, .. } => {
             gain_control::give_control_object_targets(state, tail, target)
                 .first()
                 .and_then(|id| state.objects.get(id))
                 // CR 800.4b: with the standing bidder gone, the creature stays where it is.
-                .filter(|o| is_opponent(state, player, rival.unwrap_or(o.controller)))
+                .filter(|o| is_opponent(state, player, rival.map_or(o.controller, |h| h.bidder)))
                 .map_or(0, |o| {
                     let power = o.power(Reader::Outside).unwrap_or(0).max(0) as u32;
                     o.effective_mana_value().saturating_add(power).max(1)
@@ -4989,7 +4954,7 @@ fn auction_cap(
         // CR 608.2c + CR 101.2: only a win by "you" counters the spell, and only one that
         // can be countered. A raise matters when it changes that, and pays off when it
         // counters an opponent's spell or saves one that isn't an opponent's.
-        Some(Effect::Counter { .. }) => first_object_target(&tail.targets)
+        Effect::Counter { .. } => first_object_target(&tail.targets)
             .filter(|id| counter::countered_stack_index(state, *id).is_some())
             .filter(|id| !counter::spell_cant_be_countered(state, *id))
             .and_then(|id| state.objects.get(&id))
@@ -5002,8 +4967,76 @@ fn auction_cap(
             .map_or(0, |o| o.spell_mana_value().saturating_mul(2).max(2)),
         _ => 0,
     };
+    let (theirs, ours): (Vec<_>, Vec<_>) = state
+        .players
+        .iter()
+        .map(|p| p.id)
+        .filter(|seat| is_alive(state, *seat))
+        .partition(|seat| is_opponent(state, player, *seat));
+    // How `player`'s side comes out when `bid` wins: its bidder loses that much life and
+    // draws the cards, and a replacement can change either one (CR 614.6).
+    let result = |bid: HighBid| {
+        let mut after = state.clone();
+        after.waiting_for = WaitingFor::Priority { player: bid.bidder };
+        // A loss that stops for a choice also stops the draws, which are then worth nothing.
+        let _ = life::apply_life_loss(&mut after, bid.bidder, bid.amount, &mut Vec::new());
+        let mut worth = if bid.bidder == player { taken } else { 0 };
+        if let Effect::Draw {
+            count: QuantityExpr::Fixed { value },
+            ..
+        } = &prize.effect
+        {
+            let preview;
+            (after, preview) = draw::preview_draw(after, bid.bidder, (*value).max(0) as u32);
+            // A choice such as dredge or the order of two doublers decides the number, so
+            // don't pay for it.
+            if let draw::DrawDeliveryPreview::Exact { .. } = preview {
+                let cards: u32 = std::iter::zip(&state.players, &after.players)
+                    .filter(|(p, _)| ours.contains(&p.id))
+                    .map(|(p, q)| q.cards_drawn_this_turn - p.cards_drawn_this_turn)
+                    .sum();
+                worth = cards.saturating_mul(2);
+            }
+        }
+        // CR 104.2b: an effect can win the game at once, before anybody loses it to
+        // state-based actions (CR 704.3).
+        if let WaitingFor::GameOver { winner } = after.waiting_for {
+            return match winner {
+                Some(winner) if ours.contains(&winner) => AuctionResult::Win,
+                Some(_) => AuctionResult::Loss,
+                None => AuctionResult::Worth(0),
+            };
+        }
+        if sba::has_pending_player_loss_sba(&after, Some(&ours)) {
+            AuctionResult::Loss
+        } else if sba::has_pending_player_loss_sba(&after, Some(&theirs)) {
+            AuctionResult::Win
+        } else {
+            AuctionResult::Worth(worth)
+        }
+    };
+    let next_bid = high.map_or(1, |h| h.amount.saturating_add(1));
+    let raise = |amount| {
+        result(HighBid {
+            bidder: player,
+            amount,
+        })
+    };
     let life = crate::game::players::team_life_total(state, player);
-    value.min(life.saturating_sub(1).max(0) as u32)
+    let affordable = |worth: u32| worth.min(life.saturating_sub(1).max(0) as u32);
+    let declining = rival.map_or(AuctionResult::Worth(0), result);
+    let most = match (raise(next_bid), declining) {
+        (winning, declining) if winning <= declining => return 0,
+        (AuctionResult::Worth(won), AuctionResult::Worth(left)) => affordable(won - left),
+        // Somebody loses the game over this bid: any raise is worth it.
+        (AuctionResult::Worth(won), _) => affordable(won).max(next_bid),
+        (AuctionResult::Loss | AuctionResult::Win, _) => next_bid,
+    };
+    // A replacement can make the bidder lose more life than the bid (CR 614.6).
+    (next_bid..=most)
+        .rev()
+        .find(|amount| raise(*amount) > declining)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

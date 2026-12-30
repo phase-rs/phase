@@ -24,6 +24,9 @@ const INSIGHT: &str = "If you would draw a card except the first one you draw in
 const REFLECTION: &str = "If you would draw a card, draw two cards instead.";
 const THIEF: &str = "Flash\nIf an opponent would draw a card except the first one they draw in each of their draw steps, instead that player skips that draw and you draw a card.";
 const ANGEL: &str = "Flying\nYou can't lose the game and your opponents can't win the game.";
+const MANIAC: &str =
+    "If you would draw a card while your library has no cards in it, you win the game instead.";
+const BLOODLETTER: &str = "Flying\nIf an opponent would lose life during your turn, they lose twice that much life instead. (Damage causes loss of life.)";
 const REVITALIZE: &str = "You gain 3 life.\nDraw a card.";
 
 fn table(n: u8) -> GameScenario {
@@ -846,48 +849,108 @@ fn ai_bids_only_for_draws_it_can_make() {
     }
 }
 
+// Pain's Reward in a duel, opened by P0 with a bid of 1. `cards` and `life` are by seat.
+fn opened_reward(
+    creatures: &[(PlayerId, &str, &str)],
+    cards: [usize; 2],
+    life: [i32; 2],
+) -> GameRunner {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for seat in [P0, P1] {
+        let i = usize::from(seat.0);
+        s.with_library_top(seat, &["Forest"; 8][..cards[i]]);
+        s.with_life(seat, life[i]);
+    }
+    for (seat, name, text) in creatures {
+        s.add_creature_from_oracle(*seat, name, 4, 4, text);
+    }
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
+        .id();
+    let mut r = s.build();
+    r.cast(spell).commit();
+    r.resolve_top();
+    bid(&mut r, P0, Some(1));
+    r
+}
+
+fn won_by(r: &GameRunner, seat: PlayerId) -> bool {
+    matches!(r.state().waiting_for, WaitingFor::GameOver { winner: Some(w), .. } if w == seat)
+}
+
 #[test]
 fn ai_declines_when_the_standing_bid_already_gives_it_the_better_result() {
-    for (permanent, cards, bids) in [
-        (None, 8, vec![None, Some(8)]),
+    let thief = (P1, "Notion Thief", THIEF);
+    let angel = (P0, "Platinum Angel", ANGEL);
+    for (creatures, cards, bids) in [
+        (vec![], 8, vec![None, Some(8)]),
         // P0 would draw P1 the cards.
-        (Some((P1, "Notion Thief", THIEF)), 8, vec![None]),
+        (vec![thief], 8, vec![None]),
         // P0 would draw from an empty library and lose, unless it can't lose.
-        (None, 3, vec![None]),
-        (Some((P0, "Platinum Angel", ANGEL)), 3, vec![None, Some(8)]),
+        (vec![], 3, vec![None]),
+        (vec![angel], 3, vec![None, Some(8)]),
     ] {
-        let mut s = GameScenario::new();
-        s.at_phase(Phase::PreCombatMain);
-        s.with_library_top(P0, &["Forest"; 8][..cards]);
-        s.with_library_top(P1, &["Forest"; 8]);
-        if let Some((seat, name, text)) = permanent {
-            s.add_creature_from_oracle(seat, name, 4, 4, text);
-        }
-        let spell = s
-            .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
-            .id();
-        let mut r = s.build();
-        r.cast(spell).commit();
-        r.resolve_top();
-        bid(&mut r, P0, Some(1));
-        assert_eq!(ai_bids(&r), bids, "{permanent:?} {cards}");
+        let mut r = opened_reward(&creatures, [cards, 8], [20, 20]);
+        assert_eq!(ai_bids(&r), bids, "{creatures:?} {cards}");
         if bids == [None] {
             bid(&mut r, P1, None);
-            let thief = permanent.is_some();
+            let drew = !creatures.is_empty();
             assert_eq!(r.life(P1), 20);
-            assert_eq!(r.state().players[1].hand.len(), if thief { 4 } else { 0 });
-            assert_eq!(
-                matches!(
-                    r.state().waiting_for,
-                    WaitingFor::GameOver {
-                        winner: Some(P1),
-                        ..
-                    }
-                ),
-                !thief
-            );
+            assert_eq!(r.state().players[1].hand.len(), if drew { 4 } else { 0 });
+            assert_eq!(won_by(&r, P1), !drew);
         }
     }
+}
+
+#[test]
+fn ai_counts_the_life_a_bid_costs_its_bidder() {
+    let angel = (P0, "Platinum Angel", ANGEL);
+    let bloodletter = (P0, "Bloodletter of Aclazotz", BLOODLETTER);
+    for (creatures, life, bids) in [
+        // P0's own bid would kill it, unless it can't lose.
+        (vec![], [1, 20], vec![None]),
+        (vec![angel], [1, 20], vec![None, Some(8)]),
+        (vec![], [2, 20], vec![None, Some(8)]),
+        (vec![], [20, 5], vec![None, Some(4)]),
+        // P1 loses twice what it bids, so a bid of 5 would kill it.
+        (vec![bloodletter], [20, 10], vec![None, Some(4)]),
+        (vec![bloodletter], [20, 4], vec![None]),
+    ] {
+        let mut r = opened_reward(&creatures, [8, 8], life);
+        assert_eq!(ai_bids(&r), bids, "{creatures:?} {life:?}");
+        if life[0] == 1 && creatures.is_empty() {
+            bid(&mut r, P1, None);
+            assert!(won_by(&r, P1));
+        } else if creatures == [bloodletter] && life[1] == 10 {
+            bid(&mut r, P1, Some(4));
+            bid(&mut r, P0, None);
+            assert_eq!(r.life(P1), 2);
+        }
+    }
+}
+
+#[test]
+fn ai_raises_for_a_draw_that_wins_the_game() {
+    // P1 wins by drawing, even with a bid that leaves it no life.
+    for life in [20, 2] {
+        let mut r = opened_reward(&[(P1, "Laboratory Maniac", MANIAC)], [8, 0], [20, life]);
+        assert_eq!(ai_bids(&r), [None, Some(2)], "{life}");
+        bid(&mut r, P1, Some(2));
+        bid(&mut r, P0, None);
+        assert!(won_by(&r, P1));
+    }
+    // P0 would win by drawing, so P1 has to take the draws.
+    let maniac = [(P0, "Laboratory Maniac", MANIAC)];
+    assert_eq!(
+        ai_bids(&opened_reward(&maniac, [3, 8], [20, 2])),
+        [None],
+        "a raise costs P1 its last life"
+    );
+    let mut r = opened_reward(&maniac, [3, 8], [20, 20]);
+    assert_eq!(ai_bids(&r), [None, Some(8)]);
+    bid(&mut r, P1, None);
+    assert!(won_by(&r, P0));
 }
 
 #[test]

@@ -18154,13 +18154,15 @@ mod tests {
     }
 
     /// Mages' Contest counters the spell only if the contest's controller wins, and
-    /// never a spell that can't be countered (CR 101.2).
+    /// never a spell that can't be countered (CR 101.2). A standing bid that kills its
+    /// bidder (CR 704.5a) is better than either.
     #[test]
     fn contest_bid_policy_pays_only_to_change_the_result() {
         #[derive(Clone, Copy, Debug)]
         enum Decision {
             Defend,
             DefendUncounterable,
+            DefendFromLethalBid,
             AnswerDefense,
             InheritContestOnOwnSpell,
         }
@@ -18168,6 +18170,7 @@ mod tests {
         for (decision, expected) in [
             (Decision::Defend, Some(4)),
             (Decision::DefendUncounterable, None),
+            (Decision::DefendFromLethalBid, None),
             (Decision::AnswerDefense, Some(4)),
             (Decision::InheritContestOnOwnSpell, None),
         ] {
@@ -18175,6 +18178,9 @@ mod tests {
             scenario.at_phase(Phase::PreCombatMain);
             for seat in [P0, P1, P2] {
                 scenario.with_library_top(seat, &["Forest"; 5]);
+            }
+            if matches!(decision, Decision::DefendFromLethalBid) {
+                scenario.with_life(P1, 1);
             }
             let spell = match decision {
                 Decision::DefendUncounterable => scenario.add_creature_to_hand_from_oracle(
@@ -18230,6 +18236,7 @@ mod tests {
                 Decision::AnswerDefense => P1,
                 Decision::Defend
                 | Decision::DefendUncounterable
+                | Decision::DefendFromLethalBid
                 | Decision::InheritContestOnOwnSpell => P0,
             };
             if matches!(decision, Decision::InheritContestOnOwnSpell) {
@@ -18249,7 +18256,9 @@ mod tests {
                 Decision::InheritContestOnOwnSpell => {
                     runner.act(GameAction::Concede { player_id: P2 }).unwrap();
                 }
-                Decision::Defend | Decision::DefendUncounterable => {}
+                Decision::Defend
+                | Decision::DefendUncounterable
+                | Decision::DefendFromLethalBid => {}
             }
             let config = create_config(AiDifficulty::Hard, Platform::Native);
             let mut rng = SmallRng::seed_from_u64(4131);
@@ -18260,6 +18269,11 @@ mod tests {
                 "{decision:?}"
             );
             runner.act(action).unwrap();
+            assert_eq!(
+                runner.state().players[usize::from(P1.0)].is_eliminated,
+                matches!(decision, Decision::DefendFromLethalBid),
+                "{decision:?}"
+            );
             if expected.is_none() {
                 assert_eq!(runner.life(ai), 20, "{decision:?}");
                 assert_eq!(
