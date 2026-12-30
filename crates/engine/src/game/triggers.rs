@@ -11731,8 +11731,9 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 726.2: When a creature deals combat damage to the monarch, its controller
-        // becomes the monarch. Synthetic game-rule trigger.
+        // CR 725.2: Whenever a creature deals combat damage to the monarch, its controller
+        // becomes the monarch. Synthetic game-rule trigger, controlled by the player who
+        // was the monarch when it triggered, not by the creature's controller.
         if let GameEvent::DamageDealt {
             source_id,
             target: TargetRef::Player(target_player),
@@ -11741,29 +11742,27 @@ fn collect_pending_triggers_with_collection(
         } = event
         {
             if state.monarch == Some(*target_player) {
-                // The attacking creature's controller becomes the monarch
                 if let Some(attacker) = state.objects.get(source_id) {
-                    let new_monarch = attacker.controller;
-                    if new_monarch != *target_player {
-                        // CR 726.2: the synthetic trigger's controller IS the
-                        // new monarch, so the printed-default subject axis is
-                        // exactly right here.
+                    if attacker.controller != *target_player {
+                        // CR 725.2 + CR 608.2h: "its controller" is read as the
+                        // trigger resolves: the creature's current controller, or
+                        // its last known one if it has left the battlefield.
                         let become_effect = Effect::BecomeMonarch {
-                            target: TargetFilter::Controller,
+                            target: TargetFilter::TriggeringSourceController,
                         };
                         let source_context = trigger_source_context_for_latch(state, attacker);
                         let mut become_ability = ResolvedAbility::new(
                             become_effect,
                             Vec::new(),
                             *source_id,
-                            new_monarch,
+                            *target_player,
                         );
                         become_ability.set_trigger_source_recursive(source_context);
                         let trig_def = TriggerDefinition::new(TriggerMode::DamageDone)
-                            .description("Monarch steal (CR 726.2)".to_string());
+                            .description("Monarch steal (CR 725.2)".to_string());
                         pending.push(PendingTriggerContext::single(PendingTrigger {
                             source_id: *source_id,
-                            controller: new_monarch,
+                            controller: *target_player,
                             condition: trig_def.condition,
                             ability: Box::new(become_ability),
                             timestamp: 0,

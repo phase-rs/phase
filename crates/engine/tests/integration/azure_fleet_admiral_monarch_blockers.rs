@@ -6,7 +6,7 @@
 //! which player is attacked, or who owns the blocker, and CR 725.5 leaves it
 //! doing nothing while no player is the monarch.
 //!
-//! Every "cannot block" board also has a vanilla attacker (`Board::vanilla`).
+//! Every "cannot block" board also has a vanilla attacker (see `attackers`).
 //! CR 509.1: "First, the defending player declares blockers." The same creature
 //! blocking the vanilla proves the declaration was reached and that only the
 //! Admiral is protected.
@@ -19,7 +19,7 @@ use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
@@ -32,6 +32,9 @@ const ADMIRAL: &str = "When this creature enters, you become the monarch.\nThis 
 const THRONE: &str = "{T}: Add {C}.\n{4}, {T}, Sacrifice this land: You become the monarch.";
 const LURE: &str = "Enchant creature\nAll creatures able to block enchanted creature do so.";
 const JACE_BELEREN: &str = "[+2]: Each player draws a card.\n[\u{2212}1]: Target player draws a card.\n[\u{2212}10]: Target player mills twenty cards.";
+
+const RAY_OF_COMMAND: &str = "Untap target creature an opponent controls and gain control of it until end of turn. That creature gains haste until end of turn. When you lose control of the creature, tap it.";
+const UNSUMMON: &str = "Return target creature to its owner's hand.";
 
 /// Index of Throne of the High City's monarch ability; index 0 is its mana ability.
 const THRONE_MONARCH: usize = 1;
@@ -412,8 +415,52 @@ fn lure_does_not_force_the_monarchs_creature_to_block() {
     }
 }
 
-/// CR 725.4 and the 2020-11-10 ruling: a monarch who loses to the combat damage is
-/// succeeded by the active player.
+/// Pass priority until `done`, with no other choice open on the way.
+fn pass_until(runner: &mut GameRunner, what: &str, done: impl Fn(&GameState) -> bool) {
+    for _ in 0..16 {
+        if done(runner.state()) {
+            return;
+        }
+        runner.pass_holding_team().expect("the holder passes");
+    }
+    panic!("never reached: {what}");
+}
+
+/// P0's `attacker` hits the monarch P1, who survives. Stops with the monarch's
+/// combat damage trigger on the stack.
+fn hit_the_monarch(runner: &mut GameRunner, attacker: ObjectId) {
+    declare_attack(runner, &[attacker], AttackTarget::Player(P1));
+    pass_until(runner, "the combat damage trigger", |state| {
+        !state.stack.is_empty()
+    });
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(matches!(
+        runner.state().stack[0].kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert_eq!(runner.state().stack[0].source_id, attacker);
+    assert_eq!(runner.state().monarch, Some(P1), "nothing has resolved yet");
+}
+
+/// Hand `player` the priority the active player holds.
+fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {
+    pass_until(runner, "that player's priority", |state| {
+        state.waiting_for == (WaitingFor::Priority { player })
+    });
+}
+
+/// The stack holds nothing but the monarch trigger: resolve it.
+fn resolve_the_last_trigger(runner: &mut GameRunner) {
+    assert_eq!(runner.state().stack.len(), 1);
+    pass_until(runner, "an empty stack", |state| state.stack.is_empty());
+}
+
+/// CR 725.4, CR 800.4d and the 2020-11-10 ruling: "If combat damage dealt to the
+/// monarch causes that player to lose the game, the triggered ability that causes
+/// the controller of the attacking creature to become the monarch doesn't
+/// resolve." The active player is the monarch by succession alone, so a third
+/// player who becomes the monarch in that same step stays the monarch.
 #[test]
 fn the_active_player_succeeds_a_monarch_killed_by_the_admiral() {
     let mut scenario = at_main(3);
@@ -421,12 +468,146 @@ fn the_active_player_succeeds_a_monarch_killed_by_the_admiral() {
     let admiral = scenario
         .add_creature_from_oracle(P0, "Azure Fleet Admiral", 3, 3, ADMIRAL)
         .id();
+    let throne = throne(&mut scenario, P2);
     let mut runner = build(scenario, Some(P1));
     declare_attack(&mut runner, &[admiral], AttackTarget::Player(P1));
     assert_eq!(runner.state().monarch, Some(P1));
-    runner.combat_damage();
-    assert!(runner.state().players[1].is_eliminated, "P1 has lost");
+    pass_until(&mut runner, "P1's loss", |state| {
+        state.players[1].is_eliminated
+    });
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
     assert_eq!(runner.state().monarch, Some(P0));
+    assert_eq!(
+        runner.state().stack.len(),
+        0,
+        "no trigger goes on the stack"
+    );
+
+    become_monarch_with_throne(&mut runner, P2, throne);
+    runner.combat_damage();
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    assert_eq!(runner.state().monarch, Some(P2));
+}
+
+/// CR 725.2: the trigger is "controlled by the player who was the monarch at the
+/// time the abilities triggered", and it still resolves after another player has
+/// become the monarch in response.
+#[test]
+fn the_damaged_monarch_controls_the_combat_damage_trigger() {
+    let mut scenario = at_main(3);
+    let attacker = scenario.add_vanilla(P0, 2, 2);
+    let throne = throne(&mut scenario, P2);
+    let mut runner = build(scenario, Some(P1));
+    hit_the_monarch(&mut runner, attacker);
+    assert_eq!(runner.state().stack[0].controller, P1);
+
+    become_monarch_with_throne(&mut runner, P2, throne);
+    assert_eq!(runner.state().stack[0].controller, P1);
+    resolve_the_last_trigger(&mut runner);
+    assert_eq!(runner.state().monarch, Some(P0));
+}
+
+/// CR 603.3b: two creatures make two triggers, and the damaged monarch, who
+/// controls both, orders them.
+#[test]
+fn the_damaged_monarch_orders_two_combat_damage_triggers() {
+    let mut scenario = at_main(3);
+    let first = scenario.add_vanilla(P0, 2, 2);
+    let second = scenario.add_vanilla(P0, 3, 3);
+    let mut runner = build(scenario, Some(P1));
+    declare_attack(&mut runner, &[first, second], AttackTarget::Player(P1));
+    pass_until(&mut runner, "the ordering prompt", |state| {
+        !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    });
+    let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for else {
+        panic!("unexpected prompt {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P1);
+    let sources: Vec<_> = triggers.iter().map(|trigger| trigger.source_id).collect();
+    assert_eq!(sources, vec![first, second]);
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("P1 orders the triggers");
+    assert_eq!(runner.state().stack.len(), 2);
+    pass_until(&mut runner, "an empty stack", |state| {
+        state.stack.is_empty()
+    });
+    assert_eq!(runner.state().monarch, Some(P0));
+}
+
+/// CR 608.2h: "its controller" is the creature's controller as the trigger
+/// resolves, so a player who takes the creature in response becomes the monarch.
+#[test]
+fn a_new_controller_of_the_attacker_becomes_the_monarch() {
+    let mut scenario = at_main(3);
+    let attacker = scenario.add_vanilla(P0, 2, 2);
+    for _ in 0..4 {
+        scenario.add_basic_land(P2, ManaColor::Blue);
+    }
+    let ray = scenario
+        .add_spell_to_hand_from_oracle(P2, "Ray of Command", true, RAY_OF_COMMAND)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 3,
+        })
+        .id();
+    let mut runner = build(scenario, Some(P1));
+    hit_the_monarch(&mut runner, attacker);
+    pass_priority_to(&mut runner, P2);
+    runner.cast(ray).target_object(attacker).commit();
+    pass_until(&mut runner, "Ray of Command's resolution", |state| {
+        state.stack.len() == 1
+    });
+    assert_eq!(runner.state().objects[&attacker].controller, P2);
+    assert_eq!(runner.state().monarch, Some(P1));
+    resolve_the_last_trigger(&mut runner);
+    assert_eq!(runner.state().monarch, Some(P2));
+}
+
+/// CR 608.2h: a creature that has left the battlefield answers with its last known
+/// controller. P0 attacked with a creature P2 owns.
+#[test]
+fn the_last_controller_of_a_departed_attacker_becomes_the_monarch() {
+    let mut scenario = at_main(3);
+    let attacker = scenario
+        .add_creature(P2, "Borrowed Bear", 2, 2)
+        .controlled_by(P0)
+        .id();
+    scenario.add_basic_land(P2, ManaColor::Blue);
+    let unsummon = scenario
+        .add_spell_to_hand_from_oracle(P2, "Unsummon", true, UNSUMMON)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    let mut runner = build(scenario, Some(P1));
+    hit_the_monarch(&mut runner, attacker);
+    pass_priority_to(&mut runner, P2);
+    runner.cast(unsummon).target_object(attacker).commit();
+    pass_until(&mut runner, "Unsummon's resolution", |state| {
+        state.stack.len() == 1
+    });
+    assert!(runner.state().players[2].hand.contains(&attacker));
+    assert_eq!(runner.state().monarch, Some(P1));
+    resolve_the_last_trigger(&mut runner);
+    assert_eq!(runner.state().monarch, Some(P0));
+}
+
+/// CR 725.4 lets only a "player still in the game" become the monarch, so the
+/// trigger does nothing once the attacker's controller has left.
+#[test]
+fn a_departed_attacking_player_does_not_become_the_monarch() {
+    let mut scenario = at_main(3);
+    let attacker = scenario.add_vanilla(P0, 2, 2);
+    let mut runner = build(scenario, Some(P1));
+    hit_the_monarch(&mut runner, attacker);
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 concedes");
+    assert!(runner.state().players[0].is_eliminated);
+    resolve_the_last_trigger(&mut runner);
+    assert_eq!(runner.state().monarch, Some(P1));
 }
 
 /// CR 725.2 and the 2020-11-10 ruling: "If the triggered ability that causes the
