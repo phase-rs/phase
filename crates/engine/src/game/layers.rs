@@ -4624,8 +4624,18 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
 
         if !layer_bucket.is_empty() {
             let layer_effects: Vec<&ActiveContinuousEffect> = layer_bucket.iter().collect();
-            if *layer == Layer::Ability && layer_effects.iter().any(|e| is_referenced_grant(e)) {
-                apply_ability_effects_with_referenced_grants(
+            if *layer == Layer::Ability
+                && (layer_effects.iter().any(|e| is_referenced_grant(e))
+                    || !ability_removal_dependencies(
+                        state,
+                        &layer_effects,
+                        None,
+                        &abilities_suppressed,
+                        &started_effect_sets,
+                    )
+                    .is_empty())
+            {
+                apply_ability_effects_in_dependency_order(
                     state,
                     &layer_effects,
                     None,
@@ -8118,12 +8128,12 @@ fn started_effects_of_lost_abilities(
         .iter()
         .enumerate()
         .filter(|(_, def)| starts_by_ability_layer(def))
-        .filter(|(def_index, def)| {
+        .filter(|(def_index, _)| {
             effects
                 .iter()
                 .filter(|effect| effect.def_index == Some(*def_index))
                 .min_by_key(|effect| effect.layer)
-                .is_some_and(|first| lost_effect_had_started(state, first, *def_index, def))
+                .is_some_and(|first| lost_effect_had_started(state, first, *def_index))
         })
         .map(|(def_index, _)| def_index)
         .collect();
@@ -8135,22 +8145,24 @@ fn started_effects_of_lost_abilities(
     effects
 }
 
-/// Whether the effect of `def`, a static ability its source has lost, started to
-/// apply before the loss. `first` is the part of it that applies in the earliest
+/// Whether the effect of static ability `def_index`, which its source has lost,
+/// started to apply before the loss. `first` is the part of it that applies in the earliest
 /// layer.
 fn lost_effect_had_started(
     state: &GameState,
     first: &ActiveContinuousEffect,
     def_index: usize,
-    def: &StaticDefinition,
 ) -> bool {
     match first.layer {
         // The last full pass recorded every effect that started. A lost effect is
-        // absent if it depended on the one that removed its ability (Urborg under
-        // Blood Moon, CR 613.8a), and present if it applied first (Ashaya makes
-        // itself a nonbasic land, which Blood Moon then applies to), also when it
-        // had nothing to apply to or its condition was false.
-        Layer::Copy | Layer::Control | Layer::Type | Layer::Color => {
+        // absent if it depended on the one that removed its ability (CR 613.8a:
+        // Urborg under Blood Moon, Goblin Chieftain's haste under Darksteel
+        // Mutation), and present if it applied first (Ashaya makes itself a
+        // nonbasic land, which Blood Moon then applies to), also when it had
+        // nothing to apply to or its condition was false. One that removes its
+        // own ability has started (Humility while Opalescence makes it a
+        // creature).
+        Layer::Copy | Layer::Control | Layer::Type | Layer::Color | Layer::Ability => {
             state.objects.get(&first.source_id).is_some_and(|source| {
                 state
                     .started_static_effects
@@ -8160,23 +8172,6 @@ fn lost_effect_had_started(
         // Word substitutions apply before the main gather, which skips them, so the
         // record never holds one. No loss of abilities is that early.
         Layer::Text => true,
-        // CR 613.8a: an effect of layer 6 depends on another one that removes its
-        // ability there, so it never starts. One that removes its own ability has
-        // started (Humility while Opalescence makes it a creature). The record
-        // can't answer here: the pass doesn't order such removals in layer 6, so an
-        // effect that should never start can be in it (Goblin Chieftain, #12582).
-        Layer::Ability => static_part_was_applied(
-            state,
-            first.source_id,
-            first.source_id,
-            def_index,
-            |mod_index| {
-                matches!(
-                    def.modifications.get(mod_index),
-                    Some(ContinuousModification::RemoveAllAbilities)
-                )
-            },
-        ),
         Layer::CharDef | Layer::SetPT | Layer::ModifyPT | Layer::CounterPT | Layer::SwitchPT => {
             false
         }
@@ -8198,32 +8193,6 @@ fn static_definitions_before_ability_loss(
             || Arc::clone(&source.base_static_definitions),
             |values| values.static_definitions,
         )
-}
-
-/// Whether the last full pass applied a modification that `part` accepts, of the
-/// static ability `def_index` of `source`, to `recipient`.
-fn static_part_was_applied(
-    state: &GameState,
-    recipient: ObjectId,
-    source: ObjectId,
-    def_index: usize,
-    part: impl Fn(usize) -> bool,
-) -> bool {
-    state
-        .attribution
-        .get(&recipient)
-        .into_iter()
-        .flat_map(|attribution| attribution.by_layer.values().flatten())
-        .any(|applied| {
-            matches!(
-                *applied,
-                EffectRef::Static {
-                    source: applied_source,
-                    def_index: applied_def,
-                    mod_index,
-                } if applied_source == source && applied_def == def_index && part(mod_index)
-            )
-        })
 }
 
 /// CR 613.2a + CR 613.2c: does applying this layer-1 copy modification hand its
@@ -8714,8 +8683,18 @@ fn apply_layers_incremental(
         }
         if !layer_bucket.is_empty() {
             let layer_effects: Vec<&ActiveContinuousEffect> = layer_bucket.iter().collect();
-            if *layer == Layer::Ability && layer_effects.iter().any(|e| is_referenced_grant(e)) {
-                apply_ability_effects_with_referenced_grants(
+            if *layer == Layer::Ability
+                && (layer_effects.iter().any(|e| is_referenced_grant(e))
+                    || !ability_removal_dependencies(
+                        state,
+                        &layer_effects,
+                        Some(&recipient_ids),
+                        &abilities_suppressed,
+                        &started_effect_sets,
+                    )
+                    .is_empty())
+            {
+                apply_ability_effects_in_dependency_order(
                     state,
                     &layer_effects,
                     Some(&recipient_ids),
@@ -11577,8 +11556,9 @@ fn order_with_dependencies(
 
     // CR 613.8c: This fixed graph serves buckets no live selector takes. `depends_on`
     // compares what the effects write and read, which applying an effect of the bucket
-    // doesn't change. Buckets with a live provider read, a control change, or a possible
-    // layer-4 dependency use the one-at-a-time selectors below, which ask the current state.
+    // doesn't change. Buckets with a live provider read, the removal of another effect's
+    // ability, a control change, or a possible layer-4 dependency use the one-at-a-time
+    // selectors below, which ask the current state.
     // Each effect's modifications are emitted together, in written order (an engine
     // convention; CR 613.7a gives a static ability's effects one shared timestamp).
     dependency_application_order(dependencies, in_degree)
@@ -13231,10 +13211,67 @@ pub(crate) fn select_next_effect(edges: &[Vec<usize>]) -> usize {
         .expect("a finite dependency graph has an independent or cyclic effect")
 }
 
+/// CR 613.8a(b): `(dependent, removal)` positions into `effects` for every
+/// effect that would cease to exist if an effect removing all abilities applied:
+/// the removal applies to the object whose ability generates it. Goblin
+/// Chieftain's haste therefore waits for Darksteel Mutation on the Chieftain, and
+/// never starts, whatever the timestamps. An effect that has started continues
+/// (CR 613.6) and has no such dependency.
+fn ability_removal_dependencies(
+    state: &GameState,
+    effects: &[&ActiveContinuousEffect],
+    restrict_to: Option<&BTreeSet<ObjectId>>,
+    abilities_suppressed: &HashSet<ObjectId>,
+    started_effect_sets: &StartedContinuousEffectSets,
+) -> Vec<(usize, usize)> {
+    let mut zone_cache = LayerZoneObjectCache::default();
+    let mut dependencies = Vec::new();
+    for (removal_position, removal) in effects.iter().enumerate() {
+        if !matches!(
+            removal.modification,
+            ContinuousModification::RemoveAllAbilities
+        ) {
+            continue;
+        }
+        let reach: HashSet<ObjectId> = prospective_affected_ids(
+            state,
+            removal,
+            restrict_to,
+            abilities_suppressed,
+            &mut zone_cache,
+            started_effect_sets,
+        )
+        .into_iter()
+        .collect();
+        if reach.is_empty() {
+            continue;
+        }
+        for (dependent_position, dependent) in effects.iter().enumerate() {
+            if dependent_position != removal_position
+                // CR 613.8a(c): only effects of the same CDA class can depend.
+                && dependent.characteristic_defining == removal.characteristic_defining
+                && unstarted_effect_generator_is_suppressed(dependent, &reach)
+                // One ability's own modifications never depend on each other.
+                && continuous_effect_group_key(state, dependent)
+                    .zip(continuous_effect_group_key(state, removal))
+                    .is_none_or(|(dependent_key, removal_key)| dependent_key != removal_key)
+                && continuous_effect_group_key(state, dependent)
+                    .is_none_or(|key| !started_effect_sets.contains_key(&key))
+            {
+                dependencies.push((dependent_position, removal_position));
+            }
+        }
+    }
+    dependencies
+}
+
 /// CR 613.8b-c: Select and apply one ability-layer effect, then rebuild the
 /// remaining dependency relation from the changed state. On a loop, only a
-/// member of that loop takes the timestamp fallback.
-fn apply_ability_effects_with_referenced_grants(
+/// member of that loop takes the timestamp fallback. Taken for a bucket whose
+/// order depends on the current state: it reads a referenced object's abilities
+/// (`is_referenced_grant`) or removes the ability another of its effects comes
+/// from (`ability_removal_dependencies`).
+fn apply_ability_effects_in_dependency_order(
     state: &mut GameState,
     effects: &[&ActiveContinuousEffect],
     restrict_to: Option<&BTreeSet<ObjectId>>,
@@ -13251,6 +13288,16 @@ fn apply_ability_effects_with_referenced_grants(
             let mut before_outputs: Vec<Option<ReferencedGrantOutput>> = vec![None; pending.len()];
             let mut before_parent_sets: Vec<Option<Vec<ObjectId>>> = vec![None; pending.len()];
             let mut cache = ReferencedGrantSelectionCache::new(pending.len());
+            let pending_refs: Vec<&ActiveContinuousEffect> = pending.iter().collect();
+            for (dependent, removal) in ability_removal_dependencies(
+                state,
+                &pending_refs,
+                restrict_to,
+                abilities_suppressed,
+                started_effect_sets,
+            ) {
+                edges[dependent].push(removal);
+            }
             for i in 0..pending.len() {
                 for j in 0..pending.len() {
                     if i == j {
@@ -13354,7 +13401,7 @@ fn apply_ability_effects_with_referenced_grants(
                     } else {
                         depends_on(&pending[i], &pending[j], state)
                     };
-                    if dependent {
+                    if dependent && !edges[i].contains(&j) {
                         edges[i].push(j);
                     }
                 }
@@ -13582,7 +13629,7 @@ pub(crate) fn order_active_continuous_effects(
 /// reads abilities depend on its own ability-writing children, a CR 613.8b loop
 /// that falls back to timestamp order (the whole bucket in
 /// `order_with_dependencies`, the loop's members in
-/// `apply_ability_effects_with_referenced_grants`). A child's CR 613.7a
+/// `apply_ability_effects_in_dependency_order`). A child's CR 613.7a
 /// timestamp can equal its parent's, and the tie is broken by source id, so
 /// timestamp order alone does not put the parent first.
 fn granted_static_dependency(
