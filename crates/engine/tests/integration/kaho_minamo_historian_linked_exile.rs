@@ -23,14 +23,15 @@
 use engine::types::game_state::CastPaymentMode;
 use std::collections::VecDeque;
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::game_object::ExileSupplier;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{Effect, TargetRef};
+use engine::types::ability::{AbilityProvenance, Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{ExileLink, ExileLinkKind, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -949,4 +950,271 @@ fn kaho_x_two_casts_ice_off_the_offered_split() {
     let stack = &runner.state().stack;
     assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
     assert_eq!(stack[0].id, fire_ice, "the Ice half goes on the stack");
+}
+
+// --- F3 (round 2): the Cauldron-grant setup (B33 file-local copies of the
+// `assimilate_linked_ability_pair.rs` model: oracle consts + drivers). ---
+
+const KAHO_F3_PALEONTOLOGIST: &str = "{T}: Add one mana of any color.\n\
+     {2}: Exile target card from a graveyard.\n\
+     You may cast Dinosaur creature spells from among cards you own exiled with this creature. \
+     If you cast a spell this way, that creature enters with a finality counter on it. (If a \
+     creature with a finality counter on it would die, exile it instead.)";
+
+const KAHO_F3_CAULDRON: &str =
+    "You may spend mana as though it were mana of any color to activate abilities of creatures \
+     you control.\n\
+     Creatures you control with +1/+1 counters on them have all activated abilities of all \
+     creature cards exiled with Agatha's Soul Cauldron.\n\
+     {T}: Exile target card from a graveyard. When a creature card is exiled this way, put a \
+     +1/+1 counter on target creature you control.";
+
+/// Activate `source`'s ability at `index`, answering a target prompt with
+/// `target`, and leave it on the stack (it has not resolved).
+fn kaho_f3_activate_on_stack(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    index: usize,
+    target: ObjectId,
+) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: index,
+            payment_mode: Default::default(),
+        })
+        .expect("activation is accepted");
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(target)),
+                    })
+                    .expect("target choice");
+            }
+            WaitingFor::Priority { .. } => return,
+            other => panic!("unexpected prompt while activating: {other:?}"),
+        }
+    }
+    panic!("activation did not reach priority");
+}
+
+/// Both players pass until the original top entry leaves the stack.
+fn kaho_f3_resolve_one(runner: &mut GameRunner) {
+    let top_id = runner.state().stack.back().expect("a stack entry").id;
+    for _ in 0..6 {
+        if !runner.state().stack.iter().any(|entry| entry.id == top_id) {
+            return;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    panic!("the top stack object did not resolve");
+}
+
+fn kaho_f3_is_exile(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            ..
+        }
+    )
+}
+
+/// F3 (Closes-when, round 2): CR 607.2a — Kaho's ACTIVATED fallback reads
+/// the pile of her printed pair, not the raw ledger. The real, cast Kaho
+/// exiles her own Shock via her enters trigger; Agatha's Soul Cauldron
+/// then grants Intrepid Paleontologist's "{2}: Exile target card from a
+/// graveyard" to Kaho, and the granted activation exiles Bolt from P1's
+/// graveyard (supplier `Granted`). Activating Kaho for X=1 offers exactly
+/// {Shock} — never the granted Bolt, though Bolt is an otherwise-castable
+/// MV-1 instant. Picking Shock proves the offer functions.
+#[test]
+fn kaho_activation_does_not_offer_a_granted_ability_exile() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let kaho = scenario.add_real_card(P0, "Kaho, Minamo Historian", Zone::Hand, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    let granted_bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Graveyard, db);
+    let paleontologist = scenario
+        .add_creature_to_graveyard(P0, "Intrepid Paleontologist", 2, 2)
+        .with_subtypes(vec!["Human", "Druid"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .from_oracle_text(KAHO_F3_PALEONTOLOGIST)
+        .id();
+    let cauldron = scenario
+        .add_artifact_from_oracle(P0, "Agatha's Soul Cauldron", KAHO_F3_CAULDRON)
+        .as_legendary()
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![],
+            generic: 2,
+        })
+        .id();
+    scenario.add_land_from_oracle(P0, "F3 Island", "{T}: Add {U}.");
+    // Kaho {2}{U}{U} + the granted {2} activation; the {X} taps the Island.
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .to_vec(),
+    );
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Cast Kaho: her enters trigger searches the library and exiles Shock.
+    runner.cast(kaho).commit();
+    pass_until(
+        &mut runner,
+        &mut VecDeque::from([vec![shock]]),
+        priority_with_stack(0),
+    );
+    assert_eq!(
+        runner.state().objects[&kaho].zone,
+        Zone::Battlefield,
+        "Kaho resolved"
+    );
+    assert_eq!(
+        runner.state().objects[&shock].zone,
+        Zone::Exile,
+        "her own enters trigger exiled Shock"
+    );
+    assert!(
+        runner.state().exile_links.iter().any(|link| {
+            link.exiled_id == shock
+                && link.source_id == kaho
+                && !matches!(link.supplier, Some(ExileSupplier::Granted))
+        }),
+        "her own exile links under her printed pair: {:?}",
+        runner.state().exile_links
+    );
+
+    // The Cauldron exiles the donor, then the reflexive trigger grants the
+    // counter (and the exile ability) to Kaho.
+    let cauldron_exile = runner.state().objects[&cauldron]
+        .abilities
+        .iter()
+        .position(|def| kaho_f3_is_exile(&def.effect))
+        .expect("the Cauldron has an exile ability");
+    kaho_f3_activate_on_stack(&mut runner, cauldron, cauldron_exile, paleontologist);
+    kaho_f3_resolve_one(&mut runner);
+    assert_eq!(
+        runner.state().objects[&paleontologist].zone,
+        Zone::Exile,
+        "the donor is exiled with the Cauldron"
+    );
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "Cauldron's reflexive trigger must ask for a creature: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let offered = &target_slots[selection.current_slot].legal_targets;
+    assert!(offered.contains(&TargetRef::Object(kaho)));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(kaho)),
+        })
+        .expect("target Kaho with the reflexive trigger");
+    kaho_f3_resolve_one(&mut runner);
+    let granted_index = (0..runner.state().objects[&kaho].abilities.len())
+        .find(|&i| {
+            let obj = &runner.state().objects[&kaho];
+            kaho_f3_is_exile(&obj.abilities[i].effect)
+                && obj.activated_ability_provenance(i) == AbilityProvenance::Granted
+        })
+        .expect("Kaho carries the granted exile ability");
+
+    // The granted activation exiles Bolt: same ledger, foreign supplier.
+    kaho_f3_activate_on_stack(&mut runner, kaho, granted_index, granted_bolt);
+    kaho_f3_resolve_one(&mut runner);
+    assert_eq!(
+        runner.state().objects[&granted_bolt].zone,
+        Zone::Exile,
+        "the granted activation exiled Bolt"
+    );
+    let supplier = runner
+        .state()
+        .exile_links
+        .iter()
+        .find(|link| link.exiled_id == granted_bolt && link.source_id == kaho)
+        .expect("the granted exile links under Kaho")
+        .supplier;
+    assert!(
+        matches!(supplier, Some(ExileSupplier::Granted)),
+        "the granted exile carries the Granted supplier, got {supplier:?}"
+    );
+
+    // Activate Kaho for X=1: the offer names her own Shock, never the
+    // granted Bolt.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&kaho)
+        .unwrap()
+        .summoning_sick = false;
+    activate_kaho(&mut runner, kaho, 1);
+    accept_kaho_offer(&mut runner, kaho);
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards, vec![shock], "X=1 offer == exactly {{Shock}}");
+
+    // The offer functions: pick Shock, target P1.
+    runner
+        .act(GameAction::SelectCards { cards: vec![shock] })
+        .expect("pick Shock");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!("Shock needs a target, got {:?}", runner.state().waiting_for);
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    assert_pick_on_stack(&runner, kaho, shock);
+
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(
+        runner.state().objects[&shock].zone,
+        Zone::Graveyard,
+        "the picked Shock resolved"
+    );
+    assert_eq!(
+        runner.state().objects[&granted_bolt].zone,
+        Zone::Exile,
+        "the granted Bolt stays exiled"
+    );
+    assert!(
+        runner.state().objects[&granted_bolt]
+            .casting_permissions
+            .is_empty(),
+        "the offer writes no grants on the unoffered Bolt"
+    );
 }

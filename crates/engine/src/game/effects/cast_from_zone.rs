@@ -861,17 +861,26 @@ fn linked_exile_cast_stash_and_pool(
     // ledger but not the pair, so Scarlet/Jeleva must not offer it. The
     // pair check admits cards exiled after the trigger latched when the
     // supplier pairs with the reader, so the trigger's own exile step
-    // (Scarlet's look-and-exile) still offers. Activated abilities carry no
-    // trigger source and keep the live-ledger read.
+    // (Scarlet's look-and-exile) still offers. An activated read carries
+    // no trigger source, so it screens the live ledger by the resolving
+    // ability's own provenance instead — Kaho's printed activation offers
+    // its ETB's exiles, never a granted activation's.
     let pile: Vec<ObjectId> = match &ability.trigger_source {
         Some(trigger) => crate::game::players::linked_exile_pile(state, trigger)
             .into_iter()
             .map(|snap| snap.exiled_id)
             .collect(),
-        None => crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
-            .into_iter()
-            .map(|link| link.exiled_id)
-            .collect(),
+        None => {
+            let reader =
+                crate::game::exile_links::resolving_exile_supplier(state, ability.source_id);
+            crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
+                .into_iter()
+                .filter(|link| {
+                    crate::game::players::activated_pair_compatible(link.supplier, reader)
+                })
+                .map(|link| link.exiled_id)
+                .collect()
+        }
     };
     let pool: Vec<ObjectId> = pile
         .into_iter()
@@ -1210,7 +1219,37 @@ pub fn resolve(
                     if let ExiledBySourceBinding::LinkedExile(ids) =
                         exiled_by_source_fallback_binding(state, ability, target_filter)
                     {
-                        target_ids = ids;
+                        // CR 607.2a: a triggerless (activated) SourceLinked read
+                        // screens the live ledger by the resolving ability's own
+                        // provenance — the same screen the during-resolution
+                        // pool applies — so a granted activation's exile is not
+                        // offered. Trigger reads arrive pre-latched from the
+                        // binding above; unknown and granted readers stay
+                        // fail-open per `activated_pair_compatible`.
+                        target_ids = if ability.trigger_source.is_none() {
+                            let reader = crate::game::exile_links::resolving_exile_supplier(
+                                state,
+                                ability.source_id,
+                            );
+                            let live = crate::game::players::linked_exile_cards_for_source(
+                                state,
+                                ability.source_id,
+                            );
+                            ids.into_iter()
+                                .filter(|id| {
+                                    live.iter().find(|link| link.exiled_id == *id).is_none_or(
+                                        |link| {
+                                            crate::game::players::activated_pair_compatible(
+                                                link.supplier,
+                                                reader,
+                                            )
+                                        },
+                                    )
+                                })
+                                .collect()
+                        } else {
+                            ids
+                        };
                     }
                 }
                 None => {}

@@ -31,6 +31,8 @@
 //! (F2) The cast prompt hides face-down eligibility from opponents: P1's
 //!      filtered `waiting_for` shows neither which face-down cards are
 //!      eligible nor how many; the controller's view stays intact.
+//! (F1) The "Hero or noncreature" filter judges the prospective spell: a
+//!      face-down Bears is excluded while Bolt stays selectable.
 //!
 //! All Scarlets here are non-legendary stand-ins (no `.as_legendary()` —
 //! B40): V5 fields two copies, so the legend rule must never engage.
@@ -1377,9 +1379,9 @@ fn scarlet_witch_kicker_payable_through_the_pick() {
 /// Bolt is offered (a land can't be cast). The opponent's filtered
 /// `waiting_for` shows NEITHER which face-down card is eligible (Bolt's id
 /// is gone) NOR how many (bounds zeroed); the controller's filtered view
-/// keeps the full offer. (A face-down Bears WOULD be offered — the shipped
-/// CR 406.3a fence reads typeless cards as "noncreature" — so the land
-/// carries the example's one-of-two shape instead.)
+/// keeps the full offer. (The land carries the one-of-two shape; a
+/// face-down Bears is excluded by the CR 406.3b prospective reading — the
+/// F1 test below.)
 #[test]
 fn scarlet_cast_prompt_hides_face_down_eligibility_from_opponents() {
     let Some(db) = shared_card_db() else {
@@ -1471,4 +1473,80 @@ fn scarlet_cast_prompt_hides_face_down_eligibility_from_opponents() {
         (0, 0),
         "the opponent sees no eligible count"
     );
+}
+
+/// F1 (Closes-when): CR 406.3b — the "Hero or noncreature" filter judges
+/// the PROSPECTIVE spell's actual characteristics, not the face-down
+/// exiles' typeless zone state. Bolt + Bears top the library; the hit
+/// exiles both face down but only Bolt is offered — the Bears, a creature
+/// spell with no Hero subtype, is excluded. Picking Bolt proves the offer
+/// functions (P1 falls to 14 after 3 combat + Bolt 3).
+#[test]
+fn scarlet_cast_offer_excludes_face_down_non_hero_creature() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Setup guard: Bolt + Bears top the library.
+    let top_two: Vec<ObjectId> = runner
+        .state()
+        .library_of(P0)
+        .iter()
+        .take(2)
+        .copied()
+        .collect();
+    assert!(
+        top_two.contains(&bolt) && top_two.contains(&bears),
+        "Bolt + Bears top the library"
+    );
+
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    accept_scarlet_offer(&mut runner, P0, scarlet);
+
+    // The offer: exactly {Bolt}; the face-down Bears is excluded.
+    let WaitingFor::EffectZoneChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards, vec![bolt], "offer == exactly {{Bolt}}");
+    assert!(
+        runner.state().objects[&bolt].face_down && runner.state().objects[&bears].face_down,
+        "both exiles sit face down"
+    );
+
+    // The offer functions: pick Bolt, target P1.
+    runner
+        .act(GameAction::SelectCards { cards: vec![bolt] })
+        .expect("pick Bolt");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!("Bolt needs a target, got {:?}", runner.state().waiting_for);
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(stack[0].id, bolt, "the picked spell goes on the stack");
+
+    // Post-resolution: Bolt dealt 3 after 3 combat.
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(runner.life(P1), 14, "Bolt resolved for 3 after 3 combat");
 }

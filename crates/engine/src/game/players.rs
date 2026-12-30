@@ -578,6 +578,26 @@ pub(crate) fn pair_compatible(
     }
 }
 
+/// CR 607.2a + CR 607.1a: pairing for a triggerless (activated) linked-exile
+/// read. A characteristic reader admits only its own pair — the printed-pair
+/// selection — while an unknown or granted reader fails open. The granting
+/// effect is unknown, and the engine does not model the printed self-grant
+/// exception (CR 607.1a), so a quoted `This ~ has ...` reader — really its
+/// object's own pair — must not refuse that pair's exiles. A side effect of
+/// the fail-open: a truly foreign granted reader also admits paired
+/// suppliers, which the trigger path's strict `pair_compatible` treatment
+/// (kept) refuses; narrowing that needs the 607.1a model, so the activated
+/// read stays conservative here.
+pub(crate) fn activated_pair_compatible(
+    supplier: Option<ExileSupplier>,
+    reader: Option<ExileSupplier>,
+) -> bool {
+    match reader {
+        Some(ExileSupplier::Paired(_)) => pair_compatible(supplier, reader),
+        _ => true,
+    }
+}
+
 /// CR 607.2a + CR 607.5: the latched half of a bound trigger's pile — the
 /// snapshot taken when the trigger latched, admitted by the pair rule.
 fn latched_pile_entries<'a>(

@@ -10730,8 +10730,14 @@ pub(crate) fn feasible_behold_creature_types(
 
 /// CR 406.3a: a card exiled face down has no characteristics, so the type and
 /// keyword filters can't read its stored ones.
+/// CR 406.3b: a face-committed prospective read judges the resulting spell,
+/// not the exiled card — the spell is cast face up (the stack move clears
+/// `face_down`), so its actual characteristics answer even while the zone
+/// state is still face down. Only the prospective cast projections (and a
+/// live mid-cast object, already bound for the stack face up) carry the
+/// marker; every settled face-down exile still reads characteristic-free.
 fn is_exiled_face_down(obj: &GameObject) -> bool {
-    obj.zone == Zone::Exile && obj.face_down
+    obj.zone == Zone::Exile && obj.face_down && !obj.cast_face_committed
 }
 
 /// Check if an object matches a TypeFilter variant.
@@ -19426,8 +19432,19 @@ mod tests {
         ));
         assert!(matches_target_filter(&state, hidden, &exiled, source));
 
+        // CR 406.3b: a face-committed prospective read judges the resulting
+        // spell's actual characteristics even while the zone state is still
+        // face down — the committed Bear is a creature (and a Bear), not a
+        // "noncreature".
+        state.objects.get_mut(&hidden).unwrap().cast_face_committed = true;
+        assert!(matches_target_filter(&state, hidden, &creature, source));
+        assert!(matches_target_filter(&state, hidden, &bear, source));
+        assert!(!matches_target_filter(&state, hidden, &noncreature, source));
+
         // Face-up control.
-        state.objects.get_mut(&hidden).unwrap().face_down = false;
+        let obj = state.objects.get_mut(&hidden).unwrap();
+        obj.face_down = false;
+        obj.cast_face_committed = false;
         assert!(matches_target_filter(&state, hidden, &creature, source));
     }
 

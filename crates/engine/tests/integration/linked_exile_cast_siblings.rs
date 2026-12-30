@@ -33,15 +33,21 @@
 //! (N9h) Allure of the Unknown: the full chain resolves the window tail
 //!      silently (empty pile — no window, no diversion, no grant) — the
 //!      new gate never fires.
+//! (F2) Smuggler's Buggy, Hideaway doubled by Panharmonicon: the combat
+//!      window over two face-down exiles shows the chooser both cards
+//!      while an unauthorized viewer sees neither ids nor count in
+//!      either vector.
 
 use std::collections::BTreeSet;
 
 use engine::ai_support::candidate_actions_exact;
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::AttackTarget;
+use engine::game::game_object::ExileSupplier;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{
@@ -57,6 +63,8 @@ use engine::types::zones::Zone;
 use crate::support::shared_card_db;
 
 const BUGGY_ORACLE: &str = "Hideaway 4 (When this artifact enters, look at the top four cards of your library, exile one face down, then put the rest on the bottom in a random order.)\nWhenever this Vehicle deals combat damage to a player, you may cast the exiled card without paying its mana cost. If you do, return this Vehicle to its owner's hand.\nCrew 2";
+
+const F2_PANHARMONICON: &str = "If an artifact or creature entering causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time.";
 
 const SPELLJACKER_ORACLE: &str = "Flash\nFlying\nWhen this creature enters, exile target spell an opponent controls.\nWhenever this creature attacks, if a card is exiled with it, you may cast the exiled card without paying its mana cost.";
 
@@ -613,6 +621,118 @@ fn forgers_foundry_window_decline_all_matches_skip() {
         runner.state().players[1].mana_pool.is_empty(),
         "no stranded mana on P1"
     );
+}
+
+/// F3 sibling (round 2): CR 607.2a — an ACTIVATED SourceLinked window
+/// screens the live ledger by the resolving ability's provenance, like the
+/// during-resolution pool. The Foundry's pile holds the V9b trio plus a
+/// Bears linked with a `Granted` supplier (the value a granted activation's
+/// exile records — cf. the Jeleva/Kaho Cauldron tests); the window offers
+/// exactly the trio, never the granted Bears, though Bears is an
+/// otherwise-castable creature spell. Declining settles with the pile
+/// intact.
+#[test]
+fn forgers_foundry_window_excludes_granted_ability_exile() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Exile, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Exile, db);
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Exile, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Exile, db);
+    let foundry = scenario
+        .add_artifact_from_oracle(P0, "Forger's Foundry", FORGERY_ORACLE)
+        .id();
+    for i in 0..5 {
+        scenario.add_land_from_oracle(P0, &format!("Island {i}"), "{T}: Add {U}.");
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    for card in [bolt, shock, divination] {
+        link_exiled_card(&mut runner, foundry, card);
+    }
+    runner.state_mut().exile_links.push(ExileLink {
+        exiled_id: bears,
+        source_id: foundry,
+        kind: ExileLinkKind::TrackedBySource,
+        supplier: Some(ExileSupplier::Granted),
+    });
+
+    // Setup guard: all four live-linked to the Foundry.
+    assert_eq!(
+        live_linked_exile_count(runner.state(), foundry),
+        4,
+        "the trio + Bears link to the Foundry"
+    );
+
+    // Activate and pay {3}{U}{U} (V9 drive).
+    let ability_index = runner.state().objects[&foundry]
+        .abilities
+        .iter()
+        .position(|def| matches!(&*def.effect, Effect::CastFromZone { .. }))
+        .expect("the Foundry has a cast-from-exile activated ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: foundry,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the window ability");
+    while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("tap Islands for {3}{U}{U}");
+    }
+
+    // Resolve the activation: the window offers the trio, never the
+    // granted Bears.
+    runner.act(GameAction::PassPriority).expect("pass priority");
+    runner.act(GameAction::PassPriority).expect("pass priority");
+    let WaitingFor::CastOffer {
+        kind: CastOfferKind::FreeCastWindow { candidates, .. },
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the free-cast window, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(candidates.len(), 3, "candidates == the trio, not four");
+    assert!(
+        candidates.contains(&bolt)
+            && candidates.contains(&shock)
+            && candidates.contains(&divination),
+        "candidates == {{Bolt, Shock, Divination}}, got {candidates:?}"
+    );
+    assert!(
+        !candidates.contains(&bears),
+        "the granted-ability exile is NOT offered, got {candidates:?}"
+    );
+
+    // Decline and settle: the pile stays exiled and uncastable.
+    runner
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("decline the window");
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    for card in [bolt, shock, divination, bears] {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Exile,
+            "the declined pile stays exiled"
+        );
+        assert!(
+            !spell_objects_available_to_cast(runner.state(), P0).contains(&card),
+            "the declined pile is uncastable after the window closed"
+        );
+    }
 }
 
 /// V12a (F6 Closes-when): Uro, Titan of Nature's Wrath escapes from the
@@ -1546,6 +1666,274 @@ fn smugglers_buggy_hidden_land_opens_no_offer() {
         runner.state().objects[&buggy].zone,
         Zone::Battlefield,
         "the Buggy stays on the battlefield"
+    );
+}
+
+/// F2 (Closes-when, round 2): CR 406.3 — the source-linked cast window
+/// over face-down exiles suppresses BOTH the eligible ids AND the count
+/// for an unauthorized viewer. Panharmonicon doubles the Buggy's real
+/// Hideaway ETB (two triggers on the stack): Bolt + Shock are exiled face
+/// down with P0 admitted as looker. The combat trigger's window offers
+/// both; P0's filtered view keeps both vectors intact while P1's shows
+/// neither ids nor count in either. Casting Bolt proves the window
+/// functions (P1 falls to 12 after 5 combat + Bolt 3; the Buggy bounces).
+#[test]
+fn smugglers_buggy_doubled_hideaway_window_hides_count_from_opponents() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    let mut lands = Vec::new();
+    for i in 0..6 {
+        lands.push(
+            scenario
+                .add_land_to_library_top(P0, &format!("F2 Fill {i}"))
+                .id(),
+        );
+    }
+    // An artifact creature: "this artifact enters" fires on the cast, and
+    // it attacks natively (no Crew needed — N9a precedent).
+    let buggy = scenario
+        .add_creature_to_hand_from_oracle(P0, "Smuggler's Buggy", 5, 5, BUGGY_ORACLE)
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    scenario.add_artifact_from_oracle(P0, "Panharmonicon", F2_PANHARMONICON);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Setup scaffolding: exact top-first order — the first Hideaway sees
+    // [Bolt, L0..L2] and the second sees [Shock, L3..L5] (the first
+    // trigger's rest goes to the bottom).
+    {
+        let library = &mut runner.state_mut().players[0].library;
+        library.clear();
+        library.extend([
+            bolt, lands[0], lands[1], lands[2], shock, lands[3], lands[4], lands[5],
+        ]);
+    }
+    let top_four: Vec<ObjectId> = runner
+        .state()
+        .library_of(P0)
+        .iter()
+        .take(4)
+        .copied()
+        .collect();
+    assert_eq!(
+        top_four,
+        vec![bolt, lands[0], lands[1], lands[2]],
+        "the first Hideaway looks at Bolt + three fills"
+    );
+
+    // Cast the Buggy: Panharmonicon doubles Hideaway — two triggers wait.
+    runner.cast(buggy).commit();
+    for _ in 0..8 {
+        if runner.state().stack.len() == 2 {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while casting the Buggy: {other:?}"),
+        }
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "Hideaway triggered twice (Panharmonicon)"
+    );
+
+    // Answer both Hideaway picks: Bolt first, Shock second.
+    let mut picks = vec![bolt, shock];
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DigChoice { cards, .. } => {
+                let pick = picks.remove(0);
+                assert!(
+                    cards.contains(&pick),
+                    "reach-guard: the Hideaway pick offers the planned card"
+                );
+                runner
+                    .act(GameAction::SelectCards { cards: vec![pick] })
+                    .expect("exile the planned card face down");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while hiding cards: {other:?}"),
+        }
+    }
+    assert!(picks.is_empty(), "both Hideaway triggers hid a card");
+    for hidden in [bolt, shock] {
+        assert_eq!(
+            runner.state().objects[&hidden].zone,
+            Zone::Exile,
+            "the hidden card sits in exile"
+        );
+        assert!(
+            runner.state().objects[&hidden].face_down,
+            "the hidden card sits face down"
+        );
+        assert!(
+            runner.state().exile_links.iter().any(|link| {
+                link.exiled_id == hidden
+                    && link.source_id == buggy
+                    && matches!(
+                        &link.kind,
+                        ExileLinkKind::HideawayLookable { lookers, .. }
+                            if lookers.contains(&P0)
+                    )
+            }),
+            "the hidden card is lookable to P0 via the look link"
+        );
+    }
+
+    // Attack: the combat trigger opens the window over both face-down
+    // cards.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&buggy)
+        .unwrap()
+        .summoning_sick = false;
+    run_combat(&mut runner, vec![buggy], vec![]);
+    accept_attack_offer(&mut runner, P0, buggy);
+    let WaitingFor::CastOffer { player, kind } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast window, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0, "P0 casts from the window");
+    let CastOfferKind::FreeCastWindow {
+        candidates,
+        member_pool,
+        remaining_casts,
+        ..
+    } = kind
+    else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert_eq!(candidates.len(), 2, "the window offers both hidden cards");
+    assert!(
+        candidates.contains(&bolt) && candidates.contains(&shock),
+        "candidates == {{Bolt, Shock}}, got {candidates:?}"
+    );
+    assert_eq!(member_pool.len(), 2, "the member pool holds both cards");
+    assert!(
+        member_pool.contains(&bolt) && member_pool.contains(&shock),
+        "member_pool == {{Bolt, Shock}}, got {member_pool:?}"
+    );
+    assert_eq!(remaining_casts, None, "the window is uncapped");
+
+    // The chooser's filtered view keeps both vectors intact.
+    let own_view = filter_state_for_viewer(runner.state(), P0);
+    let WaitingFor::CastOffer { kind: own_kind, .. } = own_view.waiting_for.clone() else {
+        panic!(
+            "the chooser keeps the cast window, got {:?}",
+            own_view.waiting_for
+        );
+    };
+    let CastOfferKind::FreeCastWindow {
+        candidates: own_candidates,
+        member_pool: own_pool,
+        ..
+    } = own_kind
+    else {
+        panic!("the chooser keeps a free-cast window, got {own_kind:?}");
+    };
+    assert_eq!(
+        own_candidates.len(),
+        2,
+        "the chooser sees both eligible cards"
+    );
+    assert!(
+        own_candidates.contains(&bolt) && own_candidates.contains(&shock),
+        "the chooser sees the eligible ids, got {own_candidates:?}"
+    );
+    assert_eq!(own_pool.len(), 2, "the chooser sees the member pool");
+
+    // The unauthorized viewer sees neither ids nor count in either vector.
+    let foe_view = filter_state_for_viewer(runner.state(), P1);
+    let WaitingFor::CastOffer { kind: foe_kind, .. } = foe_view.waiting_for.clone() else {
+        panic!(
+            "the opponent still sees a prompt shape, got {:?}",
+            foe_view.waiting_for
+        );
+    };
+    let CastOfferKind::FreeCastWindow {
+        candidates: foe_candidates,
+        member_pool: foe_pool,
+        ..
+    } = foe_kind
+    else {
+        panic!("the opponent sees a free-cast window, got {foe_kind:?}");
+    };
+    assert!(
+        foe_candidates.is_empty(),
+        "the opponent sees no eligible ids, got {foe_candidates:?}"
+    );
+    assert!(
+        foe_pool.is_empty(),
+        "the opponent sees no member pool, got {foe_pool:?}"
+    );
+
+    // The window functions: cast Bolt at P1, close the re-offer, settle.
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(bolt),
+        })
+        .expect("cast Bolt from the window");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!("Bolt needs a target, got {:?}", runner.state().waiting_for);
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "only the picked spell is on the stack");
+    assert_eq!(stack[0].id, bolt, "the picked spell goes on the stack");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::CastOffer { .. }),
+        "the window re-offers Shock, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("close the re-offered window");
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(runner.life(P1), 12, "Bolt resolved for 3 after 5 combat");
+    assert_eq!(
+        runner.state().objects[&bolt].zone,
+        Zone::Graveyard,
+        "Bolt resolves to the graveyard"
+    );
+    assert_eq!(
+        runner.state().objects[&shock].zone,
+        Zone::Exile,
+        "the uncast Shock stays exiled"
+    );
+    assert_eq!(
+        runner.state().objects[&buggy].zone,
+        Zone::Hand,
+        "the Buggy bounced to P0's hand (rider fired)"
     );
 }
 

@@ -4541,10 +4541,37 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
+            // CR 406.3: a window offering face-down exiled cards leaks
+            // eligibility through the offered ids AND the count — a viewer
+            // who can't look at those cards would learn which face-down
+            // cards are castable and how many. Suppress both vectors
+            // entirely for such a viewer, mirroring the `EffectZoneChoice`
+            // cast prompt below; the chooser (and any looker) keeps the
+            // full window, and a fully face-up pile keeps the placeholder
+            // redaction. `remaining_casts`/`remaining_mv_budget` stay public
+            // (CR 601.2 + CR 400.2 — the window's bounds are public routing
+            // metadata, not eligibility).
+            let window_hides_face_down = candidates.iter().chain(member_pool.iter()).any(|id| {
+                state.objects.get(id).is_some_and(|obj| {
+                    obj.zone == Zone::Exile
+                        && obj.face_down
+                        && !viewer.is_some_and(|viewer| {
+                            face_down_exile_visible_to_player(state, *id, viewer)
+                        })
+                })
+            });
+            let (candidates, member_pool) = if window_hides_face_down {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    candidates.iter().map(|_| ObjectId(0)).collect(),
+                    member_pool.iter().map(|_| ObjectId(0)).collect(),
+                )
+            };
             filtered.waiting_for = WaitingFor::CastOffer {
                 player,
                 kind: CastOfferKind::FreeCastWindow {
-                    candidates: candidates.iter().map(|_| ObjectId(0)).collect(),
+                    candidates,
                     remaining_casts,
                     remaining_mv_budget,
                     face_policy: face_policy.clone(),
@@ -4560,7 +4587,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     // `candidates`. For Plargg's exile batch the ids are
                     // public-zone cards, but the redaction is uniform — the
                     // opponent-facing view never needs the pool.
-                    member_pool: member_pool.iter().map(|_| ObjectId(0)).collect(),
+                    member_pool,
                 },
             };
         }
