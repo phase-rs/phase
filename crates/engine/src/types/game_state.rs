@@ -52825,9 +52825,16 @@ impl GameState {
         // fail closed on. Two legitimate states carry a zero allocator: a
         // pre-provenance save (`#[serde(default)]`) and a loop-normalized
         // clone (`normalize_for_loop` zeroes it for CR 104.4b comparison).
-        // Self-heal at mint so neither can ever stamp the sentinel.
+        // Self-heal at mint so neither can ever stamp the sentinel, or an id
+        // that a pool still holds or the journal has recorded.
         if self.next_pip_id == 0 {
-            self.next_pip_id = 1;
+            let pools = self.players.iter().map(|player| &player.mana_pool);
+            let held = pools.flat_map(|pool| pool.units().map(|unit| unit.pip_id.0));
+            let produced = self.resolved_rules_journal.produced_mana().iter();
+            let used = held.chain(produced.map(|made| made.unit.pip_id.0));
+            #[expect(clippy::disallowed_methods, reason = "mana id allocation")]
+            let last = used.max();
+            self.next_pip_id = last.unwrap_or(0) + 1;
         }
         let id = self.next_pip_id;
         self.next_pip_id += 1;
@@ -84981,6 +84988,33 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             state.players[0].mana_pool.is_verified(),
             "the source keeps its verification"
         );
+    }
+
+    /// CR 118.3a: a normalized copy restarts its mana ids, and the next mana still gets one
+    /// that no mana of the copy has or had.
+    #[test]
+    fn a_mana_id_is_not_given_twice_in_a_normalized_copy() {
+        let green = || ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]);
+        let mut state = GameState::new_two_player(7);
+        let player = state.players[0].id;
+        let first = state.add_mana_to_pool(player, green()).unwrap();
+
+        let mut kept = state.normalize_for_loop();
+        let second = kept.add_mana_to_pool(player, green()).unwrap();
+        assert_ne!(second.pip_id, first.pip_id, "the first mana is in the pool");
+
+        let mut spent = state.normalize_for_loop();
+        spent.restamp_pool_pip_ids(player);
+        spent
+            .resolve_and_apply_mana_spend(
+                player,
+                ManaPaymentRecipient::Player(player),
+                std::slice::from_ref(&first),
+            )
+            .unwrap();
+        assert!(spent.players[0].mana_pool.is_empty());
+        let second = spent.add_mana_to_pool(player, green()).unwrap();
+        assert_ne!(second.pip_id, first.pip_id, "the first mana was spent");
     }
 
     /// Covers the duplicate-NONZERO arm of `restamp_pool_pip_ids` (the all-zero
