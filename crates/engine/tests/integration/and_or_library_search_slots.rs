@@ -1,0 +1,213 @@
+//! "Search your library for a[n] X card and/or a[n] Y card" is one optional find
+//! per description, not one card matching either.
+//!
+//! CR 608.2d: "and/or" leaves which descriptions to look for to the searcher.
+//! CR 701.23b: a card with a stated quality may be left in a hidden zone.
+
+use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::types::actions::GameAction;
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+const INVENT: &str = "Search your library for an instant card and/or a sorcery card, reveal them, put them into your hand, then shuffle.";
+const AXGARD_ARMORY: &str = "This land enters tapped.\n{T}: Add {W}.\n{1}{R}{R}{W}, {T}, Sacrifice this land: Search your library for an Aura card and/or an Equipment card, reveal them, put them into your hand, then shuffle.";
+const ALPINE_HOUNDMASTER: &str = "When this creature enters, you may search your library for a card named Alpine Watchdog and/or a card named Igneous Cur, reveal them, put them into your hand, then shuffle.\nWhenever this creature attacks, it gets +X/+0 until end of turn, where X is the number of other attacking creatures.";
+const AGENCY_OUTFITTER: &str = "Flying\nWhen this creature enters, you may search your graveyard, hand and/or library for a card named Magnifying Glass and/or a card named Thinking Cap and put them onto the battlefield. If you search your library this way, shuffle.";
+
+fn scenario() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+/// Passes priority, accepts the printed "may" and searches every listed zone,
+/// until the search prompt.
+fn advance_to_search(runner: &mut GameRunner) {
+    for _ in 0..20 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::SearchChoice { .. } => return,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::ChooseOneOfBranch { .. } => GameAction::ChooseBranch { index: 0 },
+            other => panic!("unexpected prompt: {}", other.variant_name()),
+        };
+        runner.act(action).expect("advance to the search");
+    }
+    panic!("no search prompt was reached");
+}
+
+fn select(runner: &mut GameRunner, cards: &[ObjectId]) -> bool {
+    runner
+        .act(GameAction::SelectCards {
+            cards: cards.to_vec(),
+        })
+        .is_ok()
+}
+
+/// Finds `cards` together and checks that all of them reach `zone`.
+fn find_together(runner: &mut GameRunner, cards: &[ObjectId], zone: Zone) {
+    advance_to_search(runner);
+    assert!(select(runner, cards), "at most one of each is a legal find");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    for id in cards {
+        assert_eq!(runner.state().objects[id].zone, zone);
+    }
+}
+
+#[test]
+fn invent_finds_up_to_one_instant_and_one_sorcery() {
+    // Which of [instant, instant, sorcery, creature] are picked, and whether
+    // that is a legal find.
+    let cases: [(&[usize], bool); 7] = [
+        (&[0, 2], true),
+        (&[2, 1], true),
+        (&[0], true),
+        (&[2], true),
+        (&[], true),
+        (&[0, 1], false),
+        (&[0, 1, 2], false),
+    ];
+    for (picks, legal) in cases {
+        let mut scenario = scenario();
+        let library = [
+            scenario.add_spell_to_library_top(P0, "Opt", true).id(),
+            scenario.add_spell_to_library_top(P0, "Shock", true).id(),
+            scenario.add_spell_to_library_top(P0, "Ponder", false).id(),
+            scenario
+                .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+                .id(),
+        ];
+        let invent = scenario
+            .add_spell_to_hand_from_oracle(P0, "Invent", true, INVENT)
+            .id();
+        let mut runner = scenario.build();
+        let _ = runner.cast(invent).commit();
+        advance_to_search(&mut runner);
+
+        let chosen: Vec<ObjectId> = picks.iter().map(|&i| library[i]).collect();
+        assert_eq!(select(&mut runner, &chosen), legal, "picks {picks:?}");
+        for id in library {
+            let expected = if legal && chosen.contains(&id) {
+                Zone::Hand
+            } else {
+                Zone::Library
+            };
+            assert_eq!(runner.state().objects[&id].zone, expected, "{picks:?}");
+        }
+    }
+}
+
+#[test]
+fn axgard_armory_finds_an_aura_and_an_equipment() {
+    let mut scenario = scenario();
+    let armory = scenario
+        .add_land_from_oracle(P0, "Axgard Armory", AXGARD_ARMORY)
+        .id();
+    let aura = scenario
+        .add_spell_to_library_top(P0, "Pacifism", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let equipment = scenario
+        .add_spell_to_library_top(P0, "Bonesplitter", false)
+        .as_artifact()
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let mana = [
+        ManaType::Colorless,
+        ManaType::Red,
+        ManaType::Red,
+        ManaType::White,
+    ];
+    scenario.with_mana_pool(
+        P0,
+        mana.map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .to_vec(),
+    );
+    let mut runner = scenario.build();
+    runner.activate(armory, 1).resolve();
+    find_together(&mut runner, &[aura, equipment], Zone::Hand);
+}
+
+#[test]
+fn alpine_houndmaster_finds_both_named_cards() {
+    let mut scenario = scenario();
+    let houndmaster = scenario
+        .add_creature_to_hand_from_oracle(P0, "Alpine Houndmaster", 2, 2, ALPINE_HOUNDMASTER)
+        .id();
+    let named = ["Alpine Watchdog", "Igneous Cur"]
+        .map(|name| scenario.add_creature_to_library_top(P0, name, 2, 2).id());
+    let mut runner = scenario.build();
+    let _ = runner.cast(houndmaster).commit();
+    find_together(&mut runner, &named, Zone::Hand);
+}
+
+/// The slots keep the listed zones: one card is in the graveyard, the other in
+/// the library. CR 608.2d: the graveyard card may be left too, though CR 701.23b
+/// covers only hidden zones.
+#[test]
+fn agency_outfitter_finds_up_to_both_named_cards_across_zones() {
+    for picks in [&[0, 1][..], &[0], &[1], &[]] {
+        let mut scenario = scenario();
+        let outfitter = scenario
+            .add_creature_to_hand_from_oracle(P0, "Agency Outfitter", 4, 3, AGENCY_OUTFITTER)
+            .id();
+        let glass = scenario
+            .add_artifact_to_graveyard(P0, "Magnifying Glass")
+            .id();
+        let cap = scenario
+            .add_spell_to_library_top(P0, "Thinking Cap", false)
+            .as_artifact()
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let mut runner = scenario.build();
+        let _ = runner.cast(outfitter).commit();
+        let named = [glass, cap];
+        let chosen: Vec<ObjectId> = picks.iter().map(|&i: &usize| named[i]).collect();
+        find_together(&mut runner, &chosen, Zone::Battlefield);
+        for id in named.iter().filter(|id| !chosen.contains(id)) {
+            assert_ne!(runner.state().objects[id].zone, Zone::Battlefield);
+        }
+    }
+}
+
+const JOURNEY_FOR_THE_ELIXIR: &str = "Search your library and graveyard for a basic land card and a card named Jiang Yanggu, reveal them, put them into your hand, then shuffle.";
+const NISSAS_ENCOURAGEMENT: &str = "Search your library and graveyard for a card named Forest, a card named Brambleweft Behemoth, and a card named Nissa, Genesis Mage. Reveal those cards, put them into your hand, then shuffle.";
+
+/// CR 701.23a: an "and" list keeps its listed zones too.
+#[test]
+fn and_lists_find_one_of_each_across_zones() {
+    let cases: [(&str, &str, &[&str]); 2] = [
+        (
+            "Journey for the Elixir",
+            JOURNEY_FOR_THE_ELIXIR,
+            &["Jiang Yanggu"],
+        ),
+        (
+            "Nissa's Encouragement",
+            NISSAS_ENCOURAGEMENT,
+            &["Brambleweft Behemoth", "Nissa, Genesis Mage"],
+        ),
+    ];
+    for (name, text, in_library) in cases {
+        let mut scenario = scenario();
+        let mut found = vec![scenario.add_land_to_graveyard(P0, "Forest").as_basic().id()];
+        for card in in_library {
+            found.push(scenario.add_spell_to_library_top(P0, card, false).id());
+        }
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, name, false, text)
+            .id();
+        let mut runner = scenario.build();
+        let _ = runner.cast(spell).commit();
+        find_together(&mut runner, &found, Zone::Hand);
+    }
+}
