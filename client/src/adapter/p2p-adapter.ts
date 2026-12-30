@@ -3902,10 +3902,17 @@ export class P2PHostAdapter implements EngineAdapter {
       }
 
       if (this.nativeBridge) {
-        this.gameStarted = true;
-        this.nativeInitialSetupPending = true;
         this.pregameSeatState.gameStarted = true;
         await this.refreshPregameSeatView();
+        try {
+          this.assertSeatedGuestsConnected();
+        } catch (err) {
+          this.pregameSeatState.gameStarted = false;
+          throw err;
+        }
+        // Nothing yields from here until the bridge sends Start.
+        this.gameStarted = true;
+        this.nativeInitialSetupPending = true;
 
         const allNames = this.playerNamesForSeats();
         this.emit({ type: "playerIdentity", playerId: 0, playerNames: allNames });
@@ -7171,7 +7178,8 @@ export class P2PHostAdapter implements EngineAdapter {
     this.holdAwaySeat(pid);
   }
 
-  /** Keeps a dropped guest's seat in the started game and pauses play until they return. */
+  /** Keeps a dropped guest's seat in the started game and pauses play until they return, or
+   * until the host continues without them. */
   private holdAwaySeat(pid: PlayerId): void {
     if (this.gameRunState === "terminal") {
       this.disconnectedSeats.set(pid, {

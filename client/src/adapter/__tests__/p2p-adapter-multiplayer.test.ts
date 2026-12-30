@@ -9125,6 +9125,51 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     });
 
+    it("refuses a desktop start when a guest drops just before it is sent", async () => {
+      const { adapter, first, joinSecond, openSeatOne, removeSeatOne } = await archenemyLobby();
+      await joinSecond();
+      await openSeatOne();
+      await removeSeatOne();
+      const slots = ["HostHuman", "JoinedHuman", "JoinedHuman"];
+      await vi.waitFor(() => expect(adapter.getPlayerSlots().map((slot) => slot.kind.type)).toEqual(slots));
+      const projected = deferred<void>();
+      const calls = mockProjectSeatView.mock.calls.length;
+      mockProjectSeatView.mockImplementationOnce(async (stateJson: string) => {
+        await projected.promise;
+        return projectSeatViewFromState(stateJson);
+      });
+
+      const start = expect(pressStart(adapter)).rejects.toThrow("A player left while the game was starting");
+      await vi.waitFor(() => expect(mockProjectSeatView.mock.calls.length).toBe(calls + 1));
+      first.simulateClose();
+      projected.resolve();
+      await start;
+
+      expect(nativeWebSocketMocks.sendSeatMutation).not.toHaveBeenCalledWith({ type: "Start" });
+      slots[1] = "WaitingHuman";
+      await vi.waitFor(() => expect(adapter.getPlayerSlots().map((slot) => slot.kind.type)).toEqual(slots));
+      adapter.dispose();
+    });
+
+    it("refuses a browser start when a guest drops during the Horde seating query", async () => {
+      const { adapter, emitConnection } = makeHost(3, undefined, { ...commanderConfig(), format: "Horde" });
+      await adapter.initialize();
+      const guest = await joinGuest(emitConnection, EMPTY_DECK);
+      await seatAi(adapter, 2);
+      const seating = deferred<{ roster_size: number; anchor: number }>();
+      const query = vi.fn(() => seating.promise);
+      Object.assign((adapter as unknown as { wasm: object }).wasm, { query });
+
+      const start = expect(pressStart(adapter)).rejects.toThrow("A player left while the game was starting");
+      await vi.waitFor(() => expect(query).toHaveBeenCalledOnce());
+      guest.simulateClose();
+      seating.resolve({ roster_size: 1, anchor: 2 });
+      await start;
+
+      expect(mockInitializeHostGame).not.toHaveBeenCalled();
+      adapter.dispose();
+    });
+
     it("pauses for a guest who drops while the engine installs the game", async () => {
       const { adapter, emitConnection } = makeHost(3);
       await adapter.initialize();
