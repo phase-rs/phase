@@ -849,18 +849,17 @@ fn ai_bids_only_for_draws_it_can_make() {
     }
 }
 
-// Pain's Reward in a duel, opened by P0 with a bid of 1. `cards` and `life` are by seat.
-fn opened_reward(
+// Pain's Reward opened by P0 with a bid of 1. `cards` and `life` are by seat.
+fn opened_reward<const N: usize>(
     creatures: &[(PlayerId, &str, &str)],
-    cards: [usize; 2],
-    life: [i32; 2],
+    cards: [usize; N],
+    life: [i32; N],
 ) -> GameRunner {
-    let mut s = GameScenario::new();
+    let mut s = GameScenario::new_n_player(N as u8, 4131);
     s.at_phase(Phase::PreCombatMain);
-    for seat in [P0, P1] {
-        let i = usize::from(seat.0);
-        s.with_library_top(seat, &["Forest"; 8][..cards[i]]);
-        s.with_life(seat, life[i]);
+    for (seat, (cards, life)) in (0..).map(PlayerId).zip(cards.into_iter().zip(life)) {
+        s.with_library_top(seat, &["Forest"; 8][..cards]);
+        s.with_life(seat, life);
     }
     for (seat, name, text) in creatures {
         s.add_creature_from_oracle(*seat, name, 4, 4, text);
@@ -992,17 +991,20 @@ fn ai_raises_for_a_draw_that_wins_the_game() {
     // P1 wins by drawing, before its life total matters. So would P0, but nobody can top
     // the highest bid there is.
     let maniacs = [P1, P0].map(|seat| (seat, "Laboratory Maniac", MANIAC));
-    for (creatures, cards, life, raise) in [
-        (&maniacs[..1], 8, 20, 2),
-        (&maniacs[..1], 8, 2, u32::MAX),
-        (&maniacs[..], 0, 2, u32::MAX),
+    for (creatures, cards, life) in [
+        (&maniacs[..1], 8, [20, 20]),
+        (&maniacs[..1], 8, [20, 2]),
+        (&maniacs[..], 0, [20, 2]),
+        (&maniacs[..], 0, [2, 20]),
     ] {
-        let mut r = opened_reward(creatures, [cards, 0], [20, life]);
-        assert_eq!(ai_bids(&r), [None, Some(raise)], "{creatures:?} {life}");
-        bid(&mut r, P1, Some(raise));
-        if raise == u32::MAX {
-            assert_eq!(ai_bids(&r), [None]);
-        }
+        let mut r = opened_reward(creatures, [cards, 0], life);
+        assert_eq!(
+            ai_bids(&r),
+            [None, Some(u32::MAX)],
+            "{creatures:?} {life:?}"
+        );
+        bid(&mut r, P1, Some(u32::MAX));
+        assert_eq!(ai_bids(&r), [None]);
         bid(&mut r, P0, None);
         assert!(won_by(&r, P1));
     }
@@ -1017,6 +1019,23 @@ fn ai_raises_for_a_draw_that_wins_the_game() {
     assert_eq!(ai_bids(&r), [None, Some(8)]);
     bid(&mut r, P1, None);
     assert!(won_by(&r, P0));
+}
+
+#[test]
+fn ai_wins_the_game_rather_than_let_one_opponent_lose() {
+    // P0's bid would cost it its last life, but P1 would still be in the game.
+    let maniac = [(P2, "Laboratory Maniac", MANIAC)];
+    let mut r = opened_reward(&maniac, [8, 8, 0], [1, 20, 20]);
+    bid(&mut r, P1, None);
+    let mut declined = GameRunner::from_state(r.state().clone());
+    assert_eq!(ai_bids(&r), [None, Some(u32::MAX)]);
+    bid(&mut declined, P2, None);
+    assert!(declined.state().players[0].is_eliminated);
+    assert!(!won_by(&declined, P2));
+    bid(&mut r, P2, Some(u32::MAX));
+    bid(&mut r, P0, None);
+    bid(&mut r, P1, None);
+    assert!(won_by(&r, P2));
 }
 
 #[test]

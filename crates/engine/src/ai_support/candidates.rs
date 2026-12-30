@@ -4904,11 +4904,12 @@ fn candidate(
 }
 
 /// How a side comes out of an auction, from worst to best: a player of its own loses the
-/// game, it has something worth this much life, or only an opponent loses.
+/// game, it has something worth this much life, only an opponent loses, or it wins the game.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum AuctionResult {
     Loss,
     Worth(u32),
+    OpponentOut,
     Win,
 }
 
@@ -4980,18 +4981,18 @@ fn auction_cap(
         let Some(mut after) = preview_winning_bid(state, bid) else {
             return AuctionResult::Worth(0);
         };
-        // CR 104.2b: an effect can win the game at once.
+        let worth = worth(&after);
+        // CR 704.3: state-based actions wait for a resolution that stopped at a choice.
+        if matches!(after.waiting_for, WaitingFor::Priority { .. }) {
+            sba::check_state_based_actions(&mut after, &mut Vec::new());
+        }
+        // CR 104.2: an effect can win the game at once, or the last opponent can lose.
         if let WaitingFor::GameOver { winner } = after.waiting_for {
             return match winner {
                 Some(winner) if ours(winner) => AuctionResult::Win,
                 Some(_) => AuctionResult::Loss,
                 None => AuctionResult::Worth(0),
             };
-        }
-        let worth = worth(&after);
-        // CR 704.3: state-based actions wait for a resolution that stopped at a choice.
-        if matches!(after.waiting_for, WaitingFor::Priority { .. }) {
-            sba::check_state_based_actions(&mut after, &mut Vec::new());
         }
         let any_lost = |seats: &[PlayerId]| {
             seats.iter().any(|seat| !is_alive(&after, *seat))
@@ -5000,7 +5001,7 @@ fn auction_cap(
         if any_lost(&our_seats) {
             AuctionResult::Loss
         } else if any_lost(&their_seats) {
-            AuctionResult::Win
+            AuctionResult::OpponentOut
         } else {
             AuctionResult::Worth(worth)
         }
@@ -5015,17 +5016,18 @@ fn auction_cap(
     let life = team_life_total(state, player);
     let affordable = |worth: u32| worth.min(life.saturating_sub(1).max(0) as u32);
     let declining = high.map_or_else(|| AuctionResult::Worth(worth(state)), result);
+    // Nobody can top this bid.
+    let highest = raise(u32::MAX);
     let most = match (raise(next_bid), declining) {
         (winning, declining) if winning <= declining => return 0,
+        // The game ends before the bidder's life total matters.
+        _ if highest == AuctionResult::Win => return u32::MAX,
         (AuctionResult::Worth(won), AuctionResult::Worth(left)) => affordable(won - left),
-        // Somebody loses the game over this bid: any raise is worth it. When the bidder
-        // can do without the life, it takes a bid nobody can top: two such players would
-        // go on raising by one.
-        _ if i64::from(next_bid) >= i64::from(life) && raise(u32::MAX) > declining => {
-            return u32::MAX;
-        }
+        // Somebody loses the game over this bid: any raise is worth it. Two players who can
+        // both do without the life would go on raising by one.
+        _ if i64::from(next_bid) >= i64::from(life) && highest > declining => return u32::MAX,
         (AuctionResult::Worth(won), _) => affordable(won).max(next_bid),
-        (AuctionResult::Loss | AuctionResult::Win, _) => next_bid,
+        _ => next_bid,
     };
     // A replacement can make the bidder lose more life than the bid (CR 614.6).
     (next_bid..=most)
