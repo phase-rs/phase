@@ -2060,6 +2060,10 @@ fn a_restored_object_vote_withdraws_what_a_departed_player_owned() {
     let (mut runner, spell, birds, elves) = councils_judgment_board();
     runner.cast(spell).resolve();
     vote_for(&mut runner, P0, elves, &mut Vec::new());
+    let [mut damaged, _, _] = saves(&runner);
+    damaged["state"]["waiting_for"]["data"]["candidate_objects"] = serde_json::json!([]);
+    let error = restore(&damaged).expect_err("no candidate is left to exile");
+    assert!(error.contains("open vote cannot be restored"), "{error}");
     for save in saves(&runner) {
         let mut restored = GameRunner::from_state(restore(&save).expect("a current save restores"));
         let mut log = Vec::new();

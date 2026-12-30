@@ -31261,6 +31261,10 @@ impl VoteRoundState {
     fn is_well_formed(&self) -> bool {
         let choices = self.options.len();
         let candidates = vote_candidate_count(&self.candidate_objects, &self.candidate_players);
+        let has_candidates = self.player_filter.is_some()
+            || self.candidate_filter.is_some()
+            || self.outcome_template.is_some();
+        let candidates_match = candidates == if has_candidates { choices } else { 0 };
         // A vote for a player has no outcome per choice, and a winning object uses
         // the template instead.
         let outcomes_match = self.player_filter.is_some()
@@ -31271,7 +31275,7 @@ impl VoteRoundState {
             || self.per_choice_effect.len() == choices;
         self.option_labels.len() == choices
             && self.tallies.len() == choices
-            && (candidates == 0 || candidates == choices)
+            && candidates_match
             && outcomes_match
             && self
                 .ballots
