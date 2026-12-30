@@ -46531,8 +46531,16 @@ fn reduce_ability_cost_non_target_gates_admit(
     }
     // CR 605.1a: a mana ability bypasses a "unless they're mana abilities"
     // adjustment (Suppression Field's tax, Zirda's discount).
-    if exemption == ActivationExemption::ManaAbilities && view.is_mana {
-        return false;
+    match exemption {
+        ActivationExemption::None => {}
+        ActivationExemption::ManaAbilities => {
+            if view.is_mana {
+                return false;
+            }
+        }
+        // CR 107.5: "with {T} in their costs" is printed only on prohibitions. No
+        // cost adjustment carries it, so one that did applies to nothing.
+        ActivationExemption::NonTapAbilities => return false,
     }
     // CR 602.2: an activator-scoped static ("abilities you activate" — Zirda, the
     // Dawnwaker; Fluctuator) keys off WHO is activating the ability, evaluated
