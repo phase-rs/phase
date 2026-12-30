@@ -2,26 +2,6 @@
 //! Brood, Herald of Amity, Kami of False Hope, Moment's Peace, Zur the
 //! Enchanter, Silver Shroud Costume and Naktamun Lorespinner.
 //!
-//! Examined, still listed:
-//! - Arwen, Weaver of Hope: under One with the Stars she is no creature and has
-//!   no toughness (CR 208.3), so a creature entering then gets no counters
-//!   (CR 107.2). It gets one.
-//! - Gimli's Reckless Might: "creature you don't control" is read as an
-//!   opponent's creature, so a teammate's isn't offered (CR 102.3, #12141).
-//! - Gorma, the Gullet: with Life and Limb out, a Forest enters as a creature
-//!   (CR 614.12) and should get a counter for each of your creatures that died
-//!   this turn. It gets none.
-//! - Inscription of Abundance: kicked, "any number" of modes includes zero
-//!   (CR 107.1c), which is refused. Its fight has Gimli's gap too.
-//! - Liliana's Triumph: the opponents choose their discards in turn and discard
-//!   together (CR 101.4). The first card is discarded before the next opponent
-//!   chooses.
-//! - Quintorius, Loremaster: an adventurer card he exiled can't be cast as its
-//!   Adventure (CR 716.3).
-//! - Whip of Erebos: its ruling says "exile it instead" still applies once the
-//!   returned creature loses all abilities. Humble ends it, so the creature goes
-//!   to the graveyard when it dies.
-//!
 //! Every card is the printed card from the shared fixture. Setup supplies
 //! zones, library order and mana, including mana after a step has emptied the
 //! pools; play uses GameRunner actions.
