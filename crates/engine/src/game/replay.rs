@@ -33,7 +33,7 @@ use crate::types::events::{
 use crate::types::game_state::{
     ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
     PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StoredFaceCleanupRules,
-    WaitingFor,
+    VoteRoundState, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
@@ -464,7 +464,13 @@ impl ReplayPlayer {
                 .filter(|_| divides_among_cast_targets(&state))
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
-            let exact_choice_before = concedes_at_an_exact_card_choice(&state, &recorded.action);
+            let changed_departure = if concedes_at_an_exact_card_choice(&state, &recorded.action) {
+                Some("a player left while choosing cards to move, and the resolution now goes on (CR 800.4a)")
+            } else if concedes_with_a_stolen_vote_spell(&state, &recorded.action) {
+                Some("a player left during the vote of a spell they had taken, and its remaining instructions now follow its controller (CR 109.5)")
+            } else {
+                None
+            };
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
@@ -507,9 +513,9 @@ impl ReplayPlayer {
                 &state,
                 recorded.seq,
             )?;
-            reject_pre_departed_exact_choice(
+            reject_changed_departure(
                 self.log.format_version,
-                exact_choice_before,
+                changed_departure,
                 &state,
                 recorded.seq,
             )?;
@@ -748,28 +754,53 @@ fn concedes_at_an_exact_card_choice(state: &GameState, action: &GameAction) -> b
             .all(|card| leaving.contains(&card.owner))
 }
 
-/// CR 800.4a + CR 117.2e: formats before `PLAYER_VOTE_FORMAT_VERSION` gave a player priority
-/// after such a concession. The current engine goes on with the instruction, so the concession
-/// is refused unless it ends the game.
-fn reject_pre_departed_exact_choice(
+/// CR 800.4a: whether `action` is the concession of a player who had taken the spell whose
+/// vote is open (Commandeer) and to whom its remaining instructions are bound. Its control goes
+/// back to a player who is still in the game.
+fn concedes_with_a_stolen_vote_spell(state: &GameState, action: &GameAction) -> bool {
+    let GameAction::Concede { player_id } = action else {
+        return false;
+    };
+    let Some(round) = VoteRoundState::from_waiting_for(state.waiting_for.clone()) else {
+        return false;
+    };
+    let leaving: HashSet<PlayerId> = living_loss_departure_seats(state, *player_id).collect();
+    leaving.contains(&round.controller)
+        && state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+            entry.source_id == round.source_id && !leaving.contains(&entry.controller)
+        })
+        && state
+            .active_ability_continuation_frame()
+            .is_some_and(|frame| {
+                let chain = &frame.pending.chain;
+                chain.source_id == round.source_id && chain.controller == round.controller
+            })
+}
+
+/// Refuses a concession that formats before `PLAYER_VOTE_FORMAT_VERSION` resolved differently,
+/// for the `changed` reason, unless it ends the game. They gave a player priority after a
+/// concession at an exact card choice (CR 117.2e), and left the remaining instructions of a
+/// vote with the player who had left (CR 109.5).
+fn reject_changed_departure(
     version: Option<u32>,
-    exact_choice_before: bool,
+    changed: Option<&str>,
     after: &GameState,
     index: u32,
 ) -> Result<(), ReplayError> {
-    if version.is_some_and(|version| version < PLAYER_VOTE_FORMAT_VERSION)
-        && exact_choice_before
-        && after.game_end.is_none()
-    {
-        return Err(ReplayError::Desync {
-            index,
-            message: format!(
-                "recording predates replay format version {PLAYER_VOTE_FORMAT_VERSION}: a player \
-                 left while choosing cards to move, and the resolution now goes on (CR 800.4a)"
-            ),
-        });
+    match changed {
+        Some(changed)
+            if version.is_some_and(|version| version < PLAYER_VOTE_FORMAT_VERSION)
+                && after.game_end.is_none() =>
+        {
+            Err(ReplayError::Desync {
+                index,
+                message: format!(
+                    "recording predates replay format version {PLAYER_VOTE_FORMAT_VERSION}: {changed}"
+                ),
+            })
+        }
+        Some(_) | None => Ok(()),
     }
-    Ok(())
 }
 
 /// CR 707.12: a recording made before `EXILE_CARD_COPY_FORMAT_VERSION` put the copy of an
@@ -4941,11 +4972,11 @@ mod tests {
         }
     }
 
+    const LEYLINE: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
     const TRUTH: &str = "Secret council — Each player secretly votes for truth or consequences, then those votes are revealed. You draw cards equal to the number of truth votes. Then choose an opponent at random. Truth or Consequences deals 3 damage to that player for each consequences vote.";
 
     #[test]
     fn legacy_secret_vote_replays_only_when_the_first_voter_is_unchanged() {
-        const LEYLINE: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
         for caster in [PlayerId(0), PlayerId(1)] {
             let mut scenario = GameScenario::new();
             scenario.at_phase(Phase::PreCombatMain);
@@ -5066,6 +5097,59 @@ mod tests {
             assert_eq!(current.unwrap(), live);
             let older = replay_at(&before, &log, PLAYER_VOTE_FORMAT_VERSION - 1);
             assert_eq!(older.is_err(), refused, "{turn_direction:?}");
+        }
+    }
+
+    /// P0 takes P2's Truth or Consequences with Commandeer, votes, and leaves: P2 now draws for
+    /// the votes. P1 leaving changes nothing.
+    #[test]
+    fn a_concession_with_a_stolen_vote_spell_is_refused_in_an_older_recording() {
+        const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)";
+        let (thief, bystander, caster) = (PlayerId(0), PlayerId(1), PlayerId(2));
+        let mut scenario = GameScenario::new_n_player(3, 5);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_enchantment_from_oracle(caster, "Leyline of Anticipation", LEYLINE);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(caster, "Truth or Consequences", false, TRUTH)
+            .id();
+        let commandeer = scenario
+            .add_spell_to_hand_from_oracle(thief, "Commandeer", true, COMMANDEER)
+            .id();
+        let mut runner = scenario.build();
+        while runner.state().waiting_for != (WaitingFor::Priority { player: caster }) {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        runner.cast(spell).commit();
+        while runner.state().waiting_for != (WaitingFor::Priority { player: thief }) {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        runner.cast(commandeer).target_object(spell).commit();
+        while !matches!(runner.state().waiting_for, WaitingFor::VoteChoice { .. }) {
+            let action = match runner.state().waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                _ => GameAction::DecideOptionalEffect { accept: false },
+            };
+            runner.act(action).unwrap();
+        }
+        let choice = "truth".to_string();
+        runner.act(GameAction::ChooseOption { choice }).unwrap();
+        let bound_to = |state: &GameState| {
+            let frame = state.active_ability_continuation_frame().unwrap();
+            frame.pending.chain.controller
+        };
+        assert_eq!(bound_to(runner.state()), thief);
+        for (leaves, now) in [(thief, caster), (bystander, thief)] {
+            let concession = GameAction::Concede { player_id: leaves };
+            let (live, log) = record_steps(runner.state(), &[(leaves, concession)]);
+            assert_eq!(bound_to(&live), now);
+            let replayed = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION);
+            assert_eq!(replayed.unwrap(), live);
+            let older = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION - 1);
+            if leaves == thief {
+                assert!(matches!(older, Err(ReplayError::Desync { index: 0, .. })));
+            } else {
+                assert_eq!(older.unwrap(), live);
+            }
         }
     }
 
