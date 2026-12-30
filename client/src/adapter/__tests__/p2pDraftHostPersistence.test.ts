@@ -5732,6 +5732,543 @@ describe("P2PDraftHost persistence disposal", () => {
       await pod.host.dispose();
     });
 
+    describe("a reconnect completes once", () => {
+      type ReconnectInternals = OwedInternals & {
+        disconnectedSeats: Map<number, { deadlineAt: number }>;
+        expiredDisconnectedSeats: Set<number>;
+      };
+      const seatRecords = (pod: ReturnType<typeof owedPod>) => pod.priv as ReconnectInternals;
+      const graceOf = (pod: ReturnType<typeof owedPod>) => seatRecords(pod).disconnectedSeats.get(1);
+      const guest = (pod: ReturnType<typeof owedPod>, seat: number) => pod.sessions.get(seat)!;
+      /** Reconnects a seat inside the host's mutation queue. */
+      const reconnectSeat = (pod: ReturnType<typeof owedPod>, session: OwedSession, seat = 1) =>
+        inQueue(pod as never, () => internals(pod).handleReconnect(session, `t${seat}`));
+      const flushMicrotasks = async () => {
+        for (let i = 0; i < 12; i++) await vi.advanceTimersByTimeAsync(0);
+      };
+      const reachDeadline = async (pod: ReturnType<typeof owedPod>) => {
+        await vi.advanceTimersByTimeAsync(graceOf(pod)!.deadlineAt - Date.now() - 10);
+      };
+      /** A pod whose named seats have dropped and been announced. */
+      async function awayPod(options: Parameters<typeof owedPod>[0] = {}, away: number[] = [1]) {
+        vi.useFakeTimers();
+        const pod = owedPod(options);
+        for (const seat of away) pod.priv.handleGuestDisconnect(seat);
+        await settle(pod.priv);
+        // Reach guard: each outage was announced once, before any reconnect.
+        expect(eventCount(pod.events, "seatDisconnected")).toBe(away.length);
+        for (const session of pod.sessions.values()) session.sent.length = 0;
+        return pod;
+      }
+      const matchPod = (podSize = 4, away: number[] = [1]) =>
+        awayPod({ podSize, adapter: roundFlowEngine(podSize, { status: "MatchInProgress" }) }, away);
+      /** A session whose end runs the host's own disconnect, as the host room wires it. */
+      function closableSession(pod: ReturnType<typeof owedPod>) {
+        const session = fakeSession();
+        let watcher: () => void = () => {};
+        session.onDisconnect.mockImplementation((callback: () => void) => {
+          watcher = callback;
+          return vi.fn();
+        });
+        const end = () => {
+          watcher();
+          pod.priv.handleGuestDisconnect(1);
+        };
+        return { session, end };
+      }
+
+      it("still announces an owed disconnect after a reconnect whose second save fails", async () => {
+        vi.useFakeTimers();
+        const pod = await retainedDisconnectPod();
+        // The flush and the tentative save land; the save before the acknowledgement does not.
+        saveDraftHostSession
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("handoff save failed"));
+        const returning = fakeSession();
+        await reconnectSeat(pod, returning);
+        await settle(pod.priv);
+        expect(returning.close).toHaveBeenCalledWith("Reconnect failed");
+        expect(countOf(returning, "draft_reconnect_ack")).toBe(0);
+        expect(eventCount(pod.events, "seatDisconnected")).toBe(1);
+        expect(countOf(guest(pod, 2), "draft_paused")).toBe(1);
+        expect(pod.priv.paused).toBe(true);
+        await pod.host.dispose();
+      });
+
+      it("expires a seat whose deadline passes while its failed reconnect is compensated", async () => {
+        const pod = await awayPod();
+        await reachDeadline(pod);
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        pod.priv.adapter.setSeatConnected!.mockImplementation(async (_seat: number, connected: boolean) => {
+          if (!connected) await held;
+          return simpleDraftingView();
+        });
+        saveDraftHostSession
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("handoff save failed"));
+        const running = reconnectSeat(pod, fakeSession());
+        await flushMicrotasks();
+        // Reach guard: the compensation is running.
+        expect(pod.priv.adapter.setSeatConnected!.mock.calls.at(-1)).toEqual([1, false]);
+        await vi.advanceTimersByTimeAsync(50);
+        release();
+        await running;
+        await settle(pod.priv);
+        expect(eventCount(pod.events, "seatKicked")).toBe(1);
+        expect(seatRecords(pod).expiredDisconnectedSeats.has(1)).toBe(true);
+        await pod.host.dispose();
+      });
+
+      it("releases a lobby seat whose deadline passes while its reconnect save fails", async () => {
+        vi.useFakeTimers();
+        const pod = owedPod();
+        pod.priv.draftStarted = false;
+        pod.priv.handleGuestDisconnect(1);
+        await settle(pod.priv);
+        await reachDeadline(pod);
+        let fail!: (error: Error) => void;
+        saveDraftHostSession
+          .mockResolvedValueOnce(undefined)
+          .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail = reject; }));
+        const running = reconnectSeat(pod, fakeSession());
+        await flushMicrotasks();
+        await vi.advanceTimersByTimeAsync(50);
+        fail(new Error("handoff save failed"));
+        await running;
+        await settle(pod.priv);
+        expect(pod.priv.seatTokens.has(1)).toBe(false);
+        expect(seatRecords(pod).expiredDisconnectedSeats.has(1)).toBe(false);
+        await pod.host.dispose();
+      });
+
+      it("admits a reconnect whose deadline passes while its last save runs, and never expires the seat", async () => {
+        const pod = await awayPod();
+        await reachDeadline(pod);
+        saveDraftHostSession.mockResolvedValueOnce(undefined);
+        const release = holdNextSave();
+        const returning = fakeSession();
+        const running = reconnectSeat(pod, returning);
+        await flushMicrotasks();
+        await vi.advanceTimersByTimeAsync(50);
+        // Reach guard: the deadline passed while the save was still open.
+        expect(countOf(returning, "draft_reconnect_ack")).toBe(0);
+        release();
+        await running;
+        await settle(pod.priv);
+        expect(countOf(returning, "draft_reconnect_ack")).toBe(1);
+        expect(eventCount(pod.events, "seatReconnected")).toBe(1);
+        expect(eventCount(pod.events, "seatKicked")).toBe(0);
+        expect(seatRecords(pod).expiredDisconnectedSeats.has(1)).toBe(false);
+        await pod.host.dispose();
+      });
+
+      it("admits a reconnect whose deadline passes while its view is read, and drops the expiry it queued", async () => {
+        const pod = await awayPod();
+        await reachDeadline(pod);
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        pod.priv.adapter.getViewForSeat!.mockImplementationOnce(async () => {
+          await held;
+          return simpleDraftingView();
+        });
+        const spied = pod.host as unknown as Record<string, (...args: never[]) => unknown>;
+        const queued = vi.spyOn(spied, "runDetachedMutation");
+        const expire = vi.spyOn(spied, "expireReconnectGrace");
+        const returning = fakeSession();
+        const running = reconnectSeat(pod, returning);
+        await flushMicrotasks();
+        await vi.advanceTimersByTimeAsync(50);
+        // Reach guard: the gate was open at the deadline, so the timer queued the expiry.
+        expect(queued.mock.calls.map(([label]) => label)).toEqual(["reconnect grace expiry"]);
+        expect(countOf(returning, "draft_reconnect_ack")).toBe(0);
+        release();
+        await running;
+        await settle(pod.priv);
+        expect(countOf(returning, "draft_reconnect_ack")).toBe(1);
+        expect(expire).not.toHaveBeenCalled();
+        expect(eventCount(pod.events, "seatKicked")).toBe(0);
+        expect(pod.priv.paused).toBe(false);
+        await pod.host.dispose();
+      });
+
+      it("announces nothing twice when the session ends before its acknowledgement", async () => {
+        const pod = await awayPod();
+        const deadlineAt = graceOf(pod)!.deadlineAt;
+        const { session, end } = closableSession(pod);
+        saveDraftHostSession.mockResolvedValueOnce(undefined);
+        const release = holdNextSave();
+        const running = reconnectSeat(pod, session);
+        await flushMicrotasks();
+        end();
+        release();
+        await running;
+        await settle(pod.priv);
+        expect(countOf(session, "draft_reconnect_ack")).toBe(0);
+        expect(eventCount(pod.events, "seatDisconnected")).toBe(1);
+        expect(graceOf(pod)?.deadlineAt).toBe(deadlineAt);
+        await pod.host.dispose();
+      });
+
+      it("keeps the outage of a session that ends while its acknowledgement is sent, and admits the next one once", async () => {
+        const pod = await awayPod();
+        const deadlineAt = graceOf(pod)!.deadlineAt;
+        const { session, end } = closableSession(pod);
+        session.send.mockImplementation(async (message: DraftP2PMessage) => {
+          session.sent.push(message);
+          if (message.type === "draft_reconnect_ack") end();
+        });
+        await reconnectSeat(pod, session);
+        await settle(pod.priv);
+        expect(countOf(session, "draft_reconnect_ack")).toBe(1);
+        expect(eventCount(pod.events, "seatDisconnected")).toBe(1);
+        expect(eventCount(pod.events, "seatReconnected")).toBe(0);
+        expect(graceOf(pod)?.deadlineAt).toBe(deadlineAt);
+        expect(pod.priv.guestSessions.has(1)).toBe(false);
+        expect(pod.priv.adapter.setSeatConnected!.mock.calls.at(-1)).toEqual([1, false]);
+
+        const next = fakeSession();
+        await reconnectSeat(pod, next);
+        await settle(pod.priv);
+        expect(countOf(next, "draft_reconnect_ack")).toBe(1);
+        expect(eventCount(pod.events, "seatReconnected")).toBe(1);
+        expect(countOf(guest(pod, 2), "draft_resumed")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("opens a new outage for a session that ends while its reconnect is published", async () => {
+        const pod = await awayPod();
+        const deadlineAt = graceOf(pod)!.deadlineAt;
+        const { session, end } = closableSession(pod);
+        session.send.mockImplementation(async (message: DraftP2PMessage) => {
+          session.sent.push(message);
+          if (message.type === "draft_state_update") end();
+        });
+        await reconnectSeat(pod, session);
+        await settle(pod.priv);
+        // Reach guard: the reconnect had committed when the session ended.
+        expect(eventCount(pod.events, "seatReconnected")).toBe(1);
+        expect(eventCount(pod.events, "seatDisconnected")).toBe(2);
+        expect(graceOf(pod)?.deadlineAt).toBe(deadlineAt);
+        expect(pod.priv.paused).toBe(true);
+        // The pod never resumed: the seat was gone again before its pause was reconciled.
+        expect(countOf(guest(pod, 2), "draft_resumed")).toBe(0);
+        expect(pod.priv.owed.size).toBe(0);
+        await pod.host.dispose();
+      });
+
+      it("refuses a reconnect whose match start cannot be saved, and completes the next one once", async () => {
+        const pod = await matchPod(6, [1, 3]);
+        const refused = fakeSession();
+        // The tentative and the handoff save land; the match start's does not.
+        saveDraftHostSession
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("launch save failed"));
+        await reconnectSeat(pod, refused);
+        await settle(pod.priv);
+        expect(refused.sent).toEqual([]);
+        expect(refused.close).toHaveBeenCalledWith("Reconnect failed");
+        // Reach guard: the save that failed was the match start's.
+        expect(pod.events).toContainEqual({ type: "error", message: "Failed to launch matches: launch save failed" });
+        for (const seat of [2, 4, 5]) {
+          expect(countOf(guest(pod, seat), "draft_lobby_update")).toBe(0);
+          expect(countOf(guest(pod, seat), "draft_paused")).toBe(0);
+        }
+        expect(eventCount(pod.events, "seatReconnected")).toBe(0);
+        expect(eventCount(pod.events, "seatDisconnected")).toBe(2);
+
+        const returning = fakeSession();
+        await reconnectSeat(pod, returning);
+        await settle(pod.priv);
+        expect(countOf(returning, "draft_reconnect_ack")).toBe(1);
+        expect(countOf(returning, "draft_match_start")).toBe(1);
+        // Seat 3 is still away: the returning seat is told the standing pause, and nobody else again.
+        expect(countOf(returning, "draft_paused")).toBe(1);
+        for (const seat of [2, 4, 5]) {
+          expect(countOf(guest(pod, seat), "draft_lobby_update")).toBe(1);
+          expect(countOf(guest(pod, seat), "draft_paused")).toBe(0);
+        }
+        expect(eventCount(pod.events, "seatReconnected")).toBe(1);
+        expect(eventCount(pod.events, "matchStart")).toBe(1);
+        expect(pod.priv.owed.size).toBe(0);
+        await pod.host.dispose();
+      });
+
+      it("sends nothing after a match start save finds the record owned by another host", async () => {
+        const pod = await matchPod(6, [1, 3]);
+        const returning = fakeSession();
+        const conflict = Object.assign(new Error("record taken"), { name: "DraftHostRecordConflictError" });
+        saveDraftHostSession
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(conflict);
+        await reconnectSeat(pod, returning);
+        await settle(pod.priv);
+        // Reach guard: the conflict blocked the host.
+        expect(pod.host.installationBlocked).toBe(true);
+        expect(returning.sent).toEqual([]);
+        expect(returning.close).toHaveBeenCalledWith("Reconnect failed");
+        for (const seat of [2, 4, 5]) expect(guest(pod, seat).sent).toEqual([]);
+        await pod.host.dispose();
+      });
+
+      it.each(["transient", "conflict"] as const)(
+        "holds back what a committed reconnect publishes while a save is open, and %s failure of that save",
+        async (failure) => {
+          const pod = await matchPod(6, [1, 3]);
+          const returning = fakeSession();
+          let fail!: (error: Error) => void;
+          let overlap: Promise<void> = Promise.resolve();
+          // The match start's save raises a persist outside the queue, whose own save stays open.
+          saveDraftHostSession
+            .mockResolvedValueOnce(undefined)
+            .mockResolvedValueOnce(undefined)
+            .mockImplementationOnce(() => {
+              overlap = pod.priv.persistSessionStrict();
+              overlap.catch(() => {});
+              return Promise.resolve();
+            })
+            .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail = reject; }));
+          await reconnectSeat(pod, returning);
+          // Reach guard: the reconnect committed while that save was open.
+          expect(countOf(returning, "draft_reconnect_ack")).toBe(1);
+          expect(graceOf(pod)).toBeUndefined();
+          const published = () => ({
+            returning: typesOf(returning).slice(1).sort(),
+            others: [2, 4, 5].map((seat) => typesOf(guest(pod, seat)).sort()),
+          });
+          const nothing = { returning: [], others: [[], [], []] };
+          expect(published()).toEqual(nothing);
+
+          fail(failure === "conflict"
+            ? Object.assign(new Error("record taken"), { name: "DraftHostRecordConflictError" })
+            : new Error("save failed"));
+          await overlap.catch(() => {});
+          await settle(pod.priv);
+          expect(published()).toEqual(nothing);
+
+          await vi.advanceTimersByTimeAsync(1_000);
+          await settle(pod.priv);
+          const healed = failure === "transient" ? 1 : 0;
+          for (const type of ["draft_lobby_update", "draft_match_start", "draft_paused"] as const) {
+            expect([type, countOf(returning, type)]).toEqual([type, healed]);
+          }
+          for (const seat of [1, 2, 4, 5]) {
+            const session = seat === 1 ? returning : guest(pod, seat);
+            expect(countOf(session, "draft_lobby_update")).toBe(healed);
+            // The heal pass publishes its own views too.
+            expect(countOf(session, "draft_state_update") > 0).toBe(failure === "transient");
+          }
+          expect(returning.close).not.toHaveBeenCalled();
+          await pod.host.dispose();
+        },
+      );
+
+      it("refuses a reconnect whose match start cannot be built, and delivers it once with the next one", async () => {
+        const pod = await matchPod();
+        pod.priv.adapter.boosterPackPoolForGame!.mockRejectedValueOnce(new Error("pool failed"));
+        const refused = fakeSession();
+        await reconnectSeat(pod, refused);
+        await settle(pod.priv);
+        expect(refused.sent).toEqual([]);
+        expect(refused.close).toHaveBeenCalledWith("Reconnect failed");
+        expect(pod.events).toContainEqual({ type: "error", message: "Failed to launch matches: pool failed" });
+
+        const returning = fakeSession();
+        await reconnectSeat(pod, returning);
+        await settle(pod.priv);
+        // Healthy host traffic afterwards repeats nothing.
+        await pod.priv.persistSessionStrict();
+        await settle(pod.priv);
+        expect(countOf(returning, "draft_reconnect_ack")).toBe(1);
+        expect(countOf(returning, "draft_match_start")).toBe(1);
+        expect(returning.close).not.toHaveBeenCalled();
+        expect(eventCount(pod.events, "seatReconnected")).toBe(1);
+        expect(eventCount(pod.events, "seatDisconnected")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("publishes nothing from a host retired while the acknowledgement is sent", async () => {
+        const pod = await awayPod({ podSize: 4 }, [1, 3]);
+        const returning = fakeSession();
+        returning.send.mockImplementation(async (message: DraftP2PMessage) => {
+          returning.sent.push(message);
+          if (message.type === "draft_reconnect_ack") pod.host.retireInstallation();
+        });
+        await reconnectSeat(pod, returning);
+        // Reach guard: the acknowledgement was sent, then the host was retired.
+        expect(pod.host.installationBlocked).toBe(true);
+        expect(returning.sent.map((message) => message.type)).toEqual(["draft_reconnect_ack"]);
+        expect(guest(pod, 2).sent).toEqual([]);
+        await pod.host.dispose();
+      });
+
+      it.each([
+        ["retireInstallation", "the match start's build"],
+        ["retireInstallation", "the match start's save"],
+        ["blockInstallation", "the match start's save"],
+        ["retireInstallation", "the workspace's save"],
+        ["retireInstallation", "a lobby's last save"],
+      ] as const)("refuses a reconnect when %s runs during %s", async (end, during) => {
+        const inMatch = during.startsWith("the match start");
+        const lobby = during === "a lobby's last save";
+        const pod = await (inMatch ? matchPod() : awayPod());
+        if (lobby) {
+          pod.priv.draftStarted = false;
+          internals(pod).procedure = draftProcedureFixture({ pod_size: 3, human_seats: 3 });
+        }
+        const ended = vi.fn(async () => pod.host[end]());
+        if (during === "the match start's build") {
+          pod.priv.adapter.boosterPackPoolForGame!.mockImplementationOnce(async () => {
+            await ended();
+            return null;
+          });
+        } else {
+          // The tentative save lands, and outside a lobby the handoff save does too.
+          saveDraftHostSession.mockResolvedValueOnce(undefined);
+          if (!lobby) saveDraftHostSession.mockResolvedValueOnce(undefined);
+          saveDraftHostSession.mockImplementationOnce(ended);
+        }
+        if (during === "the workspace's save") {
+          Reflect.get(pod.host, "perSeatWorkspaceSnapshots").set(1, { schemaVersion: 1 });
+        }
+        const returning = fakeSession();
+        await reconnectSeat(pod, returning);
+        // Reach guard: the host lost its installation during that await.
+        expect(ended).toHaveBeenCalledOnce();
+        expect(pod.host.installationBlocked).toBe(true);
+        expect(returning.sent).toEqual([]);
+        expect(returning.close).toHaveBeenCalledWith("Reconnect failed");
+        expect(guest(pod, 2).sent).toEqual([]);
+        await pod.host.dispose();
+      });
+
+      it("keeps an expired seat's outage when the engine rejects the expiry, and publishes it once", async () => {
+        const pod = await awayPod();
+        const outageDuringCall: boolean[] = [];
+        pod.priv.adapter.setSeatConnected!.mockImplementationOnce(async () => {
+          outageDuringCall.push(seatRecords(pod).expiredDisconnectedSeats.has(1));
+          throw new Error("engine rejected");
+        });
+        await reachDeadline(pod);
+        await vi.advanceTimersByTimeAsync(50);
+        await settle(pod.priv);
+        // Reach guard: the expiry was reported as failed, then told to the engine again.
+        expect(pod.events).toContainEqual({
+          type: "error", message: "reconnect grace expiry did not commit: engine rejected",
+        });
+        expect(outageDuringCall).toEqual([true]);
+        expect(eventCount(pod.events, "seatKicked")).toBe(1);
+        expect(seatRecords(pod).expiredDisconnectedSeats.has(1)).toBe(true);
+        expect(saveDraftHostSession.mock.calls.at(-1)![1]).toMatchObject({ expiredDisconnectedSeats: [1] });
+
+        // Another seat's drop and return leaves the pod paused for the expired one.
+        pod.priv.handleGuestDisconnect(2);
+        await settle(pod.priv);
+        await reconnectSeat(pod, fakeSession(), 2);
+        await settle(pod.priv);
+        // Reach guard: the other seat did return.
+        expect(eventCount(pod.events, "seatReconnected")).toBe(1);
+        expect(pod.priv.paused).toBe(true);
+        expect(eventCount(pod.events, "draftResumed")).toBe(0);
+        expect(eventCount(pod.events, "seatKicked")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it.each([
+        ["nothing else wrong", false],
+        ["a heal pass owed and every view read failing", true],
+      ] as const)("tries a permanently rejected expiry twice and then waits, with %s", async (_state, healOwed) => {
+        const pod = await awayPod();
+        const rejecting = (message: string) => async () => {
+          await new Promise<void>((resolve) => setTimeout(resolve, 1));
+          throw new Error(message);
+        };
+        if (healOwed) {
+          pod.priv.adapter.getViewForSeat!.mockImplementation(rejecting("view refused"));
+          saveDraftHostSession.mockRejectedValueOnce(new Error("save failed"));
+          await pod.priv.persistSessionStrict().catch(() => {});
+          await vi.advanceTimersByTimeAsync(2_000);
+          // Reach guard: the save healed, and the pass that follows it could not read a view.
+          expect(pod.events).toContainEqual({ type: "error", message: "heal continuation did not commit: view refused" });
+          expect(Reflect.get(pod.host, "healContinuation")).toBe("owed");
+        }
+        const tellEngine = pod.priv.adapter.setSeatConnected!;
+        tellEngine.mockClear();
+        tellEngine.mockImplementation(rejecting("engine rejected"));
+        await reachDeadline(pod);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(seatRecords(pod).expiredDisconnectedSeats.has(1)).toBe(true);
+        expect(tellEngine.mock.calls).toEqual([[1, false], [1, false]]);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(tellEngine).toHaveBeenCalledTimes(2);
+        expect(eventCount(pod.events, "seatKicked")).toBe(0);
+        expect(pod.priv.paused).toBe(true);
+
+        // Once the engine answers again, the next save publishes the expiry, once.
+        tellEngine.mockImplementation(async () => simpleDraftingView());
+        pod.priv.adapter.getViewForSeat!.mockImplementation(async () => simpleDraftingView());
+        await pod.priv.persistSessionStrict();
+        await settle(pod.priv);
+        expect(eventCount(pod.events, "seatKicked")).toBe(1);
+        expect(tellEngine).toHaveBeenCalledTimes(3);
+        await pod.host.dispose();
+      });
+
+      it.each([
+        ["another seat's refused reconnect", false],
+        ["another seat's drop during a mutation", true],
+      ] as const)("stops retrying a dead engine after %s, and publishes once it answers", async (_trigger, drops) => {
+        const pod = await awayPod();
+        const rejecting = (message: string) => async () => {
+          await new Promise<void>((resolve) => setTimeout(resolve, 1));
+          throw new Error(message);
+        };
+        const readView = pod.priv.adapter.getViewForSeat!;
+        const tellEngine = pod.priv.adapter.setSeatConnected!;
+        readView.mockImplementation(rejecting("view refused"));
+        saveDraftHostSession.mockRejectedValueOnce(new Error("save failed"));
+        await pod.priv.persistSessionStrict().catch(() => {});
+        await vi.advanceTimersByTimeAsync(2_000);
+        // Reach guard: the save healed, and the pass that follows it is still owed.
+        expect(Reflect.get(pod.host, "healContinuation")).toBe("owed");
+        tellEngine.mockImplementation(rejecting("engine rejected"));
+        await reachDeadline(pod);
+        await vi.advanceTimersByTimeAsync(100);
+        // Reach guard: the expiry was rejected and stays owed.
+        expect(pod.priv.owed.has("graceExpired:1")).toBe(true);
+
+        if (drops) {
+          const running = inQueue(pod as never, () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+          pod.priv.handleGuestDisconnect(2);
+          await vi.advanceTimersByTimeAsync(20);
+          await running;
+        } else {
+          const refused = fakeSession();
+          void reconnectSeat(pod, refused, 2);
+          await vi.advanceTimersByTimeAsync(20);
+          expect(countOf(refused, "draft_reconnect_rejected")).toBe(1);
+        }
+        await vi.advanceTimersByTimeAsync(100);
+        const calls = () => tellEngine.mock.calls.length + readView.mock.calls.length;
+        const settledAt = calls();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(calls()).toBe(settledAt);
+        expect(eventCount(pod.events, "seatKicked")).toBe(0);
+
+        tellEngine.mockImplementation(async () => simpleDraftingView());
+        readView.mockImplementation(async () => simpleDraftingView());
+        await pod.priv.persistSessionStrict();
+        await settle(pod.priv);
+        expect(eventCount(pod.events, "seatKicked")).toBe(1);
+        expect(eventCount(pod.events, "seatDisconnected")).toBe(drops ? 2 : 1);
+        expect(pod.priv.owed.size).toBe(0);
+        await pod.host.dispose();
+      });
+    });
+
     it("keeps an owed pause and lobby update across a compensated failed leave", async () => {
       vi.useFakeTimers();
       const pod = owedPod();

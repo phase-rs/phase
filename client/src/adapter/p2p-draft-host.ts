@@ -387,7 +387,7 @@ type OwedPublication =
   | { kind: "views"; epoch: number; recipients: Map<number, string | null> }
   | { kind: "lobby"; epoch: number }
   | { kind: "pause"; epoch: number }
-  | { kind: "graceExpired"; epoch: number; seat: number; token: string | null }
+  | { kind: "graceExpired"; epoch: number; seat: number; token: string | null; reduced: boolean }
   | {
       kind: "kick";
       epoch: number;
@@ -439,6 +439,7 @@ type SeatMessage = Extract<
       | "draft_bo3_game_start"
       | "draft_bo3_intergame_authorized"
       | "draft_bo3_score_update"
+      | "draft_paused"
       | "draft_error";
   }
 >;
@@ -519,6 +520,8 @@ function owedSeatMessageKey(msg: SeatMessage): string | null {
       return `matchStart:${msg.launch.matchId}`;
     case "draft_bo3_score_update":
       return `score:${msg.matchId}`;
+    case "draft_paused":
+      return "pause";
     case "draft_error":
     case "draft_commander_launch":
       return null;
@@ -1039,6 +1042,12 @@ export class P2PDraftHost {
   /** Durable state of the current host result until committed or rolled back. */
   private resultState: HostResultState = { kind: "clean", generation: 0 };
   private resultGeneration = 0;
+  /**
+   * The result generation at which a heal pass last failed. A flush that finds
+   * nothing newer to save does not ask for the pass again, so a failing pass and
+   * a failing drain cannot keep requesting each other.
+   */
+  private failedHealGeneration: number | null = null;
   private pendingPersistRequests = 0;
   private ownedReducerCount = 0;
   private pickTimerExpired = false;
@@ -2161,7 +2170,7 @@ export class P2PDraftHost {
     }
 
     const reconnectSeat = seat;
-    let reconnectDeadlineAt: number | null = null;
+    let view: DraftPlayerView;
     let live = true;
     const stopWatching = session.onDisconnect?.(() => { live = false; }) ?? (() => {});
     try {
@@ -2210,9 +2219,6 @@ export class P2PDraftHost {
           await this.rejectAndClose(session, "NoReconnectWindow", "Reconnect window expired", "Reconnect window expired");
           return;
         }
-        reconnectDeadlineAt = grace.deadlineAt;
-        this.owed.delete(`disconnect:${reconnectSeat}`);
-        this.clearReconnectGrace(reconnectSeat);
         this.guestSessions.set(reconnectSeat, session);
         session.onMessage((msg) => {
           this.handleGuestSessionMessage(reconnectSeat, msg, session);
@@ -2224,16 +2230,19 @@ export class P2PDraftHost {
         // can use only the remaining grace window.
         await this.persistSessionStrict();
 
-        const view = this.draftStarted
+        view = this.draftStarted
           ? await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(reconnectSeat))
           : this.admittedLobbyView();
-        // Fetching a view yields to the transport. A close or grace expiry that
-        // occurs meanwhile must not publish a recovered workspace or ack.
+        if (view.status === "MatchInProgress") await this.prepareMatchStartsForSeat(view, reconnectSeat);
+        // Fetching a view and building a match start yield to the transport. A
+        // close that occurs meanwhile must not publish a recovered workspace or ack.
         if (!live || this.guestSessions.get(reconnectSeat) !== session) {
           throw new Error("Reconnect session ended before acknowledgement");
         }
         const reconciliation = this.reconcileRetainedWorkspace(reconnectSeat, view);
         if (reconciliation.changed) await this.persistSessionStrict();
+        // A retired or blocked host resolves its saves without writing them.
+        this.assertActiveReadAccess(true);
         await session.send({
           type: "draft_reconnect_ack",
           draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
@@ -2243,8 +2252,14 @@ export class P2PDraftHost {
           workspaceState: reconciliation.workspaceState,
           ...this.ownerProjection(reconnectSeat),
         });
-        if (this.draftStarted) await this.broadcastViews();
-        if (view.status === "MatchInProgress") await this.dispatchMatchLaunchesForSeat(view, reconnectSeat);
+        if (!live || this.guestSessions.get(reconnectSeat) !== session) {
+          throw new Error("Reconnect session ended during acknowledgement");
+        }
+        // The saved, acknowledged seat is back: only now does its outage end.
+        // Every failure above leaves the grace record and an owed disconnect
+        // standing, so nothing has to be reinstalled after a compensation.
+        this.owed.delete(`disconnect:${reconnectSeat}`);
+        this.clearReconnectGrace(reconnectSeat);
       } catch (err) {
         console.error("[P2PDraftHost] reconnect view failed:", err);
         if (this.guestSessions.get(reconnectSeat) === session) {
@@ -2256,14 +2271,6 @@ export class P2PDraftHost {
             await this.awaitEngineMutation(() => this.adapter.setSeatConnected(reconnectSeat, false));
           } catch {
             compensated = false;
-          }
-        }
-        if (!this.disconnectedSeats.has(reconnectSeat) && reconnectDeadlineAt !== null) {
-          if (reconnectDeadlineAt > Date.now()) {
-            this.scheduleReconnectGrace(reconnectSeat, reconnectDeadlineAt);
-          } else {
-            this.reconnectDeadlines.delete(reconnectSeat);
-            this.expiredDisconnectedSeats.add(reconnectSeat);
           }
         }
         if (compensated) {
@@ -2283,18 +2290,29 @@ export class P2PDraftHost {
       stopWatching();
     }
 
-    for (const [otherSeat, otherSession] of this.guestSessions) {
-      if (otherSeat === reconnectSeat) continue;
-      otherSession.send({
-        type: "draft_lobby_update",
-        seats: this.buildSeatPublicViews(),
-        joined: this.occupiedSeatCount(),
-        total: this.podSize,
-      });
+    // The reconnect is committed. Nothing below undoes it, and each publication
+    // the gate holds back stays owed until the gate opens again.
+    this.emit({ type: "seatReconnected", seatIndex: reconnectSeat });
+    if (this.draftStarted) {
+      this.recordViews();
+      await this.deliverViews();
+    }
+    if (view.status === "MatchInProgress") this.sendPreparedMatchStarts(view, reconnectSeat);
+    if (this.canPublish()) {
+      for (const [otherSeat, otherSession] of this.guestSessions) {
+        if (otherSeat === reconnectSeat) continue;
+        otherSession.send({
+          type: "draft_lobby_update",
+          seats: this.buildSeatPublicViews(),
+          joined: this.occupiedSeatCount(),
+          total: this.podSize,
+        });
+      }
+    } else {
+      this.recordOwed({ kind: "lobby", epoch: this.engineEpoch });
     }
 
     if (!this.guestSessions.has(reconnectSeat)) return;
-    this.emit({ type: "seatReconnected", seatIndex: reconnectSeat });
 
     // Resume if no other seats disconnected
     const standingPause = this.publishedPause;
@@ -2303,7 +2321,7 @@ export class P2PDraftHost {
     // pause's current reason. A reconcile that republishes has already reached it.
     const currentPause = this.effectivePauseReason();
     if (standingPause !== null && this.publishedPause === standingPause && currentPause !== null) {
-      this.guestSessions.get(reconnectSeat)?.send({ type: "draft_paused", reason: currentPause });
+      this.sendToSeat(reconnectSeat, { type: "draft_paused", reason: currentPause });
     }
     this.requestOwedDrain();
   }
@@ -3944,6 +3962,7 @@ export class P2PDraftHost {
         await continuation.run(view);
       }
     } catch (error) {
+      this.failedHealGeneration = this.resultState.generation;
       if (started && !this.persistenceClosed && (this.lifecycle === "standalone" || this.lifecycle === "installed")) {
         discharge();
       }
@@ -4052,7 +4071,7 @@ export class P2PDraftHost {
     return "delivered";
   }
 
-  private deliverGraceExpired(entry: GraceExpiredEntry): OwedOutcome {
+  private async deliverGraceExpired(entry: GraceExpiredEntry): Promise<OwedOutcome> {
     if (
       !this.expiredDisconnectedSeats.has(entry.seat)
       || (this.seatTokens.get(entry.seat) ?? null) !== entry.token
@@ -4060,6 +4079,12 @@ export class P2PDraftHost {
       return "dropped";
     }
     if (!this.canPublish()) return "kept";
+    if (!entry.reduced) {
+      await this.awaitEngineMutation(() => this.adapter.setSeatConnected(entry.seat, false));
+      entry.reduced = true;
+      await this.persistSessionStrict();
+      if (!this.canPublish()) return "kept";
+    }
     this.owed.delete(owedKey(entry));
     this.emit({
       type: "seatKicked",
@@ -4157,6 +4182,10 @@ export class P2PDraftHost {
           command: { ...live, status: "Authorized" },
           acknowledgement: commandAcknowledgement(live),
         };
+      }
+      case "draft_paused": {
+        const reason = this.effectivePauseReason();
+        return reason === null ? null : { type: "draft_paused", reason };
       }
       case "draft_commander_launch":
       case "draft_error":
@@ -4444,14 +4473,20 @@ export class P2PDraftHost {
       this.emit({ type: "seatDisconnected", seatIndex: seat });
       return;
     }
-    await this.awaitEngineMutation(() => this.adapter.setSeatConnected(seat, false));
+    // The terminal outage stands before the engine is told, so a rejected call
+    // leaves a seat that still pauses the pod and an expiry that is still owed.
     this.expiredDisconnectedSeats.add(seat);
     // The clear comes first so it never removes the entry recorded here.
     this.clearOwedForSeat(seat, token);
-    const owed: GraceExpiredEntry = { kind: "graceExpired", epoch: this.engineEpoch, seat, token };
+    const owed: GraceExpiredEntry = { kind: "graceExpired", epoch: this.engineEpoch, seat, token, reduced: false };
     this.recordOwed(owed);
-    await this.persistSessionStrict();
-    this.deliverGraceExpired(owed);
+    try {
+      await this.deliverGraceExpired(owed);
+    } finally {
+      // Asked for once the queue is idle, so that the drain does not flush first
+      // and ask for itself again.
+      void this.mutationQueue.then(() => this.requestOwedDrain());
+    }
   }
 
   // ── Timer management ─────────────────────────────────────────────────
@@ -4484,11 +4519,11 @@ export class P2PDraftHost {
     }
   }
 
-  private resumeInstallationTimers(): void {
+  private resumeInstallationTimers(askHeal = true): void {
     if (!this.canArmTimers()) return;
     this.armUnscheduledReconnectGraces();
     this.requestOwedDrain();
-    this.requestHealContinuation();
+    if (askHeal) this.requestHealContinuation();
     if (this.timerContext && this.timerInterval === null) {
       const remaining = Math.max(0, this.timerEndAt - Date.now());
       switch (this.timerContext) {
@@ -5612,6 +5647,30 @@ export class P2PDraftHost {
     }
   }
 
+  /**
+   * Builds and saves a returning seat's match starts before it is acknowledged,
+   * so a failure refuses a reconnect the guest does not hold yet. The seat's
+   * outage still stands, which is what keeps the dispatch from sending it one.
+   */
+  private async prepareMatchStartsForSeat(view: DraftPlayerView, seat: number): Promise<void> {
+    try {
+      await this.dispatchMatchLaunchesForSeat(view, seat);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.emit({ type: "error", message: `Failed to launch matches: ${message}` });
+      throw err;
+    }
+  }
+
+  /** Sends a seat the saved match starts of its open pairings; one it cannot take yet stays owed. */
+  private sendPreparedMatchStarts(view: DraftPlayerView, seat: number): void {
+    for (const pairing of view.pairings) {
+      if (!isOpenPairing(view, pairing)) continue;
+      const launch = this.matchLaunches.get(pairing.match_id)?.get(seat);
+      if (launch) this.sendToSeat(seat, { type: "draft_match_start", launch });
+    }
+  }
+
   private isBotSeatFromView(view: DraftPlayerView, seat: number): boolean {
     return view.seats.find((s) => s.seat_index === seat)?.is_bot ?? this.isBotSeat(seat);
   }
@@ -6652,7 +6711,7 @@ export class P2PDraftHost {
       throw new Error(afterQueue.reason);
     }
     if (afterQueue.kind === "clean") {
-      this.resumeInstallationTimers();
+      this.resumeInstallationTimers(this.failedHealGeneration !== afterQueue.generation);
       return;
     }
     await this.enqueuePersistSession(undefined, false, true);

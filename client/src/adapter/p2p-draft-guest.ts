@@ -175,6 +175,8 @@ function reconnectFailureForRejection(
 
 interface DraftHandshake {
   session: DraftPeerSession;
+  /** The admission this session's first contact asked for. */
+  admission: RecoveryAdmission;
   route: GuestRecoveryRoute;
   resolve: () => void;
   reject: (reason: Error) => void;
@@ -368,6 +370,7 @@ export class P2PDraftGuest {
       signal?.addEventListener("abort", onAbort, { once: true });
       this.handshake = {
         session,
+        admission: reconnect ? "reconnect" : "welcome",
         route,
         resolve,
         reject,
@@ -395,6 +398,15 @@ export class P2PDraftGuest {
       draftToken: this.draftToken,
       draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
     });
+  }
+
+  /**
+   * Whether an acknowledgement answers the first contact this session still
+   * waits on. A repeated one, or one of the kind it did not ask for, changes
+   * nothing.
+   */
+  private answersFirstContact(session: DraftPeerSession, admission: RecoveryAdmission): boolean {
+    return this.handshake?.session === session && this.handshake.admission === admission;
   }
 
   private resolveHandshake(session: DraftPeerSession): void {
@@ -799,7 +811,9 @@ export class P2PDraftGuest {
 
     switch (msg.type) {
       case "draft_welcome": {
+        // Classified first, so a refused view reaches its typed refusal whatever it answers.
         if (this.rejectIncompatibleView(msg.view, session)) break;
+        if (!this.answersFirstContact(session, "welcome")) break;
         this.seatIndex = msg.seatIndex;
         this.draftToken = msg.draftToken;
         this.draftCode = msg.draftCode;
@@ -834,6 +848,7 @@ export class P2PDraftGuest {
 
       case "draft_reconnect_ack": {
         if (this.rejectIncompatibleView(msg.view, session)) break;
+        if (!this.answersFirstContact(session, "reconnect")) break;
         this.seatIndex = msg.seatIndex;
         this.draftCode = msg.draftCode;
         this.currentView = msg.view;

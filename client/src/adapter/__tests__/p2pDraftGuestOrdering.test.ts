@@ -1618,6 +1618,90 @@ describe("P2P draft guest receive ordering", () => {
     (carrier) => expectFifoViewRefused(carrier, fifoPlayerView("review_view")),
   );
 
+  describe("an acknowledgement answers the first contact that asked for it", () => {
+    const CONNECTIONS = {
+      new: { kind: "new", roomCode: "ABCDE", displayName: "Alice" },
+      reconnect: { kind: "reconnect", roomCode: "ABCDE", displayName: "Alice", draftToken: "guest-token" },
+    } as const satisfies Record<string, DraftGuestConnection>;
+    const KINDS = ["new", "reconnect"] as const;
+    const MISMATCHES = [["new", "reconnect"], ["reconnect", "new"]] as const;
+
+    it.each(KINDS)("admits a %s acknowledgement once", async (kind) => {
+      const decode = vi.spyOn(protocol, "decodeDraftWireMessage");
+      const { guest, conn, events } = createGuest(CONNECTIONS[kind]);
+      const initialized = guest.initialize(undefined, 1);
+      await conn.receiveRaw(rawMessage(firstContact(kind, view(1))));
+      await initialized;
+      const admitted = [...events];
+      const decodes = decode.mock.calls.length;
+
+      const repeat: Record<string, unknown> = { ...firstContact(kind, view(2)), workspaceState: workspace };
+      await conn.receiveRaw(rawMessage(repeat));
+
+      // Reach: the repeat reached the production decoder.
+      expect(decode.mock.calls.length).toBe(decodes + 1);
+      expect(events).toEqual(admitted);
+      expect(persistence.saveDraftGuestSession).toHaveBeenCalledOnce();
+      expect(guest.view).toEqual(view(1));
+      // The session stays current: a later view is still installed.
+      await conn.receiveRaw(rawMessage({ type: "draft_state_update", view: view(3) }));
+      expect(guest.view).toEqual(view(3));
+    });
+
+    it("admits one of two reconnect acknowledgements sent back to back", async () => {
+      const { guest, conn, events } = createGuest(CONNECTIONS.reconnect);
+      const initialized = guest.initialize(undefined, 1);
+      const first = conn.receiveRaw(rawMessage(firstContact("reconnect", view(1))));
+      const repeat = conn.receiveRaw(rawMessage(firstContact("reconnect", view(2))));
+      await Promise.all([initialized, first, repeat]);
+      expect(events.filter((event) => event.type === "reconnected")).toHaveLength(1);
+      expect(guest.view).toEqual(view(1));
+    });
+
+    it.each(MISMATCHES)("leaves a %s first contact waiting when a %s acknowledgement arrives", async (sent, answered) => {
+      const { guest, conn, events } = createGuest(CONNECTIONS[sent]);
+      const initialized = guest.initialize(undefined, 1);
+      await conn.receiveRaw(rawMessage(firstContact(answered, view(1))));
+      expect(events).toEqual([]);
+      expect(guest.view).toBeNull();
+      expect(persistence.saveDraftGuestSession).not.toHaveBeenCalled();
+
+      await conn.receiveRaw(rawMessage(firstContact(sent, view(2))));
+      await initialized;
+      expect(guest.view).toEqual(view(2));
+    });
+
+    it.each(KINDS)("refuses a repeated %s acknowledgement whose view is incompatible", async (kind) => {
+      const { guest, conn, events } = createGuest(CONNECTIONS[kind]);
+      const initialized = guest.initialize(undefined, 1);
+      await conn.receiveRaw(rawMessage(firstContact(kind, view(1))));
+      await initialized;
+      events.length = 0;
+
+      await conn.receiveRaw(rawMessage(firstContact(kind, withIncompatibleShape(view(2), "fifoFlow"))));
+
+      expect(events).toEqual([
+        {
+          type: "reconnectFailed",
+          failure: { kind: "incompatible", message: INCOMPATIBLE_SHAPE_MESSAGES.fifoFlow, code: INCOMPATIBLE_SHAPE_CODES.fifoFlow },
+        },
+        { type: "error", message: INCOMPATIBLE_SHAPE_MESSAGES.fifoFlow },
+      ]);
+      expect(guest.view).toEqual(view(1));
+    });
+
+    it.each(MISMATCHES)("refuses a %s first contact answered by an incompatible %s carrier", async (sent, answered) => {
+      const { guest, conn, events } = createGuest(CONNECTIONS[sent]);
+      const initialized = guest.initialize(undefined, 1);
+      // The refusal rejects this; the rejection is asserted below.
+      initialized.catch(() => {});
+      await conn.receiveRaw(rawMessage(firstContact(answered, withIncompatibleShape(view(2), "fifoFlow"))));
+      expect(events.map((event) => event.type)).toEqual(["reconnectFailed", "error"]);
+      await expect(initialized).rejects.toBeInstanceOf(Draft27IncompatibilityError);
+      expect(guest.view).toBeNull();
+    });
+  });
+
   // An older draft protocol, from before the FIFO message families.
   const DRAFT_PROTOCOL_BEFORE_MESSAGE_FAMILIES = 36;
 
