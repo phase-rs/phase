@@ -1,7 +1,7 @@
 use crate::game::effects::life;
 use crate::game::replacement::{replacement_choice_waiting_for, ReplacementResult};
-use crate::game::turns::{self, EmptyManaPoolApplyOutcome};
-use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
+use crate::game::turns;
+use crate::types::ability::{Effect, EffectError, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 use crate::types::proposed_event::ManaLossCause;
@@ -9,6 +9,9 @@ use crate::types::proposed_event::ManaLossCause;
 /// CR 106.4 + CR 608.2c: `target` loses all unspent mana. The loss is the same
 /// proposed event a step end uses, so statics that replace the loss (Horizon
 /// Stone) or attach life loss to it (Yurlok of Scorch Thrash) apply to it.
+///
+/// No `EffectResolved` row: `ManaPoolEmptied` already reports each mana lost, and the
+/// loss can finish after this resolver has returned.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -29,28 +32,17 @@ pub fn resolve(
     };
 
     match turns::propose_unspent_mana_loss(state, player, ManaLossCause::Effect, events) {
+        // Attached life loss (Yurlok) may pause here; its resume finishes this instruction.
         ReplacementResult::Execute(event) => {
-            // The attached life loss paused; its resume finishes this instruction.
-            if turns::apply_empty_mana_pool_event(state, event, events)
-                == EmptyManaPoolApplyOutcome::Deferred
-            {
-                return Ok(());
-            }
+            turns::apply_empty_mana_pool_event(state, event, events);
         }
         // CR 616.1: the player losing the mana picks which replacement applies.
         // The `EmptyManaPool` resume arm in `engine_replacement` applies the event.
         ReplacementResult::NeedsChoice(chooser) => {
             state.set_waiting_for(replacement_choice_waiting_for(chooser, state));
-            return Ok(());
         }
         ReplacementResult::Prevented => state.pending_step_end_mana_handlers.clear(),
     }
-
-    events.push(GameEvent::EffectResolved {
-        kind: EffectKind::LoseUnspentMana,
-        source_id: ability.source_id,
-        subject: None,
-    });
 
     Ok(())
 }

@@ -1149,6 +1149,11 @@ pub struct ParseContext {
     /// again before every chunk, so a value left by the last chunk is never read;
     /// never serialized.
     pub clause_subject_chooser: Option<ClauseChooser>,
+    /// CR 608.2c: the printed subject of the predicate being lowered, for a conjunct that
+    /// elides it ("they tap all lands ... and lose all unspent mana"). Set only by the
+    /// subject-predicate lowering, for the length of that predicate, and inherited by the
+    /// compound continuations the predicate splits into; never serialized.
+    pub clause_subject: Option<TargetFilter>,
     /// CR 608.2c + CR 608.2h: Transient repeat count for an instruction whose
     /// effect has no count field. Includes Investigate's "for each ... this
     /// way" suffix and CopySpell's "copy all" stack population. The effect-chain

@@ -27631,6 +27631,7 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
     // context; this keeps the anaphoric arm's blank context from dropping them
     // ("... and choose a creature you control other than it").
     continuation_ctx.clause_subject_chooser = ctx.clause_subject_chooser;
+    continuation_ctx.clause_subject = ctx.clause_subject.clone();
     continuation_ctx.clause_player_scope = ctx.clause_player_scope.clone();
     continuation_ctx.clause_opponent_may_scope = ctx.clause_opponent_may_scope;
     // CR 608.2c + CR 608.2k: a bare object pronoun in an anaphoric continuation
@@ -27693,6 +27694,26 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
 
     // Parse the sub-effect
     let mut sub_clause = parse_imperative_effect(sub_text, &mut continuation_ctx);
+
+    // CR 608.2c: "they tap all lands ... and lose all unspent mana" (Power Sink) states
+    // one subject for both verbs. This conjunct opens with its verb, so the predicate's
+    // subject loses the mana; a conjunct that states its own player isn't matched here.
+    if let Some(clause_subject) = ctx.clause_subject.as_ref() {
+        if imperative::parse_lose_all_unspent_mana(&sub_lower).is_ok() {
+            inject_subject_target(
+                &mut sub_clause.effect,
+                &SubjectPhraseAst {
+                    affected: Some(clause_subject.clone()),
+                    target: None,
+                    multi_target: None,
+                    inherits_parent: false,
+                    is_optional: false,
+                    player_anaphor: None,
+                },
+                sub_text,
+            );
+        }
+    }
 
     // CR 109.5 + CR 608.2c: A compound conjunct whose subject is a *player*
     // ("...and each of your opponents loses life equal to ...", Genesis of the
@@ -38579,6 +38600,11 @@ fn lower_subject_predicate_ast_body(
                 &mut ctx.clause_subject_chooser,
                 non_controller_subject_chooser(&affected),
             );
+            // CR 608.2c: a conjunct that elides its subject reads this one.
+            let enclosing_subject = std::mem::replace(
+                &mut ctx.clause_subject,
+                subject.target.clone().or_else(|| subject.affected.clone()),
+            );
             // An explicit source subject ("This creature deals damage ... to
             // target creature blocking or blocked by it") is the nearest
             // antecedent of a bare "it" in its own predicate, so the predicate
@@ -38616,6 +38642,7 @@ fn lower_subject_predicate_ast_body(
                 ctx.subject = None;
             }
             ctx.clause_subject_chooser = enclosing_subject_chooser;
+            ctx.clause_subject = enclosing_subject;
             // A subject-led placement names its own follower, which this seam does
             // not resolve to an arranger: no printed card puts an announced target
             // set "in any order" under a subject, so the owner default stands.
@@ -39125,7 +39152,6 @@ fn lower_subject_predicate_ast_body(
                 );
             }
             inject_subject_into_token_tail(&mut clause, &subject, original_clause);
-            inject_subject_into_elided_mana_loss_tail(&mut clause, &subject, original_clause);
             if let Some(subject_filter) = subject.target.as_ref().or(subject.affected.as_ref()) {
                 sync_player_into_nested_shuffle_sub(&mut clause, subject_filter);
             }
@@ -42050,39 +42076,6 @@ fn inject_subject_into_token_tail(
         }
         inject_subject_target(&mut definition.effect, subject, original_clause);
         next = definition.sub_ability.as_deref_mut();
-    }
-}
-
-/// CR 608.2c: "they tap all lands ... and lose all unspent mana" (Power Sink)
-/// states one subject for both verbs. The compound splitter lowers the second
-/// verb without a subject, which leaves its player at the `Controller` default,
-/// so bind it to the clause's subject here. The conjunct test requires the
-/// subjectless form: "and you lose all unspent mana" keeps its own subject.
-fn inject_subject_into_elided_mana_loss_tail(
-    clause: &mut ParsedEffectClause,
-    subject: &SubjectPhraseAst,
-    original_clause: &str,
-) {
-    let lower = original_clause.to_lowercase();
-    let elides_subject = nom_primitives::scan_at_word_boundaries(&lower, |input| {
-        preceded(tag("and "), imperative::parse_lose_all_unspent_mana).parse(input)
-    })
-    .is_some();
-    if !elides_subject {
-        return;
-    }
-
-    let mut next = clause.sub_ability.as_deref_mut();
-    while let Some(step) = next.filter(|step| step.sub_link == SubAbilityLink::ContinuationStep) {
-        if matches!(
-            step.effect.as_ref(),
-            Effect::LoseUnspentMana {
-                target: TargetFilter::Controller
-            }
-        ) {
-            inject_subject_target(&mut step.effect, subject, original_clause);
-        }
-        next = step.sub_ability.as_deref_mut();
     }
 }
 

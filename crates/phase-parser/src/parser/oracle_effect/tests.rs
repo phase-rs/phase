@@ -12693,6 +12693,40 @@ fn power_sink_plural_mana_abilities_keeps_qualifier() {
     );
 }
 
+/// CR 608.2c: a mana-loss conjunct that elides its subject takes the predicate's; a
+/// stated player is kept ("you lose" becomes its own clause before the compound split).
+/// Both texts are synthetic; the nearest printed card is Power Sink.
+#[test]
+fn a_stated_mana_loss_player_is_kept() {
+    for (conjunct, expected) in [
+        (
+            "lose all unspent mana",
+            TargetFilter::ParentTargetController,
+        ),
+        ("you lose all unspent mana", TargetFilter::Controller),
+    ] {
+        let parsed = parse_card(
+            &format!(
+                "Counter target spell unless its controller pays {{X}}. If that player \
+                 doesn't, they tap all lands they control and {conjunct}."
+            ),
+            "Synthetic Sink",
+            &[],
+            &["Instant"],
+        );
+        let losers: Vec<_> = parsed
+            .abilities
+            .iter()
+            .flat_map(chain_defs)
+            .filter_map(|def| match def.effect.as_ref() {
+                Effect::LoseUnspentMana { target } => Some(target.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(losers, [expected], "{conjunct}: {:#?}", parsed.abilities);
+    }
+}
+
 /// CR 106.4 + CR 608.2c: "that player" after "target player" is the declared player.
 /// `Controller` would empty the caster's own pool.
 #[test]

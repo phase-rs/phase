@@ -76,6 +76,18 @@ fn units_lost(events: &[GameEvent], player: PlayerId) -> usize {
         .count()
 }
 
+/// The instruction reports its mana, not an `EffectResolved` row, so a loss that pauses
+/// and one that doesn't read the same in the log.
+fn assert_no_completion_row(events: &[GameEvent]) {
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        GameEvent::EffectResolved {
+            kind: EffectKind::LoseUnspentMana,
+            ..
+        }
+    )));
+}
+
 fn life_changes(events: &[GameEvent], player: PlayerId) -> Vec<i32> {
     events
         .iter()
@@ -280,19 +292,23 @@ fn two_transform_statics_prompt_the_losing_player_once() {
         scenario.with_mana_pool(P1, mana(ManaType::Red, 2));
         let mut runner = scenario.build();
 
-        cast_at_p1(&mut runner, spell);
+        let outcome = cast_at_p1(&mut runner, spell);
+        let mut events = outcome.events().to_vec();
         let index = replacement_index(&runner, P1, description);
         assert_eq!(
             pool(&runner, P1),
             vec![ManaType::Red; 2],
             "nothing applies before the choice"
         );
-        runner
+        let resumed = runner
             .act(GameAction::ChooseReplacement { index })
             .expect("choose the replacement");
+        events.extend(resumed.events);
 
         assert_finished(&runner, spell);
         assert_eq!(pool(&runner, P1), vec![color; 2]);
+        assert_eq!(units_lost(&events, P1), 0);
+        assert_no_completion_row(&events);
     }
 }
 
@@ -374,6 +390,7 @@ fn yurloks_life_loss_can_pause_and_finish_the_resolution_once() {
     assert_eq!(runner.life(P1), 17);
     assert_eq!(life_changes(&events, P1), vec![-3]);
     assert_eq!(units_lost(&events, P1), 1);
+    assert_no_completion_row(&events);
     assert!(pool(&runner, P1).is_empty());
 }
 
@@ -450,31 +467,19 @@ fn an_empty_pool_loses_nothing_and_the_instruction_completes() {
     let outcome = cast_at_p1(&mut runner, spell);
 
     assert_eq!(units_lost(outcome.events(), P1), 0);
-    assert_eq!(
-        outcome
-            .events()
-            .iter()
-            .filter(|event| matches!(
-                event,
-                GameEvent::EffectResolved {
-                    kind: EffectKind::LoseUnspentMana,
-                    ..
-                }
-            ))
-            .count(),
-        1
-    );
+    assert_no_completion_row(outcome.events());
     assert_finished(&runner, spell);
     assert!(runner.state().objects[&island].tapped);
     assert!(runner.state().unbounded_resources.is_empty());
 }
 
-/// CR 101.4 + CR 616.1: each player loses their own mana, and a seat behind a paused
-/// one still gets its turn, once.
+/// CR 616.1: one player's replacement choice pauses an instruction that covers every
+/// player. The engine works through the players one at a time, and a player still
+/// waiting behind the pause must lose their mana exactly once after it. That is a
+/// property of the engine's continuation, not an order the rules give.
 ///
-/// The spell's text is Worldpurge's third sentence as its own instruction. The full
-/// card first returns Horizon Stone and Omnath to hand, so it never reaches this
-/// pause.
+/// The spell is synthetic. The nearest printed card is Worldpurge, whose last sentence
+/// is this one; it first returns Horizon Stone and Omnath to hand, so it never pauses here.
 #[test]
 fn each_player_loses_mana_across_a_replacement_pause() {
     let mut scenario = GameScenario::new_n_player(3, 42);
@@ -482,7 +487,7 @@ fn each_player_loses_mana_across_a_replacement_pause() {
     let spell = scenario
         .add_spell_to_hand_from_oracle(
             P0,
-            "Worldpurge",
+            "Synthetic Mana Purge",
             false,
             "Each player loses all unspent mana.",
         )
