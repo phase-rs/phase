@@ -4634,12 +4634,19 @@ mod tests {
         let conditional = resolved(&replicate_copy_ability_definition());
         assert!(conditional.condition.is_some());
         let with_sub = resolved(&printed_instruction(
-            "Precursor Golem",
+            "Fin Fang Foom",
             "Creature",
-            "When this creature enters, create two 3/3 colorless Golem artifact creature tokens.\nWhenever a player casts an instant or sorcery spell that targets only a single Golem, that player copies that spell for each other Golem that spell could target. Each copy targets a different one of those Golems.",
+            "Flying\n\
+             Whenever you cast an instant or sorcery spell that targets an artifact or land, \
+             copy that spell. You may choose new targets for the copy. \
+             Put two +1/+1 counters on Fin Fang Foom.",
         ));
         assert!(matches!(with_sub.effect, Effect::CopySpell { .. }));
-        assert!(with_sub.sub_ability.is_some() && with_sub.condition.is_none());
+        assert!(with_sub.condition.is_none());
+        assert!(matches!(
+            with_sub.sub_ability.as_deref().map(|sub| &sub.effect),
+            Some(Effect::PutCounter { .. })
+        ));
         let not_a_copy = resolved(&printed_instruction(
             "Unsummon",
             "Instant",
