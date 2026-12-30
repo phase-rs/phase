@@ -562,12 +562,13 @@ fn activate(runner: &mut GameRunner, source: ObjectId) {
         .expect("activate the ability");
 }
 
-/// R9b — CR 707.12 + CR 601.2b + CR 700.17: casting a copy of a modal card
-/// announces its modes, so it faces one dilemma. Mizzix's Mastery ("Exile
-/// target card that's an instant or sorcery from your graveyard. For each card
-/// exiled this way, copy it, and you may cast the copy without paying its mana
-/// cost.") casts a copy of Abzan Charm, and all seven "whenever you face a
-/// dilemma" cards see it once. The Mastery itself has no modes.
+/// R9b — CR 707.12 + CR 601.2b + CR 700.17: the player casting a copy of a
+/// modal card announces its modes and faces one dilemma. Mizzix's Mastery
+/// ("Exile target card that's an instant or sorcery from your graveyard. For
+/// each card exiled this way, copy it, and you may cast the copy without paying
+/// its mana cost.") lets the player cast a copy of Abzan Charm. All seven
+/// "whenever you face a dilemma" cards see that choice once. The Mastery
+/// itself has no modes.
 #[test]
 fn a_cast_copy_of_a_modal_card_triggers_every_dilemma_observer_once() {
     let Some(db) = shared_card_db() else { return };
@@ -621,11 +622,10 @@ fn a_cast_copy_of_a_modal_card_triggers_every_dilemma_observer_once() {
     assert_eq!(hand_len(&runner, P0), hand - 1 + 2 + 1 + 2);
 }
 
-/// R9c — CR 707.12 + CR 700.17: each activation of Isochron Scepter ("You may
-/// copy the exiled card. If you do, you may cast the copy without paying its
-/// mana cost.") casts a new copy of the imprinted Boros Charm, so each faces its
-/// own mode prompt and dilemma. Declining the cast faces none. Voltaic Key
-/// ("{1}, {T}: Untap target artifact.") untaps the Scepter in between.
+/// R9c — CR 707.12 + CR 700.17: each time the Isochron Scepter's controller
+/// casts a copy of the imprinted Boros Charm and chooses a mode, that player
+/// faces one dilemma. Declining the cast adds none. Voltaic Key
+/// ("{1}, {T}: Untap target artifact.") untaps the Scepter between activations.
 #[test]
 fn each_isochron_scepter_copy_faces_its_own_dilemma() {
     let Some(db) = shared_card_db() else { return };
