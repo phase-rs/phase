@@ -4178,16 +4178,25 @@ fn parse_subject_application_for(
     .parse(lower.as_str())
     .is_ok()
     {
-        let (filter, _) =
-            ctx.with_player_antecedents(|scoped| parse_target_with_ctx(subject, scoped));
-        return Some(SubjectApplication {
-            affected: filter,
-            target: None,
-            multi_target: None,
-            inherits_parent: false,
-            is_optional: false,
-            player_anaphor: None,
-        });
+        // CR 608.2c: the phrase is the host only when it is the whole subject.
+        // "Enchanted creature and other creatures that share a creature type with
+        // it" (Crown of Vigor) and "Equipped creatures you control" (Resistance
+        // Reunited) fall through to the arms that read them whole. The probe runs
+        // on a clone, so a declined parse leaves no antecedent behind.
+        let mut probe = ctx.clone();
+        let (filter, rest) =
+            probe.with_player_antecedents(|scoped| parse_target_with_ctx(subject, scoped));
+        if rest.trim().is_empty() {
+            *ctx = probe;
+            return Some(SubjectApplication {
+                affected: filter,
+                target: None,
+                multi_target: None,
+                inherits_parent: false,
+                is_optional: false,
+                player_anaphor: None,
+            });
+        }
     }
     // CR 303.4b + CR 303.4m + CR 702.5a (issues #5947, #5271): "enchanted
     // player" / "enchanted opponent" name the Aura's attached player host —
@@ -5295,9 +5304,20 @@ fn parse_conjoined_subject_application(
     let left_filter = conjunct_subject_filter(left, &mut tentative)?;
     // Recurse first so "A and B and C" unions all three; fall back to treating
     // the whole remainder as one conjunct ("Zombies you control").
-    let right_filter = parse_conjoined_subject_application(right, &mut tentative)
-        .map(|application| application.affected)
-        .or_else(|| conjunct_subject_filter(right, &mut tentative))?;
+    let parse_right = |ctx: &mut ParseContext| {
+        parse_conjoined_subject_application(right, ctx)
+            .map(|application| application.affected)
+            .or_else(|| conjunct_subject_filter(right, ctx))
+    };
+    // CR 608.2c: "it" in a later conjunct names the enchanted/equipped creature
+    // ("... other creatures that share a creature type with it", Crown of Vigor).
+    // That conjunct's "other" stays source-relative: the union already counts the
+    // host once.
+    let right_filter = if left_filter.contains_source_attachment_host() {
+        tentative.with_object_pronoun_ref(left_filter.clone(), parse_right)
+    } else {
+        parse_right(&mut tentative)
+    }?;
     *ctx = tentative;
 
     Some(SubjectApplication {
@@ -17007,6 +17027,85 @@ mod tests {
             // A compound SUBJECT declares no target slot of its own.
             assert!(application.target.is_none(), "{subject:?} does not target");
         }
+    }
+
+    /// CR 608.2c, SHAPE: the five Crowns' subject is one union, whose "it" is the
+    /// enchanted creature. No slot is declared, and "other" stays source-relative.
+    #[test]
+    fn a_host_and_the_creatures_sharing_a_type_with_it_is_one_union() {
+        let host =
+            TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EnchantedBy]));
+        let mut ctx = ParseContext::default();
+        let application = parse_subject_application(
+            "Enchanted creature and other creatures that share a creature type with it",
+            &mut ctx,
+        )
+        .expect("the subject binds");
+        let TargetFilter::Or { filters } = &application.affected else {
+            panic!("{application:?}");
+        };
+        let [first, TargetFilter::Typed(sharers)] = filters.as_slice() else {
+            panic!("{filters:?}");
+        };
+        assert_eq!(first, &host);
+        assert_eq!(sharers.type_filters, vec![TypeFilter::Creature]);
+        assert_eq!(sharers.controller, None);
+        assert_eq!(sharers.properties.len(), 2, "{sharers:?}");
+        assert!(sharers.properties.contains(&FilterProp::Another));
+        assert!(sharers.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::SharesQuality {
+                quality: SharedQuality::CreatureType,
+                reference: Some(reference),
+                ..
+            } if **reference == host
+        )));
+        assert!(application.target.is_none());
+        assert_eq!(ctx.object_pronoun_ref, None, "the pin ends with the clause");
+    }
+
+    /// SHAPE: a host phrase with a remainder no arm reads fails closed. Hand of
+    /// Vecna's "equipped creature or a creature you control named Vecna" is an
+    /// honest gap, not a pump of the equipped creature alone. Mantle of
+    /// Leadership's whole-subject host still binds.
+    #[test]
+    fn a_host_subject_with_an_unread_remainder_is_a_gap() {
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let trigger_effect = |name: &str, text: &str, keyword: &str, types: &[&str], sub: &str| {
+            let parsed = crate::parser::oracle::parse_oracle_text(
+                text,
+                name,
+                &strings(&[keyword]),
+                &strings(types),
+                &strings(&[sub]),
+            );
+            let execute = parsed.triggers[0].execute.clone().expect("an effect");
+            assert!(execute.sub_ability.is_none(), "{name}: {execute:?}");
+            *execute.effect
+        };
+        let vecna = trigger_effect(
+            "Hand of Vecna",
+            "At the beginning of combat on your turn, equipped creature or a creature you control named Vecna gets +X/+X until end of turn, where X is the number of cards in your hand.\nEquip—Pay 1 life for each card in your hand.\nEquip {2}",
+            "Equip",
+            &["Legendary", "Artifact"],
+            "Equipment",
+        );
+        assert!(
+            matches!(&vecna, Effect::Unimplemented { name, .. } if name == UNBOUND_SUBJECT_GAP),
+            "{vecna:?}"
+        );
+        let mantle = trigger_effect(
+            "Mantle of Leadership",
+            "Flash (You may cast this spell any time you could cast an instant.)\nEnchant creature\nWhenever a creature enters, enchanted creature gets +2/+2 until end of turn.",
+            "Enchant",
+            &["Enchantment"],
+            "Aura",
+        );
+        assert!(
+            matches!(&mantle, Effect::PumpAll { target, .. }
+                if target.contains_source_attachment_host()),
+            "{mantle:?}"
+        );
     }
 
     /// Issue #6965: a conjunct that is an event-context ANAPHOR resolves through

@@ -3910,9 +3910,9 @@ mod tests {
     /// reference `ParentTarget`), but `parent_chain_referents` returns `None`
     /// (no forwarded context, no root-chain slot, no node-local targets, no
     /// declared-and-zero-chosen slot) — the referent set stays EMPTY, and it
-    /// does NOT fall back to tier 5 (`TriggeringSource`), because the
-    /// prevention seam consumes only `parent_chain_referents`, never
-    /// `delayed_trigger::parent_target_snapshot`'s tier-5 composition (§D1).
+    /// does NOT fall back to the source's host or to `TriggeringSource`, because
+    /// the prevention seam consumes only `parent_chain_referents`, never the
+    /// tiers `delayed_trigger::parent_target_snapshot` adds to it (§D1).
     /// CR 608.2b: the anaphor has no referent, so this part of the effect
     /// fails to determine any such information and doesn't happen.
     #[test]

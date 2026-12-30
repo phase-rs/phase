@@ -1254,9 +1254,12 @@ pub(super) fn resolve_with_occurrence(
         //      that player sacrifices that creature"), that specific player was instructed to sacrifice.
         //      If that player no longer controls the permanent at resolution time, CR 701.21a prohibits
         //      them from sacrificing it, and no other player was instructed to do so.
+        //    - A phase-delayed "Sacrifice it" (e.g. Arms Race) is an implicit "you" (CR 109.5):
+        //      `delayed_trigger::resolve` stamps the delayed ability's controller as the scoped player,
+        //      so the same rule applies.
         //    - If no scoped player is present (e.g. Animate Dead's leaves-battlefield delayed trigger:
         //      "that creature's controller sacrifices it"), the permanent's current controller is instructed.
-        // 3. For implicit "you" instructions and all other filters (e.g. Breath of Fury's
+        // 3. For all other filters, including their implicit "you" instructions (e.g. Breath of Fury's
         //    TriggeringSource, SelfRef, CostPaidObject), CR 109.5 binds the instruction to
         //    ability.controller regardless of any event-context scoped player (e.g. a damaged player
         //    from a combat damage trigger). If the object is not controlled by ability.controller,

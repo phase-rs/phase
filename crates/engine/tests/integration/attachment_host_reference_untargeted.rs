@@ -18,14 +18,16 @@ use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{AbilityDefinition, Effect, TargetChoiceTiming};
+use engine::types::ability::{
+    AbilityDefinition, Effect, TargetChoiceTiming, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, WardCost};
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::keywords::{Keyword, ProtectionTarget, WardCost};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -84,6 +86,26 @@ const LIGHTNING_GREAVES: &str = "Equipped creature has haste and shroud. (It can
 const DRAMATIC_ACCUSATION: &str = "Enchant creature\nWhen this Aura enters, tap enchanted creature.\nEnchanted creature doesn't untap during its controller's untap step.\n{U}{U}: Shuffle enchanted creature into its owner's library.";
 
 const DOOM_BLADE: &str = "Destroy target nonblack creature.";
+const CHOKING_RESTRAINTS: &str = "Enchant creature\nEnchanted creature can't attack or block.\n{3}{W}{W}, Sacrifice this Aura: Exile enchanted creature.";
+const KRASIS_INCUBATION: &str = "Enchant creature\nEnchanted creature can't attack or block, and its activated abilities can't be activated.\n{1}{G}{U}, Return this Aura to its owner's hand: Put two +1/+1 counters on enchanted creature.";
+const CROWN_OF_ASCENSION: &str = "Enchant creature\nEnchanted creature has flying.\nSacrifice this Aura: Enchanted creature and other creatures that share a creature type with it gain flying until end of turn.";
+const CROWN_OF_AWE: &str = "Enchant creature\nEnchanted creature has protection from black and from red.\nSacrifice this Aura: Enchanted creature and other creatures that share a creature type with it gain protection from black and from red until end of turn.";
+const CROWN_OF_FURY: &str = "Enchant creature\nEnchanted creature gets +1/+0 and has first strike.\nSacrifice this Aura: Enchanted creature and other creatures that share a creature type with it get +1/+0 and gain first strike until end of turn.";
+const CROWN_OF_SUSPICION: &str = "Enchant creature\nEnchanted creature gets +2/-1.\nSacrifice this Aura: Enchanted creature and other creatures that share a creature type with it get +2/-1 until end of turn.";
+const CROWN_OF_VIGOR: &str = "Enchant creature\nEnchanted creature gets +1/+1.\nSacrifice this Aura: Enchanted creature and other creatures that share a creature type with it get +1/+1 until end of turn.";
+const BRIAR_SHIELD: &str = "Enchant creature\nEnchanted creature gets +1/+1.\nSacrifice this Aura: Enchanted creature gets +3/+3 until end of turn.";
+const MANTLE_OF_LEADERSHIP: &str = "Flash (You may cast this spell any time you could cast an instant.)\nEnchant creature\nWhenever a creature enters, enchanted creature gets +2/+2 until end of turn.";
+const WINGS_OF_HUBRIS: &str = "Equipped creature has flying.\nSacrifice this Equipment: Equipped creature can't be blocked this turn. Sacrifice it at the beginning of the next end step.\nEquip {1} ({1}: Attach to target creature you control. Equip only as a sorcery.)";
+const ARMS_RACE: &str = "{3}{R}: You may put an artifact card from your hand onto the battlefield. That artifact gains haste. Sacrifice it at the beginning of the next end step.";
+const RAY_OF_COMMAND: &str = "Untap target creature an opponent controls and gain control of it until end of turn. That creature gains haste until end of turn. When you lose control of the creature, tap it.";
+const THREATEN: &str = "Untap target creature and gain control of it until end of turn. That creature gains haste until end of turn. (It can attack and {T} this turn.)";
+const RESISTANCE_REUNITED: &str = "Target creature gets +2/+2 until end of turn.\nEquipped creatures you control gain indestructible until end of turn. (Damage and effects that say \"destroy\" don't destroy them.)";
+const CALL_TO_THE_KINDRED: &str = "Enchant creature\nAt the beginning of your upkeep, you may look at the top five cards of your library. If you do, you may put a creature card that shares a creature type with enchanted creature from among them onto the battlefield, then you put the rest of those cards on the bottom of your library in any order.";
+const SCULPTING_STEEL: &str =
+    "You may have this artifact enter as a copy of any artifact on the battlefield.";
+const COPY_ENCHANTMENT: &str =
+    "You may have this enchantment enter as a copy of any enchantment on the battlefield.";
+const UNSUMMON: &str = "Return target creature to its owner's hand.";
 
 fn free_cost() -> ManaCost {
     ManaCost::Cost {
@@ -771,51 +793,78 @@ fn penumbra_umbra_with_its_host_exiled_copies_nothing() {
     assert_eq!(copies, 0, "no token is created");
 }
 
-/// Review probe F1, disclosed limit (fail closed): Stamina, "Sacrifice this
-/// Aura: Regenerate enchanted creature." The cost moves the Aura to the
-/// graveyard before the ability is put on the stack, so the incarnation the
-/// ability records is the sacrificed card's, which never left the
-/// battlefield; there is no record proving the host, and nothing is
-/// regenerated (base: no shield either).
-#[test]
-fn stamina_sacrificed_as_cost_regenerates_nothing() {
-    let mut sc = GameScenario::new();
-    sc.at_phase(Phase::PreCombatMain);
-    let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
-    let aura = aura_on_battlefield(&mut sc, P0, "Stamina", STAMINA);
-    let mut runner = sc.build();
-    attach(&mut runner, aura, host);
-    let index = ability_index(&runner, aura, |e| matches!(e, Effect::Regenerate { .. }));
+/// Activate `source`'s ability matching `pick`, whose cost moves `source` to
+/// `zone`, and leave the ability waiting on the stack.
+fn activate_moving_source(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    pick: fn(&Effect) -> bool,
+    zone: Zone,
+) {
+    let index = ability_index(runner, source, pick);
     runner
         .act(GameAction::ActivateAbility {
-            source_id: aura,
+            source_id: source,
             ability_index: index,
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("Stamina's ability is activated");
-    if let WaitingFor::PayCost { choices, .. } = runner.state().waiting_for.clone() {
+        .expect("the ability is activated");
+    for _ in 0..4 {
+        let WaitingFor::PayCost { choices, .. } = runner.state().waiting_for.clone() else {
+            break;
+        };
         runner
             .act(GameAction::SelectCards { cards: choices })
-            .expect("the Aura is sacrificed");
+            .expect("the cost is paid");
     }
     assert_eq!(
-        runner.state().objects[&aura].zone,
-        Zone::Graveyard,
-        "reach: the cost sacrificed the Aura"
+        runner.state().objects[&source].zone,
+        zone,
+        "reach: the cost moved the source"
     );
     assert_eq!(
         runner.state().stack.len(),
         1,
-        "reach: the regeneration ability is on the stack"
+        "reach: the ability is on the stack"
     );
+}
+
+/// Resolve everything on the stack without a further choice.
+fn resolve_stack(runner: &mut GameRunner) {
     runner.advance_until_stack_empty();
     assert!(
-        runner.state().stack.is_empty(),
-        "reach: the ability resolved"
+        stack_settled(runner),
+        "reach: the stack resolved, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 113.7a + CR 602.2a + CR 608.2h: Stamina, "Sacrifice this Aura: Regenerate
+/// enchanted creature." The ability's source is the Aura as it was announced, so
+/// its departure record names the creature it was attached to.
+#[test]
+fn stamina_sacrificed_as_cost_regenerates_its_host() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let bystander = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+    let aura = aura_on_battlefield(&mut sc, P0, "Stamina", STAMINA);
+    let mut runner = sc.build();
+    attach(&mut runner, aura, host);
+    activate_moving_source(
+        &mut runner,
+        aura,
+        |e| matches!(e, Effect::Regenerate { .. }),
+        Zone::Graveyard,
+    );
+    resolve_stack(&mut runner);
+    assert!(
+        has_regeneration_shield(&runner, host),
+        "the creature Stamina was attached to gets a shield"
     );
     assert!(
-        !has_regeneration_shield(&runner, host),
-        "no provable host, so no shield"
+        !has_regeneration_shield(&runner, bystander),
+        "no other creature does"
     );
 }
 
@@ -1014,127 +1063,87 @@ fn last_voyage_host_blinked_after_the_aura_left_sacrifices_nothing() {
     assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
 }
 
-/// Base-untargeted, cost-moved source, disclosed limit: "{3}{W}{W}, Sacrifice
-/// this Aura: Exile enchanted creature." The cost moves the Aura before the
-/// ability is put on the stack, so no record proves its host and nothing is
-/// exiled — the same as base, whose filter scan found nothing either.
-#[test]
-fn choking_restraints_sacrificed_as_cost_exiles_nothing() {
+/// What happens to the enchanted creature once Choking Restraints is sacrificed.
+#[derive(Clone, Copy)]
+enum RestraintsHost {
+    Stays,
+    BlinkedInResponse,
+}
+
+/// Choking Restraints, "{3}{W}{W}, Sacrifice this Aura: Exile enchanted
+/// creature." activated on P1's creature. Returns that creature's zone after
+/// resolution.
+fn choking_restraints_exiles(fate: RestraintsHost) -> Zone {
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PreCombatMain);
     let host = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let aura = aura_on_battlefield(
-        &mut sc,
-        P0,
-        "Choking Restraints",
-        "Enchant creature\nEnchanted creature can't attack or block.\n{3}{W}{W}, Sacrifice this Aura: Exile enchanted creature.",
-    );
+    let aura = aura_on_battlefield(&mut sc, P0, "Choking Restraints", CHOKING_RESTRAINTS);
     sc.with_mana_pool(P0, mana(ManaType::White, 5));
     let mut runner = sc.build();
     attach(&mut runner, aura, host);
-    let index = ability_index(&runner, aura, |e| matches!(e, Effect::ChangeZone { .. }));
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: aura,
-            ability_index: index,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("the ability is activated");
-    for _ in 0..4 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::PayCost { choices, .. } => {
-                runner
-                    .act(GameAction::SelectCards { cards: choices })
-                    .expect("the Aura is sacrificed");
-            }
-            _ => break,
-        }
-    }
-    assert_eq!(
-        runner.state().objects[&aura].zone,
+    activate_moving_source(
+        &mut runner,
+        aura,
+        |e| matches!(e, Effect::ChangeZone { .. }),
         Zone::Graveyard,
-        "reach: the cost sacrificed the Aura"
     );
-    runner.advance_until_stack_empty();
-    assert!(
-        runner.state().stack.is_empty(),
-        "reach: the pending ability resolved"
-    );
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "reach: resolution returned to priority"
-    );
+    match fate {
+        RestraintsHost::Stays => {}
+        RestraintsHost::BlinkedInResponse => blink(&mut runner, host),
+    }
+    resolve_stack(&mut runner);
+    runner.state().objects[&host].zone
+}
+
+/// CR 113.7a + CR 608.2h: the sacrificed Aura's departure record names its host.
+#[test]
+fn choking_restraints_sacrificed_as_cost_exiles_its_host() {
     assert_eq!(
-        runner.state().objects[&host].zone,
-        Zone::Battlefield,
-        "no provable host, so nothing is exiled (as at base)"
+        choking_restraints_exiles(RestraintsHost::Stays),
+        Zone::Exile
     );
 }
 
-/// Base-untargeted, cost-moved source, disclosed limit: Krasis Incubation,
-/// "{1}{G}{U}, Return this Aura to its owner's hand: Put two +1/+1 counters on
-/// enchanted creature." No record proves the host, so no counters — the same
-/// as base.
+/// CR 400.7: a creature blinked after the cost was paid is a new object that
+/// Choking Restraints was never attached to.
 #[test]
-fn krasis_incubation_returned_as_cost_counters_nothing() {
+fn choking_restraints_host_blinked_in_response_stays() {
+    assert_eq!(
+        choking_restraints_exiles(RestraintsHost::BlinkedInResponse),
+        Zone::Battlefield
+    );
+}
+
+/// CR 113.7a + CR 608.2h: Krasis Incubation, "{1}{G}{U}, Return this Aura to its
+/// owner's hand: Put two +1/+1 counters on enchanted creature." The departure
+/// record serves a return to hand as it does a sacrifice.
+#[test]
+fn krasis_incubation_returned_as_cost_counters_its_host() {
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PreCombatMain);
     let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
-    let aura = aura_on_battlefield(
-        &mut sc,
+    let aura = aura_on_battlefield(&mut sc, P0, "Krasis Incubation", KRASIS_INCUBATION);
+    let floating = [ManaType::Colorless, ManaType::Green, ManaType::Blue];
+    sc.with_mana_pool(
         P0,
-        "Krasis Incubation",
-        "Enchant creature\nEnchanted creature can't attack or block, and its activated abilities can't be activated.\n{1}{G}{U}, Return this Aura to its owner's hand: Put two +1/+1 counters on enchanted creature.",
+        floating
+            .into_iter()
+            .flat_map(|kind| mana(kind, 1))
+            .collect(),
     );
-    sc.with_mana_pool(P0, mana(ManaType::Colorless, 3));
     let mut runner = sc.build();
     attach(&mut runner, aura, host);
-    for unit in mana(ManaType::Green, 1)
-        .into_iter()
-        .chain(mana(ManaType::Blue, 1))
-    {
-        let _ = runner.state_mut().add_mana_to_pool(P0, unit);
-    }
-    let index = ability_index(&runner, aura, |e| matches!(e, Effect::PutCounter { .. }));
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: aura,
-            ability_index: index,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("the ability is activated");
-    for _ in 0..4 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::PayCost { choices, .. } => {
-                runner
-                    .act(GameAction::SelectCards { cards: choices })
-                    .expect("the Aura is returned");
-            }
-            _ => break,
-        }
-    }
-    assert_eq!(
-        runner.state().objects[&aura].zone,
+    activate_moving_source(
+        &mut runner,
+        aura,
+        |e| matches!(e, Effect::PutCounter { .. }),
         Zone::Hand,
-        "reach: the cost returned the Aura"
     );
-    runner.advance_until_stack_empty();
-    assert!(
-        runner.state().stack.is_empty(),
-        "reach: the pending ability resolved"
-    );
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "reach: resolution returned to priority"
-    );
+    resolve_stack(&mut runner);
     assert_eq!(
-        runner.state().objects[&host]
-            .counters(Reader::Outside)
-            .get(&CounterType::Plus1Plus1)
-            .copied()
-            .unwrap_or(0),
-        0,
-        "no provable host, so no counters (as at base)"
+        counter_count(runner.state(), host, &CounterType::Plus1Plus1),
+        2,
+        "the creature Krasis Incubation was attached to gets both counters"
     );
 }
 
@@ -3144,4 +3153,972 @@ fn orcish_mine_damages_a_phased_out_lands_controller() {
         s.players[P0.0 as usize].life, 20,
         "not the Mine's controller"
     );
+}
+
+// --- Sources moved by their own cost, read by filter (the Crowns) ---
+
+/// The kind of creature a Crown enchants.
+#[derive(Clone, Copy)]
+enum CrownHost {
+    /// Goblin Raider, a Goblin Warrior.
+    Goblin,
+    /// Nameless Race, a creature with no creature types.
+    NoCreatureTypes,
+    /// Woodland Changeling (CR 702.73a: every creature type).
+    Changeling,
+}
+
+/// A Crown on P0's creature. P0's Goblin Chariot and P1's Goblin Brigand are
+/// Goblin Warriors; P0's Grizzly Bears is a Bear. All are 2/2.
+struct CrownBoard {
+    runner: GameRunner,
+    crown: ObjectId,
+    host: ObjectId,
+    own_goblin: ObjectId,
+    their_goblin: ObjectId,
+    bear: ObjectId,
+    /// Raging Goblin in P0's hand, free to cast.
+    late_goblin: ObjectId,
+    /// Slip Out the Back in P1's hand, free to cast.
+    slip: ObjectId,
+    /// Unsummon in P1's hand, free to cast.
+    unsummon: ObjectId,
+}
+
+fn crown_board(name: &str, text: &str, kind: CrownHost) -> CrownBoard {
+    let goblin = || vec!["Goblin", "Warrior"];
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P0, &["Card A", "Card B", "Card C"]);
+    sc.with_library_top(P1, &["Card D", "Card E", "Card F"]);
+    let host = match kind {
+        CrownHost::Goblin => sc
+            .add_creature(P0, "Goblin Raider", 2, 2)
+            .with_subtypes(goblin())
+            .id(),
+        CrownHost::NoCreatureTypes => sc.add_creature(P0, "Nameless Race", 2, 2).id(),
+        CrownHost::Changeling => sc
+            .add_creature(P0, "Woodland Changeling", 2, 2)
+            .with_subtypes(vec!["Shapeshifter"])
+            .with_keyword(Keyword::Changeling)
+            .id(),
+    };
+    let own_goblin = sc
+        .add_creature(P0, "Goblin Chariot", 2, 2)
+        .with_subtypes(goblin())
+        .id();
+    let their_goblin = sc
+        .add_creature(P1, "Goblin Brigand", 2, 2)
+        .with_subtypes(goblin())
+        .id();
+    let bear = sc
+        .add_creature(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let late_goblin = sc
+        .add_creature_to_hand(P0, "Raging Goblin", 1, 1)
+        .with_subtypes(vec!["Goblin", "Berserker"])
+        .with_mana_cost(free_cost())
+        .id();
+    let slip = sc
+        .add_spell_to_hand_from_oracle(P1, "Slip Out the Back", true, SLIP_OUT_THE_BACK)
+        .with_mana_cost(free_cost())
+        .id();
+    let unsummon = sc
+        .add_spell_to_hand_from_oracle(P1, "Unsummon", true, UNSUMMON)
+        .with_mana_cost(free_cost())
+        .id();
+    let crown = aura_on_battlefield(&mut sc, P0, name, text);
+    let mut runner = sc.build();
+    runner.state_mut().all_creature_types =
+        ["Bear", "Berserker", "Goblin", "Shapeshifter", "Warrior"]
+            .map(String::from)
+            .to_vec();
+    attach(&mut runner, crown, host);
+    CrownBoard {
+        runner,
+        crown,
+        host,
+        own_goblin,
+        their_goblin,
+        bear,
+        late_goblin,
+        slip,
+        unsummon,
+    }
+}
+
+impl CrownBoard {
+    /// Sacrifice the Crown to activate its ability, leaving it on the stack.
+    fn sacrifice_crown(&mut self) {
+        activate_moving_source(
+            &mut self.runner,
+            self.crown,
+            |e| matches!(e, Effect::PumpAll { .. } | Effect::GenericEffect { .. }),
+            Zone::Graveyard,
+        );
+    }
+
+    /// P1 casts `spell` at the enchanted creature in response.
+    fn p1_responds_at_host(&mut self, spell: ObjectId) {
+        self.runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes");
+        p1_responds(&mut self.runner, spell, self.host);
+    }
+
+    fn size(&self, id: ObjectId) -> (i32, i32) {
+        size(&self.runner, id)
+    }
+}
+
+fn size(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
+    let object = &runner.state().objects[&id];
+    (
+        object.power(Reader::Outside).expect("a power"),
+        object.toughness(Reader::Outside).expect("a toughness"),
+    )
+}
+
+/// CR 611.2c + CR 608.2h: Crown of Vigor pumps the creature it was attached to
+/// and every other creature sharing a creature type with it, whoever controls
+/// them, once each, until end of turn.
+#[test]
+fn crown_of_vigor_pumps_its_host_and_every_sharer() {
+    let mut b = crown_board("Crown of Vigor", CROWN_OF_VIGOR, CrownHost::Goblin);
+    b.sacrifice_crown();
+    assert_eq!(
+        b.size(b.host),
+        (2, 2),
+        "reach: the static bonus ended with the Crown"
+    );
+    resolve_stack(&mut b.runner);
+    assert_eq!(b.size(b.host), (3, 3), "the enchanted creature, once");
+    assert_eq!(b.size(b.own_goblin), (3, 3), "your sharing creature");
+    assert_eq!(b.size(b.their_goblin), (3, 3), "an opponent's too");
+    assert_eq!(b.size(b.bear), (2, 2), "a Bear shares nothing");
+
+    // CR 611.2c: the set of affected objects was fixed as the effect began.
+    b.runner.cast(b.late_goblin).resolve();
+    assert_eq!(
+        b.runner.state().objects[&b.late_goblin].zone,
+        Zone::Battlefield,
+        "reach: another Goblin entered"
+    );
+    assert_eq!(b.size(b.late_goblin), (1, 1), "a later Goblin gets nothing");
+    assert_eq!(
+        b.size(b.own_goblin),
+        (3, 3),
+        "reach: the effect is still on"
+    );
+
+    let turn = b.runner.state().turn_number;
+    drive_until(&mut b.runner, b.crown, false, |r| {
+        r.state().turn_number > turn && stack_settled(r)
+    });
+    for id in [b.host, b.own_goblin, b.their_goblin] {
+        assert_eq!(b.size(id), (2, 2), "the bonus ended at cleanup");
+    }
+}
+
+/// The other four Crowns: everything the sentence gives reaches the enchanted
+/// creature and a sharer, and nothing reaches the Bear.
+#[test]
+fn the_other_crowns_give_all_they_print() {
+    let protection = |color| Keyword::Protection(ProtectionTarget::Color(color));
+    for (name, text, pumped, keywords) in [
+        (
+            "Crown of Ascension",
+            CROWN_OF_ASCENSION,
+            (2, 2),
+            vec![Keyword::Flying],
+        ),
+        (
+            "Crown of Awe",
+            CROWN_OF_AWE,
+            (2, 2),
+            vec![protection(ManaColor::Black), protection(ManaColor::Red)],
+        ),
+        (
+            "Crown of Fury",
+            CROWN_OF_FURY,
+            (3, 2),
+            vec![Keyword::FirstStrike],
+        ),
+        ("Crown of Suspicion", CROWN_OF_SUSPICION, (4, 1), vec![]),
+    ] {
+        let mut b = crown_board(name, text, CrownHost::Goblin);
+        b.sacrifice_crown();
+        let has = |b: &CrownBoard, id: ObjectId, keyword: &Keyword| {
+            b.runner.state().objects[&id].has_keyword(keyword)
+        };
+        assert_eq!(b.size(b.host), (2, 2), "reach ({name}): the static ended");
+        for keyword in &keywords {
+            assert!(!has(&b, b.host, keyword), "reach ({name}): {keyword:?}");
+        }
+        resolve_stack(&mut b.runner);
+        for id in [b.host, b.own_goblin, b.their_goblin] {
+            assert_eq!(b.size(id), pumped, "({name}) size");
+            for keyword in &keywords {
+                assert!(has(&b, id, keyword), "({name}) gains {keyword:?}");
+            }
+        }
+        assert_eq!(b.size(b.bear), (2, 2), "({name}) the Bear is not pumped");
+        for keyword in &keywords {
+            assert!(!has(&b, b.bear, keyword), "({name}) nor gains {keyword:?}");
+        }
+    }
+}
+
+/// CR 608.2h: the enchanted creature left in response, so "it" in "share a
+/// creature type with it" is read from its last known information.
+#[test]
+fn crown_of_vigor_host_bounced_still_pumps_the_sharers() {
+    let mut b = crown_board("Crown of Vigor", CROWN_OF_VIGOR, CrownHost::Goblin);
+    b.sacrifice_crown();
+    b.p1_responds_at_host(b.unsummon);
+    assert_eq!(
+        b.runner.state().objects[&b.host].zone,
+        Zone::Hand,
+        "reach: the enchanted creature left"
+    );
+    resolve_stack(&mut b.runner);
+    assert_eq!(b.size(b.own_goblin), (3, 3), "your sharer is pumped");
+    assert_eq!(b.size(b.their_goblin), (3, 3), "an opponent's too");
+    assert_eq!(b.size(b.bear), (2, 2), "the Bear is not");
+}
+
+/// CR 400.7: the enchanted creature blinked in response is a new object, but it
+/// is one of the "other creatures" that share a type with the one that left.
+#[test]
+fn crown_of_vigor_host_blinked_is_pumped_as_a_sharer() {
+    let mut b = crown_board("Crown of Vigor", CROWN_OF_VIGOR, CrownHost::Goblin);
+    b.sacrifice_crown();
+    blink(&mut b.runner, b.host);
+    resolve_stack(&mut b.runner);
+    assert_eq!(b.size(b.host), (3, 3), "the returned Goblin shares a type");
+    assert_eq!(b.size(b.own_goblin), (3, 3));
+    assert_eq!(b.size(b.bear), (2, 2));
+}
+
+/// The other half of the blinked case: a host with no creature types returns as
+/// a new object that is neither the enchanted creature nor a sharer.
+#[test]
+fn crown_of_vigor_typeless_host_blinked_pumps_nothing() {
+    let mut b = crown_board("Crown of Vigor", CROWN_OF_VIGOR, CrownHost::NoCreatureTypes);
+    b.sacrifice_crown();
+    blink(&mut b.runner, b.host);
+    resolve_stack(&mut b.runner);
+    for id in [b.host, b.own_goblin, b.their_goblin, b.bear] {
+        assert_eq!(b.size(id), (2, 2));
+    }
+}
+
+/// CR 702.26b + CR 702.26d: a phased-out enchanted creature can't be pumped,
+/// but it is still known, so creatures sharing a type with it are.
+#[test]
+fn crown_of_vigor_host_phased_out_pumps_only_the_sharers() {
+    let mut b = crown_board("Crown of Vigor", CROWN_OF_VIGOR, CrownHost::Goblin);
+    b.sacrifice_crown();
+    b.p1_responds_at_host(b.slip);
+    assert!(
+        !b.runner.state().objects[&b.host].is_phased_in(),
+        "reach: the enchanted creature phased out"
+    );
+    resolve_stack(&mut b.runner);
+    assert_eq!(b.size(b.own_goblin), (3, 3), "the sharer is pumped");
+    assert_eq!(b.size(b.bear), (2, 2));
+    let affected = |id| {
+        b.runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .any(|effect| effect.affected == TargetFilter::SpecificObject { id })
+    };
+    assert!(affected(b.own_goblin), "reach: one effect per member");
+    assert!(!affected(b.host), "none is on the phased-out creature");
+}
+
+/// A host with no creature types shares none (Nameless Race); a changeling
+/// shares one with every creature that has any (CR 702.73a).
+#[test]
+fn crown_of_vigor_reads_the_hosts_creature_types() {
+    let mut b = crown_board("Crown of Vigor", CROWN_OF_VIGOR, CrownHost::NoCreatureTypes);
+    b.sacrifice_crown();
+    resolve_stack(&mut b.runner);
+    assert_eq!(b.size(b.host), (3, 3), "the enchanted creature is pumped");
+    for id in [b.own_goblin, b.their_goblin, b.bear] {
+        assert_eq!(b.size(id), (2, 2), "nothing shares a type with it");
+    }
+
+    let mut b = crown_board("Crown of Vigor", CROWN_OF_VIGOR, CrownHost::Changeling);
+    b.sacrifice_crown();
+    resolve_stack(&mut b.runner);
+    for id in [b.host, b.own_goblin, b.their_goblin, b.bear] {
+        assert_eq!(b.size(id), (3, 3), "every creature type is shared");
+    }
+}
+
+/// CR 113.7a + CR 608.2h: Briar Shield, "Sacrifice this Aura: Enchanted creature
+/// gets +3/+3 until end of turn."
+#[test]
+fn briar_shield_sacrificed_as_cost_pumps_its_host() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let bystander = sc.add_creature(P0, "Goblin Raider", 2, 2).id();
+    let aura = aura_on_battlefield(&mut sc, P0, "Briar Shield", BRIAR_SHIELD);
+    let mut runner = sc.build();
+    attach(&mut runner, aura, host);
+    activate_moving_source(
+        &mut runner,
+        aura,
+        |e| matches!(e, Effect::PumpAll { .. }),
+        Zone::Graveyard,
+    );
+    assert_eq!(size(&runner, host), (2, 2), "reach: no bonus while waiting");
+    resolve_stack(&mut runner);
+    assert_eq!(size(&runner, host), (5, 5));
+    assert_eq!(size(&runner, bystander), (2, 2));
+}
+
+/// CR 400.7 + CR 608.2h: "{U}: Enchanted creature gains flying until end of
+/// turn." with Pemmin's Aura flickered onto B in response: the ability's source
+/// is the Aura as it was, on A. The filter-scan sibling of
+/// `pemmins_aura_flickered_onto_another_creature_untaps_its_original_host`.
+#[test]
+fn pemmins_aura_flickered_onto_another_creature_gives_its_original_host_flying() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let a = sc.add_creature(P0, "Craw Wurm", 6, 4).id();
+    let b = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+    let aura = aura_on_battlefield(&mut sc, P0, "Pemmin's Aura", PEMMINS_AURA);
+    sc.with_mana_pool(P0, pool(1, 0));
+    let mut runner = sc.build();
+    attach(&mut runner, aura, a);
+    let index = ability_index(&runner, aura, |e| matches!(e, Effect::GenericEffect { .. }));
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: aura,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the flying ability is activated");
+    assert_eq!(runner.state().stack.len(), 1, "reach: on the stack");
+    blink(&mut runner, aura);
+    attach(&mut runner, aura, b);
+    resolve_stack(&mut runner);
+    assert_eq!(
+        runner.state().objects[&aura].attached_to,
+        Some(AttachTarget::Object(b)),
+        "reach: the returned Aura enchants B"
+    );
+    assert!(runner.state().objects[&a].has_keyword(&Keyword::Flying));
+    assert!(!runner.state().objects[&b].has_keyword(&Keyword::Flying));
+}
+
+/// What happens while Mantle of Leadership's trigger waits on the stack.
+#[derive(Clone, Copy)]
+enum MantleResponse {
+    HostBlinked,
+    MantleDestroyed,
+}
+
+/// Mantle of Leadership, "Whenever a creature enters, enchanted creature gets
+/// +2/+2 until end of turn." on a 2/2; returns that creature's size after the
+/// trigger resolves.
+fn mantle_of_leadership_trigger(response: MantleResponse) -> (i32, i32) {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mantle = aura_on_battlefield(&mut sc, P0, "Mantle of Leadership", MANTLE_OF_LEADERSHIP);
+    let entrant = sc
+        .add_creature_to_hand(P0, "Raging Goblin", 1, 1)
+        .with_mana_cost(free_cost())
+        .id();
+    let mut runner = sc.build();
+    attach(&mut runner, mantle, host);
+    let _ = runner.cast(entrant).commit();
+    for _ in 0..8 {
+        if trigger_on_stack(runner.state(), mantle) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    assert!(
+        trigger_on_stack(runner.state(), mantle),
+        "reach: the Mantle's trigger is on the stack"
+    );
+    match response {
+        MantleResponse::HostBlinked => blink(&mut runner, host),
+        MantleResponse::MantleDestroyed => {
+            let mut events = Vec::new();
+            engine::game::zones::move_to_zone(
+                runner.state_mut(),
+                mantle,
+                Zone::Graveyard,
+                &mut events,
+            );
+        }
+    }
+    resolve_stack(&mut runner);
+    size(&runner, host)
+}
+
+/// CR 400.7: the creature blinked in response is not the one the Mantle was
+/// attached to, although it has the same storage id.
+#[test]
+fn mantle_of_leadership_host_blinked_in_response_is_not_pumped() {
+    assert_eq!(
+        mantle_of_leadership_trigger(MantleResponse::HostBlinked),
+        (2, 2)
+    );
+}
+
+/// CR 113.7a + CR 608.2h: a Mantle destroyed in response still names its host.
+#[test]
+fn mantle_of_leadership_destroyed_in_response_still_pumps_its_host() {
+    assert_eq!(
+        mantle_of_leadership_trigger(MantleResponse::MantleDestroyed),
+        (4, 4)
+    );
+}
+
+/// CR 608.2h: Call to the Kindred, "a creature card that shares a creature type
+/// with enchanted creature", with the enchanted Elf returned to hand while the
+/// upkeep trigger waits: the Elf card is still offered, the Goblin is not.
+#[test]
+fn call_to_the_kindred_host_bounced_still_offers_a_sharing_card() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let host = sc
+        .add_creature(P1, "Fyndhorn Elves", 1, 1)
+        .with_subtypes(vec!["Elf", "Druid"])
+        .id();
+    let kindred = aura_on_battlefield(&mut sc, P1, "Call to the Kindred", CALL_TO_THE_KINDRED);
+    let goblin = sc
+        .add_creature_to_library_top(P1, "Raging Goblin", 1, 1)
+        .with_subtypes(vec!["Goblin", "Berserker"])
+        .id();
+    let elf = sc
+        .add_creature_to_library_top(P1, "Llanowar Elves", 1, 1)
+        .with_subtypes(vec!["Elf", "Druid"])
+        .id();
+    let mut runner = sc.build();
+    runner.state_mut().all_creature_types = ["Berserker", "Druid", "Elf", "Goblin"]
+        .map(String::from)
+        .to_vec();
+    attach(&mut runner, kindred, host);
+    enter_p1_upkeep(&mut runner);
+    assert!(
+        trigger_on_stack(runner.state(), kindred),
+        "reach: the upkeep trigger is on the stack"
+    );
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(runner.state_mut(), host, Zone::Hand, &mut events);
+    drive_until(&mut runner, kindred, true, |r| {
+        matches!(r.state().waiting_for, WaitingFor::DigChoice { .. })
+    });
+    let WaitingFor::DigChoice {
+        cards,
+        selectable_cards,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        unreachable!()
+    };
+    assert!(cards.contains(&goblin), "reach: the Goblin was looked at");
+    assert_eq!(selectable_cards, &vec![elf]);
+}
+
+// --- "Sacrifice it" after an untargeted host instruction (Wings of Hubris) ---
+
+fn is_wings_sacrifice_ability(effect: &Effect) -> bool {
+    matches!(effect, Effect::GenericEffect { .. })
+}
+
+/// Pass from the current priority window into the next turn, through the end
+/// step and its delayed triggers.
+fn into_next_turn(runner: &mut GameRunner, watch: ObjectId) -> Watched {
+    let turn = runner.state().turn_number;
+    drive_until(runner, watch, false, |r| {
+        r.state().turn_number > turn && stack_settled(r)
+    })
+}
+
+/// Resolve Wings of Hubris's sacrifice ability, leaving its delayed trigger.
+fn resolve_wings(runner: &mut GameRunner) {
+    resolve_stack(runner);
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "reach: the end-step trigger was created"
+    );
+}
+
+/// Wings of Hubris attached to `controller`'s Grizzly Bears, with P0's Hill
+/// Giant and P1's Runeclaw Bear beside it and the sacrifice ability resolved.
+struct WingsBoard {
+    runner: GameRunner,
+    wings: ObjectId,
+    host: ObjectId,
+    giant: ObjectId,
+    blocker: ObjectId,
+}
+
+fn wings_resolved_on_creature_of(controller: PlayerId) -> WingsBoard {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P0, &["Card A", "Card B", "Card C"]);
+    sc.with_library_top(P1, &["Card D", "Card E", "Card F"]);
+    let host = sc.add_creature(controller, "Grizzly Bears", 2, 2).id();
+    let giant = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+    let blocker = sc.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+    let wings = equipment_on_battlefield(&mut sc, "Wings of Hubris", WINGS_OF_HUBRIS);
+    let mut runner = sc.build();
+    attach(&mut runner, wings, host);
+    activate_moving_source(
+        &mut runner,
+        wings,
+        is_wings_sacrifice_ability,
+        Zone::Graveyard,
+    );
+    resolve_wings(&mut runner);
+    WingsBoard {
+        runner,
+        wings,
+        host,
+        giant,
+        blocker,
+    }
+}
+
+/// Wings of Hubris, "Sacrifice this Equipment: Equipped creature can't be
+/// blocked this turn.": the equipped creature can't be blocked in combat and an
+/// unequipped attacker can.
+#[test]
+fn wings_of_hubris_host_cant_be_blocked() {
+    let mut b = wings_resolved_on_creature_of(P0);
+    b.runner.advance_to_combat();
+    b.runner
+        .declare_attackers(&[
+            (b.host, AttackTarget::Player(P1)),
+            (b.giant, AttackTarget::Player(P1)),
+        ])
+        .expect("both attack");
+    for _ in 0..8 {
+        if matches!(
+            b.runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            break;
+        }
+        b.runner.act(GameAction::PassPriority).expect("pass");
+    }
+    assert!(
+        b.runner.declare_blockers(&[(b.blocker, b.host)]).is_err(),
+        "the equipped creature can't be blocked"
+    );
+    b.runner
+        .declare_blockers(&[(b.blocker, b.giant)])
+        .expect("the unequipped attacker can be blocked");
+}
+
+fn unblockable(runner: &GameRunner, id: ObjectId) -> bool {
+    engine::game::combat::has_cant_be_blocked_static(runner.state(), id)
+}
+
+/// Wings of Hubris ruling: the ability makes a creature you don't control
+/// unblockable too.
+#[test]
+fn wings_of_hubris_on_an_opponents_creature_makes_it_unblockable() {
+    let b = wings_resolved_on_creature_of(P1);
+    assert!(unblockable(&b.runner, b.host), "the equipped creature");
+    for other in [b.giant, b.blocker] {
+        assert!(!unblockable(&b.runner, other), "no other");
+    }
+}
+
+fn has_subtype(runner: &GameRunner, id: ObjectId, subtype: &str) -> bool {
+    let subtypes = &runner.state().objects[&id].card_types.subtypes;
+    subtypes.iter().any(|s| s == subtype)
+}
+
+/// CR 113.7a + CR 608.2h: Sculpting Steel as a copy of Wings of Hubris is no
+/// longer an Equipment in the graveyard, and "equipped creature" still means the
+/// creature it was attached to, not every equipped creature.
+#[test]
+fn a_copy_of_wings_of_hubris_names_its_own_host() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let bears = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let giant = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+    let wings = equipment_on_battlefield(&mut sc, "Wings of Hubris", WINGS_OF_HUBRIS);
+    let steel = sc
+        .add_artifact_to_hand_from_oracle(P0, "Sculpting Steel", SCULPTING_STEEL)
+        .with_mana_cost(free_cost())
+        .id();
+    let mut runner = sc.build();
+    attach(&mut runner, wings, giant);
+    runner
+        .cast(steel)
+        .replacement_choice(0)
+        .copy_target(wings)
+        .resolve();
+    attach(&mut runner, steel, bears);
+    assert!(has_subtype(&runner, steel, "Equipment"), "reach: a copy");
+    activate_moving_source(
+        &mut runner,
+        steel,
+        is_wings_sacrifice_ability,
+        Zone::Graveyard,
+    );
+    assert!(
+        !has_subtype(&runner, steel, "Equipment"),
+        "reach: Sculpting Steel again"
+    );
+    resolve_wings(&mut runner);
+    assert!(unblockable(&runner, bears), "the copy's own host");
+    assert!(!unblockable(&runner, giant), "not the other Wings' host");
+}
+
+/// CR 113.7a + CR 608.2h: the same for Copy Enchantment as a copy of Crown of
+/// Vigor, whose host shares no creature type with the original Crown's.
+#[test]
+fn a_copy_of_crown_of_vigor_names_its_own_host() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let bears = sc
+        .add_creature(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let raider = sc
+        .add_creature(P0, "Goblin Raider", 2, 2)
+        .with_subtypes(vec!["Goblin", "Warrior"])
+        .id();
+    let crown = aura_on_battlefield(&mut sc, P0, "Crown of Vigor", CROWN_OF_VIGOR);
+    let copy = sc
+        .add_spell_to_hand(P0, "Copy Enchantment", false)
+        .as_enchantment()
+        .with_mana_cost(free_cost())
+        .from_oracle_text(COPY_ENCHANTMENT)
+        .id();
+    let mut runner = sc.build();
+    attach(&mut runner, crown, bears);
+    runner.cast(copy).commit();
+    for _ in 0..8 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            WaitingFor::CopyTargetChoice { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(crown)),
+            },
+            WaitingFor::ReturnAsAuraTarget { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(raider)),
+            },
+            _ if runner.state().stack.is_empty() => break,
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("the answer is accepted");
+    }
+    assert_eq!(
+        runner.state().objects[&copy].attached_to,
+        Some(AttachTarget::Object(raider)),
+        "reach: the copy enchants the Raider"
+    );
+    assert!(has_subtype(&runner, copy, "Aura"), "reach: a copy");
+    activate_moving_source(
+        &mut runner,
+        copy,
+        |e| matches!(e, Effect::PumpAll { .. }),
+        Zone::Graveyard,
+    );
+    assert!(
+        !has_subtype(&runner, copy, "Aura"),
+        "reach: Copy Enchantment again"
+    );
+    resolve_stack(&mut runner);
+    assert_eq!(size(&runner, raider), (3, 3), "the copy's own host");
+    assert_eq!(
+        size(&runner, bears),
+        (3, 3),
+        "only the original Crown's static bonus"
+    );
+}
+
+/// CR 603.7c: "Sacrifice it at the beginning of the next end step." names the
+/// equipped creature.
+#[test]
+fn wings_of_hubris_host_is_sacrificed_at_the_end_step() {
+    let mut b = wings_resolved_on_creature_of(P0);
+    into_next_turn(&mut b.runner, b.wings);
+    let s = b.runner.state();
+    assert_eq!(s.objects[&b.host].zone, Zone::Graveyard);
+    assert_eq!(s.objects[&b.giant].zone, Zone::Battlefield);
+}
+
+/// CR 109.5 + CR 701.21a (Wings of Hubris ruling): you can't sacrifice a
+/// creature you don't control, and its controller isn't told to.
+#[test]
+fn wings_of_hubris_on_an_opponents_creature_does_not_sacrifice_it() {
+    let mut b = wings_resolved_on_creature_of(P1);
+    into_next_turn(&mut b.runner, b.wings);
+    let s = b.runner.state();
+    assert!(
+        s.delayed_triggers.is_empty(),
+        "reach: the delayed trigger fired"
+    );
+    assert_eq!(s.objects[&b.host].zone, Zone::Battlefield, "not sacrificed");
+    assert_eq!(s.objects[&b.host].controller, P1);
+    assert_eq!(s.objects[&b.giant].zone, Zone::Battlefield);
+}
+
+/// Wings of Hubris ruling: a creature you control only "until end of turn" is
+/// still yours during the end step, so it is sacrificed.
+#[test]
+fn wings_of_hubris_on_a_threatened_creature_sacrifices_it() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P0, &["Card A", "Card B", "Card C"]);
+    sc.with_library_top(P1, &["Card D", "Card E", "Card F"]);
+    let host = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let threaten = sc
+        .add_spell_to_hand_from_oracle(P0, "Threaten", false, THREATEN)
+        .with_mana_cost(free_cost())
+        .id();
+    let wings = equipment_on_battlefield(&mut sc, "Wings of Hubris", WINGS_OF_HUBRIS);
+    sc.with_mana_pool(P0, pool(0, 1));
+    let mut runner = sc.build();
+    runner.cast(threaten).target_object(host).resolve();
+    assert_eq!(
+        runner.state().objects[&host].controller,
+        P0,
+        "reach: P0 controls the creature"
+    );
+    equip_to(&mut runner, wings, host);
+    activate_moving_source(
+        &mut runner,
+        wings,
+        is_wings_sacrifice_ability,
+        Zone::Graveyard,
+    );
+    resolve_wings(&mut runner);
+    into_next_turn(&mut runner, wings);
+    assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
+}
+
+/// When the equipped creature is gone, relative to Wings of Hubris's ability.
+#[derive(Clone, Copy, Debug)]
+enum WingsHostGone {
+    /// The creature came back, but Wings of Hubris stayed unattached.
+    BlinkedBeforeActivation,
+    BouncedInResponse,
+    BlinkedInResponse,
+    BlinkedBeforeTheEndStep,
+}
+
+/// CR 400.7 + CR 603.7c: a creature that left is not the one to sacrifice, and
+/// with no creature named nothing else is sacrificed or unblockable in its place.
+#[test]
+fn wings_of_hubris_does_nothing_once_its_host_is_gone() {
+    for gone in [
+        WingsHostGone::BlinkedBeforeActivation,
+        WingsHostGone::BouncedInResponse,
+        WingsHostGone::BlinkedInResponse,
+        WingsHostGone::BlinkedBeforeTheEndStep,
+    ] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_library_top(P0, &["Card A", "Card B", "Card C"]);
+        sc.with_library_top(P1, &["Card D", "Card E", "Card F"]);
+        let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let bystander = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+        let wings = equipment_on_battlefield(&mut sc, "Wings of Hubris", WINGS_OF_HUBRIS);
+        let mut runner = sc.build();
+        attach(&mut runner, wings, host);
+        if let WingsHostGone::BlinkedBeforeActivation = gone {
+            blink(&mut runner, host);
+            assert_eq!(
+                runner.state().objects[&wings].attached_to,
+                None,
+                "reach: Wings of Hubris is unattached"
+            );
+        }
+        activate_moving_source(
+            &mut runner,
+            wings,
+            is_wings_sacrifice_ability,
+            Zone::Graveyard,
+        );
+        let expected = match gone {
+            WingsHostGone::BlinkedBeforeActivation => {
+                resolve_stack(&mut runner);
+                Zone::Battlefield
+            }
+            WingsHostGone::BouncedInResponse => {
+                let mut events = Vec::new();
+                engine::game::zones::move_to_zone(
+                    runner.state_mut(),
+                    host,
+                    Zone::Hand,
+                    &mut events,
+                );
+                resolve_stack(&mut runner);
+                Zone::Hand
+            }
+            WingsHostGone::BlinkedInResponse => {
+                blink(&mut runner, host);
+                resolve_stack(&mut runner);
+                Zone::Battlefield
+            }
+            WingsHostGone::BlinkedBeforeTheEndStep => {
+                resolve_wings(&mut runner);
+                assert!(unblockable(&runner, host), "reach: the ability resolved");
+                blink(&mut runner, host);
+                Zone::Battlefield
+            }
+        };
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        for id in [host, bystander] {
+            assert!(
+                !unblockable(&runner, id),
+                "{gone:?}: nothing is unblockable"
+            );
+        }
+        into_next_turn(&mut runner, wings);
+        let s = runner.state();
+        assert!(
+            s.delayed_triggers.is_empty(),
+            "reach: no trigger is left waiting"
+        );
+        assert_eq!(s.objects[&host].zone, expected, "{gone:?}");
+        assert_eq!(s.objects[&bystander].zone, Zone::Battlefield, "{gone:?}");
+    }
+}
+
+/// Who controls Arms Race's artifact at the end step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArtifactController {
+    You,
+    /// P1, who took it with Ray of Command until end of turn.
+    Opponent,
+}
+
+/// Arms Race, "{3}{R}: You may put an artifact card from your hand onto the
+/// battlefield. That artifact gains haste. Sacrifice it at the beginning of the
+/// next end step.", putting Ornithopter onto the battlefield. Returns
+/// Ornithopter's zone next turn.
+fn arms_race_ornithopter(controller: ArtifactController) -> Zone {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P0, &["Card A", "Card B", "Card C"]);
+    sc.with_library_top(P1, &["Card D", "Card E", "Card F"]);
+    let arms_race = sc
+        .add_enchantment_from_oracle(P0, "Arms Race", ARMS_RACE)
+        .id();
+    let ornithopter = sc
+        .add_creature_to_hand(P0, "Ornithopter", 0, 2)
+        .as_artifact_creature()
+        .id();
+    let ray = sc
+        .add_spell_to_hand_from_oracle(P1, "Ray of Command", true, RAY_OF_COMMAND)
+        .with_mana_cost(free_cost())
+        .id();
+    sc.with_mana_pool(P0, mana(ManaType::Red, 4));
+    let mut runner = sc.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: arms_race,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Arms Race is activated");
+    for _ in 0..12 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::EffectZoneChoice { .. } => GameAction::SelectCards {
+                cards: vec![ornithopter],
+            },
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("prompt accepts");
+    }
+    assert_eq!(
+        runner.state().objects[&ornithopter].zone,
+        Zone::Battlefield,
+        "reach: Ornithopter was put onto the battlefield"
+    );
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "reach: the end-step trigger was created"
+    );
+    if controller == ArtifactController::Opponent {
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        p1_responds(&mut runner, ray, ornithopter);
+        assert_eq!(
+            runner.state().objects[&ornithopter].controller,
+            P1,
+            "reach: P1 controls it"
+        );
+    }
+    into_next_turn(&mut runner, arms_race);
+    runner.state().objects[&ornithopter].zone
+}
+
+#[test]
+fn arms_race_sacrifices_the_artifact_it_put_in() {
+    assert_eq!(
+        arms_race_ornithopter(ArtifactController::You),
+        Zone::Graveyard
+    );
+}
+
+/// CR 109.5 + CR 701.21a (Arms Race ruling): "You sacrifice the artifact only if
+/// you still control it at the beginning of the next end step." The opponent who
+/// controls it is told nothing.
+#[test]
+fn arms_race_artifact_an_opponent_controls_is_not_sacrificed() {
+    assert_eq!(
+        arms_race_ornithopter(ArtifactController::Opponent),
+        Zone::Battlefield
+    );
+}
+
+/// Resistance Reunited, "Equipped creatures you control gain indestructible
+/// until end of turn.": yours only, and only equipped ones.
+#[test]
+fn resistance_reunited_reaches_only_your_equipped_creatures() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let equipped = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let unequipped = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+    let theirs = sc.add_creature(P1, "Goblin Raider", 2, 2).id();
+    let cloak = equipment_on_battlefield(
+        &mut sc,
+        "Cloak of the Philosopher",
+        CLOAK_OF_THE_PHILOSOPHER,
+    );
+    let greaves = equipment_on_battlefield(&mut sc, "Lightning Greaves", LIGHTNING_GREAVES);
+    let spell = sc
+        .add_spell_to_hand_from_oracle(P0, "Resistance Reunited", true, RESISTANCE_REUNITED)
+        .with_mana_cost(free_cost())
+        .id();
+    let mut runner = sc.build();
+    attach(&mut runner, cloak, equipped);
+    attach(&mut runner, greaves, theirs);
+    runner.cast(spell).target_object(unequipped).resolve();
+    assert_eq!(
+        size(&runner, unequipped),
+        (5, 5),
+        "reach: the first sentence resolved"
+    );
+    let indestructible =
+        |id: ObjectId| runner.state().objects[&id].has_keyword(&Keyword::Indestructible);
+    assert!(indestructible(equipped), "your equipped creature");
+    assert!(!indestructible(unequipped), "not your unequipped creature");
+    assert!(!indestructible(theirs), "not an opponent's equipped one");
 }
