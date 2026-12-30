@@ -6736,7 +6736,6 @@ export class EngineModuleReloadRequiredError extends Error {
 /** Error codes for AdapterError */
 export const AdapterErrorCode = {
   NOT_INITIALIZED: "NOT_INITIALIZED",
-  CARD_DATABASE_UNAVAILABLE: "CARD_DATABASE_UNAVAILABLE",
   /**
    * The engine had a game, then lost it. Distinct from NOT_INITIALIZED
    * (never had one). Triggered by the Rust sentinel `NOT_INITIALIZED: ...`

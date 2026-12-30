@@ -11,7 +11,6 @@ interface ConfirmDialogProps {
   message: string;
   confirmLabel: string;
   onConfirm: () => void;
-  confirmBusy?: boolean;
   onCancel: () => void;
   cancelLabel?: string;
   dismissible?: boolean;
@@ -42,7 +41,6 @@ export function ConfirmDialog({
   message,
   confirmLabel,
   onConfirm,
-  confirmBusy = false,
   onCancel,
   cancelLabel,
   dismissible = true,
@@ -135,9 +133,7 @@ export function ConfirmDialog({
                     <button
                       type="button"
                       onClick={onConfirm}
-                      disabled={confirmBusy}
-                      aria-busy={confirmBusy || undefined}
-                      className={`rounded-[8px] border px-4 py-2 text-sm font-medium transition disabled:opacity-50 ${CONFIRM_TONE_CLASS[tone]}`}
+                      className={`rounded-[8px] border px-4 py-2 text-sm font-medium transition ${CONFIRM_TONE_CLASS[tone]}`}
                     >
                       {confirmLabel}
                     </button>

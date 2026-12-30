@@ -1582,9 +1582,8 @@
       "concedeDiscardFailed": "Impossibile eliminare la partita abbandonata. Prova di nuovo a uscire.",
       "localSaveFailed": "Impossibile salvare la partita in corso."
     },
-    "resumeFailure": {
+    "resumeReset": {
       "restoreFailed": "Impossibile ripristinare la partita salvata: {{error}}",
-      "saveMissing": "Questa partita salvata non è più disponibile.",
       "saveUnreadable": "Impossibile leggere la partita salvata.",
       "restoreUnavailable": "Impossibile ripristinare la partita salvata.",
       "cardDataUnavailable": "Impossibile caricare i dati delle carte necessari per ripristinare questa partita."

@@ -1626,9 +1626,8 @@
       "concedeDiscardFailed": "投了したゲームの保存データを削除できませんでした。もう一度退出してください。",
       "localSaveFailed": "現在のゲームを保存できませんでした。"
     },
-    "resumeFailure": {
+    "resumeReset": {
       "restoreFailed": "保存したゲームを復元できませんでした：{{error}}",
-      "saveMissing": "この保存済みゲームは利用できなくなりました。",
       "saveUnreadable": "保存済みゲームを読み込めませんでした。",
       "restoreUnavailable": "保存済みゲームを復元できませんでした。",
       "cardDataUnavailable": "このゲームの復元に必要なカードデータを読み込めませんでした。"

@@ -1582,9 +1582,8 @@
       "concedeDiscardFailed": "Impossible de supprimer la partie abandonnée. Essayez de la quitter à nouveau.",
       "localSaveFailed": "Impossible d’enregistrer la partie en cours."
     },
-    "resumeFailure": {
+    "resumeReset": {
       "restoreFailed": "Impossible de restaurer la partie enregistrée : {{error}}",
-      "saveMissing": "Cette partie enregistrée n’est plus disponible.",
       "saveUnreadable": "Impossible de lire la partie enregistrée.",
       "restoreUnavailable": "Impossible de restaurer la partie enregistrée.",
       "cardDataUnavailable": "Impossible de charger les données de cartes nécessaires pour restaurer cette partie."

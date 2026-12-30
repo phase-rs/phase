@@ -21,12 +21,12 @@ import { getPlayerId } from "../../hooks/usePlayerId";
 import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { PlayerHand } from "../../components/hand/PlayerHand";
 import { CardFoilClockProvider } from "../../components/animation/cardVfx/CardFoilOverlay";
-import { ACTIVE_DECK_KEY, GAME_KEY_PREFIX, loadActiveDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
+import { GAME_KEY_PREFIX } from "../../constants/storage";
 import { GamePage } from "../../pages/GamePage";
 import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 import { GameProvider } from "../../providers/GameProvider";
 import {
-  clearGameStrict, loadCheckpoints, loadGame, loadGameStrict, saveCheckpoints, saveResumableGameStrict,
+  loadCheckpoints, loadGame, loadGameStrict, saveCheckpoints, saveResumableGameStrict,
 } from "../../services/gamePersistence";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -213,50 +213,23 @@ type GuestPreferencePoint = "guest-queued-preference" | "guest-queued-preference
 type HostExitPoint = "completion-ack-host-exit" | "completion-ack-host-exit-before-ack" | "completion-ack-host-terminate" | "completion-ack-host-exit-timeout"
   | "completion-ack-host-terminate-timeout" | "completion-ack-host-exit-local-restore" | "completion-ack-host-exit-local-busy";
 
+const localSaveGameId = "settlement-local-save";
+
 Reflect.set(globalThis, "openLocalResumeProof", async (
-  failure: "engine" | "storage" | "missing" | "card-data" | "leave",
+  failure: "engine" | "storage" | "card-data",
   invalidAbilityKey: string,
 ) => {
   let wasm = getSharedAdapter();
   const gameId = localSaveGameId;
-  const { saved, checkpoints, worker } = await seedLocalSave(wasm);
+  const { saved, checkpoints } = await seedLocalSave(wasm);
   if (failure === "card-data") {
     wasm.dispose();
     wasm = getSharedAdapter();
     usePreferencesStore.getState().setLanguage("ja");
   }
-  if (failure === "missing") {
-    const name = "Resume proof deck";
-    localStorage.setItem(STORAGE_KEY_PREFIX + name, JSON.stringify({
-      main: [{ name: "Mountain", count: 60 }], sideboard: [],
-    }));
-    localStorage.setItem(ACTIVE_DECK_KEY, name);
-    requirePremise(loadActiveDeck()?.main[0]?.count === 60, "a new match has a selected deck");
-  }
   const otherGameId = "other-local-save";
   await saveResumableGameStrict(otherGameId, checkpoints[0]);
   usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
-
-  const heldReply = gate();
-  const releaseReply = gate();
-  const finishedResume = gate();
-  if (failure === "leave") {
-    const request = worker.resumeLocalGame.bind(worker);
-    worker.resumeLocalGame = async (...args) => {
-      const reply = await request(...args);
-      heldReply.resolve();
-      await releaseReply.promise;
-      return reply;
-    };
-    const resume = wasm.resumeLocalGame.bind(wasm);
-    wasm.resumeLocalGame = async (...args) => {
-      try {
-        return await resume(...args);
-      } finally {
-        finishedResume.resolve();
-      }
-    };
-  }
 
   let expectedSave = saved;
   const read = IDBObjectStore.prototype.get;
@@ -271,6 +244,25 @@ Reflect.set(globalThis, "openLocalResumeProof", async (
     };
   }
 
+  history.replaceState(null, "", `/game/${gameId}?mode=local`);
+  const inspect = mountLocalResumeProof(wasm);
+  Reflect.set(globalThis, "retainedLocalResumeProof", async () => {
+    const failedRead = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = read;
+    try {
+      return {
+        save: JSON.stringify(await loadGameStrict(gameId)) === JSON.stringify(expectedSave),
+        checkpoints: JSON.stringify(await loadCheckpoints(gameId)) === JSON.stringify(checkpoints),
+        otherSave: JSON.stringify(await loadGameStrict(otherGameId)) === JSON.stringify(checkpoints[0]),
+        ...inspect(),
+      };
+    } finally {
+      IDBObjectStore.prototype.get = failedRead;
+    }
+  });
+});
+
+function mountLocalResumeProof(wasm: WasmAdapter) {
   const initialize = wasm.initializeGame.bind(wasm);
   let newGames = 0;
   wasm.initializeGame = (...args) => {
@@ -278,8 +270,6 @@ Reflect.set(globalThis, "openLocalResumeProof", async (
     return initialize(...args);
   };
 
-  const format = failure === "missing" ? "&format=Standard" : "";
-  history.replaceState(null, "", `/game/${gameId}?mode=local${format}`);
   const container = document.createElement("div");
   document.body.append(container);
   createRoot(container).render(createElement(BrowserRouter, { useTransitions: false },
@@ -291,36 +281,15 @@ Reflect.set(globalThis, "openLocalResumeProof", async (
     ),
   ));
 
-  const retained = async () => ({
-    save: JSON.stringify(await loadGameStrict(gameId)) === JSON.stringify(expectedSave),
-    checkpoints: JSON.stringify(await loadCheckpoints(gameId)) === JSON.stringify(checkpoints),
-    otherSave: JSON.stringify(await loadGameStrict(otherGameId)) === JSON.stringify(checkpoints[0]),
-    newGames,
-    installedGame: useGameStore.getState().gameId,
-  });
-  Reflect.set(globalThis, "localResumeProof", {
-    recover: async () => {
-      IDBObjectStore.prototype.get = read;
-      const preserved = await retained();
-      if (failure === "engine") await saveResumableGameStrict(gameId, saved);
-      if (failure === "missing") await clearGameStrict(gameId);
-      return preserved;
-    },
-    heldReply: heldReply.promise,
-    release: async () => {
-      releaseReply.resolve();
-      await finishedResume.promise;
-      await nextTurn();
-      return retained();
-    },
-    installed: () => {
-      const state = useGameStore.getState();
-      return { gameId: state.gameId, life: state.gameState?.players[0].life, newGames };
-    },
-  });
-});
+  const inspect = () => {
+    const state = useGameStore.getState();
+    return { gameId: state.gameId, life: state.gameState?.players[0].life, newGames };
+  };
+  Reflect.set(globalThis, "inspectLocalResumeProof", inspect);
+  return inspect;
+}
 
-const localSaveGameId = "settlement-local-save";
+if (location.pathname === `/game/${localSaveGameId}`) mountLocalResumeProof(getSharedAdapter());
 
 async function seedLocalSave(wasm: WasmAdapter) {
   const gameId = localSaveGameId;

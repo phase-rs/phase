@@ -1962,9 +1962,8 @@
       "title": "对手已加入"
     },
     "passwordPrompt": "此房间需要密码：",
-    "resumeFailure": {
+    "resumeReset": {
       "restoreFailed": "无法恢复保存的游戏：{{error}}",
-      "saveMissing": "此游戏存档已不可用。",
       "saveUnreadable": "无法读取游戏存档。",
       "restoreUnavailable": "无法恢复游戏存档。",
       "cardDataUnavailable": "无法加载恢复此游戏所需的卡牌数据。"

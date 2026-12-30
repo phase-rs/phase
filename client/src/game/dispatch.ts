@@ -2248,7 +2248,7 @@ async function restoreGameStateInternal(
     && (!checkpoint?.scope || checkpoint.scope !== localPosition?.scope)) {
     return restoreFailed(i18n.t("game:debugPanel.checkpointOutsideActiveGame"));
   }
-  const restoreFailure = (error: string) => restoreFailed(i18n.t("game:gameProvider.resumeFailure.restoreFailed", { error }));
+  const restoreFailure = (error: string) => restoreFailed(i18n.t("game:gameProvider.resumeReset.restoreFailed", { error }));
   if (!checkpoint && !isAuthorityRemote(store.gameMode) && store.pendingUndoId !== null) {
     return restoreFailure(i18n.t("common:help.prompt.starting"));
   }

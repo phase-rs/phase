@@ -3030,7 +3030,7 @@ it("keeps the old save and reports one engine loss when the installed import pai
     });
   try {
     await expect(restoreGameState(replacement, { source: "external" })).resolves.toBe(
-      i18n.t("game:gameProvider.resumeFailure.restoreFailed", { error: panic.message }),
+      i18n.t("game:gameProvider.resumeReset.restoreFailed", { error: panic.message }),
     );
     expect(snapshots).toHaveBeenCalledTimes(2);
     expect(restore).toHaveBeenCalledOnce();
@@ -3384,7 +3384,7 @@ it.each(["undo", "debug"] as const)(
       const pending = useGameStore.getState();
       expect(pending.pendingUndoId).not.toBeNull();
 
-      await expect(importReplacement()).resolves.toBe(i18n.t("game:gameProvider.resumeFailure.restoreFailed", {
+      await expect(importReplacement()).resolves.toBe(i18n.t("game:gameProvider.resumeReset.restoreFailed", {
         error: i18n.t("common:help.prompt.starting"),
       }));
       expect(restore).not.toHaveBeenCalled();

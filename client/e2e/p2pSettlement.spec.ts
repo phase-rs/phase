@@ -38,11 +38,9 @@ const cardDatabase = {
 };
 
 for (const { failure, result } of [
-  { failure: "engine", result: "retries after a long engine refusal" },
-  { failure: "storage", result: "retries after a read failure" },
-  { failure: "missing", result: "does not start a match when the save disappears" },
+  { failure: "engine", result: "shows a long engine refusal" },
+  { failure: "storage", result: "reloads and resumes after a read failure" },
   { failure: "card-data", result: "localizes a cold card-data failure" },
-  { failure: "leave", result: "lets Home leave a pending retry without changing the save" },
 ] as const) {
   test(`local resume keeps its address and ${result}`, async ({ page }) => {
     if (failure === "engine") await page.setViewportSize({ width: 320, height: 180 });
@@ -52,7 +50,8 @@ for (const { failure, result } of [
       servedCardDatabase = true;
       return route.fulfill({ json: cardDatabase });
     });
-    await page.goto("http://127.0.0.1:4174/p2p-settlement-proof.html");
+    const proofUrl = "http://127.0.0.1:4174/p2p-settlement-proof.html";
+    await page.goto(proofUrl);
     await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
     const invalidAbilityKey = "unrecognized ability record ".repeat(16).trim();
     await page.evaluate(async ({ failure, invalidAbilityKey }) => {
@@ -60,13 +59,10 @@ for (const { failure, result } of [
     }, { failure, invalidAbilityKey });
 
     const dialog = page.getByRole("alertdialog");
-    const gameUrl = `http://127.0.0.1:4174/game/settlement-local-save?mode=local${failure === "missing" ? "&format=Standard" : ""}`;
+    const gameUrl = "http://127.0.0.1:4174/game/settlement-local-save?mode=local";
     await expect(dialog).toBeVisible();
     await expect(page).toHaveURL(gameUrl);
-    if (failure === "card-data") {
-      await expect(dialog).toHaveAccessibleDescription("このゲームの復元に必要なカードデータを読み込めませんでした。");
-      return;
-    }
+    await expect(page.getByRole("button", { name: "Game menu", includeHidden: true })).toHaveCount(0);
 
     const retry = dialog.getByRole("button", { name: "Retry" });
     if (failure === "engine") {
@@ -98,41 +94,24 @@ for (const { failure, result } of [
       await expect(page).toHaveURL(gameUrl);
       await expect(dialog).toBeVisible();
     } else {
-      await expect(dialog).toHaveAccessibleDescription("The saved game could not be read.");
+      await expect(dialog).toHaveAccessibleDescription(failure === "card-data"
+        ? "このゲームの復元に必要なカードデータを読み込めませんでした。"
+        : "The saved game could not be read.");
     }
 
-    if (failure === "storage") {
-      await retry.click();
-      await expect(retry).toBeEnabled();
-      await expect(dialog).toHaveAccessibleDescription("The saved game could not be read.");
-    }
+    expect(await page.evaluate(() => Reflect.get(globalThis, "retainedLocalResumeProof")())).toMatchObject({
+      save: true, checkpoints: true, otherSave: true, newGames: 0, gameId: null,
+    });
+    if (failure !== "storage") return;
 
-    const preserved = { save: true, checkpoints: true, otherSave: true, newGames: 0, installedGame: null };
-    expect(await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").recover())).toEqual(preserved);
-    await retry.click();
-    if (failure === "leave") {
-      await expect(retry).toBeDisabled();
-      await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").heldReply);
-      await expect(page).toHaveURL(gameUrl);
-      await expect(dialog).toBeVisible();
-      await expect(page.getByRole("button", { name: "Game menu", includeHidden: true })).toHaveCount(0);
-      await expect(page.getByRole("button", { name: /concede/i, includeHidden: true })).toHaveCount(0);
-      await dialog.getByRole("button", { name: "Home" }).click();
-      await expect(page).toHaveURL("http://127.0.0.1:4174/");
-      expect(await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").release())).toEqual(preserved);
-      await expect(page).toHaveURL("http://127.0.0.1:4174/");
-      await expect(dialog).not.toBeVisible();
-      return;
-    }
-    if (failure === "missing") {
-      await expect(dialog).toHaveAccessibleDescription("This saved game is no longer available.");
-      await expect(page).toHaveURL(gameUrl);
-      expect(await page.evaluate(() => Reflect.get(globalThis, "localResumeProof").installed())).toMatchObject({
-        gameId: null, newGames: 0,
-      });
-      return;
-    }
-    await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, "localResumeProof").installed())).toEqual({
+    // Serve the fixture document at the game address; it mounts the same route
+    // on reload without seeding or faulting IndexedDB a second time.
+    await page.route((url) => url.href === gameUrl, async (route) => {
+      await route.fulfill({ response: await route.fetch({ url: proofUrl }) });
+    });
+    await Promise.all([page.waitForEvent("domcontentloaded"), retry.click()]);
+    expect(await page.evaluate(() => Reflect.get(performance.getEntriesByType("navigation")[0], "type"))).toBe("reload");
+    await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, "inspectLocalResumeProof")())).toEqual({
       gameId: "settlement-local-save", life: 17, newGames: 0,
     });
     await expect(page).toHaveURL(gameUrl);

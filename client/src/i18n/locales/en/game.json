@@ -1626,9 +1626,8 @@
       "concedeDiscardFailed": "Could not discard the conceded game. Try leaving again.",
       "localSaveFailed": "Could not save the current game."
     },
-    "resumeFailure": {
+    "resumeReset": {
       "restoreFailed": "Could not restore saved game: {{error}}",
-      "saveMissing": "This saved game is no longer available.",
       "saveUnreadable": "The saved game could not be read.",
       "restoreUnavailable": "The saved game could not be restored.",
       "cardDataUnavailable": "The card data needed to restore this game could not be loaded."

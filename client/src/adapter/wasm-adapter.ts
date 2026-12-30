@@ -94,7 +94,7 @@ import {
 } from "./engine-queries";
 import { isMemoryConstrainedDevice } from "../utils/device";
 import { classifyInitFailure } from "./init-envelope";
-import { callLocalRestore, EngineRestoreRefusal, isIncompatibleSaveRefusal } from "./restore-refusal";
+import { callLocalRestore, CardDatabaseUnavailable, EngineRestoreRefusal, isIncompatibleSaveRefusal } from "./restore-refusal";
 import { AiWorkerPool } from "./ai-worker-pool";
 import type { AiCardDataMode, AiPoolCardDbPlan } from "./card-db-subset";
 import {
@@ -1202,10 +1202,8 @@ export class WasmAdapter
     if (!this.cardDbLoaded) {
       // `new Error(msg, { cause })` is ES2022 and this bundle targets ES2020,
       // so the cause is attached the way `network/connection.ts` does it.
-      const error = new AdapterError(
-        AdapterErrorCode.CARD_DATABASE_UNAVAILABLE,
+      const error = new CardDatabaseUnavailable(
         `Card database failed to load${describeCardDbError(this.cardDbError)}`,
-        true,
       );
       Object.assign(error, { cause: this.cardDbError });
       throw error;

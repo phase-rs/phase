@@ -20,6 +20,8 @@ export function isIncompatibleSaveRefusal(error: unknown): error is Error {
 /** A refusal from a local WASM restore export, not a client or worker failure. */
 export class EngineRestoreRefusal extends Error {}
 
+export class CardDatabaseUnavailable extends Error {}
+
 export function callLocalRestore<T>(restore: () => T): T {
   try {
     return restore();
