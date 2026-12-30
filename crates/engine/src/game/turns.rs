@@ -1161,6 +1161,13 @@ pub(super) fn apply_empty_mana_pool_event(
         crate::types::mana::apply_empty_mana_pool_decisions(state, player_id, &units, events);
     state.pending_step_end_mana_handlers.clear();
 
+    // CR 106.4: an instruction empties the pool while the step goes on, so its ∞ marks go
+    // now. A step or phase end clears them once every player's pool has emptied.
+    if cause == ManaLossCause::Effect && !super::mana_payment::keeps_infinite_mana(state, player_id)
+    {
+        state.clear_unbounded_mana_not_in_pool(player_id);
+    }
+
     if amount == 0 {
         return EmptyManaPoolApplyOutcome::Applied;
     }
@@ -1603,7 +1610,8 @@ pub(super) fn propose_unspent_mana_loss(
     // developer `DebugAction::SetInfiniteMana` toggle (a documented debug departure), and the
     // Horde advanced-rule infinite mana (`horde::has_horde_infinite_mana`, a standing game
     // rule derived from the ruleset). A loop-backed ∞-mana axis is NOT exempt — it drains
-    // here and is de-realized in the drain's queue-empty pass. Gate the keep-override on the
+    // here; its mark goes in the drain's queue-empty pass, or in
+    // `apply_empty_mana_pool_event` for an instruction's loss. Gate the keep-override on the
     // explicit debug marker or the Horde authority, never on "has a Mana axis" (a real loop
     // sets one too — MEASURED identical footprint). This is the partner of
     // `mana_payment::refill_infinite_mana`; together they keep an exempt pool full.

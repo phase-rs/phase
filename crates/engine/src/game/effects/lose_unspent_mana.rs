@@ -28,28 +28,22 @@ pub fn resolve(
         return Ok(());
     };
 
-    let has_unspent_mana = state
-        .players
-        .iter()
-        .any(|candidate| candidate.id == player && !candidate.mana_pool.is_empty());
-    if has_unspent_mana {
-        match turns::propose_unspent_mana_loss(state, player, ManaLossCause::Effect, events) {
-            ReplacementResult::Execute(event) => {
-                // The attached life loss paused; its resume finishes this instruction.
-                if turns::apply_empty_mana_pool_event(state, event, events)
-                    == EmptyManaPoolApplyOutcome::Deferred
-                {
-                    return Ok(());
-                }
-            }
-            // CR 616.1: the player losing the mana picks which replacement applies.
-            // The `EmptyManaPool` resume arm in `engine_replacement` applies the event.
-            ReplacementResult::NeedsChoice(chooser) => {
-                state.set_waiting_for(replacement_choice_waiting_for(chooser, state));
+    match turns::propose_unspent_mana_loss(state, player, ManaLossCause::Effect, events) {
+        ReplacementResult::Execute(event) => {
+            // The attached life loss paused; its resume finishes this instruction.
+            if turns::apply_empty_mana_pool_event(state, event, events)
+                == EmptyManaPoolApplyOutcome::Deferred
+            {
                 return Ok(());
             }
-            ReplacementResult::Prevented => state.pending_step_end_mana_handlers.clear(),
         }
+        // CR 616.1: the player losing the mana picks which replacement applies.
+        // The `EmptyManaPool` resume arm in `engine_replacement` applies the event.
+        ReplacementResult::NeedsChoice(chooser) => {
+            state.set_waiting_for(replacement_choice_waiting_for(chooser, state));
+            return Ok(());
+        }
+        ReplacementResult::Prevented => state.pending_step_end_mana_handlers.clear(),
     }
 
     events.push(GameEvent::EffectResolved {

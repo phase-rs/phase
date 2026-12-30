@@ -3,6 +3,9 @@
 //!
 //! CR 106.4: a player whose mana pool empties "is said to lose this mana".
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use engine::analysis::resource::ResourceAxis;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     EffectKind, QuantityModification, ReplacementDefinition, ReplacementPlayerScope,
@@ -407,11 +410,42 @@ fn an_instructions_loss_does_not_burn() {
     assert!(pool(&runner, P1).is_empty());
 }
 
+/// CR 106.4: only the ∞ marks of mana the player no longer has go. Horizon Stone keeps
+/// P1's mana as colorless, and P0's mana and other marks are not involved.
+#[test]
+fn only_the_lost_manas_infinity_marks_are_cleared() {
+    let (mut scenario, spell) = mana_short_board();
+    scenario.add_artifact_from_oracle(P1, "Horizon Stone", HORIZON_STONE);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 1));
+    scenario.with_mana_pool(P1, mana(ManaType::Red, 1));
+    let mut runner = scenario.build();
+    let red = |player| ResourceAxis::Mana(player, ManaType::Red);
+    let colorless = ResourceAxis::Mana(P1, ManaType::Colorless);
+    let marks = [red(P0), red(P1), colorless, ResourceAxis::TokensCreated];
+    runner.state_mut().mark_unbounded_loop(P0, &marks, &marks);
+    runner
+        .state_mut()
+        .mark_unbounded_loop(P1, &[red(P1)], &[red(P1)]);
+
+    cast_at_p1(&mut runner, spell);
+
+    assert_eq!(pool(&runner, P1), vec![ManaType::Colorless]);
+    let kept = BTreeMap::from([(
+        P0,
+        BTreeSet::from([red(P0), colorless, ResourceAxis::TokensCreated]),
+    )]);
+    assert_eq!(runner.state().unbounded_resources, kept);
+    assert_eq!(runner.state().unbounded_rising, kept);
+}
+
+/// An ∞ mark on mana P1 has already spent goes too.
 #[test]
 fn an_empty_pool_loses_nothing_and_the_instruction_completes() {
     let (mut scenario, spell) = mana_short_board();
     let island = scenario.add_basic_land(P1, ManaColor::Blue);
     let mut runner = scenario.build();
+    let blue = [ResourceAxis::Mana(P1, ManaType::Blue)];
+    runner.state_mut().mark_unbounded_loop(P1, &blue, &blue);
 
     let outcome = cast_at_p1(&mut runner, spell);
 
@@ -432,6 +466,7 @@ fn an_empty_pool_loses_nothing_and_the_instruction_completes() {
     );
     assert_finished(&runner, spell);
     assert!(runner.state().objects[&island].tapped);
+    assert!(runner.state().unbounded_resources.is_empty());
 }
 
 /// CR 101.4 + CR 616.1: each player loses their own mana, and a seat behind a paused

@@ -98,8 +98,8 @@ pub(crate) fn is_horde_turn(state: &GameState) -> bool {
 /// True when `id` is a Horde seat whose ruleset grants the advanced-rule
 /// infinite mana ("the Horde has infinite mana", for post-combat activation
 /// costs). This is the PERSISTENT authority for Horde mana: derived from the
-/// ruleset, so it can never expire. The step-end drain exempts these seats
-/// from both the CR 500.4 pool-empty and the loop-axis de-realization, and
+/// ruleset, so it can never expire. These seats are exempt from losing unspent
+/// mana (CR 106.4 + CR 500.5) and from the loop-axis de-realization, and
 /// `mana_payment::refill_infinite_mana` keeps topping the pool after every
 /// action — unlike a one-shot loop mark, which the first step transition
 /// clears before the post-combat queue runs.

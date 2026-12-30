@@ -41200,9 +41200,9 @@ declare_game_state! {
 
     /// CR 500.5 debug carve-out: players whose `Mana` axes in `unbounded_resources`
     /// come from the developer `DebugAction::SetInfiniteMana` toggle, NOT a detected/accepted
-    /// loop. Their unspent mana is EXEMPT from the CR 500.5 end-of-step empty (a documented
-    /// debug-only departure); a loop-backed `Mana` axis (absent from this set) drains and
-    /// de-realizes at the boundary. Written ONLY by `SetInfiniteMana` (insert on enable, remove
+    /// loop. Their unspent mana is EXEMPT from being lost (CR 106.4), as a step or phase ends
+    /// (CR 500.5) or to an instruction (a documented debug-only departure); a loop-backed `Mana`
+    /// axis (absent from this set) drains, and its mark goes, in either case. Written ONLY by `SetInfiniteMana` (insert on enable, remove
     /// on disable). INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
     /// `loop_fingerprint` (same family as `unbounded_resources`): debug/annotation state, not
     /// rules state for equality.
@@ -41216,7 +41216,8 @@ declare_game_state! {
     /// the six `ResourceAxis::Mana` axes of the player's own pool (`infinite_mana_axes`),
     /// which the `mana_payment::refill_infinite_mana` top-up reads. Written ONLY through
     /// `mark_unbounded_loop` (the sole write authority) and cleared through
-    /// `clear_unbounded_loop` (whole-player) and `clear_unbounded_loop_keeping_mana` (a producer's).
+    /// `clear_unbounded_loop` (whole-player), `clear_unbounded_loop_keeping_mana` (a producer's)
+    /// and `clear_unbounded_mana_not_in_pool` (mana lost to an instruction).
     ///
     /// INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
     /// `loop_fingerprint` (same family as `static_gate_truth` /
@@ -60572,6 +60573,25 @@ impl GameState {
             }
         }
         self.retain_marked_rising(controller);
+    }
+
+    /// CR 106.4: drop the `Mana` axes of `player`'s pool, whichever controller's loop marked
+    /// them, for each mana type that pool no longer holds.
+    pub fn clear_unbounded_mana_not_in_pool(&mut self, player: PlayerId) {
+        let Some(owner) = self.players.iter().find(|p| p.id == player) else {
+            return;
+        };
+        let controllers: Vec<PlayerId> = self.unbounded_resources.keys().copied().collect();
+        self.unbounded_resources.retain(|_, axes| {
+            axes.retain(|axis| {
+                !matches!(axis, ResourceAxis::Mana(seat, mana_type)
+                    if *seat == player && owner.mana_pool.count_color(*mana_type) == 0)
+            });
+            !axes.is_empty()
+        });
+        for controller in controllers {
+            self.retain_marked_rising(controller);
+        }
     }
 }
 
