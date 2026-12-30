@@ -90705,7 +90705,7 @@ fn printed_creature_type_choice_wraps_each_resolution_population() {
             .iter()
             .filter(|d| matches!(
                 &*d.effect,
-                Effect::Choose { choice_type: ChoiceType::CreatureType { .. }, persist: true, .. }
+                Effect::Choose { choice_type: ChoiceType::CreatureType { .. }, persist: false, .. }
             ))
             .collect();
         assert_eq!(choosers.len(), 1, "{name}: exactly one choice");

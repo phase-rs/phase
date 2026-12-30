@@ -8,6 +8,7 @@
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, ChosenAttribute};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -17,6 +18,8 @@ use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 /// Witch's Vengeance {1}{B}{B} Sorcery — verbatim.
 const WITCHS_VENGEANCE: &str =
@@ -354,49 +357,81 @@ fn extinction_destroys_only_the_chosen_type_on_both_sides() {
 }
 
 /// CR 113.7a + CR 608.2d: the ability resolves after its source was sacrificed as a
-/// cost, and still reads the type chosen while it resolves, also for a token copy
-/// that no longer exists (CR 111.7).
+/// cost, and still reads the type chosen while it resolves.
 #[test]
 fn riptide_chronologist_untaps_the_chosen_type_after_its_sacrifice() {
-    for is_token in [false, true] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
 
-        let chronologist = scenario
-            .add_creature_from_oracle(P0, "Riptide Chronologist", 1, 3, RIPTIDE_CHRONOLOGIST)
-            .with_subtypes(vec!["Human", "Wizard"])
-            .id();
-        let own_elf = creature(&mut scenario, P0, "Own Elf", 2, vec!["Elf"]);
-        let opposing_elf = creature(&mut scenario, P1, "Opposing Elf", 2, vec!["Elf"]);
-        let own_goblin = creature(&mut scenario, P0, "Own Goblin", 2, vec!["Goblin"]);
-        scenario.with_mana_pool(P0, mana(ManaType::Blue, 1));
+    let chronologist = scenario
+        .add_creature_from_oracle(P0, "Riptide Chronologist", 1, 3, RIPTIDE_CHRONOLOGIST)
+        .with_subtypes(vec!["Human", "Wizard"])
+        .id();
+    let own_elf = creature(&mut scenario, P0, "Own Elf", 2, vec!["Elf"]);
+    let opposing_elf = creature(&mut scenario, P1, "Opposing Elf", 2, vec!["Elf"]);
+    let own_goblin = creature(&mut scenario, P0, "Own Goblin", 2, vec!["Goblin"]);
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 1));
 
-        let mut runner = build(scenario);
-        runner
-            .state_mut()
-            .objects
-            .get_mut(&chronologist)
-            .expect("the source")
-            .is_token = is_token;
-        for id in [own_elf, opposing_elf, own_goblin] {
-            runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
-        }
-        runner
-            .activate(chronologist, 0)
-            .choose_option("Elf")
-            .resolve();
-
-        assert_eq!(
-            runner
-                .state()
-                .objects
-                .get(&chronologist)
-                .map(|source| source.zone),
-            (!is_token).then_some(Zone::Graveyard),
-            "a token copy no longer exists"
-        );
-        assert!(!tapped(&runner, own_elf));
-        assert!(!tapped(&runner, opposing_elf));
-        assert!(tapped(&runner, own_goblin), "a Goblin stays tapped");
+    let mut runner = build(scenario);
+    for id in [own_elf, opposing_elf, own_goblin] {
+        runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
     }
+    runner
+        .activate(chronologist, 0)
+        .choose_option("Elf")
+        .resolve();
+
+    assert_eq!(
+        zone(&runner, chronologist),
+        Zone::Graveyard,
+        "the source is gone before the choice is made"
+    );
+    assert!(!tapped(&runner, own_elf));
+    assert!(!tapped(&runner, opposing_elf));
+    assert!(tapped(&runner, own_goblin), "a Goblin stays tapped");
+}
+
+/// CR 111.7 + CR 113.7a: a token copy sacrificed as the cost no longer exists when its
+/// ability resolves. The ability still asks for a type and untaps the original.
+#[test]
+fn riptide_chronologist_token_untaps_the_chosen_type_after_it_ceased_to_exist() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let chronologist = scenario
+        .add_creature_from_oracle(P0, "Riptide Chronologist", 1, 3, RIPTIDE_CHRONOLOGIST)
+        .with_subtypes(vec!["Human", "Wizard"])
+        .id();
+    let goblin = creature(&mut scenario, P0, "Own Goblin", 2, vec!["Goblin"]);
+    let quasiduplicate = scenario.add_real_card(
+        P0,
+        "Quasiduplicate",
+        Zone::Hand,
+        shared_card_db().expect("the committed card fixture"),
+    );
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 4));
+
+    let mut runner = build(scenario);
+    runner
+        .state_mut()
+        .all_creature_types
+        .push("Wizard".to_string());
+    for id in [chronologist, goblin] {
+        runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+    }
+    runner
+        .cast(quasiduplicate)
+        .target_object(chronologist)
+        .resolve();
+    let token = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| runner.state().objects[id].is_token)
+        .expect("Quasiduplicate makes a token");
+    runner.activate(token, 0).choose_option("Wizard").resolve();
+
+    assert!(!runner.state().objects.contains_key(&token));
+    assert!(!tapped(&runner, chronologist), "the original is a Wizard");
+    assert!(tapped(&runner, goblin), "a Goblin stays tapped");
 }

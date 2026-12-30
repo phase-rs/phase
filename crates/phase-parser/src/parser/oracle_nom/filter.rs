@@ -17,8 +17,8 @@ use super::primitives::{
 };
 use super::quantity::{parse_number_disjunction, parse_quantity_expr_number, parse_quantity_ref};
 use crate::types::ability::{
-    AggregateFunction, ChoiceType, Comparator, FilterProp, ObjectProperty, PtStat, PtValueScope,
-    QuantityExpr, SourceExclusion,
+    AggregateFunction, ChoiceType, ChosenCreatureTypeBy, Comparator, FilterProp, ObjectProperty,
+    PtStat, PtValueScope, QuantityExpr, SourceExclusion,
 };
 use crate::types::card_type::CoreType;
 #[cfg(test)]
@@ -699,7 +699,19 @@ impl PrintedChoiceKind {
     pub(crate) fn filter_prop(self) -> FilterProp {
         match self {
             Self::Color => FilterProp::CHOSEN_COLOR,
-            Self::CreatureType => FilterProp::CHOSEN_CREATURE_TYPE,
+            Self::CreatureType => FilterProp::IsChosenCreatureType {
+                chosen_by: ChosenCreatureTypeBy::Resolution,
+            },
+        }
+    }
+
+    /// Whether the answer is stored on the source, where `filter_prop` reads it. A
+    /// creature type is read from the resolution itself, so that it can't become a
+    /// linked choice of whatever the source later copies (CR 607.5a).
+    pub(crate) fn persists(self) -> bool {
+        match self {
+            Self::Color => true,
+            Self::CreatureType => false,
         }
     }
 

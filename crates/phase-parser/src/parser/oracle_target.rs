@@ -32030,7 +32030,9 @@ mod tests {
             &mut type_ctx,
         );
         let typed = typed_leg(&type_filter).expect("typed");
-        assert!(typed.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE));
+        assert!(typed
+            .properties
+            .contains(&PrintedChoiceKind::CreatureType.filter_prop()));
         assert_eq!(type_rest, "");
         assert_eq!(
             type_ctx.pending_printed_choice,

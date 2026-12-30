@@ -8181,6 +8181,10 @@ pub enum ChosenCreatureTypeBy {
     #[default]
     Source,
     AnyPlayer,
+    /// CR 608.2d: the type announced while the reading instruction's own ability
+    /// resolves ("creatures of the creature type of your choice"). It ends with that
+    /// resolution and is never one of the source's linked choices (CR 607.2d).
+    Resolution,
 }
 
 impl ChosenCreatureTypeBy {
@@ -8555,8 +8559,9 @@ pub enum FilterProp {
     HasSupertype {
         value: Supertype,
     },
-    /// Matches objects whose subtypes include the source object's chosen creature type.
-    /// Used for "of the chosen type" patterns (Cavern of Souls, Metallic Mimic).
+    /// Matches objects whose subtypes include the chosen creature type, by default the
+    /// source object's. Used for "of the chosen type" patterns (Cavern of Souls, Metallic
+    /// Mimic).
     IsChosenCreatureType {
         #[serde(default, skip_serializing_if = "ChosenCreatureTypeBy::is_source")]
         chosen_by: ChosenCreatureTypeBy,

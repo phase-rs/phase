@@ -52297,17 +52297,16 @@ fn choose_on_activation_as_any_one_color(effect: &mut Effect) {
 /// `entry_onset`, …) stays on the injected `Effect::Choose`, so a head decorated
 /// with one of them would gate the choice rather than the effect. Follow-up **F6**
 /// moves the wrap onto the carrying clause's own node.
-fn wrap_in_choice(def: &mut AbilityDefinition, choice_type: ChoiceType) {
+fn wrap_in_choice(def: &mut AbilityDefinition, choice_type: ChoiceType, persist: bool) {
     let displaced_effect = std::mem::replace(
         &mut def.effect,
         Box::new(Effect::Choose {
             chooser: crate::types::ability::ControllerRef::You,
             choice_type,
-            // CR 607.2d + CR 613.1: `persist: true` routes the answer through
+            // CR 607.2d + CR 613.1: a persisted answer goes through
             // `bind_named_choice`, which writes it onto the source and re-runs
-            // layers. An object filter reads it from there; without it the filter
-            // matches nothing.
-            persist: true,
+            // layers. A reader of the source's choice needs that.
+            persist,
             selection: crate::types::ability::TargetSelectionMode::Chosen,
         }),
     );
@@ -52460,7 +52459,9 @@ pub(crate) fn inject_printed_choice_filter(
         {
             refuse_printed_choice(def, "printed_choice_over_existing_chooser", fragment)
         }
-        PrintedChoiceCarrierScope::SoleClause => wrap_in_choice(def, choice_type),
+        PrintedChoiceCarrierScope::SoleClause => {
+            wrap_in_choice(def, choice_type, carrier.kind.persists())
+        }
     }
 }
 
@@ -52529,7 +52530,7 @@ fn inject_chosen_color_choice_grant(
         return;
     }
     if !parent_is_color_choice && effect_grants_chosen_color_keyword(&def.effect) {
-        wrap_in_choice(def, ChoiceType::color());
+        wrap_in_choice(def, ChoiceType::color(), true);
         // The grant is now a leaf beneath the choice; recurse into it with the
         // parent flag set so it is not re-wrapped, while any prior downstream
         // chain it carries is still visited.
