@@ -18164,6 +18164,7 @@ mod tests {
             Defend,
             DefendUncounterable,
             DefendFromLethalBid,
+            DefendStolenSpell,
             AnswerDefense,
             InheritContestOnOwnSpell,
         }
@@ -18172,6 +18173,7 @@ mod tests {
             (Decision::Defend, Some(4)),
             (Decision::DefendUncounterable, None),
             (Decision::DefendFromLethalBid, None),
+            (Decision::DefendStolenSpell, Some(4)),
             (Decision::AnswerDefense, Some(4)),
             (Decision::InheritContestOnOwnSpell, None),
         ] {
@@ -18235,14 +18237,20 @@ mod tests {
             runner.cast(contest).target_object(spell).commit();
             let ai = match decision {
                 Decision::AnswerDefense => P1,
+                Decision::DefendStolenSpell => P2,
                 Decision::Defend
                 | Decision::DefendUncounterable
                 | Decision::DefendFromLethalBid
                 | Decision::InheritContestOnOwnSpell => P0,
             };
-            if matches!(decision, Decision::InheritContestOnOwnSpell) {
+            let stolen = match decision {
+                Decision::DefendStolenSpell => Some(spell),
+                Decision::InheritContestOnOwnSpell => Some(contest),
+                _ => None,
+            };
+            if let Some(stolen) = stolen {
                 priority(&mut runner, P2);
-                runner.cast(commandeer).target_object(contest).commit();
+                runner.cast(commandeer).target_object(stolen).commit();
                 runner.resolve_top();
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: false })
@@ -18259,7 +18267,8 @@ mod tests {
                 }
                 Decision::Defend
                 | Decision::DefendUncounterable
-                | Decision::DefendFromLethalBid => {}
+                | Decision::DefendFromLethalBid
+                | Decision::DefendStolenSpell => {}
             }
             let config = create_config(AiDifficulty::Hard, Platform::Native);
             let mut rng = SmallRng::seed_from_u64(4131);
