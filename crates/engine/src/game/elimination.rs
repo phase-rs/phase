@@ -1556,10 +1556,10 @@ pub(crate) fn eliminate_players(
             }
         }
 
-        // CR 800.4a + CR 101.4 + CR 608.2m: a player bound to a "may" offer or an
-        // up-to zone choice (a seat of an "each player …" instruction or a single bound
-        // player) who left while that choice was open makes no
-        // choice; the walk goes on for the players still in the game. Runs after every
+        // CR 800.4a + CR 101.4 + CR 608.2m: a player bound to a "may" offer, or to a
+        // zone choice whose candidates all left with them (a seat of an "each player
+        // …" instruction or a single bound player), who left while that choice was
+        // open makes no choice; the walk goes on for the players still in the game. Runs after every
         // departure sweep and before the generic dead-actor repoint, which would
         // otherwise give priority while the resolution is unfinished (CR 117.2e).
         let departed_seat_zone_choice =
