@@ -335,6 +335,7 @@ mod swans_prevention_followup;
 mod swarm_combat_witness;
 mod swashbuckler_extraordinaire_declined_sacrifice_3179;
 mod swashbuckler_repro_3179_accept;
+mod switch_each_creature_power_toughness;
 mod swords_life_equals_power_counters_2895;
 mod syphon_flesh_merged_sacrifice;
 mod syr_vondam_power_gate;

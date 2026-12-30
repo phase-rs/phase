@@ -2090,8 +2090,12 @@ pub(crate) enum UtilityImperativeAst {
         attachment: TargetFilter,
         target: TargetFilter,
     },
-    /// CR 613.4d: Switch power and toughness.
-    SwitchPT { target: TargetFilter },
+    /// CR 613.4d: Switch power and toughness. `All` is the "each creature" /
+    /// "all creatures" form, which announces no target (CR 115.10).
+    SwitchPT {
+        target: TargetFilter,
+        scope: EffectScope,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
