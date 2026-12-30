@@ -1817,8 +1817,8 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
     priority::clear_priority_passes(state);
     state.players_attacked_this_step.clear();
     // Engine policy (not a CR rule): step-scoped LKI tables are cleared on step
-    // transition; the incarnation-keyed tables keep what a pending copy or a
-    // live grant can still read (below).
+    // transition; the incarnation-keyed tables keep what a pending copy, a live
+    // grant or a pending delayed trigger can still read (below).
     //
     // CR 608.2h + CR 707.2 + CR 603.7e: a copy effect that reads its own departed
     // source in a later step (Esoteric Duplicator's delayed copy of "that artifact")
@@ -1830,8 +1830,9 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
     // grant carries the ability's text; a granted ability with activation
     // restrictions reads its donors' values at announcement to tell its own
     // restrictions from the grant's (Quicksilver Elemental activating, in main 2,
-    // an ability it gained from a creature that died in main 1). Every other entry
-    // is history.
+    // an ability it gained from a creature that died in main 1). CR 603.7e +
+    // CR 113.7a: it keeps the exit record of every pending delayed trigger's
+    // source too. Every other entry is history.
     let readable = state.readable_own_copy_sources();
     state.lki_cache.clear();
     state.lki_copiable_values.clear();
