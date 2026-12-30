@@ -264,7 +264,7 @@ fn jeleva_attack_casts_during_resolution() {
     );
 }
 
-/// F4 (Closes-when, Jeleva leg): CR 709.2 — the clause's legs are judged per
+/// F4 (Closes-when, Jeleva leg): CR 709.3a — the clause's legs are judged per
 /// spell face. A linked Bonecrusher Giant is offered for its Stomp half
 /// (whole-card MV 3 with an instant Adventure half; the creature face never
 /// matches the instant-or-sorcery legs), alongside the linked Divination,

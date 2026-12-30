@@ -30,8 +30,9 @@
 //!      N9e-ii: two owners are each offered only their own card.
 //! (N9f-g) Living Lore: sacrifice, then window-cast — plus both decline
 //!      legs (sacrifice decline; window close).
-//! (N9h) Allure of the Unknown: the full chain diverts to the library
-//!      route (Zone::Library pick) — the new gate never fires.
+//! (N9h) Allure of the Unknown: the full chain resolves the window tail
+//!      silently (empty pile — no window, no diversion, no grant) — the
+//!      new gate never fires.
 
 use std::collections::BTreeSet;
 
@@ -2356,24 +2357,33 @@ fn living_lore_decline_legs_cast_nothing() {
     );
 }
 
-/// N9h: Allure of the Unknown's full chain diverts to the library route —
-/// the new gate never fires. The tail's post-accept pick names
-/// Zone::Library (a Zone::Exile pick would mean the gate fired; no pick at
-/// all would mean the tail never ran), offering exactly {Shock}.
+/// N9h: Allure of the Unknown's full chain resolves its SourceLinked window
+/// tail SILENTLY — the new gate never fires. The tail is the uncapped
+/// CR 607.3 window with `optional: false` (no upfront "you may" prompt),
+/// but the misparsed middle (wrong_zone #13077) moved Bolt to P0's hand, so
+/// the linked-exile pile is empty at the tail: the window arm's empty-batch
+/// exclusion skips the CastOffer, and the `last_revealed` library fallback
+/// applies only to non-window drivers — so no CastOffer, no EffectZoneChoice
+/// (neither a Zone::Exile gate pick nor a Zone::Library diversion), and no
+/// grant is written.
 ///
 /// Depends-on (pre-existing defects, out of scope): the middle's wrong_zone
 /// (#13077; Bolt lands in P0's hand via ChangeZoneAll instead of staying
 /// exiled) and the chosen-opponent performer routing (#13078; every prompt
 /// names P0, the measured performer, instead of the derived P1). When both
-/// land, rewrite this as a derived migration pin: P1 prompted, the exiled
-/// card cast
-/// during resolution. N9f is the migration pin for this exact stamp (bare
-/// free Cast DuringResolution) — Allure's tail is the identical stamp,
-/// unreachable only because of the misparsed middle.
+/// land, rewrite this as the migration pin for Allure's window tail: P1
+/// prompted, the exiled card offered through the window and cast during
+/// resolution.
 ///
-/// No hand/library zone-count assertions: the middles are defect-tainted.
+/// Reach-guard: Allure itself reaches the graveyard (the tail is the last
+/// link, so the spell completing proves the tail ran), and Bolt sits in P0's
+/// hand (the measured wrong_zone — the pile-empty premise the silence rests
+/// on).
+///
+/// No other hand/library zone-count assertions: the middles are
+/// defect-tainted.
 #[test]
-fn allure_of_the_unknown_full_chain_diverts_to_library_route() {
+fn allure_of_the_unknown_full_chain_leaves_window_unfired() {
     use engine::types::ability::ChoiceType;
 
     let Some(db) = shared_card_db() else {
@@ -2383,7 +2393,7 @@ fn allure_of_the_unknown_full_chain_diverts_to_library_route() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
-    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    let _shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
     for i in 0..4 {
         scenario.add_land_to_library_top(P0, &format!("Allure Land {i}"));
     }
@@ -2466,56 +2476,51 @@ fn allure_of_the_unknown_full_chain_diverts_to_library_route() {
     }
     assert!(saw_exile_selection, "the exile selection opened");
 
-    // Accept the tail's optional (reach-guard: proves the tail RAN).
+    // The tail: drive to an empty stack, forbidding every cast-route prompt
+    // (the non-interference contract — the gate never fires for Allure).
     for _ in 0..96 {
         match runner.state().waiting_for.clone() {
             WaitingFor::Priority { .. } => {
                 if runner.state().stack.is_empty() {
-                    panic!("Allure never reached its tail");
+                    break;
                 }
                 runner.act(GameAction::PassPriority).expect("pass priority");
             }
-            WaitingFor::OptionalEffectChoice { player, .. } => {
-                assert_eq!(player, P0, "every prompt names P0 (measured)");
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: true })
-                    .expect("accept the tail");
-                break;
+            WaitingFor::OptionalEffectChoice { .. } => {
+                panic!("no upfront optional: the window tail is optional:false");
+            }
+            WaitingFor::CastOffer { .. } => {
+                panic!("no window opens: the pile is empty at the tail");
+            }
+            WaitingFor::EffectZoneChoice { .. } => {
+                panic!("no pick opens: neither the gate nor the library diversion fires");
             }
             other => panic!("unexpected prompt while driving the tail: {other:?}"),
         }
     }
 
-    // The post-accept pick names Zone::Library (1128 diversion — a
-    // Zone::Exile pick would mean the new gate fired) offering exactly
-    // {Shock} (lands excluded by `compute_hand_pick_eligible`).
-    let WaitingFor::EffectZoneChoice {
-        player,
-        zone,
-        cards,
-        ..
-    } = runner.state().waiting_for.clone()
-    else {
-        panic!(
-            "expected the tail pick, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(player, P0, "every prompt names P0 (measured)");
-    assert_eq!(zone, Zone::Library, "the tail pick diverts to the library");
-    assert_eq!(cards, vec![shock], "the tail pick offers exactly {{Shock}}");
-    runner
-        .act(GameAction::SelectCards { cards: vec![] })
-        .expect("decline the tail pick");
-
-    // Decline: stack empty + Priority. No zone-count assertions.
-    runner.advance_until_stack_empty();
+    // Silence: stack empty + Priority, Allure resolved, Bolt in hand via the
+    // measured wrong_zone, and no grant written.
     assert!(
         runner.state().stack.is_empty(),
-        "the decline resolves to an empty stack"
+        "the chain resolves to an empty stack"
     );
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "priority is current after the decline"
+        "priority is current after the silence"
+    );
+    assert_eq!(
+        runner.state().objects[&allure].zone,
+        Zone::Graveyard,
+        "reach-guard: Allure resolved, so its tail ran"
+    );
+    assert_eq!(
+        runner.state().objects[&bolt].zone,
+        Zone::Hand,
+        "measured wrong_zone: Bolt in hand, so the pile is empty at the tail"
+    );
+    assert!(
+        runner.state().objects[&bolt].casting_permissions.is_empty(),
+        "the silence writes no grants"
     );
 }

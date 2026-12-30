@@ -797,7 +797,7 @@ pub(crate) fn immediate_resolution_cast_is_possible(
 /// card that already left exile is gone. Stages: live ledger
 /// zone-filtered → the clause's own legs with the exile anaphor discharged
 /// (link proven by ledger membership) and frozen, judged PER SPELL FACE
-/// (CR 709.2: a split card's halves are separate spells — Jeleva offers
+/// (CR 709.3a: only the chosen half is evaluated to see if it can be cast — Jeleva offers
 /// Stomp, Kaho X=2 offers Fire // Ice — via the same face admission the
 /// resolve path uses) → lookable to the reader (a face-down card its
 /// controller never looked at cannot be chosen, let alone cast) →
@@ -841,7 +841,7 @@ fn linked_exile_cast_stash_and_pool(
     stash.targets.clear();
     let projection = crate::game::casting::ResolutionCastProjection::new(state);
     let reader = ability.controller;
-    // CR 709.2: the clause's legs are judged per spell face, exactly as the
+    // CR 709.3a: the clause's legs are judged per spell face, exactly as the
     // resolve path judges them — a split/adventure card whose half matches
     // is offered (Jeleva offers Stomp, Kaho X=2 offers Fire // Ice). The
     // constraint rides the same frozen value the opener freezes.

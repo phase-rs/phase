@@ -823,7 +823,7 @@ fn kaho_fire_ice_board(db: &'static engine::database::CardDatabase) -> KahoFireI
     }
 }
 
-/// F4 (Closes-when, Kaho leg): CR 709.2 — the MV-X legs are judged per
+/// F4 (Closes-when, Kaho leg): CR 709.3a — the MV-X legs are judged per
 /// spell face. A linked Fire // Ice (whole-card MV 4; halves MV 2/2) is
 /// offered at X=2 alongside the synthetic MV-2 instant T1, while the
 /// MV-3 instant stays excluded. Picking T1 (target-free) proves the
