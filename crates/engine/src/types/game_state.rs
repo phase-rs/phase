@@ -31586,6 +31586,101 @@ pub enum NamedChoicePurpose {
 /// `phase_ast::types::ability::UnlessPaymentKind`.
 pub use crate::types::ability::UnlessPaymentKind;
 
+/// CR 700.2a-b: Why a mode of a modal spell or ability cannot be chosen at a
+/// `ModeChoice` or `AbilityModeChoice` prompt.
+///
+/// Variant order defines deterministic precedence when a mode fails multiple
+/// checks: `AlreadyChosen` precedes `NoLegalTarget`, which precedes
+/// `Unavailable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ModeUnavailableReason {
+    /// CR 700.2: Excluded by a "that hasn't been chosen" constraint
+    /// (`NoRepeatThisTurn` / `NoRepeatThisGame`) because this source already
+    /// chose the mode within that window.
+    AlreadyChosen,
+    /// CR 700.2a-b + CR 115.1: Excluded because its targeting requirements have
+    /// no legal target assignment in the current game state.
+    NoLegalTarget,
+    /// CR 700.2a-b: Excluded because target legality could not be proved legal
+    /// at prompt construction time without proving target absence specifically.
+    /// Also the reason for a mode restored from a save that recorded no reason.
+    Unavailable,
+}
+
+/// CR 700.2a-b: A mode index that cannot be chosen at a modal prompt, paired
+/// with the single engine-authoritative reason why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct UnavailableMode {
+    pub index: usize,
+    pub reason: ModeUnavailableReason,
+}
+
+impl UnavailableMode {
+    pub const fn already_chosen(index: usize) -> Self {
+        Self {
+            index,
+            reason: ModeUnavailableReason::AlreadyChosen,
+        }
+    }
+
+    pub const fn no_legal_target(index: usize) -> Self {
+        Self {
+            index,
+            reason: ModeUnavailableReason::NoLegalTarget,
+        }
+    }
+
+    pub const fn unavailable(index: usize) -> Self {
+        Self {
+            index,
+            reason: ModeUnavailableReason::Unavailable,
+        }
+    }
+
+    pub fn contains_index(modes: &[Self], index: usize) -> bool {
+        modes.iter().any(|mode| mode.index == index)
+    }
+
+    pub fn reason_for(modes: &[Self], index: usize) -> Option<ModeUnavailableReason> {
+        modes
+            .iter()
+            .find(|mode| mode.index == index)
+            .map(|mode| mode.reason)
+    }
+
+    /// Sort ascending by `(index, reason)` and keep the highest-precedence
+    /// reason for each unique mode index (`AlreadyChosen` < `NoLegalTarget` <
+    /// `Unavailable`).
+    pub fn normalize(modes: &mut Vec<Self>) {
+        modes.sort_unstable();
+        modes.dedup_by_key(|mode| mode.index);
+    }
+}
+
+/// Decodes a modal prompt's `unavailable_modes`, including the bare mode
+/// indices in saves written before each entry carried a reason. Such an index
+/// stays excluded as [`ModeUnavailableReason::Unavailable`], because the save
+/// does not record why.
+fn deserialize_unavailable_modes<'de, D>(deserializer: D) -> Result<Vec<UnavailableMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedMode {
+        Current(UnavailableMode),
+        BareIndex(usize),
+    }
+
+    Ok(Vec::<SavedMode>::deserialize(deserializer)?
+        .into_iter()
+        .map(|mode| match mode {
+            SavedMode::Current(mode) => mode,
+            SavedMode::BareIndex(index) => UnavailableMode::unavailable(index),
+        })
+        .collect())
+}
+
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
 // `types/game_state_size.rs`, and this enum's inline size is already inside
@@ -33164,10 +33259,15 @@ pub enum WaitingFor {
         player: PlayerId,
         modal: ModalChoice,
         pending_cast: Box<PendingCast>,
-        /// Mode indices unavailable due to NoRepeat constraints or unsatisfied
-        /// targeting requirements (CR 700.2a-b). Mirrors `AbilityModeChoice`.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        unavailable_modes: Vec<usize>,
+        /// Modes that cannot be chosen and the engine-authoritative reason why
+        /// (CR 700.2 / CR 700.2a: repeat constraints or unsatisfied targeting
+        /// requirements). Mirrors `AbilityModeChoice`.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_unavailable_modes"
+        )]
+        unavailable_modes: Vec<UnavailableMode>,
     },
     /// Player must choose which cards to discard down to maximum hand size (cleanup step).
     DiscardToHandSize {
@@ -33453,10 +33553,15 @@ pub enum WaitingFor {
         /// selection builds the `PendingCast`.
         #[serde(default, skip_serializing_if = "CastPaymentMode::is_auto")]
         activation_payment_mode: CastPaymentMode,
-        /// Mode indices unavailable due to NoRepeatThisTurn/NoRepeatThisGame constraints.
-        /// CR 700.2: Engine computes which modes have been previously chosen; frontend uses this to disable them.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        unavailable_modes: Vec<usize>,
+        /// Modes that cannot be chosen and the engine-authoritative reason why
+        /// (CR 700.2 / CR 700.2a-b: repeat constraints or unsatisfied targeting
+        /// requirements). Mirrors `ModeChoice`.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_unavailable_modes"
+        )]
+        unavailable_modes: Vec<UnavailableMode>,
     },
     /// CR 608.2d: Player must choose whether to perform an optional effect ("You may X").
     OptionalEffectChoice {
@@ -97469,6 +97574,167 @@ mod client_unread_journal_tests {
             unobserved.is_empty(),
             "members empty on both legs, so their omission is unobserved: {unobserved:?}"
         );
+    }
+
+    #[test]
+    fn unavailable_mode_normalize_enforces_reason_precedence() {
+        let mut modes = vec![
+            UnavailableMode::no_legal_target(1),
+            UnavailableMode::unavailable(0),
+            UnavailableMode::already_chosen(1),
+            UnavailableMode::no_legal_target(0),
+            UnavailableMode::unavailable(2),
+        ];
+        UnavailableMode::normalize(&mut modes);
+        assert_eq!(
+            modes,
+            vec![
+                UnavailableMode::no_legal_target(0),
+                UnavailableMode::already_chosen(1),
+                UnavailableMode::unavailable(2),
+            ]
+        );
+        assert!(UnavailableMode::contains_index(&modes, 1));
+        assert!(!UnavailableMode::contains_index(&modes, 3));
+        assert_eq!(
+            UnavailableMode::reason_for(&modes, 0),
+            Some(ModeUnavailableReason::NoLegalTarget)
+        );
+        assert_eq!(
+            UnavailableMode::reason_for(&modes, 1),
+            Some(ModeUnavailableReason::AlreadyChosen)
+        );
+        assert_eq!(
+            UnavailableMode::reason_for(&modes, 2),
+            Some(ModeUnavailableReason::Unavailable)
+        );
+        assert_eq!(UnavailableMode::reason_for(&modes, 3), None);
+    }
+
+    #[test]
+    fn mode_choice_unavailable_modes_serde_round_trip_and_default() {
+        let prompt = WaitingFor::AbilityModeChoice {
+            player: PlayerId(0),
+            modal: ModalChoice {
+                min_choices: 1,
+                max_choices: 1,
+                mode_count: 3,
+                ..Default::default()
+            },
+            source_id: ObjectId(10),
+            mode_abilities: Vec::new(),
+            is_activated: false,
+            ability_index: None,
+            ability_cost: None,
+            activation_cost_snapshot: None,
+            activation_payment_mode: CastPaymentMode::Auto,
+            unavailable_modes: vec![
+                UnavailableMode::no_legal_target(0),
+                UnavailableMode::already_chosen(1),
+                UnavailableMode::unavailable(2),
+            ],
+        };
+        let value = serde_json::to_value(&prompt).expect("serialize prompt");
+        assert_eq!(
+            value["data"]["unavailable_modes"],
+            serde_json::json!([
+                {"index": 0, "reason": "NoLegalTarget"},
+                {"index": 1, "reason": "AlreadyChosen"},
+                {"index": 2, "reason": "Unavailable"},
+            ])
+        );
+        let round_trip: WaitingFor = serde_json::from_value(value).expect("deserialize prompt");
+        assert_eq!(round_trip, prompt);
+
+        // Omitted `unavailable_modes` (empty default) still deserializes cleanly.
+        let omitted = serde_json::json!({
+            "type": "AbilityModeChoice",
+            "data": {
+                "player": 0,
+                "modal": {
+                    "min_choices": 1,
+                    "max_choices": 1,
+                    "mode_count": 2,
+                    "mode_descriptions": ["a", "b"]
+                },
+                "source_id": 10,
+                "mode_abilities": [],
+                "is_activated": true
+            }
+        });
+        let decoded: WaitingFor = serde_json::from_value(omitted).expect("deserialize omitted");
+        assert!(matches!(
+            decoded,
+            WaitingFor::AbilityModeChoice { unavailable_modes, .. } if unavailable_modes.is_empty()
+        ));
+    }
+
+    /// Saves written before each entry carried a reason hold
+    /// `unavailable_modes` as bare indices. Both modal prompts must still load,
+    /// raw and trusted, with the mode still excluded.
+    #[test]
+    fn saved_bare_index_unavailable_modes_restore_as_unavailable() {
+        let player = PlayerId(0);
+        let modal = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 2,
+            mode_descriptions: vec!["a".to_string(), "b".to_string()],
+            ..Default::default()
+        };
+        let unavailable_modes = vec![UnavailableMode::unavailable(0)];
+        let prompts = [
+            WaitingFor::ModeChoice {
+                player,
+                modal: modal.clone(),
+                pending_cast: Box::new(PendingCast::new(
+                    ObjectId(10),
+                    CardId(1),
+                    ResolvedAbility::new(
+                        crate::types::ability::Effect::unimplemented("test", "test"),
+                        Vec::new(),
+                        ObjectId(10),
+                        player,
+                    ),
+                    ManaCost::NoCost,
+                )),
+                unavailable_modes: unavailable_modes.clone(),
+            },
+            WaitingFor::AbilityModeChoice {
+                player,
+                modal,
+                source_id: ObjectId(10),
+                mode_abilities: Vec::new(),
+                is_activated: false,
+                ability_index: None,
+                ability_cost: None,
+                activation_cost_snapshot: None,
+                activation_payment_mode: CastPaymentMode::Auto,
+                unavailable_modes,
+            },
+        ];
+
+        for prompt in prompts {
+            let mut state = GameState::new_two_player(7);
+            state.waiting_for = prompt.clone();
+            let raw = serde_json::to_value(PersistedGameState::Raw(Box::new(state.clone())))
+                .expect("serialize raw save");
+            let trusted = serde_json::to_value(PersistedGameState::capture(state))
+                .expect("serialize trusted save");
+
+            for (mut save, waiting_for) in [(raw, "/waiting_for"), (trusted, "/state/waiting_for")]
+            {
+                let saved_modes = save
+                    .pointer_mut(&format!("{waiting_for}/data/unavailable_modes"))
+                    .expect("the save holds the prompt's unavailable modes");
+                *saved_modes = serde_json::json!([0]);
+
+                let restored = serde_json::from_value::<PersistedGameState>(save)
+                    .expect("a bare-index save decodes")
+                    .into_game_state_unchecked();
+                assert_eq!(restored.waiting_for, prompt);
+            }
+        }
     }
 }
 
