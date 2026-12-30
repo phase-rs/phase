@@ -15696,9 +15696,9 @@ impl PaymentReservation<'_> {
 /// life (the Phyrexian budget reads only free life), the payer's energy less
 /// the reserved energy (a mana ability such as Aether Hub's can't spend it),
 /// and each reserved object barred from being sacrificed as a cost (a
-/// Yasharn-class prohibition, read by every sacrifice gate) and, for a tap leg,
-/// tapped. `None` when nothing is reserved. The scratch never reaches a real
-/// payment.
+/// Yasharn-class prohibition, read by every sacrifice gate) or exiled as one
+/// ([`is_held_by_payment_probe`]) and, for a tap leg, tapped. `None` when
+/// nothing is reserved. The scratch never reaches a real payment.
 pub(super) fn reserved_payment_state(
     state: &GameState,
     player: PlayerId,
@@ -15711,6 +15711,9 @@ pub(super) fn reserved_payment_state(
     if let Some(payer) = scratch.players.iter_mut().find(|p| p.id == player) {
         payer.life -= i32::try_from(reserved.life).unwrap_or(i32::MAX);
         payer.energy = payer.energy.saturating_sub(reserved.energy);
+        payer
+            .probe_held_cards
+            .extend(reserved.objects.iter().map(|&(id, _)| id));
     }
     for &(id, reserved_use) in reserved.objects {
         let Some(obj) = scratch.objects.get_mut(&id) else {
@@ -34688,13 +34691,14 @@ pub(crate) fn is_spell_being_cast(state: &GameState, object_id: ObjectId) -> boo
 
 /// CR 118.3 + CR 118.10 + CR 601.2g-h: Whether a payment probe holds
 /// `object_id` for another leg of the cost it is judging
-/// ([`CardHoldScratch`]). The card is committed to that leg, so it can't be
-/// chosen to pay any other cost; it hasn't been paid yet (mana abilities are
-/// activated before costs are paid), so it is still in its zone for everything
-/// that only reads it. Consulted beside [`is_spell_being_cast`] by the hand and
-/// graveyard cost-fodder enumerations, including the live Suspend reservation
-/// and the live cast's deferred exile selections (`PendingCast::deferred_exiled_objects`,
-/// chosen for one exile cost and exiled at the payment commit).
+/// ([`CardHoldScratch`], [`reserved_payment_state`]). The card is committed to
+/// that leg, so it can't be chosen to pay any other cost; it hasn't been paid
+/// yet (mana abilities are activated before costs are paid), so it is still in
+/// its zone for everything that only reads it. Consulted beside
+/// [`is_spell_being_cast`] by the hand and graveyard cost-fodder enumerations,
+/// including the live Suspend reservation and the live cast's deferred exile
+/// selections (`PendingCast::deferred_exiled_objects`, chosen for one exile cost
+/// and exiled at the payment commit).
 pub(crate) fn is_held_by_payment_probe(state: &GameState, object_id: ObjectId) -> bool {
     state.pending_cast.as_deref().is_some_and(|pending| {
         (pending.object_id == object_id

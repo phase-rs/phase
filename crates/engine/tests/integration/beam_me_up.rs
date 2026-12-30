@@ -15,6 +15,7 @@ use engine::types::ability::{
     AbilityDefinition, Effect, FilterProp, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
@@ -1447,6 +1448,64 @@ fn blood_pet_pays_mana_when_another_creature_returns() {
     sacrifice_to(&mut runner, pet, pet);
     confirm_payment(&mut runner);
     return_only_choice(&mut runner, bears, spell);
+}
+
+/// [`graveyard_board`] with `lands`, `others` and an Ether that Ensoul Artifact
+/// makes a creature.
+fn ensouled_ether_board(
+    lands: &[&str],
+    others: &[&str],
+) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
+    let permanents = [&["Ether", "Ensoul Artifact"], lands, others].concat();
+    let (runner, spell, ids) = graveyard_board("Pattern Buffer Preservation", &permanents);
+    assert_ensouled(&runner, ids[0], ids[1]);
+    (runner, spell, ids[0], ids[2 + lands.len()..].to_vec())
+}
+
+fn assert_ensouled(runner: &GameRunner, ether: ObjectId, ensoul: ObjectId) {
+    assert_attached(runner, (ether, ensoul));
+    let types = &runner.state().objects[&ether].card_types.core_types;
+    assert!(types.contains(&CoreType::Creature), "{types:?}");
+}
+
+/// Ether's {U} costs "{T}, Exile this artifact". Ensouled, it can't be both
+/// exiled for that mana and returned (CR 118.3 + CR 601.2g-h).
+#[test]
+fn ensouled_ether_is_not_both_mana_and_the_return() {
+    let (runner, spell, ..) = ensouled_ether_board(&["Swamp"], &[]);
+    assert!(!offered(&runner, spell), "Ether would pay twice");
+
+    let (mut runner, spell, ether, _) = ensouled_ether_board(&["Swamp", "Swamp"], &[]);
+    cast_as_offered(&mut runner, spell);
+    return_only_choice(&mut runner, ether, spell);
+}
+
+/// Beside another creature, Ether may pay {1} and the other one returns.
+#[test]
+fn ensouled_ether_pays_mana_when_another_creature_returns() {
+    let (mut runner, spell, ether, others) = ensouled_ether_board(&["Swamp"], &["Grizzly Bears"]);
+    cast_as_offered(&mut runner, spell);
+    return_only_choice(&mut runner, others[0], spell);
+    assert_eq!(zone(&runner, ether), Zone::Exile);
+}
+
+/// Elder Deep-Fiend's emerge cost {5}{U}{U} is {1}{U}{U} beside the sacrifice
+/// of Ether, whose own {U} can't pay any of it.
+#[test]
+fn ensouled_ether_is_not_both_mana_and_the_emerge_sacrifice() {
+    let board = |islands: usize| {
+        let mut scenario = main_phase();
+        let ether = add(&mut scenario, P0, "Ether", Zone::Battlefield);
+        let ensoul = add(&mut scenario, P0, "Ensoul Artifact", Zone::Battlefield);
+        add_n(&mut scenario, P0, "Island", islands);
+        let fiend = add(&mut scenario, P0, "Elder Deep-Fiend", Zone::Hand);
+        let runner = scenario.build();
+        assert_ensouled(&runner, ether, ensoul);
+        offered(&runner, fiend)
+    };
+
+    assert!(!board(2), "Ether would pay twice");
+    assert!(board(3));
 }
 
 /// Open Communications costs {2}{U}: with one Island, Ashnod's Altar needs a
