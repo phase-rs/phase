@@ -8499,8 +8499,8 @@ pub fn matches_target_filter_on_lki_snapshot(
     )
 }
 
-/// CR 608.2h: how many of `snapshots`, the objects a cost was paid with, match
-/// `filter` as they were when the payment recorded them.
+/// CR 608.2h: how many of `snapshots`, such as the objects a cost was paid with or
+/// the permanents a source devoured, match `filter` as they were when recorded.
 pub(crate) fn count_cost_paid_snapshots(
     state: &GameState,
     snapshots: &[crate::types::ability::CostPaidObjectSnapshot],
