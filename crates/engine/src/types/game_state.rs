@@ -43072,8 +43072,8 @@ declare_game_state! {
     /// `turns::propose_unspent_mana_loss`, at a step or phase end or for a
     /// resolving instruction. Indexed by `ReplacementId::index` with the sentinel
     /// source `ObjectId(0)` (mirrors `pending_damage_replacements`). Serialized
-    /// while a CR 616.1 choice for that event is pending; cleared when the event is
-    /// applied.
+    /// while a CR 616.1 choice for that event is pending, and refreshed if a player
+    /// leaves the game then; cleared when the event is applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_step_end_mana_handlers: Vec<StepEndManaScanEntry>,
 

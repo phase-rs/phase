@@ -31,6 +31,8 @@ const MANA_SHORT: &str =
 const UPWELLING: &str = "Players don't lose unspent mana as steps and phases end.";
 const HORIZON_STONE: &str = "If you would lose unspent mana, that mana becomes colorless instead.";
 const OMNATH_LOCUS_OF_ALL: &str = "If you would lose unspent mana, that mana becomes black instead.\nAt the beginning of your first main phase, look at the top card of your library. You may reveal that card if it has three or more colored mana symbols in its mana cost. If you do, add three mana in any combination of its colors and put it into your hand. If you don't reveal it, put it into your hand.";
+const OMNATH_LOCUS_OF_MANA: &str = "You don't lose unspent green mana as steps and phases end.\nOmnath gets +1/+1 for each unspent green mana you have.";
+const THE_LAST_AGNI_KAI: &str = "Target creature you control fights target creature an opponent controls. If the creature the opponent controls is dealt excess damage this way, add that much {R}.\nUntil end of turn, you don't lose unspent red mana as steps and phases end.";
 const YURLOK: &str = "Vigilance\nA player losing unspent mana causes that player to lose that much life.\n{1}, {T}: Each player adds {B}{R}{G}.";
 const MAZE_OF_ITH: &str = "{T}: Untap target attacking creature. Prevent all combat damage that would be dealt to and dealt by that creature this turn.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
@@ -112,12 +114,21 @@ fn assert_finished(runner: &GameRunner, spell: ObjectId) {
 }
 
 fn replacement_index(runner: &GameRunner, chooser: PlayerId, description: &str) -> usize {
+    replacement_index_of(runner, chooser, 2, description)
+}
+
+fn replacement_index_of(
+    runner: &GameRunner,
+    chooser: PlayerId,
+    count: usize,
+    description: &str,
+) -> usize {
     match &runner.state().waiting_for {
         WaitingFor::ReplacementChoice {
             player, candidates, ..
         } => {
             assert_eq!(*player, chooser);
-            assert_eq!(candidates.len(), 2, "{candidates:?}");
+            assert_eq!(candidates.len(), count, "{candidates:?}");
             candidates
                 .iter()
                 .position(|candidate| candidate.description.contains(description))
@@ -242,6 +253,42 @@ fn mana_kept_until_end_of_turn_is_lost_to_an_instruction() {
     assert!(pool(&runner, P1).is_empty());
 }
 
+/// The Last Agni Kai: "Until end of turn, you don't lose unspent red mana as steps and
+/// phases end." The rule the spell leaves behind doesn't stop an instruction either.
+#[test]
+fn mana_a_resolved_spell_retains_is_lost_to_an_instruction() {
+    let (mut scenario, spell) = mana_short_board();
+    let agni_kai = scenario
+        .add_spell_to_hand_from_oracle(P0, "The Last Agni Kai", false, THE_LAST_AGNI_KAI)
+        .id();
+    let fighter = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let victim = scenario.add_creature(P1, "Raging Goblin", 1, 1).id();
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 1));
+    let mut runner = scenario.build();
+
+    runner
+        .cast(agni_kai)
+        .target_objects(&[fighter, victim])
+        .resolve();
+    assert_eq!(
+        pool(&runner, P0),
+        [ManaType::Blue, ManaType::Red, ManaType::Red],
+        "two excess damage adds two red mana"
+    );
+    advance_one_phase(&mut runner);
+    assert_eq!(
+        pool(&runner, P0),
+        vec![ManaType::Red; 2],
+        "only the red mana is kept at a phase end"
+    );
+
+    let outcome = runner.cast(spell).target_player(P0).resolve();
+
+    assert_eq!(units_lost(outcome.events(), P0), 2);
+    assert_finished(&runner, spell);
+    assert!(pool(&runner, P0).is_empty());
+}
+
 /// CR 614.1a + CR 614.6: Horizon Stone replaces the loss; the mana keeps its
 /// spending restriction.
 #[test]
@@ -310,6 +357,97 @@ fn two_transform_statics_prompt_the_losing_player_once() {
         assert_eq!(units_lost(&events, P1), 0);
         assert_no_completion_row(&events);
     }
+}
+
+fn concede(runner: &mut GameRunner, player: PlayerId) {
+    engine::game::engine::apply(
+        runner.state_mut(),
+        player,
+        GameAction::Concede { player_id: player },
+    )
+    .expect("a player may concede at any time");
+}
+
+/// CR 800.4a + CR 616.1: P1 controls P2's Horizon Stone, as after a Donate. When P2 leaves
+/// during P1's choice the Stone leaves too, so Omnath's replacement is the only one left
+/// and applies without another prompt.
+#[test]
+fn a_departed_players_replacement_does_not_apply_to_an_instructions_loss() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mana Short", true, MANA_SHORT)
+        .id();
+    let stone = scenario
+        .add_artifact_from_oracle(P2, "Horizon Stone", HORIZON_STONE)
+        .controlled_by(P1)
+        .id();
+    scenario.add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL);
+    scenario.with_mana_pool(P1, mana(ManaType::Red, 2));
+    let mut runner = scenario.build();
+
+    cast_at_p1(&mut runner, spell);
+    replacement_index(&runner, P1, "colorless");
+    concede(&mut runner, P2);
+
+    assert!(!runner.state().battlefield.contains(&stone));
+    assert_finished(&runner, spell);
+    assert_eq!(pool(&runner, P1), vec![ManaType::Black; 2]);
+}
+
+/// CR 800.4a: when the player losing the mana leaves during that choice, the loss goes with
+/// them and none of its replacements stay behind.
+#[test]
+fn the_losing_players_departure_ends_the_loss() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mana Short", true, MANA_SHORT)
+        .id();
+    scenario.add_artifact_from_oracle(P1, "Horizon Stone", HORIZON_STONE);
+    scenario.add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL);
+    scenario.with_mana_pool(P1, mana(ManaType::Red, 2));
+    let mut runner = scenario.build();
+
+    cast_at_p1(&mut runner, spell);
+    replacement_index(&runner, P1, "colorless");
+    assert_eq!(runner.state().pending_step_end_mana_handlers.len(), 2);
+    concede(&mut runner, P1);
+
+    assert_finished(&runner, spell);
+    assert!(runner.state().pending_step_end_mana_handlers.is_empty());
+}
+
+/// CR 616.1 + CR 614.5: at a phase end, the replacement P1 already applied keeps its effect
+/// when P2 leaves during the next choice, and the one still to apply is not lost.
+#[test]
+fn a_departure_keeps_the_replacements_already_applied_at_a_phase_end() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_artifact_from_oracle(P2, "Horizon Stone", HORIZON_STONE)
+        .controlled_by(P1);
+    scenario.add_creature_from_oracle(P1, "Omnath, Locus of Mana", 1, 1, OMNATH_LOCUS_OF_MANA);
+    scenario.add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL);
+    scenario.with_mana_pool(P1, mana(ManaType::Green, 1));
+    scenario.with_mana_pool(P1, mana(ManaType::Red, 1));
+    let mut runner = scenario.build();
+
+    advance_one_phase(&mut runner);
+    let index = replacement_index_of(&runner, P1, 3, "green");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("keep the green mana");
+    replacement_index(&runner, P1, "colorless");
+    concede(&mut runner, P2);
+
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    assert_eq!(pool(&runner, P1), [ManaType::Green, ManaType::Black]);
 }
 
 /// Yurlok ruling: "Multiple Yurloks on the battlefield won't cause additional life

@@ -27427,6 +27427,7 @@ pub(crate) fn pending_replacement_needs_reconsult(
     state: &mut GameState,
     published_actor: Option<PlayerId>,
 ) -> bool {
+    super::turns::refresh_pending_unspent_mana_handlers(state);
     prepare_replacement_index_for_pipeline(state);
     let pending = state
         .pending_replacement

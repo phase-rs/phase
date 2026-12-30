@@ -21,7 +21,9 @@ use crate::types::game_state::{
 use crate::types::identifiers::{ExtraPhaseId, ExtraTurnId, ObjectId};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
 use crate::types::player::PlayerId;
-use crate::types::proposed_event::{CounterCause, ManaLossCause, ProposedEvent};
+use crate::types::proposed_event::{
+    AppliedReplacementKey, CounterCause, ManaLossCause, ProposedEvent,
+};
 use crate::types::statics::{HandSizeModification, StaticMode, StaticModeKind};
 
 use super::combat;
@@ -1651,6 +1653,36 @@ pub(super) fn propose_unspent_mana_loss(
     replacement::replace_event(state, proposed, events)
 }
 
+/// CR 616.1 + CR 800.4a: bring the pending unspent-mana loss's handlers back in line with
+/// the game after a player has left. A handler that no longer applies (the departed player's
+/// Horizon Stone) keeps its index and is marked as having had its opportunity, so the
+/// decisions already made keep theirs; one that applies only now is added at the end.
+pub(super) fn refresh_pending_unspent_mana_handlers(state: &mut GameState) {
+    let Some(ProposedEvent::EmptyManaPool {
+        player_id, cause, ..
+    }) = state
+        .pending_replacement
+        .as_ref()
+        .map(|pending| &pending.proposed)
+    else {
+        return;
+    };
+    let mut added = scan_step_end_mana_handlers(state, *player_id, *cause);
+    let mut retired = Vec::new();
+    for (index, entry) in state.pending_step_end_mana_handlers.iter().enumerate() {
+        match added.iter().position(|current| current == entry) {
+            Some(position) => {
+                added.remove(position);
+            }
+            None => retired.push(AppliedReplacementKey::step_end_mana(index as u64)),
+        }
+    }
+    state.pending_step_end_mana_handlers.extend(added);
+    if let Some(pending) = state.pending_replacement.as_mut() {
+        pending.proposed.applied_set_mut().extend(retired);
+    }
+}
+
 /// CR 117.3a: the active player receives priority at the beginning of a step or phase only
 /// "after any turn-based actions ... have been dealt with and abilities that trigger at the
 /// beginning of that phase or step have been put on the stack". [`finish_enter_phase`] performs
@@ -1709,7 +1741,8 @@ pub(crate) fn resume_deferred_step_triggers(
 /// `player_id`. Combines printed statics on battlefield permanents and
 /// spell-installed riders via `transient_continuous_effects` keyed on
 /// `SpecificPlayer`. Inlined here (rather than a separate `static_abilities`
-/// helper) because the only consumer is [`propose_unspent_mana_loss`].
+/// helper) because the only consumers are [`propose_unspent_mana_loss`] and
+/// [`refresh_pending_unspent_mana_handlers`].
 ///
 /// The handler's action decides whether it applies to `cause`: `Retain` is
 /// parsed only from "don't lose ... as steps and phases end", `Transform` from

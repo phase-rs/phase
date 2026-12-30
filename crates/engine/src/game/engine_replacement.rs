@@ -1442,6 +1442,7 @@ fn settle_replacement_after_departure_inner(
             return Ok(DepartureSettlement::NotSettled);
         }
         state.pending_replacement = None;
+        state.pending_step_end_mana_handlers.clear();
         state.pending_single_discard = None;
         state.replacement_may_cost_paused = false;
         // CR 121.6b: inside a surviving player's work, only the leaver's part of the
