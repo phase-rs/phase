@@ -3969,10 +3969,11 @@ fn activation_tap_mana_exclusions(
 }
 
 /// The most assignments a search over an additional cost's hand and graveyard
-/// cards explores. Each one runs the mana feasibility authority, which copies
-/// the state, and the search runs for every contended spell whenever the legal
-/// actions are generated, so it is kept small. Past it the cast stays offered,
-/// as it was before the cards were held; the real payment decides. The
+/// cards, or over a keyword alternative cost's permanents, explores. Each one
+/// runs the mana feasibility authority, which copies the state, and the search
+/// runs for every contended spell whenever the legal actions are generated, so
+/// it is kept small. Past it the cast stays offered, as it was before the cards
+/// were held; the real payment decides. The
 /// resolution-cast trial uses the same limit for all the choices it tries, but
 /// past it asks the planner (`casting::TrialCount`).
 pub(super) const CARD_HOLD_PROBE_BUDGET: usize = 64;
@@ -4061,6 +4062,48 @@ fn reserved_alternative_verdict_with_budget(
         Some(false) => ReservationVerdict::Rejected,
         None => ReservationVerdict::Exhausted,
     }
+}
+
+/// CR 118.3 + CR 601.2g-h: whether the mana of `object_id`'s alternative cost,
+/// already payable by `mana_payable` with nothing held, stays payable while some
+/// choice of permanents for `residual`, that cost's non-mana part, is held.
+///
+/// A search past [`CARD_HOLD_PROBE_BUDGET`] answers yes; the real payment decides.
+pub(super) fn mana_payable_beside_residual(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    residual: &AbilityCost,
+    mana_payable: impl Fn(&GameState) -> bool,
+) -> bool {
+    let costs = match residual {
+        AbilityCost::Composite { costs } => costs.as_slice(),
+        leaf => std::slice::from_ref(leaf),
+    };
+    let legs = super::cost_payability::reservable_battlefield_legs(state, player, object_id, costs);
+    if legs.is_empty() {
+        return true;
+    }
+    let mana_sources = permanents_that_can_fund_mana(state, player, object_id);
+    assign_reserved_legs(
+        &legs,
+        &|id| !mana_sources.contains(&id),
+        &mut Vec::new(),
+        &mut 0,
+        CARD_HOLD_PROBE_BUDGET,
+        &|objects| {
+            objects.iter().all(|(id, _)| !mana_sources.contains(id))
+                || super::casting::reserved_payment_state(
+                    state,
+                    player,
+                    &super::casting::PaymentReservation {
+                        objects,
+                        ..super::casting::PaymentReservation::NONE
+                    },
+                )
+                .is_some_and(|held| mana_payable(&held))
+        },
+    ) != Some(false)
 }
 
 /// CR 601.2g: the permanents whose reservation can change what mana `player` can

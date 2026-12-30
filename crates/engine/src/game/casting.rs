@@ -28632,7 +28632,7 @@ fn can_cast_prepared_now(
     // before mana abilities, so legal actions must not offer a cast it rejects.
     // For Flashback, Escape and Beam me up the cost is the announced instance's
     // (CR 113.2c + CR 601.2b).
-    match casting_costs::alternative_cost_residual(
+    let alternative_residual = match casting_costs::alternative_cost_residual(
         state,
         player,
         prepared.object_id,
@@ -28649,10 +28649,11 @@ fn can_cast_prepared_now(
             if !printed_cost_is_open {
                 return false;
             }
+            None
         }
         Err(_) => return false,
-        Ok(_) => {}
-    }
+        Ok(residual) => residual,
+    };
 
     // CR 401.5 + CR 118.9 + CR 119.8: Top-of-library alt-cost casts (Bolas's
     // Citadel) replace the mana cost with a PayLife cost equal to the spell's
@@ -28933,7 +28934,16 @@ fn can_cast_prepared_now(
         let any = spell_has_legal_targets_with_probe(state, obj.id, player, probe);
         (any, any, false)
     };
-    let base_mana_payable = prepared_mana_is_payable(state, player, prepared, probe);
+    let base_mana_payable = prepared_mana_is_payable(state, player, prepared, probe)
+        && alternative_residual.as_ref().is_none_or(|residual| {
+            casting_costs::mana_payable_beside_residual(
+                state,
+                player,
+                prepared.object_id,
+                residual,
+                |held| prepared_mana_is_payable(held, player, prepared, None),
+            )
+        });
     let creature_face_ok = if optional_kicker {
         (unpaid_targets_ok && base_mana_payable)
             || (kicked_targets_ok
