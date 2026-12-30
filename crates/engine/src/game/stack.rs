@@ -2237,28 +2237,7 @@ pub(crate) fn bind_resolving_ability_referents(
         }
     }
 
-    // CR 109.4 + CR 115.10a/b (issue #6505): "Target opponent exiles a creature
-    // they control and their graveyard" (Strategic Betrayal). The spell targets
-    // ONLY the opponent (CR 115.1a); that opponent then CHOOSES a creature they
-    // control and exiles their graveyard — so a `ScopedPlayer`-scoped move-object
-    // filter must resolve its acting/choosing player against the resolved single
-    // player target, not the caster. Sibling of the DamageDealt/AttackersDeclared
-    // scoped-player stamp above: bind `scoped_player` from the ability's lone
-    // `TargetRef::Player` before the change_zone choosers run at resolution.
-    if ability.scoped_player.is_none() {
-        let single_player_target = ability
-            .targets
-            .iter()
-            .filter(|target| matches!(target, TargetRef::Player(_)))
-            .count()
-            == 1;
-        if single_player_target
-            && crate::game::effects::ability_uses_relative_controller_scoped(ability)
-        {
-            let actor = ability.target_player();
-            ability.set_scoped_player_recursive(actor);
-        }
-    }
+    bind_lone_player_targets(ability);
 
     // CR 608.2c: Re-stamp ParentTarget anaphora from the stack entry's trigger
     // event at resolution time (Stationed/VehicleCrewed/Saddled/attack batches).
@@ -2276,6 +2255,60 @@ pub(crate) fn bind_resolving_ability_referents(
             event_ref,
             super::triggers::EventContextSeedTiming::ResolutionFallback,
         );
+    }
+}
+
+/// The last `sub_ability` node before the next chosen mode, or of the chain.
+fn last_node_of_mode(ability: &mut ResolvedAbility) -> &mut ResolvedAbility {
+    let mut node = ability;
+    while node
+        .sub_ability
+        .as_ref()
+        .is_some_and(|sub| !crate::game::effects::crosses_modal_boundary(sub))
+    {
+        node = node
+            .sub_ability
+            .as_deref_mut()
+            .expect("the loop condition found it");
+    }
+    node
+}
+
+/// CR 109.4 + CR 115.10a/b (issue #6505): "Target opponent exiles a creature
+/// they control and their graveyard" (Strategic Betrayal). The spell targets
+/// ONLY the opponent (CR 115.1a); that opponent then CHOOSES a creature they
+/// control and exiles their graveyard — so a `ScopedPlayer`-scoped move-object
+/// filter must resolve its acting/choosing player against the resolved single
+/// player target, not the caster. Sibling of the DamageDealt/AttackersDeclared
+/// scoped-player stamp in [`bind_resolving_ability_referents`]: bind
+/// `scoped_player` from the lone `TargetRef::Player` before the change_zone
+/// choosers run at resolution.
+///
+/// CR 700.2: each chosen mode is its own instruction with its own targets, so
+/// "their" in one mode never names another mode's player (Donnie & April,
+/// Adorkable Duo). `build_chained_resolved` hangs a mode below the previous one;
+/// it is detached here while the previous one is bound.
+fn bind_lone_player_targets(ability: &mut ResolvedAbility) {
+    let next_mode = last_node_of_mode(ability).sub_ability.take();
+
+    if ability.scoped_player.is_none() {
+        let single_player_target = ability
+            .targets
+            .iter()
+            .filter(|target| matches!(target, TargetRef::Player(_)))
+            .count()
+            == 1;
+        if single_player_target
+            && crate::game::effects::ability_uses_relative_controller_scoped(ability)
+        {
+            let actor = ability.target_player();
+            ability.set_scoped_player_recursive(actor);
+        }
+    }
+
+    if let Some(mut next_mode) = next_mode {
+        bind_lone_player_targets(&mut next_mode);
+        last_node_of_mode(ability).sub_ability = Some(next_mode);
     }
 }
 
