@@ -311,6 +311,18 @@ pub(crate) fn live_vote_controller(
         })
 }
 
+/// Whether the pending vote's ballots are still hidden, so nothing computed from them may
+/// reach a player before the reveal.
+pub(crate) fn hides_ballots(state: &GameState) -> bool {
+    matches!(
+        state.waiting_for,
+        WaitingFor::VoteChoice {
+            visibility: VoteVisibility::Secret,
+            ..
+        }
+    )
+}
+
 /// CR 701.38: After every voter has cast all their votes, fan out the per-choice
 /// sub-effects. For each `i`, `per_choice_effect[i]` is resolved once per vote
 /// tallied for `choices[i]`. Sub-effect resolutions inherit the source object

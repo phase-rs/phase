@@ -453,6 +453,75 @@ fn truth_or_consequences_hides_every_ballot_until_the_reveal() {
 }
 
 #[test]
+fn a_preview_of_the_last_vote_does_not_give_the_others_away() {
+    use engine::game::interaction::{
+        bind_interaction_authority, derive_viewer_interaction, preview_interaction,
+    };
+    use engine::game::preview::preview_action;
+    use engine::types::interaction::{
+        InteractionOpportunityResponse, InteractionOutcomeCode, InteractionPreviewRequest,
+        InteractionResponse, InteractionSessionId, PreviewRequestId,
+    };
+    // P0 has no library, so its own vote for itself would lose it the game.
+    let after_first_vote = |own_vote: bool| {
+        let mut s = GameScenario::new_n_player(2, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.with_library_top(P1, &["Island"; 3]);
+        let mut r = enter(s);
+        vote(&mut r, P0, u32::from(!own_vote));
+        r
+    };
+    for (own_vote, over) in [(true, true), (false, false)] {
+        let mut r = after_first_vote(own_vote);
+        let mut state = r.state().clone();
+        bind_interaction_authority(&mut state, InteractionSessionId("vote".into())).unwrap();
+        let view = derive_viewer_interaction(&state, &filter_state_for_viewer(&state, P1), P1);
+        let InteractionOpportunityResponse::ExactChoices { choices } =
+            &view.opportunities[0].response
+        else {
+            panic!("{:?}", view.opportunities);
+        };
+        assert_eq!(choices.len(), 2);
+        for choice in choices {
+            let request = InteractionPreviewRequest {
+                request_id: PreviewRequestId("vote".into()),
+                interaction_id: view.opportunities[0].interaction_id.clone(),
+                response: InteractionResponse::Choose {
+                    choice_id: choice.id.clone(),
+                },
+            };
+            let preview = preview_interaction(&state, P1, &request);
+            assert!(preview.progress.confirmable, "{preview:?}");
+            assert_eq!(preview.outcome, InteractionOutcomeCode::Advanced);
+        }
+        vote(&mut r, P1, 1);
+        assert_eq!(
+            matches!(r.state().waiting_for, WaitingFor::GameOver { .. }),
+            over
+        );
+    }
+    // The damage would show how many votes consequences has.
+    for (first, life) in [("truth", 17), ("consequences", 14)] {
+        let mut s = board(2);
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Truth or Consequences", false, TRUTH)
+            .id();
+        let mut r = s.build();
+        r.cast(spell).commit();
+        pass_until_prompt(&mut r);
+        let choose = |choice: &str| GameAction::ChooseOption {
+            choice: choice.into(),
+        };
+        r.act(choose(first)).unwrap();
+        let last = choose("consequences");
+        let diff = preview_action(r.state(), P1, &last).unwrap();
+        assert_eq!(diff, Default::default(), "{first}");
+        r.act(last).unwrap();
+        assert_eq!(r.life(P1), life);
+    }
+}
+
+#[test]
 fn successive_triggers_replace_the_result() {
     let mut s = board(3);
     let first = in_hand(&mut s, P0);
