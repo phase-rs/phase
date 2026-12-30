@@ -4904,12 +4904,14 @@ fn candidate(
 }
 
 /// How a side comes out of an auction, from worst to best: a player of its own loses the
-/// game, it has something worth this much life, or only an opponent loses.
+/// game, it has something worth this much life, only an opponent loses, or an effect wins
+/// it the game before anybody's life total is checked.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum AuctionResult {
     Loss,
     Worth(u32),
     Win,
+    WinAtOnce,
 }
 
 // The most life `player` should bid: what winning is worth beyond declining, which lets the
@@ -4924,7 +4926,7 @@ fn auction_cap(
     use crate::game::effects::{first_object_target, gain_control};
     use crate::game::engine_resolution_choices::preview_winning_bid;
     use crate::game::players::{is_alive, is_opponent, team_life_total};
-    use crate::game::sba::has_pending_player_loss_sba;
+    use crate::game::sba;
     use crate::types::ability::Effect;
     // CR 800.4i: a substitute opens for the controller who left, so a high opening
     // wins it nothing and only raises the price of its own later bid.
@@ -4977,24 +4979,32 @@ fn auction_cap(
         .filter(|seat| is_alive(state, *seat))
         .partition(|seat| ours(*seat));
     let result = |bid: HighBid| {
-        let Some(after) = preview_winning_bid(state, bid) else {
+        let Some(mut after) = preview_winning_bid(state, bid) else {
             return AuctionResult::Worth(0);
         };
-        // CR 104.2b: an effect can win the game at once, before anybody loses it to
-        // state-based actions (CR 704.3).
+        // CR 104.2b: an effect can win the game at once.
         if let WaitingFor::GameOver { winner } = after.waiting_for {
             return match winner {
-                Some(winner) if ours(winner) => AuctionResult::Win,
+                Some(winner) if ours(winner) => AuctionResult::WinAtOnce,
                 Some(_) => AuctionResult::Loss,
                 None => AuctionResult::Worth(0),
             };
         }
-        if has_pending_player_loss_sba(&after, Some(&our_seats)) {
+        let worth = worth(&after);
+        // CR 704.3: state-based actions wait for a resolution that stopped at a choice.
+        if matches!(after.waiting_for, WaitingFor::Priority { .. }) {
+            sba::check_state_based_actions(&mut after, &mut Vec::new());
+        }
+        let any_lost = |seats: &[PlayerId]| {
+            seats.iter().any(|seat| !is_alive(&after, *seat))
+                || sba::has_pending_player_loss_sba(&after, Some(seats))
+        };
+        if any_lost(&our_seats) {
             AuctionResult::Loss
-        } else if has_pending_player_loss_sba(&after, Some(&their_seats)) {
+        } else if any_lost(&their_seats) {
             AuctionResult::Win
         } else {
-            AuctionResult::Worth(worth(&after))
+            AuctionResult::Worth(worth)
         }
     };
     let raise = |amount| {
@@ -5012,8 +5022,8 @@ fn auction_cap(
         (AuctionResult::Worth(won), AuctionResult::Worth(left)) => affordable(won - left),
         // Somebody loses the game over this bid: any raise is worth it.
         (AuctionResult::Worth(won), _) => affordable(won).max(next_bid),
-        // A win that comes before the life loss matters can take a bid nobody can top.
-        (AuctionResult::Win, _) if raise(u32::MAX) == AuctionResult::Win => return u32::MAX,
+        // The life loss comes too late to matter, so take a bid nobody can top.
+        (AuctionResult::WinAtOnce, _) => return u32::MAX,
         (AuctionResult::Loss | AuctionResult::Win, _) => next_bid,
     };
     // A replacement can make the bidder lose more life than the bid (CR 614.6).

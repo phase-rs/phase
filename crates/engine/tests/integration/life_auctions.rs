@@ -955,6 +955,29 @@ fn ai_keeps_the_creature_that_keeps_it_in_the_game() {
     assert_eq!(r.state().objects[&angel].controller, P1);
 }
 
+// P0 can only stay in the game with Platinum Angel, which leaves with its owner.
+#[test]
+fn ai_stays_alive_when_its_new_creature_leaves_with_the_owner() {
+    let mut s = table(3);
+    s.with_life(P0, 0);
+    let angel = s
+        .add_creature_from_oracle(P0, "Platinum Angel", 4, 4, ANGEL)
+        .id();
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Illicit Auction", false, AUCTION)
+        .id();
+    let mut r = s.build();
+    r.cast(spell).target_object(angel).commit();
+    r.resolve_top();
+    assert_eq!(ai_bids(&r), [None, Some(1)]);
+    bid(&mut r, P1, Some(1));
+    bid(&mut r, P2, None);
+    bid(&mut r, P0, None);
+    assert!(r.state().players[0].is_eliminated);
+    assert!(!r.state().players[1].is_eliminated);
+    assert_eq!(r.life(P1), 19);
+}
+
 #[test]
 fn ai_raises_for_a_draw_that_wins_the_game() {
     // P1 wins by drawing, before its life total matters. So would P0, but nobody can top
