@@ -12594,15 +12594,23 @@ fn source_context_from_filter<'a>(
                 intensity: 0,
             });
         // CR 113.7a + CR 608.2c: a source that has ceased to exist could not
-        // store the name this resolution chose, and its last known information
-        // may hold an earlier one. With no choice in this resolution, a name
-        // chosen before it left still counts.
+        // store the name, color or creature type this resolution chose, and its
+        // last known information may hold an earlier one. With no choice in this
+        // resolution, one made before it left still counts.
         if source_obj.is_none() && ability.is_some() {
             if let Some(name) = &state.named_card_name_this_resolution {
                 lki.chosen_attributes
                     .retain(|attribute| !matches!(attribute, ChosenAttribute::CardName(_)));
                 lki.chosen_attributes
                     .push(ChosenAttribute::CardName(name.clone()));
+            }
+            // The newest color and creature type are the ones read.
+            if let Some(color) = state.named_color_this_resolution {
+                lki.chosen_attributes.push(ChosenAttribute::Color(color));
+            }
+            if let Some(ChoiceValue::CreatureType(creature_type)) = &state.last_named_choice {
+                lki.chosen_attributes
+                    .push(ChosenAttribute::CreatureType(creature_type.clone()));
             }
         }
         (

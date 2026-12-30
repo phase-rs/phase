@@ -354,36 +354,49 @@ fn extinction_destroys_only_the_chosen_type_on_both_sides() {
 }
 
 /// CR 113.7a + CR 608.2d: the ability resolves after its source was sacrificed as a
-/// cost, and still reads the type chosen while it resolves.
+/// cost, and still reads the type chosen while it resolves, also for a token copy
+/// that no longer exists (CR 111.7).
 #[test]
 fn riptide_chronologist_untaps_the_chosen_type_after_its_sacrifice() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
+    for is_token in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
 
-    let chronologist = scenario
-        .add_creature_from_oracle(P0, "Riptide Chronologist", 1, 3, RIPTIDE_CHRONOLOGIST)
-        .with_subtypes(vec!["Human", "Wizard"])
-        .id();
-    let own_elf = creature(&mut scenario, P0, "Own Elf", 2, vec!["Elf"]);
-    let opposing_elf = creature(&mut scenario, P1, "Opposing Elf", 2, vec!["Elf"]);
-    let own_goblin = creature(&mut scenario, P0, "Own Goblin", 2, vec!["Goblin"]);
-    scenario.with_mana_pool(P0, mana(ManaType::Blue, 1));
+        let chronologist = scenario
+            .add_creature_from_oracle(P0, "Riptide Chronologist", 1, 3, RIPTIDE_CHRONOLOGIST)
+            .with_subtypes(vec!["Human", "Wizard"])
+            .id();
+        let own_elf = creature(&mut scenario, P0, "Own Elf", 2, vec!["Elf"]);
+        let opposing_elf = creature(&mut scenario, P1, "Opposing Elf", 2, vec!["Elf"]);
+        let own_goblin = creature(&mut scenario, P0, "Own Goblin", 2, vec!["Goblin"]);
+        scenario.with_mana_pool(P0, mana(ManaType::Blue, 1));
 
-    let mut runner = build(scenario);
-    for id in [own_elf, opposing_elf, own_goblin] {
-        runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        let mut runner = build(scenario);
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&chronologist)
+            .expect("the source")
+            .is_token = is_token;
+        for id in [own_elf, opposing_elf, own_goblin] {
+            runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        }
+        runner
+            .activate(chronologist, 0)
+            .choose_option("Elf")
+            .resolve();
+
+        assert_eq!(
+            runner
+                .state()
+                .objects
+                .get(&chronologist)
+                .map(|source| source.zone),
+            (!is_token).then_some(Zone::Graveyard),
+            "a token copy no longer exists"
+        );
+        assert!(!tapped(&runner, own_elf));
+        assert!(!tapped(&runner, opposing_elf));
+        assert!(tapped(&runner, own_goblin), "a Goblin stays tapped");
     }
-    runner
-        .activate(chronologist, 0)
-        .choose_option("Elf")
-        .resolve();
-
-    assert_eq!(
-        zone(&runner, chronologist),
-        Zone::Graveyard,
-        "the source is gone before the choice is made"
-    );
-    assert!(!tapped(&runner, own_elf));
-    assert!(!tapped(&runner, opposing_elf));
-    assert!(tapped(&runner, own_goblin), "a Goblin stays tapped");
 }
