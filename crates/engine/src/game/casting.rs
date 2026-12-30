@@ -1017,7 +1017,7 @@ enum CastingMode {
     Announced,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct PreparedSpellCast {
     linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     object_id: ObjectId,
@@ -10763,6 +10763,7 @@ fn casting_variant_choice_set(
     object_id: ObjectId,
     probe: Option<&PriorityCastProbe>,
 ) -> CastingVariantChoiceSet {
+    let _scope = priority_payment::Scope::enter(state);
     choice_set_from_candidates(
         state,
         player,
@@ -12151,23 +12152,36 @@ fn prepare_spell_cast_announced(
                 variant_override,
             );
             if let (Some(first), Some(second)) = (eligible.next(), eligible.next()) {
-                // CR 601.2a + CR 609.4b: price each cast with the terms of its own
+                let _scope = priority_payment::Scope::enter(state);
+                // CR 601.2b + CR 601.2f: price each cast with the terms of its own
                 // grant, unlimited grants first. A grant that only pays through the
                 // mana window comes last, so the offer stays automatic without it.
                 let grants = top_of_library_grants_by_preference(
                     [first, second].into_iter().chain(eligible),
                 );
                 let mut priced = state.clone();
-                for payable in [can_cast_without_joint_probe, can_cast_prepared_now] {
-                    for grant in &grants {
-                        priced.active_top_of_library_cast_latch = Some(Box::new(grant.latch()));
-                        let Ok(cast) = prepare(&priced) else { continue };
-                        let policy = UnpayableResidual::Refused;
-                        if cast.top_of_library_cast_latch == priced.active_top_of_library_cast_latch
-                            && payable(&priced, player, &cast, None, policy)
-                        {
-                            return Ok(cast);
-                        }
+                let mut unpaid = Vec::new();
+                for grant in grants {
+                    priced.active_top_of_library_cast_latch = Some(Box::new(grant.latch()));
+                    let Ok(cast) = prepare(&priced) else { continue };
+                    if cast.top_of_library_cast_latch != priced.active_top_of_library_cast_latch {
+                        continue;
+                    }
+                    let policy = UnpayableResidual::Refused;
+                    if can_cast_without_joint_probe(&priced, player, &cast, None, policy) {
+                        return Ok(cast);
+                    }
+                    unpaid.push(cast);
+                }
+                for cast in unpaid {
+                    priced
+                        .active_top_of_library_cast_latch
+                        .clone_from(&cast.top_of_library_cast_latch);
+                    if matches!(
+                        priority_payment::evaluate(&priced, player, &cast),
+                        Some(Ok(_))
+                    ) {
+                        return Ok(cast);
                     }
                 }
             }
@@ -21166,10 +21180,10 @@ pub fn handle_adventure_choice_with_payment_mode(
         swap_to_alternative_spell_face(obj);
     }
 
-    let mut prepared =
-        prepare_spell_cast_with_variant_override(state, player, object_id, Some(casting_variant))?;
+    let (mut prepared, verdict) =
+        prepare_and_judge_cast(state, player, object_id, Some(casting_variant))?;
     prepared.payment_mode = payment_mode;
-    continue_with_prepared(state, player, prepared, events)
+    priority_payment::submit(state, player, prepared, verdict, events)
 }
 
 /// Handle Warp cost choice and proceed with casting.
@@ -22337,6 +22351,20 @@ pub fn handle_surge_cost_choice_with_payment_mode(
 /// Shared continuation: call prepare_spell_cast and run the standard casting
 /// pipeline (modal → targeting → payment). Extracted so handle_warp_cost_choice
 /// and handle_cast_spell can share the same post-prepare logic.
+/// Prepares a cast and judges how it is paid under one search budget, as the
+/// offer does (`castable_spell_verdict`), so both reach the same verdict.
+fn prepare_and_judge_cast(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    variant: Option<CastingVariant>,
+) -> Result<(PreparedSpellCast, priority_payment::Verdict), EngineError> {
+    let _scope = priority_payment::Scope::enter(state);
+    let prepared = prepare_spell_cast_with_variant_override(state, player, object_id, variant)?;
+    let verdict = priority_payment::evaluate(state, player, &prepared);
+    Ok((prepared, verdict))
+}
+
 fn continue_cast_from_prepared(
     state: &mut GameState,
     player: PlayerId,
@@ -22344,7 +22372,7 @@ fn continue_cast_from_prepared(
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let mut prepared = prepare_spell_cast(state, player, object_id)?;
+    let (mut prepared, verdict) = prepare_and_judge_cast(state, player, object_id, None)?;
     if let Some(prompt) = graveyard_slot_prompt(player, &prepared, payment_mode) {
         return Ok(prompt);
     }
@@ -22359,7 +22387,7 @@ fn continue_cast_from_prepared(
         );
     }
     prepared.payment_mode = payment_mode;
-    priority_payment::submit(state, player, prepared, events)
+    priority_payment::submit(state, player, prepared, verdict, events)
 }
 
 fn continue_cast_with_alternative_spell_face(
@@ -22787,7 +22815,8 @@ fn continue_with_prepared_casting_variant(
     } = candidate;
     *state = transformed_state;
     prepared.payment_mode = payment_mode;
-    priority_payment::submit(state, player, prepared, events)
+    let verdict = priority_payment::evaluate(state, player, &prepared);
+    priority_payment::submit(state, player, prepared, verdict, events)
 }
 
 pub fn handle_casting_variant_choice(
@@ -27720,12 +27749,15 @@ fn castable_spell_verdict(
     probe: Option<&PriorityCastProbe>,
     printed_face_fallback: PrintedFaceFallback,
 ) -> Option<CastableSpellVerdict> {
+    let scope = priority_payment::Scope::enter(state);
     // CR 702.61a: While a spell with split second is on the stack, players can't
     // cast spells (mana abilities are exempt per CR 702.61b, but spells are not).
     if super::keywords::stack_has_split_second(state) {
         return None;
     }
     let Ok(prepared) = prepare_spell_cast(state, player, object_id) else {
+        // CR 709.3a: a cast judges its chosen face alone, so each face has its own budget.
+        drop(scope);
         let alternative_face = match printed_face_fallback {
             PrintedFaceFallback::Allow => {
                 castable_alternative_spell_face_verdict(state, player, object_id)
@@ -27811,6 +27843,8 @@ fn castable_spell_verdict(
     // CR 716.3a + CR 712.8c + CR 709.3a: a permitted alternative face can
     // be affordable even when the normal face prepares but cannot be paid for
     // (Esika, God of the Tree needs {1}{G}{G}, The Prismatic Bridge {W}{U}{B}{R}{G}).
+    // As above, that face has its own budget.
+    drop(scope);
     match printed_face_fallback {
         PrintedFaceFallback::Allow => {
             castable_alternative_spell_face_verdict(state, player, object_id)
@@ -28653,14 +28687,21 @@ fn can_cast_without_joint_probe(
 
     // CR 401.5 + CR 118.9 + CR 119.8: Top-of-library alt-cost casts (Bolas's
     // Citadel) replace the mana cost with a PayLife cost equal to the spell's
-    // mana value. Gate legal actions on life affordability so the UI never offers
-    // a cast the payment pipeline would reject after the player taps mana.
+    // mana value. Check current life first. The joint probe handles a shortfall.
     if let Some(alt_cost) = prepared
         .top_of_library_cast_latch
         .as_deref()
         .and_then(|latch| latch.alt_cost.as_ref())
     {
-        if let Some(amount) = find_pay_life_cost(alt_cost, state, player, prepared.object_id) {
+        // CR 709.3a: price the half being cast, as settlement does.
+        let price = casting_costs::bind_proposed_mana_value(
+            state,
+            prepared.object_id,
+            prepared.casting_variant,
+            0,
+            alt_cost,
+        );
+        if let Some(amount) = find_pay_life_cost(&price, state, player, prepared.object_id) {
             if !super::life_costs::can_pay_life_cast_or_activation_cost(state, player, amount) {
                 return false;
             }
@@ -30508,17 +30549,48 @@ fn feasibly_payable_with_tap_payment_mode_in_context(
     ) {
         return true;
     }
+    pool_covers_with_tap_payment_mode(simulated, player, source_id, cost, tap_payment_mode, ctx)
+}
 
+/// CR 601.2h: whether floating mana and `tap_payment_mode` contributors pay
+/// `cost` for casting `source_id` without another mana ability.
+fn can_pay_from_pool_with_tap_payment_mode(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    cost: &crate::types::mana::ManaCost,
+    tap_payment_mode: ConvokeMode,
+) -> bool {
+    let spell_meta = build_spell_meta(state, player, source_id);
+    let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
+    pool_covers_with_tap_payment_mode(
+        state,
+        player,
+        source_id,
+        cost,
+        tap_payment_mode,
+        spell_ctx.as_ref(),
+    )
+}
+
+fn pool_covers_with_tap_payment_mode(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    cost: &crate::types::mana::ManaCost,
+    tap_payment_mode: ConvokeMode,
+    ctx: Option<&PaymentContext>,
+) -> bool {
     let mana_spend_permission =
-        player_mana_spend_permission_for_payment(simulated, player, Some(source_id), ctx);
+        player_mana_spend_permission_for_payment(state, player, Some(source_id), ctx);
     let permissions = super::static_abilities::build_cost_permission_context_for_payment(
-        simulated,
+        state,
         player,
         mana_spend_permission,
         ctx,
     );
     can_pay_with_tap_payment_mode(
-        simulated,
+        state,
         player,
         source_id,
         tap_payment_mode,
@@ -35637,8 +35709,9 @@ pub(crate) fn find_eligible_remove_counter_for_cost_targets(
 /// waterbend). The single tap-payment eligibility seam: the object's own shape
 /// check plus the payment reservation, so a permanent held for the spell's
 /// deferred tap cost (`restrictions::payment_tap_reserved`) is neither counted
-/// toward affordability nor offered nor accepted. Delve exiles graveyard cards
-/// rather than tapping, so it is never tap-eligible.
+/// toward affordability nor offered nor accepted. The same goes for a permanent
+/// that can't become tapped (CR 614.17b). Delve exiles graveyard cards rather
+/// than tapping, so it is never tap-eligible.
 pub(crate) fn tap_payment_eligible(
     state: &GameState,
     obj: &crate::game::game_object::GameObject,
@@ -35651,7 +35724,9 @@ pub(crate) fn tap_payment_eligible(
         ConvokeMode::Improvise => obj.is_improvise_eligible(player),
         ConvokeMode::Delve => false,
     };
-    shape && !super::restrictions::payment_tap_reserved(state, obj.id)
+    shape
+        && !super::restrictions::payment_tap_reserved(state, obj.id)
+        && !super::restrictions::object_cant_tap(state, obj.id)
 }
 
 /// CR 701.26a + CR 701.26b + CR 118.3 + CR 614.17b: the single direction-aware
@@ -50971,6 +51046,10 @@ mod library_payment_tests {
 
     type Card = (&'static str, Zone);
     const TAX: Option<&str> = Some("Thalia, Guardian of Thraben");
+    // The first branch leaves 96 more copies after the root's two.
+    const LIMIT: usize = 98;
+    // Preparing an offer copies the board this often outside the search.
+    const PREPARATION: u64 = 3;
 
     #[test]
     fn healthy_auto_and_ordinary_cost_work() {
@@ -50994,15 +51073,27 @@ mod library_payment_tests {
     }
 
     fn setup(zone: Zone, life: i32, tax: Option<&str>, cards: &[Card]) -> (GameRunner, ObjectId) {
-        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
-        let mut s = GameScenario::new();
-        s.at_phase(Phase::PreCombatMain).with_life(P0, life);
         let name = if zone == Library {
-            s.add_real_card(P0, "Bolas's Citadel", Battlefield, &db);
             "Fumigate"
         } else {
             "Revitalize"
         };
+        setup_spell(name, zone, life, tax, cards)
+    }
+
+    fn setup_spell(
+        name: &str,
+        zone: Zone,
+        life: i32,
+        tax: Option<&str>,
+        cards: &[Card],
+    ) -> (GameRunner, ObjectId) {
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain).with_life(P0, life);
+        if zone == Library {
+            s.add_real_card(P0, "Bolas's Citadel", Battlefield, &db);
+        }
         if let Some(card) = tax {
             s.add_real_card(P1, card, Battlefield, &db);
         }
@@ -51029,13 +51120,41 @@ mod library_payment_tests {
         }
     }
 
+    // The offered cast opens the mana window, and cancelling it undoes everything.
+    fn opens_and_cancels(r: &mut GameRunner, spell: ObjectId) {
+        let state = r.state();
+        let players = state.players.clone();
+        let field = state.battlefield.clone();
+        let tapped = |state: &GameState| -> Vec<bool> {
+            field.iter().map(|id| state.objects[id].tapped).collect()
+        };
+        let before = tapped(state);
+        let action = cast(r, spell, CastPaymentMode::Manual);
+        assert!(legal_actions_full(state).0.contains(&action));
+        r.act(action).unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            ManaPayment { player: P0, .. }
+        ));
+        assert!(legal_actions(r.state()).contains(&GameAction::CancelCast));
+        r.act(GameAction::CancelCast).unwrap();
+        let state = r.state();
+        assert!(matches!(state.waiting_for, Priority { player: P0 }));
+        for (now, then) in state.players.iter().zip(&players) {
+            assert_eq!((now.life, &now.library), (then.life, &then.library));
+            assert_eq!(now.mana_pool.total(), 0);
+        }
+        assert_eq!(state.objects[&spell].zone, Library);
+        assert_eq!(state.battlefield, field);
+        assert_eq!(tapped(state), before);
+        assert!(state.stack.is_empty() && state.pending_cast.is_none());
+        assert!(!state.stack_paid_facts.contains_key(&spell));
+    }
+
     fn check(life: i32, sources: &[Card], expected: ReservationVerdict, limit: usize) {
         let (mut runner, spell) = setup(Library, life, TAX, sources);
-        let state = runner.state();
-        let library = state.players[0].library.clone();
-        let field = state.battlefield.clone();
         WORK.set((0, 0, 0));
-        let actions = legal_actions_full(state).0;
+        let actions = legal_actions_full(runner.state()).0;
         let action = cast(&runner, spell, CastPaymentMode::Manual);
         let admitted = expected != Rejected;
         assert_eq!(actions.contains(&action), admitted);
@@ -51043,26 +51162,11 @@ mod library_payment_tests {
         assert!(runs > 0 && charged <= runs * limit);
         let exhausted = expected == Exhausted;
         assert_eq!(cutoffs, runs * usize::from(exhausted));
-        assert_eq!(runner.act(action).is_ok(), admitted);
         if exhausted {
-            assert_eq!(charged, 97 * runs);
-            assert!(matches!(
-                runner.state().waiting_for,
-                ManaPayment { player: P0, .. }
-            ));
-            let mut actions = legal_actions(runner.state()).into_iter();
-            let cancel = actions.find(|a| *a == GameAction::CancelCast).unwrap();
-            runner.act(cancel).unwrap();
-            let state = runner.state();
-            assert!(matches!(state.waiting_for, Priority { player: P0 }));
-            assert_eq!(state.players[0].library, library);
-            assert_eq!(state.objects[&spell].zone, Library);
-            assert_eq!(state.battlefield, field);
-            assert!(field.iter().all(|id| !state.objects[id].tapped));
-            assert_eq!(runner.life(P0), life);
-            assert_eq!(state.players[0].mana_pool.total(), 0);
-            assert!(state.stack.is_empty() && state.pending_cast.is_none());
-            assert!(!state.stack_paid_facts.contains_key(&spell));
+            assert_eq!(charged, LIMIT * runs);
+            opens_and_cancels(&mut runner, spell);
+        } else {
+            assert_eq!(runner.act(action).is_ok(), admitted);
         }
     }
 
@@ -51098,15 +51202,204 @@ mod library_payment_tests {
     #[test]
     fn lands_cannot_pay_alternative_life() {
         check(3, &[], Rejected, 2);
-        check(3, &[TALISMAN], Rejected, 4);
-        check(3, &[TALISMAN, ("Barren Moor", Battlefield)], Rejected, 4);
-        check(4, &[TALISMAN], Witness, 4);
+        check(3, &[TALISMAN], Rejected, 5);
+        check(3, &[TALISMAN, ("Barren Moor", Battlefield)], Rejected, 5);
+        check(4, &[TALISMAN], Witness, 5);
+    }
+
+    fn untap_only(r: &mut GameRunner, untapped: impl Fn(&str) -> bool) {
+        let state = r.state_mut();
+        for id in state.battlefield.clone() {
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.tapped = !untapped(&obj.name);
+        }
+    }
+
+    // CR 704.5j: Mirror Gallery keeps every Citadel, and each is its own permission.
+    fn citadels(count: usize, sources: &[Card]) -> (GameRunner, ObjectId) {
+        citadels_under("Fumigate", 3, count, sources)
+    }
+
+    fn citadels_under(
+        name: &str,
+        life: i32,
+        count: usize,
+        sources: &[Card],
+    ) -> (GameRunner, ObjectId) {
+        let mut cards = sources.to_vec();
+        cards.push(("Mirror Gallery", Battlefield));
+        cards.extend((1..count).map(|_| ("Bolas's Citadel", Battlefield)));
+        let (mut r, spell) = setup_spell(name, Library, life, TAX, &cards);
+        untap_only(&mut r, |_| true);
+        let grants = top_of_library_grants(r.state(), P0, CardPlayMode::Cast).count();
+        assert_eq!(grants, count);
+        (r, spell)
+    }
+
+    // Every state copy of one offer, whether or not a search made it.
+    fn offer_copies(r: &GameRunner, spell: ObjectId) -> (bool, u64) {
+        let copies = || crate::game::perf_counters::take_cost_snapshot().state_copies;
+        WORK.set((0, 0, 0));
+        let before = copies();
+        let offered = can_cast_object_now(r.state(), P0, spell);
+        (offered, copies() - before)
+    }
+
+    // The ordinary check still tries the filter land for each permission: once for
+    // the default and once for the option list, 57 copies on this board.
+    #[test]
+    fn printed_permissions_repeat_only_the_ordinary_check() {
+        let outside = |count| {
+            let mut sources = vec![("Assemble the Players", Battlefield); count];
+            sources.push(("Darkwater Catacombs", Battlefield));
+            let sphere = Some("Sphere of Resistance");
+            let (mut r, spell) = setup_spell("Grizzly Bears", Library, 1, sphere, &sources);
+            untap_only(&mut r, |name| {
+                matches!(name, "Island" | "Darkwater Catacombs")
+            });
+            let (offered, copies) = offer_copies(&r, spell);
+            assert!(!offered);
+            copies - WORK.get().1 as u64
+        };
+        let one = outside(1);
+        assert!(outside(5) - one <= 4 * 60);
+    }
+
+    #[test]
+    fn competing_grants_share_one_search_budget() {
+        // Three open sources: one Citadel's search ends as a refusal, but
+        // five of them together reach the limit.
+        for (count, exhausted) in [(1, false), (5, true)] {
+            let (mut r, spell) = citadels(count, &[TALISMAN]);
+            untap_only(&mut r, |name| {
+                matches!(name, "Pristine Talisman" | "Island")
+            });
+            let (offered, copies) = offer_copies(&r, spell);
+            assert_eq!(offered, exhausted);
+            let (runs, charged, cutoffs) = WORK.get();
+            assert!(charged <= LIMIT && copies <= charged as u64 + PREPARATION);
+            assert_eq!(cutoffs, usize::from(exhausted));
+            assert!(runs < count || !exhausted);
+            // The cast shares that budget too, so it does what the offer said.
+            if exhausted {
+                opens_and_cancels(&mut r, spell);
+            } else {
+                assert!(r.act(cast(&r, spell, CastPaymentMode::Manual)).is_err());
+            }
+        }
+    }
+
+    // CR 709.3a: only the chosen half is evaluated. Two Citadels nearly use up
+    // the budget on Bother, and the cast judges Fuss with a budget of its own.
+    #[test]
+    fn each_split_half_has_its_own_search_budget() {
+        let (mut r, spell) = citadels_under("Bother", 1, 2, &[TALISMAN]);
+        untap_only(&mut r, |name| {
+            matches!(name, "Pristine Talisman" | "Island")
+        });
+        let (offered, _) = offer_copies(&r, spell);
+        assert!(!offered);
+        let (runs, charged, cutoffs) = WORK.get();
+        assert_eq!((runs, cutoffs), (4, 0));
+        assert!(charged > LIMIT && charged <= 2 * LIMIT);
+        assert!(r.act(cast(&r, spell, CastPaymentMode::Manual)).is_err());
+    }
+
+    #[test]
+    fn mana_source_listings_count_toward_the_search_budget() {
+        let prairie = vec![TALISMAN, ("Sungrass Prairie", Battlefield)];
+        let mut coffers = vec![TALISMAN];
+        coffers.extend([("Cabal Coffers", Battlefield); 6]);
+        let mut generators = vec![TALISMAN];
+        generators.extend([("Empowered Autogenerator", Battlefield); 6]);
+        for sources in [prairie, coffers, generators] {
+            for count in 1..=3 {
+                let (r, spell) = citadels(count, &sources);
+                // An untapped Autogenerator's output is previewed on a copy.
+                let copies = || perf_counters::take_cost_snapshot().state_copies;
+                let before = copies();
+                crate::game::mana_sources::activatable_mana_source_selections(r.state(), P0);
+                let listing = copies() - before;
+                assert!(sources[1].0 != "Empowered Autogenerator" || listing >= 6);
+                let (offered, copies) = offer_copies(&r, spell);
+                assert!(offered);
+                let (runs, charged, cutoffs) = WORK.get();
+                assert_eq!((runs, cutoffs), (1, 1));
+                assert!(charged as u64 <= LIMIT as u64 + listing);
+                assert!(copies <= charged as u64 + PREPARATION);
+                let actions = legal_actions_full(r.state()).0;
+                assert!(actions.contains(&cast(&r, spell, CastPaymentMode::Manual)));
+            }
+        }
+    }
+
+    // CR 614.1a: Archive makes each Talisman's activation worth a trial copy.
+    #[test]
+    fn trial_activations_and_convoke_share_the_search_budget() {
+        let mut archive = vec![("Alhammarret's Archive", Battlefield)];
+        archive.extend([TALISMAN; 8]);
+        let convoke = [TALISMAN, TALISMAN, TALISMAN, ("Memnite", Battlefield)];
+        for (name, life, sources) in [
+            ("Fumigate", 1, archive.as_slice()),
+            ("Triplicate Spirits", 5, convoke.as_slice()),
+        ] {
+            let (r, spell) = setup_spell(name, Library, life, TAX, sources);
+            let (offered, copies) = offer_copies(&r, spell);
+            assert!(offered);
+            let (runs, charged, _) = WORK.get();
+            assert_eq!(runs, 1);
+            assert!(charged <= LIMIT && copies <= charged as u64 + PREPARATION);
+        }
+    }
+
+    #[test]
+    fn competing_grants_reuse_proven_refusals() {
+        let (mut r, spell) = citadels(2, &[TALISMAN]);
+        untap_only(&mut r, |name| {
+            matches!(name, "Pristine Talisman" | "Plains")
+        });
+        WORK.set((0, 0, 0));
+        // The permission choice, the default and the option list ask again.
+        assert!(!can_cast_object_now(r.state(), P0, spell));
+        let (runs, _, cutoffs) = WORK.get();
+        assert_eq!((runs, cutoffs), (2, 0));
+        let actions = legal_actions_full(r.state()).0;
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == spell)));
+        assert!(r.act(cast(&r, spell, CastPaymentMode::Manual)).is_err());
+    }
+
+    // CR 601.2g + CR 702.51a: convoke pays mana, so a total cost without any has no use for it.
+    #[test]
+    fn convoke_needs_a_mana_payment() {
+        let (r, spell) = setup_spell(
+            "Triplicate Spirits",
+            Library,
+            6,
+            None,
+            &[("Memnite", Battlefield)],
+        );
+        let mode = |cost: &ManaCost| {
+            casting_costs::available_tap_payment(r.state(), P0, spell, CastingVariant::Normal, cost)
+        };
+        assert_eq!(mode(&ManaCost::zero()), None);
+        assert_eq!(mode(&ManaCost::generic(1)), Some(ConvokeMode::Convoke));
+    }
+
+    // CR 601.2g: without a mana payment there is no window to search.
+    #[test]
+    fn life_only_price_needs_no_search() {
+        let (r, spell) = setup(Library, 4, None, &[TALISMAN]);
+        WORK.set((0, 0, 0));
+        assert!(!can_cast_object_now(r.state(), P0, spell));
+        assert_eq!(WORK.get(), (0, 0, 0));
     }
 
     #[test]
     fn exhausted_filter_offer_can_be_cancelled() {
         let sources = [TALISMAN, ("Sungrass Prairie", Battlefield)];
-        check(3, &sources, Exhausted, 97);
+        check(3, &sources, Exhausted, LIMIT);
     }
 
     #[test]

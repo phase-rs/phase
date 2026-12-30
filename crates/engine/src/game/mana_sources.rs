@@ -659,10 +659,30 @@ pub(crate) fn mana_source_selections_where(
     purpose: ManaActivationPurpose,
     admits: impl Fn(&crate::game::game_object::GameObject) -> bool,
 ) -> Vec<ManaSourceSelection> {
+    current_mana_activations(state, player, purpose, admits).0
+}
+
+/// [`activatable_mana_source_selections`], and the activations that are legal
+/// now but have no row to select: the ability does something else before it adds
+/// mana (Empowered Autogenerator), or would add none (CR 605.2).
+pub(crate) fn activatable_mana_sources_and_rowless_actions(
+    state: &GameState,
+    player: PlayerId,
+) -> (Vec<ManaSourceSelection>, Vec<GameAction>) {
+    current_mana_activations(state, player, ManaActivationPurpose::Planning, |_| true)
+}
+
+fn current_mana_activations(
+    state: &GameState,
+    player: PlayerId,
+    purpose: ManaActivationPurpose,
+    admits: impl Fn(&crate::game::game_object::GameObject) -> bool,
+) -> (Vec<ManaSourceSelection>, Vec<GameAction>) {
     let aura_sources = taps_for_mana_trigger_sources(state);
     let gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
     let planning_gates = mana_abilities::ManaActivationGates::compute(state);
     let mut selections = Vec::new();
+    let mut rowless = Vec::new();
 
     for &object_id in &state.battlefield {
         let Some(object) = state.objects.get(&object_id) else {
@@ -672,7 +692,7 @@ pub(crate) fn mana_source_selections_where(
             continue;
         }
 
-        let options = current_mana_source_options(
+        let (options, without_rows) = current_mana_source_options(
             state,
             player,
             object_id,
@@ -688,9 +708,18 @@ pub(crate) fn mana_source_selections_where(
                 selections.push(selection);
             }
         }
+        rowless.extend(
+            without_rows
+                .into_iter()
+                .map(|ability_index| GameAction::ActivateAbility {
+                    source_id: object_id,
+                    ability_index,
+                    payment_mode: CastPaymentMode::Auto,
+                }),
+        );
     }
     selections.sort_by(|left, right| left.cmp_stable(right));
-    selections
+    (selections, rowless)
 }
 
 /// CR 605.3a: Return the source rows a frozen, explicit mana selection may
@@ -700,6 +729,7 @@ pub(crate) fn mana_source_selections_where(
 /// such as "Sacrifice an artifact", because the selection is explicit and the
 /// normal `PayCost` flow still resolves that cost after activation. The auto-tap rows of
 /// nonlands are judged with `planning_gates`, whatever the purpose of `gates`.
+/// Also returns the indices of the legal abilities that have no row.
 fn current_mana_source_options(
     state: &GameState,
     player: PlayerId,
@@ -707,13 +737,14 @@ fn current_mana_source_options(
     aura_sources: &[ObjectId],
     gates: &mana_abilities::ManaActivationGates,
     planning_gates: &mana_abilities::ManaActivationGates,
-) -> Vec<ManaSourceOption> {
+) -> (Vec<ManaSourceOption>, Vec<usize>) {
     let Some(object) = state.objects.get(&object_id) else {
-        return Vec::new();
+        return Default::default();
     };
     if object.zone != Zone::Battlefield || object.controller != player {
-        return Vec::new();
+        return Default::default();
     }
+    let mut without_rows = Vec::new();
 
     let mut options = if object.card_types.core_types.contains(&CoreType::Land) {
         activatable_land_mana_options_indexed_gated(state, object_id, player, aura_sources, gates)
@@ -776,6 +807,9 @@ fn current_mana_source_options(
                 }
             }
         }
+        if rows.is_empty() {
+            without_rows.push(ability_index);
+        }
         for row in rows {
             let option = ManaSourceOption {
                 object_id,
@@ -793,7 +827,7 @@ fn current_mana_source_options(
         }
     }
 
-    options
+    (options, without_rows)
 }
 
 fn manual_selection_for_option(
@@ -874,7 +908,7 @@ pub(crate) fn live_mana_source_option_for_selection(
     let gates =
         mana_abilities::ManaActivationGates::compute_for(state, ManaActivationPurpose::Explicit);
     let object_id = selection.source.object_id;
-    let options = current_mana_source_options(
+    let (options, _) = current_mana_source_options(
         state,
         player,
         object_id,
@@ -9927,6 +9961,7 @@ mod paid_object_label_tests {
         let gates = mana_abilities::ManaActivationGates::compute(state);
         let auras = taps_for_mana_trigger_sources(state);
         current_mana_source_options(state, P0, id, &auras, &gates, &gates)
+            .0
             .iter()
             .map(|option| {
                 live_mana_output_for_option(state, P0, option)

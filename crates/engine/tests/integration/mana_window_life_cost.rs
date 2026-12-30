@@ -102,8 +102,7 @@ impl Board {
         self.window();
         self.tap(0);
     }
-    fn tap(&mut self, index: usize) {
-        let id = self.sources[index];
+    fn activate(&mut self, id: ObjectId) {
         let state = self.runner.state();
         let action = legal_actions_full(state).2[&id]
             .iter()
@@ -111,6 +110,10 @@ impl Board {
             .unwrap()
             .clone();
         self.runner.act(action).unwrap();
+    }
+    fn tap(&mut self, index: usize) {
+        let id = self.sources[index];
+        self.activate(id);
         assert!(self.runner.state().objects[&id].tapped);
     }
     fn reject(&mut self) {
@@ -258,15 +261,214 @@ fn archive_replaces_talisman_gain() {
     assert_eq!(b.runner.life(P0), 1);
 }
 
-// CR 601.2g-h, 702.51a, 702.66a: the extra tax keeps the second
-// payment necessary even after the Talisman supplies the missing life.
+// CR 716.3a + CR 721.3a: the Adventure or Omen face pays its own mana value in life.
+#[test]
+fn adventure_and_omen_spells_use_the_mana_window() {
+    use engine::types::game_state::{CastingVariant, StackEntryKind};
+    let spell_face = GameAction::ChooseAdventureFace { creature: false };
+    for (name, face, life, variant) in [
+        (
+            "Beanstalk Giant",
+            "Fertile Footsteps",
+            2,
+            CastingVariant::Adventure,
+        ),
+        (
+            "Marang River Regent",
+            "Coil and Catch",
+            3,
+            CastingVariant::Omen,
+        ),
+    ] {
+        for mode in [CastPaymentMode::Manual, CastPaymentMode::Auto] {
+            let s = GameScenario::new();
+            let mut b = board_in(s, name, life, TAX, &[HENGE], 0);
+            let henge = b.sources[0];
+            b.runner.state_mut().objects.get_mut(&henge).unwrap().tapped = true;
+            b.reject();
+            b.runner.state_mut().objects.get_mut(&henge).unwrap().tapped = false;
+            assert_eq!(b.offer(), Some(b.cast(CastPaymentMode::Manual)));
+            let choose = |b: &mut Board| {
+                b.runner.act(b.cast(mode)).unwrap();
+                assert_eq!(
+                    legal_actions(b.runner.state())
+                        .into_iter()
+                        .filter(|a| matches!(a, GameAction::ChooseAdventureFace { .. }))
+                        .collect::<Vec<_>>(),
+                    vec![spell_face.clone()]
+                );
+                b.runner.act(spell_face.clone()).unwrap();
+                assert!(matches!(
+                    b.runner.state().waiting_for,
+                    WaitingFor::ManaPayment { player: P0, .. }
+                ));
+            };
+            choose(&mut b);
+            b.runner.act(GameAction::CancelCast).unwrap();
+            let state = b.runner.state();
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.players[0].library[0], b.spell);
+            assert_eq!(state.objects[&b.spell].name, name);
+            choose(&mut b);
+            b.tap(0);
+            b.settle();
+            let state = b.runner.state();
+            assert_eq!(state.stack[0].id, b.spell);
+            assert_eq!(state.objects[&b.spell].name, face);
+            assert!(matches!(
+                &state.stack[0].kind,
+                StackEntryKind::Spell { casting_variant, .. } if *casting_variant == variant
+            ));
+            assert_eq!(state.stack_paid_facts[&b.spell].actual_mana_spent, 1);
+            assert_eq!(b.runner.life(P0), 1);
+        }
+    }
+}
+
+const CHANNELS: [(&str, i32, &str, Zone); 2] = [
+    ("Triplicate Spirits", 6, "Memnite", Battlefield),
+    ("Treasure Cruise", 8, "Island", Graveyard),
+];
+
+// CR 601.2g: a life-only price gives no chance to activate the Henge.
+#[test]
+fn life_only_cast_skips_tap_payment() {
+    let db = crate::support::shared_card_db().unwrap();
+    for (spell, mv, card, zone) in CHANNELS {
+        for life in [mv - 1, 20] {
+            let mut s = GameScenario::new();
+            let id = s.add_real_card(P0, card, zone, db);
+            let mut b = board_in(s, spell, life, None, &[HENGE], 0);
+            if life < mv {
+                b.reject();
+                b.tap(0);
+            }
+            let before = b.runner.life(P0);
+            b.accept(CastPaymentMode::Auto);
+            let state = b.runner.state();
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert!(state.pending_cast.is_none());
+            assert_eq!(state.stack[0].id, b.spell);
+            assert_eq!(state.stack_paid_facts[&b.spell].actual_mana_spent, 0);
+            assert_eq!(b.runner.life(P0), before - mv);
+            assert_eq!(state.objects[&id].zone, zone);
+            assert!(!state.objects[&id].tapped);
+            assert_eq!(state.objects[&b.sources[0]].tapped, life < mv);
+        }
+    }
+}
+
+// CR 702.51a + CR 702.66a: one contributor covers only one more mana.
+#[test]
+fn tap_payment_requires_enough_contributors() {
+    let db = crate::support::shared_card_db().unwrap();
+    let sphere = "Sphere of Resistance";
+    for (spell, mv, card, zone) in CHANNELS {
+        let setup = |s, sources: &[&str]| board_in(s, spell, mv - 1, TAX, sources, 0);
+        setup(GameScenario::new(), &[TALISMAN, sphere]).reject();
+        // The search can prove that five Talismans don't pay six mana.
+        let talismans = [[TALISMAN; 5], [sphere; 5]].concat();
+        setup(GameScenario::new(), &talismans).reject();
+        let mut s = GameScenario::new();
+        s.add_real_card(P0, card, zone, db);
+        setup(s, &[TALISMAN, sphere, sphere]).reject();
+        if zone == Battlefield {
+            let mut b = setup(GameScenario::new(), &[TALISMAN, sphere, card]);
+            b.runner
+                .state_mut()
+                .objects
+                .get_mut(&b.sources[2])
+                .unwrap()
+                .tapped = true;
+            b.reject();
+        }
+    }
+
+    // CR 601.2h: Ancient Tomb covers the mana with life the price needs.
+    let source = |name| {
+        let mut s = GameScenario::new();
+        s.add_real_card(P0, "Memnite", Battlefield, db);
+        let sources = [TALISMAN, name, sphere, sphere];
+        board_in(s, "Triplicate Spirits", 5, TAX, &sources, 0)
+    };
+    source("Ancient Tomb").reject();
+    assert!(source("Island").offer().is_some());
+
+    // CR 702.66a: a mana ability can put new fuel in the graveyard.
+    let sources = [TALISMAN, "Blood Pet", sphere, sphere];
+    let mut b = board_in(GameScenario::new(), "Treasure Cruise", 7, TAX, &sources, 0);
+    assert!(b.offer().is_some());
+    b.runner.act(b.cast(CastPaymentMode::Manual)).unwrap();
+    b.tap(0);
+    let pet = b.sources[1];
+    b.activate(pet);
+    assert_eq!(b.runner.state().objects[&pet].zone, Graveyard);
+    b.pay(|a| matches!(a, GameAction::TapForConvoke { object_id, .. } if *object_id == pet));
+    b.settle();
+    assert!(b.runner.state().players[0].is_eliminated);
+}
+
+// CR 605.1a: the Autogenerator's mana ability first puts a counter on it.
+#[test]
+fn autogenerator_helps_pay_a_convoke_spell() {
+    let sphere = "Sphere of Resistance";
+    let base = [TALISMAN, TALISMAN, "Memnite", sphere, sphere, sphere];
+    let setup = |sources: &[&str]| {
+        let s = GameScenario::new();
+        board_in(s, "Triplicate Spirits", 5, TAX, sources, 0)
+    };
+    setup(&base).reject();
+    let mut sources = base.to_vec();
+    sources.push("Empowered Autogenerator");
+    let mut b = setup(&sources);
+    // It enters tapped.
+    b.reject();
+    let id = b.sources[6];
+    b.runner.state_mut().objects.get_mut(&id).unwrap().tapped = false;
+    b.accept(CastPaymentMode::Manual);
+    for index in [0, 1, 6] {
+        b.tap(index);
+    }
+    b.pay(|a| matches!(a, GameAction::ChooseManaColor { .. }));
+    let memnite = b.sources[2];
+    b.pay(|a| matches!(a, GameAction::TapForConvoke { object_id, .. } if *object_id == memnite));
+    b.settle();
+    let state = b.runner.state();
+    assert_eq!(state.stack[0].id, b.spell);
+    assert_eq!(b.runner.life(P0), 1);
+}
+
+// CR 605.2 + CR 702.66a: the Shrine adds no mana without a counter, but its
+// sacrifice puts it in the graveyard for delve.
+#[test]
+fn empty_shrine_is_fuel_for_delve() {
+    let sphere = "Sphere of Resistance";
+    let base = [TALISMAN, TALISMAN, sphere, sphere];
+    let setup = |sources: &[&str]| {
+        let s = GameScenario::new();
+        board_in(s, "Treasure Cruise", 7, TAX, sources, 0)
+    };
+    setup(&base).reject();
+    let mut b = setup(&[&base[..], &["Shrine of Boundless Growth"]].concat());
+    b.accept(CastPaymentMode::Manual);
+    b.tap(0);
+    b.tap(1);
+    let shrine = b.sources[4];
+    b.activate(shrine);
+    assert_eq!(b.runner.state().players[0].mana_pool.total(), 2);
+    b.pay(|a| matches!(a, GameAction::TapForConvoke { object_id, .. } if *object_id == shrine));
+    b.settle();
+    let state = b.runner.state();
+    assert_eq!(state.stack[0].id, b.spell);
+    assert_eq!(state.objects[&shrine].zone, Zone::Exile);
+    assert_eq!(b.runner.life(P0), 1);
+}
+
+// CR 601.2g-h: the Talisman supplies the missing life before settlement.
 #[test]
 fn other_payment_channels() {
     let db = crate::support::shared_card_db().unwrap();
-    for (spell, mv, card, zone) in [
-        ("Triplicate Spirits", 6, "Memnite", Battlefield),
-        ("Treasure Cruise", 8, "Island", Graveyard),
-    ] {
+    for (spell, mv, card, zone) in CHANNELS {
         let setup = |life, sources: &[&str]| {
             let mut s = GameScenario::new();
             let id = s.add_real_card(P0, card, zone, db);

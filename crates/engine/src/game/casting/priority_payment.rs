@@ -1,33 +1,147 @@
 //! Fixed alternative life prices for untargeted library spells at priority.
 use super::*;
 use crate::game::{mana_sources, perf_counters};
+use crate::types::game_state::state_copies_made;
 use crate::types::mana::ManaSourcePenalty;
 use crate::types::replacements::ReplacementEvent;
 use std::collections::VecDeque;
 
 // Keep room for long independent sequences. Branching reducer replays
 // are expensive, so cap the entire remaining frontier at the first fork.
+// The limit is checked before each trial. Listing one board's sources isn't
+// cut short, so its copies can run past the limit once.
 const TOTAL_WORK: usize = 512;
 const BRANCH_WORK: usize = 96;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-support"))]
 thread_local! {
-    pub(super) static WORK: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+    // Searches, copies made in them, and searches that ended as unknown.
+    pub(super) static WORK: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
 }
 
-// CR 601.2f: use the same bound alternative as settlement. Leave targets,
-// other declarations and any companion cost to their own checks.
-pub(in crate::game) fn fixed_price(
+thread_local! {
+    static OFFER: RefCell<Option<Budget>> = const { RefCell::new(None) };
+}
+
+// One proposal: competing grants of one face differ in `prepared`.
+#[derive(PartialEq)]
+struct Proposal {
+    player: PlayerId,
+    prepared: PreparedSpellCast,
+}
+
+struct Budget {
+    // Copies made by finished searches, and the count the running one began at.
+    spent: usize,
+    running_from: Option<u64>,
+    limit: usize,
+    exhausted: bool,
+    results: Vec<(Proposal, Option<CastPaymentMode>)>,
+}
+
+impl Budget {
+    // Every game state copied while searching, wherever the engine copied it.
+    fn work(&self) -> usize {
+        self.spent
+            + self
+                .running_from
+                .map_or(0, |from| (state_copies_made() - from) as usize)
+    }
+}
+
+/// One offer of one spell face. Every grant it tries shares the outermost
+/// scope's budget and answers, which hold only while `state` stays borrowed.
+pub(super) struct Scope<'a> {
+    _state: &'a GameState,
+    outer: bool,
+}
+
+impl<'a> Scope<'a> {
+    pub(super) fn enter(state: &'a GameState) -> Self {
+        let outer = OFFER.with_borrow_mut(|slot| {
+            let outer = slot.is_none();
+            slot.get_or_insert_with(|| Budget {
+                spent: 0,
+                running_from: None,
+                limit: TOTAL_WORK,
+                exhausted: false,
+                results: Vec::new(),
+            });
+            outer
+        });
+        Self {
+            _state: state,
+            outer,
+        }
+    }
+}
+
+impl Drop for Scope<'_> {
+    fn drop(&mut self) {
+        if self.outer {
+            OFFER.take();
+        }
+    }
+}
+
+fn with_budget<T>(f: impl FnOnce(&mut Budget) -> T) -> T {
+    OFFER.with_borrow_mut(|slot| f(slot.as_mut().expect("payment offer scope")))
+}
+
+// Searches on trial boards share work but never reuse the original board's answers.
+struct Running {
+    nested: bool,
+}
+
+impl Running {
+    fn enter() -> Self {
+        with_budget(|b| {
+            let nested = b.running_from.is_some();
+            b.running_from.get_or_insert_with(state_copies_made);
+            Self { nested }
+        })
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !self.nested {
+            with_budget(|b| {
+                b.spent = b.work();
+                b.running_from = None;
+            });
+        }
+    }
+}
+
+// CR 601.2f-g: only a fixed library life price beside a mana payment can wait.
+pub(in crate::game) fn waits_for_mana_window(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
-) -> Option<AbilityCost> {
-    let latch = pending.ability.context.top_of_library_cast_latch.as_ref()?;
-    let price = latch.alt_cost.as_ref()?;
+    cost: &AbilityCost,
+) -> bool {
+    if !matches!(
+        cost,
+        AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { .. }
+        }
+    ) || !casting_costs::total_cost_includes_mana(&pending.cost)
+    {
+        return false;
+    }
     let id = pending.object_id;
-    let obj = state.objects.get(&id)?;
-    if pending.origin_zone != Zone::Library
-        || pending.casting_variant != CastingVariant::Normal
+    let Some(obj) = state.objects.get(&id) else {
+        return false;
+    };
+    let latch = pending.ability.context.top_of_library_cast_latch.as_deref();
+    if latch.is_none_or(|latch| latch.alt_cost.is_none())
+        || pending.origin_zone != Zone::Library
+        // CR 716.3a + CR 721.3a: these pay the same price for their own face.
+        || !matches!(
+            pending.casting_variant,
+            CastingVariant::Normal | CastingVariant::Adventure | CastingVariant::Omen
+        )
         || pending.casting_permission_index.is_some()
         || !matches!(
             pending.cast_timing_permission,
@@ -46,69 +160,103 @@ pub(in crate::game) fn fixed_price(
         || !mana_payment::native_phyrexian_shards(&pending.cost).is_empty()
         || !casting_costs::build_effective_additional_cost_queue(state, player, id).is_empty()
         || casting_costs::has_defiler_choice(state, player, id)
-        || !build_target_slots(state, &pending.ability).ok()?.is_empty()
         || !collect_imposed_additional_cast_costs(state, player, id, &pending.ability).is_empty()
     {
-        return None;
+        return false;
     }
-    let price = casting_costs::concretize_spell_mana_value_cost(price, obj.spell_mana_value());
-    matches!(
-        price,
-        AbilityCost::PayLife {
-            amount: QuantityExpr::Fixed { .. }
-        }
-    )
-    .then_some(price)
+    build_target_slots(state, &pending.ability).is_ok_and(|slots| slots.is_empty())
 }
+
+/// How a cast that needs the mana window is paid, or why it can't be. `None`
+/// leaves the cast to the ordinary checks.
+pub(super) type Verdict = Option<Result<CastPaymentMode, EngineError>>;
 
 pub(super) fn evaluate(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
-) -> Option<Result<CastPaymentMode, EngineError>> {
+) -> Verdict {
     prepared.top_of_library_cast_latch.as_ref()?;
+    let _scope = Scope::enter(state);
     // Successful nested actions merge their observations into this frame.
     // Dropping it discards them on every exit, including an early witness.
     let _frame = crate::game::lifecycle::enter_action_frame();
     let _probe = crate::game::engine::SimulationProbeGuard::enter();
     let mut pending = prepared_declaration_pending(prepared, player);
     stamp_prepared_cast_context(prepared, &mut pending.ability);
-    let price = fixed_price(state, player, &pending)?;
+    let price = casting_costs::cast_alternative_ability_cost(
+        state,
+        player,
+        pending.object_id,
+        &pending.ability,
+        pending.casting_variant,
+        pending.casting_permission_index,
+    )?;
+    if !waits_for_mana_window(state, player, &pending, &price) {
+        return None;
+    }
     // CR 601.2g-h: only a life shortfall needs this window. Leave a
     // mana-only shortfall to the ordinary offer and submission paths.
     if price.is_payable_for_spell(state, player, prepared.object_id) {
         return None;
     }
-    let _take = crate::game::engine_casting::ConfirmedTakeGuard::enter();
-    let mut search = Search {
+    let mut proposal = Proposal {
         player,
-        prepared,
-        work: 0,
-        limit: TOTAL_WORK,
-        fallback: None,
+        prepared: prepared.clone(),
     };
-    let mode = search.walk(state, &price);
-    #[cfg(test)]
-    {
-        let (calls, work, cutoffs) = WORK.get();
-        WORK.set((
-            calls + 1,
-            work + search.work,
-            cutoffs + usize::from(mode.is_none() && search.fallback.is_some()),
-        ));
-    }
-    Some(
-        mode.or(search.fallback).ok_or_else(|| {
+    proposal.prepared.payment_mode = CastPaymentMode::Manual;
+    let verdict = |mode: Option<CastPaymentMode>| {
+        Some(mode.ok_or_else(|| {
             EngineError::ActionNotAllowed("Cannot pay the spell's total cost".into())
-        }),
-    )
+        }))
+    };
+    let nested = with_budget(|b| b.running_from.is_some());
+    if !nested {
+        if let Some(answer) = with_budget(|b| {
+            b.results
+                .iter()
+                .find(|(p, _)| p == &proposal)
+                .map(|(_, m)| *m)
+        }) {
+            return verdict(answer);
+        }
+    }
+    let mode = if with_budget(|b| b.work() >= b.limit) {
+        Some(CastPaymentMode::Manual)
+    } else {
+        let _take = crate::game::engine_casting::ConfirmedTakeGuard::enter();
+        let _running = Running::enter();
+        let mut search = Search {
+            player,
+            prepared: &proposal.prepared,
+            fallback: None,
+        };
+        #[cfg(all(test, feature = "test-support"))]
+        let before = with_budget(|b| b.work());
+        let witness = search.walk(state, &price);
+        if with_budget(|b| b.exhausted) {
+            search.fallback = Some(CastPaymentMode::Manual);
+        }
+        #[cfg(all(test, feature = "test-support"))]
+        if !nested {
+            let (calls, work, cutoffs) = WORK.get();
+            WORK.set((
+                calls + 1,
+                work + with_budget(|b| b.work()) - before,
+                cutoffs + usize::from(witness.is_none() && search.fallback.is_some()),
+            ));
+        }
+        witness.or(search.fallback)
+    };
+    if !nested {
+        with_budget(|b| b.results.push((proposal, mode)));
+    }
+    verdict(mode)
 }
 
 struct Search<'a> {
     player: PlayerId,
     prepared: &'a PreparedSpellCast,
-    work: usize,
-    limit: usize,
     fallback: Option<CastPaymentMode>,
 }
 // CR 605.1a + CR 605.3b: a tap with one fixed output and no other
@@ -257,21 +405,26 @@ impl Search<'_> {
                 == 1
     }
 
-    fn copy(&mut self, state: &GameState) -> Option<Box<GameState>> {
-        if self.work >= self.limit {
-            self.fallback = Some(CastPaymentMode::Manual);
-            return None;
-        }
-        self.work += 1;
-        perf_counters::record_state_clone_for_legality();
-        Some(Box::new(state.clone()))
+    fn branch() {
+        with_budget(|b| b.limit = b.limit.min(b.work() + BRANCH_WORK));
+    }
+
+    // `None` ends the search as unknown.
+    fn copy(state: &GameState) -> Option<Box<GameState>> {
+        let affordable = with_budget(|b| {
+            b.exhausted |= b.work() >= b.limit;
+            !b.exhausted
+        });
+        affordable.then(|| {
+            perf_counters::record_state_clone_for_legality();
+            Box::new(state.clone())
+        })
     }
 
     fn walk(&mut self, state: &GameState, price: &AbilityCost) -> Option<CastPaymentMode> {
         let announcement = state.next_spell_announcement + 1;
-        let mut root = self.copy(state)?;
-        let mut prepared = self.prepared.clone();
-        prepared.payment_mode = CastPaymentMode::Manual;
+        let mut root = Self::copy(state)?;
+        let prepared = self.prepared.clone();
         let mut events = Vec::new();
         let wait = continue_with_prepared(&mut root, self.player, prepared, &mut events).ok()?;
         root.set_waiting_for(wait);
@@ -289,28 +442,49 @@ impl Search<'_> {
                 self.fallback = Some(CastPaymentMode::Manual);
                 continue;
             }
-            let mut sources = mana_sources::activatable_mana_source_selections(&node, self.player);
-            let tap_mode = spell_tap_payment_mode(&node, self.player, self.prepared.object_id);
-            let independent = tap_mode.is_none()
+            let pending = node.pending_cast.as_deref()?;
+            let tap_mode = casting_costs::available_tap_payment(
+                &node,
+                self.player,
+                pending.object_id,
+                pending.casting_variant,
+                &pending.cost,
+            );
+            let simple = tap_mode.is_none() && independent_window(&node, self.player);
+            if !simple {
+                Self::branch();
+            }
+            // CR 605.2: an activation that adds no mana can still leave fuel for delve.
+            let (mut sources, rowless) =
+                mana_sources::activatable_mana_sources_and_rowless_actions(&node, self.player);
+            let independent = simple
                 && sources
                     .windows(2)
                     .all(|pair| pair[0].source != pair[1].source)
                 && sources
                     .iter()
-                    .all(|s| s.taps_for_mana.is_empty() && s.restrictions.is_empty())
-                && independent_window(&node, self.player);
-            if !independent {
-                // CR 601.2g: tap payments can cover mana, not missing life.
-                if tap_mode.is_some()
-                    && price.is_payable_for_spell(&node, self.player, self.prepared.object_id)
+                    .all(|s| s.taps_for_mana.is_empty() && s.restrictions.is_empty());
+            if simple && !independent {
+                Self::branch();
+            }
+            // CR 702.51a + CR 702.66a: contributors must cover what the pool lacks.
+            // The other nodes try the sources, whose use can cost life.
+            if let Some(mode) = tap_mode {
+                if price.is_payable_for_spell(&node, self.player, pending.object_id)
+                    && can_pay_from_pool_with_tap_payment_mode(
+                        &node,
+                        self.player,
+                        pending.object_id,
+                        &pending.cost,
+                        mode,
+                    )
                 {
                     self.fallback = Some(CastPaymentMode::Manual);
                 }
-                self.limit = self.limit.min(self.work + BRANCH_WORK);
             }
             // A failed pass leaves the node available for activation even
             // when the mana pool already covers the tax.
-            let mut trial = self.copy(&node)?;
+            let mut trial = Self::copy(&node)?;
             let mut events = Vec::new();
             if let Ok(wait) =
                 casting_costs::finalize_mana_payment(&mut trial, self.player, &mut events)
@@ -332,11 +506,9 @@ impl Search<'_> {
             sources.sort_by_key(|s| {
                 s.penalty == ManaSourcePenalty::None && !is_costed_tap_mana_selection(&node, s)
             });
-            for selection in sources {
-                let Some(action) = exact_mana_action(&node, &selection) else {
-                    continue;
-                };
-                let mut next = self.copy(&node)?;
+            let listed = sources.iter().filter_map(|s| exact_mana_action(&node, s));
+            for action in listed.chain(rowless) {
+                let mut next = Self::copy(&node)?;
                 next.in_flight_spell_trigger_carrier = None;
                 if let Ok(result) = apply_for_seat_with_mode(
                     &mut next,
@@ -360,13 +532,15 @@ impl Search<'_> {
     }
 }
 
+/// Starts a cast under the verdict reached for `prepared`.
 pub(super) fn submit(
     state: &mut GameState,
     player: PlayerId,
     mut prepared: PreparedSpellCast,
+    verdict: Verdict,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    if let Some(mode) = evaluate(state, player, &prepared).transpose()? {
+    if let Some(mode) = verdict.transpose()? {
         if prepared.payment_mode.is_auto() && mode == CastPaymentMode::Manual {
             prepared.payment_mode = mode;
         }
