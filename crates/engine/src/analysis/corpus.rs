@@ -17,6 +17,7 @@ use std::sync::LazyLock;
 
 use crate::analysis::resource::{
     BoardDelta, ObjectGrowthVerdict, ResidualPermanent, ResourceAxis, ResourceVector,
+    SignatureScope,
 };
 #[cfg(test)]
 use crate::analysis::{detect_loop, LoopProbe};
@@ -635,9 +636,9 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
                 "Bolas's Citadel",
                 "Sensei's Divining Top",
             ],
-            family: ResourceFamily::Damage,
-            win_kind: WinKind::LethalDamage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_aetherflux_citadel),
+            family: ResourceFamily::Draw,
+            win_kind: WinKind::Advantage,
+            spec: offer(29, drive_aetherflux_citadel),
         },
         ComboRow {
             name: "Abdel Adrian + Restoration Angel + Ephemerate",
@@ -1340,6 +1341,16 @@ pub fn row(idx: usize) -> &'static ComboRow {
 /// any `Some(cert)`), or treating `None` as confirmed, flips a Failed to Confirmed.
 /// A certificate naming no win kind wins nothing, so it is compared as `Advantage`.
 pub(crate) fn classify_status(row: &ComboRow, outcome: Option<LoopCertificate>) -> RowStatus {
+    // CR 733.2a: an offer of one repetition states no unbounded axis, so its row is judged by the
+    // axes that repetition moves.
+    let outcome = outcome.map(|mut cert| {
+        if let Some(cycle) = cert.per_cycle.as_ref().filter(|cycle| {
+            cert.unbounded.is_empty() && cycle.scope == SignatureScope::OneRepetition
+        }) {
+            cert.unbounded = cycle.period.delta.unbounded_axes_for(P0);
+        }
+        cert
+    });
     match outcome {
         Some(cert)
             if cert.win_kind.unwrap_or(WinKind::Advantage) == row.win_kind

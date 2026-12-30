@@ -758,6 +758,7 @@ fn drive_built(
                 .into_iter()
                 .next()
                 .expect("the trigger has a target"),
+            WaitingFor::CopyRetarget { .. } => GameAction::KeepAllCopyTargets,
             // CR 701.23b: a search for cards of a stated quality need not find any.
             WaitingFor::SearchChoice { player, .. } if board.finds_nothing == Some(*player) => {
                 GameAction::SelectCards { cards: vec![] }
@@ -9414,4 +9415,88 @@ fn a_face_down_command_zone_card_is_an_out_only_when_its_owner_may_turn_it_up() 
         return;
     };
     assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+}
+
+/// Worldgorger Dragon under Animate Dead beside Dualcaster Mage ("When this creature enters, copy
+/// target instant or sorcery spell. You may choose new targets for the copy.") above P0's Nourish
+/// and `held`, aimed at P1's Darksteel Ingot where it takes a target.
+fn dualcaster_board(held: &str) -> Option<Built> {
+    let db = shared_card_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
+    for name in ["Dualcaster Mage", "Vedalken Orrery"] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let ingot = scenario.add_real_card(P1, "Darksteel Ingot", Zone::Battlefield, db);
+    let [nourish, held_id, animate] = ["Nourish", held, "Animate Dead"]
+        .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db));
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    add_mana(&mut runner, P0, &[ManaType::Green; 2]);
+    drop(runner.cast(nourish).commit());
+    if held == "Disenchant" {
+        add_mana(&mut runner, P0, &[ManaType::White; 2]);
+        drop(runner.cast(held_id).target_object(ingot).commit());
+    } else {
+        add_mana(&mut runner, P0, &[ManaType::Green; 2]);
+        drop(runner.cast(held_id).commit());
+    }
+    add_mana(&mut runner, P0, &[ManaType::Black; 2]);
+    drop(runner.cast(animate).target_object(dragon).commit());
+    Some(Built {
+        runner,
+        watched: dragon,
+        animate: Some(animate),
+        p0_mountain: None,
+    })
+}
+
+/// CR 104.4b + CR 707.10c: Dualcaster Mage may copy Disenchant ("Destroy target artifact or
+/// enchantment.") and aim the copy at Animate Dead, which ends the loop, so the loop is not offered
+/// though P0 copies Nourish ("You gain 6 life.") every time; with a second Nourish in Disenchant's
+/// place every choice continues it and it is offered without end.
+#[test]
+fn a_copy_that_may_be_aimed_to_end_the_loop_is_not_offered() {
+    let copying = |name| Board {
+        pick: Pick::Named(name),
+        ..PLAIN
+    };
+    let Some(built) = dualcaster_board("Nourish") else {
+        return;
+    };
+    let offered = drive_built(built, copying("Nourish"), Drive::Pass, 24, |_, _| {});
+    assert_out_offer(&offered, "two Nourish");
+
+    let built = dualcaster_board("Disenchant").expect("loaded above");
+    let run = drive_built(built, copying("Nourish"), Drive::Pass, 24, |_, _| {});
+    assert_eq!(run.terminal, Terminal::BeatsExhausted);
+    assert!(
+        offered.entries >= 1 && run.entries >= offered.entries,
+        "reach: the Dragon re-entered as often as beside two Nourish"
+    );
+
+    // A copy of Disenchant aimed at Animate Dead leaves the stack to empty.
+    let built = dualcaster_board("Disenchant").expect("loaded above");
+    let animate = built.animate.expect("Animate Dead");
+    let mut retarget = None;
+    drive_built(built, copying("Disenchant"), Drive::Pass, 24, |state, _| {
+        if matches!(state.waiting_for, WaitingFor::CopyRetarget { .. }) {
+            retarget.get_or_insert_with(|| state.clone());
+        }
+    });
+    let mut runner = GameRunner::from_state(retarget.expect("reach: the copy's targets are asked"));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(animate)),
+        })
+        .expect("Animate Dead is an enchantment");
+    let ended = Built {
+        runner,
+        watched: animate,
+        animate: Some(animate),
+        p0_mountain: None,
+    };
+    let ended = drive_built(ended, copying("Nourish"), Drive::Pass, 24, |_, _| {});
+    assert_eq!(ended.terminal, Terminal::SettledOnEmptyStack);
 }

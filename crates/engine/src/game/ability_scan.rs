@@ -9936,9 +9936,15 @@ fn scan_resolved_continuous_static(
             history: attack_defended_history(attack_defended.as_ref()),
             ..Axes::CONSERVATIVE
         },
-        // CR 701.21a: a sacrifice prohibition reads history only through the
-        // permanent filter it names; every other axis stays fail-closed.
-        crate::types::statics::StaticMode::CantSacrifice { filter: _, who: _ } => Axes {
+        // CR 701.21a + CR 401.5 + CR 601.3: a sacrifice prohibition and an unlimited library
+        // permission read history only through their own fields; every other axis stays
+        // fail-closed.
+        crate::types::statics::StaticMode::CantSacrifice { filter: _, who: _ }
+        | crate::types::statics::StaticMode::MayLookAtTopOfLibrary { library: _ }
+        | crate::types::statics::StaticMode::TopOfLibraryCastPermission {
+            frequency: CastFrequency::Unlimited,
+            ..
+        } => Axes {
             history: static_mode_axes(static_mode, mode).history,
             ..Axes::CONSERVATIVE
         },
@@ -13239,6 +13245,62 @@ mod tests {
 
         // The arm keeps every non-history axis fail-closed.
         assert!(scan_resolved_continuous_static(&quark, ScanMode::LoopFirewall).projected);
+    }
+
+    /// CR 401.5 + CR 601.3: Bolas's Citadel's "You may look at the top card of your library any
+    /// time." and "You may play lands and cast spells from the top of your library." read no
+    /// history, where a permission limited to once each turn, a combat restriction and a cast limit
+    /// are taken to read every member.
+    #[test]
+    fn an_unlimited_library_permission_reads_no_history() {
+        let statics = |name: &str| {
+            let face = crate::test_support::shared_card_db()
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("{name} is in the card fixture"));
+            face.static_abilities.clone()
+        };
+        let citadel = statics("Bolas's Citadel");
+        let [StaticDefinition {
+            mode: StaticMode::MayLookAtTopOfLibrary { .. },
+            ..
+        }, StaticDefinition {
+            mode:
+                StaticMode::TopOfLibraryCastPermission {
+                    frequency: CastFrequency::Unlimited,
+                    ..
+                },
+            ..
+        }] = &citadel[..]
+        else {
+            panic!("reach: {citadel:?}");
+        };
+        for permission in &citadel {
+            assert_eq!(static_definition_history(permission), HistoryReads::NONE);
+            // Every other axis stays fail-closed.
+            assert!(scan_resolved_continuous_static(permission, ScanMode::LoopFirewall).projected);
+        }
+
+        let johann = statics("Johann, Apprentice Sorcerer");
+        let once = johann.iter().find(|def| {
+            matches!(
+                def.mode,
+                StaticMode::TopOfLibraryCastPermission {
+                    frequency: CastFrequency::OncePerTurn,
+                    ..
+                }
+            )
+        });
+        for closed in [
+            once.expect("reach: Johann's permission"),
+            &statics("Goblin Raider")[0],
+            &statics("Rule of Law")[0],
+        ] {
+            assert_eq!(
+                static_definition_history(closed),
+                HistoryReads::ALL,
+                "{closed:?}"
+            );
+        }
     }
 
     /// CR 701.54c: Frodo, Adventurous Hobbit's "if Frodo is your Ring-bearer and the Ring has

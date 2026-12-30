@@ -22089,3 +22089,221 @@ fn a_ring_temptation_count_a_live_ability_reads_is_not_set_aside() {
         }
     }
 }
+
+/// CR 121.4 + CR 704.5b + CR 733.2a: Sensei's Divining Top ("{T}: Draw a card, then put this
+/// artifact on top of its owner's library.") cast off the library under Bolas's Citadel gains more
+/// from Aetherflux Reservoir each time and takes one card, so the loop is offered once for each
+/// card left, and its take leaves P0 alive with none.
+#[test]
+fn a_draw_loop_that_gains_more_life_each_time_is_offered_as_often_as_its_library_allows() {
+    let Some(db) = shared_card_db() else { return };
+    let offered = [12, 30].map(|cards| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..cards {
+            scenario.add_real_card(P0, "Island", Zone::Library, db);
+        }
+        let top = scenario.add_real_card(P0, "Sensei's Divining Top", Zone::Battlefield, db);
+        for name in ["Aetherflux Reservoir", "Bolas's Citadel"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        while !is_offer(runner.state()) {
+            let draw = described(runner.state(), top, "Draw a card").expect("the Top draws");
+            activate(&mut runner, top, draw);
+            settle(&mut runner, &|_| 0);
+            cast(&mut runner, top, vec![], CastPaymentMode::Auto);
+            settle(&mut runner, &|_| 0);
+        }
+        let state = runner.state();
+        let library = state.players[0].library.len();
+        assert_eq!(state.objects[&top].zone, Zone::Battlefield, "reach");
+        assert_eq!(fixed(&offer_of(state).1), library as u32);
+
+        take(&mut runner, library as u32);
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(state.players[0].library.len(), 0);
+        library
+    });
+    assert_ne!(offered[0], offered[1], "reach: two library sizes");
+}
+
+/// CR 508.1c + CR 613.4c + CR 733.2a: Hellkite Charger's kth attack is declared at power 6 + k
+/// beside Moraug, Fury of Akoum ("Each creature you control gets +1/+0 for each time it has
+/// attacked this turn."), and Ensnaring Bridge ("Creatures with power greater than the number of
+/// cards in your hand can't attack.") ends the loop where P1's life, kept by Platinum Emperion
+/// ("Your life total can't change."), does not, so at the second combat it is offered 8 fewer
+/// times than the cards in hand.
+#[test]
+fn a_growing_combat_loop_is_offered_until_ensnaring_bridge_stops_its_attacker() {
+    let Some(db) = shared_card_db() else { return };
+    for hand in [13, 15] {
+        let others = ["Moraug, Fury of Akoum", "Ensnaring Bridge"];
+        let (mut runner, charger) =
+            charger_board(7, true, &others, LoopDetectionMode::Interactive, db);
+        let state = runner.state_mut();
+        let emperion = place(state, P1, "Platinum Emperion", db);
+        state.objects.get_mut(&emperion).expect("placed").tapped = true;
+        for _ in 0..hand {
+            place_idle(state, Idle("Mountain", Zone::Hand, false), db);
+        }
+        let before = perf_counters::period_batch_counters();
+        charger_until(
+            &mut runner,
+            charger,
+            |_| true,
+            |state| is_offer(state) || combats_begun(state) > 2,
+        );
+        assert_eq!(combats_begun(runner.state()), 2);
+        assert_eq!(fixed(&offer_of(runner.state()).1), hand - 8);
+        let batch = perf_counters::period_batch_counters().since(before);
+        assert!(batch.performed > 0, "reach: {batch:?}");
+
+        take(&mut runner, hand - 8);
+        assert_eq!(combats_begun(runner.state()), hand - 6);
+        charger_until(
+            &mut runner,
+            charger,
+            |_| false,
+            |state| matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }),
+        );
+        let state = runner.state();
+        let WaitingFor::DeclareAttackers {
+            valid_attacker_ids, ..
+        } = &state.waiting_for
+        else {
+            unreachable!("charger_until stopped there");
+        };
+        assert_eq!(combats_begun(state), hand - 5, "reach: one more combat");
+        let able: Vec<&str> = valid_attacker_ids
+            .iter()
+            .map(|id| state.objects[id].name.as_str())
+            .collect();
+        assert_eq!(able, ["Moraug, Fury of Akoum"]);
+    }
+}
+
+/// CR 702.40a + CR 707.10c + CR 733.2a: each repetition sacrifices and recasts Lion's Eye Diamond
+/// and escapes Grapeshot ("Grapeshot deals 1 damage to any target." with storm) under Underworld
+/// Breach, and copies storm makes past the recorded ones keep P1 as their target, so the loop is
+/// offered once the next repetition wins.
+#[test]
+fn a_storm_loop_whose_new_copies_keep_their_target_is_offered_when_it_wins() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let diamond = scenario.add_real_card(P0, "Lion's Eye Diamond", Zone::Battlefield, db);
+    let shot = scenario.add_real_card(P0, "Grapeshot", Zone::Graveyard, db);
+    for _ in 0..60 {
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let mut shots = 0;
+    while !is_offer(runner.state()) {
+        let state = runner.state();
+        assert!(state.players[1].life > 0, "an offer before P1 dies");
+        if state.players[0].mana_pool.total() >= 2 {
+            shots += 1;
+            cast(&mut runner, shot, vec![], CastPaymentMode::Auto);
+        } else if state.objects[&diamond].zone == Zone::Battlefield {
+            let make = ability(state, diamond, true);
+            activate(&mut runner, diamond, make);
+        } else {
+            cast(&mut runner, diamond, vec![], CastPaymentMode::Auto);
+        }
+        storm_settle(&mut runner, &[diamond, shot]);
+    }
+    let left = runner.state().players[1].life;
+    assert!(20 - left > shots, "reach: storm made copies");
+    bounded_recorded_offer(runner.state(), 1);
+    take(&mut runner, 1);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+}
+
+/// Plays on to an empty stack or an offer, making red mana, aiming at P1, leaving each copy's
+/// target, and exiling nothing in `keep`.
+fn storm_settle(runner: &mut GameRunner, keep: &[ObjectId]) {
+    let score = |action: &GameAction| match action {
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        } => 1,
+        _ => chooses_color(ManaType::Red)(action),
+    };
+    for _ in 0..200 {
+        match &runner.state().waiting_for {
+            WaitingFor::LoopShortcut { .. } | WaitingFor::GameOver { .. } => return,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority),
+            WaitingFor::CopyRetarget { .. } => act(runner, GameAction::KeepAllCopyTargets),
+            WaitingFor::PayCost { choices, count, .. } => {
+                let exiled = choices.iter().copied().filter(|id| !keep.contains(id));
+                let cards = exiled.take(*count).collect();
+                act(runner, GameAction::SelectCards { cards });
+            }
+            _ => answer(runner, &score),
+        }
+    }
+    panic!("the drive did not settle");
+}
+
+/// CR 120.3a + CR 733.2a: Scourge of Valkas ("Whenever this creature or another Dragon you control
+/// enters, it deals X damage to any target, where X is the number of Dragons you control.") beside
+/// Maskwood Nexus ("Creatures you control are every creature type.") has the kth Elf Warrior of
+/// Presence of Gond on Midnight Guard deal 2 + k. P1 at 200 dies to the eighteenth, so after the
+/// first the loop is offered 17 times.
+#[test]
+fn a_loop_whose_tokens_deal_more_each_time_is_offered_at_the_one_that_wins() {
+    let Some(db) = shared_card_db() else { return };
+    let board = |mode| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P1, 200);
+        let guard = scenario.add_real_card(P0, "Midnight Guard", Zone::Battlefield, db);
+        for name in ["Scourge of Valkas", "Maskwood Nexus"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+        runner.state_mut().loop_detection = mode;
+        let gond = place(runner.state_mut(), P0, "Presence of Gond", db);
+        attach_to(runner.state_mut(), gond, guard);
+        (runner, guard)
+    };
+    let (mut by_hand, guard) = board(LoopDetectionMode::Off);
+    let after = [(); 2].map(|_| {
+        gond_surge_cycle(&mut by_hand, guard);
+        by_hand.state().players[1].life
+    });
+    assert_eq!(after, [197, 193], "reach: 3, then 4");
+
+    let (mut runner, guard) = board(LoopDetectionMode::Interactive);
+    gond_surge_cycle(&mut runner, guard);
+    assert_marked_loop_wins_at_its_repetitions(runner.state(), 17);
+}
+
+/// CR 700.5 + CR 733.2a: Kiki-Jiki, Mirror Breaker copies Fanatic of Mogis ("When this creature
+/// enters, it deals damage to each opponent equal to your devotion to red.") and Intruder Alarm
+/// untaps him: each copy adds one {R}, so the copies deal 5, 6, 7 and so on. After the second, P1
+/// has 189 of 200 left, which copies dealing 7 through 20 take exactly, so the count is 14.
+#[test]
+fn a_loop_whose_copies_deal_more_each_time_is_offered_at_the_one_that_wins() {
+    let Some((mut runner, kiki, fanatic)) = kiki_copy_board("Fanatic of Mogis") else {
+        return;
+    };
+    let db = shared_card_db().expect("loaded above");
+    place(runner.state_mut(), P0, "Intruder Alarm", db);
+    runner.state_mut().players[1].life = 200;
+    let score = kiki_score(kiki, fanatic);
+    for left in [195, 189] {
+        kiki_activates(&mut runner, kiki, &score);
+        assert_eq!(runner.state().players[1].life, left, "reach");
+    }
+    assert_marked_loop_wins_at_its_repetitions(runner.state(), 14);
+}

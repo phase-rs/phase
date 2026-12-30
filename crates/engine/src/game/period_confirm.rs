@@ -79,9 +79,6 @@ pub enum OfferRefusal {
     Cover(ObjectGrowthVerdict),
     /// The period makes no progress for its controller.
     NoAxis,
-    /// CR 733.2a + CR 613.4c: the period grows history a static reads, so each repetition's delta
-    /// grows and neither a threshold count nor a constant per-repetition delta is true of it.
-    GrowingLoss,
     /// The replayed play or answer settled a player-counter or energy change the engine cannot
     /// represent. This is an engine limit, not a rules outcome: the replay propagates it so the
     /// public shortcut entry can reject the take instead of silently stopping the repetition.
@@ -4131,6 +4128,25 @@ fn replay_cycle_judged(
                 )?;
                 continue;
             }
+            // CR 707.10 + CR 707.10c + CR 733.2a: a copy the record does not answer keeps the
+            // targets it was made with; the every-option proof never assumes it (CR 104.4b).
+            if let WaitingFor::CopyRetarget {
+                player,
+                can_keep_rest: true,
+                ..
+            } = replay.waiting_for
+            {
+                if stop.is_none() && player == end.holder {
+                    step(
+                        replay,
+                        player,
+                        GameAction::KeepAllCopyTargets,
+                        OfferRefusal::UnanswerablePrompt,
+                        events,
+                    )?;
+                    continue;
+                }
+            }
             // CR 608.2d: an order the period did not record meets a choice with one option.
             let forced = stop
                 .is_some()
@@ -5901,17 +5917,15 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     let multiplying = (multiplies_itself && matches!(sign, Ok(PeriodSign::Unbounded(_))))
         .then(|| certified().and_then(|certified| certified.object_law()))
         .flatten();
+    let growth_read =
+        verdict == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead));
     // CR 733.2a: a loop that "repeats a specified number of times" is offered at a count its take
-    // performs, so only performing a period that grows each time, without a certified law, counts
-    // the repetitions a take reaches: it is the counting replay's, as a spend is.
+    // performs, so only performing a period that grows each time, or grows what a static reads
+    // (CR 613.4c), without a certified law, counts the repetitions a take reaches: it is the
+    // counting replay's, as a spend is.
     let sign = match sign {
         Ok(PeriodSign::Unbounded(_))
-            if multiplying.is_none()
-                && grows_each_time
-                && verdict
-                    != ObjectGrowthVerdict::ResourceRecurrence(Some(
-                        RecurrenceCover::GrowthRead,
-                    )) =>
+            if growth_read || (multiplying.is_none() && grows_each_time) =>
         {
             Ok(PeriodSign::Spend)
         }
@@ -6109,12 +6123,6 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     let mut walked_until = None;
     let (delta, departure, bounded, counted_by) = match sign {
         Err(refusal) => return Err(refusal),
-        Ok(PeriodSign::Unbounded(_))
-            if verdict
-                == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead)) =>
-        {
-            return Err(OfferRefusal::GrowingLoss);
-        }
         Ok(PeriodSign::Unbounded(unbounded)) => {
             let (delta, departure) = *unbounded;
             (delta, departure, None, CountedBy::Threshold)
@@ -6134,9 +6142,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             };
             let grows = !repetition_growth.delta.is_zero()
                 || !repetition_growth.seat_life_charge.is_empty();
-            let growth_read = grows
-                && verdict
-                    == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead));
+            let growth_read = grows && growth_read;
             // CR 614.1a + CR 614.15 + CR 733.2a: a conditional multiplier that crosses between the
             // replayed repetitions is counted by performance, from the first repetition's frames.
             let turn_cycle = verdict
@@ -6157,9 +6163,10 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                         .is_some_and(|second| crossing_explains(first_frames, second)));
             explained_growth.set(explained);
             // CR 733.2a: the two replayed repetitions charge differently, and only a cover that
-            // certified the growth (CR 613.4c) makes that difference repeat.
+            // certified the growth (CR 613.4c) makes that difference repeat; any other is performed.
             if grows && !growth_read && !explained {
-                return Err(OfferRefusal::GrowingLoss);
+                return count_by_replay(&choices, crate::game::engine::MAX_SHORTCUT_CYCLES)
+                    .map(|counted| counted.stated(stated_as(None)));
             }
             let frames = match second_frames {
                 Some(second_frames) if !grows => second_frames,
@@ -6338,8 +6345,11 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                     let delta = ResourceVector::period(prior, current);
                     (delta, None, Some(parts), CountedBy::Threshold)
                 }
-                // CR 733.2a: the unbounded road states no growth.
-                None if grows => return Err(OfferRefusal::GrowingLoss),
+                // CR 733.2a: the unbounded road states no growth, so a growing period is performed.
+                None if grows => {
+                    return count_by_replay(&choices, crate::game::engine::MAX_SHORTCUT_CYCLES)
+                        .map(|counted| counted.stated(stated_as(None)));
+                }
                 // No threshold: the unbounded road's.
                 None => {
                     let (delta, departure) = *unbounded;

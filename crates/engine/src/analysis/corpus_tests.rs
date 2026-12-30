@@ -25,7 +25,10 @@
 //! `classify_status` revert-probe.
 
 use crate::analysis::corpus;
-use crate::analysis::resource::{CounterClass, ObjectClass, ResourceAxis};
+use crate::analysis::resource::{
+    CounterClass, ObjectClass, PeriodSignature, PeriodicDelta, ResourceAxis, ResourceVector,
+    SignatureScope,
+};
 use crate::analysis::{detect_loop, BoardDelta, LoopCertificate, LoopProbe, WinKind};
 use crate::database::CardDatabase;
 use crate::game::derived_views::derive_views;
@@ -53,6 +56,7 @@ fn card_db() -> &'static CardDatabase {
 const SANGUINE_EXQUISITE: &str = "Sanguine Bond + Exquisite Blood";
 const BLIGHT_PRIEST_CONQUEROR: &str = "Marauding Blight-Priest + Bloodthirsty Conqueror";
 const WORLDGORGER_MANDATORY: &str = "Worldgorger Dragon + Animate Dead, no mana taken";
+const RESERVOIR_CITADEL: &str = "Aetherflux Reservoir + Bolas's Citadel + Sensei's Divining Top";
 const DRAKE_CHULANE: &str = "Shrieking Drake + Earthcraft + Chulane, Teller of Tales";
 
 fn row_idx(name: &str) -> usize {
@@ -1012,6 +1016,30 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
             "Life({seat:?}): {status:?}"
         );
     }
+
+    // CR 733.2a: an offer of one repetition names no unbounded axis, so its row is judged by what
+    // that repetition moves: a falling library confirms the draw row and fails this mana row.
+    let one_repetition = || LoopCertificate {
+        per_cycle: Some(PeriodSignature {
+            period: PeriodicDelta {
+                delta: ResourceVector {
+                    library_delta: [(P0, -1)].into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            scope: SignatureScope::OneRepetition,
+        }),
+        ..certificate(None, vec![])
+    };
+    assert!(matches!(
+        corpus::classify_status(named(RESERVOIR_CITADEL), Some(one_repetition())),
+        corpus::RowStatus::Confirmed { .. }
+    ));
+    assert!(matches!(
+        corpus::classify_status(row, Some(one_repetition())),
+        corpus::RowStatus::Failed { .. }
+    ));
 }
 
 // ===========================================================================
@@ -2775,6 +2803,48 @@ fn a_payoff_that_watches_the_ring_is_offered_at_the_cap() {
             (temptations - 1, made - 1),
             "reach: {payoff} gains one each time the Ring tempts P0"
         );
+    }
+}
+
+/// CR 121.4 + CR 733.2a: Sensei's Divining Top cast off the library under Bolas's Citadel draws one
+/// card each repetition and moves nothing of an opponent's, so its row's offer is judged on P0's
+/// library.
+#[test]
+fn the_reservoir_citadel_row_is_confirmed_on_its_library() {
+    let row = named(RESERVOIR_CITADEL);
+    let corpus::RowSpec::Driven { expect, driver } = &row.spec else {
+        panic!("reach: a driven row");
+    };
+    let driven = driver(card_db()).expect("the row's board");
+    let corpus::Driven::Offered { certificate, .. } = &driven else {
+        panic!("{driven:?}");
+    };
+    let cycle = certificate.per_cycle.as_ref().expect("its repetition");
+    assert_eq!(cycle.period.delta.library_delta.get(&P0), Some(&-1));
+    let status = corpus::judge(row, expect, Some(driven.clone()));
+    assert!(
+        matches!(status, corpus::RowStatus::Confirmed { .. }),
+        "{status:?}"
+    );
+}
+
+/// CR 733.2a: loops in which nothing runs out are offered at the cap without a repetition performed
+/// to count them.
+#[test]
+fn a_loop_nothing_ends_is_offered_without_performing_it() {
+    use crate::game::perf_counters::period_batch_counters;
+    for name in [
+        "Scurry Oak + Ivy Lane Denizen",
+        "Springheart Nantuko + Dryad Arbor + Lotus Cobra + Tireless Provisioner",
+        "Selvala, Heart of the Wilds + Staff of Domination",
+    ] {
+        let before = period_batch_counters();
+        let status = corpus::drive_row(card_db(), row_idx(name)).status;
+        assert!(
+            matches!(status, corpus::RowStatus::Confirmed { .. }),
+            "{name}: {status:?}"
+        );
+        assert_eq!(period_batch_counters().since(before).performed, 0, "{name}");
     }
 }
 
