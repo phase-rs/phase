@@ -3366,3 +3366,306 @@ fn myr_welder_imprinted_shell_casts_own_exiled_bolt_and_excludes_imprint() {
     assert_eq!(runner.state().objects[&shell].zone, Zone::Exile);
     assert_eq!(runner.life(P1), 17, "Bolt resolved for 3 during resolution");
 }
+
+/// F2 (round 5): CR 607.5 + CR 201.5b — Grell Philosopher grants itself the
+/// activated abilities of an opponent's Shell of the Last Kappa until end of
+/// turn. Using the acquired exile ability exiles P1's Bolt targeting P0;
+/// untapping with Twiddle and activating the acquired sacrifice+cast ability
+/// from the SAME transient grant offers and casts Bolt. A later, separate
+/// Grell upkeep grant of the same Shell gets a distinct transient effect id
+/// and must NOT offer the first grant's exiled Bolt.
+#[test]
+fn grell_philosopher_same_grant_casts_bolt_but_separate_grant_excludes_it() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    // Helper: set up P0 with Grell Philosopher in hand (ETB targets P1's Shell),
+    // Twiddle in hand, and mana; P1 with Shell of the Last Kappa on battlefield
+    // and Lightning Bolt in hand. Returns (runner, grell, shell, bolt, twiddle).
+    let build_board = |include_twiddle: bool| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for i in 0..3 {
+            scenario.add_land_to_library_top(P0, &format!("F2r5 P0 Draw {i}"));
+            scenario.add_land_to_library_top(P1, &format!("F2r5 P1 Draw {i}"));
+        }
+        let grell = scenario.add_real_card(P0, "Grell Philosopher", Zone::Hand, db);
+        let shell = scenario.add_real_card(P1, "Shell of the Last Kappa", Zone::Battlefield, db);
+        let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+        let twiddle =
+            include_twiddle.then(|| scenario.add_real_card(P0, "Twiddle", Zone::Hand, db));
+        scenario.with_mana_pool(
+            P1,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        // Grell {2}{U} + Twiddle {U} (if used) + 6 blue/colorless from Islands/Wastes.
+        scenario.with_mana_pool(
+            P0,
+            vec![
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ],
+        );
+        for i in 0..7 {
+            scenario.add_land_from_oracle(P0, &format!("F2r5 Island {i}"), "{T}: Add {U}.");
+        }
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+        // Cast Grell Philosopher; its ETB grants Shell's activated abilities until EOT.
+        runner.cast(grell).commit();
+        for _ in 0..16 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::OrderTriggers { .. } => {
+                    drain_order_triggers_with_identity(runner.state_mut());
+                }
+                WaitingFor::TriggerTargetSelection { .. } => {
+                    runner
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(shell)),
+                        })
+                        .expect("target P1's Shell");
+                }
+                WaitingFor::Priority { .. } => {
+                    if runner.state().stack.is_empty()
+                        && runner.state().objects[&grell].zone == Zone::Battlefield
+                    {
+                        break;
+                    }
+                    runner.act(GameAction::PassPriority).expect("pass priority");
+                }
+                other => panic!("unexpected prompt casting Grell: {other:?}"),
+            }
+        }
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&grell)
+            .unwrap()
+            .summoning_sick = false;
+        let exile_idx = (0..runner.state().objects[&grell].abilities.len())
+            .find(|&i| {
+                matches!(
+                    &*runner.state().objects[&grell].abilities[i].effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Exile,
+                        ..
+                    }
+                )
+            })
+            .expect("Grell gained Shell's exile ability");
+        let cast_idx = (0..runner.state().objects[&grell].abilities.len())
+            .find(|&i| {
+                matches!(
+                    &*runner.state().objects[&grell].abilities[i].effect,
+                    Effect::CastFromZone { .. }
+                )
+            })
+            .expect("Grell gained Shell's cast ability");
+
+        // P1 casts Bolt targeting P0; Grell exiles Bolt using the acquired Shell ability.
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes to P1");
+        runner.cast(bolt).target_player(P0).commit();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1 passes to P0");
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: grell,
+                ability_index: exile_idx,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate Grell's acquired Shell exile ability");
+        while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+            runner.act(GameAction::PassPriority).expect("pay {3}");
+        }
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(bolt)),
+                })
+                .expect("target P1's Bolt");
+        }
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+        assert!(
+            runner.state().exile_links.iter().any(|link| {
+                link.source_id == grell
+                    && link.exiled_id == bolt
+                    && matches!(
+                        link.supplier,
+                        Some(ExileSupplier::GrantedFrom {
+                            origin: engine::game::game_object::GrantedExileOrigin::TransientEffect(
+                                _
+                            ),
+                            ..
+                        })
+                    )
+            }),
+            "Bolt carries TransientEffect GrantedFrom provenance, got {:?}",
+            runner.state().exile_links
+        );
+        (runner, grell, shell, bolt, twiddle, cast_idx)
+    };
+
+    // Case A (same transient grant): untap with Twiddle, sacrifice Grell, offer + cast Bolt.
+    let (mut runner, grell, _shell, bolt, twiddle, cast_idx) = build_board(true);
+    let twiddle = twiddle.unwrap();
+    runner.cast(twiddle).target_object(grell).commit();
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept Twiddle's may tap or untap");
+            }
+            WaitingFor::ChooseOneOfBranch {
+                branch_descriptions,
+                ..
+            } => {
+                let index = branch_descriptions
+                    .iter()
+                    .position(|d| d.eq_ignore_ascii_case("untap"))
+                    .expect("Twiddle offers untap");
+                runner
+                    .act(GameAction::ChooseBranch { index })
+                    .expect("choose untap");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("resolve Twiddle");
+            }
+            other => panic!("unexpected prompt resolving Twiddle: {other:?}"),
+        }
+    }
+    assert!(
+        !runner.state().objects[&grell].tapped,
+        "Twiddle untapped Grell"
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: grell,
+            ability_index: cast_idx,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Grell's acquired Shell cast ability");
+    while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        runner.act(GameAction::PassPriority).expect("pay {3}");
+    }
+    let mut saw_offer = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept acquired Shell offer");
+            }
+            WaitingFor::EffectZoneChoice { cards, .. } => {
+                assert_eq!(cards, vec![bolt], "same transient grant offers Bolt");
+                runner
+                    .act(GameAction::SelectCards { cards: vec![bolt] })
+                    .expect("pick Bolt");
+                saw_offer = true;
+                break;
+            }
+            other => panic!("unexpected prompt activating Grell's Shell cast: {other:?}"),
+        }
+    }
+    assert!(saw_offer, "same transient grant opened Bolt cast offer");
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1 with Bolt");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&grell].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    assert_eq!(runner.life(P1), 17, "Bolt resolved for 3");
+
+    // Case B (separate transient grant of the same Shell): advance to next P0
+    // main so the first grant expired at cleanup and Grell's upkeep trigger
+    // installed a second grant with a new transient effect id — must NOT offer Bolt.
+    let (mut runner, grell, shell, bolt, _twiddle, _cast_idx) = build_board(false);
+    park_for_next_p0_precombat_main(&mut runner);
+    for _ in 0..24 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(shell)),
+                    })
+                    .expect("target P1's Shell on upkeep");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("P1 does not attack");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().active_player == P0
+                    && runner.state().phase == Phase::PreCombatMain
+                    && runner.state().stack.is_empty()
+                {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("advance turn");
+            }
+            other => panic!("unexpected prompt advancing to Grell upkeep grant: {other:?}"),
+        }
+    }
+    let second_cast_idx = (0..runner.state().objects[&grell].abilities.len())
+        .find(|&i| {
+            matches!(
+                &*runner.state().objects[&grell].abilities[i].effect,
+                Effect::CastFromZone { .. }
+            )
+        })
+        .expect("Grell gained Shell's cast ability again on upkeep");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: grell,
+            ability_index: second_cast_idx,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate second transient grant's Shell cast ability");
+    while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        runner.act(GameAction::PassPriority).expect("pay {3}");
+    }
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                panic!("separate transient grant must NOT offer the first grant's Bolt");
+            }
+            WaitingFor::EffectZoneChoice { cards, .. } => {
+                panic!(
+                    "separate transient grant must NOT offer the first grant's Bolt, got {cards:?}"
+                );
+            }
+            other => panic!("unexpected prompt resolving second grant's cast: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().objects[&grell].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert!(runner.state().objects[&bolt].casting_permissions.is_empty());
+}

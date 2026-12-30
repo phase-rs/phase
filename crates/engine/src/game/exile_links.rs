@@ -761,18 +761,15 @@ pub(crate) fn resolving_exile_supplier(
                 .into(),
             ))
         }
-        AbilityProvenance::Granted => match ability.context.acquired_exile_provider {
-            Some(provider) => {
+        AbilityProvenance::Granted => match ability.context.acquired_exile_origin {
+            Some(origin) => {
                 let mut recipient = ability.source_ref(state)?;
                 if matches!(entry.kind, StackEntryKind::ActivatedAbility { .. }) {
                     if let Some(announced) = ability.announced_source_incarnation {
                         recipient.incarnation = announced;
                     }
                 }
-                Some(ExileSupplier::GrantedFrom {
-                    recipient,
-                    provider,
-                })
+                Some(ExileSupplier::GrantedFrom { recipient, origin })
             }
             None => Some(ExileSupplier::Granted),
         },
@@ -2596,11 +2593,23 @@ mod tests {
             (
                 Some(ExileSupplier::GrantedFrom {
                     recipient: ObjectIncarnationRef::of(source, 2),
-                    provider: ObjectIncarnationRef::of(card, 5),
+                    origin: crate::game::game_object::GrantedExileOrigin::Provider(
+                        ObjectIncarnationRef::of(card, 5),
+                    ),
                 }),
                 Some(serde_json::json!({ "type": "GrantedFrom", "data": {
                     "recipient": ObjectIncarnationRef::of(source, 2),
-                    "provider": ObjectIncarnationRef::of(card, 5),
+                    "origin": { "type": "Provider", "data": ObjectIncarnationRef::of(card, 5) },
+                } })),
+            ),
+            (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: ObjectIncarnationRef::of(source, 2),
+                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffect(19),
+                }),
+                Some(serde_json::json!({ "type": "GrantedFrom", "data": {
+                    "recipient": ObjectIncarnationRef::of(source, 2),
+                    "origin": { "type": "TransientEffect", "data": 19 },
                 } })),
             ),
             (
@@ -2639,16 +2648,10 @@ mod tests {
                     Some(ExileSupplier::Granted) => {
                         assert!(matches!(decoded, Some(ExileSupplier::Granted)));
                     }
-                    Some(ExileSupplier::GrantedFrom {
-                        recipient,
-                        provider,
-                    }) => {
+                    Some(ExileSupplier::GrantedFrom { recipient, origin }) => {
                         assert_eq!(
                             decoded,
-                            Some(ExileSupplier::GrantedFrom {
-                                recipient,
-                                provider,
-                            })
+                            Some(ExileSupplier::GrantedFrom { recipient, origin })
                         );
                     }
                     Some(ExileSupplier::Paired(pair)) => assert!(matches!(

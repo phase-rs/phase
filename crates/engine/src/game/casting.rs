@@ -43127,20 +43127,26 @@ fn bind_activation_provenance(
             })
     });
     ability.set_self_granted_linked_pair_recursive(self_grant_pair);
-    // CR 607.5 + CR 201.5b: capture the donor incarnation for a foreign
-    // acquired ability before costs can change or remove the source.
-    let acquired_provider = (provenance == Some(crate::types::ability::AbilityProvenance::Granted)
+    // CR 607.5 + CR 201.5b: capture the same-effect or donor origin for a
+    // foreign acquired ability before costs can change or remove the source.
+    let acquired_origin = (provenance == Some(crate::types::ability::AbilityProvenance::Granted)
         && self_grant_pair.is_none())
     .then(|| {
         source.and_then(|source| {
             source
-                .abilities
-                .get(ability_index)
-                .and_then(|def| def.granting_object)
+                .transient_granted_ability_effect(ability_index)
+                .map(crate::game::game_object::GrantedExileOrigin::TransientEffect)
+                .or_else(|| {
+                    source
+                        .abilities
+                        .get(ability_index)
+                        .and_then(|def| def.granting_object)
+                        .map(crate::game::game_object::GrantedExileOrigin::Provider)
+                })
         })
     })
     .flatten();
-    ability.set_acquired_exile_provider_recursive(acquired_provider);
+    ability.set_acquired_exile_origin_recursive(acquired_origin);
     // CR 113.7a: a copy may show another card once this ability resolves.
     if state.copied_card_data == CopiedCardData::BroughtByAbility && copied_from(ability).is_some()
     {

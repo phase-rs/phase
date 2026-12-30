@@ -2907,11 +2907,12 @@ pub struct SpellContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_granted_linked_pair: Option<crate::game::game_object::LinkedAbilitySource>,
     /// CR 607.5 + CR 201.5b: for an activated ability acquired from another
-    /// object's abilities (e.g. Myr Welder imprinting Shell of the Last Kappa),
-    /// the donor's incarnation captured pre-costs so both abilities acquired
-    /// from that donor share a linked exile pair.
+    /// object's abilities (static donor acquisition like Myr Welder, or a
+    /// transient same-effect grant like Grell Philosopher), the acquisition
+    /// origin captured pre-costs so linked abilities acquired together share a
+    /// linked exile pair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acquired_exile_provider: Option<ObjectIncarnationRef>,
+    pub acquired_exile_origin: Option<crate::game::game_object::GrantedExileOrigin>,
     /// CR 602.2a + CR 607.2a: the exact supplier captured by this activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_exile_reader: Option<crate::game::game_object::PairedExileSupplier>,
@@ -6719,15 +6720,15 @@ impl ResolvedAbility {
         }
     }
 
-    /// CR 607.5 + CR 201.5b: Propagate an acquired ability's donor incarnation
+    /// CR 607.5 + CR 201.5b: Propagate an acquired ability's grant origin
     /// through every branch of the activated ability.
-    pub fn set_acquired_exile_provider_recursive(
+    pub fn set_acquired_exile_origin_recursive(
         &mut self,
-        provider: Option<ObjectIncarnationRef>,
+        origin: Option<crate::game::game_object::GrantedExileOrigin>,
     ) {
-        self.context.acquired_exile_provider = provider;
+        self.context.acquired_exile_origin = origin;
         for (_, child) in self.child_links_mut() {
-            child.set_acquired_exile_provider_recursive(provider);
+            child.set_acquired_exile_origin_recursive(origin);
         }
     }
 

@@ -4277,6 +4277,7 @@ fn reset_ability_characteristics_to_base(object: &mut crate::game::game_object::
     // `abilities`; layer 1 and layer 6 re-establish it this pass.
     object.granted_abilities_from = None;
     object.self_granted_ability_slots.clear();
+    object.transient_granted_ability_effects.clear();
     object.materialize_base_trigger_definitions();
     // CR 611.2c + CR 613.1: reseed the printed baseline, carrying resolution-created
     // continuous effects across the reset. See
@@ -15848,6 +15849,7 @@ fn apply_continuous_effect_filtered(
                 // CR 613.1f: every ability added after this removal is granted.
                 obj.granted_abilities_from = Some(0);
                 obj.self_granted_ability_slots.clear();
+                obj.transient_granted_ability_effects.clear();
                 obj.trigger_definitions.clear();
                 // CR 613.1f + CR 611.2c: Layer 6 removes the object's ABILITIES.
                 // A rule effect that a resolved spell or ability stored here as a
@@ -15953,6 +15955,7 @@ fn apply_continuous_effect_filtered(
                         .unwrap_or(0);
                     // CR 113.10b: remove ALL instances of the ability.
                     let mut retained_self_grants = std::collections::BTreeSet::new();
+                    let mut retained_transient_grants = std::collections::BTreeMap::new();
                     let mut old_index = 0usize;
                     let mut next_index = 0usize;
                     Arc::make_mut(&mut obj.abilities).retain(|candidate| {
@@ -15961,12 +15964,18 @@ fn apply_continuous_effect_filtered(
                             if obj.self_granted_ability_slots.contains(&old_index) {
                                 retained_self_grants.insert(next_index);
                             }
+                            if let Some(&effect_id) =
+                                obj.transient_granted_ability_effects.get(&old_index)
+                            {
+                                retained_transient_grants.insert(next_index, effect_id);
+                            }
                             next_index += 1;
                         }
                         old_index += 1;
                         keep
                     });
                     obj.self_granted_ability_slots = retained_self_grants;
+                    obj.transient_granted_ability_effects = retained_transient_grants;
                     // CR 613.1f: the characteristic/granted boundary is an index
                     // into the same live vector, so it shifts down by the number
                     // of characteristic slots removed in front of it.
@@ -16164,6 +16173,14 @@ fn apply_continuous_effect_filtered(
                         && granted.granting_object.is_none()
                     {
                         obj.self_granted_ability_slots.insert(slot);
+                    }
+                    // CR 607.5: record the transient effect id regardless of
+                    // whether the grant carries a mana-spend concession so
+                    // linked abilities installed by one temporary effect share
+                    // the same origin.
+                    if let Some(transient_id) = effect.transient_id {
+                        obj.transient_granted_ability_effects
+                            .insert(slot, transient_id);
                     }
                     Arc::make_mut(&mut obj.abilities).push(granted);
                 }
@@ -16730,6 +16747,8 @@ fn set_land_subtype_replacing(obj: &mut crate::game::game_object::GameObject, su
     // CR 305.7: no rules-text ability survives; later-added abilities are not
     // characteristic.
     obj.granted_abilities_from = Some(0);
+    obj.self_granted_ability_slots.clear();
+    obj.transient_granted_ability_effects.clear();
     obj.trigger_definitions.clear();
     // CR 305.7: "It loses all abilities generated from its rules text... Note that
     // this doesn't remove any abilities that were granted to the land by other

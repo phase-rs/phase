@@ -558,7 +558,7 @@ fn pile_reader_pair(state: &GameState, source: &TriggerSourceContext) -> Option<
 /// reads. A characteristic reader (`Paired`) matches the exiling object's
 /// incarnation and copiable ability set (`ExileSupplier::pairs_with`), so it
 /// refuses a granted exile and a different characteristic set's exile.
-/// A `GrantedFrom` reader matches only the exact same `(recipient, provider)`
+/// A `GrantedFrom` reader matches only the exact same `(recipient, origin)`
 /// acquisition (CR 607.5 + CR 201.5b). A generic `Granted` reader (no tracked
 /// acquisition identity) accepts only generic `Granted` suppliers and refuses
 /// `Paired` and `GrantedFrom` ones. Unknown provenance (`None`) on either side

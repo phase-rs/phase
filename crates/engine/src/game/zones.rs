@@ -8816,13 +8816,13 @@ mod tests {
             (
                 Some(ExileSupplier::GrantedFrom {
                     recipient: a_rec,
-                    provider: a_prov,
+                    origin: a_origin,
                 }),
                 Some(ExileSupplier::GrantedFrom {
                     recipient: e_rec,
-                    provider: e_prov,
+                    origin: e_origin,
                 }),
-            ) => a_rec == e_rec && a_prov == e_prov,
+            ) => a_rec == e_rec && a_origin == e_origin,
             _ => false,
         };
 

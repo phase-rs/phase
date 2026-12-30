@@ -582,13 +582,29 @@ impl From<LinkedAbilitySource> for PairedExileSupplier {
     }
 }
 
+/// CR 607.5 + CR 201.5b: identity of the grant effect or donor acquisition
+/// shared by a pair of acquired linked abilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum GrantedExileOrigin {
+    /// Static donor-acquisition grant (e.g. Myr Welder imprinting Shell of the
+    /// Last Kappa): abilities acquired from the same `provider` share this origin.
+    Provider(ObjectIncarnationRef),
+    /// Transient same-effect grant (e.g. Grell Philosopher until end of turn):
+    /// abilities installed by the same `continuous_effect_id` share this origin;
+    /// a later separate grant of the same donor receives a new id.
+    TransientEffect(u64),
+}
+
 /// CR 607.1 + CR 607.5 + CR 613.1f: known provenance of a linked exile.
 /// Layer-6 grants (`Granted` and `GrantedFrom`) are foreign to every
 /// characteristic pair and are never mirrored to an emblem. `GrantedFrom`
-/// preserves the `(recipient, provider)` acquisition identity so linked
-/// abilities acquired together from the same donor (CR 607.5 + CR 201.5b,
-/// e.g. Myr Welder imprinting Shell of the Last Kappa) pair with each other
-/// while staying foreign to the recipient's own abilities and to other grants.
+/// preserves the `(recipient, origin)` acquisition identity so linked
+/// abilities acquired together from the same donor or transient effect
+/// (CR 607.5 + CR 201.5b, e.g. Myr Welder imprinting Shell of the Last Kappa
+/// or Grell Philosopher granting Shell's abilities until end of turn) pair
+/// with each other while staying foreign to the recipient's own abilities and
+/// to separate grants of the same donor.
 /// Printed self-grants (CR 607.1a) remain `Granted` for emblem attribution and
 /// carry their object's characteristic pair separately on `AbilityContext` for
 /// activated linked-exile cast reads. A tracked exile from a runtime slot
@@ -606,19 +622,19 @@ pub enum ExileSupplier {
     Granted,
     GrantedFrom {
         recipient: ObjectIncarnationRef,
-        provider: ObjectIncarnationRef,
+        origin: GrantedExileOrigin,
     },
 }
 
 impl ExileSupplier {
     /// CR 607.5: whether this supplier came from any layer-6 grant (generic or
-    /// acquired from a donor).
+    /// acquired from a donor or transient grant effect).
     pub fn is_granted(self) -> bool {
         matches!(self, Self::Granted | Self::GrantedFrom { .. })
     }
 
     /// CR 607.1 + CR 607.5: strict pairing requires the same characteristic pair
-    /// or the same `(recipient, provider)` acquisition.
+    /// or the same `(recipient, origin)` acquisition.
     pub(crate) fn pairs_with(self, reader: Self) -> bool {
         use ExileSupplier::{Granted, GrantedFrom, Paired};
 
@@ -627,13 +643,13 @@ impl ExileSupplier {
             (
                 GrantedFrom {
                     recipient: s_rec,
-                    provider: s_prov,
+                    origin: s_origin,
                 },
                 GrantedFrom {
                     recipient: r_rec,
-                    provider: r_prov,
+                    origin: r_origin,
                 },
-            ) => s_rec == r_rec && s_prov == r_prov,
+            ) => s_rec == r_rec && s_origin == r_origin,
             (Granted, _)
             | (_, Granted)
             | (GrantedFrom { .. }, Paired(_))
@@ -2229,6 +2245,14 @@ pub struct GameObject {
     /// attribution (CR 607.1d) stays fail-closed for all layer-6 grants.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub self_granted_ability_slots: std::collections::BTreeSet<usize>,
+    /// CR 607.5: live `abilities` slots installed by a transient effect
+    /// (`effect.transient_id`), mapped to that effect's id so linked abilities
+    /// acquired together from one temporary grant (e.g. Grell Philosopher
+    /// targeting Shell of the Last Kappa) share an origin while a separate
+    /// grant of the same donor gets a distinct id. Layer-derived: reset with
+    /// `abilities` and cleared/shifted alongside `self_granted_ability_slots`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub transient_granted_ability_effects: std::collections::BTreeMap<usize, u64>,
     /// CR 613.1a + CR 607.5: the winning layer-1 copy effect whose copiable values
     /// supplied the characteristic `abilities` this pass; `None` = the object's
     /// own. Layer-derived: set by the layer-1 `CopyValues` arm, cleared by the
@@ -2634,6 +2658,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         layer1_name_origin: _,
         granted_abilities_from: _,
         self_granted_ability_slots: _,
+        transient_granted_ability_effects: _,
         layer1_copy_effect: _,
         base_name_origin: _,
         class_level: _,
@@ -4499,6 +4524,7 @@ impl GameObject {
             layer1_name_origin: None,
             granted_abilities_from: None,
             self_granted_ability_slots: std::collections::BTreeSet::new(),
+            transient_granted_ability_effects: std::collections::BTreeMap::new(),
             layer1_copy_effect: None,
             base_name_origin: None,
             class_level: None,
@@ -4973,6 +4999,12 @@ impl GameObject {
         self.self_granted_ability_slots.contains(&index)
     }
 
+    /// CR 607.5: the transient effect id that installed live activated-ability
+    /// slot `index`, if it came from a transient layer-6 grant.
+    pub fn transient_granted_ability_effect(&self, index: usize) -> Option<u64> {
+        self.transient_granted_ability_effects.get(&index).copied()
+    }
+
     /// CR 607.1 + CR 607.5 + CR 613.1f: whether the live activated-ability slot
     /// `index` is one of this object's characteristic abilities (of its current
     /// copiable-value set) or one gained in layer 6. An index past the live
@@ -5213,6 +5245,7 @@ impl GameObject {
         self.abilities = Arc::clone(&self.base_abilities);
         self.granted_abilities_from = None;
         self.self_granted_ability_slots.clear();
+        self.transient_granted_ability_effects.clear();
         self.layer1_copy_effect = None;
         self.copied_prepare_face = None;
         self.copied_solve_condition = None;
