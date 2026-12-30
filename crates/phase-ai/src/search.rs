@@ -18276,11 +18276,12 @@ mod tests {
             );
             if expected.is_none() {
                 assert_eq!(runner.life(ai), 20, "{decision:?}");
-                assert_eq!(
-                    runner.state().objects[&spell].zone,
-                    Zone::Stack,
-                    "{decision:?}"
-                );
+                // The bid that kills P1 still wins it the contest.
+                let zone = match decision {
+                    Decision::DefendFromLethalBid => Zone::Graveyard,
+                    _ => Zone::Stack,
+                };
+                assert_eq!(runner.state().objects[&spell].zone, zone, "{decision:?}");
             }
         }
     }

@@ -22,7 +22,7 @@ use crate::types::zones::Zone;
 
 /// CR 101.2: intrinsic, permanent-granted and resolution-created prohibitions
 /// all prevent countering through the same guard, without making targeting illegal.
-pub(crate) fn spell_cant_be_countered(state: &GameState, object_id: ObjectId) -> bool {
+fn spell_cant_be_countered(state: &GameState, object_id: ObjectId) -> bool {
     let ctx = StaticCheckContext {
         source_id: Some(object_id),
         target_id: Some(object_id),
@@ -160,7 +160,7 @@ pub fn resolve(
 /// referent `obj_id`: the entry whose id is `obj_id`. An entry that only has
 /// `obj_id` as its source, such as a spell's own cast trigger, is a different
 /// stack object and is not matched.
-pub(crate) fn countered_stack_index(state: &GameState, obj_id: ObjectId) -> Option<usize> {
+pub(super) fn countered_stack_index(state: &GameState, obj_id: ObjectId) -> Option<usize> {
     state.stack.iter().rposition(|e| e.id == obj_id)
 }
 

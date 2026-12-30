@@ -16,7 +16,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     ActionResult, AuctionRound, BatchCompletion, CastOfferKind, ChangeZoneCountPolicy,
     ChosenDamageSource, ContinuationXAnnouncement, CopyChosenSelection, CostResume,
-    EntryWithheldKeep, EntryWithheldPick, GameState, LibraryPlacementContinuation,
+    EntryWithheldKeep, EntryWithheldPick, GameState, HighBid, LibraryPlacementContinuation,
     ManaAmountComposition, OutsideGameChoiceSource, PayCostKind, PayableResource,
     PendingContinuation, PendingPlayerScopeSacrificeCompletion, VoteRoundState, WaitingFor,
     ZoneOpponentChooserPurpose,
@@ -4446,6 +4446,19 @@ fn advance_auction(
     Ok(ResolutionChoiceOutcome::WaitingFor(
         state.waiting_for.clone(),
     ))
+}
+
+/// The game after `bid` wins the open auction: its bidder has lost the life and the prize
+/// has resolved, or stopped at a choice. State-based actions haven't been checked yet
+/// (CR 704.3).
+pub(crate) fn preview_winning_bid(state: &GameState, bid: HighBid) -> Option<GameState> {
+    let mut round = AuctionRound::from_prompt(&state.waiting_for)?;
+    round.high = Some(bid);
+    round.outstanding.clear();
+    let mut after = state.clone();
+    advance_auction(&mut after, &mut Vec::new(), round).ok()?;
+    super::layers::flush_layers(&mut after);
+    Some(after)
 }
 
 pub(crate) fn settle_auction_after_departure(

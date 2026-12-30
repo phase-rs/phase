@@ -931,12 +931,40 @@ fn ai_counts_the_life_a_bid_costs_its_bidder() {
 }
 
 #[test]
+fn ai_keeps_the_creature_that_keeps_it_in_the_game() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    s.with_life(P1, 0);
+    let angel = s
+        .add_creature_from_oracle(P1, "Platinum Angel", 4, 4, ANGEL)
+        .id();
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Illicit Auction", false, AUCTION)
+        .id();
+    let mut r = s.build();
+    r.cast(spell).target_object(angel).commit();
+    r.resolve_top();
+    assert_eq!(ai_bids(&r), [None, Some(1)]);
+    let mut declined = GameRunner::from_state(r.state().clone());
+    bid(&mut declined, P1, None);
+    assert!(won_by(&declined, P0));
+    bid(&mut r, P1, Some(1));
+    bid(&mut r, P0, None);
+    settled(&r);
+    assert_eq!(r.life(P1), -1);
+    assert_eq!(r.state().objects[&angel].controller, P1);
+}
+
+#[test]
 fn ai_raises_for_a_draw_that_wins_the_game() {
-    // P1 wins by drawing, even with a bid that leaves it no life.
-    for life in [20, 2] {
-        let mut r = opened_reward(&[(P1, "Laboratory Maniac", MANIAC)], [8, 0], [20, life]);
-        assert_eq!(ai_bids(&r), [None, Some(2)], "{life}");
-        bid(&mut r, P1, Some(2));
+    // P1 wins by drawing, before its life total matters. So would P0, but nobody can top
+    // the highest bid there is.
+    let maniacs = [P1, P0].map(|seat| (seat, "Laboratory Maniac", MANIAC));
+    for (creatures, cards) in [(&maniacs[..1], 8), (&maniacs[..], 0)] {
+        let mut r = opened_reward(creatures, [cards, 0], [20, 20]);
+        assert_eq!(ai_bids(&r), [None, Some(u32::MAX)], "{creatures:?}");
+        bid(&mut r, P1, Some(u32::MAX));
+        assert_eq!(ai_bids(&r), [None]);
         bid(&mut r, P0, None);
         assert!(won_by(&r, P1));
     }
