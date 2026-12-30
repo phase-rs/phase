@@ -5073,41 +5073,46 @@ fn corrected_override_division(
 }
 
 /// CR 601.2d: Corrects or refuses what v0.153.0 saved of a division of the wrong amount
-/// (`corrected_override_division`): the prompt asking for it, the spell being paid for,
-/// and spells on the stack.
+/// (`corrected_override_division`): the prompt asking for it, the spell being cast, and
+/// spells on the stack.
 pub(crate) fn restore_override_divisions(state: &mut GameState) -> Result<(), String> {
-    if let Some(pending) = state
-        .pending_cast
-        .as_ref()
-        .filter(|pending| pending.activation_ability_index.is_none())
-    {
+    let owners = state.live_pending_cast_owners();
+    if let Some(&owner) = owners.first() {
         // That release kept the X of the card's previous cast until this one was paid.
-        let chosen_x = pending.ability.chosen_x;
-        if let Some(object) = state.objects.get_mut(&pending.object_id) {
-            object.cost_x_paid = object.cost_x_paid.filter(|&paid| Some(paid) == chosen_x);
+        let spell = state
+            .pending_cast_at(owner)
+            .filter(|pending| pending.activation_ability_index.is_none())
+            .map(|pending| (pending.object_id, pending.ability.chosen_x));
+        if let Some((spell, chosen_x)) = spell {
+            if let Some(object) = state.objects.get_mut(&spell) {
+                object.cost_x_paid = object.cost_x_paid.filter(|&paid| Some(paid) == chosen_x);
+            }
         }
-    }
-    if let Some(pending) = &state.pending_cast {
-        if let WaitingFor::DistributeAmong {
-            scope: DistributionScope::AnnouncedTargets,
-            ..
-        } = &state.waiting_for
+        let expected = state
+            .pending_cast_at(owner)
+            .and_then(|pending| override_division_total(state, &pending.ability));
+        let mut prompt = state.waiting_for.clone();
+        if let (
+            Some(expected),
+            WaitingFor::DistributeAmong {
+                total,
+                scope: DistributionScope::AnnouncedTargets,
+                ..
+            },
+        ) = (expected, &mut prompt)
         {
-            let expected = override_division_total(state, &pending.ability);
-            let mut prompt = state.waiting_for.clone();
-            if let (Some(expected), WaitingFor::DistributeAmong { total, .. }) =
-                (expected, &mut prompt)
-            {
-                *total = expected;
-                state.set_decoded_journaled_prompt(prompt)?;
-            }
+            *total = expected;
+            state.set_decoded_journaled_prompt(prompt)?;
         }
     }
-    if let Some(pending) = &state.pending_cast {
+    for owner in owners {
+        let Some(pending) = state.pending_cast_at(owner) else {
+            continue;
+        };
         if let Some(division) = corrected_override_division(state, &pending.ability)? {
-            if let Some(pending) = &mut state.pending_cast {
+            state.edit_pending_cast_at(owner, |pending| {
                 record_announced_division(&mut pending.ability, division);
-            }
+            });
         }
     }
     for index in 0..state.stack.len() {

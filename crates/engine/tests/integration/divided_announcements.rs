@@ -574,26 +574,37 @@ fn a_shatterskull_smashing_v0_153_0_saved_while_paying_deals_twice_x() {
     assert_eq!(marked(&runner, &board.walls), [12, 0, 0]);
 }
 
-/// That release also kept the X of the card's previous cast (here 2) at this prompt.
+/// That release also kept the X of the card's previous cast (here 2) until this one was
+/// paid. A save made while targets are chosen asks for twice this X too.
 #[test]
 fn a_v0_153_0_prompt_to_divide_x_asks_for_twice_x() {
-    let mut board = shatterskull_smashing(6);
-    let targets = [board.walls[0], board.walls[1]].map(TargetRef::Object);
-    choose_targets(&mut board.runner, 2, &targets);
-    let mut old = serde_json::to_value(PersistedGameState::capture(board.runner.state().clone()))
-        .expect("the game serializes");
-    let total = &mut old["state"]["waiting_for"]["data"]["total"];
-    assert_eq!(*total, 12);
-    *total = 6.into();
-    old["state"]["objects"][board.spell.0.to_string()]["cost_x_paid"] = 2.into();
-    let mut runner = GameRunner::from_state(restore(old).expect("the save restores"));
-    runner
-        .act(GameAction::DistributeAmong {
-            distribution: shares(&board.walls, &[8, 4]),
-        })
-        .expect("the division of twice X is legal");
-    runner.advance_until_stack_empty();
-    assert_eq!(marked(&runner, &board.walls), [8, 4, 0]);
+    for saved_at_division in [false, true] {
+        let mut board = shatterskull_smashing(6);
+        let targets = [board.walls[0], board.walls[1]].map(TargetRef::Object);
+        if saved_at_division {
+            choose_targets(&mut board.runner, 2, &targets);
+        }
+        let state = board.runner.state().clone();
+        let mut old =
+            serde_json::to_value(PersistedGameState::capture(state)).expect("the game serializes");
+        old["state"]["objects"][board.spell.0.to_string()]["cost_x_paid"] = 2.into();
+        if saved_at_division {
+            let total = &mut old["state"]["waiting_for"]["data"]["total"];
+            assert_eq!(*total, 12);
+            *total = 6.into();
+        }
+        let mut runner = GameRunner::from_state(restore(old).expect("the save restores"));
+        if !saved_at_division {
+            choose_targets(&mut runner, 2, &targets);
+        }
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: shares(&board.walls, &[8, 4]),
+            })
+            .expect("the division of twice X is legal");
+        runner.advance_until_stack_empty();
+        assert_eq!(marked(&runner, &board.walls), [8, 4, 0]);
+    }
 }
 
 /// The AI compares divisions on a preview of the resolution, which must read the
