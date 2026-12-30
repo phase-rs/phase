@@ -15,12 +15,12 @@ use engine::game::keywords::has_keyword;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{FilterProp, StaticDefinition, TargetFilter};
+use engine::types::ability::{FilterProp, KeywordAction, StaticDefinition, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
-    CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+    CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
 use engine::types::keywords::Keyword;
 use engine::types::log::LogSegment;
@@ -2774,14 +2774,28 @@ fn equip_outcome_after_disenchant(ward_in_response: bool) -> StackResolutionOutc
     );
     let mut runner = scenario.build();
 
-    let equip = equip_action(&runner, sword);
-    runner.act(equip).expect("equip can be activated");
+    let equip = GameAction::Equip {
+        equipment_id: sword,
+        target_id: bears,
+    };
+    runner.act(equip.clone()).expect("equip can be activated");
+    let WaitingFor::EquipTarget { valid_targets, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected the equip target: {:?}",
+            runner.state().waiting_for
+        )
+    };
+    assert!(valid_targets.contains(&bears), "{valid_targets:?}");
     runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(bears)),
-        })
+        .act(equip)
         .expect("Grizzly Bears is a legal target on announcement");
     assert_eq!(runner.state().stack.len(), 1);
+    assert!(matches!(
+        runner.state().stack[0].kind,
+        StackEntryKind::KeywordAction {
+            action: KeywordAction::Equip { .. }
+        }
+    ));
     let ability = runner.state().stack[0].id;
 
     if ward_in_response {
