@@ -24981,10 +24981,19 @@ fn finalize_cast_with_phyrexian_choices_inner(
         );
     }
 
-    // CR 700.14: Use payment's recorded amount; auto-tapped mana can be
-    // produced and spent between pool snapshots.
-    let actual_mana_spent =
-        prepaid_actual_mana_spent.unwrap_or_else(|| recorded_mana_spent_to_cast(state, object_id));
+    // CR 601.2h + CR 702.132a: the payment's record holds every payer's mana.
+    let actual_mana_spent = recorded_mana_spent_to_cast(state, object_id);
+    // CR 700.14: only the caster's own mana counts toward the caster's expend.
+    let expended = match deferred_life_resume_pending.map(|pending| pending.assist_state) {
+        Some(AssistState::Paid { generic, .. }) => actual_mana_spent.saturating_sub(generic),
+        Some(
+            AssistState::NotOffered
+            | AssistState::Offered
+            | AssistState::Committed { .. }
+            | AssistState::PaymentStarted { .. },
+        )
+        | None => actual_mana_spent,
+    };
 
     // CR 603.4 + CR 903.8: `origin_zone` preserves the pre-announcement zone so
     // that "cast from hand/graveyard/exile" conditions evaluate correctly and
@@ -25913,17 +25922,17 @@ fn finalize_cast_with_phyrexian_choices_inner(
 
     // CR 700.14: Track cumulative mana spent on spells this turn for Expend triggers.
     // Uses actual mana deducted from pool (accounts for cost reduction, convoke, etc.).
-    if actual_mana_spent > 0 {
+    if expended > 0 {
         crate::game::ledger::record_turn_tally_by(
             state,
             crate::types::resolved_commands::ResolvedTurnTally::ManaSpentOnSpells { player },
-            actual_mana_spent,
+            expended,
         )
         .expect("mana-spent tally precondition is read from the live ledger");
         let new_cumulative = state.mana_spent_on_spells_this_turn[&player];
         events.push(GameEvent::ManaExpended {
             player_id: player,
-            amount_spent: actual_mana_spent,
+            amount_spent: expended,
             new_cumulative,
         });
     }
@@ -30831,6 +30840,7 @@ pub(super) fn apply_committed_assist(
                     "Assisting player's mana pool changed before payment applied".to_string(),
                 )
             })?;
+        super::casting::stamp_mana_spent_to_cast(state, helper, pending.object_id, &spent);
         if mana_payment::has_unspent_mana_continuous_effects(state) {
             state.layers_dirty.mark_full();
         }

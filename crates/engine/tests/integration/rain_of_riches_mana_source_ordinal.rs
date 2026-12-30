@@ -4,16 +4,27 @@
 
 use engine::ai_support::legal_actions_full;
 use engine::database::card_db::CardDatabase;
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::object_reads::Reader;
+use engine::game::printed_cards::{
+    rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{Effect, FilterProp, TargetFilter, TypedFilter};
+use engine::game::visibility::filter_state_for_viewer;
+use engine::types::ability::{Effect, FilterProp, TargetFilter, TargetRef, TypedFilter};
 use engine::types::actions::{CastChoice, GameAction};
+use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, ManaChoice, StackEntryKind, WaitingFor,
+    with_recovered_payment_board, CastPaymentMode, CastingVariant, GameState, ManaChoice,
+    PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, StackEntryKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaType;
+use engine::types::keywords::Keyword;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -168,6 +179,20 @@ fn settle(runner: &mut GameRunner) {
     );
 }
 
+/// Pass priority, or attack with nothing.
+fn pass(runner: &mut GameRunner) {
+    let action = match runner.state().waiting_for {
+        WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+            attacks: vec![],
+            bands: vec![],
+        },
+        _ => GameAction::PassPriority,
+    };
+    runner
+        .act(action)
+        .expect("no prompt but priority and attackers");
+}
+
 fn advance_to_turn(runner: &mut GameRunner, player: PlayerId) {
     for _ in 0..80 {
         let state = runner.state();
@@ -177,9 +202,7 @@ fn advance_to_turn(runner: &mut GameRunner, player: PlayerId) {
         {
             return;
         }
-        runner
-            .act(GameAction::PassPriority)
-            .expect("no prompt but priority before the next main phase");
+        pass(runner);
     }
     panic!("{player:?}'s turn never came");
 }
@@ -429,4 +452,701 @@ fn a_spell_on_the_stack_is_matched_by_the_source_of_its_mana() {
         );
         settle(&mut runner);
     }
+}
+
+/// Sacrifice one permanent that is a Treasure for mana of `color`.
+fn crack_one(runner: &mut GameRunner, treasure: ObjectId, color: ManaType) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: treasure,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("it can be sacrificed for mana");
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(color),
+            count: 1,
+        })
+        .expect("any color");
+    assert!(!runner.state().battlefield.contains(&treasure));
+}
+
+fn advance_to_phase(runner: &mut GameRunner, phase: Phase) {
+    while runner.state().phase != phase {
+        pass(runner);
+    }
+}
+
+/// CR 106.3: mana Upwelling keeps still came from the Treasure that made it.
+#[test]
+fn treasure_mana_kept_into_a_later_phase_counts() {
+    let mut scenario = board_with_rain(4);
+    scenario.add_real_card(P0, "Upwelling", Zone::Battlefield, db());
+    let rich = [(); 2].map(|_| hand(&mut scenario, P0, "Strike It Rich"));
+    let strikes = [(); 2].map(|_| hand(&mut scenario, P0, "Lightning Strike"));
+    let mut runner = scenario.build();
+    strike_it_rich(&mut runner, P0, &rich);
+
+    crack(&mut runner, P0, 1);
+    advance_to_phase(&mut runner, Phase::PostCombatMain);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+    tap_mountains(&mut runner, P0, 1);
+    runner.cast(strikes[0]).target_player(P1).commit();
+    assert_eq!(cascade_triggers(&runner, strikes[0]), 1);
+    settle(&mut runner);
+
+    assert!(!strike_cascades(&mut runner, P0, strikes[1], 1));
+}
+
+/// Mirage Mirror is a Treasure when it makes the mana and Mirage Mirror in the graveyard.
+#[test]
+fn a_card_that_was_a_treasure_copy_counts_after_it_is_sacrificed() {
+    let mut scenario = board_with_rain(6);
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db());
+    let rich = hand(&mut scenario, P0, "Strike It Rich");
+    let strikes = [(); 2].map(|_| hand(&mut scenario, P0, "Lightning Strike"));
+    let mut runner = scenario.build();
+    strike_it_rich(&mut runner, P0, &[rich]);
+
+    let token = treasures(&runner, P0)[0];
+    tap_mountains(&mut runner, P0, 2);
+    runner.activate(mirror, 0).target_object(token).resolve();
+    settle(&mut runner);
+    crack_one(&mut runner, mirror, ManaType::Red);
+    assert!(runner.state().objects[&mirror]
+        .card_types
+        .subtypes
+        .is_empty());
+    tap_mountains(&mut runner, P0, 1);
+    runner.cast(strikes[0]).target_player(P1).commit();
+    assert_eq!(cascade_triggers(&runner, strikes[0]), 1);
+    settle(&mut runner);
+
+    assert!(!strike_cascades(&mut runner, P0, strikes[1], 1));
+}
+
+/// CR 400.7: Goblin Welder returns the sacrificed Mirror as a new object that isn't a
+/// Treasure, while the mana the old one made is still in the pool.
+#[test]
+fn mana_from_a_treasure_copy_counts_after_the_card_returns() {
+    let mut scenario = board_with_rain(5);
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db());
+    let welder = scenario.add_real_card(P0, "Goblin Welder", Zone::Battlefield, db());
+    let rich = hand(&mut scenario, P0, "Strike It Rich");
+    let strike = hand(&mut scenario, P0, "Lightning Strike");
+    let mut runner = scenario.build();
+    strike_it_rich(&mut runner, P0, &[rich]);
+
+    let token = treasures(&runner, P0)[0];
+    tap_mountains(&mut runner, P0, 2);
+    runner.activate(mirror, 0).target_object(token).resolve();
+    settle(&mut runner);
+    crack_one(&mut runner, mirror, ManaType::Red);
+    runner
+        .activate(welder, 0)
+        .target_objects(&[token, mirror])
+        .resolve();
+    settle(&mut runner);
+    assert_eq!(runner.state().objects[&mirror].zone, Zone::Battlefield);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+
+    tap_mountains(&mut runner, P0, 1);
+    runner.cast(strike).target_player(P1).commit();
+    assert_eq!(cascade_triggers(&runner, strike), 1);
+}
+
+/// P1 makes a Treasure with each of `theirs`, then on P0's turn pays `generic` of the cost
+/// of P0's `spell` with everything P1 has left.
+fn cast_with_help(
+    scenario: GameScenario,
+    spell: ObjectId,
+    generic: u32,
+    theirs: &[ObjectId],
+) -> GameRunner {
+    let mut runner = scenario.build();
+    advance_to_turn(&mut runner, P1);
+    strike_it_rich(&mut runner, P1, theirs);
+    advance_to_turn(&mut runner, P0);
+    pay_with_help(&mut runner, spell, generic);
+    runner
+}
+
+/// P0 casts `spell`, and P1 pays `generic` of its cost with everything P1 has left.
+fn pay_with_help(runner: &mut GameRunner, spell: ObjectId, generic: u32) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast the spell");
+    loop {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::AssistChoosePlayer { .. } => {
+                GameAction::ChooseAssistPlayer { player: Some(P1) }
+            }
+            WaitingFor::AssistPayment { .. } => GameAction::CommitAssistPayment { generic },
+            WaitingFor::TargetSelection { .. } => GameAction::SelectTargets {
+                targets: vec![TargetRef::Player(P0), TargetRef::Player(P1)],
+            },
+            _ => break,
+        };
+        runner.act(action).expect("answer the cast's prompt");
+    }
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    assert!(treasures(runner, P1).is_empty());
+    assert!(untapped(runner, P1, "Mountain").is_empty());
+}
+
+/// CR 702.132a: mana the assisting player spends is spent to cast the spell. CR 700.14:
+/// only its caster's own mana is mana the caster spent.
+#[test]
+fn an_assisting_players_treasure_mana_counts() {
+    let mut scenario = board_with_rain(2);
+    scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    let theirs = hand(&mut scenario, P1, "Strike It Rich");
+    let ours = hand(&mut scenario, P0, "Strike It Rich");
+    let huddle = hand(&mut scenario, P0, "Huddle Up");
+    let strike = hand(&mut scenario, P0, "Lightning Strike");
+    let mut runner = cast_with_help(scenario, huddle, 2, &[theirs]);
+    assert_eq!(cascade_triggers(&runner, huddle), 1);
+    assert_eq!(runner.state().mana_spent_on_spells_this_turn[&P0], 1);
+    settle(&mut runner);
+
+    strike_it_rich(&mut runner, P0, &[ours]);
+    assert!(!strike_cascades(&mut runner, P0, strike, 1));
+}
+
+/// The helper's mana is looked up in the helper's pool, where Upwelling kept it since P1's turn.
+#[test]
+fn an_assisting_players_kept_treasure_mana_counts() {
+    let mut scenario = board_with_rain(2);
+    scenario.add_real_card(P0, "Upwelling", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    let theirs = hand(&mut scenario, P1, "Strike It Rich");
+    let huddle = hand(&mut scenario, P0, "Huddle Up");
+    let mut runner = scenario.build();
+    advance_to_turn(&mut runner, P1);
+    strike_it_rich(&mut runner, P1, &[theirs]);
+    crack(&mut runner, P1, 1);
+    advance_to_turn(&mut runner, P0);
+    assert_eq!(runner.state().players[1].mana_pool.total(), 1);
+    pay_with_help(&mut runner, huddle, 2);
+    assert_eq!(runner.state().players[1].mana_pool.total(), 0);
+    assert_eq!(cascade_triggers(&runner, huddle), 1);
+}
+
+/// The amount (Smoldering Egg) and the sources (Mastermind Plum) both include the helper's.
+#[test]
+fn triggers_read_an_assisting_players_mana() {
+    let mut scenario = board(1);
+    scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Mastermind Plum", Zone::Battlefield, db());
+    let egg = scenario.add_real_card(P0, "Smoldering Egg", Zone::Battlefield, db());
+    let theirs = hand(&mut scenario, P1, "Strike It Rich");
+    let huddle = hand(&mut scenario, P0, "Huddle Up");
+    let mut runner = cast_with_help(scenario, huddle, 2, &[theirs]);
+    let life = runner.life(P0);
+    settle(&mut runner);
+    assert_eq!(runner.life(P0), life - 1);
+    assert_eq!(
+        runner.state().objects[&egg]
+            .counters(Reader::Outside)
+            .get(&CounterType::Generic("ember".into())),
+        Some(&3)
+    );
+}
+
+/// The colors include the helper's: black from the Swamp and red from P1's Mountains.
+#[test]
+fn colors_include_an_assisting_players_mana() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..4 {
+            scenario.add_real_card(player, "Island", Zone::Library, db());
+        }
+    }
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db());
+    }
+    scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db());
+    let archaic = scenario.add_real_card(P0, "Wildgrowth Archaic", Zone::Battlefield, db());
+    scenario.with_counter(archaic, CounterType::Plus1Plus1, 1);
+    let favorite = scenario
+        .add_creature_to_hand_from_oracle(P0, "Fan Favorite", 2, 2, FAN_FAVORITE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 3,
+        })
+        .with_keyword(Keyword::Assist)
+        .id();
+    let mut runner = cast_with_help(scenario, favorite, 3, &[]);
+    settle(&mut runner);
+    assert_eq!(
+        runner.state().objects[&favorite]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
+}
+
+const FAN_FAVORITE: &str = "Assist (Another player can pay up to {3} of this spell's cost.)\n{2}: This creature gets +1/+1 until end of turn. Any player may activate this ability.";
+
+/// Vraska turns Grizzly Bears into a Treasure, so its mana is from an artifact source.
+#[test]
+fn a_creature_enters_with_counters_for_mana_from_a_card_that_was_an_artifact() {
+    for from_bears in [true, false] {
+        let mut scenario = board(1);
+        scenario.add_real_card(P0, "Coin of Mastery", Zone::Battlefield, db());
+        let vraska =
+            scenario.add_real_card(P0, "Vraska, Betrayal's Sting", Zone::Battlefield, db());
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        let entrant = hand(&mut scenario, P0, "Metallic Sliver");
+        let mut runner = scenario.build();
+        runner.activate(vraska, 1).target_object(bears).resolve();
+        settle(&mut runner);
+        assert_eq!(treasures(&runner, P0), [bears]);
+        if from_bears {
+            crack_one(&mut runner, bears, ManaType::Red);
+        } else {
+            tap_mountains(&mut runner, P0, 1);
+        }
+        runner.cast(entrant).resolve();
+        settle(&mut runner);
+        let entrant = &runner.state().objects[&entrant];
+        assert_eq!(entrant.zone, Zone::Battlefield);
+        assert_eq!(
+            entrant
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            u32::from(from_bears)
+        );
+    }
+}
+
+/// Mirage Mirror made {C}{C} as a copy of Arid Archway, a Desert, and is itself again when
+/// Upwelling's mana is spent.
+#[test]
+fn a_spell_counts_mana_from_a_card_that_was_a_desert() {
+    for from_mirror in [true, false] {
+        let mut scenario = board(6);
+        scenario.add_real_card(P0, "Upwelling", Zone::Battlefield, db());
+        let archway = scenario.add_real_card(P0, "Arid Archway", Zone::Battlefield, db());
+        let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db());
+        let prospecting = hand(&mut scenario, P0, "Cataclysmic Prospecting");
+        let mut runner = scenario.build();
+        if from_mirror {
+            tap_mountains(&mut runner, P0, 2);
+            runner.activate(mirror, 0).target_object(archway).resolve();
+            settle(&mut runner);
+            tap(&mut runner, mirror);
+            advance_to_turn(&mut runner, P1);
+            advance_to_turn(&mut runner, P0);
+            assert_eq!(runner.state().objects[&mirror].name, "Mirage Mirror");
+        } else {
+            tap_mountains(&mut runner, P0, 2);
+        }
+        assert_eq!(runner.state().players[0].mana_pool.total(), 2);
+        tap_mountains(&mut runner, P0, 2);
+        runner.cast(prospecting).x(2).resolve();
+        settle(&mut runner);
+        let state = runner.state();
+        assert_eq!(state.objects[&prospecting].zone, Zone::Graveyard);
+        let made = state
+            .battlefield
+            .iter()
+            .filter(|id| state.objects[id].card_types.subtypes == ["Treasure"])
+            .count();
+        assert_eq!(made, if from_mirror { 2 } else { 0 });
+    }
+}
+
+const HIRED_HEXBLADE: &str = "When this creature enters, if mana from a Treasure was spent to cast it, you draw a card and you lose 1 life.";
+
+fn hired_hexblade(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand_from_oracle(P0, "Hired Hexblade", 2, 2, HIRED_HEXBLADE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 1,
+        })
+        .id()
+}
+
+/// Cast Hired Hexblade with the one mana P0 has and a Mountain, and answer how many cards
+/// P0 drew and how much life P0 lost.
+fn enter_hexblade(runner: &mut GameRunner, hexblade: ObjectId) -> (usize, i32) {
+    assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+    tap_mountains(runner, P0, 1);
+    let (library, life) = (runner.state().players[0].library.len(), runner.life(P0));
+    runner.cast(hexblade).resolve();
+    settle(runner);
+    assert_eq!(runner.state().objects[&hexblade].zone, Zone::Battlefield);
+    (
+        library - runner.state().players[0].library.len(),
+        life - runner.life(P0),
+    )
+}
+
+#[test]
+fn an_enters_trigger_counts_treasure_mana_kept_into_a_later_phase() {
+    for from_treasure in [true, false] {
+        let mut scenario = board(2);
+        scenario.add_real_card(P0, "Upwelling", Zone::Battlefield, db());
+        let swamp = scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db());
+        let rich = hand(&mut scenario, P0, "Strike It Rich");
+        let hexblade = hired_hexblade(&mut scenario);
+        let mut runner = scenario.build();
+        strike_it_rich(&mut runner, P0, &[rich]);
+        if from_treasure {
+            let token = treasures(&runner, P0)[0];
+            crack_one(&mut runner, token, ManaType::Black);
+        } else {
+            tap(&mut runner, swamp);
+        }
+        advance_to_phase(&mut runner, Phase::PostCombatMain);
+        assert_eq!(
+            enter_hexblade(&mut runner, hexblade),
+            if from_treasure { (1, 1) } else { (0, 0) }
+        );
+    }
+}
+
+#[test]
+fn an_enters_trigger_counts_mana_from_a_card_that_was_a_treasure() {
+    for from_bears in [true, false] {
+        let mut scenario = board(1);
+        let swamp = scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db());
+        let vraska =
+            scenario.add_real_card(P0, "Vraska, Betrayal's Sting", Zone::Battlefield, db());
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        let hexblade = hired_hexblade(&mut scenario);
+        let mut runner = scenario.build();
+        runner.activate(vraska, 1).target_object(bears).resolve();
+        settle(&mut runner);
+        assert_eq!(treasures(&runner, P0), [bears]);
+        if from_bears {
+            crack_one(&mut runner, bears, ManaType::Black);
+        } else {
+            tap(&mut runner, swamp);
+        }
+        assert_eq!(
+            enter_hexblade(&mut runner, hexblade),
+            if from_bears { (1, 1) } else { (0, 0) }
+        );
+    }
+}
+
+#[test]
+fn an_activation_counts_treasure_mana_kept_into_a_later_phase() {
+    for from_treasure in [true, false] {
+        let mut scenario = board(3);
+        scenario.add_real_card(P0, "Upwelling", Zone::Battlefield, db());
+        let swamp = scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db());
+        let paladin = scenario.add_real_card(P0, "Forsworn Paladin", Zone::Battlefield, db());
+        let rich = hand(&mut scenario, P0, "Strike It Rich");
+        let mut runner = scenario.build();
+        strike_it_rich(&mut runner, P0, &[rich]);
+        if from_treasure {
+            let token = treasures(&runner, P0)[0];
+            crack_one(&mut runner, token, ManaType::Black);
+        } else {
+            tap(&mut runner, swamp);
+        }
+        advance_to_phase(&mut runner, Phase::PostCombatMain);
+        tap_mountains(&mut runner, P0, 2);
+        runner.activate(paladin, 1).target_object(paladin).resolve();
+        settle(&mut runner);
+        let paladin = &runner.state().objects[&paladin];
+        assert_eq!(paladin.power(Reader::Outside), Some(3));
+        assert_eq!(
+            paladin.keywords.contains(&Keyword::Deathtouch),
+            from_treasure
+        );
+    }
+}
+
+/// CR 106.3: Grizzly Bears made its mana as a creature, before Vraska turned it into a
+/// Treasure that isn't one.
+#[test]
+fn a_source_changed_after_it_made_mana_counts_as_it_was() {
+    let mut scenario = board(0);
+    scenario.add_real_card(P0, "Inga and Esika", Zone::Battlefield, db());
+    let vraska = scenario.add_real_card(P0, "Vraska, Betrayal's Sting", Zone::Battlefield, db());
+    let bears =
+        [(); 2].map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db()));
+    let entrant = hand(&mut scenario, P0, "Alpine Grizzly");
+    let mut runner = scenario.build();
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    tap_creature(&mut runner, bears[0], ManaType::Green);
+    runner.activate(vraska, 1).target_object(bears[0]).resolve();
+    settle(&mut runner);
+    assert_eq!(untapped(&runner, P0, "Treasure"), []);
+    assert_eq!(
+        runner.state().objects[&bears[0]].card_types.core_types,
+        [CoreType::Artifact]
+    );
+    assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+    let library = runner.state().players[0].library.len();
+    runner.cast(entrant).resolve();
+    settle(&mut runner);
+    assert_eq!(library - runner.state().players[0].library.len(), 1);
+}
+
+/// Tap `creature` for one mana of `color` with the ability Inga and Esika gives it.
+fn tap_creature(runner: &mut GameRunner, creature: ObjectId, color: ManaType) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: creature,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Inga and Esika lets it tap for mana");
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(color),
+            count: 1,
+        })
+        .expect("any color");
+}
+
+/// CR 106.3: P0's Grizzly Bears made mana for P0 as a creature. P1 then takes it with Act of
+/// Treason, makes it a Treasure, and pays with the mana it makes for P1.
+#[test]
+fn a_source_that_made_mana_for_two_players_counts_as_it_was_for_the_payer() {
+    for owner_taps_first in [false, true] {
+        let mut scenario = board(6);
+        scenario.add_real_card(P0, "Inga and Esika", Zone::Battlefield, db());
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        scenario.add_real_card(P1, "Rain of Riches", Zone::Battlefield, db());
+        let vraska =
+            scenario.add_real_card(P1, "Vraska, Betrayal's Sting", Zone::Battlefield, db());
+        let act = hand(&mut scenario, P1, "Act of Treason");
+        let strike = hand(&mut scenario, P1, "Lightning Strike");
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        advance_to_turn(&mut runner, P1);
+        tap_mountains(&mut runner, P1, 3);
+        runner.cast(act).target_object(bears).commit();
+        if owner_taps_first {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("P1 passes with Act of Treason on the stack");
+            tap_creature(&mut runner, bears, ManaType::Green);
+            assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+        }
+        settle(&mut runner);
+        runner.activate(vraska, 1).target_object(bears).resolve();
+        settle(&mut runner);
+        assert_eq!(treasures(&runner, P1), [bears]);
+        crack_one(&mut runner, bears, ManaType::Red);
+        tap_mountains(&mut runner, P1, 1);
+        runner.cast(strike).target_player(P0).commit();
+        assert_eq!(cascade_triggers(&runner, strike), 1, "{owner_taps_first}");
+    }
+}
+
+/// CR 106.3: the green mana is from Grizzly Bears the creature, the red mana from the same
+/// card as a Treasure. Both are in the pool.
+#[test]
+fn mana_made_before_and_after_its_source_changed_counts_as_each_was() {
+    let mut scenario = board_with_rain(1);
+    for name in ["Upwelling", "Inga and Esika"] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db());
+    }
+    let vraska = scenario.add_real_card(P0, "Vraska, Betrayal's Sting", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let elves = hand(&mut scenario, P0, "Llanowar Elves");
+    let strike = hand(&mut scenario, P0, "Lightning Strike");
+    let mut runner = scenario.build();
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    tap_creature(&mut runner, bears, ManaType::Green);
+    advance_to_turn(&mut runner, P1);
+    advance_to_turn(&mut runner, P0);
+    runner.activate(vraska, 1).target_object(bears).resolve();
+    settle(&mut runner);
+    crack_one(&mut runner, bears, ManaType::Red);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 2);
+
+    runner.cast(elves).commit();
+    assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+    assert_eq!(cascade_triggers(&runner, elves), 0);
+    settle(&mut runner);
+
+    tap_mountains(&mut runner, P0, 1);
+    runner.cast(strike).target_player(P1).commit();
+    assert_eq!(cascade_triggers(&runner, strike), 1);
+}
+
+/// What made P0's mana, by card name, in a saved or sent `state`.
+fn recorded_sources(state: &serde_json::Value) -> Option<Vec<&str>> {
+    let pool = &state["players"][0]["mana_pool"];
+    assert!(pool["mana"].is_array());
+    Some(
+        pool.get("sources")?
+            .as_array()?
+            .iter()
+            .map(|made| made["source"]["lki"]["name"].as_str().expect("a name"))
+            .collect(),
+    )
+}
+
+/// Arid Archway's two mana share one record.
+#[test]
+fn a_pool_forgets_a_source_it_holds_no_mana_from() {
+    let mut scenario = board(1);
+    let archway = scenario.add_real_card(P0, "Arid Archway", Zone::Battlefield, db());
+    let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    let rich = hand(&mut scenario, P0, "Strike It Rich");
+    let mut runner = scenario.build();
+    advance_to_turn(&mut runner, P1);
+    advance_to_turn(&mut runner, P0);
+    tap(&mut runner, archway);
+    tap_mountains(&mut runner, P0, 1);
+    runner.cast(rich).resolve();
+    assert_eq!(runner.state().players[0].mana_pool.total(), 2);
+    tap(&mut runner, island);
+    assert_eq!(
+        recorded_sources(&serde_json::to_value(runner.state()).expect("the state saves")),
+        Some(vec!["Arid Archway", "Island"])
+    );
+}
+
+#[test]
+fn a_save_keeps_what_made_its_mana() {
+    let mut scenario = board_with_rain(3);
+    scenario.add_real_card(P0, "Upwelling", Zone::Battlefield, db());
+    let rich = hand(&mut scenario, P0, "Strike It Rich");
+    let strike = hand(&mut scenario, P0, "Lightning Strike");
+    let mut runner = scenario.build();
+    strike_it_rich(&mut runner, P0, &[rich]);
+    crack(&mut runner, P0, 1);
+    advance_to_phase(&mut runner, Phase::PostCombatMain);
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the state saves");
+    let mut runner = GameRunner::from_state(restore(save).expect("the save loads"));
+    assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+    tap_mountains(&mut runner, P0, 1);
+    runner.cast(strike).target_player(P1).commit();
+    assert_eq!(cascade_triggers(&runner, strike), 1);
+}
+
+/// CR 402.3: Unsummon returned Grizzly Bears to P0's hand while its mana is in P0's pool.
+#[test]
+fn a_view_does_not_say_what_a_source_now_hidden_was() {
+    let mut scenario = board(0);
+    scenario.add_real_card(P0, "Inga and Esika", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    let unsummon = hand(&mut scenario, P0, "Unsummon");
+    let mut runner = scenario.build();
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    tap_creature(&mut runner, bears, ManaType::Green);
+    tap(&mut runner, island);
+    runner.cast(unsummon).target_object(bears).resolve();
+    settle(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Hand);
+    assert_eq!(state.players[0].mana_pool.total(), 1);
+
+    let save = serde_json::to_value(state).expect("the state saves");
+    assert_eq!(
+        recorded_sources(&save),
+        Some(vec!["Grizzly Bears", "Island"])
+    );
+    for (viewer, shown) in [(P0, "Grizzly Bears"), (P1, "Hidden Card")] {
+        let view = filter_state_for_viewer(state, viewer)
+            .to_value_with_client_unread_journals()
+            .expect("the view serializes");
+        assert_eq!(recorded_sources(&view), Some(vec![shown, "Island"]));
+        let sent = serde_json::to_value(ClientGameStateRef::wrap(state, Some(viewer)))
+            .expect("the client's copy serializes");
+        assert_eq!(recorded_sources(&sent["state"]), None);
+    }
+}
+
+/// The save the released v0.153.0 wrote after a Strike paid with one Treasure mana.
+fn released_save() -> serde_json::Value {
+    let packed = include_bytes!("../fixtures/rain_of_riches_v0_153_save.json.gz");
+    serde_json::from_reader(flate2::read::GzDecoder::new(&packed[..])).expect("the save is JSON")
+}
+
+/// Load `save` with the current card definitions, as the client does.
+fn restore(save: serde_json::Value) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(save)
+        .expect("the save decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db(),
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        })
+}
+
+#[test]
+fn a_released_save_made_after_a_cast_is_refused_while_rain_can_ask() {
+    let refused = restore(released_save()).err();
+    assert_eq!(
+        refused,
+        Some(PersistedRestoreError::LegacyCastManaSourcesNotRestorable)
+    );
+}
+
+/// Without a cast this turn, or without a card that asks, nothing is missing.
+#[test]
+fn other_released_saves_load() {
+    let mut no_cast = released_save();
+    no_cast["state"]["spells_cast_this_turn_by_player"] = serde_json::json!({});
+    restore(no_cast).expect("no spell was cast this turn");
+
+    let text = released_save()
+        .to_string()
+        .replace("Rain of Riches", "Upwelling");
+    let mut no_rain: serde_json::Value = serde_json::from_str(&text).expect("still JSON");
+    for object in no_rain["state"]["objects"]
+        .as_object_mut()
+        .expect("objects")
+        .values_mut()
+    {
+        if object["name"] == "Upwelling" {
+            object["static_definitions"] = serde_json::json!([]);
+            object["base_static_definitions"] = serde_json::json!([]);
+        }
+    }
+    restore(no_rain).expect("no card asks");
+}
+
+/// The board a paused payment falls back to is a game too.
+#[test]
+fn a_recovery_board_without_the_record_is_refused() {
+    let mut scenario = board_with_rain(2);
+    let strike = hand(&mut scenario, P0, "Lightning Strike");
+    let mut runner = scenario.build();
+    assert!(!strike_cascades(&mut runner, P0, strike, 0));
+    let state = with_recovered_payment_board(runner.state().clone());
+    let mut save =
+        serde_json::to_value(PersistedGameState::capture(state)).expect("the state saves");
+    restore(save.clone()).expect("a current save records that no Treasure paid");
+
+    save.pointer_mut(
+        "/state/payment_transaction/recovered/state/spells_cast_this_turn_by_player/0/0",
+    )
+    .and_then(serde_json::Value::as_object_mut)
+    .expect("the recovery board has the cast")
+    .remove("mana_source_types")
+    .expect("a current save always has the record");
+    assert_eq!(
+        restore(save).err(),
+        Some(PersistedRestoreError::LegacyCastManaSourcesNotRestorable)
+    );
 }

@@ -8860,8 +8860,7 @@ pub enum FilterProp {
         filter: Box<TargetFilter>,
     },
     /// CR 106.3 + CR 601.2h: at least one mana spent to cast this spell came from a
-    /// source matching `filter`, judged as the source was when the mana was spent, or
-    /// as it last existed if it was already gone.
+    /// source matching `filter`, judged as the source was when it made the mana.
     /// "that mana from a Treasure was spent to cast" (Rain of Riches).
     CastWithManaFrom {
         filter: Box<TargetFilter>,

@@ -2832,6 +2832,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             );
         }
     }
+    // CR 106.3 + CR 400.2: a pool names the sources of its mana too.
+    for player in filtered.players.iter_mut() {
+        for source in player.mana_pool.sources_mut() {
+            redact_payment_source_snapshots(std::slice::from_mut(source), &hidden_zone_change_ids);
+        }
+    }
     // CR 400.2 + CR 402.3: stack trigger events retain independent LKI records.
     // Apply the same hidden-object decision used by the zone-change journal
     // before either the state or its derived stack context reaches a client.

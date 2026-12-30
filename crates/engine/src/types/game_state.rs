@@ -2394,7 +2394,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
 ///
 /// Mana remembers the source that produced it, and source-qualified Oracle text
 /// ("mana from a Treasure", "mana from an artifact source") needs the source's
-/// characteristics as they existed when the mana was paid, not a post-hoc lookup
+/// characteristics as each was when it made the mana, not a post-hoc lookup
 /// after the source may have left the battlefield or changed characteristics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManaSpentSourceSnapshot {
@@ -2655,9 +2655,10 @@ pub struct SpellCastRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_copy_source: Option<ObjectId>,
     /// CR 106.3 + CR 601.2h: the distinct type lines of the sources whose mana was
-    /// spent to cast this spell, as each was then, or as it last existed if already gone.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mana_source_types: Vec<CardType>,
+    /// spent to cast this spell, as each was when it made the mana, or `None` in a
+    /// save written before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mana_source_types: Option<Vec<CardType>>,
 }
 
 /// Snapshot of a land play's cast-capable origin for per-turn history queries.
@@ -2696,7 +2697,7 @@ impl Default for SpellCastRecord {
             spell_object_id: None,
             prepared_copy_source: None,
             linked_exile: Vec::new(),
-            mana_source_types: Vec::new(),
+            mana_source_types: None,
         }
     }
 }
@@ -15604,9 +15605,9 @@ pub struct PendingCast {
     pub ability: Box<ResolvedAbility>,
     pub cost: ManaCost,
     /// CR 601.2h + CR 616.1: Mana already committed before a life-payment
-    /// replacement's post-effect paused. The resumed cast uses `NoCost` and
-    /// carries this amount into final cast bookkeeping instead of spending or
-    /// measuring the same mana twice.
+    /// replacement's post-effect paused. The resumed cast uses `NoCost` instead
+    /// of spending the same mana twice. Only whether this is set is read: the
+    /// spell's own record holds what every payer spent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepaid_actual_mana_spent: Option<u32>,
     /// CR 601.2f: The tax-inclusive base mana cost captured at announcement,
@@ -30200,6 +30201,10 @@ pub enum PersistedRestoreError {
     /// (`combat::validate_legacy_attack_requirements`).
     #[error("RESTORE_INCOMPATIBLE_ATTACK_REQUIREMENTS: This saved game was made during combat by an earlier version of the game that did not record which creatures had to attack. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save from before attackers were declared or start a new game.")]
     LegacyAttackRequirementsNotRestorable,
+    /// CR 106.3 + CR 601.2i: a save written before a cast recorded what made its
+    /// mana, with a spell cast this turn and an ability that may ask.
+    #[error("RESTORE_INCOMPATIBLE_CAST_MANA_SOURCES: This saved game was made by an earlier version of the game that did not record which mana paid for the spells cast this turn. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save from before the first spell of the turn was cast or start a new game.")]
+    LegacyCastManaSourcesNotRestorable,
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
     #[error("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY: This saved game did not record which players were dealt damage in earlier turns. An ability needs that history, so the game cannot be continued.")]
@@ -30650,7 +30655,9 @@ impl PreparedPersistedGameState {
                 &mut checkpoint.state,
                 outside,
             )?;
+            crate::game::restrictions::validate_legacy_mana_sources(&checkpoint.state, outside)?;
         }
+        crate::game::restrictions::validate_legacy_mana_sources(&state, outside)?;
         // CR 608.2i: either board may become authoritative. The callback can
         // introduce a reader that the saved definitions did not yet contain.
         let missing = std::mem::take(&mut state.missing_player_damage_history);
@@ -40056,7 +40063,7 @@ fn omit_client_unread<T: ?Sized>(_: &T) -> bool {
     OMIT_CLIENT_UNREAD_JOURNALS.get()
 }
 
-fn omit_client_unread_or_empty_vec<T>(journal: &[T]) -> bool {
+pub(crate) fn omit_client_unread_or_empty_vec<T>(journal: &[T]) -> bool {
     journal.is_empty() || omit_client_unread(journal)
 }
 
@@ -53359,6 +53366,9 @@ impl GameState {
         if command.unit.pip_id.0 == 0 {
             return Err(ResolvedManaReplayInvariantError::UnstampedManaPip);
         }
+        let source = (!command.unit.is_convoke_payment())
+            .then(|| crate::game::casting::current_mana_source(self, command.unit.source_id))
+            .flatten();
         let player = self
             .players
             .iter_mut()
@@ -53371,7 +53381,9 @@ impl GameState {
                 command.unit.pip_id,
             ));
         }
-        player.mana_pool.insert_journaled(command.unit.clone());
+        player
+            .mana_pool
+            .insert_journaled(command.unit.clone(), source);
         self.advance_pip_high_water(command.unit.pip_id)
     }
 
@@ -90640,7 +90652,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             spell_object_id: None,
             prepared_copy_source: None,
             from_outside_game: false,
-            mana_source_types: Vec::new(),
+            mana_source_types: None,
         };
         let json = serde_json::to_string(&original).unwrap();
         let round_tripped: SpellCastRecord = serde_json::from_str(&json).unwrap();

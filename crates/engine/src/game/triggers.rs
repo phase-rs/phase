@@ -36147,7 +36147,7 @@ pub mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
-            mana_source_types: Vec::new(),
+            mana_source_types: None,
         };
         let current_record = SpellCastRecord {
             linked_exile: Vec::new(),
@@ -36167,7 +36167,7 @@ pub mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
-            mana_source_types: Vec::new(),
+            mana_source_types: None,
         };
         state.spells_cast_this_turn_by_player.insert(
             player,
@@ -46654,7 +46654,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
-                    mana_source_types: Vec::new(),
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -46674,7 +46674,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
-                    mana_source_types: Vec::new(),
+                    mana_source_types: None,
                 },
             ]),
         );
@@ -53793,7 +53793,7 @@ pub mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
-                mana_source_types: Vec::new(),
+                mana_source_types: None,
             }]),
         );
         assert!(
@@ -53822,7 +53822,7 @@ pub mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
-                mana_source_types: Vec::new(),
+                mana_source_types: None,
             }]),
         );
         assert!(
@@ -53852,7 +53852,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
-                    mana_source_types: Vec::new(),
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -53872,7 +53872,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
-                    mana_source_types: Vec::new(),
+                    mana_source_types: None,
                 },
             ]),
         );
@@ -53905,7 +53905,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
-                    mana_source_types: Vec::new(),
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -53925,7 +53925,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
-                    mana_source_types: Vec::new(),
+                    mana_source_types: None,
                 },
             ]),
         );
@@ -53956,7 +53956,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
-                    mana_source_types: Vec::new(),
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -53976,7 +53976,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
-                    mana_source_types: Vec::new(),
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -53996,7 +53996,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
-                    mana_source_types: Vec::new(),
+                    mana_source_types: None,
                 },
             ]),
         );
@@ -54027,7 +54027,7 @@ pub mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
-                mana_source_types: Vec::new(),
+                mana_source_types: None,
             }
         }
 

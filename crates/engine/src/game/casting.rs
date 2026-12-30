@@ -6765,22 +6765,41 @@ pub fn cast_payment_mana_spend_permission(
     player_mana_spend_permission_for_optional_spell(state, player, Some(spell_id))
 }
 
-/// CR 106.3 + CR 601.2h: The source snapshot a spend of `unit` records on the
-/// spell it pays for — the live source's public characteristics, or its
-/// last-known information once it has left. `None` when neither exists.
+/// CR 106.3 + CR 601.2h: what the source of `unit`, held or just spent from
+/// `payer`'s pool, was when it made that mana, or is now if no record was kept.
 pub(crate) fn mana_spent_source_snapshot(
     state: &GameState,
+    payer: PlayerId,
     unit: &crate::types::mana::ManaUnit,
 ) -> Option<crate::types::game_state::ManaSpentSourceSnapshot> {
     state
-        .objects
-        .get(&unit.source_id)
-        .map(|source| source.snapshot_for_mana_spent())
-        .or_else(|| state.lki_cache.get(&unit.source_id).cloned())
-        .map(|lki| crate::types::game_state::ManaSpentSourceSnapshot {
-            source_id: unit.source_id,
-            lki,
+        .players
+        .iter()
+        .find(|player| player.id == payer)
+        .and_then(|player| player.mana_pool.source_when_made(unit))
+        .cloned()
+        .or_else(|| current_mana_source(state, unit.source_id))
+}
+
+/// CR 106.3 + CR 113.7a: `source_id` as it is now, or as it last existed on the
+/// battlefield if it has left, because a cost such as "Sacrifice this token"
+/// moves it before its ability makes mana.
+pub(crate) fn current_mana_source(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<crate::types::game_state::ManaSpentSourceSnapshot> {
+    let source = state.objects.get(&source_id);
+    let departed = source
+        .filter(|source| !matches!(source.zone, Zone::Battlefield | Zone::Stack))
+        .and_then(|source| {
+            let before = source.incarnation.checked_sub(1)?;
+            state.lki_by_incarnation.get(&source_id)?.get(&before)
         })
+        .cloned();
+    departed
+        .or_else(|| source.map(|source| source.snapshot_for_mana_spent()))
+        .or_else(|| state.lki_cache.get(&source_id).cloned())
+        .map(|lki| crate::types::game_state::ManaSpentSourceSnapshot { source_id, lki })
 }
 
 /// CR 601.2a + CR 611.2a: Check if an object has an alt-cost cast-from-exile
@@ -25520,6 +25539,11 @@ fn announce_spell_on_stack(
     let announcement = state.mint_spell_announcement();
     crate::game::zones::stamp_cast(state, prepared.object_id, |stamp| {
         stamp.spell_announcement = Some(announcement);
+        // CR 601.2h: each payment adds to this record, so a new cast starts it empty.
+        stamp.mana_spent_to_cast = false;
+        stamp.mana_spent_to_cast_amount = 0;
+        stamp.colors_spent_to_cast = crate::types::mana::ColoredManaCount::default();
+        stamp.mana_spent_source_snapshots.clear();
     });
 
     // CR 601.2a + CR 611.3a: the provisional stack entry changes the zone
@@ -32275,7 +32299,7 @@ pub(super) fn pay_mana_cost_with_choices_and_resume(
     // CR 601.2h: Track whether mana was actually spent to cast this spell,
     // the per-color breakdown for Adamant-style intervening-if checks
     // (CR 207.2c), and source snapshots for "mana from <source>" queries.
-    stamp_mana_spent_to_cast(state, source_id, &mana_spent_units);
+    stamp_mana_spent_to_cast(state, player, source_id, &mana_spent_units);
 
     Ok(match remaining_life_payments {
         Some(remaining_life_payments) => ManaCostPayment::Paused {
@@ -32380,7 +32404,7 @@ pub(super) fn pay_mana_cost_from_pool_with_choices(
 
     apply_mana_spell_grants(state, source_id, &mana_spent_units);
 
-    stamp_mana_spent_to_cast(state, source_id, &mana_spent_units);
+    stamp_mana_spent_to_cast(state, player, source_id, &mana_spent_units);
 
     let actual_mana_spent = mana_spent_units.len() as u32;
     Ok(match remaining_life_payments {
@@ -32442,22 +32466,27 @@ fn cleanup_unused_convoke_payments(
     release_unspent_tap_markers(state, player, &unused_sources);
 }
 
-/// CR 601.2h: stamps whether mana was spent to cast the spell, the per-color
-/// breakdown for Adamant-style intervening-if checks (CR 207.2c), and source
-/// snapshots for "mana from <source>" queries.
-fn stamp_mana_spent_to_cast(state: &mut GameState, source_id: ObjectId, spent: &[ManaUnit]) {
+/// CR 601.2h + CR 702.132a: adds the mana `payer` spent to the spell's record:
+/// whether mana was spent to cast it, the per-color breakdown for Adamant-style
+/// intervening-if checks (CR 207.2c), and source snapshots for "mana from
+/// <source>" queries.
+pub(super) fn stamp_mana_spent_to_cast(
+    state: &mut GameState,
+    payer: PlayerId,
+    source_id: ObjectId,
+    spent: &[ManaUnit],
+) {
     let source_snapshots: Vec<_> = spent
         .iter()
-        .filter_map(|unit| mana_spent_source_snapshot(state, unit))
+        .filter_map(|unit| mana_spent_source_snapshot(state, payer, unit))
         .collect();
     crate::game::zones::stamp_cast(state, source_id, |stamp| {
-        stamp.mana_spent_to_cast = !spent.is_empty();
-        stamp.mana_spent_to_cast_amount = spent.len() as u32;
-        stamp.colors_spent_to_cast = crate::types::mana::ColoredManaCount::default();
+        stamp.mana_spent_to_cast |= !spent.is_empty();
+        stamp.mana_spent_to_cast_amount += spent.len() as u32;
         for unit in spent {
             stamp.colors_spent_to_cast.add_unit(unit);
         }
-        stamp.mana_spent_source_snapshots = source_snapshots;
+        stamp.mana_spent_source_snapshots.extend(source_snapshots);
     });
 }
 
@@ -32721,7 +32750,7 @@ fn pay_ability_mana_cost_with_choices_excluding_and_parent(
         types: spent_units.iter().map(|unit| unit.color).collect(),
         mana_spent_source_snapshots: spent_units
             .iter()
-            .filter_map(|unit| mana_spent_source_snapshot(state, unit))
+            .filter_map(|unit| mana_spent_source_snapshot(state, player, unit))
             .collect(),
     };
     if let Some(obj) = state

@@ -684,7 +684,12 @@ fn single_new_unit(state: &GameState, activated: &GameState, payer: PlayerId) ->
 /// both read through the spend stamp's own snapshot authority in `state`. A unit
 /// whose source has neither a live object nor last-known information is never
 /// equivalent to anything.
-pub(crate) fn spend_equivalent(state: &GameState, a: &ManaUnit, b: &ManaUnit) -> bool {
+pub(crate) fn spend_equivalent(
+    state: &GameState,
+    payer: PlayerId,
+    a: &ManaUnit,
+    b: &ManaUnit,
+) -> bool {
     let (mut a_shape, _) = a.clone().into_shape_and_pip();
     let (mut b_shape, _) = b.clone().into_shape_and_pip();
     a_shape.source_id = ObjectId(0);
@@ -693,8 +698,8 @@ pub(crate) fn spend_equivalent(state: &GameState, a: &ManaUnit, b: &ManaUnit) ->
         return false;
     }
     match (
-        mana_spent_source_snapshot(state, a),
-        mana_spent_source_snapshot(state, b),
+        mana_spent_source_snapshot(state, payer, a),
+        mana_spent_source_snapshot(state, payer, b),
     ) {
         (Some(a_snapshot), Some(b_snapshot)) => a_snapshot.lki == b_snapshot.lki,
         _ => false,
@@ -703,8 +708,13 @@ pub(crate) fn spend_equivalent(state: &GameState, a: &ManaUnit, b: &ManaUnit) ->
 
 /// [`spend_equivalent`], for printed-board reach guards.
 #[cfg(feature = "test-support")]
-pub fn units_spend_equivalent(state: &GameState, a: &ManaUnit, b: &ManaUnit) -> bool {
-    spend_equivalent(state, a, b)
+pub fn units_spend_equivalent(
+    state: &GameState,
+    payer: PlayerId,
+    a: &ManaUnit,
+    b: &ManaUnit,
+) -> bool {
+    spend_equivalent(state, payer, a, b)
 }
 
 /// Saturation: `activated`'s pool already holds, besides `new_unit`, as many
@@ -735,7 +745,7 @@ fn saturated(
         .mana_pool
         .units()
         .filter(|unit| {
-            unit.pip_id != new_unit.pip_id && spend_equivalent(activated, unit, new_unit)
+            unit.pip_id != new_unit.pip_id && spend_equivalent(activated, payer, unit, new_unit)
         })
         .count();
     equivalent >= capacity
@@ -811,10 +821,10 @@ mod tests {
     fn spend_equivalent_compares_every_shape_field_and_the_source_snapshot() {
         let (state, a, b) = twin_sources();
         let base = unit(ManaType::Red, a);
-        assert!(spend_equivalent(&state, &base, &unit(ManaType::Red, b)));
+        assert!(spend_equivalent(&state, P0, &base, &unit(ManaType::Red, b)));
         let mut repipped = base.clone();
         repipped.pip_id = ManaPipId(77);
-        assert!(spend_equivalent(&state, &base, &repipped));
+        assert!(spend_equivalent(&state, P0, &base, &repipped));
 
         /// Changes one field of a unit's shape.
         type Flip = fn(&mut ManaUnit);
@@ -840,7 +850,7 @@ mod tests {
             let mut changed = unit(ManaType::Red, b);
             flip(&mut changed);
             assert!(
-                !spend_equivalent(&state, &base, &changed),
+                !spend_equivalent(&state, P0, &base, &changed),
                 "{field} alone must break equivalence"
             );
         }
@@ -848,12 +858,12 @@ mod tests {
         let mut other = state.clone();
         other.objects.get_mut(&b).unwrap().name = "Other Source".to_string();
         assert!(
-            !spend_equivalent(&other, &base, &unit(ManaType::Red, b)),
+            !spend_equivalent(&other, P0, &base, &unit(ManaType::Red, b)),
             "different source characteristics are not equivalent"
         );
         let missing = unit(ManaType::Red, ObjectId(9_999));
         assert!(
-            !spend_equivalent(&state, &missing, &missing),
+            !spend_equivalent(&state, P0, &missing, &missing),
             "a unit with no live source and no last-known information is never equivalent"
         );
     }

@@ -12153,7 +12153,10 @@ fn spell_record_matches_property(
         // `FilterProp::Not` / `TargetFilter::Not` inversion are both exact.
         FilterProp::PrepareSpell => record.prepared_copy_source.is_some(),
         FilterProp::CastWithManaFrom { filter } => {
-            mana_source_types_match(&record.mana_source_types, filter)
+            mana_source_types_match(
+                record.mana_source_types.as_deref().unwrap_or_default(),
+                filter,
+            )
         }
         // All remaining props require on-battlefield or stack state unavailable from a snapshot.
         // CR 607 (by analogy): the controller's per-player anchor label is a
@@ -19674,11 +19677,11 @@ mod tests {
             filter: Box::new(TargetFilter::Typed(source)),
         };
         let paid_with = |subtype: &str| SpellCastRecord {
-            mana_source_types: vec![CardType {
+            mana_source_types: Some(vec![CardType {
                 core_types: vec![CoreType::Artifact],
                 subtypes: vec![subtype.to_string()],
                 ..CardType::default()
-            }],
+            }]),
             ..blank()
         };
 
@@ -21765,7 +21768,7 @@ mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
-            mana_source_types: Vec::new(),
+            mana_source_types: None,
         };
         let filter = TargetFilter::Typed(
             TypedFilter::creature()
@@ -21888,7 +21891,7 @@ mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
-            mana_source_types: Vec::new(),
+            mana_source_types: None,
         };
         let non_x_record = SpellCastRecord {
             has_x_in_cost: false,
@@ -22075,7 +22078,7 @@ mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
-            mana_source_types: Vec::new(),
+            mana_source_types: None,
         };
         let exile_record = SpellCastRecord {
             from_zone: Zone::Exile,
@@ -30968,7 +30971,7 @@ mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
-                mana_source_types: Vec::new(),
+                mana_source_types: None,
             }
         };
 
@@ -31642,7 +31645,7 @@ mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
-            mana_source_types: Vec::new(),
+            mana_source_types: None,
         };
         let dragon_filter = make_subtype_filter("Dragon");
         let plains_filter = make_subtype_filter("Plains");
