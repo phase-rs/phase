@@ -35,6 +35,8 @@ const DISPLAY_OF_POWER: &str = "This spell can't be copied.\nCopy any number of 
 const SWARM_INTELLIGENCE: &str = "Whenever you cast an instant or sorcery spell, you may copy that spell. You may choose new targets for the copy.";
 const HESITATION: &str =
     "When a player casts a spell, sacrifice this enchantment and counter that spell.";
+const FURNACE_OF_RATH: &str = "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.";
+const TORBRAN: &str = "If a red source you control would deal damage to an opponent or a permanent an opponent controls, it deals that much damage plus 2 instead.";
 const TWINCAST: &str =
     "Copy target instant or sorcery spell. You may choose new targets for the copy.";
 
@@ -577,6 +579,38 @@ fn a_shatterskull_smashing_v0_153_0_divided_by_x_deals_twice_x_or_is_refused() {
     divide(&mut board.runner, 2, &shares(&board.walls, &[9, 3]));
     let halves = shares(&board.walls, &[4, 2]);
     assert_shares_refused(v0_153_0_save(board.runner.state(), &halves));
+}
+
+/// v0.153.0 dealt the whole amount to each of several targets. A save it made while that
+/// damage waits for the order of two replacement effects is refused. A single target's
+/// damage is already right.
+#[test]
+fn a_shatterskull_smashing_v0_153_0_saved_dealing_its_damage_is_refused_with_two_targets() {
+    let dealing = |divided: &[u32], old: &[u32]| {
+        let mut scenario = GameScenario::new();
+        scenario.add_enchantment_from_oracle(P0, "Furnace of Rath", FURNACE_OF_RATH);
+        scenario.add_creature_from_oracle(P0, "Torbran, Thane of Red Fell", 2, 4, TORBRAN);
+        let Board {
+            mut runner, walls, ..
+        } = shatterskull_smashing_in(scenario, 6, CastPaymentMode::Auto);
+        divide(&mut runner, 2, &shares(&walls, divided));
+        runner.resolve_top();
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        let mut save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+            .expect("the game serializes");
+        let ability = &mut save["state"]["resolving_stack_entry"]["kind"]["data"]["ability"];
+        divided_by_v0_153_0(ability, &shares(&walls, old));
+        save
+    };
+    assert_shares_refused(dealing(&[9, 3], &[4, 2]));
+    restore(dealing(&[12], &[6])).expect("the single target's damage goes on");
 }
 
 /// Shatterskull Smashing with X of 6 is countered by Hesitation. Returns the save

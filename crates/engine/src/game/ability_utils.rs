@@ -5143,7 +5143,7 @@ fn restore_copied_override_divisions(state: &mut GameState) -> Result<(), String
 
 /// CR 601.2d: Corrects or refuses what v0.153.0 saved of a division of the wrong amount
 /// (`corrected_override_division`): the prompt asking for it, the spell being cast,
-/// spells on the stack, and spells that are still to be copied.
+/// spells on the stack, the spell resolving, and spells that are still to be copied.
 pub(crate) fn restore_override_divisions(state: &mut GameState) -> Result<(), String> {
     let owners = state.live_pending_cast_owners();
     if let Some(&owner) = owners.first() {
@@ -5193,6 +5193,15 @@ pub(crate) fn restore_override_divisions(state: &mut GameState) -> Result<(), St
                 record_announced_division(ability, division);
             }
         }
+    }
+    // A spell paused while it deals its damage: a single target is already dealt the whole
+    // amount, and that release dealt it to each of several.
+    if let Some(ability) = state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(StackEntry::ability)
+    {
+        corrected_override_division(state, ability)?;
     }
     restore_copied_override_divisions(state)
 }
