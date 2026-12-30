@@ -34301,8 +34301,12 @@ pub enum WaitingFor {
         /// Empty for named votes; ballots there carry the `options` index.
         #[serde(default)]
         candidate_objects: im::Vector<ObjectId>,
+        /// CR 701.38b: for a vote for a player, the players when the vote opened, in
+        /// turn order. Ballots index into it, as for `candidate_objects`.
         #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
         candidate_players: im::Vector<PlayerId>,
+        /// CR 701.38b: which of `candidate_players` the current voter may choose, read
+        /// from that voter's seat. Present exactly when `candidate_players` is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         player_filter: Option<super::ability::PlayerFilter>,
         /// CR 701.38b + CR 608.2c: For object-pool votes, the per-winner
@@ -34312,8 +34316,8 @@ pub enum WaitingFor {
         #[serde(default)]
         outcome_template: Option<Box<super::ability::AbilityDefinition>>,
         /// Card-defined: whether this vote is public (`Open`) or secret
-        /// (`Secret` — Truth or Consequences). Under `Secret`, per-ballot
-        /// `VoteCast` events are suppressed and `filter_state_for_viewer`
+        /// (`Secret` — Truth or Consequences). Under `Secret`, the `VoteCast`
+        /// events wait until the last vote and `filter_state_for_viewer`
         /// scrubs running tallies/ballots until the simultaneous reveal.
         /// Defaults to `Open` so pre-existing serialized states deserialize
         /// unchanged.

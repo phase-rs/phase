@@ -19,8 +19,8 @@
 //! sub-effects.
 
 use crate::types::ability::{
-    AbilityDefinition, Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility,
-    TargetFilter, TargetRef, TieResolution, TurnOrderAnchor, VoteSubject, VoteTally,
+    AbilityDefinition, ControllerRef, Effect, EffectError, EffectKind, QuantityExpr,
+    ResolvedAbility, TargetFilter, TargetRef, TieResolution, VoteSubject, VoteTally,
     VoteVisibility, VoterScope,
 };
 use crate::types::events::GameEvent;
@@ -154,18 +154,21 @@ pub fn resolve(
             }
         };
 
-    // CR 101.4: secret ballots are simultaneous choices without a designated start.
-    let start = match visibility {
-        VoteVisibility::Secret => None,
-        VoteVisibility::Open => Some(TurnOrderAnchor::Player(starting_with.clone())),
+    // CR 701.38a: an open vote starts with the player it names. CR 101.4: secret
+    // votes name none and are made at the same time, so the active player is first.
+    let order = match visibility {
+        VoteVisibility::Open => {
+            let start = resolve_starting_voter(state, controller, starting_with.clone());
+            apnap_order_from(state, start)
+        }
+        VoteVisibility::Secret => players::apnap_order(state),
     };
 
-    // CR 101.4 + CR 701.38a: Build APNAP voter order from the starting player.
     // CR 800.4g: For `EachOpponent`, the controller is excluded from the
     // voter queue. If every opponent has left the game, the queue is empty
     // and the resolver emits `EffectResolved` with no tally so the chain
     // continues — there is no choice for the controller to delegate.
-    let voter_queue: Vec<(PlayerId, u32)> = players::apnap_order_from(state, start, controller)
+    let voter_queue: Vec<(PlayerId, u32)> = order
         .into_iter()
         .map(|voter| (voter, votes_due(state, scope, controller, voter)))
         .filter(|(_, votes)| *votes > 0)
@@ -720,6 +723,47 @@ fn winning_permanent(
         .filter(|id| state.battlefield.contains(id))
 }
 
+/// CR 701.38a: Resolve `ControllerRef::You` (and friends) to the concrete
+/// starting voter PlayerId. Falls back to `controller` if the ref doesn't
+/// resolve to a non-eliminated player.
+fn resolve_starting_voter(
+    _state: &GameState,
+    controller: PlayerId,
+    starting_with: ControllerRef,
+) -> PlayerId {
+    match starting_with {
+        ControllerRef::You => controller,
+        // Other refs (TargetPlayer, etc.) are not currently produced by the
+        // Council's dilemma parser. Default to controller — extending this is
+        // a one-line change when "starting with the affected player" / similar
+        // phrasings appear.
+        _ => controller,
+    }
+}
+
+/// CR 101.4 + CR 103.1: Build a turn-order voter sequence beginning with
+/// `start`, walking in the current turn-order direction and skipping eliminated
+/// players. Supports arbitrary player counts (multiplayer).
+fn apnap_order_from(state: &GameState, start: PlayerId) -> Vec<PlayerId> {
+    let seat_order = &state.seat_order;
+    let n = seat_order.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let start_idx = state
+        .seat_order
+        .iter()
+        .position(|&id| id == start)
+        .unwrap_or(0);
+    (0..n)
+        .map(|offset| {
+            crate::game::players::turn_order_index(start_idx, offset, n, state.turn_direction)
+        })
+        .map(|idx| seat_order[idx])
+        .filter(|&player| crate::game::players::is_alive(state, player))
+        .collect()
+}
+
 /// How many ballots a round of `scope` asks of `voter` on the board as it is
 /// now: 0 for a player it doesn't ask. The single authority for who takes part
 /// and how often, read when the round opens and again after each departure
@@ -1031,7 +1075,7 @@ mod tests {
     use crate::game::effects::resolve_ability_chain;
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        AbilityKind, CardSelectionMode, Chooser, ControllerRef, PerPlayerScope, ZoneOwner,
+        AbilityKind, CardSelectionMode, Chooser, PerPlayerScope, ZoneOwner,
     };
     use crate::types::actions::GameAction;
     use crate::types::identifiers::{CardId, ObjectId};

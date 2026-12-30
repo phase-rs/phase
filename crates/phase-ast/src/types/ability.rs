@@ -34385,8 +34385,8 @@ pub enum VoteVisibility {
     /// CR 701.38a procedure: votes are public as cast (existing behavior).
     #[default]
     Open,
-    /// Card-defined: each player votes secretly; tallies are withheld until all
-    /// have voted, then revealed simultaneously (Truth or Consequences).
+    /// Card-defined: each player votes secretly; ballots and tallies are withheld
+    /// until all have voted, then revealed together (Truth or Consequences).
     Secret,
 }
 

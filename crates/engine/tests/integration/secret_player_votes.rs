@@ -17,6 +17,7 @@ const NAME: &str = "Círdan the Shipwright";
 const CIRDAN: &str = "Vigilance\nSecret council — Whenever Círdan enters or attacks, each player secretly votes for a player, then those votes are revealed. Each player draws a card for each vote they received. Each player who received no votes may put a permanent card from their hand onto the battlefield.";
 const TIVIT: &str = "Flying, ward {3}\nCouncil's dilemma — Whenever Tivit enters or deals combat damage to a player, starting with you, each player votes for evidence or bribery. For each evidence vote, investigate. For each bribery vote, create a Treasure token.\nWhile voting, you may vote an additional time. (The votes can be for different choices or for the same choice.)";
 const KEEPER: &str = "Whenever players finish voting, each opponent who voted for a choice you didn't vote for loses 2 life.";
+const TRUTH: &str = "Secret council — Each player secretly votes for truth or consequences, then those votes are revealed. You draw cards equal to the number of truth votes. Then choose an opponent at random. Truth or Consequences deals 3 damage to that player for each consequences vote.";
 const SWORDS: &str = "Exile target creature. Its controller gains life equal to its power.";
 const LEYLINE: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
 const IMP: &str = "Flying\nWhenever this creature deals combat damage to a creature, destroy that creature.\nDredge 5 (If you would draw a card, you may mill five cards instead. If you do, return this card from your graveyard to your hand.)";
@@ -132,11 +133,13 @@ fn secret_ballots_reveal_assignments_and_pay_recipients() {
             [P0, P1, P2]
         );
         assert_eq!(legal(&r), [0, 1, 2]);
-        assert!(r
-            .act(GameAction::ChooseOption {
-                choice: "Player 1".into()
-            })
-            .is_err());
+        let by_name = r.act(GameAction::ChooseOption {
+            choice: "Player 1".into(),
+        });
+        assert!(by_name
+            .unwrap_err()
+            .to_string()
+            .contains("require SubmitVoteCandidate"));
         assert!(r
             .act(GameAction::SubmitVoteCandidate { candidate_index: 3 })
             .is_err());
@@ -321,7 +324,7 @@ fn dredge_resumes_with_the_next_players_count() {
 
 #[test]
 fn restore_at_ballot_and_offer_preserves_the_outcome() {
-    let mut r = enter(board(3));
+    let mut r = enter(board(4));
     vote(&mut r, P0, 1);
     let saved = save(&r);
     for field in ["candidate_players", "player_filter"] {
@@ -338,17 +341,68 @@ fn restore_at_ballot_and_offer_preserves_the_outcome() {
     }
     let mut mid = GameRunner::from_state(restore(&saved).unwrap());
     for game in [&mut r, &mut mid] {
-        vote(game, P1, 1);
-        vote(game, P2, 0);
+        for (p, index) in [(P1, 1), (P2, 0), (P3, 0)] {
+            vote(game, p, index);
+        }
         offer(game, P2);
     }
     let mut at_offer = GameRunner::from_state(restore(&save(&r)).unwrap());
+    assert_eq!(
+        at_offer.state().votes_received_this_resolution,
+        [P1, P1, P0, P0]
+    );
     for game in [&mut r, &mut mid, &mut at_offer] {
         decide(game, P2, true);
+        decide(game, P3, true);
         assert_complete(game.state());
     }
     assert_eq!(r.state(), mid.state());
     assert_eq!(r.state(), at_offer.state());
+}
+
+#[test]
+fn truth_or_consequences_hides_every_ballot_until_the_reveal() {
+    let mut s = board(2);
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Truth or Consequences", false, TRUTH)
+        .id();
+    let mut r = s.build();
+    r.cast(spell).commit();
+    pass_until_prompt(&mut r);
+    let mut choose = |p: PlayerId, choice: &str| {
+        assert!(
+            matches!(r.state().waiting_for, WaitingFor::VoteChoice { player, .. } if player == p)
+        );
+        let choice = choice.into();
+        let events = r.act(GameAction::ChooseOption { choice }).unwrap().events;
+        (r.state().clone(), events)
+    };
+    let shown = |events: &[GameEvent]| -> Vec<(PlayerId, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::VoteCast { voter, choice, .. } => Some((*voter, choice.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let (state, events) = choose(P0, "truth");
+    assert!(shown(&events).is_empty());
+    for viewer in [P0, P1] {
+        assert!(matches!(
+            filter_state_for_viewer(&state, viewer).waiting_for,
+            WaitingFor::VoteChoice { ballots, tallies, .. } if ballots.is_empty() && tallies == [0, 0]
+        ));
+    }
+    let hand = state.players[0].hand.len();
+    let (state, events) = choose(P1, "consequences");
+    assert_eq!(
+        shown(&events),
+        [(P0, "truth".to_string()), (P1, "consequences".to_string())]
+    );
+    assert_eq!(state.players[0].hand.len(), hand + 1);
+    assert_eq!(state.players[1].life, 17);
+    assert_complete(&state);
 }
 
 #[test]

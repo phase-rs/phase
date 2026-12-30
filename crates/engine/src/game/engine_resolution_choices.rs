@@ -4167,14 +4167,13 @@ impl VoteRoundState {
 /// and the post-vote continuation drains. On either arm the tally action's
 /// observer triggers are parked once when the action does not end at priority.
 ///
-/// `idx` is the ballot index: for named votes it indexes `options`; for object
-/// votes it indexes `candidate_objects`. Validation (membership / range) is the
+/// `idx` is the ballot index: for named votes it indexes `options`; for object and
+/// player votes it indexes the candidate list. Validation (membership / range) is the
 /// caller's responsibility — this function trusts `idx` to be in range for the
 /// active tallies vector.
 ///
-/// Secret ballots (`VoteVisibility::Secret`) suppress the per-ballot public
-/// `VoteCast` event; the single `VoteResolved` emitted when the queue empties is
-/// the simultaneous reveal.
+/// Secret ballots (`VoteVisibility::Secret`) withhold the public `VoteCast` events
+/// until every vote is in; [`finalize_vote`] then reveals them all.
 fn append_vote_ballot_and_advance(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -4185,8 +4184,8 @@ fn append_vote_ballot_and_advance(
     round.ballots.push_back((round.player, idx));
 
     // CR 701.38: Emit the public ballot event unless this is a secret vote —
-    // secret ballots are revealed simultaneously at `VoteResolved`, so the
-    // per-ballot `VoteCast` is withheld to avoid leaking the choice early.
+    // secret ballots are revealed together in `finalize_vote`, so the
+    // per-ballot `VoteCast` waits until then to avoid leaking the choice early.
     // CR 701.38c: a choice that is not a vote reports no vote at all.
     if round.voter_scope.is_vote()
         && round.visibility != crate::types::ability::VoteVisibility::Secret
