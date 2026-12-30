@@ -86,7 +86,7 @@ vi.mock("../../components/board/GameBoard.tsx", () => ({ GameBoard: () => null }
 const game = useGameStore.getState();
 const multiplayer = useMultiplayerStore.getState();
 const preferences = usePreferencesStore.getState();
-const table = gameStateFactory.withPlayers(0, 1, 2, 3).priority(0).build();
+const table = gameStateFactory.withPlayers(0, 1, 2, 3).priority(0).build({ match_phase: "InGame", game_number: 1 });
 const duel = gameStateFactory.withPlayers(0, 1).priority(0).build();
 const five = gameStateFactory.withPlayers(0, 1, 2, 3, 4).priority(0).build();
 

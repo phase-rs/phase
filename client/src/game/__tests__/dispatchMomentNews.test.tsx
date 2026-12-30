@@ -13,7 +13,7 @@ import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory.ts";
 import { processRemoteUpdate, undoLastAction } from "../dispatch.ts";
 
-const board = gameStateFactory.withPlayers(0, 1, 2);
+const board = gameStateFactory.withPlayers(0, 1, 2).params({ match_phase: "InGame", game_number: 1 });
 const snapshot = (state: GameState) => ({ state, seq: nextSnapshotSeq(), legalResult: buildLegalActionsResult() });
 const commit = (state: GameState) => act(() => { useGameStore.getState().commitEngineSnapshot(snapshot(state)); });
 let previousView: Pick<ReturnType<typeof useMultiplayerStore.getState>, "activePlayerId" | "isSpectator" | "playerNames">;
@@ -72,50 +72,29 @@ it("is silent on the first board and on the first board of another game", () => 
   expect(status).toBeEmptyDOMElement();
 });
 
-it("in a two-seat best-of-three, keeps the old board's news during sideboarding and clears it for game two", () => {
+it("clears the retained line silently when a best-of-three moves to sideboarding", () => {
   const match = gameStateFactory.withPlayers(0, 1).params({ match_config: { match_type: "Bo3" } });
   commit(match.build({ game_number: 1, match_phase: "InGame" }));
   const status = renderNews();
   commit(match.build({ game_number: 1, match_phase: "InGame", monarch: 1 }));
-  const original = spoken(status, "Ada is now the monarch.");
-
-  const between = match.params({ game_number: 2, match_phase: "BetweenGames" });
-  commit(between.build({ monarch: 1 }));
-  expect(spoken(status, "Ada is now the monarch.")).toBe(original);
-  commit(between.build({ monarch: 0 }));
-  const transferred = spoken(status, "You are now the monarch.");
-  commit(between.build({ monarch: 0 }));
-  expect(spoken(status, "You are now the monarch.")).toBe(transferred);
-
-  commit(match.build({ game_number: 2, match_phase: "InGame", monarch: 1 }));
-  expect(status).toBeEmptyDOMElement();
-});
-
-it("keeps the same announcement when a sideboarding forfeit completes the match", () => {
-  const match = gameStateFactory.withPlayers(0, 1).params({ match_config: { match_type: "Bo3" } });
-  commit(match.build({ game_number: 1, match_phase: "InGame" }));
-  const status = renderNews();
-  commit(match.build({ game_number: 1, match_phase: "InGame", monarch: 1 }));
-  const line = spoken(status, "Ada is now the monarch.");
-
-  commit(match.build({ game_number: 2, match_phase: "BetweenGames", monarch: 1 }));
-  act(() => { presentTerminalResult(1, match.gameOver(1).build({ game_number: 2, match_phase: "Completed", monarch: 1 })); });
-  expect(spoken(status, "Ada is now the monarch.")).toBe(line);
-});
-
-it("clears the old game on a resync that skips straight to a new holder in game two", async () => {
-  const inGame = board.params({ match_phase: "InGame" });
-  commit(inGame.build({ game_number: 1 }));
-  const status = renderNews();
-  commit(inGame.build({ game_number: 1, monarch: 1 }));
   expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
 
-  await act(async () => { await processRemoteUpdate(snapshot(inGame.build({ game_number: 2, monarch: 2 })), []); });
+  commit(match.build({ game_number: 2, match_phase: "BetweenGames", monarch: 1 }));
   expect(status).toBeEmptyDOMElement();
-  commit(inGame.build({ game_number: 2, monarch: 1 }));
-  const line = spoken(status, "Ada is now the monarch.");
-  commit(inGame.onTurn(2).build({ game_number: 2, monarch: 1 }));
-  expect(spoken(status, "Ada is now the monarch.")).toBe(line);
+});
+
+it.each([
+  { game_number: 2, match_phase: "InGame" },
+  { game_number: 3, match_phase: "BetweenGames" },
+  { game_number: 2, match_phase: "Completed" },
+] as const)("clears the old game when catch-up delivers a different $match_phase board", async (game) => {
+  commit(board.build({ game_number: 1 }));
+  const status = renderNews();
+  commit(board.build({ game_number: 1, monarch: 1 }));
+  expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
+
+  await act(async () => { await processRemoteUpdate(snapshot(board.build({ ...game, monarch: 2 })), []); });
+  expect(status).toBeEmptyDOMElement();
 });
 
 it("isolates a player's bidirectional controls from the announcement", () => {
@@ -210,12 +189,15 @@ it("announces a changed holder by name on a spectator's eventless reconnect snap
   expect(spoken(status, "Sam is now the monarch.")).toBe(line);
 });
 
-it("announces the holder in a terminal display before the final engine snapshot commits", () => {
-  commit(board.build({ monarch: 1 }));
+it.each([false, true])("clears the announcement on a terminal result (final board: %s)", (hasFinalBoard) => {
+  commit(board.build());
   const status = renderNews();
+  commit(board.build({ monarch: 1 }));
+  expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
 
-  act(() => { presentTerminalResult(2, board.gameOver(2).build({ monarch: 2 })); });
-  expect(status).toHaveTextContent(/^Lin is now the monarch\.$/);
+  const final = hasFinalBoard ? board.gameOver(2).build({ match_phase: "Completed", monarch: 2 }) : undefined;
+  act(() => { presentTerminalResult(2, final); });
+  expect(status).toBeEmptyDOMElement();
 });
 
 it("clears a designation that no one holds without announcing anything new", () => {

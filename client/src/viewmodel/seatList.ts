@@ -18,14 +18,15 @@ export function distinctSeatNames(
   table: ReadonlyMap<number, string>,
   withSeat: (name: string, seat: number) => string,
 ): string[] {
-  const names = [...table.values()];
+  const labelKey = (name: string) => name.replace(/[ \t\r\n]+/g, " ");
+  const names = Array.from(table.values(), labelKey);
   const qualify = new Set(names.filter((name, index) => names.indexOf(name) !== index));
   for (const name of qualify) {
-    for (const [seat, raw] of table) if (raw === name) qualify.add(withSeat(raw, seat));
+    for (const [seat, raw] of table) if (labelKey(raw) === name) qualify.add(labelKey(withSeat(raw, seat)));
   }
   return seats.map((seat) => {
     const name = table.get(seat) ?? "";
-    return qualify.has(name) ? withSeat(name, seat) : name;
+    return qualify.has(labelKey(name)) ? withSeat(name, seat) : name;
   });
 }
 

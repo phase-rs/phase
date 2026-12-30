@@ -22,19 +22,16 @@ export function MomentAnnouncer() {
   const { t } = useTranslation("game");
   const [lines, setLines] = useState(EMPTY_LINES);
   const nextKey = useRef(0);
-  const lastInGame = useRef<number | undefined>(undefined);
 
   useLayoutEffect(() => {
-    const board = useGameStore.getState().gameState;
-    if (board?.match_phase === "InGame") lastInGame.current = board.game_number;
     return useGameStore.subscribe((next, previous) => {
       const { gameState: before } = previous;
       const { gameState: after, gameId, gameSessionGeneration } = next;
-      const newSession = !before || !after || gameId !== previous.gameId || gameSessionGeneration !== previous.gameSessionGeneration;
-      const game = after?.match_phase === "InGame" ? after.game_number : undefined;
-      const newGame = game !== undefined && game !== lastInGame.current;
-      if (newSession || game !== undefined) lastInGame.current = game;
-      if (newSession || newGame) {
+      // A terminal notice can end the game without replacing the board.
+      if (before?.match_phase !== "InGame" || after?.match_phase !== "InGame"
+        || previous.waitingFor?.type === "GameOver" || next.waitingFor?.type === "GameOver"
+        || gameId !== previous.gameId || gameSessionGeneration !== previous.gameSessionGeneration
+        || before.game_number !== after.game_number) {
         setLines(EMPTY_LINES);
         return;
       }
