@@ -3290,6 +3290,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                     live_controller,
                     entry.id,
                     super::keywords::ProtectionSourceRef::Live(spell),
+                    entry.kind.class(),
                 )
             })
         });

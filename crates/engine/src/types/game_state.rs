@@ -43187,9 +43187,11 @@ declare_game_state! {
     /// departing owner owns (CR 800.4a), which moves the already-exiled card
     /// again — overwrites `lki_cache` but never this snapshot. `None` for an
     /// ability, which has no object row (its controller is fixed at activation or
-    /// trigger, CR 113.8). Read only by
-    /// `stack::resolving_object_controller`. Serialized because the carrier
-    /// survives a mid-resolution pause, like `resolving_spell_final_part`.
+    /// trigger, CR 113.8). Read by
+    /// `stack::resolving_object_controller` and, as the source of a reflexive trigger
+    /// the spell makes, by `effects::build_reflexive_pending_trigger`. Serialized
+    /// because the carrier survives a mid-resolution pause, like
+    /// `resolving_spell_final_part`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resolving_stack_object: Option<ObjectIncarnationRef>,
     /// CR 405.2 + CR 107.3a: Stack position and paid-cost snapshot paired with

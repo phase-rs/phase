@@ -30,6 +30,7 @@ use std::collections::HashSet;
 #[derive(Debug, Clone, Copy)]
 pub struct StackTriggerContext<'a> {
     entry_id: ObjectId,
+    class: StackObjectClass,
     pub(crate) event: Option<&'a GameEvent>,
     pub(crate) events: &'a [GameEvent],
 }
@@ -46,6 +47,7 @@ impl<'a> StackTriggerContext<'a> {
         {
             return Self {
                 entry_id: entry.id,
+                class: entry.kind.class(),
                 event: events.first(),
                 events,
             };
@@ -56,6 +58,7 @@ impl<'a> StackTriggerContext<'a> {
                 ..
             } => Self {
                 entry_id: entry.id,
+                class: entry.kind.class(),
                 event: Some(event),
                 events: std::slice::from_ref(event),
             },
@@ -65,6 +68,7 @@ impl<'a> StackTriggerContext<'a> {
             | StackEntryKind::KeywordAction { .. }
             | StackEntryKind::CombatDamage { .. } => Self {
                 entry_id: entry.id,
+                class: entry.kind.class(),
                 event: None,
                 events: &[],
             },
@@ -5514,27 +5518,32 @@ struct TargetingProtectionSource<'a> {
     class: StackObjectClass,
 }
 
-/// CR 112.1 + CR 113.3b-c: whether what is targeting is a spell or an ability. The
-/// ability's own pins answer it wherever its source is now; a permanent with no
-/// ability context (a stacked Equip) is an ability's source too. That fallback
-/// can't tell a triggered ability from an activated one, so don't read the kind.
-/// Known miss: a reflexive trigger made by a resolving instant or sorcery carries
-/// no pin and reads as a spell.
+/// CR 112.1 + CR 113.3b-c: whether what is targeting is a spell or an ability. A
+/// bound stack entry answers for itself. Otherwise the ability's own pins do,
+/// wherever its source is now: every activated or triggered ability has its source's
+/// incarnation from its creation or stack placement on, and no spell does. A permanent
+/// with no ability context (an Equip being announced) is an ability's source too. The
+/// fallbacks can't tell a triggered ability from an activated one, so don't read the kind.
 fn targeting_object_class(
     state: &GameState,
     id: ObjectId,
     context: &super::filter::FilterContext<'_>,
 ) -> StackObjectClass {
+    if let Some(stack_object) = context.stack_trigger_context {
+        return stack_object.class;
+    }
     let ability = context.ability;
     if context.trigger_source.is_some()
         || ability.is_some_and(|ability| ability.trigger_source.is_some())
     {
         return StackObjectClass::Ability(StackAbilityKind::Triggered);
     }
-    let activated = ability.is_some_and(|ability| {
-        ability.announced_source_incarnation.is_some() || ability.kind == AbilityKind::Activated
+    let pinned = ability.is_some_and(|ability| {
+        ability.announced_source_incarnation.is_some()
+            || ability.source_incarnation.is_some()
+            || ability.kind == AbilityKind::Activated
     });
-    if activated
+    if pinned
         || state
             .objects
             .get(&id)
@@ -5589,6 +5598,7 @@ impl<'a> TargetingProtectionSource<'a> {
         // CR 608.2b + CR 608.2h + CR 400.7: A departed ability source is
         // read as it last was in its original zone, not at its current ID.
         // Prefer the activation epoch: paying the cost can itself move the source.
+        // A reflexive or delayed trigger carries only the epoch of its creation.
         let (characteristics, name, stack_ability_controller) = if let Some(source) = context
             .trigger_source
             .filter(|source| source.identity.reference.object_id == id)
@@ -5621,6 +5631,7 @@ impl<'a> TargetingProtectionSource<'a> {
         } else if let Some((ability, incarnation)) = context.ability.and_then(|ability| {
             ability
                 .announced_source_incarnation
+                .or(ability.source_incarnation)
                 .map(|incarnation| (ability, incarnation))
         }) {
             // CR 400.7: a hidden-zone source has no exit LKI here; read the
@@ -5733,7 +5744,8 @@ fn battlefield_target_is_legal(
 }
 
 /// CR 608.2b + CR 400.7: the battlefield target must still be the announced
-/// object. A departed source contributes its last known characteristics.
+/// object. A departed source contributes its last known characteristics, and
+/// `class` says what is targeting, which such a source can't.
 pub(crate) fn pinned_battlefield_target_is_legal(
     state: &GameState,
     target: ObjectIncarnationRef,
@@ -5741,21 +5753,23 @@ pub(crate) fn pinned_battlefield_target_is_legal(
     controller: PlayerId,
     source_id: ObjectId,
     characteristics: ProtectionSourceRef<'_>,
+    class: StackObjectClass,
 ) -> bool {
     let ctx = super::filter::FilterContext::from_source_with_controller(source_id, controller);
     let protection = TargetingProtectionSource {
         stack_ability_controller: Some(controller),
         characteristics,
         name: None,
-        class: targeting_object_class(state, source_id, &ctx),
+        class,
     };
     let source = BattlefieldTargetingSource::new(state, controller, protection);
     target.is_current(state)
         && battlefield_target_is_legal(state, target.object_id, filter, &ctx, &source)
 }
 
-/// CR 702.6a: the target of a stack Equip ability is a creature its controller
-/// controls and can target using the pinned Equipment's characteristics.
+/// CR 702.6a + CR 113.7a: the target of a stack Equip ability is a creature its
+/// controller controls and can target using the pinned Equipment's characteristics.
+/// Equip stays an activated ability wherever the Equipment is now.
 pub(super) fn equip_target_is_legal(
     state: &GameState,
     target: ObjectIncarnationRef,
@@ -5770,6 +5784,7 @@ pub(super) fn equip_target_is_legal(
         controller,
         equipment.object_id,
         source,
+        StackObjectClass::Ability(StackAbilityKind::Activated),
     )
 }
 
@@ -6189,6 +6204,7 @@ mod tests {
         assert_eq!(
             named(Some(StackTriggerContext {
                 entry_id: ObjectId(1),
+                class: StackObjectClass::Ability(StackAbilityKind::Triggered),
                 event: entry_events.first(),
                 events: &entry_events,
             })),

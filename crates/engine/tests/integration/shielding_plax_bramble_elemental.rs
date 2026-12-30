@@ -18,6 +18,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{FilterProp, StaticDefinition, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
     CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
 };
@@ -2730,6 +2731,274 @@ fn icy_taps_species(respond: bool) -> bool {
 fn species_8472_rereads_the_sources_controller_on_resolution() {
     assert!(icy_taps_species(false));
     assert!(!icy_taps_species(true));
+}
+
+const LEYLINE_OF_ANTICIPATION: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
+const DISENCHANT: &str = "Destroy target artifact or enchantment.";
+const HYPOTHESIZZLE: &str = "Draw two cards. Then you may discard a nonland card. When you do, Hypothesizzle deals 4 damage to target creature.";
+const AETHERSNATCH: &str = "Gain control of target spell. You may choose new targets for it. (If that spell becomes a permanent, it enters under your control.)";
+
+fn objects_in(targets: &[TargetRef]) -> Vec<ObjectId> {
+    targets
+        .iter()
+        .filter_map(|target| match target {
+            TargetRef::Object(id) => Some(*id),
+            TargetRef::Player(_) => None,
+        })
+        .collect()
+}
+
+/// P0 equips Grizzly Bears with Short Sword and may answer with Artifact Ward on the
+/// Bears; P1 then destroys the Sword with Disenchant. Returns how the equip ability
+/// left the stack.
+fn equip_outcome_after_disenchant(ward_in_response: bool) -> StackResolutionOutcome {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P0, &[ManaType::Colorless]);
+    scenario
+        .add_creature(P0, "Leyline of Anticipation", 0, 0)
+        .as_enchantment()
+        .from_oracle_text(LEYLINE_OF_ANTICIPATION);
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    // A second creature, so equip still prompts.
+    scenario.add_creature(P0, "Decoy", 2, 2);
+    let sword = short_sword(&mut scenario, P0);
+    let ward = free_aura(&mut scenario, P0, "Artifact Ward", ARTIFACT_WARD);
+    let disenchant = free_instant(
+        &mut scenario,
+        P1,
+        "Disenchant",
+        ManaColor::White,
+        DISENCHANT,
+    );
+    let mut runner = scenario.build();
+
+    let equip = equip_action(&runner, sword);
+    runner.act(equip).expect("equip can be activated");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .expect("Grizzly Bears is a legal target on announcement");
+    assert_eq!(runner.state().stack.len(), 1);
+    let ability = runner.state().stack[0].id;
+
+    if ward_in_response {
+        runner.cast(ward).target_object(bears).commit();
+        runner.resolve_top();
+        assert_eq!(
+            runner.state().objects[&ward].attached_to,
+            Some(AttachTarget::Object(bears))
+        );
+    }
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(disenchant).target_object(sword).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&sword].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 1);
+
+    let mut events = runner.pass_holding_team().unwrap();
+    events.extend(runner.pass_holding_team().unwrap());
+    assert!(runner.state().stack.is_empty());
+    events
+        .into_iter()
+        .find_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if object_id == ability => {
+                Some(outcome)
+            }
+            _ => None,
+        })
+        .expect("the equip ability left the stack")
+}
+
+/// CR 702.6a + CR 113.7a + CR 608.2b: equip is still an ability from an artifact
+/// source after its Equipment left the battlefield.
+#[test]
+fn artifact_ward_stops_an_equip_ability_whose_equipment_is_gone() {
+    assert_eq!(
+        equip_outcome_after_disenchant(false),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(
+        equip_outcome_after_disenchant(true),
+        StackResolutionOutcome::AllTargetsIllegal
+    );
+}
+
+/// Hypothesizzle in `player`'s hand, with nonland cards for both players to discard
+/// and draw.
+fn hypothesizzle(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    for player in [P0, P1] {
+        for _ in 0..2 {
+            scenario.add_creature_to_hand(player, "Hill Giant", 3, 3);
+            scenario.add_card_to_library_top(player, "Hill Giant");
+        }
+    }
+    scenario
+        .add_spell_to_hand_from_oracle(player, "Hypothesizzle", true, HYPOTHESIZZLE)
+        .with_mana_cost(ManaCost::generic(0))
+        .with_color(vec![ManaColor::Blue, ManaColor::Red])
+        .id()
+}
+
+/// Resolves the Hypothesizzle on top of the stack for `player`, who discards a card.
+/// Returns the creatures its "when you do" trigger is offered and leaves that prompt
+/// open.
+fn hypothesizzle_trigger_targets(runner: &mut GameRunner, player: PlayerId) -> Vec<ObjectId> {
+    runner.resolve_top();
+    let WaitingFor::OptionalEffectChoice { player: asked, .. } = runner.state().waiting_for else {
+        panic!(
+            "expected the discard offer: {:?}",
+            runner.state().waiting_for
+        )
+    };
+    assert_eq!(asked, player);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    let WaitingFor::DiscardChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!("expected the discard: {:?}", runner.state().waiting_for)
+    };
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![cards[1]],
+        })
+        .unwrap();
+    let WaitingFor::TriggerTargetSelection {
+        player: asked,
+        target_slots,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!("expected a target: {:?}", runner.state().waiting_for)
+    };
+    assert_eq!(asked, player);
+    objects_in(&target_slots[0].legal_targets)
+}
+
+/// CR 603.12 + CR 603.7d + CR 707.10b: a "when you do" trigger is an ability, and its
+/// source is the spell that made it, for a copy too. P1's Hypothesizzle targets P0's
+/// Grizzly Bears, and P0 copies the trigger with Return the Favor. P0's Thrun can't be
+/// the copy's target, though P0 controls the copy; P1's Thrun can.
+#[test]
+fn thrun_reads_the_source_of_a_copied_reflexive_trigger() {
+    let db = crate::support::shared_card_db().expect("the checked-in fixture contains the cards");
+    for thrun_controller in [P0, P1] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        fund(&mut scenario, P0, &[ManaType::Red; 3]);
+        let thrun = scenario
+            .add_creature_from_oracle(
+                thrun_controller,
+                "Thrun, Breaker of Silence",
+                5,
+                5,
+                THRUN_BREAKER,
+            )
+            .with_color(vec![ManaColor::Green])
+            .id();
+        let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let decoy = scenario.add_creature(P1, "Decoy", 5, 5).id();
+        let favor = scenario.add_real_card(P0, "Return the Favor", Zone::Hand, db);
+        let spell = hypothesizzle(&mut scenario, P1);
+        let mut runner = scenario.build();
+        let thrun_is_legal = thrun_controller == P1;
+
+        runner.act(GameAction::PassPriority).unwrap();
+        runner.cast(spell).commit();
+        let offered = hypothesizzle_trigger_targets(&mut runner, P1);
+        assert!(offered.contains(&decoy), "{offered:?}");
+        assert_eq!(offered.contains(&thrun), thrun_is_legal, "{offered:?}");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            })
+            .unwrap();
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(runner.state().stack.len(), 1);
+        let trigger = runner.state().stack[0].id;
+
+        if runner.state().priority_player == P1 {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        runner
+            .cast(favor)
+            .modes(&[0])
+            .target_object(trigger)
+            .commit();
+        runner.resolve_top();
+        let WaitingFor::CopyRetarget {
+            player,
+            target_slots,
+            ..
+        } = runner.state().waiting_for.clone()
+        else {
+            panic!(
+                "expected new targets for the copy: {:?}",
+                runner.state().waiting_for
+            )
+        };
+        assert_eq!(player, P0);
+        let offered = objects_in(&target_slots[0].legal_alternatives);
+        assert!(offered.contains(&decoy), "{offered:?}");
+        assert_eq!(offered.contains(&thrun), thrun_is_legal, "{offered:?}");
+
+        // The copy's target is checked again as it resolves.
+        let chosen = if thrun_is_legal { thrun } else { decoy };
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(chosen)),
+            })
+            .unwrap();
+        let copy = runner.state().stack.back().unwrap();
+        assert_eq!((copy.source_id, copy.controller), (spell, P0));
+        runner.resolve_top();
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(
+            runner.state().objects[&chosen].damage_marked(Reader::Ability),
+            4
+        );
+    }
+}
+
+/// CR 608.2h + CR 603.7d: the source's controller is the player who last controlled
+/// the spell, not the player whose graveyard it went to. P1 takes P0's Hypothesizzle
+/// with Aethersnatch, so its trigger can't target P0's Thrun.
+#[test]
+fn thrun_reads_the_last_controller_of_a_departed_spell() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let thrun = scenario
+        .add_creature_from_oracle(P0, "Thrun, Breaker of Silence", 5, 5, THRUN_BREAKER)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    let spell = hypothesizzle(&mut scenario, P0);
+    let aethersnatch = free_instant(
+        &mut scenario,
+        P1,
+        "Aethersnatch",
+        ManaColor::Blue,
+        AETHERSNATCH,
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(spell).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(aethersnatch).target_object(spell).commit();
+    runner.resolve_top();
+    // Hypothesizzle has no targets to change.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    let offered = hypothesizzle_trigger_targets(&mut runner, P1);
+    assert!(runner.state().players[0].graveyard.contains(&spell));
+    assert!(offered.contains(&decoy), "{offered:?}");
+    assert!(!offered.contains(&thrun), "{offered:?}");
 }
 
 /// CR 702.154a + CR 115.10a: enlist chooses a creature without targeting it, so a

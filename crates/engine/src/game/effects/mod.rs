@@ -6705,6 +6705,15 @@ fn build_reflexive_pending_trigger(
     ability.context.performed_actions_this_way.clear();
 
     let source_id = parent.map_or(ability.source_id, |parent| parent.source_id);
+    // CR 603.12 + CR 400.7 + CR 608.2h: a spell carries no incarnation of its own and
+    // has left the stack before this trigger gets there. Pin the resolving spell, so
+    // the trigger reads its source as that spell last existed.
+    if ability.source_incarnation.is_none() {
+        let spell = state
+            .resolving_stack_object
+            .filter(|spell| spell.object_id == source_id);
+        ability.set_source_incarnation_recursive(spell.map(|spell| spell.incarnation));
+    }
     let controller = parent.map_or(ability.controller, |parent| parent.controller);
     let description = ability
         .description
