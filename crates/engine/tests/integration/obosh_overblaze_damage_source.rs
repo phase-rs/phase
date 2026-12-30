@@ -22,6 +22,10 @@ const OVERBLAZE: &str = "Each time target permanent would deal damage to a perma
 const BITTER_FEUD: &str = "As this enchantment enters, choose two players.\nIf a source controlled by one of the chosen players would deal damage to the other chosen player or a permanent that player controls, that source deals double that damage to that player or permanent instead.";
 const DUAL_DOOMSUITS: &str = "Whenever you crank this Contraption, each time a source you control would deal damage this turn, it deals double that damage instead.";
 const MOGG_FANATIC: &str = "Sacrifice this creature: It deals 1 damage to any target.";
+const ACT_OF_TREASON: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn. (It can attack and {T} this turn.)";
+const RAY_OF_COMMAND: &str = "Untap target creature an opponent controls and gain control of it until end of turn. That creature gains haste until end of turn. When you lose control of the creature, tap it.";
+const CLONE: &str =
+    "You may have this creature enter as a copy of any creature on the battlefield.";
 const PRODIGAL_PYROMANCER: &str = "{T}: This creature deals 1 damage to any target.";
 const WALKING_BALLISTA: &str = "This creature enters with X +1/+1 counters on it.\n{4}: Put a +1/+1 counter on this creature.\nRemove a +1/+1 counter from this creature: It deals 1 damage to any target.";
 const ENDLESS_ONE: &str = "This creature enters with X +1/+1 counters on it.";
@@ -75,9 +79,9 @@ fn add_grizzly_bears(scenario: &mut GameScenario) -> ObjectId {
         .id()
 }
 
-fn add_mogg_fanatic(scenario: &mut GameScenario) -> ObjectId {
+fn add_mogg_fanatic(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
     scenario
-        .add_creature_from_oracle(P0, "Mogg Fanatic", 1, 1, MOGG_FANATIC)
+        .add_creature_from_oracle(player, "Mogg Fanatic", 1, 1, MOGG_FANATIC)
         .with_mana_cost(cost(vec![ManaCostShard::Red], 0))
         .id()
 }
@@ -190,6 +194,16 @@ fn use_ability(runner: &mut GameRunner, source: ObjectId, index: usize, player: 
     before - runner.life(player)
 }
 
+/// Pass priority until `player` holds it.
+fn pass_to(runner: &mut GameRunner, player: PlayerId) {
+    let WaitingFor::Priority { player: holder } = runner.state().waiting_for else {
+        panic!("expected a priority window");
+    };
+    if holder != player {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+}
+
 fn untap(runner: &mut GameRunner, id: ObjectId) {
     runner.state_mut().objects.get_mut(&id).unwrap().tapped = false;
 }
@@ -264,7 +278,7 @@ fn obosh_doubles_only_your_odd_sources() {
     let mut scenario = main_phase();
     add_obosh(&mut scenario);
     let giant = add_hill_giant(&mut scenario);
-    let fanatic = add_mogg_fanatic(&mut scenario);
+    let fanatic = add_mogg_fanatic(&mut scenario, P0);
     let shock = add_shock(&mut scenario, P1);
     let mut runner = scenario.build();
 
@@ -319,7 +333,7 @@ fn obosh_reads_x_on_the_stack_and_zero_in_play() {
 fn obosh_doubles_an_odd_source_that_has_left_the_battlefield() {
     let mut scenario = main_phase();
     add_obosh(&mut scenario);
-    let fanatic = add_mogg_fanatic(&mut scenario);
+    let fanatic = add_mogg_fanatic(&mut scenario, P0);
     let ballista = scenario
         .add_creature(P0, "Walking Ballista", 0, 0)
         .as_artifact_creature()
@@ -332,6 +346,70 @@ fn obosh_doubles_an_odd_source_that_has_left_the_battlefield() {
     assert_eq!(use_ability(&mut runner, fanatic, 0, P1), 2);
     assert_eq!(runner.state().objects[&fanatic].zone, Zone::Graveyard);
     assert_eq!(use_ability(&mut runner, ballista, 1, P1), 1);
+}
+
+/// CR 608.2h + CR 609.7b: a sacrificed source counts under the controller it last had,
+/// not under its owner.
+#[test]
+fn obosh_reads_a_stolen_and_sacrificed_source_under_its_last_controller() {
+    let mut scenario = main_phase();
+    add_obosh(&mut scenario);
+    let mine = add_mogg_fanatic(&mut scenario, P0);
+    let theirs = add_mogg_fanatic(&mut scenario, P1);
+    let treason = scenario
+        .add_spell_to_hand_from_oracle(P0, "Act of Treason", false, ACT_OF_TREASON)
+        .id();
+    let ray = scenario
+        .add_spell_to_hand_from_oracle(P1, "Ray of Command", true, RAY_OF_COMMAND)
+        .id();
+    let mut runner = scenario.build();
+
+    runner.cast(treason).target_object(theirs).resolve();
+    assert_eq!(runner.state().objects[&theirs].controller, P0);
+    assert_eq!(use_ability(&mut runner, theirs, 0, P1), 2);
+    assert_eq!(runner.state().objects[&theirs].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&theirs].controller, P1);
+
+    pass_to(&mut runner, P1);
+    runner.cast(ray).target_object(mine).resolve();
+    assert_eq!(runner.state().objects[&mine].controller, P1);
+    pass_to(&mut runner, P1);
+    assert_eq!(use_ability(&mut runner, mine, 0, P0), 1);
+    assert_eq!(runner.state().objects[&mine].zone, Zone::Graveyard);
+}
+
+/// CR 707.2 + CR 608.2h: a Clone that was Mogg Fanatic last had mana value 1, not the 4 of
+/// the card in the graveyard.
+#[test]
+fn obosh_reads_a_sacrificed_copy_by_the_mana_value_it_copied() {
+    let mut scenario = main_phase();
+    add_obosh(&mut scenario);
+    let fanatic = add_mogg_fanatic(&mut scenario, P1);
+    let clone = scenario
+        .add_creature_to_hand_from_oracle(P0, "Clone", 0, 0, CLONE)
+        .with_mana_cost(cost(vec![ManaCostShard::Blue], 3))
+        .id();
+    let mut runner = scenario.build();
+    fund(&mut runner, P0, ManaType::Blue, 4);
+    runner.cast(clone).resolve();
+    loop {
+        let answer = match runner.state().waiting_for {
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            WaitingFor::CopyTargetChoice { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(fanatic)),
+            },
+            _ => break,
+        };
+        runner.act(answer).expect("Clone copies the Fanatic");
+    }
+    assert_eq!(runner.state().objects[&clone].name, "Mogg Fanatic");
+
+    assert_eq!(use_ability(&mut runner, clone, 0, P1), 2);
+    let clone = &runner.state().objects[&clone];
+    assert_eq!(
+        (clone.zone, clone.name.as_str()),
+        (Zone::Graveyard, "Clone")
+    );
 }
 
 /// CR 611.2a + CR 614.5: every damage event of the turn is doubled once per Overblaze, for
@@ -426,7 +504,7 @@ fn spliced_overblaze_with_an_illegal_target_doubles_nothing() {
 #[test]
 fn overblaze_covers_damage_its_target_deals_after_leaving() {
     let mut scenario = main_phase();
-    let fanatic = add_mogg_fanatic(&mut scenario);
+    let fanatic = add_mogg_fanatic(&mut scenario, P0);
     let spell = add_overblaze(&mut scenario);
     let mut runner = scenario.build();
 
@@ -491,20 +569,8 @@ fn bitter_feud_doubles_nothing_while_its_source_is_unread() {
     assert_eq!(shocked.life_delta(P1), -2);
 }
 
-/// CR 611.2a: cranking Dual Doomsuits doubles damage from its controller's sources that turn.
-#[test]
-fn dual_doomsuits_doubles_your_sources_for_the_turn() {
-    let mut scenario = main_phase();
-    scenario.at_phase(Phase::Upkeep);
-    let doomsuits = scenario
-        .add_artifact_from_oracle(P0, "Dual Doomsuits", "")
-        .with_subtypes(vec!["Contraption"])
-        .from_oracle_text(DUAL_DOOMSUITS)
-        .id();
-    let mine = add_pyromancer(&mut scenario, P0);
-    let my_second = add_pyromancer(&mut scenario, P0);
-    let theirs = add_pyromancer(&mut scenario, P1);
-    let mut runner = scenario.build();
+/// Puts Dual Doomsuits on sprocket 1 and cranks it in P0's upkeep.
+fn crank(runner: &mut GameRunner, doomsuits: ObjectId) {
     runner
         .state_mut()
         .objects
@@ -524,11 +590,52 @@ fn dual_doomsuits_doubles_your_sources_for_the_turn() {
         })
         .expect("crank the Contraption");
     assert_eq!(runner.state().stack.len(), 1, "one crank, one trigger");
-    settle(&mut runner);
+    settle(runner);
+}
+
+/// CR 611.2a: cranking Dual Doomsuits doubles damage from its controller's sources that turn.
+#[test]
+fn dual_doomsuits_doubles_your_sources_for_the_turn() {
+    let mut scenario = main_phase();
+    scenario.at_phase(Phase::Upkeep);
+    let doomsuits = scenario
+        .add_artifact_from_oracle(P0, "Dual Doomsuits", "")
+        .with_subtypes(vec!["Contraption"])
+        .from_oracle_text(DUAL_DOOMSUITS)
+        .id();
+    let mine = add_pyromancer(&mut scenario, P0);
+    let my_second = add_pyromancer(&mut scenario, P0);
+    let theirs = add_pyromancer(&mut scenario, P1);
+    let mut runner = scenario.build();
+    crank(&mut runner, doomsuits);
 
     assert_eq!(use_ability(&mut runner, mine, 0, P1), 2);
     pass_to_opponent(&mut runner);
     assert_eq!(use_ability(&mut runner, theirs, 0, P0), 1);
     to_next_turn(&mut runner);
     assert_eq!(use_ability(&mut runner, my_second, 0, P1), 1);
+}
+
+/// CR 608.2h + CR 609.7b: Dual Doomsuits also covers a stolen creature sacrificed for its
+/// own ability.
+#[test]
+fn dual_doomsuits_doubles_a_stolen_and_sacrificed_source() {
+    let mut scenario = main_phase();
+    scenario.at_phase(Phase::Upkeep);
+    let doomsuits = scenario
+        .add_artifact_from_oracle(P0, "Dual Doomsuits", "")
+        .with_subtypes(vec!["Contraption"])
+        .from_oracle_text(DUAL_DOOMSUITS)
+        .id();
+    let theirs = add_mogg_fanatic(&mut scenario, P1);
+    let ray = scenario
+        .add_spell_to_hand_from_oracle(P0, "Ray of Command", true, RAY_OF_COMMAND)
+        .id();
+    let mut runner = scenario.build();
+    crank(&mut runner, doomsuits);
+
+    runner.cast(ray).target_object(theirs).resolve();
+    assert_eq!(runner.state().objects[&theirs].controller, P0);
+    assert_eq!(use_ability(&mut runner, theirs, 0, P1), 2);
+    assert_eq!(runner.state().objects[&theirs].zone, Zone::Graveyard);
 }
