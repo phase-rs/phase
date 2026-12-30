@@ -5793,6 +5793,18 @@ fn parse_type_phrase_folding_unbound<'a>(
             if controller.as_ref() == Some(&ControllerRef::ScopedPlayer) {
                 ctx.target_chooser = Some(TargetFilter::ScopedPlayer);
             }
+            // CR 400.1: the zone follows the marker here ("a creature card
+            // of their choice from their graveyard", Tasha, Unholy Archmage), so the
+            // primary `parse_zone_suffix` pass above could not see it.
+            if let Some((zone_props, zone_ctrl, consumed)) =
+                parse_zone_suffix_with_ownership(&lower[pos..], noun_phrase_ownership(&properties))
+            {
+                extend_zone_properties(&mut properties, zone_props);
+                pos += consumed;
+                if controller.is_none() {
+                    controller = zone_ctrl;
+                }
+            }
             break;
         }
     }
@@ -30019,6 +30031,11 @@ mod tests {
         // "from their graveyard" routes through parse_zone_suffix_nom; the
         // possessive owner must survive as Owned{ScopedPlayer}.
         let (f, _) = parse_target("a creature card from their graveyard");
+        // Tasha, Unholy Archmage: the choice marker sits before the zone.
+        assert_eq!(
+            parse_target("a creature card of their choice from their graveyard"),
+            (f.clone(), "")
+        );
         let tf = typed_leg(&f).expect("typed filter");
         assert_eq!(tf.controller, None);
         assert!(has_prop(

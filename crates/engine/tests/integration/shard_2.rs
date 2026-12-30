@@ -346,6 +346,7 @@ mod chatterstorm_storm;
 mod chicago_loop_pay_speed_x_mana;
 mod chittering_rats;
 mod choco_optional_hand_keep;
+mod choice_marker_before_zone;
 mod choice_presentation;
 mod choose_another_target_player;
 mod choose_flip_context_coverage;
