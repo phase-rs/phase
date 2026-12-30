@@ -10388,32 +10388,42 @@ fn per_player_fanout_players_for(
         .collect()
 }
 
-/// CR 601.2c + CR 608.2b: the seats a fanout header may still name when the
-/// targets are checked on resolution. A population narrowed by a player
-/// attribute ("each opponent who has three or more poison counters as you
-/// cast this spell") was fixed as the targets were announced, so only its
-/// relation is read again, not the attribute.
-fn per_player_fanout_resolution_seats(
+/// CR 601.2c: the seats of a fanout whose targets are already announced, as
+/// `controller` counts them — on resolution (CR 608.2b) and when its targets
+/// change (CR 115.7d). A population narrowed by a player attribute ("each
+/// opponent who has three or more poison counters as you cast this spell")
+/// was fixed as the targets were announced: its seats are the announced
+/// headers, and only their relation is read again, not the attribute.
+fn per_player_fanout_announced_seats(
     state: &GameState,
     ability: &ResolvedAbility,
+    controller: PlayerId,
 ) -> Vec<PlayerId> {
     let Some(PlayerFilter::PlayerAttribute { relation, .. }) =
         per_player_target_fanout_population(ability)
     else {
-        return per_player_fanout_players(state, ability);
+        return per_player_fanout_players_for(state, ability, controller);
     };
-    players::apnap_order_from(state, None, ability.controller)
+    let announced: Vec<PlayerId> = ability
+        .targets
+        .iter()
+        .filter_map(|target| match target {
+            TargetRef::Player(seat) => Some(*seat),
+            TargetRef::Object(_) => None,
+        })
+        .collect();
+    players::apnap_order_from(state, None, controller)
         .into_iter()
         .filter(|&id| {
-            players::matches_relation(state, id, ability.controller, *relation)
+            announced.contains(&id)
+                && players::matches_relation(state, id, controller, *relation)
                 && players::player_exists_for_choice(state, id)
         })
         .collect()
 }
 
-// CR 601.2c + CR 115.7: binder seats are recomputed from the live population.
-// A player-attribute seat matches its announcement unless the attribute changed
-// before a later retarget (residual: the retarget reads the current population).
+/// CR 601.2c + CR 115.10a: while the targets are announced, a binder slot's
+/// only legal answer is its own seat in the live population.
 fn per_player_fanout_constraint_targets(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -10537,7 +10547,10 @@ fn legal_object_targets_for_fanout_seat(
 ///
 /// A target may change to any of those seats' objects, because only the final
 /// set of targets must hold at most one per seat
-/// ([`reseat_changed_fanout_targets`]).
+/// ([`reseat_changed_fanout_targets`]). A seat-bound fanout
+/// ([`FanoutSeatMoves::WithinSeat`]) offers only the seats it announced a
+/// target for, and each position only its own seat's objects
+/// ([`FanoutPosition::seat_after`]).
 /// The `You`/unbound controller in the printed filter must not be read against
 /// the retargeting spell's `pool_controller` (that offers the caster's own
 /// permanents), so each seat's objects are found with that seat bound.
@@ -10547,11 +10560,7 @@ pub(crate) fn per_player_fanout_retarget_options(
     controller: PlayerId,
     trigger_context: Option<targeting::StackTriggerContext<'_>>,
 ) -> Vec<TargetRef> {
-    FanoutSeats::of(state, ability, controller, trigger_context)
-        .0
-        .into_iter()
-        .flat_map(|(_, targets)| targets)
-        .collect()
+    FanoutSeats::of(state, ability, controller, trigger_context).all_objects()
 }
 
 /// CR 115.7d: the objects of `seat` that are legal new targets for a fanout
@@ -10717,8 +10726,8 @@ fn validate_per_player_target_fanout_targets(
     // targets (CR 707.10) and its controller may leave them unchanged even if
     // illegal (CR 707.10c), so a header can name the copy controller's teammate
     // or the copy controller. An attribute-gated header keeps the seat it was
-    // announced with (`per_player_fanout_resolution_seats`, CR 601.2c).
-    let seats = per_player_fanout_resolution_seats(state, ability);
+    // announced with (`per_player_fanout_announced_seats`, CR 601.2c).
+    let seats = per_player_fanout_announced_seats(state, ability, ability.controller);
     let mut current_player = None;
     ability
         .targets
@@ -15545,10 +15554,30 @@ fn fanout_seat_of(node: &ResolvedAbility, slot: usize) -> Option<PlayerId> {
     }
 }
 
+/// How a fanout target may change seats when its targets change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FanoutSeatMoves {
+    /// A new target may belong to any seat of the population, so long as the
+    /// final set holds one target per seat.
+    AcrossSeats,
+    /// CR 115.7a + CR 601.2c: a new target stays with its own seat. A
+    /// population narrowed by a player attribute "as you cast this spell"
+    /// announces one target for each seated opponent, and each target is the
+    /// one for "that player": another player's object is not a legal target
+    /// for it, and a seat announced without a target gains none (the number of
+    /// targets doesn't change).
+    WithinSeat,
+}
+
 /// The objects each player of a fanout's population offers as a new target
 /// ("for each opponent, ... target creature that player controls"), read for
-/// the player who controls the spell or ability now (CR 109.5).
-struct FanoutSeats(Vec<(PlayerId, Vec<TargetRef>)>);
+/// the player who controls the spell or ability now (CR 109.5). An
+/// attribute-gated population keeps the seats it announced a target for
+/// (CR 601.2c), and each of its targets changes only within its own seat.
+struct FanoutSeats {
+    seats: Vec<(PlayerId, Vec<TargetRef>)>,
+    moves: FanoutSeatMoves,
+}
 
 impl FanoutSeats {
     fn of(
@@ -15557,22 +15586,67 @@ impl FanoutSeats {
         controller: PlayerId,
         trigger_context: Option<targeting::StackTriggerContext<'_>>,
     ) -> Self {
-        Self(
-            per_player_fanout_players_for(state, node, controller)
-                .into_iter()
-                .filter_map(|seat| {
-                    let targets = fanout_seat_retarget_objects(
-                        state,
-                        node,
-                        seat,
-                        controller,
-                        trigger_context,
-                    )?;
-                    Some((seat, targets))
-                })
-                .collect(),
-        )
+        let moves = if per_player_target_fanout_fixes_population(node) {
+            FanoutSeatMoves::WithinSeat
+        } else {
+            FanoutSeatMoves::AcrossSeats
+        };
+        let held: Vec<PlayerId> = chain_node_positions(node)
+            .into_iter()
+            .filter_map(|slot| fanout_seat_of(node, slot))
+            .collect();
+        let seats = per_player_fanout_announced_seats(state, node, controller)
+            .into_iter()
+            .filter(|seat| moves == FanoutSeatMoves::AcrossSeats || held.contains(seat))
+            .filter_map(|seat| {
+                let targets =
+                    fanout_seat_retarget_objects(state, node, seat, controller, trigger_context)?;
+                Some((seat, targets))
+            })
+            .collect();
+        Self { seats, moves }
     }
+
+    /// The objects `seat` offers; empty for a seat outside the population.
+    fn objects_of(&self, seat: PlayerId) -> Vec<TargetRef> {
+        self.seats
+            .iter()
+            .find(|(candidate, _)| *candidate == seat)
+            .map(|(_, targets)| targets.clone())
+            .unwrap_or_default()
+    }
+
+    /// Every object a target of the fanout may change to.
+    fn all_objects(&self) -> Vec<TargetRef> {
+        self.seats
+            .iter()
+            .flat_map(|(_, targets)| targets.iter().cloned())
+            .collect()
+    }
+
+    /// The new targets the position announced for `announced` may take.
+    fn objects_for_position(&self, announced: PlayerId) -> Vec<TargetRef> {
+        match self.moves {
+            FanoutSeatMoves::AcrossSeats => self.all_objects(),
+            FanoutSeatMoves::WithinSeat => self.objects_of(announced),
+        }
+    }
+}
+
+/// CR 115.7d: the new targets the fanout position at `slot` of `node` may
+/// take, as `controller` counts the seats. Empty when `slot` is not a fanout
+/// object position.
+fn per_player_fanout_position_retarget_options(
+    state: &GameState,
+    node: &ResolvedAbility,
+    slot: usize,
+    controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
+) -> Vec<TargetRef> {
+    let Some(announced) = fanout_seat_of(node, slot) else {
+        return Vec::new();
+    };
+    FanoutSeats::of(state, node, controller, trigger_context).objects_for_position(announced)
 }
 
 /// CR 115.7d + CR 115.7e: one object position of a fanout as the final set of
@@ -15589,13 +15663,22 @@ impl FanoutPosition {
     /// The seat this position fills in the final set. A kept target (`None`)
     /// stays the target announced for its player, whoever controls it now
     /// (CR 115.7d); a new one is the target for the player it belongs to.
-    /// `None` when a new target belongs to no player of the population.
+    /// `None` when a new target belongs to no player of the population, or,
+    /// for a seat-bound fanout ([`FanoutSeatMoves::WithinSeat`]), to another
+    /// player than the one it was announced for.
     pub(crate) fn seat_after(&self, new_target: Option<&TargetRef>) -> Option<PlayerId> {
         let Some(new_target) = new_target else {
             return Some(self.announced);
         };
+        if !self
+            .seats
+            .objects_for_position(self.announced)
+            .contains(new_target)
+        {
+            return None;
+        }
         self.seats
-            .0
+            .seats
             .iter()
             .find_map(|(seat, targets)| targets.contains(new_target).then_some(*seat))
     }
@@ -16716,6 +16799,18 @@ pub(crate) fn widen_dependent_retarget_pools(
         // CR 115.7e + CR 707.10c: a fanout target may change to one of another
         // player its current controller counts, so every position of the node
         // offers the whole population's objects.
+        // CR 115.7a + CR 601.2c: a seat-bound fanout's position offers only
+        // its own seat's objects.
+        if per_player_target_fanout_fixes_population(node) {
+            pools[i] = per_player_fanout_position_retarget_options(
+                state,
+                node,
+                bindings[i].address.slot,
+                pool_controller,
+                trigger_context,
+            );
+            continue;
+        }
         if per_player_target_fanout_population(node).is_some() {
             let same_node = bindings[..i]
                 .iter()
