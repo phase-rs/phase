@@ -20,6 +20,7 @@ import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from ".
 import { dispatchAction } from "../../game/dispatch.ts";
 import { canPickBlocker, canToggleBlock, replaceBlockGroup, useBlockDraft } from "../../game/choiceDraft.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { useShownMembers } from "../../stores/pileLossStore.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../viewmodel/battlefieldProps";
 import {
   boardChoiceMaxSelection,
@@ -119,6 +120,12 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const compact = isCompactHeight;
   const reduced = useReducedMotion() === true;
   const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  // A card already seen leaving the pile is no longer seen or counted, while the commit that removes it is still to come.
+  // Until then it keeps its place and its clicks: only its picture is hidden.
+  const shownIds = useShownMembers(group.ids);
+  const shownCount = group.count - (group.ids.length - shownIds.length);
+  const shownInRow = useShownMembers(rowTotal?.memberIds ?? []);
+  const pictureOpacity = (id: ObjectId) => (shownIds.length < group.ids.length && !shownIds.includes(id) ? 0 : undefined);
   const pileStill = reduced || !(animationSpeed > 0);
   const pileObject = gameObjects?.[representativeId];
   // Only a counted pile moves as one object. Expanded/staggered members use
@@ -249,13 +256,17 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
         : canOpenPicker
           ? TARGET_MARK
           : "";
-  const countValue = group.isUnboundedPile ? "∞" : group.count;
+  const countValue = group.isUnboundedPile ? "∞" : shownCount;
+  const rowCount = rowTotal && {
+    ...rowTotal,
+    value: rowTotal.value === "∞" ? "∞" as const : rowTotal.value - (rowTotal.memberIds.length - shownInRow.length),
+  };
 
   if (renderMode === "single") {
     // An accepted unbounded pile is ∞ even when only one member is visible.
     const face = <PermanentCard objectId={representativeId}
-      statusMemberIds={rowTotal?.memberIds}
-      countBadge={rowTotal ?? (group.isUnboundedPile ? { kind: "pile", value: countValue } : undefined)} />;
+      statusMemberIds={rowTotal && shownInRow}
+      countBadge={rowCount ?? (group.isUnboundedPile ? { kind: "pile", value: countValue } : undefined)} />;
     return group.representative?.isMelded ? <MeldedCardFrame>{face}</MeldedCardFrame> : face;
   }
 
@@ -271,15 +282,18 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
       >
         {!canCollapse && showExpandedPileCount && (
           <span className="basis-full text-xs font-bold tabular-nums text-slate-300">
-            {group.isUnboundedPile ? "∞" : `×${group.count}`}
+            {group.isUnboundedPile ? "∞" : `×${shownCount}`}
           </span>
         )}
         {group.ids.map((id, index) => (
-          <PermanentCard key={id} objectId={id} countBadge={index === 0 && canCollapse ? {
-            kind: "collapse",
-            value: countValue,
-            action: { run: onExpand, label: t("permanent.collapseGroup", { name: group.name }) },
-          } : undefined} />
+          // Always there, so that hiding the picture does not mount the card anew.
+          <div key={id} className="flex self-end" style={{ opacity: pictureOpacity(id) }}>
+            <PermanentCard objectId={id} countBadge={index === 0 && canCollapse ? {
+              kind: "collapse",
+              value: countValue,
+              action: { run: onExpand, label: t("permanent.collapseGroup", { name: group.name }) },
+            } : undefined} />
+          </div>
         ))}
       </div>
     );
@@ -297,9 +311,9 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             coveredIds={group.ids}
             movesWithPile
             pileRingClass={aggregateRingClass}
-            statusMemberIds={rowTotal?.memberIds ?? group.ids}
+            statusMemberIds={rowTotal ? shownInRow : shownIds}
             keywordMemberIds={group.ids}
-            countBadge={rowTotal ?? { kind: "pile", value: countValue, action: expandAction }}
+            countBadge={rowCount ?? { kind: "pile", value: countValue, action: expandAction }}
             pileAttack={pileAttacking ? "advancing" : "stationary"}
             onPrimaryClickOverride={canOpenPicker ? () => setPickerOpen(true) : undefined}
           />
@@ -375,6 +389,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
           className="absolute top-0"
           style={{
             left: `${i * staggerPx}px`,
+            opacity: pictureOpacity(id),
             // Each member keeps its own stacking context, including the mana preview lift.
             zIndex: tiltLayer + (manaPaymentPreviewSourceIds.includes(id) ? group.count + i : i),
           }}
@@ -382,7 +397,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
           <PermanentCard
             objectId={id}
             countBadge={i === 0 ? "fan" : undefined}
-            statusMemberIds={i === frontIndex ? group.ids : null}
+            statusMemberIds={i === frontIndex ? shownIds : null}
             keywordMemberIds={group.ids}
           />
         </div>

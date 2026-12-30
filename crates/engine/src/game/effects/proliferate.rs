@@ -1,3 +1,4 @@
+use super::player_counter::PlayerCounterSource;
 use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{EffectError, EffectKind, ResolvedAbility, TargetRef};
@@ -9,34 +10,9 @@ use crate::types::game_state::{
     GameState, PendingCounterAddition, PendingEffectResolved, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
-use crate::types::player::{Player, PlayerCounterKind, PlayerId};
+use crate::types::player::PlayerId;
 use crate::types::proposed_event::{CounterCause, ProposedEvent};
 use crate::types::resolution::{PendingProliferateActions, ResolutionFrame};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlayerCounterSource {
-    Kind(PlayerCounterKind),
-    Energy,
-}
-
-const PLAYER_COUNTER_KINDS: [PlayerCounterKind; 4] = [
-    PlayerCounterKind::Poison,
-    PlayerCounterKind::Experience,
-    PlayerCounterKind::Rad,
-    PlayerCounterKind::Ticket,
-];
-
-fn proliferatable_player_counters(player: &Player) -> Vec<PlayerCounterSource> {
-    let mut counters: Vec<_> = PLAYER_COUNTER_KINDS
-        .into_iter()
-        .filter(|kind| player.player_counter(kind) > 0)
-        .map(PlayerCounterSource::Kind)
-        .collect();
-    if player.energy > 0 {
-        counters.push(PlayerCounterSource::Energy);
-    }
-    counters
-}
 
 /// Outcome of routing proliferate through the CR 614 replacement pipeline.
 pub(crate) enum ProliferateThroughReplacementOutcome {
@@ -70,7 +46,7 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
     // that have a counter" — a CHOICE, not a target (CR 115.10a), so the seat is judged by
     // the existence authority and NOT by the targeting-only exclusions.
     for player in &state.players {
-        if !proliferatable_player_counters(player).is_empty()
+        if !PlayerCounterSource::present_on(player).is_empty()
             && crate::game::players::player_exists_for_choice(state, player.id)
         {
             eligible.push(TargetRef::Player(player.id));
@@ -408,34 +384,14 @@ fn proliferate_addition_plan(
                     .players
                     .iter()
                     .find(|p| p.id == *pid)
-                    .map(proliferatable_player_counters)
+                    .map(PlayerCounterSource::present_on)
                     .unwrap_or_default();
 
-                for counter in counters {
-                    match counter {
-                        PlayerCounterSource::Kind(kind) => {
-                            additions.push(PendingCounterAddition::Player {
-                                actor,
-                                player_id: *pid,
-                                counter_kind: kind,
-                                count: 1,
-                                // CR 614.16: proliferate (CR 701.34a) is a
-                                // resolving effect instruction.
-                                cause: CounterCause::ResolvingEffect,
-                            });
-                        }
-                        PlayerCounterSource::Energy => {
-                            additions.push(PendingCounterAddition::Energy {
-                                actor,
-                                player_id: *pid,
-                                count: 1,
-                                // CR 614.16: proliferate (CR 701.34a) is a
-                                // resolving effect instruction.
-                                cause: CounterCause::ResolvingEffect,
-                            });
-                        }
-                    }
-                }
+                additions.extend(
+                    counters
+                        .into_iter()
+                        .map(|counter| counter.addition(actor, *pid, 1)),
+                );
             }
         }
     }
@@ -452,7 +408,7 @@ mod tests {
     };
     use crate::types::game_state::{PendingCounterPostAction, PendingEffectResolutionEvent};
     use crate::types::identifiers::{CardId, ObjectId};
-    use crate::types::player::PlayerId;
+    use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::replacements::ReplacementEvent;
     use crate::types::zones::Zone;
 

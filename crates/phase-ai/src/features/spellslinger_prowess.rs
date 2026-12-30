@@ -31,7 +31,8 @@
 
 use engine::game::DeckEntry;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, Effect, TargetFilter, TriggerConstraint, TriggerDefinition,
+    AbilityDefinition, AbilityKind, ChosenColorBy, Effect, FilterProp, TargetFilter,
+    TriggerConstraint, TriggerDefinition, TypeFilter,
 };
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
@@ -345,18 +346,48 @@ pub(crate) fn is_burn_to_player_parts(abilities: &[AbilityDefinition]) -> bool {
 /// Walk a `TargetFilter` and return true if it can match an instant or sorcery.
 /// The parser emits `TargetFilter::Or { filters: [Typed(Instant), Typed(Sorcery)] }`
 /// for "instant or sorcery" — this helper handles Or/And/Typed recursion.
+///
+/// An `And` leg that names no type ("with a single target", "with the chosen name")
+/// narrows which instants and sorceries match, not whether they can, so it is
+/// neutral. At least one leg must still name the type.
+///
+/// Outside an `And`, the only `Typed` filter without a type that counts is "a spell of
+/// the chosen color" (Diamond Mare).
 fn filter_matches_instant_or_sorcery(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Any => true,
-        TargetFilter::Typed(tf) => tf.type_filters.iter().any(|t| {
-            matches!(
-                t,
-                engine::types::ability::TypeFilter::Instant
-                    | engine::types::ability::TypeFilter::Sorcery
-            )
-        }),
+        TargetFilter::Typed(tf) => {
+            tf.type_filters
+                .iter()
+                .any(|t| matches!(t, TypeFilter::Instant | TypeFilter::Sorcery))
+                || (!names_a_type(filter)
+                    && matches!(
+                        tf.properties.as_slice(),
+                        [FilterProp::IsChosenColor {
+                            chosen_by: ChosenColorBy::SourceLinked
+                        }]
+                    ))
+        }
         TargetFilter::Or { filters } => filters.iter().any(filter_matches_instant_or_sorcery),
-        TargetFilter::And { filters } => filters.iter().all(filter_matches_instant_or_sorcery),
+        TargetFilter::And { filters } => {
+            let mut typed_legs = filters.iter().filter(|leg| names_a_type(leg)).peekable();
+            typed_legs.peek().is_some() && typed_legs.all(filter_matches_instant_or_sorcery)
+        }
+        _ => false,
+    }
+}
+
+/// True if `filter` restricts the card type or subtype of what it matches.
+fn names_a_type(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(tf) => tf
+            .type_filters
+            .iter()
+            .any(|t| !matches!(t, TypeFilter::Card | TypeFilter::Any)),
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+            filters.iter().any(names_a_type)
+        }
+        TargetFilter::Not { filter } => names_a_type(filter),
         _ => false,
     }
 }
@@ -379,7 +410,7 @@ mod tests {
     use super::*;
     use engine::game::DeckEntry;
     use engine::types::ability::{
-        AbilityDefinition, AbilityKind, ControllerRef, DigSource, Effect, QuantityExpr,
+        AbilityDefinition, AbilityKind, ControllerRef, DigSource, Effect, FilterProp, QuantityExpr,
         TargetFilter, TriggerDefinition, TypedFilter,
     };
     use engine::types::card::CardFace;
@@ -580,6 +611,56 @@ mod tests {
         ));
         let f = detect(&[entry(c, 2)]);
         assert_eq!(f.cast_payoff_count, 2);
+    }
+
+    /// CR 601.2i + CR 115.9a: Spinerock Tyrant, Double Stroke and Iterative Analysis
+    /// print a qualifier beside "instant or sorcery"; they still pay off for it.
+    #[test]
+    fn a_cast_payoff_qualifier_without_a_type_is_neutral() {
+        let count = |filters: Vec<TargetFilter>| {
+            let mut c = creature_face("Qualified Payoff Shape");
+            c.triggers.push(cast_payoff_trigger(
+                TriggerMode::SpellCast,
+                Some(TargetFilter::And { filters }),
+            ));
+            detect(&[entry(c, 1)]).cast_payoff_count
+        };
+        let single_target = || {
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::HasSingleTarget]),
+            )
+        };
+        let creature = || TargetFilter::Typed(TypedFilter::creature());
+
+        for qualifier in [single_target(), TargetFilter::HasChosenName] {
+            assert_eq!(count(vec![instant_or_sorcery_filter(), qualifier]), 1);
+        }
+        assert_eq!(count(vec![single_target(), TargetFilter::HasChosenName]), 0);
+        assert_eq!(count(vec![creature(), single_target()]), 0);
+        assert_eq!(count(vec![instant_or_sorcery_filter(), creature()]), 0);
+    }
+
+    /// CR 607.2d + CR 601.2i: Diamond Mare prints "a spell of the chosen color", which an
+    /// instant or sorcery can be. No other property counts without a type.
+    #[test]
+    fn a_chosen_color_cast_payoff_counts_without_a_type() {
+        let count = |filter: TypedFilter, prop: FilterProp| {
+            let mut c = creature_face("Chosen Color Payoff Shape");
+            c.triggers.push(cast_payoff_trigger(
+                TriggerMode::SpellCast,
+                Some(TargetFilter::Typed(filter.properties(vec![prop]))),
+            ));
+            detect(&[entry(c, 1)]).cast_payoff_count
+        };
+
+        let linked = || FilterProp::IsChosenColor {
+            chosen_by: ChosenColorBy::SourceLinked,
+        };
+        for untyped in [TypedFilter::default(), TypedFilter::card()] {
+            assert_eq!(count(untyped.clone(), linked()), 1);
+            assert_eq!(count(untyped, FilterProp::HasSingleTarget), 0);
+        }
+        assert_eq!(count(TypedFilter::creature(), linked()), 0);
     }
 
     #[test]

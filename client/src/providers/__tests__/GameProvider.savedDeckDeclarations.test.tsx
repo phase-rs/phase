@@ -220,7 +220,6 @@ vi.mock("../../services/multiplayerSession", () => ({
   loadWsSession: vi.fn(() => null),
   saveWsSession: vi.fn(),
 }));
-vi.mock("../../pwa/updateMarker", () => ({ consumeRecentAutoUpdateMarker: vi.fn() }));
 vi.mock("../../services/quickDraftPersistence", () => ({
   loadDraftRun: vi.fn(),
   inspectActiveQuickDraftLifecycle: vi.fn(),

@@ -106,17 +106,6 @@ pub(crate) fn parse_leading_control_clause(i: &str) -> OracleResult<'_, ControlC
     preceded(tag(" "), parse_control_clause).parse(i)
 }
 
-/// CR 108.3: the shared possessive-mark axis. `'s` / `’s` singular, bare `'` /
-/// `’` plural (`"owners'"`). LONGEST-FIRST, so the singular mark is never
-/// short-matched by the bare apostrophe arm.
-fn parse_possessive_mark(i: &str) -> OracleResult<'_, ()> {
-    value(
-        (),
-        alt((tag("'s"), tag("\u{2019}s"), tag("'"), tag("\u{2019}"))),
-    )
-    .parse(i)
-}
-
 fn parse_control_clause_possessor(i: &str) -> OracleResult<'_, ControlClausePossessor> {
     alt((
         // NON-MATCH BY NON-BACKTRACKING, NOT BY ABSENT ARM: on "under your
@@ -137,12 +126,12 @@ fn parse_control_clause_possessor(i: &str) -> OracleResult<'_, ControlClausePoss
                 alt((tag("its"), tag("their"), tag("his"), tag("her"))),
                 tag(" owner"),
                 opt(tag("s")),
-                parse_possessive_mark,
+                nom_primitives::parse_possessive_mark,
             ),
         ),
         value(
             ControlClausePossessor::ThatPlayerDemonstrative,
-            (tag("that player"), parse_possessive_mark),
+            (tag("that player"), nom_primitives::parse_possessive_mark),
         ),
         value(ControlClausePossessor::TheirAnaphor, tag("their")),
         // DEFERRED possessor forms, each a one-arm extension once an antecedent
@@ -309,10 +298,13 @@ fn filter_names_third_person_owner(filter: &TargetFilter) -> bool {
 }
 
 /// CR 110.2a: the single binding authority. Turns a parsed possessor plus a
-/// named antecedent into the `EntersUnderSpec` the IR carries.
+/// named antecedent into the `EntersUnderSpec` the IR carries. Only an omitted
+/// control clause uses `instructed_player`.
 ///
 /// | possessor | antecedent | result | CR |
 /// |---|---|---|---|
+/// | absent, instructed player `r` | any | `Override(r)` | 110.2a |
+/// | absent, no instructed player | any | `Default` | per-object owner |
 /// | `You` | any | `Override(You)` | 109.5 |
 /// | `Owner` | any | `Default` | 110.2, encoded as per-object owner |
 /// | `TheirAnaphor` | `MovedObjectOwner` | `Override(ParentTargetOwner)` | 400.1+400.3+404.1+108.3 |
@@ -328,9 +320,10 @@ fn filter_names_third_person_owner(filter: &TargetFilter) -> bool {
 pub(crate) fn bind_control_clause(
     possessor: Option<ControlClausePossessor>,
     antecedent: ControlAnaphorAntecedent,
+    instructed_player: Option<ControllerRef>,
 ) -> EntersUnderSpec {
     let Some(possessor) = possessor else {
-        return EntersUnderSpec::Default;
+        return instructed_player.map_or(EntersUnderSpec::Default, EntersUnderSpec::Override);
     };
     match (possessor, antecedent) {
         // CR 109.5: "you"/"your" names the resolving player as an
@@ -663,53 +656,69 @@ mod tests {
         );
     }
 
-    /// The full seven-row binding table.
+    #[test]
+    fn only_an_absent_control_clause_uses_the_instructed_player() {
+        use ControlAnaphorAntecedent::Unnameable;
+        use ControlClausePossessor::Owner;
+        assert_eq!(
+            bind_control_clause(None, Unnameable, Some(ControllerRef::You)),
+            EntersUnderSpec::Override(ControllerRef::You)
+        );
+        assert_eq!(
+            bind_control_clause(None, Unnameable, None),
+            EntersUnderSpec::Default
+        );
+        assert_eq!(
+            bind_control_clause(Some(Owner), Unnameable, Some(ControllerRef::You)),
+            EntersUnderSpec::Default
+        );
+    }
+
+    /// The seven printed-clause rows of the binding table.
     #[test]
     fn binding_table_is_complete() {
         use ControlAnaphorAntecedent::*;
         use ControlClausePossessor::*;
         assert_eq!(
-            bind_control_clause(None, Unnameable),
-            EntersUnderSpec::Default
-        );
-        assert_eq!(
-            bind_control_clause(Some(You), Unnameable),
+            bind_control_clause(Some(You), Unnameable, None),
             EntersUnderSpec::Override(ControllerRef::You)
         );
         assert_eq!(
-            bind_control_clause(Some(Owner), MovedObjectOwner),
+            bind_control_clause(Some(Owner), MovedObjectOwner, None),
             EntersUnderSpec::Default
         );
         assert_eq!(
-            bind_control_clause(Some(TheirAnaphor), MovedObjectOwner),
+            bind_control_clause(Some(TheirAnaphor), MovedObjectOwner, None),
             EntersUnderSpec::Override(ControllerRef::ParentTargetOwner)
         );
         assert_eq!(
             bind_control_clause(
                 Some(TheirAnaphor),
-                ContextPlayer(ControllerRef::ScopedPlayer)
+                ContextPlayer(ControllerRef::ScopedPlayer),
+                None
             ),
             EntersUnderSpec::Override(ControllerRef::ScopedPlayer)
         );
         assert_eq!(
-            bind_control_clause(Some(TheirAnaphor), Unnameable),
+            bind_control_clause(Some(TheirAnaphor), Unnameable, None),
             EntersUnderSpec::UnboundAnaphor(TheirAnaphor)
         );
         assert_eq!(
             bind_control_clause(
                 Some(ThatPlayerDemonstrative),
-                ContextPlayer(ControllerRef::ChosenPlayer { index: 0 })
+                ContextPlayer(ControllerRef::ChosenPlayer { index: 0 }),
+                None
             ),
             EntersUnderSpec::Override(ControllerRef::ChosenPlayer { index: 0 })
         );
         // CR 108.3 / `parent_target_owner` skips `TargetRef::Player`: a
         // demonstrative PLAYER reference may not bind to the object's owner.
         assert_eq!(
-            bind_control_clause(Some(ThatPlayerDemonstrative), MovedObjectOwner),
+            bind_control_clause(Some(ThatPlayerDemonstrative), MovedObjectOwner, None),
             EntersUnderSpec::UnboundAnaphor(ThatPlayerDemonstrative)
         );
         assert_eq!(
-            bind_control_clause(Some(ThatPlayerDemonstrative), Unnameable),
+            bind_control_clause(Some(ThatPlayerDemonstrative), Unnameable, None),
             EntersUnderSpec::UnboundAnaphor(ThatPlayerDemonstrative)
         );
     }

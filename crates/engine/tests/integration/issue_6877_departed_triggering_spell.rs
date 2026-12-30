@@ -756,7 +756,7 @@ fn older_storm_trigger_copies_its_own_cast_not_a_later_recast() {
     );
 }
 
-/// CR 712.8a: a spell cast as a modal back face, then departed (bounced by an
+/// CR 712.6a: a spell cast as a modal back face, then departed (bounced by an
 /// earlier trigger) — the copy must be of the back face, not the front.
 #[test]
 fn copy_of_bounced_modal_back_face_spell_is_the_back_face() {
@@ -1322,22 +1322,12 @@ fn departed_paid_cast_record_redacts_cleanup_authority_for_every_viewer() {
             &format!("{viewer:?}'s filter_state_for_viewer departed record"),
         );
 
-        // Direct client serializer: same boundary, through the wire shape,
-        // decoded back into typed fields.
         let wire = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(viewer)))
             .expect("direct client wire serializes");
-        let wire_state: GameState = serde_json::from_value(wire["state"].clone())
-            .expect("direct client wire state must deserialize");
-        let wire_departed = wire_state
-            .departed_stack_spells
-            .get(&bolt)
-            .and_then(|incarnations| incarnations.values().next())
-            .expect("direct client wire must retain the departed record itself");
-        let wire_cleanup = resolution_cleanup(&wire_departed.object)
-            .expect("direct client wire must retain the temporary permission");
-        assert_no_cleanup_authority(
-            wire_cleanup,
-            &format!("{viewer:?}'s direct client wire departed record"),
+        assert!(wire["state"].get("objects").is_some());
+        assert!(
+            wire["state"].get("departed_stack_spells").is_none(),
+            "{viewer:?}'s direct client wire omits departed stack spells"
         );
     }
 }

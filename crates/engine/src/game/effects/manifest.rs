@@ -443,6 +443,7 @@ mod tests {
         );
 
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(damaged_player),
             amount: 5,
@@ -528,6 +529,7 @@ mod tests {
             Zone::Battlefield,
         );
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(library_owner),
             amount: 4,

@@ -184,7 +184,7 @@ fn damage_with_injected_assist() {
     assert_eq!(p.cost, price("{R}"));
     assert!(p.additional_cost_queue.is_empty());
     // Synthetic projection fixture. Yume, Chronicler of Valor is the nearest printed
-    // grant, but the current card data applies Assist to Yume itself.
+    // grant, but the parser doesn't read Yume's grant yet.
     // CR 702.132a: with Assist injected here, only the kicked total has generic mana
     // a helper can pay.
     check_fork(
@@ -362,7 +362,8 @@ fn damage_route_evidence() {
                 filter: TargetFilter::Any,
                 instance: None,
                 payment_start: None,
-                origin: Origin::Other
+                origin: Origin::Other,
+                completed_action: None,
             })
     );
     veto!(p, p.unpaid_replicate_energy = 1);

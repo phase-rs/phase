@@ -9,11 +9,13 @@
 //! this file, so the nom mandate binds it. Nothing here may name
 //! `crate::parser` (`tests/integration/layer_boundary_census.rs`, clause 3).
 
+use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::LazyLock;
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_till, take_while_m_n};
-use nom::character::complete::{digit1, space0, space1};
+use nom::character::complete::{alphanumeric1, digit1, space0, space1};
 use nom::combinator::{
     all_consuming, cut, map, map_opt, map_res, not, opt, peek, recognize, value,
 };
@@ -310,7 +312,7 @@ pub fn parse_companion_creature_restriction(input: &str) -> OracleResult<'_, Vec
 
 /// MTGJSON CardTypes-derived subtype vocabulary, merged at load with canonical
 /// noncreature tables from `card_type.rs`.
-static ORACLE_SUBTYPES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+static ORACLE_SUBTYPES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let subtypes: Vec<String> =
         serde_json::from_str(include_str!("../../data/oracle-subtypes.json"))
             .expect("oracle-subtypes.json well-formed");
@@ -377,29 +379,55 @@ pub fn parse_subtype(text: &str) -> Option<(String, usize)> {
     parse_subtype_borrowed(text).map(|(name, consumed)| (name.to_owned(), consumed))
 }
 
+/// The subtype spellings that start with one letter, in match-priority order.
+#[derive(Default)]
+struct SubtypeBucket {
+    /// `(plural, singular)` rows of [`SUBTYPE_PLURALS`]. They take priority over
+    /// the regular forms.
+    irregular_plurals: Vec<(&'static str, &'static str)>,
+    /// [`fixed_noncreature_subtypes`], then [`creature_subtypes`].
+    subtypes: Vec<&'static str>,
+}
+
+/// Subtype vocabulary grouped by lowercase first letter. Every spelling that
+/// [`parse_subtype_entry_borrowed`] accepts for a subtype keeps the subtype's
+/// first letter, so only one bucket can match a given text.
+static SUBTYPES_BY_INITIAL: LazyLock<HashMap<u8, SubtypeBucket>> = LazyLock::new(|| {
+    let mut buckets: HashMap<u8, SubtypeBucket> = HashMap::new();
+    let initial = |spelling: &str| spelling.as_bytes()[0].to_ascii_lowercase();
+
+    for &(plural, singular) in SUBTYPE_PLURALS {
+        buckets
+            .entry(initial(plural))
+            .or_default()
+            .irregular_plurals
+            .push((plural, singular));
+    }
+    for subtype in fixed_noncreature_subtypes().chain(creature_subtypes()) {
+        buckets
+            .entry(initial(subtype))
+            .or_default()
+            .subtypes
+            .push(subtype);
+    }
+    buckets
+});
+
 /// [`parse_subtype`] without copying the canonical name from the vocabulary.
 pub fn parse_subtype_borrowed(text: &str) -> Option<(&'static str, usize)> {
-    // Check irregular plurals first (they take priority over regular matching)
-    for &(plural, singular) in SUBTYPE_PLURALS {
-        if starts_with_word_ci(text, plural) {
-            return Some((singular, plural.len()));
-        }
-    }
+    let bucket = SUBTYPES_BY_INITIAL.get(&text.as_bytes().first()?.to_ascii_lowercase())?;
 
-    for subtype in fixed_noncreature_subtypes() {
-        if let Some(parsed) = parse_subtype_entry_borrowed(text, subtype) {
-            return Some(parsed);
-        }
-    }
-
-    // Check each subtype (singular and regular plural)
-    for subtype in oracle_subtypes() {
-        if let Some(parsed) = parse_subtype_entry_borrowed(text, subtype) {
-            return Some(parsed);
-        }
-    }
-
-    None
+    bucket
+        .irregular_plurals
+        .iter()
+        .find(|(plural, _)| starts_with_word_ci(text, plural))
+        .map(|&(plural, singular)| (singular, plural.len()))
+        .or_else(|| {
+            bucket
+                .subtypes
+                .iter()
+                .find_map(|subtype| parse_subtype_entry_borrowed(text, subtype))
+        })
 }
 
 pub fn parse_subtype_entry(text: &str, subtype: &str) -> Option<(String, usize)> {
@@ -435,7 +463,9 @@ fn parse_subtype_entry_borrowed<'a>(text: &str, subtype: &'a str) -> Option<(&'a
         if text.len() >= es_plural_len
             && text.is_char_boundary(subtype.len())
             && text[..subtype.len()].eq_ignore_ascii_case(subtype)
-            && text[subtype.len()..es_plural_len].eq_ignore_ascii_case("es")
+            && text
+                .get(subtype.len()..es_plural_len)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case("es"))
         {
             let after = &text[es_plural_len..];
             if after.is_empty() || after.starts_with(|c: char| !c.is_alphanumeric()) {
@@ -456,7 +486,9 @@ fn parse_subtype_entry_borrowed<'a>(text: &str, subtype: &'a str) -> Option<(&'a
         if text.len() >= ies_plural_len
             && text.is_char_boundary(stem_len)
             && text[..stem_len].eq_ignore_ascii_case(&subtype[..stem_len])
-            && text[stem_len..ies_plural_len].eq_ignore_ascii_case("ies")
+            && text
+                .get(stem_len..ies_plural_len)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case("ies"))
         {
             let after = &text[ies_plural_len..];
             if after.is_empty() || after.starts_with(|c: char| !c.is_alphanumeric()) {
@@ -801,7 +833,7 @@ pub fn parse_property_filter(input: &str) -> OracleResult<'_, FilterProp> {
         value(FilterProp::Token, tag("token")),
         value(FilterProp::NonToken, tag("nontoken")),
         value(FilterProp::FaceDown, tag("face down")),
-        // CR 701.27g: "transformed permanent"/"transformed creature" selector.
+        // CR 701.27h: "transformed permanent"/"transformed creature" selector.
         value(FilterProp::Transformed, tag("transformed")),
         value(
             FilterProp::BlockStatus {
@@ -1143,7 +1175,7 @@ pub fn parse_combat_status_prefix(text: &str) -> Option<(FilterProp, usize)> {
                 | FilterProp::IsSaddled
                 | FilterProp::ProtectorMatches { .. }
                 | FilterProp::FaceDown
-                // CR 701.27g: "transformed" is a battlefield designation that appears
+                // CR 701.27h: "transformed" is a battlefield designation that appears
                 // as an adjective prefix in type phrases ("transformed permanent",
                 // Mutagen Connoisseur).
                 | FilterProp::Transformed
@@ -1269,64 +1301,31 @@ pub fn parse_leading_keyword_match(text: &str) -> Option<(KeywordMatch, usize)> 
 
     for end in candidate_ends.into_iter().rev() {
         let candidate = trimmed[..end].trim();
-        if let Some(keyword) = parse_keyword_match(candidate) {
-            return Some((keyword, leading_ws + end));
+        match parse_keyword_match(candidate) {
+            // CR 702.1d: a keyword named with its parameter is not the class.
+            Some(KeywordMatch::Kind(_)) if parse_keyword_parameter(&trimmed[end..]).is_ok() => {}
+            Some(keyword) => return Some((keyword, leading_ws + end)),
+            None => {}
         }
     }
 
     None
 }
 
+/// CR 702.1d: a keyword directly followed by its parameter ("crew 3", "equip
+/// {2}") names one exact ability, not every ability with that keyword.
+fn parse_keyword_parameter(input: &str) -> OracleResult<'_, &str> {
+    preceded(
+        space1,
+        alt((digit1, tag("{"), recognize((tag("x"), not(alphanumeric1))))),
+    )
+    .parse(input)
+}
+
 fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
-    if let Ok((rest, kind)) = value(
-        KeywordKind::Disturb,
-        tag::<_, _, OracleError<'_>>("disturb"),
-    )
-    .parse(text)
-    {
-        if rest.is_empty() {
-            return Some(KeywordMatch::Kind(kind));
-        }
-    }
-
-    if let Ok((rest, kind)) = value(
-        KeywordKind::Augment,
-        tag::<_, _, OracleError<'_>>("augment"),
-    )
-    .parse(text)
-    {
-        if rest.is_empty() {
-            return Some(KeywordMatch::Kind(kind));
-        }
-    }
-
-    // CR 702.140: Mutate is a parameterized keyword (`Mutate(ManaCost)`), so the
-    // `Keyword::from_str` fallback below would yield `Concrete(Keyword::Mutate(cost))`
-    // and force an exact-cost match. Text like "creature card with mutate" refers to the
-    // keyword class regardless of cost, so map it to the discriminant-level `Kind`.
-    if let Ok((rest, kind)) =
-        value(KeywordKind::Mutate, tag::<_, _, OracleError<'_>>("mutate")).parse(text)
-    {
-        if rest.is_empty() {
-            return Some(KeywordMatch::Kind(kind));
-        }
-    }
-
-    // CR 702.168: Disguise is a parameterized keyword (`Disguise(ManaCost)`), so
-    // the `Keyword::from_str` fallback would yield a concrete `Keyword::Disguise(cost)`
-    // and force an exact-cost match. "creatures you control with disguise" names
-    // the keyword class regardless of cost, so map it to the discriminant `Kind`.
-    if let Ok((rest, kind)) = value(
-        KeywordKind::Disguise,
-        tag::<_, _, OracleError<'_>>("disguise"),
-    )
-    .parse(text)
-    {
-        if rest.is_empty() {
-            return Some(KeywordMatch::Kind(kind));
-        }
-    }
-
+    // Keywords the `Keyword::bare_parameterized_kind` rule below cannot reach.
+    // Augment and hexproof parse to a concrete unit keyword, and awaken's empty
+    // parameter does not parse.
     // CR 702.11d + CR 702.11e: a "hexproof from [quality]" ability is a
     // hexproof ability, so effects looking for a card with hexproof (Mwonvuli
     // Beast Tracker) or allowing a creature with hexproof to be targeted as
@@ -1334,50 +1333,16 @@ fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
     // `Hexproof` and `HexproofFrom(_)`. Route unqualified `"hexproof"` to
     // `KeywordKind::Hexproof`, leaving concrete `WithKeyword` branches (such as
     // Kathril's bare hexproof counter) concrete.
-    if let Ok((rest, kind)) = value(
-        KeywordKind::Hexproof,
-        tag::<_, _, OracleError<'_>>("hexproof"),
-    )
+    if let Ok((_, kind)) = all_consuming(alt((
+        value(
+            KeywordKind::Augment,
+            tag::<_, _, OracleError<'_>>("augment"),
+        ),
+        value(KeywordKind::Hexproof, tag("hexproof")),
+        value(KeywordKind::Awaken, tag("awaken")),
+    )))
     .parse(text)
     {
-        if rest.is_empty() {
-            return Some(KeywordMatch::Kind(kind));
-        }
-    }
-
-    // CR 702.113: "card with awaken" (and the other parameterized graveyard/cast
-    // keywords) is a keyword-presence meta-reference that must match by
-    // discriminant, not exact payload — a `WithKeyword(Awaken { count, cost })`
-    // would never match a real instance. Route to `KeywordMatch::Kind`.
-    if matches!(
-        text,
-        "flashback"
-            | "cycling"
-            | "escape"
-            | "embalm"
-            | "eternalize"
-            | "harmonize"
-            | "unearth"
-            | "awaken"
-            | "foretell"
-            | "miracle"
-    ) {
-        let kind = match text {
-            "flashback" => KeywordKind::Flashback,
-            "cycling" => KeywordKind::Cycling,
-            "escape" => KeywordKind::Escape,
-            "embalm" => KeywordKind::Embalm,
-            "eternalize" => KeywordKind::Eternalize,
-            "harmonize" => KeywordKind::Harmonize,
-            "unearth" => KeywordKind::Unearth,
-            "awaken" => KeywordKind::Awaken, // allow-noncombinator: normalized keyword-token -> KeywordKind lookup (finite set, gated by matches! above; mirrors flashback/cycling arms), not Oracle-text dispatch
-            // CR 702.143 / CR 702.94: "card in your hand without foretell" and the
-            // miracle analogue are keyword-presence meta-references — match by
-            // discriminant so a granted (cost-bearing) instance still matches.
-            "foretell" => KeywordKind::Foretell, // allow-noncombinator: normalized keyword-token -> KeywordKind lookup (finite set, gated by matches! above), not Oracle-text dispatch
-            "miracle" => KeywordKind::Miracle, // allow-noncombinator: normalized keyword-token -> KeywordKind lookup (finite set, gated by matches! above; mirrors flashback/cycling arms), not Oracle-text dispatch
-            _ => unreachable!(),
-        };
         return Some(KeywordMatch::Kind(kind));
     }
 
@@ -1388,7 +1353,9 @@ fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
             "plainswalk" | "islandwalk" | "swampwalk" | "mountainwalk" | "forestwalk"
         )
     {
-        return None;
+        // CR 702.1d: "with modular" means "with a modular ability", whatever its
+        // parameter, so a bare parameterized keyword matches by kind.
+        return Keyword::bare_parameterized_kind(text).map(KeywordMatch::Kind);
     }
 
     Some(KeywordMatch::Concrete(keyword))
@@ -1565,6 +1532,12 @@ pub(crate) fn parse_enchant_player_base(input: &str) -> OracleResult<'_, TargetF
 
 // --- from parser/oracle_keyword.rs ---
 
+/// Parse the dash between a keyword's count and its cost ("Awaken 3—{5}{W}"),
+/// typed as an em dash or in ASCII, with any spaces around it.
+pub fn parse_dash_separator(input: &str) -> OracleResult<'_, ()> {
+    value((), (space0, alt((tag("—"), tag("--"), tag("-"))), space0)).parse(input)
+}
+
 /// CR 702.167b: Build the typed materials filter for a Craft ability. A bare
 /// type/subtype in the materials clause matches *either* a permanent on the
 /// battlefield you control *or* a card in your graveyard you own (an exception
@@ -1627,6 +1600,72 @@ pub fn craft_materials_default() -> TargetFilter {
 mod tests {
     use super::*;
 
+    /// CR 205.3: grouping the vocabulary by first letter must not change which
+    /// entry wins, so every spelling resolves as a scan of the whole vocabulary
+    /// in priority order does.
+    #[test]
+    fn subtype_lookup_matches_a_whole_vocabulary_scan() {
+        let scan = |text: &str| {
+            SUBTYPE_PLURALS
+                .iter()
+                .find(|(plural, _)| starts_with_word_ci(text, plural))
+                .map(|&(plural, singular)| (singular, plural.len()))
+                .or_else(|| {
+                    fixed_noncreature_subtypes()
+                        .chain(oracle_subtypes().iter().map(String::as_str))
+                        .find_map(|subtype| parse_subtype_entry_borrowed(text, subtype))
+                })
+        };
+
+        let singulars = oracle_subtypes().iter().map(String::as_str);
+        let plurals = SUBTYPE_PLURALS.iter().map(|&(plural, _)| plural);
+        for word in singulars.chain(plurals) {
+            let stem = &word[..word.len() - 1];
+            for spelling in [
+                word.to_owned(),
+                format!("{word}s"),
+                format!("{word}es"),
+                format!("{stem}ies"),
+            ] {
+                for text in [
+                    spelling.clone(),
+                    spelling.to_lowercase(),
+                    spelling.to_uppercase(),
+                    format!("{spelling} creature"),
+                    format!("{spelling}\u{2014}"),
+                    format!("{spelling}x"),
+                    format!("{spelling}\u{e9}"),
+                    format!("{stem}\u{2014}"),
+                ] {
+                    assert_eq!(parse_subtype_borrowed(&text), scan(&text), "{text}");
+                }
+            }
+        }
+
+        let unmatched = [
+            "",
+            " elf",
+            "\u{2014}elf",
+            "\u{c9}lf",
+            "7 elves",
+            // The "-ies" and "-es" suffix windows end inside a character.
+            "All \u{2014} x",
+            "Fox\u{30a2}",
+        ];
+        for text in unmatched {
+            assert_eq!(parse_subtype_borrowed(text), None, "{text}");
+        }
+        for (text, expected) in [
+            ("Elves", ("Elf", 5)),
+            ("Elves you", ("Elf", 5)),
+            ("Urza's Mine", ("Urza's", 6)),
+            ("Heroes", ("Hero", 6)),
+            ("Mercenaries", ("Mercenary", 11)),
+        ] {
+            assert_eq!(parse_subtype_borrowed(text), Some(expected), "{text}");
+        }
+    }
+
     #[test]
     fn enchant_modified_creature_type_leg() {
         let (rest, filter) = parse_enchant_qualified_type_leg("modified creature").unwrap();
@@ -1640,13 +1679,117 @@ mod tests {
     /// CR 702.113: "card with awaken" is a parameterized-keyword presence
     /// meta-reference and must map to `KeywordMatch::Kind(Awaken)` (matched by
     /// discriminant), not an exact-payload `WithKeyword` that never matches a
-    /// real `Awaken { count, cost }`. Mirrors the flashback/cycling/escape arms.
+    /// real `Awaken { count, cost }`.
     #[test]
     fn parse_keyword_match_awaken_is_kind() {
         assert!(matches!(
             parse_keyword_match("awaken"),
             Some(KeywordMatch::Kind(KeywordKind::Awaken))
         ));
+    }
+
+    /// CR 702.1d: the engine kinds emitted for bare keyword names. The cycling row
+    /// keeps the existing single-kind mapping, which leaves out typecycling
+    /// (CR 702.29e).
+    #[test]
+    fn bare_parameterized_keywords_match_by_kind() {
+        for (name, expected) in [
+            ("modular", KeywordKind::Modular),
+            ("fading", KeywordKind::Fading),
+            ("freerunning", KeywordKind::Freerunning),
+            ("warp", KeywordKind::Warp),
+            ("blitz", KeywordKind::Blitz),
+            ("companion", KeywordKind::Companion),
+            ("disturb", KeywordKind::Disturb),
+            ("mutate", KeywordKind::Mutate),
+            ("disguise", KeywordKind::Disguise),
+            ("flashback", KeywordKind::Flashback),
+            ("cycling", KeywordKind::Cycling),
+            ("escape", KeywordKind::Escape),
+            ("embalm", KeywordKind::Embalm),
+            ("eternalize", KeywordKind::Eternalize),
+            ("harmonize", KeywordKind::Harmonize),
+            ("unearth", KeywordKind::Unearth),
+            ("foretell", KeywordKind::Foretell),
+            ("miracle", KeywordKind::Miracle),
+            ("awaken", KeywordKind::Awaken),
+            ("augment", KeywordKind::Augment),
+            ("hexproof", KeywordKind::Hexproof),
+        ] {
+            match parse_keyword_match(name) {
+                Some(KeywordMatch::Kind(kind)) => assert_eq!(kind, expected, "{name}"),
+                Some(KeywordMatch::Concrete(keyword)) => {
+                    panic!("{name}: expected a kind, got {keyword:?}")
+                }
+                None => panic!("{name}: expected a kind, got no match"),
+            }
+        }
+    }
+
+    /// A keyword whose kind is shared with other abilities, or that has a variant
+    /// with a kind of its own (CR 702.37b megamorph, CR 702.49d commander
+    /// ninjutsu), has no exact kind-level test, and enchant needs its parameter,
+    /// so none of them matches by kind.
+    #[test]
+    fn keywords_without_an_exact_kind_do_not_match_by_kind() {
+        assert!(matches!(
+            parse_keyword_match("toxic"),
+            Some(KeywordMatch::Concrete(Keyword::Toxic(_)))
+        ));
+        for name in [
+            "level up",
+            "emerge",
+            "protection",
+            "morph",
+            "ninjutsu",
+            "enchant",
+            "enchant creature",
+        ] {
+            assert!(parse_keyword_match(name).is_none(), "{name}");
+        }
+    }
+
+    /// CR 702.1d: "crew 3" names one exact ability; "modular" names all of them.
+    ///
+    /// The printed anchors are Imposter Mech ("it's a Vehicle artifact with crew 3"),
+    /// The Girl in the Fireplace ("with vanishing 3"), Arcbound Overseer ("with
+    /// modular.") and Mudslide ("tapped creatures without flying they control"). No
+    /// printed card has "vanishing x", "modular attacks" or "without flying and
+    /// crew 2" after "with" or "without"; they are synthetic checks of where the
+    /// match stops.
+    #[test]
+    fn parameter_guard_keeps_exact_forms_unmatched() {
+        for text in [
+            "crew 3",
+            "equip {2}",
+            "equip {x}",
+            "vanishing 3",
+            "vanishing x",
+            "modular 1",
+            "cycling {2}",
+            "ward {2}",
+        ] {
+            assert!(parse_leading_keyword_match(text).is_none(), "{text}");
+        }
+        for text in ["modular", "modular attacks"] {
+            assert!(
+                matches!(
+                    parse_leading_keyword_match(text),
+                    Some((KeywordMatch::Kind(KeywordKind::Modular), consumed))
+                        if consumed == "modular".len()
+                ),
+                "{text}"
+            );
+        }
+        let (properties, consumed) =
+            parse_without_keyword_suffix("without flying and crew 2").unwrap();
+        assert_eq!(
+            properties,
+            vec![FilterProp::WithoutKeyword {
+                value: Keyword::Flying
+            }]
+        );
+        assert_eq!(consumed, "without flying".len());
     }
 
     /// CR 702.29e: A typecycling "[type]" spelled with card-type words, optionally

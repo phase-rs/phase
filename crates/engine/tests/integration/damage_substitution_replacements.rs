@@ -1764,6 +1764,16 @@ fn a_two_headed_giant_team_that_wins_and_loses_in_one_batch_loses() {
             (P1, BTreeSet::from([LossReason::EffectStatedLoss])),
         ]
     );
+    // Only P1's own Lich said so: P0 left with the team.
+    let views = engine::game::derived_views::derive_views(runner.state(), None);
+    let record = views.game_record.expect("the team's departure is recorded");
+    let left: Vec<_> = record
+        .departures
+        .iter()
+        .flat_map(|departure| &departure.players)
+        .map(|departed| (departed.player, departed.with_teammate))
+        .collect();
+    assert_eq!(left, [(P0, true), (P1, false)]);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::GameOver { winner: Some(_) }

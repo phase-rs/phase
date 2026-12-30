@@ -552,8 +552,8 @@ describe("PlayerHud", () => {
       expect(dispatch).not.toHaveBeenCalled();
     });
 
-    // V12 — CR 723.1 turn control (a player controls another player for that
-    // player's whole turn), and CR 723.3: only control of the player changes —
+    // V12 — CR 724.1 turn control (a player controls another player for that
+    // player's whole turn), and CR 724.3: only control of the player changes —
     // a controlled player is still the active player. So
     // `useCanActForWaitingState` resolves the REAL
     // seat (`usePlayerId`), the membership test resolves the RENDERED seat
@@ -561,7 +561,7 @@ describe("PlayerHud", () => {
     // two different players. Both rows assert the rendered seat so a future
     // change to `usePerspectivePlayerId` cannot make them pass for the wrong
     // reason.
-    describe("under a turn-control effect (CR 723.1 / CR 723.3)", () => {
+    describe("under a turn-control effect (CR 724.1 / CR 724.3)", () => {
       const turnControlState = () =>
         buildGameState({ turn_decision_controller: 0, active_player: 1 });
 
@@ -589,6 +589,67 @@ describe("PlayerHud", () => {
         fireEvent.click(document.querySelector("[data-hud-target]")!);
         expect(dispatch).not.toHaveBeenCalled();
       });
+    });
+  });
+
+  describe("own-seat name label", () => {
+    useStackedPlate();
+
+    afterEach(() => {
+      useMultiplayerStore.setState({ playerNames: new Map() });
+      useGameStore.setState({ gameMode: null });
+    });
+
+    it("names seat 0 to a watcher instead of calling it You", () => {
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      useGameStore.setState({
+        gameMode: "spectate",
+        gameState: buildGameState({ players: buildPlayers([0, 1]) }),
+      });
+      render(<PlayerHud />);
+
+      expect(screen.getByText("Ada")).toBeInTheDocument();
+      expect(screen.queryByText("You")).not.toBeInTheDocument();
+    });
+
+    it("falls back to the seat name for a watcher when the seat has no lobby name", () => {
+      useGameStore.setState({
+        gameMode: "spectate",
+        gameState: buildGameState({ players: buildPlayers([0, 1]) }),
+      });
+      render(<PlayerHud />);
+
+      expect(screen.getByText("Seat 1")).toBeInTheDocument();
+      expect(screen.queryByText("You")).not.toBeInTheDocument();
+    });
+
+    it("still titles the viewer's own plate You", () => {
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      useGameStore.setState({
+        gameMode: "ai",
+        gameState: buildGameState({ players: buildPlayers([0, 1]) }),
+      });
+      render(<PlayerHud />);
+
+      expect(screen.getByText("You")).toBeInTheDocument();
+      expect(screen.queryByText("Ada")).not.toBeInTheDocument();
+    });
+
+    it("keeps the piloted seat's plate You when the viewer controls another turn", () => {
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      useGameStore.setState({
+        gameMode: "ai",
+        gameState: buildGameState({
+          turn_decision_controller: 0,
+          active_player: 1,
+          players: buildPlayers([0, 1]),
+        }),
+      });
+      render(<PlayerHud />);
+
+      expect(document.querySelector("[data-player-hud]")).toHaveAttribute("data-player-hud", "1");
+      expect(screen.getByText("You")).toBeInTheDocument();
+      expect(screen.queryByText("Grace")).not.toBeInTheDocument();
     });
   });
 });

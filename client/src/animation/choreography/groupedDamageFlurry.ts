@@ -5,6 +5,7 @@ import {
 } from "../types.ts";
 import type { Choreography, Point } from "../presenters/types.ts";
 import { lifePopShows } from "../lifePop.ts";
+import { showPreventionShield } from "./preventionShield.ts";
 
 export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
   const { event } = effect;
@@ -13,37 +14,45 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
 
   const { player_id, source_ids, total_damage, hit_count } = event.data;
   const to = classic.damageTargetPosition({ Player: player_id }, false) ?? classic.playerHudPosition(player_id);
-  const fromPoints = source_ids
-    .slice(0, DAMAGE_FLURRY_SOURCE_SAMPLE_LIMIT)
-    .map((sourceId) => classic.objectPosition(sourceId))
-    .filter((position): position is Point => position != null);
-  const origins = fromPoints.length > 0 ? fromPoints : [to];
+  const still = context.reduceMotion === true;
   const impactDelay = GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS * pace;
   // The card layer draws its own burst; Classic's is drawn as the hit lands.
   let drawnByLayer = false;
 
+  const hurts = total_damage > 0;
   const land = landings.registerHit(effect, () => {
+    showPreventionShield(context, { Player: player_id }, effect);
+    if (!hurts) return;
     audioManager.playSfx("DamageDealt");
     if (!lifePopShows(stepEffects, player_id)) classic.spawnFloat(to, -total_damage, "#ef4444");
 
     if (vfxQuality !== "minimal") {
-      if (!drawnByLayer) classic.particles.playerDamage(to.x, to.y, total_damage);
+      if (!still && !drawnByLayer) classic.particles.playerDamage(to.x, to.y, total_damage);
       classic.showVignette(total_damage);
       classic.scheduleStepTimeout(() => classic.clearVignette(), 500 * pace);
     }
 
-    if (vfxQuality === "full") {
+    if (!still && vfxQuality === "full") {
       const intensity = total_damage >= 20 ? "heavy" : total_damage >= 10 ? "medium" : "light";
       classic.screenShake(intensity);
     }
   });
   const landOnTimer = () => classic.scheduleStepTimeout(land, impactDelay);
 
-  if (vfxQuality === "minimal") {
+  if (still || vfxQuality === "minimal") {
     landOnTimer();
     return;
   }
+  const fromPoints = source_ids
+    .slice(0, DAMAGE_FLURRY_SOURCE_SAMPLE_LIMIT)
+    .map((sourceId) => classic.objectPosition(sourceId))
+    .filter((position): position is Point => position != null);
+  const origins = fromPoints.length > 0 ? fromPoints : [to];
   classic.particles.damageFlurry(origins, to, hit_count, total_damage, impactDelay);
+  if (!hurts) {
+    landOnTimer();
+    return;
+  }
   // Whichever draws the impact reports it: the layer on its own frame, else
   // the timer the Classic cue runs on.
   drawnByLayer = true;

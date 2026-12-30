@@ -80,7 +80,7 @@ const KEYWORD_REMINDER_TEXT: Partial<Record<string, string>> = {
   "Banding":       "Creatures with banding can form a band when attacking or blocking; you assign damage for the band.",
   "Affinity":      "This spell costs {1} less to cast for each relevant permanent you control.",
   "Tribute":       "As this enters the battlefield, an opponent may put +1/+1 counters on it; if they don't, you get a triggered effect.",
-  "Devour":        "As this enters the battlefield, you may sacrifice any number of creatures. It enters with +1/+1 counters equal to their total power.",
+  "Devour":        "As this enters, you may sacrifice any number of permanents with the stated quality (creatures if no quality is stated). It enters with the stated number of +1/+1 counters for each one sacrificed this way.",
   "Amplify":       "As this enters, reveal creature cards in hand to put +1/+1 counters on it.",
   "Soulshift":     "When this dies, return target Spirit card with lesser mana value from your graveyard to your hand.",
   "Prowl":         "If a creature of the relevant type dealt combat damage this turn, you may cast this for its prowl cost.",
@@ -574,6 +574,7 @@ function formatProtection(val: unknown): string {
   if (typeof val === "string") {
     if (val === "Multicolored") return "from multicolored";
     if (val === "ChosenColor") return "from chosen color";
+    if (val === "ChosenPlayer") return "from chosen player";
     if (val === "RingBearers") return "from Ring-bearers";
     return `from ${val.toLowerCase()}`;
   }

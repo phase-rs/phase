@@ -39,9 +39,11 @@ pub(super) fn maybe_offer_after_cast_triggers(
     if !matches!(outgoing, WaitingFor::Priority { .. }) {
         return outgoing;
     }
+    // CR 733.2a + CR 733.2b: a shortcut proposal is no game choice, so a probe's replay never meets one.
     if state.format_config.topology().has_shared_team_turns()
         || state.precast_shortcut_runtime.materializing
         || state.precast_shortcut_runtime.offer.is_some()
+        || super::engine::in_simulation_probe()
     {
         return outgoing;
     }
@@ -95,7 +97,7 @@ pub(super) fn maybe_offer_after_cast_triggers(
 /// epoch/breakpoint ids; route validation and replay data are read solely from
 /// the private sidecar.
 ///
-/// CR 723.5: submitter authorization is settled at the action boundary before
+/// CR 724.5: submitter authorization is settled at the action boundary before
 /// this runs, so the response dispatches on the open prompt and the live offer
 /// alone.
 pub(super) fn handle(
@@ -157,8 +159,8 @@ pub(super) fn handle(
                     "Pre-cast shortcut breakpoint is not issued to this responder".to_string(),
                 ));
             };
-            // CR 732.2b: a responder may shorten only where they will make a different game
-            // choice. Refusing keeps their answer open, because CR 732.2c would otherwise strand
+            // CR 733.2b: a responder may shorten only where they will make a different game
+            // choice. Refusing keeps their answer open, because CR 733.2c would otherwise strand
             // them at a priority they may not pass (`blocks_pass`); `engine::respond_step` does the
             // same for a loop. Read the untouched rollback position so a refused
             // answer keeps the verdict, even when this submission computed it first.
@@ -170,7 +172,7 @@ pub(super) fn handle(
                 )));
             }
             let mut updated = offer;
-            // CR 732.2c: a later responder still gets to answer, but cannot
+            // CR 733.2c: a later responder still gets to answer, but cannot
             // replace an earlier actual pass boundary. Prefix order is APNAP
             // order, so the smallest generated prefix wins (and equal prefixes
             // retain the first response deterministically).
@@ -625,7 +627,7 @@ fn route_scratch(state: &GameState, caster: PlayerId, spell_id: ObjectId) -> Gam
     work
 }
 
-/// CR 732.2c: the state a shortened route commits: the prefix replayed through the normal reducer,
+/// CR 733.2c: the state a shortened route commits: the prefix replayed through the normal reducer,
 /// stopped at the breakpoint owner's priority, with the owner's divergence latch armed.
 ///
 /// `materialize` commits this state and `names_a_different_choice` probes it, so both build the
@@ -795,9 +797,9 @@ pub(crate) fn admitted_shorten_breakpoints(
         .collect()
 }
 
-/// CR 732.2b: a responder shortens by "naming a place where they will make a game choice that's
+/// CR 733.2b: a responder shortens by "naming a place where they will make a game choice that's
 /// different than what's been proposed"; the proposal has each responder pass (CR 117.3d). The
-/// breakpoint owner's seat is probed (the semantic owner, never the CR 723.5 submitter) on the
+/// breakpoint owner's seat is probed (the semantic owner, never the CR 724.5 submitter) on the
 /// boundary built by `shortened_boundary`.
 ///
 /// `materialize` and this probe both build the boundary with `shortened_boundary`, so the probe
@@ -806,11 +808,11 @@ pub(crate) fn admitted_shorten_breakpoints(
 /// evaluates that responder's own named place, which `materialize` does not commit. The probe also
 /// holds `SimulationProbeGuard` and the real replay does not.
 ///
-/// CR 732.1 defines a game choice as taking an action or passing priority, and CR 117.1d /
+/// CR 733.1 defines a game choice as taking an action or passing priority, and CR 117.1d /
 /// CR 605.3a let a player activate a mana ability whenever they have priority, so a mana tap is a
 /// different game choice than the proposed pass. The gate reads `has_different_game_choice`, which
 /// counts it, and counts a hand- or graveyard-zone mana ability (Elvish Spirit Guide) too; the
-/// responder may then take it, and `note_meaningful_action` discharges CR 732.2c's requirement. The
+/// responder may then take it, and `note_meaningful_action` discharges CR 733.2c's requirement. The
 /// loop family keeps the narrower `has_different_priority_choice` reading.
 /// This is the one computation behind `admits_shorten`, which the reducer's Shorten arm and
 /// `admitted_shorten_breakpoints` share and which remembers its verdict per revision.

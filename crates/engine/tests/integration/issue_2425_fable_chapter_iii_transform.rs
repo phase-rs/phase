@@ -4,8 +4,8 @@
 //! under your control." The reported bug: the Saga returns as its front face
 //! with a lore counter instead of entering as Reflection of Kiki-Jiki.
 //!
-//! CR 712.14a: A double-faced card put onto the battlefield transformed enters
-//! with its back face up. CR 714.3a lore-counter ETB replacement applies only to
+//! CR 712.11a: A double-faced card put onto the battlefield transformed enters
+//! with its back face up. CR 715.3a lore-counter ETB replacement applies only to
 //! Sagas entering the battlefield — not to the transformed creature back face.
 
 use engine::game::ability_utils::build_resolved_from_def;
@@ -208,7 +208,7 @@ fn fable_chapter_three_returns_transformed_not_as_saga() {
     );
     assert!(
         fable.transformed,
-        "Fable must enter transformed as Reflection of Kiki-Jiki (CR 712.14a)"
+        "Fable must enter transformed as Reflection of Kiki-Jiki (CR 712.11a)"
     );
     assert_eq!(fable.name, "Reflection of Kiki-Jiki");
     assert!(

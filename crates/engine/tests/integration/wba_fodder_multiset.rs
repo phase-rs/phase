@@ -1,4 +1,4 @@
-//! CR 732.2c + CR 614.1: an accepted take on a board whose per-cycle `k` comes from a live
+//! CR 733.2c + CR 614.1: an accepted take on a board whose per-cycle `k` comes from a live
 //! `CreateToken` REPLACEMENT performs each repetition, so the replacement applies once per cycle.
 //! Every arm runs on the REAL 4-player `sprout_witherbloom_realistic_lands_4p` dump through the
 //! production restore chokepoint and the public `GameRunner`/`apply()` boundary.
@@ -110,7 +110,7 @@ fn assert_replay_route(state: &GameState, saprolings: usize, why: &str) {
 // Driving
 // ===========================================================================
 
-/// Cast Sprout Swarm once, convoking `fodder`, and DECLINE any CR 732.2a offer the cast surfaces —
+/// Cast Sprout Swarm once, convoking `fodder`, and DECLINE any CR 733.2a offer the cast surfaces —
 /// i.e. one REAL performed cycle. Returns the post-cycle state.
 fn perform_one_cycle(state: GameState, fodder: ObjectId) -> GameState {
     let outcome = GameRunner::from_state(state)
@@ -127,13 +127,13 @@ fn perform_one_cycle(state: GameState, fodder: ObjectId) -> GameState {
     state
 }
 
-/// The realistic board driven to its CR 732.2a offer by one real buyback+convoke recast.
+/// The realistic board driven to its CR 733.2a offer by one real buyback+convoke recast.
 fn offer_state(mut state: GameState) -> GameState {
     let outcome = drive_sprout_cast(state.clone());
     state = outcome.state().clone();
     assert!(
         matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: the live recast must surface P0's CR 732.2a offer, got {:?}",
+        "reach-guard: the live recast must surface P0's CR 733.2a offer, got {:?}",
         state.waiting_for
     );
     state

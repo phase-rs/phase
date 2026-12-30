@@ -542,6 +542,10 @@ pub fn resolve(
     }
 
     bind_contextual_filter_to_condition(&mut condition, &condition_parent_targets);
+    bind_phase_watch_controller(
+        &mut condition,
+        ability.original_controller.unwrap_or(ability.controller),
+    );
 
     // CR 603.7b: The next-turn window is fixed at creation. The parser emits the
     // symbolic `AfterCreationTurn` floor (compile-time AST has no runtime turn
@@ -845,7 +849,7 @@ pub fn resolve(
                 && pins_object_anaphor
                 && ability.context.forwarded_result_context.is_none()
         });
-        // CR 730.3 + CR 730.3c + CR 609.3: a merged permanent's departure made
+        // CR 731.3 + CR 731.3c + CR 609.3: a merged permanent's departure made
         // several objects, and "it" finds all of them. Bind each component
         // the departure split out now, while the departure is still the
         // current event, so a survivor that moves again cannot hide them.
@@ -1245,12 +1249,20 @@ pub fn resolve(
             }
         }
         delayed_ability.set_trigger_source_recursive(source_context);
+        // CR 603.7d + CR 603.7e: the delayed ability is controlled by the player
+        // who controlled its creator as it resolved. The source-context setter
+        // stamps the source's controller, which is another player when the creator
+        // is a copy of a triggered ability (CR 707.10: Return the Favor on
+        // Ashling, the Limitless).
+        delayed_ability.set_ability_controller_recursive(
+            ability.original_controller.unwrap_or(ability.controller),
+        );
     }
     // CR 603.7e: the delayed ability has the same source, so the same card.
     let copied_face = crate::game::token_presets::token_face(state, ability).cloned();
     delayed_ability.set_copied_face_recursive(copied_face);
 
-    // CR 701.27f: A delayed triggered ability may transform its source only if
+    // CR 701.27g: A delayed triggered ability may transform its source only if
     // that permanent has not transformed or converted since the delayed
     // ability was created. Capture the generation here, not when it fires.
     let source = state
@@ -1425,7 +1437,7 @@ fn creation_event_subject(
     })
 }
 
-/// CR 730.3c + CR 609.3: whether the delayed payload's root operation can carry
+/// CR 731.3c + CR 609.3: whether the delayed payload's root operation can carry
 /// several returned objects through a pause. Only `ChangeZone`'s targeted loop
 /// stashes its unprocessed members in `PendingChangeZoneIteration.remaining` and
 /// resumes them after a choice; `Bounce` is deliberately excluded because it
@@ -2160,8 +2172,8 @@ fn bind_tracked_set_subject_filter(filter: &mut TargetFilter, real_id: TrackedSe
 /// delayed trigger's inner effect that depend on parent-resolution
 /// context (the countered spell on the stack, the cast-time mana
 /// snapshot, etc.). After this walker runs, the delayed trigger holds
-/// no references to parent context — it fires self-contained at
-/// `AtNextPhaseForPlayer` time with `Fixed` values everywhere.
+/// no references to parent context — it fires self-contained, with
+/// `Fixed` values everywhere.
 ///
 /// Handles two scopes that the parser emits for "that spell" anaphors:
 /// - `ObjectManaValue { CostPaidObject }` from "that spell's mana value"
@@ -2316,6 +2328,29 @@ pub(super) fn snapshot_quantity_leaves(
     }
 }
 
+/// CR 603.7d + CR 603.7e + CR 109.5: "your" in a delayed phase watch is the
+/// controller of the creating spell or ability, fixed now. Left as `Controller`,
+/// the matcher would read a live source's current controller.
+fn bind_phase_watch_controller(
+    condition: &mut DelayedTriggerCondition,
+    controller: crate::types::player::PlayerId,
+) {
+    if let DelayedTriggerCondition::WhenNextEvent {
+        trigger,
+        or_trigger,
+        ..
+    } = condition
+    {
+        for watch in std::iter::once(trigger).chain(or_trigger) {
+            if watch.mode == crate::types::triggers::TriggerMode::Phase
+                && watch.valid_target == Some(TargetFilter::Controller)
+            {
+                watch.valid_target = Some(TargetFilter::SpecificPlayer { id: controller });
+            }
+        }
+    }
+}
+
 /// Resolve a single snapshottable QuantityRef leaf to a concrete value,
 /// or return None if the ref is not snapshottable (caller leaves it
 /// unchanged). Reads the parent ability's `targets[0]` for the spell
@@ -2442,6 +2477,26 @@ fn snapshot_quantity_ref(
         | QuantityRef::ObjectManaValue {
             scope: ObjectScope::Demonstrative,
         } => {
+            // CR 608.2h + CR 400.7: a target that has left the zone it was
+            // announced in answers with that incarnation's last known
+            // information, which keeps a spell's (or spell copy's, CR 707.10)
+            // chosen X (CR 202.3e).
+            let departed = ability
+                .targets
+                .iter()
+                .position(|t| matches!(t, TargetRef::Object(_)))
+                .and_then(|slot| ability.target_pin_at(slot))
+                .filter(|pin| !pin.is_current(state))
+                .and_then(|pin| {
+                    crate::game::filter::exit_lki_for_incarnation(
+                        state,
+                        pin.object_id,
+                        pin.incarnation,
+                    )
+                });
+            if let Some(lki) = departed {
+                return Some(lki.mana_value as i32);
+            }
             // Read live state first, LKI as fallback, 0 if neither.
             // CR 202.3e: include cost_x_paid for on-stack spells.
             let value = state
@@ -3374,8 +3429,10 @@ mod tests {
 
         state.current_trigger_event = Some(GameEvent::PermanentTapped {
             object_id: ObjectId(7),
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         });
         assert_eq!(triggering_source_destination_zone(&state), None);
     }
@@ -4330,6 +4387,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::PhaseIn {
                 target: TargetFilter::ParentTarget,
+                scope: crate::types::ability::EffectScope::Single,
             },
         );
         let ability = ResolvedAbility::new(
@@ -6071,7 +6129,7 @@ mod tests {
     /// by the parser as a `PlayerId(0)` placeholder (compile-time AST has no
     /// access to runtime player ids). `resolve()` rewrites it to
     /// `ability.controller` so the delayed trigger fires on the correct
-    /// player's turn. Used by Mana Sculpt.
+    /// player's turn.
     #[test]
     fn at_next_phase_for_player_rebinds_placeholder_to_controller() {
         let mut state = GameState::new_two_player(42);
@@ -6232,7 +6290,7 @@ mod tests {
         }
     }
 
-    /// G1-G5 — CR 603.7c + CR 400.7e + CR 730.3c: the creation-referent binding
+    /// G1-G5 — CR 603.7c + CR 400.7e + CR 731.3c: the creation-referent binding
     /// (arrival pin, merged components) acts only for a phase-delayed payload
     /// inside the parent-target arm's own pin gate, for a referent the creation
     /// event supplied, and adds components only for a resumable `ChangeZone`

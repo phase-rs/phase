@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "WaitingFor.RetargetChoice can now carry the ForcedTo scope, for \"change a target of target spell or ability to this creature\". It is answered with one RetargetSpell entry per target: the named target at the position that changes and null at every other. An older client shows the named target alone and sends a one-entry answer, which the engine refuses, so its player could not finish the choice. The ChangeTargets effect of Spellskite and Mizzium Meddler now carries the new OneOf scope (\"change a target of\"), which an older client or server cannot read."
+}

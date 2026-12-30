@@ -352,10 +352,6 @@ vi.mock("../../services/multiplayerSession", () => ({
   saveWsSession: vi.fn(),
 }));
 
-vi.mock("../../pwa/updateMarker", () => ({
-  consumeRecentAutoUpdateMarker: vi.fn(),
-}));
-
 vi.mock("../../services/quickDraftPersistence", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../services/quickDraftPersistence")>(),
   loadDraftRun,
