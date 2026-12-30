@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { nextSnapshotSeq, persistedGameStateView, type GameState } from "../../adapter/types.ts";
+import { nextSnapshotSeq, persistedGameStateView, type GameEvent, type GameState } from "../../adapter/types.ts";
 import { noteAdapterEvent } from "../../animation/announcedEvents.ts";
 import { MomentAnnouncer } from "../../components/hud/MomentAnnouncer.tsx";
 import "../../i18n";
@@ -377,4 +377,81 @@ it("announces an eventless board that overtakes the live designation frame", asy
   expect(Array.from(status.children)).toEqual([line]);
   expect(within(status).queryByText(/Lin/)).toBeNull();
   expect(mutations).toEqual([]);
+});
+
+it("announces only the committed holder when hidden updates merge a newer board with an older initiative event", async () => {
+  vi.useFakeTimers();
+  let hidden = false;
+  const hiddenSpy = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  const pending: Promise<void>[] = [];
+  let unsubscribe = () => {};
+  let observer: MutationObserver | undefined;
+  try {
+    commit(board.build());
+    const status = renderNews();
+    const commits: number[] = [];
+    unsubscribe = useGameStore.subscribe((next, previous) => {
+      if (next.gameState !== previous.gameState) commits.push(next.lastCommittedSeq);
+    });
+    expect(status).toBeEmptyDOMElement();
+
+    const firstFrame = snapshot(board.onTurn(2).build());
+    const linEvent: GameEvent = { type: "InitiativeTaken", data: { player_id: 2 } };
+    const linFrame = snapshot(board.onTurn(2).build({ initiative: 2 }));
+    const adaFrame = snapshot(board.onTurn(3).build({ initiative: 1 }));
+    expect(firstFrame.seq).toBeLessThan(linFrame.seq);
+    expect(linFrame.seq).toBeLessThan(adaFrame.seq);
+
+    // The first remote update holds the dispatch mutex on an animation timer.
+    const first = processRemoteUpdate(firstFrame, [{ type: "LifeChanged", data: { player_id: 1, amount: -1 } }]);
+    pending.push(first);
+    expect(commits).toEqual([]);
+
+    hidden = true;
+    // A newer eventless Ada board arrives before the older Lin frame, both behind the in-flight work.
+    const ada = processRemoteUpdate(adaFrame, []);
+    const lin = processRemoteUpdate(linFrame, [linEvent]);
+    pending.push(ada, lin);
+    expect(commits).toEqual([]);
+
+    const mutations: MutationRecord[] = [];
+    observer = new MutationObserver((records) => mutations.push(...records));
+    observer.observe(status, { childList: true, subtree: true, characterData: true });
+    await act(async () => {
+      await vi.runAllTimersAsync();
+      await Promise.all([first, ada, lin]);
+    });
+    mutations.push(...observer.takeRecords());
+
+    expect(hidden).toBe(true);
+    expect(commits).toEqual([firstFrame.seq, adaFrame.seq]);
+    expect(useGameStore.getState().gameState).toBe(adaFrame.state);
+    expect(useGameStore.getState().lastCommittedSeq).toBe(adaFrame.seq);
+    expect(useGameStore.getState().announcedEvents).toEqual([linEvent]);
+
+    const line = spoken(status, "Ada (Seat 2) has the initiative.");
+    expect(Array.from(status.children)).toEqual([line]);
+    expect(within(status).queryByText(/Lin/)).toBeNull();
+    expect(mutations.flatMap((mutation) => Array.from(mutation.addedNodes))).toEqual([line]);
+    expect(mutations.some((mutation) => mutation.type === "characterData")).toBe(false);
+
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+      hidden = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(spoken(status, "Ada (Seat 2) has the initiative.")).toBe(line);
+    expect(Array.from(status.children)).toEqual([line]);
+  } finally {
+    observer?.disconnect();
+    unsubscribe();
+    hidden = false;
+    hiddenSpy.mockRestore();
+    try {
+      await vi.runAllTimersAsync();
+      await Promise.allSettled(pending);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
 });
