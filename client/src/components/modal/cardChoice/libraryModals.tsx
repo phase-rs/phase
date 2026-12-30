@@ -21,6 +21,7 @@ import { ReorderableCardStrip } from "../reorder/ReorderableCardStrip";
 import { isReorderOf, useReorderList } from "../reorder/useReorderList";
 import { CHOICE_CARD_IMAGE_CLASS } from "./shared";
 import { useChoiceSourceRules } from "./useChoiceSourceRules.ts";
+import { useLegalDescriptionPick } from "./useLegalDescriptionPick.ts";
 
 type ScryChoice = Extract<WaitingFor, { type: "ScryChoice" }>;
 type ArrangePlanarDeckTopChoice = Extract<
@@ -743,6 +744,7 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
 
   const matchEachDescription = data.constraint?.type === "MatchEachFilter";
   const sourceRules = useChoiceSourceRules(data.source_id, matchEachDescription);
+  const legalDescriptionPick = useLegalDescriptionPick(selected);
   const isUpTo = data.up_to ?? false;
   const selectableSet = new Set(data.selectable_cards ?? data.cards);
 
@@ -771,9 +773,10 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
     return <DigTopOrderModal data={data} />;
   }
 
-  const isReady = isUpTo
+  const countReady = isUpTo
     ? selected.length <= data.keep_count
     : selected.length === data.keep_count;
+  const isReady = countReady && legalDescriptionPick;
 
   const destLabel =
     placesOnTop

@@ -5402,6 +5402,9 @@ export interface DerivedViews {
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];
+  /** CR 608.2d: every selection the engine accepts for a choice of one card per
+   *  description. Absent on other prompts and when there are too many to list. */
+  legal_description_picks?: ObjectId[][];
   unique_authorized_submitter?: PlayerId;
   /**
    * CR 805.5a + CR 724.5: each living seat entitled to answer the live

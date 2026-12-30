@@ -3305,6 +3305,64 @@ pub fn selection_satisfies_constraint(
     )
 }
 
+/// The most selections [`legal_description_picks`] lists.
+const DESCRIPTION_PICK_LIST_CAP: usize = 1024;
+
+/// CR 608.2d: every selection the open prompt accepts when each picked card must fill a
+/// description of its own, so that a client can tell a legal selection without judging
+/// the cards. `None` for any other prompt, and when there are too many to list.
+pub(crate) fn legal_description_picks(state: &GameState) -> Option<Vec<Vec<ObjectId>>> {
+    let (cards, count, up_to, constraint) = match &state.waiting_for {
+        WaitingFor::ChooseFromZoneChoice {
+            cards,
+            count,
+            up_to,
+            constraint: Some(constraint @ ChooseFromZoneConstraint::MatchEachFilter { .. }),
+            ..
+        } => (cards, *count, *up_to, constraint),
+        WaitingFor::DigChoice {
+            selectable_cards,
+            keep_count,
+            up_to,
+            constraint: Some(constraint @ ChooseFromZoneConstraint::MatchEachFilter { .. }),
+            ..
+        } => (
+            selectable_cards,
+            (*keep_count).min(selectable_cards.len()),
+            *up_to,
+            constraint,
+        ),
+        _ => return None,
+    };
+    // Each entry carries the index of the next card it can grow by. Leaving a card out of a
+    // legal selection keeps it legal, so growing the legal ones finds them all.
+    let mut picks: Vec<(Vec<ObjectId>, usize)> = vec![(Vec::new(), 0)];
+    let mut grown = 0;
+    while let Some((base, next)) = picks.get(grown).cloned() {
+        grown += 1;
+        if base.len() == count {
+            continue;
+        }
+        for (index, &card) in cards.iter().enumerate().skip(next) {
+            let mut pick = base.clone();
+            pick.push(card);
+            if selection_satisfies_constraint(state, &pick, Some(constraint)) {
+                if picks.len() == DESCRIPTION_PICK_LIST_CAP {
+                    return None;
+                }
+                picks.push((pick, index + 1));
+            }
+        }
+    }
+    Some(
+        picks
+            .into_iter()
+            .map(|(pick, _)| pick)
+            .filter(|pick| up_to || pick.len() == count)
+            .collect(),
+    )
+}
+
 pub(crate) fn selection_satisfies_constraint_with_mv_reading(
     state: &GameState,
     chosen: &[ObjectId],

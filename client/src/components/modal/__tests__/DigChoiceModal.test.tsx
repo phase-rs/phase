@@ -31,6 +31,7 @@ function setWaitingFor(
   waitingFor: WaitingFor,
   objects: Record<string, GameObject>,
   resolvingEntry?: StackEntry,
+  legalPicks?: number[][],
 ) {
   const state = buildGameState({
     players: [buildPlayer({ id: 0, library: [42] }), buildPlayer({ id: 1 })],
@@ -41,7 +42,7 @@ function setWaitingFor(
   });
   useGameStore.setState({
     gameMode: "online",
-    gameState: state,
+    gameState: { ...state, derived: { ...state.derived, legal_description_picks: legalPicks } },
     waitingFor,
   });
 }
@@ -86,6 +87,7 @@ describe("DigChoice modal", () => {
       | { type: "MatchEachFilter"; filters: Record<string, unknown>[] },
     keepCount = 3,
     showSource = false,
+    legalPicks?: number[][],
   ) {
     setWaitingFor(
       {
@@ -126,6 +128,7 @@ describe("DigChoice modal", () => {
           },
         },
       }) : undefined,
+      legalPicks,
     );
   }
 
@@ -149,6 +152,32 @@ describe("DigChoice modal", () => {
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "SelectCards",
       data: { cards: [42, 43, 44] },
+    });
+  });
+
+  it("confirms only the selections the engine lists for one pick per description", () => {
+    setBattlefieldDig({
+      type: "MatchEachFilter",
+      filters: [
+        { type: "Typed", type_filters: ["Creature"] },
+        { type: "Typed", type_filters: ["Land"] },
+      ],
+    }, 2, false, [[], [42], [43], [44], [42, 44], [43, 44]]);
+
+    render(<CardChoiceModal />);
+
+    const confirm = screen.getByRole("button", { name: /confirm/i });
+    const cards = screen.getAllByRole("button").filter((button) => button !== confirm);
+    expect(confirm).toBeEnabled();
+    fireEvent.click(cards[0]);
+    fireEvent.click(cards[1]);
+    expect(confirm).toBeDisabled();
+    fireEvent.click(cards[0]);
+    fireEvent.click(cards[2]);
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "SelectCards",
+      data: { cards: [43, 44] },
     });
   });
 

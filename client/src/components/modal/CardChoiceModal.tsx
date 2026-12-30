@@ -91,6 +91,7 @@ import {
   type EffectZoneMode,
 } from "./cardChoice/shared.tsx";
 import { useChoiceSourceRules } from "./cardChoice/useChoiceSourceRules.ts";
+import { useLegalDescriptionPick } from "./cardChoice/useLegalDescriptionPick.ts";
 import { useManaValues } from "./cardChoice/useManaValues.ts";
 import SelectableCardGrid from "./cardChoice/SelectableCardGrid.tsx";
 import { PlacementOrderStrip } from "./reorder/PlacementOrderStrip";
@@ -1248,6 +1249,7 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
   const selectionRule = data.constraint;
   const matchEachDescription = selectionRule?.type === "MatchEachFilter";
   const sourceRules = useChoiceSourceRules(data.source_id, matchEachDescription);
+  const legalDescriptionPick = useLegalDescriptionPick(selectedIds);
   const selectionValid =
     !!objects &&
     (() => {
@@ -1261,9 +1263,10 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
           );
         case "TotalManaValue":
         case "SharesQualities":
-        case "MatchEachFilter":
           // The engine validates the selected set on submission.
           return true;
+        case "MatchEachFilter":
+          return legalDescriptionPick;
         default: {
           const exhaustive: never = selectionRule;
           return exhaustive;

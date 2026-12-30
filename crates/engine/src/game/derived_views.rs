@@ -2762,6 +2762,11 @@ pub struct DerivedViews {
     /// Chooser-private ranking for an unrestricted creature-type prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named_choice_suggestions: Vec<String>,
+    /// CR 608.2d: for the player answering a choice that takes one card per description,
+    /// every selection the engine accepts. Omitted on other prompts and when there are too
+    /// many to list; the submission is checked either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legal_description_picks: Option<Vec<Vec<ObjectId>>>,
     /// The sole player currently authorized to answer the live prompt. Omitted
     /// when there is no actor or multiple distinct authorized submitters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5586,6 +5591,11 @@ pub fn derive_filtered_views(
         }
         _ => Vec::new(),
     };
+    views.legal_description_picks = viewer
+        .filter(|seat| Some(*seat) == views.unique_authorized_submitter)
+        .and_then(|_| {
+            crate::game::effects::choose_from_zone::legal_description_picks(authoritative_state)
+        });
     // CR 605.3b + CR 724.5: whether the live prompt accepts an undo reads the
     // parked optional offer's payment (`optional_effect_pays_mana`), which the
     // viewer projection does not carry. The answer names only permanents whose

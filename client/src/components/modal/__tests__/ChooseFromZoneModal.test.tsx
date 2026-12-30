@@ -26,11 +26,11 @@ function artifactCreature(id: number, manaValue: number) {
 
 function seed(cards: GameObject[], {
   count = cards.length, upTo = true, constraint = budget, player = 0, sourceId = 1, priorChoices,
-  source, resolvingEntry,
+  source, resolvingEntry, legalPicks,
 }: {
   count?: number; upTo?: boolean; constraint?: ChooseFromZoneConstraint | null;
   player?: number; sourceId?: number; priorChoices?: PublicZoneChoice[];
-  source?: GameObject; resolvingEntry?: StackEntry;
+  source?: GameObject; resolvingEntry?: StackEntry; legalPicks?: number[][];
 } = {}) {
   const gameState = gameStateFactory.withPlayers(0, 1).withObjects(...cards, ...(source ? [source] : []))
     .chooseFromZoneChoice({
@@ -38,7 +38,12 @@ function seed(cards: GameObject[], {
       count, up_to: upTo, constraint, prior_choices: priorChoices,
     }).build();
   setGameStoreForTest({
-    gameState: { ...gameState, resolving_stack_entry: resolvingEntry }, gameMode: "online",
+    gameState: {
+      ...gameState,
+      resolving_stack_entry: resolvingEntry,
+      derived: { ...gameState.derived, legal_description_picks: legalPicks },
+    },
+    gameMode: "online",
   });
 }
 
@@ -208,6 +213,70 @@ describe("ChooseFromZone modal", () => {
     select(land);
     confirm([42, 43]);
   });
+
+  const oneCreatureOneLand: ChooseFromZoneConstraint = {
+    type: "MatchEachFilter",
+    filters: [
+      { type: "Typed", type_filters: ["Creature"] },
+      { type: "Typed", type_filters: ["Land"] },
+    ],
+  };
+
+  it("confirms only the selections the engine lists for one pick per description", () => {
+    const bears = gameObjectFactory.creature().inGraveyard().withId(42).named("Grizzly Bears").build();
+    const dreadmaw = gameObjectFactory.creature().inGraveyard().withId(43).named("Colossal Dreadmaw").build();
+    const forest = gameObjectFactory.land().inGraveyard().withId(44).named("Forest").build();
+    seed([bears, dreadmaw, forest], {
+      count: 2,
+      constraint: oneCreatureOneLand,
+      legalPicks: [[], [42], [43], [44], [42, 44], [43, 44]],
+    });
+    render(<CardChoiceModal />);
+    confirm([]);
+    select(bears);
+    select(dreadmaw);
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    select(bears);
+    select(forest);
+    confirm([43, 44]);
+  });
+
+  it.each(["Eivor, Wolf-Kissed", undefined])(
+    "shows a hidden source's text only under its captured name (%s)",
+    (capturedName) => {
+      const land = gameObjectFactory.land().inGraveyard().withId(43).named("Forest").build();
+      // Condemn put Eivor into the library, where the viewer can't see her.
+      const source = gameObjectFactory.creature().withId(45).named("Hidden Card")
+        .params({ zone: "Library", display_visible_to_viewer: false }).build();
+      seed([land], {
+        count: 2,
+        constraint: oneCreatureOneLand,
+        source,
+        sourceId: 45,
+        resolvingEntry: buildStackEntry({
+          id: 46,
+          source_id: 45,
+          kind: {
+            type: "TriggeredAbility",
+            data: {
+              source_id: 45,
+              source_name: capturedName,
+              description: "Whenever ~ deals combat damage to a player, you mill that many cards.",
+              ability: { targets: [] },
+            },
+          },
+        }),
+      });
+      render(<CardChoiceModal />);
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeInTheDocument();
+      const rules = screen.queryByText(/deals combat damage to a player, you mill/);
+      if (capturedName) {
+        expect(rules).toHaveTextContent(`Whenever ${capturedName} deals combat damage`);
+      } else {
+        expect(rules).not.toBeInTheDocument();
+      }
+    },
+  );
 
   it("requires one public recipient and submits the reselected card", () => {
     const first = gameObjectFactory.creature().onBattlefield().withId(10).named("Runeclaw Bear").build();

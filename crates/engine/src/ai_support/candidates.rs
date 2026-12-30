@@ -1,7 +1,7 @@
 use crate::game::object_reads::Reader;
 use std::cell::OnceCell;
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::game::casting;
 use crate::game::combat::AttackTarget;
@@ -15,7 +15,7 @@ use crate::game::play_trace::AnswerOptionality;
 use crate::types::ability::{
     ChoiceType, ChooseFromZoneConstraint, CoinFlipResult, CounterCostSelection,
     ObjectSelectionCardinality, SharedQuality, SharedQualityRelation, TapCreaturesSelectionMode,
-    TargetRef,
+    TargetFilter, TargetRef,
 };
 use crate::types::actions::{
     CastChoice, GameAction, LearnOption, MulliganChoice, OutsideGameSelection,
@@ -6148,6 +6148,16 @@ fn constrained_select_card_candidates(
     let Some(constraint) = constraint else {
         return bounded_select_card_candidates(player, cards, sizes);
     };
+    let covering;
+    let cards = match constraint {
+        ChooseFromZoneConstraint::MatchEachFilter { filters } => {
+            covering = description_covering_pool(state, cards, filters, SELECTION_POOL_CAP);
+            covering.as_slice()
+        }
+        ChooseFromZoneConstraint::DistinctCardTypes { .. }
+        | ChooseFromZoneConstraint::SharesQualities { .. }
+        | ChooseFromZoneConstraint::TotalManaValue { .. } => cards,
+    };
     let sizes: Vec<usize> = sizes
         .into_iter()
         .filter(|&size| size <= cards.len())
@@ -6271,6 +6281,46 @@ fn filtered_select_card_candidates(
             )
         })
         .collect()
+}
+
+/// CR 608.2d + CR 701.23b: at most `cap` of `cards` for a choice that takes one card per
+/// description. The descriptions take turns adding their next card, so one whose cards
+/// come late in the prompt is still covered. The kept cards stay in prompt order; a card
+/// that fits no description is in no legal selection.
+fn description_covering_pool(
+    state: &GameState,
+    cards: &[ObjectId],
+    filters: &[TargetFilter],
+    cap: usize,
+) -> Vec<ObjectId> {
+    if cards.len() <= cap {
+        return cards.to_vec();
+    }
+    let ctx = crate::game::filter::FilterContext::neutral();
+    let ctx = &ctx;
+    let mut matching: Vec<_> = filters
+        .iter()
+        .map(|filter| {
+            (0..cards.len()).filter(move |&index| {
+                crate::game::filter::matches_target_filter(state, cards[index], filter, ctx)
+            })
+        })
+        .collect();
+    let mut kept = BTreeSet::new();
+    while kept.len() < cap {
+        let covered = kept.len();
+        for indices in &mut matching {
+            if kept.len() < cap {
+                if let Some(index) = indices.find(|index| !kept.contains(index)) {
+                    kept.insert(index);
+                }
+            }
+        }
+        if kept.len() == covered {
+            break;
+        }
+    }
+    kept.into_iter().map(|index| cards[index]).collect()
 }
 
 /// The leading cards a `size`-card selection is drawn from: none for the empty
@@ -7094,6 +7144,7 @@ fn station_target_candidates(
 
 /// CR 608.2c: Cap a SearchChoice candidate pool to at most `cap` ids before
 /// the combinatorial enumerator runs. Constraint-aware: under
+/// one-card-per-description constraints every description keeps cards, and under
 /// distinct-name constraints keep the canonical id per printed name (further
 /// duplicates are inert because they cannot legally appear in any chosen set
 /// alongside their twin), so the cap collapses sized libraries with many
@@ -7134,10 +7185,12 @@ fn cap_search_choice_pool(
                 })
                 .collect()
         }
+        SearchSelectionConstraint::MatchEachFilter { filters } => {
+            description_covering_pool(state, cards, filters, cap)
+        }
         SearchSelectionConstraint::None
         | SearchSelectionConstraint::SharesQualities { .. }
-        | SearchSelectionConstraint::TotalManaValue { .. }
-        | SearchSelectionConstraint::MatchEachFilter { .. } => cards.to_vec(),
+        | SearchSelectionConstraint::TotalManaValue { .. } => cards.to_vec(),
     };
     if collapsed.len() <= cap {
         collapsed

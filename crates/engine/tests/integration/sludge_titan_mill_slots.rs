@@ -10,14 +10,18 @@ use std::collections::HashSet;
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::derived_views::derive_filtered_views;
+use engine::game::effects::attach::attach_to;
+use engine::game::layers::flush_layers;
 use engine::game::replay::ReplayPlayer;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::ChooseFromZoneConstraint;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -162,9 +166,20 @@ fn eivor_connects<const N: usize>(
     eivor_connects_in(main_phase(), names, setup)
 }
 
-/// Eivor's unblocked combat damage over a library of `names`, filled with
-/// instants to exactly the damage dealt, plus one card that stays.
+/// [`eivor_connects_for`] her printed power.
 fn eivor_connects_in<const N: usize>(
+    scenario: GameScenario,
+    names: [&str; N],
+    setup: impl FnOnce(&mut GameScenario),
+) -> Played<N> {
+    eivor_connects_for(EIVOR_POWER.into(), scenario, names, setup)
+}
+
+/// Eivor's unblocked combat damage over a library of `names`, filled with
+/// instants to exactly the damage dealt, plus one card that stays. For more than
+/// her power, Blackblade Reforged gives her +1/+1 for each Forest P0 controls.
+fn eivor_connects_for<const N: usize>(
+    damage: usize,
     mut scenario: GameScenario,
     names: [&str; N],
     setup: impl FnOnce(&mut GameScenario),
@@ -175,16 +190,26 @@ fn eivor_connects_in<const N: usize>(
         card.id()
     };
     let cards = library_cards(&mut scenario, names);
-    let fillers: Vec<ObjectId> = (N..EIVOR_POWER.into())
+    let fillers: Vec<ObjectId> = (N..damage)
         .flat_map(|_| library_cards(&mut scenario, ["Opt"]))
         .collect();
     let [stays] = library_cards(&mut scenario, ["Forest"]);
+    let forests = damage - usize::from(EIVOR_POWER);
+    for _ in 0..forests {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, fixture());
+    }
+    let blackblade = (forests > 0)
+        .then(|| scenario.add_real_card(P0, "Blackblade Reforged", Zone::Battlefield, fixture()));
     setup(&mut scenario);
     let mut runner = scenario.build();
+    if let Some(blackblade) = blackblade {
+        let _ = attach_to(runner.state_mut(), blackblade, source);
+        flush_layers(runner.state_mut());
+    }
     attack(&mut runner, source, cards[0]);
     assert_zones(&runner, &cards, Zone::Graveyard);
     assert_zones(&runner, &fillers, Zone::Graveyard);
-    assert_eq!(library(&runner), vec![stays], "seven damage mills seven");
+    assert_eq!(library(&runner), vec![stays], "it mills the damage dealt");
     Played {
         runner,
         source,
@@ -241,6 +266,14 @@ fn assert_refused(runner: &mut GameRunner, cards: &[ObjectId]) {
     assert_eq!(runner.state().waiting_for, prompt);
     let after: Vec<Zone> = cards.iter().map(|&id| zone_of(runner, id)).collect();
     assert_eq!(after, zones);
+}
+
+/// The selections published to `viewer` for the open prompt.
+fn published_picks(runner: &GameRunner, viewer: PlayerId) -> Option<Vec<HashSet<ObjectId>>> {
+    let filtered = filter_state_for_viewer(runner.state(), viewer);
+    derive_filtered_views(runner.state(), &filtered, Some(viewer))
+        .legal_description_picks
+        .map(|picks| picks.iter().map(|pick| id_set(pick)).collect())
 }
 
 /// The card sets the engine offers as answers.
@@ -484,6 +517,204 @@ fn legal_answers_are_the_pairs_the_singles_and_none() {
     assert!(!answers
         .iter()
         .any(|set| set.contains(&bears) && set.contains(&dreadmaw)));
+
+    // The chooser's client gets the same answers; another player's gets none.
+    let published = published_picks(&t.runner, P0).expect("the picks are published");
+    assert_eq!(published.len(), 6);
+    assert!(published.iter().all(|pick| answers.contains(pick)));
+    assert_eq!(published_picks(&t.runner, P1), None);
+}
+
+/// CR 608.2d: the same list for "look at the top six cards" with three descriptions.
+#[test]
+fn kaalia_publishes_one_pick_per_description() {
+    let mut scenario = main_phase();
+    let kaalia = scenario.add_real_card(P0, "Kaalia, Zenith Seeker", Zone::Hand, fixture());
+    let cards = library_cards(
+        &mut scenario,
+        [
+            "Aegis Angel",
+            "Admonition Angel",
+            "Abyssal Persecutor",
+            "Alabaster Dragon",
+            "Forest",
+            "Opt",
+        ],
+    );
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::White, ManaType::Black, ManaType::Red]
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .to_vec(),
+    );
+    let mut runner = scenario.build();
+    let _ = runner.cast(kaalia).commit();
+    for _ in 0..8 {
+        if matches!(runner.state().waiting_for, WaitingFor::DigChoice { .. }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    let [first_angel, second_angel, demon, dragon, ..] = cards;
+    let published = published_picks(&runner, P0).expect("the picks are published");
+    // Each of the two Angels or neither, with or without the Demon and the Dragon.
+    assert_eq!(published.len(), 12);
+    assert!(published.contains(&id_set(&[second_angel, demon, dragon])));
+    assert!(!published
+        .iter()
+        .any(|pick| pick.contains(&first_angel) && pick.contains(&second_angel)));
+    assert_refused(&mut runner, &[first_angel, second_angel]);
+    pick(&mut runner, &[second_angel, demon, dragon]);
+    assert_zones(&runner, &[second_angel, demon, dragon], Zone::Hand);
+}
+
+/// The enumerated answers cover both descriptions although twelve Sagas come before the
+/// only land: Dryad Arbor is offered again, after them, once Grafdigger's Cage is gone.
+#[test]
+fn a_land_behind_twelve_sagas_is_still_among_the_answers() {
+    let mut e = eivor_connects_for(
+        13,
+        three_players(),
+        [
+            "Dryad Arbor",
+            "History of Benalia",
+            "The Eldest Reborn",
+            "The Akroan War",
+            "The Birth of Meletis",
+            "Showdown of the Skalds",
+            "The Bath Song",
+            "The Bears of Littjara",
+            "The Bloodsky Massacre",
+            "Elspeth Conquers Death",
+            "Founding the Third Path",
+            "Ascent of the Worthy",
+            "King Narfi's Betrayal",
+        ],
+        |scenario| {
+            scenario.add_real_card(P2, "Grafdigger's Cage", Zone::Battlefield, fixture());
+        },
+    );
+    let [arbor, saga, ..] = e.cards;
+    e.runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("concede");
+    let WaitingFor::ChooseFromZoneChoice { cards, .. } = &e.runner.state().waiting_for else {
+        panic!("the choice stays open");
+    };
+    assert_eq!(cards.iter().position(|&id| id == arbor), Some(12));
+    assert!(offered_answers(&e.runner).contains(&id_set(&[saga, arbor])));
+    // None, thirteen singles, and each of the twelve Sagas with the land.
+    assert_eq!(
+        published_picks(&e.runner, P0).map(|picks| picks.len()),
+        Some(26)
+    );
+    pick(&mut e.runner, &[saga, arbor]);
+    assert_zones(&e.runner, &[saga, arbor], Zone::Battlefield);
+}
+
+/// CR 701.23b: a search for one card per description is enumerated the same way.
+#[test]
+fn a_plains_behind_twelve_forests_is_still_among_krosan_verges_answers() {
+    let mut scenario = main_phase();
+    let verge = scenario.add_real_card(P0, "Krosan Verge", Zone::Battlefield, fixture());
+    let forests = library_cards(&mut scenario, ["Forest"; 12]);
+    let [plains] = library_cards(&mut scenario, ["Plains"]);
+    let mana = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana; 2]);
+    let mut runner = scenario.build();
+    // It enters tapped; this one has been there for a turn.
+    runner.state_mut().objects.get_mut(&verge).unwrap().tapped = false;
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: verge,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the search");
+    for _ in 0..8 {
+        if matches!(runner.state().waiting_for, WaitingFor::SearchChoice { .. }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    let WaitingFor::SearchChoice { cards, .. } = &runner.state().waiting_for else {
+        panic!("got {}", runner.state().waiting_for.variant_name());
+    };
+    assert_eq!(cards.iter().position(|&id| id == plains), Some(12));
+    assert!(offered_answers(&runner).contains(&id_set(&[forests[0], plains])));
+}
+
+/// CR 113.7a: the trigger resolves after Condemn has put Eivor under the library. P0's view
+/// hides her there, but keeps the public name and text of the ability that asks.
+#[test]
+fn eivors_prompt_keeps_its_text_after_condemn() {
+    let mut scenario = main_phase();
+    let eivor = {
+        let mut card = scenario.add_creature(P0, "Eivor, Wolf-Kissed", EIVOR_POWER.into(), 6);
+        card.from_oracle_text_with_keywords(&["Trample", "Haste"], EIVOR);
+        card.id()
+    };
+    let [saga, ..] = library_cards(
+        &mut scenario,
+        [
+            "History of Benalia",
+            "Forest",
+            "Opt",
+            "Opt",
+            "Opt",
+            "Opt",
+            "Opt",
+            "Opt",
+        ],
+    );
+    let condemn = scenario.add_real_card(P1, "Condemn", Zone::Hand, fixture());
+    scenario.add_real_card(P1, "Plains", Zone::Battlefield, fixture());
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(eivor, AttackTarget::Player(P1))])
+        .expect("declare the attack");
+    for _ in 0..40 {
+        match runner.state().waiting_for {
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("no blocks");
+            }
+            WaitingFor::Priority { player: P1 } if !runner.state().stack.is_empty() => break,
+            _ => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+        }
+    }
+    let _ = runner.cast(condemn).target_object(eivor).commit();
+    for _ in 0..8 {
+        if at_pick(&runner) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert_zones(&runner, &[condemn, saga], Zone::Graveyard);
+    assert_zones(&runner, &[eivor], Zone::Library);
+
+    let WaitingFor::ChooseFromZoneChoice { source_id, .. } = &runner.state().waiting_for else {
+        panic!("got {}", runner.state().waiting_for.variant_name());
+    };
+    assert_eq!(*source_id, eivor);
+    let view = filter_state_for_viewer(runner.state(), P0);
+    assert_ne!(view.objects[&eivor].name, "Eivor, Wolf-Kissed");
+    let entry = view.resolving_stack_entry.as_ref().expect("the trigger");
+    assert_eq!(entry.source_id, eivor);
+    let StackEntryKind::TriggeredAbility {
+        source_name,
+        description,
+        ..
+    } = &entry.kind
+    else {
+        panic!("expected a triggered ability");
+    };
+    assert_eq!(source_name, "Eivor, Wolf-Kissed");
+    assert!(description
+        .as_deref()
+        .is_some_and(|text| text.contains("You may put a Saga card and/or a land card")));
 }
 
 /// CR 608.2d + CR 614.17d: a card that can't enter the battlefield is not an option.
