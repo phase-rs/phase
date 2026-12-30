@@ -23,7 +23,7 @@ use crate::types::format::{
     SurvivorDeckFormat,
 };
 use crate::types::keywords::{Keyword, PartnerType};
-use crate::types::mana::{ManaColor, ManaCost};
+use crate::types::mana::ManaColor;
 use crate::types::match_config::MatchType;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -4370,26 +4370,13 @@ fn color_identity_violations(
 /// not equivalent: this function also falls back to the mana cost's shards and
 /// `color_override` when the field is empty.
 pub fn card_color_identity(face: &CardFace) -> HashSet<ManaColor> {
-    if !face.color_identity.is_empty() {
-        return face.color_identity.iter().copied().collect();
-    }
-
-    let mut colors = HashSet::new();
-    if let ManaCost::Cost { shards, .. } = &face.mana_cost {
-        for shard in shards {
-            for color in ManaColor::ALL {
-                if shard.contributes_to(color) {
-                    colors.insert(color);
-                }
-            }
-        }
-    }
-    if let Some(overrides) = &face.color_override {
-        for color in overrides {
-            colors.insert(*color);
-        }
-    }
-    colors
+    crate::database::search::color_identity_of_fields(
+        &face.color_identity,
+        &face.mana_cost,
+        face.color_override.as_deref(),
+    )
+    .into_iter()
+    .collect()
 }
 
 /// CR 903.4b: how a group of counted cards fixes its commanders' pre-game color choices.

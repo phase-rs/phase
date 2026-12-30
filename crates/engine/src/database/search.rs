@@ -49,6 +49,12 @@ pub struct CardSearchQuery {
     /// legality is a separate filter (`legal_format`).
     #[serde(default)]
     pub sets: Vec<String>,
+    /// Optional allowed color-identity set (subset match via
+    /// [`CardDatabase::off_stack_color_identity`]). When `Some(allowed)`, only
+    /// cards whose color identity contains no color outside `allowed` match;
+    /// colorless cards match any allowed set, including an empty one.
+    #[serde(default)]
+    pub color_identity_within: Option<Vec<ManaColor>>,
     /// The legality table the card must be `legal` in, named by its
     /// `LegalityFormat::as_key` key. A key no table carries fails
     /// deserialization instead of searching unfiltered.
@@ -148,6 +154,15 @@ impl CardDatabase {
                 // value is the combined value of both halves, a double-faced
                 // card's its front face's.
                 if self.off_stack_mana_value(header) > max {
+                    continue;
+                }
+            }
+            if let Some(allowed) = query.color_identity_within.as_deref() {
+                if !self
+                    .off_stack_color_identity(header)
+                    .iter()
+                    .all(|color| allowed.contains(color))
+                {
                     continue;
                 }
             }
@@ -405,15 +420,20 @@ impl CardDatabase {
     }
 
     /// CR 903.4 + CR 202.3d + CR 709.4b: off-stack color identity — the union
-    /// across both halves for a split card, else the front face's recorded
-    /// color identity, which the card data records for the whole card (CR
-    /// 903.4d: a double-faced card's back face counts). Returned in canonical
-    /// WUBRG order.
+    /// across both halves for a split card, else the front face's color
+    /// identity (CR 903.4d: a double-faced card's back face counts). Uses the
+    /// shared [`color_identity_of_fields`] authority so empty `color_identity`
+    /// records fall back to mana-cost shards and `color_override`, matching
+    /// deck validation. Returned in canonical WUBRG order.
     fn off_stack_color_identity(&self, header: FaceHeaderView<'_>) -> Vec<ManaColor> {
         let faces = self.off_stack_headers(header);
+        let identities: Vec<Vec<ManaColor>> = faces
+            .iter()
+            .map(|h| color_identity_of_fields(h.color_identity, h.mana_cost, h.color_override))
+            .collect();
         ManaColor::ALL
             .into_iter()
-            .filter(|color| faces.iter().any(|h| h.color_identity.contains(color)))
+            .filter(|color| identities.iter().any(|id| id.contains(color)))
             .collect()
     }
 
@@ -470,6 +490,30 @@ fn push_missing<T: Clone + PartialEq>(into: &mut Vec<T>, items: &[T]) {
             into.push(item.clone());
         }
     }
+}
+
+/// CR 903.4: Compute a single face's color identity from its recorded
+/// `color_identity` when non-empty, otherwise from its mana-cost shards and
+/// `color_override`. Returned in canonical WUBRG order.
+pub(crate) fn color_identity_of_fields(
+    color_identity: &[ManaColor],
+    mana_cost: &ManaCost,
+    color_override: Option<&[ManaColor]>,
+) -> Vec<ManaColor> {
+    if !color_identity.is_empty() {
+        return ManaColor::ALL
+            .into_iter()
+            .filter(|color| color_identity.contains(color))
+            .collect();
+    }
+    ManaColor::ALL
+        .into_iter()
+        .filter(|&color| {
+            matches!(mana_cost, ManaCost::Cost { shards, .. }
+                if shards.iter().any(|shard| shard.contributes_to(color)))
+                || color_override.is_some_and(|overrides| overrides.contains(&color))
+        })
+        .collect()
 }
 
 /// CR 105.2 + CR 702.114a: an explicit face color replaces mana-symbol
@@ -1282,6 +1326,212 @@ mod tests {
         assert!(
             res.results.is_empty(),
             "sibling fold only joins same-oracle faces, not arbitrary cards"
+        );
+    }
+
+    #[test]
+    fn color_identity_within_matches_subsets_and_colorless() {
+        let db = db_from(&[
+            (
+                "colorless",
+                card(
+                    "Sol Ring",
+                    "o-sol",
+                    &[],
+                    1,
+                    "Artifact",
+                    &[],
+                    "",
+                    json!({}),
+                    &[],
+                ),
+            ),
+            (
+                "white",
+                card(
+                    "White Card",
+                    "o-w",
+                    &["White"],
+                    0,
+                    "Creature",
+                    &["White"],
+                    "",
+                    json!({}),
+                    &[],
+                ),
+            ),
+            (
+                "azorius",
+                card(
+                    "Azorius Card",
+                    "o-wu",
+                    &["White", "Blue"],
+                    0,
+                    "Creature",
+                    &["White", "Blue"],
+                    "",
+                    json!({}),
+                    &[],
+                ),
+            ),
+            (
+                "red",
+                card(
+                    "Red Card",
+                    "o-r",
+                    &["Red"],
+                    0,
+                    "Instant",
+                    &["Red"],
+                    "",
+                    json!({}),
+                    &[],
+                ),
+            ),
+        ]);
+
+        // Unfiltered when None.
+        let res = db.search(&CardSearchQuery {
+            color_identity_within: None,
+            ..Default::default()
+        });
+        assert_eq!(
+            result_names(&res),
+            vec!["Azorius Card", "Red Card", "Sol Ring", "White Card"]
+        );
+
+        // Empty allowed set matches only colorless cards.
+        let res = db.search(&CardSearchQuery {
+            color_identity_within: Some(vec![]),
+            ..Default::default()
+        });
+        assert_eq!(result_names(&res), vec!["Sol Ring"]);
+
+        // Mono-white allows white and colorless, excluding Azorius and red.
+        let res = db.search(&CardSearchQuery {
+            color_identity_within: Some(vec![ManaColor::White]),
+            ..Default::default()
+        });
+        assert_eq!(result_names(&res), vec!["Sol Ring", "White Card"]);
+
+        // Azorius allows white, blue, Azorius, and colorless, excluding red.
+        let res = db.search(&CardSearchQuery {
+            color_identity_within: Some(vec![ManaColor::White, ManaColor::Blue]),
+            ..Default::default()
+        });
+        assert_eq!(
+            result_names(&res),
+            vec!["Azorius Card", "Sol Ring", "White Card"]
+        );
+    }
+
+    #[test]
+    fn color_identity_within_checks_combined_split_card_identity() {
+        let db = db_from(&[
+            (
+                "wear",
+                layout_face("Wear", "o-wt", &["Red"], 1, "Instant", "split"),
+            ),
+            (
+                "tear",
+                layout_face("Tear", "o-wt", &["White"], 0, "Instant", "split"),
+            ),
+        ]);
+
+        let mono_red = db.search(&CardSearchQuery {
+            color_identity_within: Some(vec![ManaColor::Red]),
+            ..Default::default()
+        });
+        assert!(mono_red.results.is_empty());
+
+        let boros = db.search(&CardSearchQuery {
+            color_identity_within: Some(vec![ManaColor::Red, ManaColor::White]),
+            ..Default::default()
+        });
+        assert_eq!(boros.results.len(), 1);
+        assert_eq!(boros.results[0].color_identity, vec!["W", "R"]);
+    }
+
+    #[test]
+    fn color_identity_within_falls_back_to_shards_and_color_override() {
+        let mut indicator = card(
+            "Indicator Card",
+            "o-ind",
+            &[],
+            0,
+            "Creature",
+            &[],
+            "",
+            json!({}),
+            &[],
+        );
+        indicator["color_override"] = json!(["Green"]);
+        let db = db_from(&[
+            (
+                "shard",
+                card(
+                    "Shard Card",
+                    "o-shard",
+                    &["Blue"],
+                    1,
+                    "Instant",
+                    &[],
+                    "",
+                    json!({}),
+                    &[],
+                ),
+            ),
+            ("indicator", indicator),
+            (
+                "colorless",
+                card(
+                    "Colorless Card",
+                    "o-cl",
+                    &[],
+                    1,
+                    "Artifact",
+                    &[],
+                    "",
+                    json!({}),
+                    &[],
+                ),
+            ),
+        ]);
+
+        let colorless_only = db.search(&CardSearchQuery {
+            color_identity_within: Some(vec![]),
+            ..Default::default()
+        });
+        assert_eq!(result_names(&colorless_only), vec!["Colorless Card"]);
+
+        let simic = db.search(&CardSearchQuery {
+            color_identity_within: Some(vec![ManaColor::Blue, ManaColor::Green]),
+            ..Default::default()
+        });
+        assert_eq!(
+            result_names(&simic),
+            vec!["Colorless Card", "Indicator Card", "Shard Card"]
+        );
+    }
+
+    #[test]
+    fn color_identity_within_deserializes_null_empty_and_colors() {
+        let omitted: CardSearchQuery = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(omitted.color_identity_within, None);
+
+        let null_val: CardSearchQuery =
+            serde_json::from_value(json!({ "color_identity_within": Value::Null })).unwrap();
+        assert_eq!(null_val.color_identity_within, None);
+
+        let empty: CardSearchQuery =
+            serde_json::from_value(json!({ "color_identity_within": [] })).unwrap();
+        assert_eq!(empty.color_identity_within, Some(vec![]));
+
+        let wu: CardSearchQuery =
+            serde_json::from_value(json!({ "color_identity_within": ["White", "Blue"] })).unwrap();
+        assert_eq!(
+            wu.color_identity_within,
+            Some(vec![ManaColor::White, ManaColor::Blue])
         );
     }
 }

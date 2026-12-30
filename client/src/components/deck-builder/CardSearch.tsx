@@ -2,8 +2,8 @@ import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { scryfallLegalityKey, type ScryfallCard } from "../../services/scryfall";
 import { searchCards } from "../../services/engineRuntime";
-import type { GameFormat } from "../../adapter/types";
-import { DECK_CONSTRUCTION_FORMATS } from "../../data/formatRegistry";
+import type { GameFormat, ManaColor } from "../../adapter/types";
+import { DECK_CONSTRUCTION_FORMATS, formatMetadata } from "../../data/formatRegistry";
 import { useSetList } from "../../hooks/useSetList";
 import { hasSearchCriteria } from "./searchFilters";
 import { MenuSelect } from "../ui/MenuSelect";
@@ -53,6 +53,14 @@ interface CardSearchProps {
   filters: CardSearchFilters;
   onFiltersChange: (filters: CardSearchFilters) => void;
   onReset: () => void;
+  /** Active deck format; used when toggling back from "All cards" to deck-legal. */
+  deckFormat?: GameFormat;
+  /**
+   * Allowed commander color identity when searching in the deck's commander-family
+   * format. Undefined when unfiltered (non-commander format, no commander selected,
+   * or compatibility check still pending).
+   */
+  legalColorIdentity?: ManaColor[];
 }
 
 export function CardSearch({
@@ -61,6 +69,8 @@ export function CardSearch({
   filters,
   onFiltersChange,
   onReset,
+  deckFormat,
+  legalColorIdentity,
 }: CardSearchProps) {
   const { t } = useTranslation("deck-builder");
   const browserFormats = useMemo<{ value: BrowserLegalityFilter; label: string }[]>(
@@ -105,6 +115,20 @@ export function CardSearch({
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const deckHasLegalityFilter = Boolean(
+    deckFormat
+      && (scryfallLegalityKey(deckFormat) || formatMetadata(deckFormat)?.default_config.uses_commander),
+  );
+  const effectiveColorIdentity =
+    deckFormat && filters.browseFormat === deckFormat
+      ? legalColorIdentity
+      : undefined;
+  const colorIdentityKey = effectiveColorIdentity?.join(",");
+  const stableColorIdentity = useMemo(
+    () => (colorIdentityKey === undefined ? undefined : (colorIdentityKey ? (colorIdentityKey.split(",") as ManaColor[]) : [])),
+    [colorIdentityKey],
+  );
+
   const doSearch = useCallback(
     async (
       searchText: string,
@@ -113,6 +137,7 @@ export function CardSearch({
       cmc: number | undefined,
       sets: string[],
       browseFormat: BrowserLegalityFilter,
+      colorIdentityWithin: ManaColor[] | undefined,
     ) => {
       abortRef.current?.abort();
 
@@ -148,6 +173,7 @@ export function CardSearch({
           type: type || undefined,
           cmcMax: cmc,
           sets,
+          colorIdentityWithin,
           legalFormat: browseFormat === "all" ? undefined : scryfallLegalityKey(browseFormat),
         });
         if (!controller.signal.aborted) {
@@ -170,7 +196,7 @@ export function CardSearch({
   );
 
   const scheduleSearch = useCallback(
-    (nextFilters: CardSearchFilters) => {
+    (nextFilters: CardSearchFilters, colorIdentityWithin: ManaColor[] | undefined) => {
       if (hasSearchCriteria(nextFilters)) {
         onSearchTrigger?.();
       }
@@ -183,6 +209,7 @@ export function CardSearch({
           nextFilters.cmcMax,
           nextFilters.sets,
           nextFilters.browseFormat,
+          colorIdentityWithin,
         ),
         DEBOUNCE_MS,
       );
@@ -198,8 +225,8 @@ export function CardSearch({
   }, []);
 
   useEffect(() => {
-    scheduleSearch(filters);
-  }, [filters, scheduleSearch]);
+    scheduleSearch(filters, stableColorIdentity);
+  }, [filters, stableColorIdentity, scheduleSearch]);
 
   const handleTextChange = (value: string) => {
     onFiltersChange({
@@ -338,6 +365,39 @@ export function CardSearch({
           className="w-16 rounded-[12px] border border-white/10 bg-black/18 px-2 py-1 text-sm text-white focus:border-white/20 focus:outline-none"
         />
       </div>
+
+      {deckFormat && deckHasLegalityFilter && (
+        <div
+          role="group"
+          aria-label={t("stats.formatLegality")}
+          className="grid grid-cols-2 gap-1 rounded-lg border border-white/8 bg-black/18 p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={filters.browseFormat === deckFormat}
+            onClick={() => handleBrowseFormatChange(deckFormat)}
+            className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+              filters.browseFormat === deckFormat
+                ? "bg-white/14 text-white"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            {t("legality.legal")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={filters.browseFormat === "all"}
+            onClick={() => handleBrowseFormatChange("all")}
+            className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+              filters.browseFormat === "all"
+                ? "bg-white/14 text-white"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            {t("search.browseFormat.all")}
+          </button>
+        </div>
+      )}
 
       <MenuSelect
         ariaLabel={t("search.browseFormatFilter")}

@@ -16,6 +16,7 @@ import { DeckList } from "./DeckList";
 import { ExportDeckControl } from "./ExportDeckControl";
 import { SupplementaryDeckEditor } from "./SupplementaryDeckEditor";
 import { StatsPanel } from "./StatsPanel";
+import { formatMetadata } from "../../data/formatRegistry";
 import type { GameFormat } from "../../adapter/types";
 import { CommanderPanel } from "./CommanderPanel";
 import { DeckBuilderToolbar } from "./DeckBuilderToolbar";
@@ -86,6 +87,7 @@ export function DeckBuilder({
     cmcValues,
     colorDistribution,
     commanderColorIdentity,
+    searchCommanderColorIdentity,
     cardCounts,
     warnings,
     handleListContextMenu,
@@ -348,6 +350,11 @@ export function DeckBuilder({
   const mainVisible = activeSurface === "deck" ? "flex" : "hidden md:flex";
   const infoVisible = activeSurface === "info" ? "flex" : "hidden md:flex";
 
+  const legalColorIdentity =
+    formatMetadata(format)?.default_config.uses_commander && commanders.length > 0
+      ? searchCommanderColorIdentity
+      : undefined;
+
   const filterPanel = filtersOpen ? (
     <div
       ref={filterPanelRef}
@@ -377,6 +384,8 @@ export function DeckBuilder({
           filters={searchFilters}
           onFiltersChange={onSearchFiltersChange}
           onReset={onResetSearch}
+          deckFormat={format}
+          legalColorIdentity={legalColorIdentity}
         />
       </div>
     </div>

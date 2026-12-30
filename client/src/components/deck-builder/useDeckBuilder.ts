@@ -228,10 +228,12 @@ export function useDeckBuilder({
     ...commanders,
   ]);
 
+  const commandersKey = useMemo(() => commanders.join("\0"), [commanders]);
   // The latest compatibility result and the request it answers.
   const [compatibilityAnswer, setCompatibilityAnswer] = useState<{
     request: ParsedDeck;
     format: GameFormat;
+    commandersKey: string;
     result: DeckCompatibilityResult;
   } | null>(null);
   const compatibility = compatibilityAnswer?.result ?? null;
@@ -298,13 +300,13 @@ export function useDeckBuilder({
     let cancelled = false;
     const timer = setTimeout(() => {
       evaluateDeckCompatibility(currentDeck, { selectedFormat: format }).then((result) => {
-        if (!cancelled) setCompatibilityAnswer({ request: currentDeck, format, result });
+        if (!cancelled) setCompatibilityAnswer({ request: currentDeck, format, commandersKey, result });
       }).catch(() => {
         // WASM may not be loaded yet; silently ignore
       });
     }, 300);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [currentDeck, format]);
+  }, [currentDeck, format, commandersKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1122,10 +1124,20 @@ export function useDeckBuilder({
   // CR 903.4b: the commanders' identity is shown only for the request it answers, so an edit
   // never shows the previous deck's identity beside the new commanders. It stays empty while
   // the current request is pending, and after it fails.
-  const commanderColorIdentity = compatibilityAnswer?.request === currentDeck
-    && compatibilityAnswer.format === format
+  const commanderColorIdentityReady = compatibilityAnswer?.request === currentDeck
+    && compatibilityAnswer.format === format;
+  const commanderColorIdentity = commanderColorIdentityReady
     ? compatibilityAnswer.result.commander_color_identity ?? []
     : [];
+  // Retain the search filter identity across main-deck edits while the format
+  // and commanders match, so editing a card never flashes unfiltered off-color
+  // results during evaluateDeckCompatibility's debounce. Still refreshes as
+  // soon as the new answer resolves (e.g. for CR 903.4b pre-game color choices).
+  const searchCommanderColorIdentity =
+    compatibilityAnswer?.format === format
+    && compatibilityAnswer.commandersKey === commandersKey
+      ? compatibilityAnswer.result.commander_color_identity ?? []
+      : undefined;
 
   const cardCounts = countDeckEntriesByName(deck.main);
   for (const commander of commanders) {
@@ -1186,6 +1198,8 @@ export function useDeckBuilder({
     cmcValues,
     colorDistribution,
     commanderColorIdentity,
+    commanderColorIdentityReady,
+    searchCommanderColorIdentity,
     cardCounts,
     warnings,
     // Handlers

@@ -1,0 +1,203 @@
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+
+import type { GameFormat, ManaColor } from "../../../adapter/types";
+import { CardSearch, type CardSearchFilters } from "../CardSearch";
+
+const searchCardsMock = vi.fn(async (_query: unknown) => ({ cards: [], total: 0 }));
+
+vi.mock("../../../hooks/useSetList", () => ({
+  useSetList: () => null,
+}));
+
+vi.mock("../../../services/engineRuntime", () => ({
+  searchCards: (query: unknown) => searchCardsMock(query),
+}));
+
+interface HarnessProps {
+  initialFilters: CardSearchFilters;
+  deckFormat: GameFormat;
+  legalColorIdentity?: ManaColor[];
+}
+
+function Harness({ initialFilters, deckFormat, legalColorIdentity }: HarnessProps) {
+  const [filters, setFilters] = useState(initialFilters);
+  return (
+    <CardSearch
+      onResults={vi.fn()}
+      filters={filters}
+      onFiltersChange={setFilters}
+      onReset={() => setFilters({ ...initialFilters, browseFormat: deckFormat })}
+      deckFormat={deckFormat}
+      legalColorIdentity={legalColorIdentity}
+    />
+  );
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  searchCardsMock.mockClear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+});
+
+async function flushSearch() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(350);
+  });
+}
+
+describe("CardSearch deck-legality defaults and toggle", () => {
+  it("passes format legality and commander color identity when searching in legal mode", async () => {
+    render(
+      <Harness
+        initialFilters={{
+          text: "bolt",
+          colors: [],
+          type: "",
+          sets: [],
+          browseFormat: "Commander",
+        }}
+        deckFormat="Commander"
+        legalColorIdentity={["White", "Blue"]}
+      />,
+    );
+
+    await flushSearch();
+
+    expect(searchCardsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "bolt",
+        legalFormat: "commander",
+        colorIdentityWithin: ["White", "Blue"],
+      }),
+    );
+  });
+
+  it("preserves an empty color identity for a colorless commander", async () => {
+    render(
+      <Harness
+        initialFilters={{
+          text: "ring",
+          colors: [],
+          type: "",
+          sets: [],
+          browseFormat: "Commander",
+        }}
+        deckFormat="Commander"
+        legalColorIdentity={[]}
+      />,
+    );
+
+    await flushSearch();
+
+    expect(searchCardsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "ring",
+        legalFormat: "commander",
+        colorIdentityWithin: [],
+      }),
+    );
+  });
+
+  it("drops both format legality and color identity when toggled to All cards and restores them on Legal", async () => {
+    render(
+      <Harness
+        initialFilters={{
+          text: "bolt",
+          colors: [],
+          type: "",
+          sets: [],
+          browseFormat: "Commander",
+        }}
+        deckFormat="Commander"
+        legalColorIdentity={["Green"]}
+      />,
+    );
+
+    await flushSearch();
+
+    const allButton = screen.getByRole("button", { name: "All cards" });
+    const legalButton = screen.getByRole("button", { name: "Legal" });
+    expect(legalButton).toHaveAttribute("aria-pressed", "true");
+    expect(allButton).toHaveAttribute("aria-pressed", "false");
+
+    await act(async () => {
+      allButton.click();
+    });
+    await flushSearch();
+
+    expect(allButton).toHaveAttribute("aria-pressed", "true");
+    expect(legalButton).toHaveAttribute("aria-pressed", "false");
+    expect(searchCardsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "bolt",
+        legalFormat: undefined,
+        colorIdentityWithin: undefined,
+      }),
+    );
+
+    await act(async () => {
+      legalButton.click();
+    });
+    await flushSearch();
+
+    expect(searchCardsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "bolt",
+        legalFormat: "commander",
+        colorIdentityWithin: ["Green"],
+      }),
+    );
+  });
+
+  it("does not apply commander color identity or mark Legal active when browsing a different format than the deck format", async () => {
+    render(
+      <Harness
+        initialFilters={{
+          text: "bolt",
+          colors: [],
+          type: "",
+          sets: [],
+          browseFormat: "Modern",
+        }}
+        deckFormat="Commander"
+        legalColorIdentity={["Green"]}
+      />,
+    );
+
+    await flushSearch();
+
+    expect(screen.getByRole("group", { name: "Format Legality" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Legal" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "All cards" })).toHaveAttribute("aria-pressed", "false");
+    expect(searchCardsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "bolt",
+        legalFormat: "modern",
+        colorIdentityWithin: undefined,
+      }),
+    );
+  });
+
+  it("hides the Legal / All cards toggle when the deck format has neither a legality table nor commander identity", () => {
+    render(
+      <Harness
+        initialFilters={{
+          text: "",
+          colors: [],
+          type: "",
+          sets: [],
+          browseFormat: "Freeform",
+        }}
+        deckFormat="Freeform"
+      />,
+    );
+
+    expect(screen.queryByRole("group", { name: "Format Legality" })).not.toBeInTheDocument();
+  });
+});

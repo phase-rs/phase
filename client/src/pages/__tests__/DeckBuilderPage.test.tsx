@@ -1,4 +1,4 @@
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
 
@@ -10,6 +10,9 @@ let capturedProps:
   | {
       format: GameFormat;
       searchFilters: CardSearchFilters;
+      onFormatChange: (format: GameFormat) => void;
+      onSearchFiltersChange: (filters: CardSearchFilters) => void;
+      onResetSearch: () => void;
     }
   | undefined;
 
@@ -26,10 +29,19 @@ vi.mock("../../components/card/CardPreview", () => ({
 }));
 
 vi.mock("../../components/deck-builder/DeckBuilder", () => ({
-  DeckBuilder: (props: { format: GameFormat; searchFilters: CardSearchFilters }) => {
+  DeckBuilder: (props: {
+    format: GameFormat;
+    searchFilters: CardSearchFilters;
+    onFormatChange: (format: GameFormat) => void;
+    onSearchFiltersChange: (filters: CardSearchFilters) => void;
+    onResetSearch: () => void;
+  }) => {
     capturedProps = {
       format: props.format,
       searchFilters: props.searchFilters,
+      onFormatChange: props.onFormatChange,
+      onSearchFiltersChange: props.onSearchFiltersChange,
+      onResetSearch: props.onResetSearch,
     };
     return <div>Deck Builder</div>;
   },
@@ -86,5 +98,66 @@ describe("DeckBuilderPage format routing", () => {
     renderDeckBuilderPage("/deck-builder?browseFormat=planechasecommander");
 
     expect(capturedProps?.searchFilters.browseFormat).toBe("PlanechaseCommander");
+  });
+
+  it("defaults browseFormat to the active deck format when omitted", () => {
+    renderDeckBuilderPage("/deck-builder");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Standard");
+
+    cleanup();
+    renderDeckBuilderPage("/deck-builder?format=commander");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Commander");
+  });
+
+  it("preserves explicit browseFormat=all across format changes and resets to deck format", () => {
+    renderDeckBuilderPage("/deck-builder?format=commander");
+
+    act(() => {
+      capturedProps?.onFormatChange("Modern");
+    });
+    expect(capturedProps?.format).toBe("Modern");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Modern");
+
+    act(() => {
+      capturedProps?.onSearchFiltersChange({
+        ...capturedProps.searchFilters,
+        browseFormat: "all",
+      });
+    });
+    expect(capturedProps?.searchFilters.browseFormat).toBe("all");
+
+    act(() => {
+      capturedProps?.onFormatChange("Commander");
+    });
+    expect(capturedProps?.format).toBe("Commander");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("all");
+
+    act(() => {
+      capturedProps?.onResetSearch();
+    });
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Commander");
+  });
+
+  it("handles uppercase browseFormat=ALL, falls back invalid values to deckFormat, and keeps explicit pins", () => {
+    renderDeckBuilderPage("/deck-builder?browseFormat=ALL");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("all");
+
+    cleanup();
+    renderDeckBuilderPage("/deck-builder?format=commander&browseFormat=twoheadedgiant");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Commander");
+
+    cleanup();
+    renderDeckBuilderPage("/deck-builder?format=commander&browseFormat=standard");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Standard");
+
+    act(() => {
+      capturedProps?.onFormatChange("Standard");
+    });
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Standard");
+
+    act(() => {
+      capturedProps?.onFormatChange("Modern");
+    });
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Standard");
   });
 });
