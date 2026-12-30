@@ -42,7 +42,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
-    AbilityDefinition, ContinuousEffectOnset, Effect, ResolvedAbility, SubAbilityLink, TargetRef,
+    AbilityDefinition, ContinuousEffectOnset, Effect, ResolvedAbility, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -537,17 +537,14 @@ fn v8_token_defining_has_rider_is_observed() {
         .id();
     let runner = scenario.build();
     let ability = &runner.state().objects[&relic].abilities[1];
-    assert!(
-        matches!(*ability.effect, Effect::Token { .. }),
-        "{ability:#?}"
-    );
-    let sibling = ability
-        .sub_ability
-        .as_deref()
-        .expect("the It has sibling survives as a chain node");
-    assert!(matches!(*sibling.effect, Effect::GenericEffect { .. }));
-    assert_eq!(sibling.sub_link, SubAbilityLink::SequentialSibling);
-    assert_eq!(sibling.entry_onset, ContinuousEffectOnset::WithEntry);
+    let Effect::Token {
+        static_abilities, ..
+    } = ability.effect.as_ref()
+    else {
+        panic!("expected token creation: {ability:#?}");
+    };
+    assert!(ability.sub_ability.is_none());
+    assert_eq!(static_abilities[0].affected, Some(TargetFilter::SelfRef));
 
     let (state, relic, token) = reliquary_dragon(DRAGONBROODS_RELIC);
     assert_eq!(
@@ -691,10 +688,7 @@ const TOKEN_HAS_FLYING_AND_TRIGGER: &str = "Create a 1/1 green Minion creature t
 const TOKEN_GAINS_FLYING_AND_TRIGGER: &str = "Create a 1/1 green Minion creature token named \
      Moloid. The token gains flying and \"Whenever this token attacks, you may mill a card.\"";
 
-/// Cast `text` with Dragon Tempest on the battlefield. Returns the final state and the token,
-/// after a parse reach guard: the spell's chain is the token creation followed by the
-/// token-anaphor rewrite's `GenericEffect` (its static keeps the whole "The token …" sentence),
-/// stamped `onset`.
+/// Only the "gains" wording leaves a separate instruction after creation.
 fn moloid_under_tempest(text: &str, onset: ContinuousEffectOnset) -> (GameState, ObjectId) {
     let mut scenario = board();
     scenario.add_enchantment_from_oracle(P0, "Dragon Tempest", DRAGON_TEMPEST);
@@ -704,28 +698,37 @@ fn moloid_under_tempest(text: &str, onset: ContinuousEffectOnset) -> (GameState,
     let mut runner = scenario.build();
 
     let ability = &runner.state().objects[&spell].abilities[0];
-    assert!(
-        matches!(*ability.effect, Effect::Token { .. }),
-        "{ability:#?}"
-    );
-    let rider = ability
-        .sub_ability
-        .as_deref()
-        .expect("the token-anaphor rider node");
-    let Effect::GenericEffect {
+    let Effect::Token {
         static_abilities, ..
-    } = &*rider.effect
+    } = ability.effect.as_ref()
     else {
-        panic!("the rider is a GenericEffect: {rider:#?}");
+        panic!("expected token creation: {ability:#?}");
     };
-    assert!(
-        static_abilities[0]
-            .description
-            .as_deref()
-            .is_some_and(|description| description.starts_with("The token ")),
-        "reach: built by the token-anaphor rewrite: {rider:#?}"
-    );
-    assert_eq!(rider.entry_onset, onset);
+    let definitions = match onset {
+        ContinuousEffectOnset::WithEntry => {
+            assert!(ability.sub_ability.is_none());
+            assert_eq!(static_abilities[0].affected, Some(TargetFilter::SelfRef));
+            static_abilities
+        }
+        ContinuousEffectOnset::WhenFollowed => {
+            assert!(static_abilities.is_empty());
+            let rider = ability.sub_ability.as_deref().expect("the gains rider");
+            assert_eq!(rider.entry_onset, onset);
+            let Effect::GenericEffect {
+                static_abilities,
+                target: Some(TargetFilter::LastCreated),
+                ..
+            } = rider.effect.as_ref()
+            else {
+                panic!("expected a grant to the created token: {rider:#?}");
+            };
+            static_abilities
+        }
+    };
+    assert!(definitions[0]
+        .description
+        .as_deref()
+        .is_some_and(|text| text.starts_with("The token ")));
 
     let outcome = runner.cast(spell).resolve();
     let state = outcome.state().clone();

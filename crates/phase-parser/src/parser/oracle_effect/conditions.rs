@@ -26,9 +26,10 @@ use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_nom::target as nom_target;
 use super::super::oracle_quantity::{canonicalize_quantity_ref, parse_cda_quantity};
 use super::super::oracle_target::{
-    parse_cost_paid_participle_object, parse_exile_cost_paid_object, parse_shared_quality,
-    parse_target, parse_type_phrase_folding, parse_word_bounded, parse_zone_word,
-    peek_zone_boundary, slot_matches_anaphor, slot_zone_class, AnaphorNoun, AnaphorZoneClass,
+    parse_attacking_player, parse_cost_paid_participle_object, parse_exile_cost_paid_object,
+    parse_shared_quality, parse_target, parse_type_phrase_folding, parse_word_bounded,
+    parse_zone_word, peek_zone_boundary, slot_matches_anaphor, slot_zone_class, AnaphorNoun,
+    AnaphorZoneClass,
 };
 use super::super::oracle_util::{parse_comparison_suffix, parse_subtype, TextPair};
 #[cfg(test)]
@@ -48,13 +49,13 @@ use crate::types::ability::{
     damage_replacement_source_slot_filter, effect_references_target_player,
     effect_stack_target_declaration_matching, is_any_target_filter, payer_is_declared_target,
     AbilityCondition, AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin,
-    AttachCardinality, AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid,
-    CoinFlipFilter, CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope,
-    DamageChannel, DieResultFilter, DieResultTally, DigSource, Duration, Effect,
-    EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectProperty, ObjectScope,
-    ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef, SharedQuality,
-    SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter,
-    TypedFilter,
+    AttachCardinality, AttachSelection, AttackDefenderMatch, CastManaObjectScope,
+    CastManaSpentMetric, CastVariantPaid, CoinFlipFilter, CoinFlipResult, Comparator,
+    ControllerRef, CostCategory, CountScope, DamageChannel, DieResultFilter, DieResultTally,
+    DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition,
+    ObjectProperty, ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr,
+    QuantityRef, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter,
+    TargetSelectionMode, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
@@ -3761,6 +3762,11 @@ fn parse_reflexive_object_property(input: &str) -> OracleResult<'_, FilterProp> 
         // shares no prefix with "tapped" (begins with "un"), so leaf order vs
         // `tapped` is immaterial. The verb parser supplies tense and polarity.
         value(FilterProp::Untapped, tag("untapped")),
+        // CR 506.3 + CR 508.1b: attacking a planeswalker or battle is not attacking its defender.
+        map(parse_attacking_player, |defender| FilterProp::Attacking {
+            scope: AttackDefenderMatch::DirectPlayer,
+            defender: Some(defender),
+        }),
         // CR 508.1b: combat status (Wisecrack "is attacking").
         value(
             FilterProp::Attacking {
@@ -12379,6 +12385,86 @@ mod tests {
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::mana::ManaType;
     use crate::types::player::PlayerCounterKind;
+
+    #[test]
+    fn attacking_property_distinguishes_players_from_other_defenders() {
+        for (phrase, defender) in [
+            ("you", ControllerRef::You),
+            ("your opponents", ControllerRef::Opponent),
+            ("one of your opponents", ControllerRef::Opponent),
+        ] {
+            assert_eq!(
+                parse_reflexive_object_property(&format!("attacking {phrase}")).unwrap(),
+                (
+                    "",
+                    FilterProp::Attacking {
+                        scope: AttackDefenderMatch::DirectPlayer,
+                        defender: Some(defender)
+                    }
+                )
+            );
+        }
+        assert_eq!(
+            parse_reflexive_object_property("attacking").unwrap(),
+            (
+                "",
+                FilterProp::Attacking {
+                    scope: Default::default(),
+                    defender: None
+                }
+            )
+        );
+        for phrase in [
+            "attacking young",
+            "attacking you or a planeswalker you control",
+            "attacking a battle",
+        ] {
+            assert!(all_consuming(parse_reflexive_object_property)
+                .parse(phrase)
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn attacking_property_distinguishes_the_otherwise_arm() {
+        let root = parse_effect_chain(
+            "It gets +2/+0 until end of turn if it's attacking one of your opponents. Otherwise, its controller loses 2 life.",
+            AbilityKind::Spell,
+        );
+        assert!(matches!(*root.effect, Effect::Pump { .. }));
+        let Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(filter),
+            ..
+        }) = root.condition
+        else {
+            panic!("missing defender condition");
+        };
+        assert_eq!(
+            filter.properties,
+            [FilterProp::Attacking {
+                defender: Some(ControllerRef::Opponent),
+                scope: AttackDefenderMatch::DirectPlayer,
+            }]
+        );
+        assert!(matches!(
+            *root.else_ability.unwrap().effect,
+            Effect::LoseLife { .. }
+        ));
+        assert!(root.sub_ability.is_none());
+    }
+
+    #[test]
+    fn battle_defender_remains_unsupported() {
+        let parsed = parse_oracle_text(
+            "Trample, haste\nWhenever you attack, target attacking creature gets +1/+1 until end of turn. If it's attacking a battle, put a +1/+1 counter on it instead.", "Rampaging Geoderm", &["Trample".into(),"Haste".into()], &["Creature".into()], &[],
+        );
+        let root = parsed.triggers[0].execute.as_deref().unwrap();
+        assert!(matches!(*root.effect, Effect::Pump { .. }));
+        assert!(matches!(
+            *root.sub_ability.as_ref().unwrap().effect,
+            Effect::Unimplemented { .. }
+        ));
+    }
 
     /// CR 608.2c: one reader for every subject, copula and article of a kind gate.
     #[test]
