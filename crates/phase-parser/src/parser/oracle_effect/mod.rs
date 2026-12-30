@@ -33107,7 +33107,7 @@ fn replace_target_with_parent(effect: &mut Effect) {
         // damage equal to its power to that creature" (Nissa's Judgment) names the
         // target the earlier instruction announced. `TriggeringSource` is only the
         // context-free reading of that demonstrative (CR 608.2k: an object the
-        // trigger condition named). Every other recipient is the clause's own.
+        // trigger condition named). Recipients with an established binding are preserved.
         Effect::EachSourceDealsDamage {
             recipient: EachDamageRecipient::Shared(target @ TargetFilter::TriggeringSource),
             ..
