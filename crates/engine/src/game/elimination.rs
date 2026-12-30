@@ -4028,9 +4028,9 @@ fn abandon_pending_zone_change_member_for_player_left(
 ///
 /// CR 601.2a: a spell that is still being cast is on the stack under its caster's
 /// control, but its card keeps its zone and its owner's control until the cast is
-/// finalized. The sweep therefore asks `stack_display_controller`, which answers
-/// with the caster until then. `abandon_pending_casts` gives such a card, if a
-/// survivor owns it, its normal look back.
+/// finalized. Its entry goes when either of them leaves: with the caster
+/// (`stack_display_controller`), or with an owner whose card left in step 1. A
+/// survivor's card gets its normal look back in `abandon_pending_casts`.
 ///
 /// CR 734: each removal is journaled under the departing player's OWN leave
 /// node, re-installed here around that player's sweep, so relocating the sweep
@@ -4051,11 +4051,10 @@ fn remove_stack_objects_controlled_by_leaving_players(
         // with the index it occupied at the moment IT was removed, so a replay
         // reproduces both the count and the surviving entries' relative order.
         let mut abandoned_spell_ids = Vec::new();
-        while let Some(idx) = state
-            .stack
-            .iter()
-            .position(|entry| super::stack::stack_display_controller(state, entry) == player)
-        {
+        while let Some(idx) = state.stack.iter().position(|entry| {
+            super::stack::stack_object_controller(state, entry) == player
+                || super::stack::stack_display_controller(state, entry) == player
+        }) {
             let removed = super::stack::remove_nonresolving_stack_entry_at(
                 state,
                 idx,

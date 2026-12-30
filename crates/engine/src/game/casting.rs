@@ -43818,10 +43818,17 @@ pub(super) fn release_card_from_abandoned_cast(
 ) {
     clear_cast_scoped_creature_type_choice(state, object_id);
     super::casting_costs::withdraw_legacy_spell_graveyard_replacement(state, object_id);
+    let Some(mut unpaid) = state.objects.get(&object_id).cloned() else {
+        return;
+    };
+    unpaid.clear_cast_payment_stamps();
     crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        *stamp = crate::types::resolved_commands::CastStamp::of(&unpaid);
         stamp.spell_announcement = None;
         stamp.kickers_paid.clear();
         stamp.convoked_creatures.clear();
+        stamp.cast_cost_paid_object = None;
+        stamp.fused_split_spell = false;
     });
     super::exile_links::end_cast_cost_links(state, object_id);
     restore_uncast_card(state, object_id, casting_variant, true);
