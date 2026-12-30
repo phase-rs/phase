@@ -689,6 +689,7 @@ mod phased_out_activated_abilities;
 mod phased_out_attachment_predicates;
 mod phased_out_keyword_activations;
 mod phased_out_permanent_gains_no_control;
+mod phyresis_outbreak_per_controller_poison;
 mod phyrexian_fleshgorger_ward;
 mod phyrexian_processor_entry_payment;
 mod phyrexian_symbol_left_to_life;
