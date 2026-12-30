@@ -8579,11 +8579,18 @@ impl<'a> DivisionDamage<'a> {
                 )
                 .is_some_and(|loss| !event_has_replacement(state, &loss))
                 {
-                    result.life_loss = delivered;
+                    // CR 120.4c: a life floor can keep part of the hit off the
+                    // life total.
+                    result.life_loss = replacement::damage_life_loss_after_floor(
+                        state,
+                        *player,
+                        source.source_id,
+                        delivered,
+                    );
                     // CR 704.5a + CR 704.6a + CR 101.2: compare this hit to
                     // the applicable life total and honor effects that keep the
                     // player in the game at 0 life.
-                    result.lethal_to_player = i64::from(delivered) >= pool.to_threshold
+                    result.lethal_to_player = i64::from(result.life_loss) >= pool.to_threshold
                         && !crate::game::sba::player_survives_zero_life(state, *player);
                 }
             }

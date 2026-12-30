@@ -1255,6 +1255,24 @@ fn settle_life_loss_naming(
         return Ok(0);
     }
 
+    // CR 120.4c: a life floor replaces the loss that damage results in, after
+    // every other change to that loss.
+    let loss_amount = match damage_source {
+        DamageResultSource(Some(source)) if loss_amount != 0 => {
+            let floored = crate::game::replacement::damage_life_loss_after_floor(
+                state,
+                pid,
+                source,
+                loss_amount,
+            );
+            if floored == 0 {
+                return Ok(0);
+            }
+            floored
+        }
+        _ => loss_amount,
+    };
+
     // Horde Magic (casual variant): the Horde seat has no life total. Damage it
     // suffers (CR 120.3a: damage to a player causes that much life loss) and any
     // direct life loss (CR 119.3) is redirected to milling that many cards from

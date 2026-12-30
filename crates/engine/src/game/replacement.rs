@@ -4540,7 +4540,6 @@ fn redirect_damage_event(
 fn modified_damage_amount(
     state: &GameState,
     rid: ReplacementId,
-    target: &TargetRef,
     amount: u64,
     modification: DamageModification,
 ) -> Option<u64> {
@@ -4584,28 +4583,9 @@ fn modified_damage_amount(
         }
         // CR 614.1a: Flat override — replace event amount with `value`.
         DamageModification::SetTo { value } => u64::from(value),
-        // CR 614.1a: Life floor — cap damage so target player's life
-        // stays at or above `minimum`. For a player target, computes
-        // `max(0, life_total - minimum)`. For creature targets, no-ops
-        // (non-player targets have no life total to floor).
-        DamageModification::LifeFloor { minimum } => {
-            if let TargetRef::Player(pid) = target {
-                let life = state
-                    .players
-                    .iter()
-                    .find(|p| p.id == *pid)
-                    .map(|p| p.life)
-                    .unwrap_or(0);
-                if life < minimum {
-                    amount
-                } else {
-                    let max_damage = life.saturating_sub(minimum).max(0) as u32;
-                    amount.min(u64::from(max_damage))
-                }
-            } else {
-                amount
-            }
-        }
+        // CR 120.4c: a life floor leaves the damage as it is. See
+        // [`damage_life_loss_after_floor`].
+        DamageModification::LifeFloor { .. } => amount,
     })
 }
 
@@ -4635,7 +4615,7 @@ fn damage_done_applier(
             let is_minus_prevention =
                 matches!(modification, DamageModification::PreventionMinus { .. });
             let Some(modified) =
-                modified_damage_amount(state, rid, &target, u64::from(amount), modification)
+                modified_damage_amount(state, rid, u64::from(amount), modification)
             else {
                 // Missing formula authority leaves even a one-shot untouched.
                 return ApplyResult::Modified(ProposedEvent::Damage {
@@ -8469,6 +8449,10 @@ fn joint_damage_definition(def: &ReplacementDefinition) -> bool {
     def.event == ReplacementEvent::DamageDone
         && !def.is_consumed
         && matches!(def.mode, ReplacementMode::Mandatory)
+        && !matches!(
+            def.damage_modification,
+            Some(DamageModification::LifeFloor { .. })
+        )
         && !replacement_definition_spends_shared_capacity(def)
         && match (&def.damage_modification, def.shield_kind) {
             (Some(_), _) => true,
@@ -10009,7 +9993,6 @@ fn commit_damage_amount(
         modified_damage_amount(
             state,
             rid,
-            &anchor.target,
             incoming,
             damage_modification_for_rid(state, rid).ok_or_else(invalid_damage_operation)?,
         )
@@ -10026,9 +10009,8 @@ fn commit_damage_amount(
     for member in &offer.members {
         let amount = u64::from(member.leg.amount);
         let new_amount = if let Some(modification) = multiplier {
-            let scaled =
-                modified_damage_amount(state, rid, &anchor.target, amount, modification.clone())
-                    .ok_or_else(invalid_damage_operation)?;
+            let scaled = modified_damage_amount(state, rid, amount, modification.clone())
+                .ok_or_else(invalid_damage_operation)?;
             u32::try_from(scaled).unwrap_or(u32::MAX)
         } else {
             let removed = remove.min(amount);
@@ -15833,6 +15815,83 @@ fn find_applicable_replacements_on_entry_board(
 /// of its batches (`consumed_one_shot_still_applies`); empty for any other
 /// event.
 fn find_applicable_replacements_for_batch(
+    state: &GameState,
+    event: &ProposedEvent,
+    registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
+    entry_board: Option<&GameState>,
+    spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
+) -> Vec<ReplacementId> {
+    let mut candidates = discover_replacements_for_batch(
+        state,
+        event,
+        registry,
+        entry_board,
+        spent_by_event,
+        damage_statics,
+    );
+    // CR 120.4c: a life floor changes what damage that was dealt does to a life
+    // total, not the damage. [`damage_life_loss_after_floor`] applies it when
+    // the loss settles, so the damage stage never offers it.
+    if matches!(event, ProposedEvent::Damage { .. }) {
+        candidates.retain(|&rid| life_floor_minimum(state, rid).is_none());
+    }
+    candidates
+}
+
+fn life_floor_minimum(state: &GameState, rid: ReplacementId) -> Option<i32> {
+    match damage_modification_for_rid(state, rid) {
+        Some(DamageModification::LifeFloor { minimum }) => Some(minimum),
+        _ => None,
+    }
+}
+
+/// CR 120.3a + CR 120.4c: how much of `amount` life damage from `source_id`
+/// makes `player_id` lose, after "damage that would reduce your life total to
+/// less than N reduces it to N instead" (Worship, Ali from Cairo, Angel's Grace).
+///
+/// Read as each loss settles, against the life total at that moment, so several
+/// sources dealing damage at once cannot together pass the floor. A floor does
+/// not apply to a player already below it. CR 810.9a: a team shares one life
+/// total, so a teammate's floor covers it too.
+pub(crate) fn damage_life_loss_after_floor(
+    state: &GameState,
+    player_id: PlayerId,
+    source_id: ObjectId,
+    amount: u32,
+) -> u32 {
+    if amount == 0 {
+        return 0;
+    }
+    let life = crate::game::players::team_life_total(state, player_id);
+    let floors: Vec<i32> = std::iter::once(player_id)
+        .chain(crate::game::players::teammates(state, player_id))
+        .flat_map(|member| {
+            let probe = ProposedEvent::Damage {
+                source_id,
+                target: TargetRef::Player(member),
+                amount,
+                is_combat: false,
+                applied: Default::default(),
+                source_name: None,
+                source_incarnation: None,
+            };
+            discover_replacements_for_batch(state, &probe, replacement_registry(), None, &[], None)
+        })
+        .filter_map(|rid| life_floor_minimum(state, rid))
+        .filter(|&minimum| minimum <= life)
+        .collect();
+    // Ask for the greatest only when a floor applies: the ask is recorded, and
+    // most damage meets none.
+    if floors.is_empty() {
+        return amount;
+    }
+    crate::game::extremum::greatest(floors).map_or(amount, |minimum| {
+        amount.min(u32::try_from(life.saturating_sub(minimum)).unwrap_or(0))
+    })
+}
+
+fn discover_replacements_for_batch(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
@@ -39442,64 +39501,43 @@ mod tests {
         );
     }
 
+    /// CR 120.4c: a life floor leaves the damage alone and limits the life it
+    /// costs, unless the player is already below the floor.
     #[test]
-    fn damage_applier_life_floor_does_not_increase_damage() {
+    fn life_floor_limits_the_life_loss_not_the_damage() {
         let repl = damage_repl(DamageModification::LifeFloor { minimum: 1 });
         let mut state = test_state_with_damage_repl(ObjectId(10), PlayerId(0), vec![repl]);
-        state.players[1].life = 10;
-        let mut events = Vec::new();
+        state.players[0].life = 5;
         let rid = ReplacementId {
             source: ObjectId(10),
             index: 0,
         };
-
-        let result = damage_done_applier(damage_event(2), rid, &mut state, &mut events);
-        match result {
-            ApplyResult::Modified(ProposedEvent::Damage { amount, .. }) => {
-                assert_eq!(amount, 2);
-            }
-            other => panic!("Expected Modified Damage, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn damage_applier_life_floor_caps_damage_that_would_go_below_floor() {
-        let repl = damage_repl(DamageModification::LifeFloor { minimum: 1 });
-        let mut state = test_state_with_damage_repl(ObjectId(10), PlayerId(0), vec![repl]);
-        state.players[1].life = 5;
-        let mut events = Vec::new();
-        let rid = ReplacementId {
-            source: ObjectId(10),
-            index: 0,
+        let hit = |amount| ProposedEvent::Damage {
+            source_id: ObjectId(50),
+            target: TargetRef::Player(PlayerId(0)),
+            amount,
+            is_combat: false,
+            applied: HashSet::new(),
+            source_name: None,
+            source_incarnation: None,
         };
 
-        let result = damage_done_applier(damage_event(10), rid, &mut state, &mut events);
-        match result {
-            ApplyResult::Modified(ProposedEvent::Damage { amount, .. }) => {
-                assert_eq!(amount, 4);
-            }
-            other => panic!("Expected Modified Damage, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn damage_applier_life_floor_does_not_apply_when_already_below_floor() {
-        let repl = damage_repl(DamageModification::LifeFloor { minimum: 1 });
-        let mut state = test_state_with_damage_repl(ObjectId(10), PlayerId(0), vec![repl]);
-        state.players[1].life = 0;
-        let mut events = Vec::new();
-        let rid = ReplacementId {
-            source: ObjectId(10),
-            index: 0,
-        };
-
-        let result = damage_done_applier(damage_event(3), rid, &mut state, &mut events);
-        match result {
-            ApplyResult::Modified(ProposedEvent::Damage { amount, .. }) => {
-                assert_eq!(amount, 3);
-            }
-            other => panic!("Expected Modified Damage, got {other:?}"),
-        }
+        assert!(
+            !find_applicable_replacements(&state, &hit(10), replacement_registry()).contains(&rid)
+        );
+        assert_eq!(
+            damage_life_loss_after_floor(&state, PlayerId(0), ObjectId(50), 10),
+            4
+        );
+        assert_eq!(
+            damage_life_loss_after_floor(&state, PlayerId(0), ObjectId(50), 2),
+            2
+        );
+        state.players[0].life = 0;
+        assert_eq!(
+            damage_life_loss_after_floor(&state, PlayerId(0), ObjectId(50), 3),
+            3
+        );
     }
 
     #[test]
