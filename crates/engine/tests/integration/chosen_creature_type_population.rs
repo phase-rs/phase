@@ -25,6 +25,10 @@ use crate::support::shared_card_db;
 const WITCHS_VENGEANCE: &str =
     "Creatures of the creature type of your choice get -3/-3 until end of turn.";
 
+/// Defensive Maneuvers {3}{W} Instant — verbatim.
+const DEFENSIVE_MANEUVERS: &str =
+    "Creatures of the creature type of your choice get +0/+4 until end of turn.";
+
 /// Tribal Unity {X}{2}{G} Instant — verbatim.
 const TRIBAL_UNITY: &str =
     "Creatures of the creature type of your choice get +X/+X until end of turn.";
@@ -41,6 +45,15 @@ const EXTINCTION: &str = "Destroy all creatures of the creature type of your cho
 /// Riptide Chronologist {3}{U}{U} Creature — Human Wizard 1/3 — verbatim.
 const RIPTIDE_CHRONOLOGIST: &str =
     "{U}, Sacrifice this creature: Untap all creatures of the creature type of your choice.";
+
+/// Bloodline Shaman {1}{G} Creature — Elf Wizard Shaman 1/1 — verbatim.
+const BLOODLINE_SHAMAN: &str = "{T}: Choose a creature type. Reveal the top card of your library. \
+     If that card is a creature card of the chosen type, put it into your hand. Otherwise, put it \
+     into your graveyard.";
+
+/// Fervor {2}{R} Enchantment — verbatim.
+const FERVOR: &str = "Creatures you control have haste. (They can attack and {T} as soon as they \
+     come under your control.)";
 
 /// Mistform Wall {2}{U} Creature — Illusion Wall 1/4 — verbatim.
 const MISTFORM_WALL: &str = "This creature has defender as long as it's a Wall.\n{1}: This \
@@ -234,6 +247,42 @@ fn witchs_vengeance_shrinks_the_creatures_of_the_chosen_type_on_resolution() {
         (Some(2), Some(2)),
         "the original set keeps -3/-3"
     );
+}
+
+/// CR 608.2d + CR 611.2a: Defensive Maneuvers raises toughness only, for the chosen type on
+/// both sides, until end of turn.
+#[test]
+fn defensive_maneuvers_raises_only_the_toughness_of_the_chosen_type() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        scenario.with_library_top(player, &["Lib A", "Lib B", "Lib C"]);
+    }
+    let elf = creature(&mut scenario, P0, "Own Elf", 2, vec!["Elf"]);
+    let opposing_elf = creature(&mut scenario, P1, "Opposing Elf", 3, vec!["Elf"]);
+    let goblin = creature(&mut scenario, P0, "Goblin", 2, vec!["Goblin"]);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Defensive Maneuvers", true, DEFENSIVE_MANEUVERS)
+        .with_mana_cost(cost(vec![ManaCostShard::White], 3))
+        .id();
+    scenario.with_mana_pool(P0, mana(ManaType::White, 4));
+
+    let mut runner = build(scenario);
+    runner.cast(spell).resolve();
+    assert_creature_type_prompt(&runner);
+    choose(&mut runner, "Elf");
+    assert_eq!(pt(&runner, elf), (Some(2), Some(6)));
+    assert_eq!(pt(&runner, opposing_elf), (Some(3), Some(7)));
+    assert_eq!(pt(&runner, goblin), (Some(2), Some(2)));
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[])
+        .expect("declare no attackers (CR 508.1)");
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().active_player, P1, "the turn must have ended");
+    assert_eq!(pt(&runner, elf), (Some(2), Some(2)));
+    assert_eq!(pt(&runner, opposing_elf), (Some(3), Some(3)));
 }
 
 /// The value of X announced for the spell survives the creature-type choice made
@@ -434,4 +483,75 @@ fn riptide_chronologist_token_untaps_the_chosen_type_after_it_ceased_to_exist() 
     assert!(!runner.state().objects.contains_key(&token));
     assert!(!tapped(&runner, chronologist), "the original is a Wizard");
     assert!(tapped(&runner, goblin), "a Goblin stays tapped");
+}
+
+/// CR 607.2d: Species Specialist's trigger reads the type chosen as it entered. A type chosen
+/// for an ability it was granted later is not that linked choice, and neither is the one
+/// Extinction asks for.
+#[test]
+fn species_specialist_keeps_its_entry_choice_beside_a_granted_one() {
+    let db = shared_card_db().expect("the committed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Lib A", "Lib B", "Lib C", "Lib D"]);
+    let specialist = scenario.add_real_card(P0, "Species Specialist", Zone::Hand, db);
+    let cauldron = scenario.add_real_card(P0, "Agatha's Soul Cauldron", Zone::Battlefield, db);
+    scenario.add_enchantment_from_oracle(P0, "Fervor", FERVOR);
+    let shaman = scenario
+        .add_creature_to_graveyard(P0, "Bloodline Shaman", 1, 1)
+        .with_subtypes(vec!["Elf", "Wizard", "Shaman"])
+        .from_oracle_text(BLOODLINE_SHAMAN)
+        .id();
+    let elf = creature(&mut scenario, P1, "Elf", 2, vec!["Elf"]);
+    let goblin = creature(&mut scenario, P1, "Goblin", 2, vec!["Goblin"]);
+    let extinctions = [0, 1].map(|_| {
+        scenario
+            .add_spell_to_hand_from_oracle(P0, "Extinction", false, EXTINCTION)
+            .with_mana_cost(cost(vec![ManaCostShard::Black], 4))
+            .id()
+    });
+    scenario.with_mana_pool(P0, mana(ManaType::Black, 4 + 2 * 5));
+
+    let mut runner = build(scenario);
+    runner.cast(specialist).choose_option("Elf").resolve();
+    assert_eq!(zone(&runner, specialist), Zone::Battlefield);
+    runner
+        .activate(cauldron, 0)
+        .target_objects(&[shaman, specialist])
+        .resolve();
+    assert_eq!(zone(&runner, shaman), Zone::Exile);
+    let granted = runner.state().objects[&specialist].abilities.len();
+    assert_eq!(granted, 1, "the Shaman's ability");
+    runner
+        .activate(specialist, 0)
+        .choose_option("Goblin")
+        .resolve();
+    assert_eq!(
+        runner.state().objects[&specialist].chosen_attributes,
+        ["Elf", "Goblin"].map(|kind| ChosenAttribute::CreatureType(kind.to_string())),
+        "both choices are on the Specialist"
+    );
+
+    // One draw is offered for the Elf, and none for the Goblin.
+    for (spell, creature_type, dies, draws) in [
+        (extinctions[0], "Goblin", goblin, false),
+        (extinctions[1], "Elf", elf, true),
+    ] {
+        runner.cast(spell).choose_option(creature_type).commit();
+        while zone(&runner, dies) == Zone::Battlefield {
+            let action = match runner.state().waiting_for {
+                WaitingFor::NamedChoice { .. } => GameAction::ChooseOption {
+                    choice: creature_type.to_string(),
+                },
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                ref other => panic!("unexpected choice: {other:?}"),
+            };
+            runner.act(action).expect("resolve Extinction");
+        }
+        assert_eq!(
+            runner.state().stack.len(),
+            usize::from(draws),
+            "{creature_type}"
+        );
+    }
 }

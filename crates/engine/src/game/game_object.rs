@@ -2901,13 +2901,6 @@ pub(crate) fn chosen_card_type_of(attrs: &[ChosenAttribute]) -> Option<CoreType>
     })
 }
 
-/// CR 608.2d: the most recent creature-type answer in a chosen-attribute slice. A
-/// source that chooses again appends, so the last entry is the current one. For readers
-/// that hold a captured slice; a live object uses `GameObject::chosen_creature_type`.
-pub(crate) fn chosen_creature_type_of(attrs: &[ChosenAttribute]) -> Option<&str> {
-    attrs.iter().rev().find_map(ChosenAttribute::creature_type)
-}
-
 impl GameObject {
     /// CR 109.4 + CR 108.4a: Objects on the stack or battlefield have a
     /// controller; when an effect asks for the controller of a card that has
@@ -5810,7 +5803,10 @@ impl GameObject {
     /// with `chosen_card_name` so a same-clause read of "the last chosen name and
     /// creature type" (Psychic Paper) reports both halves from the same choice.
     pub fn chosen_creature_type(&self) -> Option<&str> {
-        chosen_creature_type_of(&self.chosen_attributes)
+        self.chosen_attributes
+            .iter()
+            .rev()
+            .find_map(ChosenAttribute::creature_type)
     }
 
     /// CR 612.8 + CR 613.7: The most recently chosen card name (Psychic Paper's

@@ -20750,17 +20750,19 @@ fn latched_relative_matches(
         // CR 603.2d + CR 603.10d: judge additional triggers using the captured
         // creature-type choice. Read its last stored choice, matching
         // `GameObject::chosen_creature_type` on the live path.
-        LatchedRelativeProperty::ChosenCreatureType => super::game_object::chosen_creature_type_of(
-            &doubler_lki.chosen_attributes,
-        )
-        .is_some_and(|chosen| {
-            super::filter::subtype_matches_with_changeling(
-                chosen,
-                &watcher.lki.subtypes,
-                &watcher.lki.keywords,
-                &state.all_creature_types,
-            )
-        }),
+        LatchedRelativeProperty::ChosenCreatureType => doubler_lki
+            .chosen_attributes
+            .iter()
+            .rev()
+            .find_map(crate::types::ability::ChosenAttribute::creature_type)
+            .is_some_and(|chosen| {
+                super::filter::subtype_matches_with_changeling(
+                    chosen,
+                    &watcher.lki.subtypes,
+                    &watcher.lki.keywords,
+                    &state.all_creature_types,
+                )
+            }),
         LatchedRelativeProperty::AttachedToDoubler => {
             watcher.attached_to.and_then(|target| target.as_object()) == Some(doubler_id)
         }
