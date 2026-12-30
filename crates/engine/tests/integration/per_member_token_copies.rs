@@ -15,6 +15,8 @@ const FOGGY_SWAMP_VISIONS: &str = "As an additional cost to cast this spell, wat
 const MARCH_OF_PROGRESS: &str = "Choose target artifact creature you control. For each creature chosen this way, create a token that's a copy of it.\nOverload {6}{U} (You may cast this spell for its overload cost. If you do, change its text by replacing all instances of \"target\" with \"each.\")";
 const RED_SUNS_TWILIGHT: &str = "Destroy up to X target artifacts. If X is 5 or more, for each artifact destroyed this way, create a token that's a copy of it. Those tokens gain haste. Exile them at the beginning of the next end step.";
 
+const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
+
 /// Enough mana of every color for any spell below.
 fn fill_mana_pool(scenario: &mut GameScenario) {
     let mana = [ManaType::Blue, ManaType::Black, ManaType::Red]
@@ -100,6 +102,33 @@ fn foggy_swamp_visions_makes_one_copy_of_each_and_sacrifices_them() {
     runner.advance_to_phase(Phase::End);
     runner.advance_until_stack_empty();
     assert_eq!(token_names(&runner), Vec::<String>::new());
+}
+
+/// CR 603.7c: "those tokens" is empty when the spell exiled nothing, so the
+/// delayed sacrifice must not pick up tokens some other spell made.
+#[test]
+fn foggy_swamp_visions_for_zero_sacrifices_no_other_tokens() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let earlier = free_sorcery(&mut scenario, "Raise the Alarm", RAISE_THE_ALARM);
+    let black = ManaCostShard::Black;
+    let visions = scenario
+        .add_spell_to_hand_from_oracle(P0, "Foggy Swamp Visions", false, FOGGY_SWAMP_VISIONS)
+        .with_mana_cost(x_cost(&[black, black], 0, 1))
+        .id();
+    let later = free_sorcery(&mut scenario, "Raise the Alarm", RAISE_THE_ALARM);
+    fill_mana_pool(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.cast(earlier).resolve();
+    runner.cast(visions).x(0).resolve();
+    assert_eq!(runner.state().objects[&visions].zone, Zone::Graveyard);
+    runner.cast(later).resolve();
+    assert_eq!(token_names(&runner).len(), 4);
+
+    runner.advance_to_phase(Phase::End);
+    runner.advance_until_stack_empty();
+    assert_eq!(token_names(&runner).len(), 4);
 }
 
 fn artifact_creatures(scenario: &mut GameScenario) -> [ObjectId; 2] {
