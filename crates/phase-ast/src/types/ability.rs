@@ -7927,6 +7927,19 @@ pub enum AttachmentKind {
     Equipment,
 }
 
+impl AttachmentKind {
+    /// CR 303.4b + CR 301.5a: the source-relative host predicate for one attachment
+    /// kind — the object an Aura enchants / the creature an Equipment equips.
+    /// Contrast `FilterProp::HasAttachment`, the attachment-PRESENCE predicate for
+    /// the same kinds.
+    pub fn host_prop(&self) -> FilterProp {
+        match self {
+            AttachmentKind::Aura => FilterProp::EnchantedBy,
+            AttachmentKind::Equipment => FilterProp::EquippedBy,
+        }
+    }
+}
+
 /// Qualities that can be shared across multi-target selections.
 /// Used by `FilterProp::SharesQuality` for group constraint validation at resolution time.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35169,13 +35182,20 @@ impl TargetFilter {
     }
 
     pub fn contains_source_attachment_host(&self) -> bool {
+        self.contains_attachment_host_of(&AttachmentKind::Aura)
+            || self.contains_attachment_host_of(&AttachmentKind::Equipment)
+    }
+
+    /// CR 303.4b + CR 301.5a: [`Self::contains_source_attachment_host`] for one kind of
+    /// attachment: "enchanted X" for an Aura, "equipped X" for an Equipment.
+    pub fn contains_attachment_host_of(&self, kind: &AttachmentKind) -> bool {
         match self {
-            TargetFilter::Typed(TypedFilter { properties, .. }) => properties
-                .iter()
-                .any(|prop| matches!(prop, FilterProp::EnchantedBy | FilterProp::EquippedBy)),
+            TargetFilter::Typed(TypedFilter { properties, .. }) => {
+                properties.contains(&kind.host_prop())
+            }
             TargetFilter::And { filters } => filters
                 .iter()
-                .any(TargetFilter::contains_source_attachment_host),
+                .any(|leg| leg.contains_attachment_host_of(kind)),
             _ => false,
         }
     }

@@ -11738,7 +11738,7 @@ fn parse_other_than_exclusion(input: &str) -> OracleResult<'_, FilterProp> {
                 ),
                 |(kinds, _, _)| match kinds.as_slice() {
                     [kind] => Some(FilterProp::Not {
-                        prop: Box::new(attachment_host_filter_prop(kind)),
+                        prop: Box::new(kind.host_prop()),
                     }),
                     _ => None,
                 },
@@ -11774,17 +11774,6 @@ fn parse_attached_host_noun(input: &str) -> OracleResult<'_, ()> {
         ),
     )
     .parse(input)
-}
-
-/// CR 303.4b + CR 301.5a: the source-relative host predicate for one attachment
-/// kind — the object an Aura enchants / the creature an Equipment equips.
-/// Contrast `attachment_kinds_filter_prop`, which builds the attachment-PRESENCE
-/// predicate (`HasAttachment`) for the same kinds.
-fn attachment_host_filter_prop(kind: &AttachmentKind) -> FilterProp {
-    match kind {
-        AttachmentKind::Aura => FilterProp::EnchantedBy,
-        AttachmentKind::Equipment => FilterProp::EquippedBy,
-    }
 }
 
 pub(crate) fn attachment_kinds_filter_prop(

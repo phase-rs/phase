@@ -12515,16 +12515,16 @@ fn attached_to_source_referent(
 }
 
 impl SourceContext<'_> {
-    /// CR 301.5f + CR 303.4m: whether `prop`, read from this source, refers to the one
-    /// object the source is attached to ("enchanted creature" on an Aura, "equipped
-    /// creature" on an Equipment). Otherwise it describes every object with an Aura or
-    /// Equipment attached (Hateful Eidolon, Resistance Reunited).
-    fn names_own_host(&self, prop: &FilterProp) -> bool {
-        match prop {
-            FilterProp::EnchantedBy => self.attached_to.is_some() || self.source_is_aura,
-            FilterProp::EquippedBy => self.attached_to.is_some() || self.source_is_equipment,
-            _ => false,
-        }
+    /// CR 301.5f + CR 303.4m: whether "enchanted X" (`Aura`) or "equipped X"
+    /// (`Equipment`), read from this source, refers to the one object the source is
+    /// attached to. Otherwise it describes every object with an Aura or Equipment
+    /// attached (Hateful Eidolon, Resistance Reunited).
+    fn names_own_host(&self, kind: &AttachmentKind) -> bool {
+        self.attached_to.is_some()
+            || match kind {
+                AttachmentKind::Aura => self.source_is_aura,
+                AttachmentKind::Equipment => self.source_is_equipment,
+            }
     }
 }
 
@@ -12537,31 +12537,22 @@ pub(crate) fn refers_to_source_host(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
-    fn any_leg_names_host(filter: &TargetFilter, source: &SourceContext<'_>) -> bool {
-        match filter {
-            TargetFilter::Typed(TypedFilter { properties, .. }) => {
-                properties.iter().any(|prop| source.names_own_host(prop))
-            }
-            TargetFilter::And { filters } => {
-                filters.iter().any(|leg| any_leg_names_host(leg, source))
-            }
-            _ => false,
-        }
+    if !filter.contains_source_attachment_host() {
+        return false;
     }
-    filter.contains_source_attachment_host()
-        && any_leg_names_host(
-            filter,
-            &source_context_from_filter(
-                state,
-                ctx.source_id,
-                ctx.source_controller,
-                ctx.ability,
-                ctx.trigger_source,
-                ctx.recipient_id,
-                ctx.triggering_object,
-                ctx.granting_object,
-            ),
-        )
+    let source = source_context_from_filter(
+        state,
+        ctx.source_id,
+        ctx.source_controller,
+        ctx.ability,
+        ctx.trigger_source,
+        ctx.recipient_id,
+        ctx.triggering_object,
+        ctx.granting_object,
+    );
+    [AttachmentKind::Aura, AttachmentKind::Equipment]
+        .iter()
+        .any(|kind| filter.contains_attachment_host_of(kind) && source.names_own_host(kind))
 }
 
 /// CR 303.4b + CR 301.5a + CR 608.2h: the object the source's "enchanted/equipped X"
@@ -14160,7 +14151,7 @@ fn matches_filter_prop(
         // dies"), `FilterProp` means "has at least one Aura attached". An Aura
         // that exists but is unattached matches nothing.
         FilterProp::EnchantedBy => {
-            if source.names_own_host(prop) {
+            if source.names_own_host(&AttachmentKind::Aura) {
                 // CR 303.4: An Aura attached to a player never matches an object
                 // filter ("enchanted creature"); only Object hosts qualify.
                 // Unattached Aura — no creature is "enchanted by" it.
@@ -14175,7 +14166,7 @@ fn matches_filter_prop(
         // attached" for non-Equipment trigger sources. Unattached Equipment
         // matches nothing.
         FilterProp::EquippedBy => {
-            if source.names_own_host(prop) {
+            if source.names_own_host(&AttachmentKind::Equipment) {
                 // CR 301.5: Equipment can attach only to creatures (objects), so
                 // a Player host is structurally impossible here — but routing
                 // through `as_object` is the typed way to express that.
@@ -15555,14 +15546,14 @@ fn zone_change_record_matches_property(
         // attachment (or attached) can only name its own host, which a departed
         // record is not.
         FilterProp::EnchantedBy => {
-            !source.names_own_host(prop)
+            !source.names_own_host(&AttachmentKind::Aura)
                 && record
                     .attachments
                     .iter()
                     .any(|attachment| attachment.kind == crate::types::ability::AttachmentKind::Aura)
         }
         FilterProp::EquippedBy => {
-            !source.names_own_host(prop)
+            !source.names_own_host(&AttachmentKind::Equipment)
                 && record.attachments.iter().any(|attachment| {
                     attachment.kind == crate::types::ability::AttachmentKind::Equipment
                 })
