@@ -65,6 +65,10 @@ const COPY_ARTIFACT: &str = "You may have this enchantment enter as a copy of an
 const AETHERLING: &str = "{U}: Exile this creature. Return it to the battlefield under its owner's control at the beginning of the next end step.\n{U}: This creature can't be blocked this turn.\n{1}: This creature gets +1/-1 until end of turn.\n{1}: This creature gets -1/+1 until end of turn.";
 const NORIN: &str = "When a player casts a spell or a creature attacks, exile Norin. Return it to the battlefield under its owner's control at the beginning of the next end step.";
 const MURDER: &str = "Destroy target creature.";
+const FLAMEHOLD_GRAPPLER: &str = "First strike\nWhen this creature enters, copy the next spell you cast this turn when you cast it. You may choose new targets for the copy. (A copy of a permanent spell becomes a token.)";
+const LOKI_LAUFEYSON: &str = "{1}, {T}: When you next cast an instant or sorcery spell with mana value less than or equal to Loki's power this turn, copy that spell. You may choose new targets for the copy.\nPower-up — {4}{R}: Put two +1/+1 counters on Loki. (Activate each power-up ability only once. Reduce the cost by his mana cost if he entered this turn.)";
+const TURN_AGAINST: &str = "Devoid (This card has no color.)\nGain control of target creature until end of turn. Untap that creature. It gains haste until end of turn.";
+const SHOCK: &str = "Shock deals 2 damage to any target.";
 const INALLA: &str = "Eminence — Whenever another nontoken Wizard you control enters, if Inalla is in the command zone or on the battlefield, you may pay {1}. If you do, create a token that's a copy of that Wizard. The token gains haste. Exile it at the beginning of the next end step.\nTap five untapped Wizards you control: Target player loses 7 life.";
 const BIOTRANSFERENCE: &str = "Creatures you control are artifacts in addition to their other types. The same is true for creature spells you control and creature cards you own that aren't on the battlefield.\nWhenever you cast an artifact spell, you lose 1 life and create a 2/2 black Necron Warrior artifact creature token.";
 const SAURON: &str = "When you cast this spell, amass Orcs 5, mill five cards, then return a creature card from your graveyard to the battlefield.\nTrample\nWhenever a commander an opponent controls dies, the Ring tempts you.";
@@ -905,11 +909,17 @@ fn a_dies_trigger_is_from_the_creature_that_died() {
 }
 
 /// CR 113.7a: a delayed trigger whose creator left in an earlier step is read
-/// from what the trigger latched when it was created: the Witch as it last
-/// existed on the battlefield, also when it died before its ability resolved.
+/// from the Witch as it last existed on the battlefield: also when it died before
+/// its ability resolved, or became an artifact only after that.
 #[test]
 fn a_delayed_trigger_keeps_the_source_it_was_created_by() {
-    for (artifact, died_first) in [(true, false), (false, false), (true, true), (false, true)] {
+    for (artifact, changed_last, died_first) in [
+        (true, false, false),
+        (true, true, false),
+        (false, false, false),
+        (true, false, true),
+        (false, false, true),
+    ] {
         let mut s = board(Phase::PostCombatMain);
         let tawnos = tawnos(&mut s, P0);
         let echo = echo(&mut s);
@@ -926,16 +936,19 @@ fn a_delayed_trigger_keeps_the_source_it_was_created_by() {
         let blade = instant(&mut s, P0, "Doom Blade", DOOM_BLADE);
         let mut r = start(s, P0);
 
-        if artifact {
+        if artifact && !changed_last {
             let gain_type = activate(&mut r, transmuter, 0, &[object(witch)]);
             resolve(&mut r, gain_type);
         }
-        assert_eq!(has_type(&r, witch, CoreType::Artifact), artifact);
-        let created_by = r.state().objects[&witch].incarnation;
         let exile = activate(&mut r, witch, 0, &[object(thopter)]);
         if !died_first {
             resolve(&mut r, exile);
         }
+        if changed_last {
+            let gain_type = activate(&mut r, transmuter, 0, &[object(witch)]);
+            resolve(&mut r, gain_type);
+        }
+        assert_eq!(has_type(&r, witch, CoreType::Artifact), artifact);
         let destroy = cast(&mut r, blade, &[object(witch)]);
         resolve(&mut r, destroy);
         assert_eq!(zone(&r, witch), Zone::Graveyard);
@@ -948,14 +961,6 @@ fn a_delayed_trigger_keeps_the_source_it_was_created_by() {
         assert_eq!(r.state().phase, Phase::End);
         let returning = top(&r);
         assert_eq!(r.state().stack.back().unwrap().source_id, witch);
-        assert!(
-            !r.state()
-                .lki_by_incarnation
-                .get(&witch)
-                .is_some_and(|history| history.contains_key(&created_by)),
-            "reach: the exit record is gone, so only the latched one can answer"
-        );
-
         let zap = activate(&mut r, rod, 0, &[TargetRef::Player(P1)]);
         let expected = if artifact {
             set(&[returning, zap])
@@ -965,7 +970,7 @@ fn a_delayed_trigger_keeps_the_source_it_was_created_by() {
         assert_eq!(
             offers(&r, tawnos),
             expected,
-            "artifact={artifact} died_first={died_first}"
+            "artifact={artifact} changed_last={changed_last} died_first={died_first}"
         );
         assert_eq!(offers(&r, echo), set(&[returning]));
     }
@@ -1130,6 +1135,63 @@ fn a_delayed_trigger_is_not_judged_as_the_source_was_when_its_creator_triggered(
         };
         assert_eq!(offers(&r, tawnos), expected, "artifact={artifact}");
         assert_eq!(offers(&r, echo), set(&[returning]));
+    }
+}
+
+/// CR 603.7e + CR 109.5: "you" in a delayed trigger is the player who controlled
+/// its creator, also when an opponent controlled the source as it left. P1 takes
+/// the creature in response, and it dies; P0's next spell is still copied.
+#[test]
+fn a_delayed_trigger_still_watches_its_controller_when_a_stolen_source_dies() {
+    for activated in [true, false] {
+        let mut s = board(Phase::PreCombatMain);
+        let creator = if activated {
+            s.add_creature_from_oracle(P0, "Loki Laufeyson", 2, 1, LOKI_LAUFEYSON)
+                .as_legendary()
+                .id()
+        } else {
+            free(s.add_creature_to_hand_from_oracle(
+                P0,
+                "Flamehold Grappler",
+                3,
+                3,
+                FLAMEHOLD_GRAPPLER,
+            ))
+        };
+        let steal = instant(&mut s, P1, "Turn Against", TURN_AGAINST);
+        let murder = instant(&mut s, P0, "Murder", MURDER);
+        let shock = instant(&mut s, P0, "Shock", SHOCK);
+        let mut r = start(s, P0);
+
+        let creating = if activated {
+            activate(&mut r, creator, 0, &[])
+        } else {
+            enters_trigger(&mut r, creator)
+        };
+        pass(&mut r);
+        let taken = cast(&mut r, steal, &[object(creator)]);
+        resolve(&mut r, taken);
+        assert_eq!(r.state().objects[&creator].controller, P1, "reach: stolen");
+        let destroy = cast(&mut r, murder, &[object(creator)]);
+        resolve(&mut r, destroy);
+        assert_eq!(zone(&r, creator), Zone::Graveyard);
+        assert!(on_stack(&r, creating), "reach: it left first");
+        resolve(&mut r, creating);
+
+        let life = r.state().players[1].life;
+        let action = casting(&r, shock);
+        r.act(action).expect("cast Shock");
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("choose Shock's target");
+        assert_eq!(
+            r.state().stack.len(),
+            2,
+            "activated={activated}: Shock and the trigger that copies it"
+        );
+        resolve_all(&mut r);
+        assert_eq!(r.state().players[1].life, life - 4, "activated={activated}");
     }
 }
 

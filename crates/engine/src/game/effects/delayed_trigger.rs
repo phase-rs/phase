@@ -68,6 +68,9 @@ pub(crate) fn delayed_source_context(
             .and_then(|row| row.trigger_source_context())
     {
         source_context.lki = departed.lki.clone();
+        // CR 603.7e + CR 109.5: "you" in the delayed ability is the creator's
+        // controller, not whoever controlled the source as it left.
+        source_context.lki.controller = ability.original_controller.unwrap_or(ability.controller);
     }
     // CR 400.7: a card captured outside the battlefield is not the permanent it
     // may once have been.

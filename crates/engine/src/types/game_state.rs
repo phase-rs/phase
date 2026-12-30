@@ -57455,7 +57455,9 @@ impl GameState {
     /// `retain_own_copy_source_values` alone and `lki_by_incarnation` by
     /// `retain_carrier_referenced_lki` (comparison only: the donor's values are
     /// fixed by the compared grant stamp, and the dropped display data has no
-    /// behavioural effect).
+    /// behavioural effect). CR 603.7e + CR 113.7a: `lki_by_incarnation` also
+    /// keeps the source of every pending delayed trigger, which can fire in a
+    /// later step and is read as it last existed.
     pub(crate) fn retain_readable_lki_at_step_change(
         &mut self,
         own_copy_sources: &HashSet<ObjectIncarnationRef>,
@@ -57466,9 +57468,17 @@ impl GameState {
             .chain(self.granted_ability_donor_incarnations())
             .collect();
         self.retain_own_copy_source_values(&readable_values);
+        let readable_records: HashSet<ObjectIncarnationRef> = own_copy_sources
+            .iter()
+            .copied()
+            .chain(self.delayed_triggers.iter().filter_map(|delayed| {
+                let source = delayed.ability.trigger_source.as_ref()?;
+                Some(source.identity.reference)
+            }))
+            .collect();
         self.lki_by_incarnation = retain_named_incarnations(
             std::mem::take(&mut self.lki_by_incarnation),
-            own_copy_sources,
+            &readable_records,
         );
     }
 
