@@ -3344,6 +3344,7 @@ mod tests {
             filter: TargetFilter::Any,
             optional: false,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
             pending_mana_ability: None,
         };

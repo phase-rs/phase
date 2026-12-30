@@ -32605,6 +32605,10 @@ pub enum WaitingFor {
         /// use an empty selection to skip their follow-up instead.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         decline_runs_continuation: bool,
+        /// CR 101.1 + CR 401.4: the player instructed to arrange this pick
+        /// for library placement, overriding the owner's default order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_arranger: Option<PlayerId>,
         /// CR 608.2d: how many distinct `cards` a non-declining selection must
         /// hold. `Exactly { count: 1 }` (the default) is the historical single
         /// post-reveal pick. CR 107.1c + CR 701.20a: `AnyNumber` ("reveal any
@@ -36970,6 +36974,20 @@ impl WaitingFor {
         self.forced_one_option_answer().is_some()
     }
 
+    /// CR 608.2c + CR 608.2d: the chooser can order a mandatory library
+    /// placement even when only one subset of the offered cards qualifies.
+    pub fn reveal_choice_is_ordered(&self) -> bool {
+        matches!(self, Self::RevealChoice {
+            player,
+            library_arranger: Some(arranger),
+            optional: false,
+            pending_mana_ability: None,
+            cardinality: super::ability::ObjectSelectionCardinality::Exactly { count },
+            cards,
+            ..
+        } if player == arranger && *count >= 2 && *count as usize <= cards.len())
+    }
+
     /// CR 603.3b + CR 601.2c + CR 608.2d: the decision point the every-option proof enumerates at this prompt.
     pub(crate) fn option_point(&self) -> Option<crate::analysis::decision_template::ChoicePoint> {
         use crate::analysis::decision_template::ChoicePoint;
@@ -36991,7 +37009,9 @@ impl WaitingFor {
                 cards,
                 cardinality,
                 ..
-            } if cardinality.has_multiple_selections(cards.len()) => {
+            } if cardinality.has_multiple_selections(cards.len())
+                || self.reveal_choice_is_ordered() =>
+            {
                 Some(ChoicePoint::ResolutionSet)
             }
             WaitingFor::ReplacementChoice {
@@ -37009,7 +37029,9 @@ impl WaitingFor {
                 optional: false,
                 cardinality,
                 ..
-            } if cardinality.forces_all_eligible(cards.len()) => {
+            } if cardinality.forces_all_eligible(cards.len())
+                && !self.reveal_choice_is_ordered() =>
+            {
                 Some(crate::types::actions::GameAction::SelectCards {
                     cards: cards.clone(),
                 })
@@ -62605,6 +62627,7 @@ mod option_point_tests {
             filter: crate::types::ability::default_target_filter_any(),
             optional,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
             pending_mana_ability: None,
         }

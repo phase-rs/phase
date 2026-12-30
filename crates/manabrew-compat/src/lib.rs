@@ -7642,6 +7642,7 @@ mod tests {
             filter: TargetFilter::Any,
             optional: false,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
             pending_mana_ability: None,
         };
@@ -7727,6 +7728,7 @@ mod tests {
             filter: TargetFilter::Any,
             optional: true,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
             pending_mana_ability: None,
         };

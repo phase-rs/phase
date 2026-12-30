@@ -6037,6 +6037,7 @@ pub(crate) fn deterministic_choice_with_deadline(
             })
         });
         if let Some((chosen, _)) = scored.first() {
+            let chosen = best_reveal_order(state, actions, chosen);
             return Some(GameAction::SelectCards {
                 cards: chosen.to_vec(),
             });
@@ -6959,6 +6960,63 @@ fn issued_selections(actions: &[GameAction]) -> impl Iterator<Item = &Vec<Object
         GameAction::SelectCards { cards } => Some(cards),
         _ => None,
     })
+}
+
+/// Keep the winning set fixed, then compare its issued orders from the
+/// first draw onward. Equal values preserve the engine's stable ordering.
+fn best_reveal_order<'a>(
+    state: &GameState,
+    actions: &'a [GameAction],
+    chosen: &'a [ObjectId],
+) -> &'a [ObjectId] {
+    let WaitingFor::RevealChoice {
+        library_arranger: Some(arranger),
+        ..
+    } = &state.waiting_for
+    else {
+        return chosen;
+    };
+    if !state.waiting_for.reveal_choice_is_ordered() {
+        return chosen;
+    }
+    // CR 400.3: the cards go to their common owner's library.
+    let Some(owner) = chosen
+        .first()
+        .and_then(|id| state.objects.get(id))
+        .map(|obj| obj.owner)
+    else {
+        return chosen;
+    };
+    if !chosen
+        .iter()
+        .all(|id| state.objects.get(id).is_some_and(|obj| obj.owner == owner))
+    {
+        return chosen;
+    }
+    let opponent = engine::game::players::is_opponent(state, *arranger, owner);
+    let mut members = chosen.to_vec();
+    members.sort_unstable();
+    let mut best = chosen;
+    for candidate in issued_selections(actions) {
+        let mut ids = candidate.clone();
+        ids.sort_unstable();
+        if ids != members {
+            continue;
+        }
+        let better = candidate.iter().zip(best).find_map(|(&next, &current)| {
+            let next = intrinsic_value(state, next);
+            let current = intrinsic_value(state, current);
+            (next != current).then_some(if opponent {
+                next < current
+            } else {
+                next > current
+            })
+        });
+        if better == Some(true) {
+            best = candidate;
+        }
+    }
+    best
 }
 
 /// The issued selection of searched cards that `player` values most, or `None`
@@ -8130,6 +8188,82 @@ mod tests {
             runner.state().waiting_for
         );
         runner
+    }
+
+    /// CR 101.1 + CR 608.2c: the caster arranges the two cards for either library.
+    #[test]
+    fn ai_orders_agonizing_memories_by_the_destination_library() {
+        use engine::types::ability::ObjectSelectionCardinality;
+        use engine::types::mana::parse_mtgjson_mana_cost;
+
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        for target in [P0, P1] {
+            let mut scenario = GameScenario::new_n_player(3, 17);
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 4],
+            );
+            let spell = scenario.add_spell_to_hand_from_oracle(P0, "Agonizing Memories", false,
+                "Look at target player's hand and choose two cards from it. Put them on top of that player's library in any order.")
+                .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}{B}")).id();
+            let tops = [
+                scenario.add_land_to_library_top(P0, "Island").id(),
+                scenario.add_land_to_library_top(P1, "Forest").id(),
+            ];
+            let a = scenario.add_land_to_hand(target, "Swamp").id();
+            let b = scenario
+                .add_spell_to_hand_from_oracle(target, "Murder", true, "Destroy target creature.")
+                .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{B}"))
+                .id();
+            let mut runner = scenario.build();
+            runner.cast(spell).target_player(target).resolve();
+            let state = runner.state();
+            assert!(a < b && intrinsic_value(state, a) > intrinsic_value(state, b));
+            assert!(matches!(&state.waiting_for, WaitingFor::RevealChoice {
+                player: P0, optional: false, cards, library_arranger: Some(P0),
+                cardinality: ObjectSelectionCardinality::Exactly { count: 2 }, ..
+            } if cards.as_slice() == [a,b]));
+            assert!(!state.waiting_for.is_forced_one_option_choice());
+            let contract = AiDecisionContract::issue(state, P0);
+            let issued: Vec<_> = contract
+                .candidates
+                .iter()
+                .map(|candidate| candidate.action.clone())
+                .collect();
+            assert_eq!(
+                issued,
+                [
+                    GameAction::SelectCards { cards: vec![a, b] },
+                    GameAction::SelectCards { cards: vec![b, a] }
+                ]
+            );
+            let action = choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(9497))
+                .expect("AI answers the hand choice");
+            assert_eq!(action, issued[usize::from(target == P1)]);
+            runner.act(action).expect("issued order accepted");
+            let state = runner.state();
+            let expected = if target == P0 { [a, b] } else { [b, a] };
+            for (i, top) in tops.iter().enumerate() {
+                let prefix: &[ObjectId] = if i == target.0 as usize {
+                    &expected
+                } else {
+                    &[]
+                };
+                assert!(state.players[i]
+                    .library
+                    .iter()
+                    .eq(prefix.iter().chain([top])));
+            }
+            assert!(state.players[target.0 as usize].hand.is_empty());
+            assert!(state.players[0].graveyard.contains(&spell));
+            assert!(state.private_look_ids.is_empty() && state.private_look_player.is_none());
+            assert!(state.stack.is_empty());
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+        }
     }
 
     /// CR 605.3b + CR 107.1c + CR 701.20a: Metalworker (verified Oracle text,
@@ -24028,6 +24162,7 @@ mod tests {
             filter: TargetFilter::Any,
             optional: false,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
             pending_mana_ability: None,
         });

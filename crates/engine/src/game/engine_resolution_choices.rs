@@ -1960,6 +1960,49 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
             departure_triggers,
         );
     }
+    // CR 104.3a + CR 800.4a + CR 400.7: remove only offered hand
+    // occurrences moved by this departure, preserving the original order.
+    if let WaitingFor::RevealChoice {
+        player,
+        cards,
+        optional: false,
+        decline_runs_continuation: false,
+        pending_mana_ability: None,
+        cardinality: crate::types::ability::ObjectSelectionCardinality::Exactly { .. },
+        ..
+    } = &state.waiting_for
+    {
+        let chooser = *player;
+        if !super::players::is_alive(state, chooser) {
+            return Ok(DepartureSettlement::NotSettled);
+        }
+        let departed = moved_by_departure(&events[departure_sweep]);
+        if !cards.iter().any(|id| departed.contains(id)) {
+            return Ok(DepartureSettlement::NotSettled);
+        }
+        let empty = state.edit_waiting_for(|waiting| {
+            let WaitingFor::RevealChoice {
+                cards, cardinality, ..
+            } = waiting
+            else {
+                unreachable!("editing the active hand choice")
+            };
+            cards.retain(|id| !departed.contains(id));
+            // CR 609.3: require only as many cards as remain.
+            *cardinality = effects::reveal_hand::achievable_cardinality(*cardinality, cards.len());
+            cards.is_empty()
+        });
+        if !empty {
+            return Ok(DepartureSettlement::NotSettled);
+        }
+        // CR 608.2c + CR 609.3: as for an initially empty hand, the
+        // continuation has no chosen object to act on.
+        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+            frame.pending.chain.parent_target_missing_reason =
+                Some(ParentTargetMissingReason::RevealHandChoice);
+        }
+        return answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new());
+    }
     let WaitingFor::ChooseFromZoneChoice {
         player,
         cards,
@@ -7615,6 +7658,7 @@ pub(super) fn handle_resolution_choice(
                 decline_runs_continuation,
                 cardinality,
                 pending_mana_ability,
+                ..
             },
             GameAction::SelectCards { cards: chosen },
         ) => {

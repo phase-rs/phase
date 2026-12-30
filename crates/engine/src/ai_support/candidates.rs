@@ -1590,6 +1590,22 @@ pub fn candidate_actions_broad_with_probe(
             // "any number" (Metalworker) admits every subset, which the shared
             // any-size enumerator covers with none, all, and each single card.
             let mut variants = match cardinality {
+                // CR 608.2d: order only the selected subset, within the
+                // same overall candidate budget as an unordered selection.
+                ObjectSelectionCardinality::Exactly { count }
+                    if state.waiting_for.reveal_choice_is_ordered() =>
+                {
+                    bounded_combinations_for_sizes(
+                        cards,
+                        [*count as usize],
+                        SELECTION_POOL_CAP,
+                        SELECTION_CANDIDATE_CAP,
+                    )
+                    .into_iter()
+                    .flat_map(|subset| bounded_select_card_permutations(*player, &subset))
+                    .take(SELECTION_CANDIDATE_CAP)
+                    .collect()
+                }
                 ObjectSelectionCardinality::Exactly { count } => {
                     select_cards_variants(*player, cards, Some(*count as usize))
                 }

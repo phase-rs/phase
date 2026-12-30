@@ -4,8 +4,9 @@ use rand::seq::SliceRandom;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
-    reveal_hand_parks_card_choice, Effect, EffectError, EffectKind, ObjectSelectionCardinality,
-    ParentTargetMissingReason, ResolvedAbility, TargetFilter, TargetRef, ZoneChoiceCandidateSource,
+    reveal_hand_parks_card_choice, Effect, EffectError, EffectKind, LibraryPosition,
+    ObjectSelectionCardinality, ParentTargetMissingReason, ResolvedAbility, TargetFilter,
+    TargetRef, ZoneChoiceCandidateSource,
 };
 use std::collections::HashSet;
 
@@ -219,6 +220,7 @@ pub fn resolve(
                 decline_runs_continuation: false,
                 cardinality,
                 pending_mana_ability: None,
+                library_arranger: None,
             });
         }
         events.push(GameEvent::EffectResolved {
@@ -305,6 +307,7 @@ pub fn resolve(
                 decline_runs_continuation: false,
                 cardinality: effective_cardinality,
                 pending_mana_ability: None,
+                library_arranger: None,
             });
         }
         events.push(GameEvent::EffectResolved {
@@ -410,6 +413,7 @@ pub fn resolve(
                 decline_runs_continuation: false,
                 cardinality: effective_cardinality,
                 pending_mana_ability: None,
+                library_arranger: None,
             });
         }
         events.push(GameEvent::EffectResolved {
@@ -420,9 +424,23 @@ pub fn resolve(
         return Ok(());
     }
 
+    // CR 101.1 + CR 401.4 + CR 608.2c: an explicit controller arrangement
+    // uses this choice's order when the next instruction puts the pick on top.
+    let library_arranger = (!choice_optional
+        && matches!(
+            ability.sub_ability.as_ref().map(|sub| &sub.effect),
+            Some(Effect::PutAtLibraryPosition {
+                target: TargetFilter::ParentTarget,
+                position: LibraryPosition::Top,
+                arranger: Some(TargetFilter::Controller),
+                ..
+            })
+        ))
+    .then_some(chooser);
     state.set_waiting_for(WaitingFor::RevealChoice {
         player: chooser,
         cards: eligible,
+        library_arranger,
         filter: card_filter,
         optional: choice_optional,
         decline_runs_continuation: false,
@@ -524,7 +542,7 @@ fn matching_hand_cards(
 
 /// CR 609.3: an exact selection asking for more cards than are eligible takes
 /// all that are eligible, so the published prompt is always satisfiable.
-fn achievable_cardinality(
+pub(crate) fn achievable_cardinality(
     cardinality: ObjectSelectionCardinality,
     available: usize,
 ) -> ObjectSelectionCardinality {
@@ -1564,6 +1582,7 @@ mod tests {
             decline_runs_continuation: false,
             cardinality: ObjectSelectionCardinality::SINGLE,
             pending_mana_ability: None,
+            library_arranger: None,
         };
         let mut continuation = ResolvedAbility::new(
             Effect::GainLife {
@@ -1588,6 +1607,7 @@ mod tests {
                 decline_runs_continuation: false,
                 cardinality: ObjectSelectionCardinality::SINGLE,
                 pending_mana_ability: None,
+                library_arranger: None,
             },
             GameAction::SelectCards { cards: vec![] },
             &mut events,

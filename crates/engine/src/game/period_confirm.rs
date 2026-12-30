@@ -3271,6 +3271,19 @@ fn choice_options(replay: &GameState, limit: usize) -> Option<Vec<GameAction>> {
                 if !cardinality.admits(chosen.len()) {
                     continue;
                 }
+                // CR 608.2d: each order is a separate answer. Decline the
+                // proof before allocating permutations beyond its budget.
+                if replay.waiting_for.reveal_choice_is_ordered() {
+                    if order_count(chosen.len()) > limit - selections.len() {
+                        return None;
+                    }
+                    selections.extend(
+                        class_orders(&chosen)
+                            .into_iter()
+                            .map(|cards| GameAction::SelectCards { cards }),
+                    );
+                    continue;
+                }
                 if selections.len() == limit {
                     return None;
                 }
@@ -7079,11 +7092,11 @@ fn order_count(labels: usize) -> usize {
 }
 
 /// Every order of the labels `labels`.
-fn class_orders(labels: &[Label]) -> Vec<Vec<Label>> {
+fn class_orders<T: Clone>(labels: &[T]) -> Vec<Vec<T>> {
     if labels.is_empty() {
         return vec![Vec::new()];
     }
-    let mut out: Vec<Vec<Label>> = Vec::new();
+    let mut out: Vec<Vec<T>> = Vec::new();
     for at in 0..labels.len() {
         let mut rest = labels.to_vec();
         let first = rest.remove(at);
@@ -10838,10 +10851,39 @@ mod tests {
             filter: crate::types::ability::TargetFilter::Any,
             optional: false,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality,
             pending_mana_ability: None,
         };
         state
+    }
+
+    /// CR 608.2d: ordering a fixed pair still offers two answers.
+    #[test]
+    fn ordered_reveal_requires_budget_for_both_permutations() {
+        let (a, b) = (ObjectId(11), ObjectId(12));
+        let mut state = reveal_prompt(vec![a, b], ObjectSelectionCardinality::Exactly { count: 2 });
+        assert!(state.waiting_for.is_forced_one_option_choice());
+        assert_eq!(state.waiting_for.option_point(), None);
+        let WaitingFor::RevealChoice {
+            library_arranger, ..
+        } = &mut state.waiting_for
+        else {
+            unreachable!()
+        };
+        *library_arranger = Some(PlayerId(0));
+        assert_eq!(
+            state.waiting_for.option_point(),
+            Some(ChoicePoint::ResolutionSet)
+        );
+        assert_eq!(choice_options(&state, 1), None);
+        assert_eq!(
+            choice_options(&state, 2),
+            Some(vec![
+                GameAction::SelectCards { cards: vec![a, b] },
+                GameAction::SelectCards { cards: vec![b, a] },
+            ])
+        );
     }
 
     /// CR 107.1c + CR 608.2d: one eligible card under "any number" has TWO legal answers — the
