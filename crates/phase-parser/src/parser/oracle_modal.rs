@@ -6316,12 +6316,9 @@ When The Ruinous Wrecking Crew enters, choose up to X —\n\
     const DISCIPLE_OF_PERDITION_ORACLE: &str = "When this creature dies, choose one. If you have exactly 13 life, you may choose both instead.\n• You draw a card and you lose 1 life.\n• Exile target opponent's graveyard. That player loses 1 life.";
 
     /// SHAPE (R8b, #7031 second discriminating card): Disciple of Perdition's
-    /// mode-2 "That player loses 1 life" binds to the TARGETED OPPONENT
-    /// (`ParentTargetController` — the CR 608.2c anaphor to the player target
-    /// chosen earlier in the same mode), restoring the verified v0.35.2
-    /// binding. Revert-fail: with the filter reverted the leaked trigger
-    /// subject flips the "that player" arm to `TriggeringPlayer` — the silent
-    /// misbind #6811 introduced (verified in the pre-fix export).
+    /// mode-2 "That player loses 1 life" binds to the TARGETED OPPONENT: the
+    /// exile declares the player target and the life loss reads that
+    /// declaration (CR 608.2c), never the dies trigger's `TriggeringPlayer`.
     #[test]
     fn disciple_of_perdition_that_player_binds_to_targeted_opponent() {
         let parsed = parse_oracle_text(
@@ -6356,11 +6353,13 @@ When The Ruinous Wrecking Crew enters, choose up to X —\n\
             .expect("mode 2 second sentence present");
         match sub.effect.as_ref() {
             Effect::LoseLife { target, .. } => {
+                let group = mode2
+                    .declares_chosen_group
+                    .expect("the exile declares the targeted opponent");
                 assert_eq!(
                     target,
-                    &Some(TargetFilter::ParentTargetController),
-                    "'That player' must bind to the targeted opponent \
-                     (ParentTargetController), not TriggeringPlayer"
+                    &Some(TargetFilter::DeclaredPlayer { group }),
+                    "'That player' must bind to the targeted opponent, not TriggeringPlayer"
                 );
             }
             other => panic!("mode 2 second sentence must be LoseLife, got {other:?}"),

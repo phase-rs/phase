@@ -36,8 +36,7 @@
 //!   if it was cast, exile it, then return all other permanent cards exiled with this artifact to
 //!   the battlefield under their owners' control."
 //!
-//! Assimilation Assessor is reported unsupported
-//! (`UNTARGETED_OPPONENT_PILE_ASSIMILATE_GAP`); its text is used here only as
+//! Assimilation Assessor's text is used here as
 //! the vehicle for the linked-pile scan work measurement.
 
 use std::sync::OnceLock;

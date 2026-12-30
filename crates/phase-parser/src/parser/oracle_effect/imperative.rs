@@ -15447,6 +15447,21 @@ pub(super) fn parse_exile_ast(
         #[cfg(debug_assertions)]
         assert_no_compound_remainder(_rem, text);
         let origin = super::infer_origin_zone(rest_lower);
+        // CR 115.1 + CR 404.1: "target opponent's graveyard" targets one opponent and
+        // takes only that player's cards. The bare target phrase reads as every
+        // opponent's permanents, so use the filter the "all cards from" wording gets.
+        let target = match (
+            origin,
+            tag::<_, _, OracleError<'_>>("target opponent's ").parse(rest_lower),
+        ) {
+            (Some(zone), Ok(_)) => TargetFilter::Typed(TypedFilter::card().properties(vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::TargetOpponent,
+                },
+                FilterProp::InZone { zone },
+            ])),
+            _ => target,
+        };
         let (origin, target) = super::compose_exile_graveyard_origin_and_target(
             origin,
             target,
