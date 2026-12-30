@@ -484,10 +484,12 @@ pub struct EmblemSource {
     pub printing: DisplayOnly<Option<SharedPrinting>>,
 }
 
-/// CR 607.1d + CR 607.5 + CR 400.7: an emblem's pairing identity — the exact
-/// object that created it and the copiable-value set of the ability that
-/// created it. Only exiles made by that object's characteristic abilities of
-/// the same set are "exiled with" it for the emblem.
+/// CR 607.1d + CR 607.2c + CR 607.5 + CR 400.7: the pairing identity of an
+/// emblem or a token — the exact object that created it and the copiable-value
+/// set of the ability that created it. Only exiles made by that object's
+/// characteristic abilities of the same set are "exiled with" it for the
+/// emblem, and only that object's abilities of the same set read the token as
+/// "created with" it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LinkedAbilitySource {
     pub creator: ObjectIncarnationRef,
@@ -1943,8 +1945,14 @@ pub struct GameObject {
     /// id + incarnation) that was the source of the ability that created it — the
     /// object an emblem ability's "cards exiled with [that object]" refers to —
     /// and the copiable-value set of that ability, which its exile-performing
-    /// partners must share. `None` for every non-emblem object, and for an emblem
-    /// whose creating ability is not attributable. Written once in `create_emblem`.
+    /// partners must share.
+    ///
+    /// CR 607.2c: for a token, the same identity of the activated or triggered
+    /// ability it was created as a result of, which `FilterProp::CreatedBySource`
+    /// ("created with [this object]") reads.
+    ///
+    /// `None` for every other object, and when the creating ability is not
+    /// attributable. Written once, in `create_emblem` or `token::record_token_birth`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_ability_source: Option<LinkedAbilitySource>,
 
@@ -2559,7 +2567,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         is_conspiracy: _,
         agenda_name_count: _,
         emblem_source: _,
-        // omitted-safe-by-write-site: written once at emblem creation, immutable after.
+        // omitted-safe-by-write-site: written once at emblem or token creation, immutable after.
         linked_ability_source: _,
         is_token: _,
         is_copy: _,

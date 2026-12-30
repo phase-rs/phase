@@ -348,6 +348,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::Untapped
         | FilterProp::HasHasteOrControlledSinceTurnBegan
@@ -1066,6 +1067,7 @@ fn filter_prop_characteristic_reads_at(
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::WasKicked
@@ -1305,6 +1307,7 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::Untapped
         | FilterProp::HasHasteOrControlledSinceTurnBegan
@@ -3458,6 +3461,7 @@ fn filter_prop_contains_input(
             | FilterProp::SaddledSource
             | FilterProp::CrewedThisTurn { .. }
             | FilterProp::ConvokedSource
+            | FilterProp::CreatedBySource
             | FilterProp::ProtectorMatches { .. }
             | FilterProp::HasHasteOrControlledSinceTurnBegan
             | FilterProp::WithKeyword { .. }
@@ -4280,6 +4284,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::WithKeyword { .. }
         | FilterProp::HasKeywordKind { .. }
@@ -4949,6 +4954,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::WithKeyword { .. }
@@ -8033,6 +8039,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::WithKeyword { .. }
@@ -11504,6 +11511,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::SaddledSource
             | FilterProp::CrewedThisTurn { .. }
             | FilterProp::ConvokedSource
+            | FilterProp::CreatedBySource
             | FilterProp::ProtectorMatches { .. }
             | FilterProp::HasHasteOrControlledSinceTurnBegan
             | FilterProp::WithKeyword { .. }
@@ -12148,6 +12156,7 @@ fn spell_record_matches_property(
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::Untapped
         | FilterProp::HasHasteOrControlledSinceTurnBegan
@@ -13802,6 +13811,12 @@ fn matches_filter_prop(
         // (recorded in the source's `convoked_creatures`). Source-relative,
         // mirroring `SaddledSource`.
         FilterProp::ConvokedSource => source.convoked_creatures.contains(&object_id),
+        // CR 607.2c + CR 607.5 + CR 400.7: a token created with the object whose
+        // ability this is, by the ability linked to this one.
+        FilterProp::CreatedBySource => source
+            .ability
+            .and_then(|ability| ability.linked_ability_source(state))
+            .is_some_and(|link| obj.is_token && obj.linked_ability_source == Some(link)),
         // CR 702.122b + CR 702.122c + CR 400.7: crew-payment relation, answered
         // from the per-turn crew ledger by exact incarnations.
         FilterProp::CrewedThisTurn { relation } => matches_crew_relation(
@@ -15523,6 +15538,7 @@ fn zone_change_record_matches_property(
         FilterProp::FaceDown => record.departed_face_down(),
         FilterProp::SaddledSource
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::AttachedTo { to: AttachmentReferent::Source }
@@ -33278,6 +33294,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::SaddledSource
             | FilterProp::CrewedThisTurn { .. }
             | FilterProp::ConvokedSource
+            | FilterProp::CreatedBySource
             | FilterProp::HasHasteOrControlledSinceTurnBegan
             | FilterProp::WithKeyword { .. }
             | FilterProp::HasKeywordKind { .. }

@@ -1,3 +1,4 @@
+use crate::game::exile_links::resolving_linked_ability_source;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::game_object::{
@@ -1854,12 +1855,10 @@ fn apply_redirected_copy_batch(
                 entry_choices: Vec::new(),
                 resulting_next_object_id: state.next_object_id,
                 entry_zone: Some(zone),
+                linked_ability_source: resolving_linked_ability_source(state),
                 cause,
             };
-            state
-                .resolved_rules_journal
-                .record_token_creation(command)
-                .expect("resolved copy-token creation must have a live journal cause");
+            super::token::record_token_birth(state, command);
         }
         super::token::publish_redirected_token_creation(
             state,
@@ -2529,12 +2528,10 @@ fn apply_copy_token_batch_on_board(
                 entry_choices,
                 resulting_next_object_id: state.next_object_id,
                 entry_zone: None,
+                linked_ability_source: resolving_linked_ability_source(state),
                 cause,
             };
-            state
-                .resolved_rules_journal
-                .record_token_creation(command)
-                .expect("resolved copy-token creation must have a live journal cause");
+            super::token::record_token_birth(state, command);
         }
 
         match crate::game::zone_pipeline::apply_entering_aura_hosts(state, token_id, hosts, events)
@@ -3045,12 +3042,10 @@ pub(crate) fn continue_copy_token_after_entry_payment(
                     entry_choices: vec![ChosenAttribute::Number(answer)],
                     resulting_next_object_id: state.next_object_id,
                     entry_zone: None,
+                    linked_ability_source: resolving_linked_ability_source(state),
                     cause,
                 };
-                state
-                    .resolved_rules_journal
-                    .record_token_creation(command)
-                    .expect("resumed copy-token creation must have a live journal cause");
+                super::token::record_token_birth(state, command);
             }
             // Aura attach (mirror of the loop's apply block): a host choice
             // pauses again behind the AURA variant — the birth above is

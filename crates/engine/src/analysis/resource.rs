@@ -29526,6 +29526,15 @@ mod tests {
             target: TargetFilter::Typed(TypedFilter::creature()),
             cant_regenerate: false,
         };
+        // CR 607.2c: which tokens "created with this" admits is known only to the entry's own
+        // ability, so this sweep reads any grown member.
+        let linked_sweep = Effect::DestroyAll {
+            target: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                crate::types::ability::FilterProp::Token,
+                crate::types::ability::FilterProp::CreatedBySource,
+            ])),
+            cant_regenerate: false,
+        };
         let mut state = GameState::new_two_player(7);
         inert_token(&mut state, 701, 0, "Source");
         let typed = |state: &mut GameState, id: u64, core: CoreType| {
@@ -29552,8 +29561,9 @@ mod tests {
                 reads(&particular_move, creature),
                 reads(&sweep, creature),
                 reads(&sweep, artifact),
+                reads(&linked_sweep, creature),
             ),
-            (false, true, false)
+            (false, true, false, true)
         );
     }
 

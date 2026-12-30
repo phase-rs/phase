@@ -2780,6 +2780,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::WithKeyword { .. }
         | FilterProp::HasKeywordKind { .. }
@@ -3072,6 +3073,9 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         // CR 607.2a: this consults the resolving source's linked-exile set, so
         // normalized siblings with different sources are not one shared function.
         FilterProp::SameNameAsExiledBySource => true,
+        // CR 607.2c: the tokens created with this member's own source, so two
+        // members read different populations.
+        FilterProp::CreatedBySource => true,
         // CR 608.2i: reads live per-turn history keyed by the object's controller,
         // not per-source member-bound storage. Mirrors ControllerChoseLabel.
         FilterProp::ControllerMatches { .. } => false,
@@ -4674,6 +4678,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::WithKeyword { .. }
@@ -9874,6 +9879,11 @@ mod tests {
             typed_ctrl(ControllerRef::SourceChosenPlayer),
             TargetFilter::Typed(TypedFilter {
                 properties: vec![FilterProp::SameNameAsExiledBySource],
+                ..TypedFilter::creature()
+            }),
+            // CR 607.2c: each member's own linked tokens.
+            TargetFilter::Typed(TypedFilter {
+                properties: vec![FilterProp::CreatedBySource],
                 ..TypedFilter::creature()
             }),
             // CR 303.4 + CR 301.5: an attachment-relative player referent is

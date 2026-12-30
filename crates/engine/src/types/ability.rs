@@ -2905,6 +2905,13 @@ pub struct SpellContext {
     /// CR 602.2a + CR 607.2a: the exact supplier captured by this activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_exile_reader: Option<crate::game::game_object::PairedExileSupplier>,
+    /// CR 603.7e + CR 607.2c: for a delayed triggered ability, the linked source
+    /// of the ability that created it, latched at creation. The delayed ability's
+    /// own source reference follows the object to its new zone (CR 400.7e), so it
+    /// cannot name the object the linked tokens were created with. `None` on
+    /// every other ability; read through [`ResolvedAbility::linked_ability_source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delayed_linked_source: Option<crate::game::game_object::LinkedAbilitySource>,
     /// CR 602.2a + CR 707.9a: the "this ability" text bound at this
     /// activation's announcement (`casting::record_activation_announcement`),
     /// on every node of an activation whose copy effect keeps it, and on every
@@ -6351,6 +6358,21 @@ impl ResolvedAbility {
         }
     }
 
+    /// CR 607.2c + CR 603.7e + CR 400.7: the creator each delayed ability in this
+    /// chain is linked to, for loop normalization to rank with the pins
+    /// [`Self::for_each_loop_pin_mut`] visits. Visited apart from them because
+    /// it reads no departure snapshot and needs no live object: it is only
+    /// compared with the creator each token latched, so it keeps no
+    /// last-known-information row and is as good once its object is gone.
+    pub(crate) fn for_each_linked_creator_mut(&mut self, f: &mut impl FnMut(ObjectId, &mut u64)) {
+        if let Some(link) = self.context.delayed_linked_source.as_mut() {
+            f(link.creator.object_id, &mut link.creator.incarnation);
+        }
+        for (_, child) in self.child_links_mut() {
+            child.for_each_linked_creator_mut(f);
+        }
+    }
+
     /// CR 608.2h + CR 400.7: every last-known-information snapshot this chain
     /// carries, so loop normalization ranks the incarnations inside it (its
     /// attachment pins) through the same visitor it uses for the stored
@@ -6716,6 +6738,40 @@ impl ResolvedAbility {
         for (_, child) in self.child_links_mut() {
             child.set_copied_face_recursive(face.clone());
         }
+    }
+
+    /// CR 603.7e + CR 607.2c: keep the creating ability's linked source with
+    /// every branch of a delayed triggered ability.
+    pub(crate) fn set_delayed_linked_source_recursive(
+        &mut self,
+        link: Option<crate::game::game_object::LinkedAbilitySource>,
+    ) {
+        self.context.delayed_linked_source = link;
+        for (_, child) in self.child_links_mut() {
+            child.set_delayed_linked_source_recursive(link);
+        }
+    }
+
+    /// CR 607.2c + CR 607.5 + CR 400.7 + CR 113.7a: the exact object, and the
+    /// copiable ability set, this ability is linked within. A delayed triggered
+    /// ability reads its creator's (CR 603.7e). `None` for an ability granted to
+    /// its source, which is linked to none of the source's own abilities, and
+    /// when the ability's provenance is unknown.
+    pub(crate) fn linked_ability_source(
+        &self,
+        state: &crate::types::game_state::GameState,
+    ) -> Option<crate::game::game_object::LinkedAbilitySource> {
+        self.context
+            .delayed_linked_source
+            .or_else(|| match self.source_ability_provenance()? {
+                AbilityProvenance::Characteristic(characteristic_set) => {
+                    Some(crate::game::game_object::LinkedAbilitySource {
+                        creator: self.source_ref(state)?,
+                        characteristic_set,
+                    })
+                }
+                AbilityProvenance::Granted => None,
+            })
     }
 
     /// CR 607.1 + CR 113.7a: single read authority for the provenance of the

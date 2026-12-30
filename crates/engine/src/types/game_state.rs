@@ -58837,6 +58837,9 @@ impl GameState {
                 present.entry(object_id).or_default().push(*incarnation);
                 carrier_read.insert(ObjectIncarnationRef::of(object_id, *incarnation));
             });
+            ability.for_each_linked_creator_mut(&mut |object_id, incarnation| {
+                present.entry(object_id).or_default().push(*incarnation);
+            });
             ability.for_each_loop_lki_snapshot_mut(&mut |snapshot| {
                 lki_incarnations(snapshot, &mut |object_id, incarnation| {
                     present.entry(object_id).or_default().push(*incarnation);
@@ -59433,6 +59436,9 @@ impl GameState {
         // resolver would affect; one below it names an object that is gone.
         self.for_each_loop_ability_carrier_mut(&mut |source_id, ability| {
             ability.for_each_loop_pin_mut(source_id, &mut |object_id, incarnation| {
+                *incarnation = canonical(object_id, *incarnation);
+            });
+            ability.for_each_linked_creator_mut(&mut |object_id, incarnation| {
                 *incarnation = canonical(object_id, *incarnation);
             });
             ability.for_each_loop_lki_snapshot_mut(&mut |snapshot| {

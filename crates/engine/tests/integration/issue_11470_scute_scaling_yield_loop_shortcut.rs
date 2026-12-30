@@ -48,6 +48,7 @@ type TriggerOrderFn = fn(&[PendingTriggerSummary]) -> Vec<usize>;
 
 struct ScuteBoard {
     runner: GameRunner,
+    scute: ObjectId,
     gardener: ObjectId,
     answers: LoopPromptAnswers<TriggerOrderFn>,
 }
@@ -55,9 +56,19 @@ struct ScuteBoard {
 /// Scute Swarm, Retreat to Coralhelm, Budoka Gardener and six Forests, with Azorius Chancery in
 /// hand, beside `extra`; P1's library holds 300 cards.
 fn scute_board(extra: &str, order: TriggerOrderFn, db: &CardDatabase) -> ScuteBoard {
+    scute_board_from(Zone::Battlefield, extra, order, db)
+}
+
+/// [`scute_board`] with Scute Swarm starting in `zone`.
+fn scute_board_from(
+    zone: Zone,
+    extra: &str,
+    order: TriggerOrderFn,
+    db: &CardDatabase,
+) -> ScuteBoard {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_real_card(P0, "Scute Swarm", Zone::Battlefield, db);
+    let scute = scenario.add_real_card(P0, "Scute Swarm", zone, db);
     scenario.add_real_card(P0, "Retreat to Coralhelm", Zone::Battlefield, db);
     let gardener = scenario.add_real_card(P0, "Budoka Gardener", Zone::Battlefield, db);
     for _ in 0..6 {
@@ -72,6 +83,7 @@ fn scute_board(extra: &str, order: TriggerOrderFn, db: &CardDatabase) -> ScuteBo
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
     ScuteBoard {
         runner,
+        scute,
         gardener,
         answers: LoopPromptAnswers {
             untap: Some(gardener),
@@ -132,6 +144,68 @@ fn altar_of_the_brood_scute_loop_mills_for_each_copy_of_the_offered_count() {
     let milled = made + n as usize;
     assert!(milled < library, "the library outlasts the take");
     assert_eq!(library_size(board.runner.state(), P1), library - milled);
+}
+
+/// CR 607.2c + CR 400.7 + CR 733.2c: each copy is a token created with the Scute whose trigger made
+/// it. A Scute Swarm that was cast is a later object than each token copy (it changed zones twice),
+/// so a take that repeats the template member's reference names an object that never existed.
+#[test]
+fn a_cast_scute_swarm_links_each_copy_to_its_own_maker() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = scute_board_from(Zone::Hand, "Altar of the Brood", identity, db);
+    let scute = board.scute;
+    board.runner.cast(scute).resolve();
+    board.runner.advance_until_stack_empty();
+    assert!(board.runner.state().battlefield.contains(&scute));
+    let n = scute_offer(&mut board);
+
+    let makers: Vec<ObjectId> = board
+        .runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| board.runner.state().objects[id].name == "Scute Swarm")
+        .collect();
+    let cast_incarnation = board.runner.state().objects[&scute].incarnation;
+    assert!(
+        makers.iter().any(|id| *id != scute)
+            && makers
+                .iter()
+                .filter(|id| **id != scute)
+                .all(|id| board.runner.state().objects[id].incarnation != cast_incarnation),
+        "reach: the cast Scute and its token copies differ in incarnation"
+    );
+
+    accept_shortcut(&mut board.runner, n);
+    let state = board.runner.state();
+    let creators: Vec<ObjectId> = state
+        .battlefield
+        .iter()
+        .filter(|id| state.objects[id].name == "Scute Swarm" && !makers.contains(id))
+        .map(|id| {
+            let creator = state.objects[id]
+                .linked_ability_source
+                .unwrap_or_else(|| panic!("{id:?} has no linked source"))
+                .creator;
+            let maker = &state.objects[&creator.object_id];
+            assert_eq!(maker.name, "Scute Swarm");
+            assert_eq!(maker.zone, Zone::Battlefield);
+            assert_eq!(
+                creator.incarnation, maker.incarnation,
+                "{id:?} names its maker as it is"
+            );
+            creator.object_id
+        })
+        .collect();
+    assert_eq!(creators.len(), makers.len() * (2usize.pow(n) - 1));
+    for maker in makers {
+        assert_eq!(
+            creators.iter().filter(|id| **id == maker).count(),
+            n as usize,
+            "{maker:?} makes one copy each repetition"
+        );
+    }
 }
 
 /// CR 733.2a + CR 733.2c: beside Chatterfang, Squirrel General ("If one or more tokens would be

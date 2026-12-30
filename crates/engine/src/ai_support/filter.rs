@@ -1175,6 +1175,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         // CR 701.15b: A live designation may come from a TCE or printed source
         // outside the candidate fingerprint.
         | FilterProp::Goaded
@@ -3054,6 +3055,9 @@ mod tests {
             &FilterProp::AttackedThisTurn { defender: None }
         ));
         assert!(!filterprop_reads_only_candidate_fp(&FilterProp::WasKicked));
+        assert!(!filterprop_reads_only_candidate_fp(
+            &FilterProp::CreatedBySource
+        ));
         assert!(!filterprop_reads_only_candidate_fp(
             &FilterProp::PrepareSpell
         ));

@@ -1007,7 +1007,9 @@ impl EventObjectSnapshot {
             // Classify Unsupported so a future goaded event-subject filter fails the reach gate
             // LOUDLY rather than silently reading an ungoaded snapshot. Deferred follow-up
             // (option a): snapshot goaded onto EventObjectSnapshot + ZoneChangeRecord.
-            FilterProp::Goaded
+            // CR 607.2c: neither snapshot carries the token's linked ability source.
+            FilterProp::CreatedBySource
+            | FilterProp::Goaded
             // CR 723.3a: prepared is a designation on the LIVE permanent
             // (`GameObject::prepared`). The departure ledger carries it
             // (`LKISnapshot` / `ZoneChangeRecord::was_prepared`, read by the

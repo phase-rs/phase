@@ -740,14 +740,24 @@ pub(crate) fn resolving_exile_supplier(
     match ability.source_ability_provenance()? {
         // CR 400.7 + CR 113.7a: the push-time capture names the object that
         // put the ability on the stack even after it changed zones.
-        AbilityProvenance::Characteristic(characteristic_set) => Some(ExileSupplier::Paired(
-            LinkedAbilitySource {
-                creator: ability.source_ref(state)?,
-                characteristic_set,
-            }
-            .into(),
-        )),
+        AbilityProvenance::Characteristic(_) => ability
+            .linked_ability_source(state)
+            .map(|link| ExileSupplier::Paired(link.into())),
         AbilityProvenance::Granted => Some(ExileSupplier::Granted),
+    }
+}
+
+/// CR 607.2c + CR 113.7a: the linked source of the activated or triggered
+/// ability that is resolving, which every token put onto the battlefield as a
+/// result of it was created with. `None` when a spell or no ability is
+/// resolving, or when the ability is linked to nothing.
+pub(crate) fn resolving_linked_ability_source(state: &GameState) -> Option<LinkedAbilitySource> {
+    match &state.resolving_stack_entry.as_ref()?.kind {
+        StackEntryKind::ActivatedAbility { ability, .. }
+        | StackEntryKind::TriggeredAbility { ability, .. } => ability.linked_ability_source(state),
+        StackEntryKind::Spell { .. }
+        | StackEntryKind::KeywordAction { .. }
+        | StackEntryKind::CombatDamage { .. } => None,
     }
 }
 

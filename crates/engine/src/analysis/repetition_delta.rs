@@ -3154,12 +3154,21 @@ impl AdvanceOperands for ResolvedTokenCreationCommand {
             entry_choices: _,
             resulting_next_object_id,
             entry_zone: _,
+            linked_ability_source,
             cause,
         } = self;
         object.operands(f);
         f(Operand::Id(Allocator::Timestamp, entry_timestamp));
         f(Operand::Id(Allocator::Object, resulting_next_object_id));
         cause.operands(f);
+        // CR 607.2c: the creator is the trigger's own source, whole: a member's copy names that
+        // member's object at its own incarnation.
+        if let Some(link) = linked_ability_source {
+            link.operands(f);
+            f(Operand::SourceRead(SourceValue::Reference(
+                &mut link.creator,
+            )));
+        }
         // The body is compared whole; a copy of the trigger's own source names it here.
         if let crate::types::resolved_commands::ResolvedTokenBody::Copy { copy, .. } = body {
             f(Operand::SourceRead(SourceValue::Id(&mut copy.source_id)));
@@ -4524,6 +4533,7 @@ impl AdvanceOperands for SpellContext {
             announced_this_ability: _,
             copied_face: _,
             linked_exile_reader,
+            delayed_linked_source,
             prior_player_choices: _,
             table_quality_choice_seat: _,
             table_quality_choice_team: _,
@@ -4547,6 +4557,13 @@ impl AdvanceOperands for SpellContext {
         triggering_spell.operands(f);
         triggering_spell_target.operands(f);
         linked_exile_reader.operands(f);
+        // CR 603.7e + CR 607.2c: a member's delayed ability names that member's source.
+        if let Some(link) = delayed_linked_source {
+            link.operands(f);
+            f(Operand::SourceRead(SourceValue::Reference(
+                &mut link.creator,
+            )));
+        }
         pending_choice_member.operands(f);
         for tapped in cost_tapped_permanents.iter_mut().flatten() {
             tapped.operands(f);

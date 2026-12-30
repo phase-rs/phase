@@ -1280,6 +1280,11 @@ pub struct ResolvedTokenCreationCommand {
     /// `skip_serializing_if` keeps the ordinary case byte-identical on the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_zone: Option<Zone>,
+    /// CR 607.2c: the linked source of the ability this token was created as a
+    /// result of, latched onto the token at birth. `None` for a token no
+    /// attributable activated or triggered ability created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_ability_source: Option<crate::game::game_object::LinkedAbilitySource>,
     pub cause: RulesExecutionNodeRef,
 }
 

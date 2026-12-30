@@ -7136,6 +7136,13 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
             sibling: SiblingReads::Any,
             ..Axes::NONE
         },
+        // CR 607.2c: which tokens match depends on the reading ability's own linked
+        // source, which a consult that evaluates the bare filter cannot supply, so
+        // the read is of any object rather than of the ones that filter admits.
+        FilterProp::CreatedBySource => Axes {
+            sibling: SiblingReads::Any,
+            ..Axes::NONE
+        },
         FilterProp::EnteredThisTurn => Axes::history_of(HistoryMember::TurnNumber),
         // A keyword payload can carry a filter or quantity (Enchant/Craft/Crew/...).
         FilterProp::WithKeyword { value } | FilterProp::WithoutKeyword { value } => {

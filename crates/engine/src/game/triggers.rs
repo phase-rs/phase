@@ -20605,6 +20605,7 @@ fn latched_property_kind(
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::CanEnchant { .. }
@@ -23259,6 +23260,9 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         //
         // CR 115.1: the parent target's NAME, read through `ability.targets`.
         FilterProp::SameNameAsParentTarget
+        // CR 607.2c: the reading ability's linked source, which a context with no
+        // ability cannot name.
+        | FilterProp::CreatedBySource
         // CR 613.4c: the per-recipient referent, which the fire-time
         // `FilterContext` carries as `None` — the prop-level counterpart of
         // `ObjectScope::Recipient`.
@@ -41545,6 +41549,7 @@ pub mod tests {
         for prop in [
             // Reads the resolving ability.
             FilterProp::SameNameAsParentTarget,
+            FilterProp::CreatedBySource,
             FilterProp::AttachedTo {
                 to: AttachmentReferent::Recipient,
             },
