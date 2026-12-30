@@ -9419,6 +9419,10 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         // (CR 611.2a), and a full-pool `coverage-report --warning-detector
         // Duration_NextTurn --warning-full` drilldown measures zero remaining corpus
         // witnesses. The detector grammar stays pinned by the duration tests above.
+        //
+        // The Legend of Yangchen omits its Saga subtype on purpose: `Optional_MayHave` has
+        // no corpus witness either, and this parse is what still fires it (see
+        // `EXPECTED_NON_PHRASE`).
         let fixtures: &[(&str, &str, &[&str])] = &[
             ("Protection Racket", "At the beginning of your upkeep, repeat the following process for each opponent in turn order. Reveal the top card of your library. That player may pay life equal to that card's mana value. If they do, exile that card. Otherwise, put it into your hand.", &["Enchantment"]),
             ("Dementia Sliver", "All Slivers have \"{T}: Choose a card name. Target opponent reveals a card at random from their hand. If that card has the chosen name, that player discards it. Activate only during your turn.\"", &["Creature"]),
@@ -9456,7 +9460,7 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
                 .iter()
                 .map(|d| (*d).to_string())
                 .collect::<BTreeSet<_>>(),
-            "observed non-phrase detector set differs from the corpus-measured eight; \
+            "observed non-phrase detector set differs from the expected eight; \
              observed = {observed:?}"
         );
 
