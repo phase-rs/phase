@@ -19,6 +19,9 @@ choice nor the origin of the sacrifice it asks for.
 - voracious_dragon_devour_jinnie_fay: Voracious Dragon (5) devours two Raging Goblins
   (6, 7). P1 has Kalitas and Jinnie Fay, Jetmir's Second. 6 is exiled, and P1 is asked
   whether Jinnie Fay replaces the Zombie. 7 has not left.
+- voracious_dragon_devour_counters: Zombify (5) returned Voracious Dragon (6), which devoured
+  Raging Goblin (7). P0 is asked whether Hardened Scales or Branching Evolution applies
+  first to its counters.
 
 GameScenario with public actions and the tag's integration database. No engine changes or
 edits to the serialized state. The writer captures the RNG position and serializes
@@ -66,6 +69,12 @@ Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_dev
   gzip SHA-256: 1836248ecb0bc052848a97cbde212eaf51e287376474ef3921cbef38da3eb127
   uncompressed JSON: 128994 bytes, SHA-256
     67cc31f7ab29b01274df429545e9b56c61a5a5bc8c8d37be637c3b524a87e66d
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_counters.json.gz
+  gzip size: 13082 bytes
+  gzip SHA-256: 1040107646f18ebd27396e6305c4ea2b7034dede2932c68c49aecbff03626020
+  uncompressed JSON: 111595 bytes, SHA-256
+    67723c408b5322adfd0df03af0ea1b8b8f3f5cb35b9af334f63df7270abb7f5d
 
 Generator source
 
@@ -209,4 +218,23 @@ fn generate_devour_v0_153_saves() {
     assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Exile);
     assert_eq!(runner.state().objects[&ids[2]].zone, Zone::Battlefield);
     write(&mut runner, "voracious_dragon_devour_jinnie_fay");
+
+    let (mut runner, ids) = board(
+        &[
+            ("Zombify", Zone::Hand),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Hardened Scales", Zone::Battlefield),
+            ("Branching Evolution", Zone::Battlefield),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[0]);
+    sacrifice(&mut runner, vec![ids[2]]);
+    assert_eq!(runner.state().objects[&ids[2]].zone, Zone::Graveyard);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    write(&mut runner, "voracious_dragon_devour_counters");
 }

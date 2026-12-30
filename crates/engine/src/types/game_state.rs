@@ -44183,8 +44183,8 @@ fn is_untagged_serialized_devour_sacrifice(ability: &serde_json::Value) -> bool 
 /// CR 702.82b: restores the devours in progress in a save whose devour origins
 /// `migrate_legacy_devour_origins` restored, so that a permanent whose enters trigger is
 /// not collected yet counts what it devours. That is the choice the save was written at,
-/// a sacrifice paused at a replacement choice, and what the other permanents of the same
-/// batch of entries have already devoured.
+/// a sacrifice paused at a replacement choice, devour counters paused at one, and what the
+/// other permanents of the same batch of entries have already devoured.
 fn restore_legacy_devours_in_progress(state: &mut GameState) {
     let devour_counters = |state: &GameState, id: ObjectId| -> Vec<super::ability::Effect> {
         state
@@ -44249,24 +44249,33 @@ fn restore_legacy_devours_in_progress(state: &mut GameState) {
         }
     }
 
-    let batch: Vec<ObjectId> = state
+    // A batch still delivering its permanents, or a permanent whose devour counters are
+    // being placed. Counters that another permanent enters with (Bloodspore Thrinax) are
+    // part of that permanent's entry and have a different completion kind.
+    let entered: Vec<ObjectId> = state
         .resolution_stack
         .iter()
-        .filter_map(|frame| match frame {
-            ResolutionFrame::BatchDelivery(batch) => Some(&batch.attempted),
-            _ => None,
+        .flat_map(|frame| match frame {
+            ResolutionFrame::BatchDelivery(batch) => batch.attempted.clone(),
+            ResolutionFrame::CounterAdditions(queue) => queue
+                .completion
+                .iter()
+                .filter(|completion| {
+                    completion.kind == crate::types::ability::EffectKind::PutCounter
+                })
+                .map(|completion| completion.source_id)
+                .collect(),
+            _ => Vec::new(),
         })
-        .flatten()
-        .copied()
         .collect();
-    for &id in &batch {
+    for &id in &entered {
         if paused.is_some_and(|(devourer, _)| devourer == id)
             || devour_counters(state, id).is_empty()
         {
             continue;
         }
-        // No player acts between two entries of one batch, so what was sacrificed after
-        // this permanent entered and before the next one did, it devoured.
+        // No player gets priority between this permanent's entry and its devour counters or
+        // the next entry of its batch, so what was sacrificed in between, it devoured.
         let Some(entry) = state
             .zone_changes_this_turn
             .iter()
@@ -44279,7 +44288,7 @@ fn restore_legacy_devours_in_progress(state: &mut GameState) {
             .iter()
             .skip(entry + 1)
             .take_while(|record| {
-                record.to_zone != Zone::Battlefield || !batch.contains(&record.object_id)
+                record.to_zone != Zone::Battlefield || !entered.contains(&record.object_id)
             })
             .filter(|record| {
                 record.from_zone == Some(Zone::Battlefield)

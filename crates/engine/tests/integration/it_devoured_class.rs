@@ -18,7 +18,7 @@ use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
-    GameState, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+    GameState, PersistedGameState, PersistedRestoreFinalization, ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
@@ -746,21 +746,95 @@ fn dragons_deal_damage(mut runner: GameRunner, devoured: [(ObjectId, &[ObjectId]
     assert_eq!(runner.life(P1), life - damage);
 }
 
+/// The open replacement prompt: who answers it, its kind, and each candidate as
+/// "source: description".
+fn replacement_prompt(runner: &GameRunner) -> (PlayerId, ReplacementChoiceKind, Vec<String>) {
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("{:?}", runner.state().waiting_for);
+    };
+    let candidates = candidates
+        .iter()
+        .map(|candidate| format!("{}: {}", candidate.source_name, candidate.description))
+        .collect();
+    (*player, *kind, candidates)
+}
+
+/// A v0.153.0 save after Zombify's Voracious Dragon devoured a Goblin, while P0 orders
+/// Hardened Scales and Branching Evolution for its counters. Either order counts the
+/// Goblin.
+#[test]
+fn a_v0_153_0_save_at_the_devour_counters_counts_what_was_devoured() {
+    let mut counters = Vec::new();
+    for index in 0..2 {
+        let mut runner = restore_v0_153_0(include_bytes!(
+            "../fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_counters.json.gz"
+        ));
+        let life = runner.life(P1);
+        let (player, kind, candidates) = replacement_prompt(&runner);
+        assert_eq!((player, kind), (P0, ReplacementChoiceKind::Order));
+        let expected = [
+            ("Hardened Scales: ", (1 + 1) * 2),
+            ("Branching Evolution: ", 2 + 1),
+        ]
+        .into_iter()
+        .find_map(|(source, count)| candidates[index].starts_with(source).then_some(count))
+        .unwrap_or_else(|| panic!("{candidates:?}"));
+        assert_eq!(candidates.len(), 2);
+
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("P0 orders the two effects");
+        target_player(&mut runner, P1);
+        assert_eq!(devoured_ids(&runner, ObjectId(6)), [ObjectId(7)]);
+        assert_eq!(p1p1(&runner, ObjectId(6)), expected);
+        finish(&mut runner);
+        assert_eq!(runner.life(P1), life - 2);
+        counters.push(expected);
+    }
+    counters.sort();
+    assert_eq!(counters, [3, 4]);
+}
+
 /// A v0.153.0 save in the middle of Voracious Dragon's devour sacrifice of two Goblins:
 /// both count. It is paused before either has left, by two Rest in Peace, or after the
 /// first has, by Jinnie Fay replacing the Zombie that Kalitas makes for it.
 #[test]
 fn a_v0_153_0_save_in_the_middle_of_a_devour_sacrifice_counts_it() {
-    for save in [
-        &include_bytes!(
-            "../fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_replacement.json.gz"
-        )[..],
-        &include_bytes!(
-            "../fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_jinnie_fay.json.gz"
-        )[..],
+    for (save, player, kind, candidates) in [
+        (
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_replacement.json.gz"
+            )[..],
+            P0,
+            ReplacementChoiceKind::Order,
+            ["Rest in Peace: If a card", "Rest in Peace: If a card"],
+        ),
+        (
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_jinnie_fay.json.gz"
+            )[..],
+            P1,
+            ReplacementChoiceKind::OptionalBranch,
+            [
+                "Jinnie Fay, Jetmir's Second: If you",
+                "Jinnie Fay, Jetmir's Second: Decline",
+            ],
+        ),
     ] {
         let mut runner = restore_v0_153_0(save);
         let life = runner.life(P1);
+        let prompt = replacement_prompt(&runner);
+        assert_eq!((prompt.0, prompt.1), (player, kind));
+        assert_eq!(prompt.2.len(), 2);
+        for (offered, expected) in prompt.2.iter().zip(candidates) {
+            assert!(offered.starts_with(expected), "{offered}");
+        }
 
         // The last candidate is a Rest in Peace, or declining Jinnie Fay.
         while let WaitingFor::ReplacementChoice {
