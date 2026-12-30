@@ -136339,41 +136339,29 @@ fn back_for_seconds_bargained_instead_chooses_one_capped_card() {
         root.multi_target.is_some(),
         "head targets up to two: {root:?}"
     );
-    let mirror = root.sub_ability.as_deref().expect("instead mirror");
-    assert!(
-        matches!(
-            mirror.effect.as_ref(),
-            Effect::ChangeZone {
-                origin: Some(Zone::Graveyard),
-                destination: Zone::Hand,
-                target: TargetFilter::ParentTarget,
-                ..
-            }
-        ) && mirror.condition == Some(AbilityCondition::AdditionalCostPaidInstead)
-            && !mirror.optional,
-        "mirror replays the return under the instead gate: {mirror:?}"
-    );
-    let chooser = mirror.sub_ability.as_deref().expect("one-of-those choice");
+    let chooser = root.sub_ability.as_deref().expect("instead chooser");
     let Effect::ChooseFromZone {
         count,
-        zone: Zone::Hand,
+        zone: Zone::Graveyard,
         candidate_source,
         filter,
         up_to,
         ..
     } = chooser.effect.as_ref()
     else {
-        panic!("bargained branch chooses among the returned targets: {chooser:?}");
+        panic!("bargained branch chooses from the graveyard targets: {chooser:?}");
     };
-    assert_eq!((*count, *up_to), (1, true));
+    assert_eq!(
+        chooser.condition,
+        Some(AbilityCondition::AdditionalCostPaidInstead)
+    );
+    assert!(chooser.optional, "choice is optional ('you may')");
+    assert_eq!((*count, *up_to), (1, false));
     assert_eq!(
         *candidate_source,
         ZoneChoiceCandidateSource::ParentTargets,
         "{chooser:?}"
     );
-    let group = chooser
-        .declares_chosen_group
-        .expect("choice declares a group");
     let Some(TargetFilter::Typed(chosen_filter)) = filter else {
         panic!("choice is MV-capped: {chooser:?}");
     };
@@ -136392,14 +136380,88 @@ fn back_for_seconds_bargained_instead_chooses_one_capped_card() {
         matches!(
             mover.effect.as_ref(),
             Effect::ChangeZone {
-                origin: None,
+                origin: Some(Zone::Graveyard),
                 destination: Zone::Battlefield,
                 target: TargetFilter::ParentTarget,
                 ..
             }
-        ) && mover.reads_chosen_group == Some(group)
-            && mover.forward_result,
-        "only the chosen card moves to the battlefield: {mover:?}"
+        ),
+        "chosen card moves directly from graveyard to battlefield: {mover:?}"
+    );
+    assert!(
+        !mover.forward_result,
+        "partition mover must not set forward_result or the unchosen complement is suppressed: {mover:?}"
+    );
+    let rest = mover.sub_ability.as_deref().expect("hand rest");
+    assert!(
+        matches!(
+            rest.effect.as_ref(),
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "unchosen targets return to hand: {rest:?}"
+    );
+    let declined = chooser.else_ability.as_deref().expect("decline hand move");
+    assert!(
+        matches!(
+            declined.effect.as_ref(),
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "declining returns all targets to hand: {declined:?}"
+    );
+}
+
+/// Synthetic variation (F5): "with power 2 or less" is rejected by the old
+/// MV-only string scan, but parses through the shared `parse_with_properties`
+/// filter grammar and binds to the return clause by `ClauseId`.
+#[test]
+fn one_of_those_instead_accepts_non_mv_shared_filter_property_synthetic() {
+    let parsed = parse_oracle_text(
+        "Bargain (You may sacrifice an artifact, enchantment, or token as you cast this spell.)\nReturn up to two target creature cards from your graveyard to your hand. If this spell was bargained, you may put one of those cards with power 2 or less onto the battlefield instead of putting it into your hand.",
+        "Synthetic Return",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "synthetic variation must parse warning-free: {:?}",
+        parsed.parse_warnings
+    );
+    let root = parsed
+        .abilities
+        .iter()
+        .find(|ab| ab.kind == AbilityKind::Spell)
+        .expect("spell ability");
+    let chooser = root.sub_ability.as_deref().expect("instead chooser");
+    let Effect::ChooseFromZone {
+        zone: Zone::Graveyard,
+        filter: Some(TargetFilter::Typed(chosen_filter)),
+        ..
+    } = chooser.effect.as_ref()
+    else {
+        panic!("expected graveyard ChooseFromZone with filter, got {chooser:?}");
+    };
+    assert!(
+        chosen_filter.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::PtComparison {
+                stat: crate::types::ability::PtStat::Power,
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 2 },
+                ..
+            }
+        )),
+        "expected power <= 2 from shared filter grammar, got {chosen_filter:?}"
     );
 }
 

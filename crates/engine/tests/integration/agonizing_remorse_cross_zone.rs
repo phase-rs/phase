@@ -273,3 +273,42 @@ fn agonizing_remorse_empty_hand_offers_only_the_graveyard_card() {
         runner.state().waiting_for
     );
 }
+
+/// CR 400.1 + FormatConfig::dandan: In Dandân the graveyard is shared and stored
+/// under seat 0. Targeting seat 1 (the non-storing seat) must still offer cards
+/// from the shared graveyard via `GameState::graveyard_of`.
+#[test]
+fn agonizing_remorse_dandan_shared_graveyard_offers_card_for_non_storing_seat() {
+    use engine::types::format::FormatConfig;
+
+    let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let grave_card = scenario
+        .add_creature_to_graveyard(P0, "Shared Grave Card", 2, 2)
+        .id();
+    let mut spell_builder =
+        scenario.add_spell_to_hand_from_oracle(P0, "Agonizing Remorse", false, AGONIZING_REMORSE);
+    spell_builder.with_mana_cost(ManaCost::Cost {
+        shards: vec![ManaCostShard::Black],
+        generic: 1,
+    });
+    let spell = spell_builder.id();
+    let mut runner = scenario.build();
+    flood_mana(&mut runner);
+    assert_eq!(
+        runner.state().zone_storage_seat(Zone::Graveyard, P1),
+        P0,
+        "Dandân stores seat 1's graveyard on seat 0"
+    );
+    assert!(
+        runner.state().players[P1.0 as usize].graveyard.is_empty(),
+        "non-storing seat's raw graveyard vec is empty"
+    );
+
+    cast_to_reveal_choice(&mut runner, spell);
+    assert_eq!(
+        reveal_offered(&runner),
+        vec![grave_card],
+        "shared graveyard card is offered when targeting the non-storing seat"
+    );
+}

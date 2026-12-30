@@ -25055,7 +25055,8 @@ fn is_mandatory_direct_zone_pick(effect: &Effect) -> bool {
         effect,
         Effect::ChooseFromZone {
             up_to: false,
-            candidate_source: ZoneChoiceCandidateSource::Direct,
+            candidate_source: ZoneChoiceCandidateSource::Direct
+                | ZoneChoiceCandidateSource::ParentTargets,
             zone_owner,
             ..
         } if !matches!(zone_owner, crate::types::ability::ZoneOwner::Each(_))
@@ -25237,6 +25238,13 @@ fn optional_instruction_is_infeasible(
                     &TargetFilter::ParentTarget,
                 )
         }
+        // CR 608.2d + CR 609.3: "you may put it into your graveyard" reading
+        // `LastRevealed` is impossible when nothing was looked at or revealed
+        // (e.g. Archghoul of Thraben with an empty library).
+        Effect::ChangeZone {
+            target: TargetFilter::LastRevealed,
+            ..
+        } => state.last_revealed_ids.is_empty(),
         // CR 608.2d + CR 400.7: "you may exile/return it" is impossible once the
         // source it names can no longer be found.
         // CR 608.2d + CR 609.3: "you may return that card" is impossible when

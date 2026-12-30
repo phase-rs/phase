@@ -29,7 +29,7 @@ fn setup(top_name: &str, top_is_zombie: bool) -> (GameRunner, ArchghoulBoard) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let mut archghoul =
-        scenario.add_creature_from_oracle(P0, "Archghoul of Thraben", 2, 2, ARCHGHOUL);
+        scenario.add_creature_from_oracle(P0, "Archghoul of Thraben", 3, 2, ARCHGHOUL);
     archghoul.with_subtypes(vec!["Zombie", "Cleric"]);
     archghoul.id();
     let mut fodder = scenario.add_creature(P0, "Fodder Zombie", 2, 2);
@@ -67,7 +67,6 @@ fn kill_fodder(runner: &mut GameRunner, fodder: ObjectId) {
     ));
     process_triggers(runner.state_mut(), &events);
     runner.advance_until_stack_empty();
-    eprintln!("TMPLAST after kill: {:?}", runner.state().last_revealed_ids);
 }
 
 fn assert_optional_prompt(runner: &GameRunner, what: &str) {
@@ -92,15 +91,7 @@ fn decline(runner: &mut GameRunner) {
     runner
         .act(GameAction::DecideOptionalEffect { accept: false })
         .expect("decline");
-    eprintln!(
-        "TMPLAST after decline: {:?}",
-        runner.state().last_revealed_ids
-    );
     runner.advance_until_stack_empty();
-    eprintln!(
-        "TMPLAST after advance: {:?}",
-        runner.state().last_revealed_ids
-    );
 }
 
 fn assert_resolved_cleanly(runner: &GameRunner) {
@@ -148,11 +139,6 @@ fn archghoul_decline_offers_graveyard() {
     accept(&mut runner);
     assert_resolved_cleanly(&runner);
 
-    for (id, obj) in runner.state().objects.iter() {
-        if obj.name == "Top Zombie" {
-            eprintln!("TMPDECLINE {id:?} zone={:?}", obj.zone);
-        }
-    }
     assert!(
         runner.state().players[0]
             .graveyard
@@ -172,16 +158,8 @@ fn archghoul_non_zombie_skips_hand_for_graveyard() {
     let (mut runner, board) = setup("Top Non-Zombie", false);
     kill_fodder(&mut runner, board.fodder);
 
-    eprintln!(
-        "TMPLAST nonzombie at prompt: {:?}",
-        runner.state().last_revealed_ids
-    );
     assert_optional_prompt(&runner, "graveyard fallback");
     accept(&mut runner);
-    eprintln!(
-        "TMPLAST nonzombie after accept: {:?}",
-        runner.state().last_revealed_ids
-    );
     assert_resolved_cleanly(&runner);
 
     assert!(
@@ -193,5 +171,75 @@ fn archghoul_non_zombie_skips_hand_for_graveyard() {
     assert!(
         !runner.state().players[0].hand.contains(&board.top_card),
         "non-Zombie is never put into hand"
+    );
+}
+
+/// CR 702.73a + CR 205.3m: "If it's a Zombie card" must match a noncreature
+/// Kindred Instant with changeling (Nameless Inversion), not only creatures.
+#[test]
+fn archghoul_offers_changeling_kindred_instant() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut archghoul =
+        scenario.add_creature_from_oracle(P0, "Archghoul of Thraben", 3, 2, ARCHGHOUL);
+    archghoul.with_subtypes(vec!["Zombie", "Cleric"]);
+    let mut fodder = scenario.add_creature(P0, "Fodder Zombie", 2, 2);
+    fodder.with_subtypes(vec!["Zombie"]);
+    let fodder = fodder.id();
+    for i in 0..5 {
+        scenario.add_card_to_library_top(P0, &format!("Library Filler {i}"));
+    }
+    for i in 0..5 {
+        scenario.add_card_to_library_top(P1, &format!("P1 Filler {i}"));
+    }
+    let nameless = scenario.add_card_to_library_top(P0, "Nameless Inversion");
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = vec!["Zombie".to_string(), "Shapeshifter".to_string()];
+    {
+        let obj = runner.state_mut().objects.get_mut(&nameless).unwrap();
+        obj.card_types.core_types = vec![
+            engine::types::card_type::CoreType::Kindred,
+            engine::types::card_type::CoreType::Instant,
+        ];
+        obj.card_types.subtypes = vec!["Shapeshifter".to_string()];
+        obj.keywords
+            .push(engine::types::keywords::Keyword::Changeling);
+        obj.base_card_types = obj.card_types.clone();
+        obj.base_keywords = obj.keywords.clone();
+    }
+
+    kill_fodder(&mut runner, fodder);
+    assert_optional_prompt(&runner, "reveal-and-hand for Nameless Inversion");
+    accept(&mut runner);
+    assert_resolved_cleanly(&runner);
+    assert!(
+        runner.state().players[0].hand.contains(&nameless),
+        "changeling Kindred instant counts as a Zombie card and is put into hand"
+    );
+}
+
+/// CR 608.2d: With an empty library, nothing was looked at, so the optional
+/// `LastRevealed` graveyard fallback must not prompt.
+#[test]
+fn archghoul_empty_library_skips_graveyard_prompt() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut archghoul =
+        scenario.add_creature_from_oracle(P0, "Archghoul of Thraben", 3, 2, ARCHGHOUL);
+    archghoul.with_subtypes(vec!["Zombie", "Cleric"]);
+    let mut fodder = scenario.add_creature(P0, "Fodder Zombie", 2, 2);
+    fodder.with_subtypes(vec!["Zombie"]);
+    let fodder = fodder.id();
+    for i in 0..5 {
+        scenario.add_card_to_library_top(P1, &format!("P1 Filler {i}"));
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().players[0].library.clear();
+
+    kill_fodder(&mut runner, fodder);
+    assert_resolved_cleanly(&runner);
+    assert!(
+        runner.state().last_revealed_ids.is_empty(),
+        "empty library publishes no looked-at card"
     );
 }

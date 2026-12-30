@@ -4,9 +4,8 @@ use rand::seq::SliceRandom;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
-    reveal_hand_parks_card_choice, Effect, EffectError, EffectKind, FilterProp,
-    ObjectSelectionCardinality, ParentTargetMissingReason, ResolvedAbility, TargetFilter,
-    TargetRef, ZoneChoiceCandidateSource,
+    reveal_hand_parks_card_choice, Effect, EffectError, EffectKind, ObjectSelectionCardinality,
+    ParentTargetMissingReason, ResolvedAbility, TargetFilter, TargetRef, ZoneChoiceCandidateSource,
 };
 use crate::types::zones::Zone;
 use std::collections::HashSet;
@@ -203,7 +202,8 @@ pub fn resolve(
         // empty selection is then the only legal answer). Only an empty hand
         // skips it.
         let hand_is_empty = full_hand.is_empty();
-        let eligible = matching_hand_cards(state, ability, full_hand, &card_filter);
+        let ctx = FilterContext::from_ability(ability);
+        let eligible = matching_candidates(state, full_hand, &card_filter, &ctx);
         if hand_is_empty {
             // CR 107.1c: zero is the only possible choice; publish the empty
             // revealed set so a "for each card revealed this way" reader sees
@@ -381,7 +381,8 @@ pub fn resolve(
     // CR 107.3a + CR 601.2b: ability-context evaluation for dynamic thresholds.
     let mut candidates = hand;
     candidates.extend(graveyard_candidates);
-    let eligible = matching_candidates(state, ability, target_player, candidates, &card_filter);
+    let ctx = filter_context_for_reveal(ability, target_player);
+    let eligible = matching_candidates(state, candidates, &card_filter, &ctx);
 
     if chosen_by_chain_choose_from_zone {
         // The chain's `ChooseFromZone` reads the published set; the revealed
@@ -533,70 +534,31 @@ fn filter_context_for_reveal<'a>(
     ctx
 }
 
-fn filter_includes_graveyard(filter: &TargetFilter) -> bool {
-    match filter {
-        TargetFilter::Typed(tf) => tf.properties.iter().any(|p| {
-            matches!(
-                p,
-                FilterProp::InZone {
-                    zone: Zone::Graveyard
-                }
-            )
-        }),
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().any(filter_includes_graveyard)
-        }
-        _ => false,
-    }
-}
-
 fn graveyard_candidates_for_filter(
     state: &GameState,
     target_player: PlayerId,
     card_filter: &TargetFilter,
 ) -> Vec<ObjectId> {
-    if !filter_includes_graveyard(card_filter) {
+    if !card_filter.extract_zones().contains(&Zone::Graveyard) {
         return Vec::new();
     }
-    state
-        .players
-        .iter()
-        .find(|p| p.id == target_player)
-        .map(|p| p.graveyard.iter().copied().collect())
-        .unwrap_or_default()
+    state.graveyard_of(target_player).iter().copied().collect()
 }
 
-/// CR 107.3a + CR 601.2b: the hand cards a reveal's card choice may select,
-/// evaluated in the resolving ability's context (dynamic thresholds).
-fn matching_hand_cards(
-    state: &GameState,
-    ability: &ResolvedAbility,
-    hand: Vec<ObjectId>,
-    card_filter: &TargetFilter,
-) -> Vec<ObjectId> {
-    if matches!(card_filter, TargetFilter::Any) {
-        return hand;
-    }
-    let ctx = FilterContext::from_ability(ability);
-    hand.into_iter()
-        .filter(|&id| matches_target_filter(state, id, card_filter, &ctx))
-        .collect()
-}
-
+/// CR 107.3a + CR 601.2b: the candidates a reveal's card choice may select,
+/// evaluated in the supplied filter context (dynamic thresholds / scoped player).
 fn matching_candidates(
     state: &GameState,
-    ability: &ResolvedAbility,
-    target_player: PlayerId,
     candidates: Vec<ObjectId>,
     card_filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
 ) -> Vec<ObjectId> {
     if matches!(card_filter, TargetFilter::Any) {
         return candidates;
     }
-    let ctx = filter_context_for_reveal(ability, target_player);
     candidates
         .into_iter()
-        .filter(|&id| matches_target_filter(state, id, card_filter, &ctx))
+        .filter(|&id| matches_target_filter(state, id, card_filter, ctx))
         .collect()
 }
 

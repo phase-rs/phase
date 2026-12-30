@@ -2,7 +2,7 @@ use std::ops::ControlFlow;
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::character::complete::{anychar, digit1, multispace0, multispace1, satisfy};
+use nom::character::complete::{anychar, multispace0, multispace1, satisfy};
 use nom::combinator::{
     all_consuming, eof, map, map_opt, map_parser, not, opt, peek, recognize, rest, value, verify,
 };
@@ -52,19 +52,18 @@ use crate::parser::oracle_ir::effect_chain::{
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AggregateFunction,
-    AttackSubject, CardSelectionMode, CardTypeSetSource, CastCostModifier, CastFromZoneDriver,
-    CastPermissionConstraint, CastingPermission, ChoiceType, ChosenGroupId, CoinFlipFilter,
-    CoinFlipResult, CoinFlipRun, CombatHistoryScope, Comparator, ConjureSource,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CountBinding, DamageChannel,
-    DamageSource, DelayedTriggerCondition, Duration, Effect, EffectOutcomeSignal, EffectScope,
-    ExiledSpellRider, FilterProp, GameRestriction, LibraryInstructionActor, LibraryPosition,
-    LingeringCastBudget, MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope,
-    PermissionGrantee, PlayerFilter, PlayerRelation, PreventionAmount, PreventionScope,
-    PropertyAggregate, PtValue, QuantityExpr, QuantityRef, RepeatForTiming, ResolutionCastPool,
-    RestrictionPlayerScope, RestrictionScope, RoundingMode, SpellStackToGraveyardReplacement,
-    StaticCondition, StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter,
-    TargetSelectionMode, TokenCreationMember, TypeFilter, TypedFilter, ZoneChoiceCandidateSource,
-    ZoneChoiceChooser, ZoneOwner,
+    AttackSubject, CardTypeSetSource, CastCostModifier, CastFromZoneDriver,
+    CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipFilter, CoinFlipResult,
+    CoinFlipRun, CombatHistoryScope, Comparator, ConjureSource, ContinuousEffectOnset,
+    ContinuousModification, ControllerRef, CountBinding, DamageChannel, DamageSource,
+    DelayedTriggerCondition, Duration, Effect, EffectOutcomeSignal, EffectScope, ExiledSpellRider,
+    FilterProp, GameRestriction, LibraryInstructionActor, LibraryPosition, LingeringCastBudget,
+    MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope, PermissionGrantee, PlayerFilter,
+    PlayerRelation, PreventionAmount, PreventionScope, PropertyAggregate, PtValue, QuantityExpr,
+    QuantityRef, RepeatForTiming, ResolutionCastPool, RestrictionPlayerScope, RestrictionScope,
+    RoundingMode, SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TokenCreationMember,
+    TypeFilter, TypedFilter,
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
@@ -4790,8 +4789,31 @@ pub(super) fn rewire_result_anchored_subchain(def: &mut AbilityDefinition) {
         ) && sub.entry_onset == ContinuousEffectOnset::WithEntry
             && matches!(&*sub.effect, Effect::GenericEffect { target: None, .. })
             && super::effect_is_parent_target_carrier(&sub.effect);
+        // CR 608.2c + CR 614.1a: A `ChangeZone { origin: Some(z) → Battlefield }`
+        // followed by `ChangeZone { origin: Some(z) → other, ParentTarget }` is
+        // the two halves of a zone partition (chosen card to the battlefield,
+        // remaining cards from `z` to `other`), not a result-forwarding chain.
+        // Forwarding the battlefield move would overwrite the unchosen complement
+        // `engine_resolution_choices` prepares for the second move.
+        let is_zone_partition_pair = matches!(
+            (&*def.effect, &*sub.effect),
+            (
+                Effect::ChangeZone {
+                    origin: Some(o1),
+                    destination: Zone::Battlefield,
+                    ..
+                },
+                Effect::ChangeZone {
+                    origin: Some(o2),
+                    destination,
+                    target: TargetFilter::ParentTarget,
+                    ..
+                },
+            ) if o1 == o2 && *destination != Zone::Battlefield
+        );
         if mass_move_feeds_entry_rider
             || (parent_moves_to_battlefield
+                && !is_zone_partition_pair
                 && (sub_is_attach_with_zone_changed_cond
                     || attach_anaphor_names_moved_card
                     || sub_targets_moved_card(sub)))
@@ -5317,37 +5339,6 @@ fn parse_trailing_where_x_quantity(tail: &str) -> Option<QuantityExpr> {
     parse_event_context_quantity(expr).or_else(|| parse_cda_quantity(expr))
 }
 
-/// CR 611.2a/c + CR 603.7c + CR 111.2 + CR 707.2 + CR 701.36a: Rewrite token
-/// anaphors following a token-creating effect.
-///
-/// Two rewrites, both scoped to defs whose chain contains a prior token
-/// creator (`Populate`, `CopyTokenOf`, `Token`):
-///
-/// 1. `Effect::Unimplemented { description: "<anaphor> <mod>" }`
-///    → `GenericEffect { target: Some(LastCreated), static_abilities: [...],
-///    duration: Some(Permanent) }` where the modifications are parsed from the
-///    verb phrase ("gains haste" / "gets +1/+1" / …). Explicit printed
-///    durations are preserved.
-///    Recognized anaphor prefixes (longest-first to disambiguate):
-///    "the token created this way " / "the tokens created this way "
-///    (populate-specific qualifier) and the plain forms "this token " /
-///    "that token " / "the token " (covers Pietra, Inalla, and similar
-///    token-creators that follow with a generic pronoun rather than the
-///    populate-specific phrasing).
-///
-/// 2. Inside a `CreateDelayedTrigger` whose inner effect references the
-///    created token via `TargetFilter::ParentTarget` (currently the
-///    imperative parser's "it" / "that creature" default), rewrite that
-///    target to `TargetFilter::LastCreated`. At delayed-trigger creation
-///    time, `delayed_trigger::resolve` snapshots
-///    `state.last_created_token_ids` into the delayed ability's targets.
-///
-/// A def whose `repeat_for` iterates a published population
-/// ([`QuantityExpr::iterates_published_population`]: "For each of those
-/// tokens, … attached to it") is skipped whole, its sub chain included: its
-/// object pronoun names the iteration's member, bound per iteration by the
-/// repeat driver, not the last token created (CR 608.2c). The skip is per def,
-/// so a def after the consumer is still rewritten.
 /// CR 108.2b + CR 111.6: Whether a post-token clause may rebind a
 /// `ChangeZone` anaphor (`ParentTarget` / `TriggeringSource`) to the
 /// just-created token (`TargetFilter::LastCreated`).
@@ -5383,14 +5374,37 @@ pub(super) fn clause_names_card_anaphor(text: &str) -> bool {
     .is_some()
 }
 
-/// Test-only helper: the sole caller is the `repeat_for` unit test below, so the
-/// function is compiled for tests only. Without this gate the non-test build
-/// reports it as dead code and `cargo clippy-strict` (`-D warnings`) fails.
-#[cfg(test)]
-pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
-    resolve_populated_token_anaphors_with_scope(defs, |_| TokenAnaphorScope::AllowLastCreated);
-}
-
+/// CR 611.2a/c + CR 603.7c + CR 111.2 + CR 707.2 + CR 701.36a: Rewrite token
+/// anaphors following a token-creating effect.
+///
+/// Two rewrites, both scoped to defs whose chain contains a prior token
+/// creator (`Populate`, `CopyTokenOf`, `Token`):
+///
+/// 1. `Effect::Unimplemented { description: "<anaphor> <mod>" }`
+///    → `GenericEffect { target: Some(LastCreated), static_abilities: [...],
+///    duration: Some(Permanent) }` where the modifications are parsed from the
+///    verb phrase ("gains haste" / "gets +1/+1" / …). Explicit printed
+///    durations are preserved.
+///    Recognized anaphor prefixes (longest-first to disambiguate):
+///    "the token created this way " / "the tokens created this way "
+///    (populate-specific qualifier) and the plain forms "this token " /
+///    "that token " / "the token " (covers Pietra, Inalla, and similar
+///    token-creators that follow with a generic pronoun rather than the
+///    populate-specific phrasing).
+///
+/// 2. Inside a `CreateDelayedTrigger` whose inner effect references the
+///    created token via `TargetFilter::ParentTarget` (currently the
+///    imperative parser's "it" / "that creature" default), rewrite that
+///    target to `TargetFilter::LastCreated`. At delayed-trigger creation
+///    time, `delayed_trigger::resolve` snapshots
+///    `state.last_created_token_ids` into the delayed ability's targets.
+///
+/// A def whose `repeat_for` iterates a published population
+/// ([`QuantityExpr::iterates_published_population`]: "For each of those
+/// tokens, … attached to it") is skipped whole, its sub chain included: its
+/// object pronoun names the iteration's member, bound per iteration by the
+/// repeat driver, not the last token created (CR 608.2c). The skip is per def,
+/// so a def after the consumer is still rewritten.
 pub(super) fn resolve_populated_token_anaphors_with_scope(
     defs: &mut [AbilityDefinition],
     scope_for_index: impl Fn(usize) -> TokenAnaphorScope,
@@ -5419,114 +5433,6 @@ pub(super) fn resolve_populated_token_anaphors_with_scope(
         let token_is_attachable = token_creator_is_attachable(nearest_creator);
         let scope = scope_for_index(i);
         rewrite_populated_anaphor_in_def(&mut defs[i], token_is_attachable, scope);
-    }
-}
-
-/// CR 614.1a + CR 608.2c: the Back-for-Seconds instead shape — "Return up to
-/// two target creature cards from your graveyard to your hand. If this spell
-/// was bargained, you may put one of those cards with mana value N or less
-/// onto the battlefield instead of putting it into your hand."
-///
-/// The instead-clause lowers as a bare optional `ChangeZone { ParentTarget →
-/// Battlefield }` gated on the bargain payment, which would move ALL of the
-/// return's targets with no mana-value check. Rewrite that node into the
-/// choose-one-of-those shape the engine already honors: the node becomes the
-/// return's mirror (`ChangeZone { ParentTarget → Hand }`) gated on
-/// `AdditionalCostPaidInstead` (so the engine's instead-swap runs it in place
-/// of the parent return, and the `Replacement_Instead` swallow detector
-/// clears), followed by a declinable `ChooseFromZone { ParentTargets, Hand }`
-/// capped at the printed mana value, followed by the mover that carries only
-/// the chosen card onto the battlefield (`ParentTarget` + `reads_chosen_group`).
-/// The end state matches the printed text in every case: the chosen card
-/// skips staying in hand, every other target stays in hand.
-///
-/// Scoped to the exact printed shape (bargained gate + "one of those cards" +
-/// MV cap + battlefield-instead) so no other bargain or instead card is
-/// touched.
-pub(super) fn rewrite_bargained_one_of_those_instead(
-    defs: &mut [AbilityDefinition],
-    group_and_fragment_for_index: impl Fn(usize) -> Option<(ChosenGroupId, String)>,
-) {
-    for j in 0..defs.len() {
-        let Some((group, fragment)) = group_and_fragment_for_index(j) else {
-            continue;
-        };
-        let Some(mv_cap) = parse_one_of_those_mv_cap(&fragment) else {
-            continue;
-        };
-        if !is_bargained_battlefield_instead_tail(&defs[j]) {
-            continue;
-        }
-        let Some(i) = defs[..j].iter().rposition(|def| {
-            matches!(
-                &*def.effect,
-                Effect::ChangeZone {
-                    origin: Some(Zone::Graveyard),
-                    destination: Zone::Hand,
-                    ..
-                }
-            ) && def.multi_target.is_some()
-        }) else {
-            continue;
-        };
-        if j != i + 1 {
-            continue;
-        }
-        let mut hand_move = defs[i].effect.as_ref().clone();
-        let Effect::ChangeZone { target, .. } = &mut hand_move else {
-            continue;
-        };
-        *target = TargetFilter::ParentTarget;
-
-        let chooser = Effect::ChooseFromZone {
-            count: 1,
-            zone: Zone::Hand,
-            additional_zones: Vec::new(),
-            zone_owner: ZoneOwner::Controller,
-            filter: Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
-                FilterProp::Cmc {
-                    comparator: Comparator::LE,
-                    value: QuantityExpr::Fixed { value: mv_cap },
-                },
-            ]))),
-            chooser: ZoneChoiceChooser::Controller,
-            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
-            reciprocal_role: None,
-            gather_role: None,
-            up_to: true,
-            selection: CardSelectionMode::Chosen,
-            constraint: None,
-        };
-        let mut mover = hand_move.clone();
-        let Effect::ChangeZone {
-            origin,
-            destination,
-            target,
-            ..
-        } = &mut mover
-        else {
-            continue;
-        };
-        *origin = None;
-        *destination = Zone::Battlefield;
-        *target = TargetFilter::ParentTarget;
-
-        let tail = defs[j].sub_ability.clone();
-        let kind = defs[j].kind;
-        let description = defs[j].description.clone();
-        let mut mover_def = AbilityDefinition::new(kind, mover);
-        mover_def.reads_chosen_group = Some(group);
-        mover_def.forward_result = true;
-        mover_def.sub_ability = tail;
-        let mut chooser_def = AbilityDefinition::new(kind, chooser);
-        chooser_def.declares_chosen_group = Some(group);
-        chooser_def.description = description;
-        chooser_def.sub_ability = Some(Box::new(mover_def));
-
-        *defs[j].effect = hand_move;
-        defs[j].condition = Some(AbilityCondition::AdditionalCostPaidInstead);
-        defs[j].optional = false;
-        defs[j].sub_ability = Some(Box::new(chooser_def));
     }
 }
 
@@ -5626,49 +5532,6 @@ pub(super) fn relink_looked_at_graveyard_fallback_to_last_revealed(def: &mut Abi
         grave_node.condition = None;
         reveal.else_ability = grave;
     }
-}
-
-/// The printed MV cap of a "you may put one of those cards with mana value N
-/// or less onto the battlefield instead" clause. `None` for every other
-/// clause, so the rewrite above never fires on it.
-fn parse_one_of_those_mv_cap(fragment: &str) -> Option<i32> {
-    let lower = fragment.to_ascii_lowercase();
-    let input = lower.as_str();
-    // "you may put ... one of those cards with mana value N or less ...
-    // onto the battlefield ... instead", in printed order.
-    let (rest, _) = take_until::<_, _, OracleError<'_>>("you may put")(input).ok()?;
-    let (rest, _) = tag::<_, _, OracleError<'_>>("you may put")(rest).ok()?;
-    let (rest, _) =
-        take_until::<_, _, OracleError<'_>>("one of those cards with mana value ")(rest).ok()?;
-    let (rest, _) =
-        tag::<_, _, OracleError<'_>>("one of those cards with mana value ")(rest).ok()?;
-    let (rest, digits) = digit1::<_, OracleError<'_>>(rest).ok()?;
-    let (rest, _) = multispace0::<_, OracleError<'_>>(rest).ok()?;
-    let (rest, _) = tag::<_, _, OracleError<'_>>("or less")(rest).ok()?;
-    let (rest, _) = take_until::<_, _, OracleError<'_>>("onto the battlefield")(rest).ok()?;
-    let (rest, _) = tag::<_, _, OracleError<'_>>("onto the battlefield")(rest).ok()?;
-    let (_, _) = take_until::<_, _, OracleError<'_>>("instead")(rest).ok()?;
-    let cap: u32 = digits.parse().ok()?;
-    i32::try_from(cap).ok()
-}
-
-/// The un-rewritten tail of the Back-for-Seconds instead shape: an optional
-/// bargained `ChangeZone { ParentTarget → Battlefield }` with no follow-up.
-fn is_bargained_battlefield_instead_tail(def: &AbilityDefinition) -> bool {
-    def.optional
-        && matches!(
-            &*def.effect,
-            Effect::ChangeZone {
-                destination: Zone::Battlefield,
-                target: TargetFilter::ParentTarget,
-                ..
-            }
-        )
-        && matches!(
-            &def.condition,
-            Some(AbilityCondition::AdditionalCostPaid { .. })
-        )
-        && def.sub_ability.is_none()
 }
 
 /// A resolution choice immediately consumed by a token copy leaves the token
@@ -23126,7 +22989,9 @@ mod token_anaphor_rewrite_tests {
             consumer.repeat_for = Some(repeat_for);
             consumer.sub_ability = Some(Box::new(attach_to_parent()));
             let mut defs = vec![token.clone(), consumer, attach_to_parent()];
-            resolve_populated_token_anaphors(&mut defs);
+            resolve_populated_token_anaphors_with_scope(&mut defs, |_| {
+                TokenAnaphorScope::AllowLastCreated
+            });
             defs
         };
         let population = QuantityExpr::Ref {

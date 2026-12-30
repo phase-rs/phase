@@ -581,6 +581,7 @@ mod number_quality_gate_reach;
 mod nykthos_paragon_life_gain_counters;
 mod oath_cycle_target_restriction;
 mod oath_of_teferi;
+mod oathkeeper_takenos_daisho;
 mod ob_nixilis_captive_kingpin_life_loss;
 mod obliterate_regression;
 mod oblivions_hunger_conditional_draw;

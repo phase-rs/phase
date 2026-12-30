@@ -77,11 +77,11 @@ use super::lower::{
     relink_gated_tracked_set_consumers, relink_looked_at_graveyard_fallback_to_last_revealed,
     resolve_populated_token_anaphors_with_scope, resolve_populated_unsuspect_anaphors,
     resolve_those_tokens_anaphors, rewire_result_anchored_subchain,
-    rewrite_bargained_one_of_those_instead, rewrite_counter_instead_target_from_antecedent,
-    rewrite_else_event_context_to_stable, rewrite_else_parent_target_to_self_ref,
-    rewrite_player_anaphor_targets_in_definition, rewrite_those_tokens_from_antecedent,
-    rewrite_two_target_counter_chain, target_choice_timing_for_clause,
-    thread_chosen_damage_source_into_oneshot_effects, timed_clause_sub_chain, TokenAnaphorScope,
+    rewrite_counter_instead_target_from_antecedent, rewrite_else_event_context_to_stable,
+    rewrite_else_parent_target_to_self_ref, rewrite_player_anaphor_targets_in_definition,
+    rewrite_those_tokens_from_antecedent, rewrite_two_target_counter_chain,
+    target_choice_timing_for_clause, thread_chosen_damage_source_into_oneshot_effects,
+    timed_clause_sub_chain, TokenAnaphorScope,
 };
 use super::sequence::{
     apply_clause_continuation, clause_is_dig_lookback_transparent, def_bears_retargetable_copy,
@@ -3600,7 +3600,12 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                                 if has_explicit_player_target(root.effect.as_ref()) {
                                     rewrite_player_anaphor_targets_in_definition(&mut instead);
                                 }
-                                instead.else_ability = root.sub_ability.take();
+                                let tail = root.sub_ability.take();
+                                if let Some(existing_else) = instead.else_ability.as_mut() {
+                                    append_to_deepest_sub_ability(existing_else, tail);
+                                } else {
+                                    instead.else_ability = tail;
+                                }
                                 root.sub_ability = Some(Box::new(instead));
                             }
                             defs.push(root);
@@ -4490,7 +4495,13 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             if chain_has_revealed_subject {
                 None
             } else if effect_acts_on_parent_target(&def.effect) {
-                super::conditions::card_type_condition_as_target_match(cond)
+                super::conditions::card_type_condition_as_target_match(cond).or_else(|| {
+                    ir.in_trigger
+                        .then(|| {
+                            super::conditions::card_type_condition_as_trigger_subject_match(cond)
+                        })
+                        .flatten()
+                })
             } else if effect_acts_on_trigger_subject(&def.effect) {
                 super::conditions::card_type_condition_as_trigger_subject_match(cond)
             } else {
@@ -5552,27 +5563,6 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         } else {
             TokenAnaphorScope::AllowLastCreated
         }
-    });
-
-    // CR 614.1a + CR 608.2c: rewrite a bargained "you may put one of those
-    // cards with mana value N or less onto the battlefield instead" tail
-    // (Back for Seconds) into the choose-one-of-those shape before the fold
-    // below links it under its return.
-    rewrite_bargained_one_of_those_instead(&mut defs, |index| {
-        env.arena
-            .prov_at(index)
-            .and_then(|prov| prov.origin)
-            .and_then(|id| {
-                ir.clauses
-                    .iter()
-                    .find(|clause| clause.id == id)
-                    .map(|clause| {
-                        (
-                            crate::types::ability::ChosenGroupId(clause.id.0),
-                            clause.source.fragment().unwrap_or_default().to_string(),
-                        )
-                    })
-            })
     });
 
     // The plural grant's recipient is only known after anaphor binding.

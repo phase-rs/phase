@@ -2853,6 +2853,164 @@ fn instead_meaning(clauses: &[ClauseIr], def: AbilityDefinition) -> ReplaceMeani
     }
 }
 
+/// CR 614.1a + CR 608.2c: A typed "you may put one of those cards [with
+/// <property>] onto the battlefield instead of putting it into your hand"
+/// clause (Back for Seconds class).
+///
+/// Properties are parsed through the shared
+/// `oracle_nom::filter::parse_with_properties` grammar so any printed
+/// qualifier ("with mana value 4 or less", "with power 2 or less", "with
+/// flying", or none) lowers uniformly without re-parsing text during lowering.
+struct OneOfThoseInsteadClause {
+    properties: Vec<FilterProp>,
+    destination: Zone,
+    replaced_destination: Zone,
+    optional: bool,
+}
+
+fn parse_one_of_those_instead_clause(text: &str) -> Option<OneOfThoseInsteadClause> {
+    let lower = text.to_lowercase();
+    let input = lower.trim().trim_end_matches('.');
+    let (rest, optional) = alt((
+        value(
+            true,
+            tag::<_, _, OracleError<'_>>("you may put one of those cards"),
+        ),
+        value(false, tag("put one of those cards")),
+    ))
+    .parse(input)
+    .ok()?;
+    let (rest, properties) = alt((
+        preceded(
+            nom::character::complete::space1,
+            nom_filter::parse_with_properties,
+        ),
+        value(Vec::new(), peek(alt((tag(" onto "), tag(" into "))))),
+    ))
+    .parse(rest)
+    .ok()?;
+    let (rest, destination) = alt((
+        value(
+            Zone::Battlefield,
+            tag::<_, _, OracleError<'_>>(" onto the battlefield"),
+        ),
+        value(Zone::Exile, tag(" into exile")),
+    ))
+    .parse(rest)
+    .ok()?;
+    let (rest, replaced_destination) = alt((
+        value(
+            Zone::Hand,
+            tag::<_, _, OracleError<'_>>(" instead of putting it into your hand"),
+        ),
+        value(
+            Zone::Graveyard,
+            tag(" instead of putting it into your graveyard"),
+        ),
+    ))
+    .parse(rest)
+    .ok()?;
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    Some(OneOfThoseInsteadClause {
+        properties,
+        destination,
+        replaced_destination,
+        optional,
+    })
+}
+
+/// CR 614.1a + CR 608.2c: Recognize a cost-gated "one of those cards [with
+/// <property>] onto the battlefield instead of putting it into your hand"
+/// override and bind it by `ClauseId` to the prior return clause.
+///
+/// Chooses while the cards are still in the origin zone
+/// (`ZoneChoiceCandidateSource::ParentTargets`), moves the pick directly with
+/// `origin: Some(origin_zone)`, and returns the unchosen targets to the
+/// original destination (and on decline, returns all targets to the original
+/// destination via `else_ability`).
+fn try_parse_one_of_those_instead_clause(
+    text: &str,
+    kind: AbilityKind,
+    clauses: &[ClauseIr],
+) -> Option<(ClauseId, AbilityDefinition)> {
+    let (cond, body) = conditions::strip_additional_cost_conditional(text);
+    if !matches!(
+        cond,
+        Some(
+            AbilityCondition::AdditionalCostPaid { .. }
+                | AbilityCondition::AdditionalCostPaidInstead
+        )
+    ) {
+        return None;
+    }
+    let parsed = parse_one_of_those_instead_clause(&body)?;
+    let antecedent_clause = clauses.iter().rev().find(|clause| {
+        matches!(
+            &clause.parsed.effect,
+            Effect::ChangeZone {
+                origin: Some(_),
+                destination,
+                ..
+            } if *destination == parsed.replaced_destination
+        ) && (clause.multi_target.is_some() || clause.parsed.multi_target.is_some())
+    })?;
+    let Effect::ChangeZone {
+        origin: Some(origin_zone),
+        ..
+    } = antecedent_clause.parsed.effect
+    else {
+        return None;
+    };
+    // Build hand_move directly from the antecedent's ChangeZone so every printed
+    // flag stays intact while replacing `target` with `ParentTarget`.
+    let mut hand_move = antecedent_clause.parsed.effect.clone();
+    let Effect::ChangeZone { target, .. } = &mut hand_move else {
+        return None;
+    };
+    *target = TargetFilter::ParentTarget;
+    let mut bf_move = hand_move.clone();
+    if let Effect::ChangeZone {
+        origin,
+        destination: bf_dest,
+        target: bf_target,
+        ..
+    } = &mut bf_move
+    {
+        *origin = Some(origin_zone);
+        *bf_dest = parsed.destination;
+        *bf_target = TargetFilter::ParentTarget;
+    }
+
+    let filter = (!parsed.properties.is_empty())
+        .then(|| TargetFilter::Typed(TypedFilter::card().properties(parsed.properties)));
+    let chooser_effect = Effect::ChooseFromZone {
+        count: 1,
+        zone: origin_zone,
+        additional_zones: Vec::new(),
+        zone_owner: ZoneOwner::Controller,
+        filter,
+        chooser: ZoneChoiceChooser::Controller,
+        candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to: false,
+        selection: crate::types::ability::CardSelectionMode::Chosen,
+        constraint: None,
+    };
+    let hand_all = AbilityDefinition::new(kind, hand_move.clone());
+    let hand_rest = AbilityDefinition::new(kind, hand_move);
+    let mut mover = AbilityDefinition::new(kind, bf_move);
+    mover.sub_ability = Some(Box::new(hand_rest));
+    let mut chooser = AbilityDefinition::new(kind, chooser_effect);
+    chooser.condition = Some(AbilityCondition::AdditionalCostPaidInstead);
+    chooser.optional = parsed.optional;
+    chooser.sub_ability = Some(Box::new(mover));
+    chooser.else_ability = parsed.optional.then(|| Box::new(hand_all));
+    Some((antecedent_clause.id, chooser))
+}
+
 /// CR 111.1 + CR 608.2c: the clause a "create N of those tokens instead"
 /// override restates. Its "those tokens" anaphor names the chain's
 /// token-creating instruction (the nearest earlier one), which the chain declares
@@ -48219,7 +48377,7 @@ fn parse_choose_or_graveyard_filter(
         return None;
     }
     let gy_filter = parse_search_filter(gy_body, ctx);
-    if !target_filter_includes_zone(&gy_filter, Zone::Graveyard) {
+    if !gy_filter.extract_zones().contains(&Zone::Graveyard) {
         return None;
     }
     let hand_leg =
@@ -48227,19 +48385,6 @@ fn parse_choose_or_graveyard_filter(
     Some(TargetFilter::Or {
         filters: vec![hand_leg, gy_filter],
     })
-}
-
-fn target_filter_includes_zone(filter: &TargetFilter, zone: Zone) -> bool {
-    match filter {
-        TargetFilter::Typed(tf) => tf
-            .properties
-            .iter()
-            .any(|p| matches!(p, FilterProp::InZone { zone: z } if *z == zone)),
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().any(|f| target_filter_includes_zone(f, zone))
-        }
-        _ => false,
-    }
 }
 
 fn add_in_zone_to_filter(filter: TargetFilter, zone: Zone) -> TargetFilter {
@@ -59374,6 +59519,24 @@ fn parse_effect_chain_ir_body(
                     || parsed_clause_is_self_sourced_damage(&prev.parsed)
             }))
         .then_some(TargetFilter::SelfRef);
+        if let Some((antecedent_id, instead_def)) =
+            try_parse_one_of_those_instead_clause(normalized_text, kind, builder.clauses())
+        {
+            builder
+                .clause(
+                    normalized_text,
+                    placeholder_parsed_clause("one_of_those_instead_placeholder"),
+                    chunk.boundary_after,
+                    ClauseDisposition::ReplaceMeaning {
+                        kind: ReplaceMeaningKind::Instead {
+                            antecedent: Some(antecedent_id),
+                            def: Box::new(instead_def),
+                        },
+                    },
+                )
+                .push();
+            continue;
+        }
         let instead_condition_unlowerable = match try_parse_generic_instead_clause(
             normalized_text,
             kind,

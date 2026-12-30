@@ -24,13 +24,13 @@ struct WightBoard {
     victim: ObjectId,
 }
 
-fn setup() -> (GameRunner, WightBoard) {
+fn setup(blocker_pt: (i32, i32)) -> (GameRunner, WightBoard) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let wight = scenario
-        .add_creature_from_oracle(P0, "Wight", 3, 3, WIGHT)
+        .add_creature_from_oracle(P0, "Wight", 3, 2, WIGHT)
         .id();
-    let victim = scenario.add_vanilla(P1, 2, 2);
+    let victim = scenario.add_vanilla(P1, blocker_pt.0, blocker_pt.1);
     let runner = scenario.build();
     (runner, WightBoard { wight, victim })
 }
@@ -61,12 +61,11 @@ fn declare_block(runner: &mut GameRunner, board: &WightBoard) {
     panic!("never reached the declare blockers step");
 }
 
-/// Wight's 3 damage kills the 2/2 blocker; the Life Drain trigger resolves,
-/// the victim's card is exiled, and exactly one tapped 2/2 Zombie token joins
-/// P0 — the token itself is never exiled.
+/// Wight's 3 damage kills a 1/2 blocker while Wight survives; Life Drain
+/// resolves, exiles the victim's card, and leaves one tapped 2/2 Zombie token.
 #[test]
 fn wight_exiles_the_creature_it_killed_and_leaves_a_tapped_token() {
-    let (mut runner, board) = setup();
+    let (mut runner, board) = setup((1, 2));
     declare_block(&mut runner, &board);
     runner.pass_both_players();
     runner.combat_damage();
@@ -80,9 +79,38 @@ fn wight_exiles_the_creature_it_killed_and_leaves_a_tapped_token() {
     assert_eq!(
         runner.state().objects[&board.wight].zone,
         Zone::Battlefield,
-        "Wight survives its own attack"
+        "Wight survives blocking damage from a 1/2"
     );
 
+    assert_single_tapped_zombie_token(&runner);
+}
+
+/// Mutual destruction: a printed 3/2 Wight trades with a 2/2 blocker; both die
+/// simultaneously and Life Drain still exiles the victim and creates one tapped
+/// 2/2 Zombie token.
+#[test]
+fn wight_exiles_victim_on_mutual_destruction() {
+    let (mut runner, board) = setup((2, 2));
+    declare_block(&mut runner, &board);
+    runner.pass_both_players();
+    runner.combat_damage();
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        runner.state().objects[&board.victim].zone,
+        Zone::Exile,
+        "the creature Wight killed is exiled even when Wight dies with it"
+    );
+    assert_eq!(
+        runner.state().objects[&board.wight].zone,
+        Zone::Graveyard,
+        "printed 3/2 Wight dies to a 2/2 blocker"
+    );
+
+    assert_single_tapped_zombie_token(&runner);
+}
+
+fn assert_single_tapped_zombie_token(runner: &GameRunner) {
     let tokens: Vec<_> = runner
         .state()
         .objects

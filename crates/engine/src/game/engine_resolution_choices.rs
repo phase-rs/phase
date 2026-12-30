@@ -8580,7 +8580,33 @@ pub(super) fn handle_resolution_choice(
                 ));
             }
 
-            let unchosen: Vec<_> = cards
+            // CR 608.2c + CR 614.1a: When a filtered `ParentTargets` choice
+            // partitions a batch (e.g. Back for Seconds picks one MV<=4 card
+            // from two graveyard targets), the unchosen complement includes the
+            // targets the filter excluded, not only the offered candidates.
+            let partition_pool: Vec<_> = {
+                let parent_objects: Vec<ObjectId> = state
+                    .active_ability_continuation()
+                    .map(|cont| {
+                        cont.chain
+                            .targets
+                            .iter()
+                            .filter_map(|t| match t {
+                                TargetRef::Object(id) => Some(*id),
+                                TargetRef::Player(_) => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if parent_objects.len() > cards.len()
+                    && cards.iter().all(|id| parent_objects.contains(id))
+                {
+                    parent_objects
+                } else {
+                    cards.clone()
+                }
+            };
+            let unchosen: Vec<_> = partition_pool
                 .iter()
                 .filter(|id| !chosen.contains(id))
                 .copied()

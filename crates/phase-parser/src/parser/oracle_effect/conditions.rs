@@ -239,6 +239,27 @@ fn genuine_subtype_prefix_names(filter: &TargetFilter) -> Option<Vec<&str>> {
     }
 }
 
+/// CR 205.3a + CR 205.3m: Build a subtype-only filter from validated subtype
+/// names, omitting the structural `TypeFilter::Creature` carrier added by
+/// `typed_filter_for_subtype` so noncreature kindred/changeling cards match
+/// (CR 702.73a).
+fn subtype_only_filter(names: &[&str]) -> Option<TargetFilter> {
+    match names {
+        [] => None,
+        [name] => Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype(
+            (*name).to_string(),
+        )))),
+        many => Some(TargetFilter::Or {
+            filters: many
+                .iter()
+                .map(|name| {
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype((*name).to_string())))
+                })
+                .collect(),
+        }),
+    }
+}
+
 pub(crate) fn split_leading_conditional(text: &str) -> Option<(String, String)> {
     let lower = text.to_lowercase();
     let prefix_rest = parse_leading_conditional_prefix(&lower)?;
@@ -1999,21 +2020,32 @@ pub(super) fn card_type_condition_as_entry_this_way(
     )))
 }
 
-/// CR 608.2c + CR 400.7e: "exile it if it's an instant or sorcery card", where "it" is the
-/// trigger's subject, describes the object that instruction acts on, not a revealed card.
+/// CR 608.2c + CR 400.7e: "exile it if it's an instant or sorcery card" or
+/// "return that card ... if it's a Samurai card", where "it" is the trigger's
+/// subject, describes the object that instruction acts on, not a revealed card.
 pub(super) fn card_type_condition_as_trigger_subject_match(
     cond: &AbilityCondition,
 ) -> Option<AbilityCondition> {
     let AbilityCondition::RevealedHasCardType {
         card_types,
         additional_filter: None,
-        subtype_filter: None,
+        subtype_filter,
     } = cond
     else {
         return None;
     };
+    let filter = match (card_types.as_slice(), subtype_filter.as_deref()) {
+        ([], Some(sub)) => sub.clone(),
+        (types, None) => TargetFilter::Typed(TypedFilter::new(card_types_type_filter(types)?)),
+        (types, Some(sub)) => TargetFilter::And {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::new(card_types_type_filter(types)?)),
+                sub.clone(),
+            ],
+        },
+    };
     Some(referent_condition(
-        TargetFilter::Typed(TypedFilter::new(card_types_type_filter(card_types)?)),
+        filter,
         ReferentTense::Present,
         ObjectScope::Target,
         None,
@@ -10515,19 +10547,22 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
             if let Some((subtype_filter, after_subtype)) =
                 parse_creature_subtype_or_list_prefix(rest.trim())
             {
-                if genuine_subtype_prefix_names(&subtype_filter).is_some()
-                    && all_consuming(tag::<_, _, OracleError<'_>>(" card"))
+                if let Some(names) = genuine_subtype_prefix_names(&subtype_filter) {
+                    if all_consuming(tag::<_, _, OracleError<'_>>(" card"))
                         .parse(after_subtype)
                         .is_ok()
-                {
-                    return Some(maybe_negate(
-                        AbilityCondition::RevealedHasCardType {
-                            card_types: vec![],
-                            additional_filter: None,
-                            subtype_filter: Some(Box::new(subtype_filter)),
-                        },
-                        negated,
-                    ));
+                    {
+                        if let Some(subtype_only) = subtype_only_filter(&names) {
+                            return Some(maybe_negate(
+                                AbilityCondition::RevealedHasCardType {
+                                    card_types: vec![],
+                                    additional_filter: None,
+                                    subtype_filter: Some(Box::new(subtype_only)),
+                                },
+                                negated,
+                            ));
+                        }
+                    }
                 }
             }
         }

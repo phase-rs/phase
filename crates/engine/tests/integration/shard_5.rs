@@ -627,6 +627,7 @@ mod who_villainous_choice_scoped_player;
 mod whole_card_companion_conditions;
 mod whtz_bibliophile;
 mod wickerfolk_indomitable_composite_gerund_cost;
+mod wight_life_drain_exile;
 mod wilhelt_decayed_intervening_if_5937;
 mod will_cycle_delivery;
 mod will_cycle_duration_seam_b1;
