@@ -28,6 +28,7 @@ use super::target::{
     parse_controller_phrase, parse_type_filter_word, ControllerForm, ControllerSubject,
     ControllerTense, PlayerAnaphor,
 };
+use crate::parser::oracle_effect::parse_search_name_reference_suffix;
 use crate::parser::oracle_ir::ast::AnaphorNumber;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, bind_player_anaphor, BareCardAggregateBinding, BlockItSubject,
@@ -49,9 +50,8 @@ use crate::types::ability::{
     ControllerRef, CountBinding, CountScope, DamageChannel, DamageKindFilter, DevotionColors,
     DieResultFilter, DieResultTally, FilterProp, LetterQuery, NameStickerSet, ObjectProperty,
     ObjectScope, Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat,
-    QuantityExpr, QuantityRef, RoundingMode, SharedQuality, SharedQualityRelation,
-    SubtypeExclusion, TargetFilter, ThisWayCause, TrackedAnaphorSource, TurnJournalKind,
-    TypeFilter, TypedFilter, ZoneRef,
+    QuantityExpr, QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter,
+    ThisWayCause, TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::SubtypeSet;
 use crate::types::counter::{CounterMatch, CounterType};
@@ -3870,40 +3870,25 @@ fn parse_zone_card_count_mana_value_suffix(input: &str) -> OracleResult<'_, Opti
     }
 }
 
-/// CR 201.2a + CR 608.2k: "with the same name as that spell" / "as the spell"
-/// on a zone-card count, where the spell is the untargeted one named by the
-/// trigger event. An unread referent fails the count: it must not widen to
+/// CR 201.2a + CR 608.2k: "with the same name as that spell" on a zone-card count
+/// (Aven Shrine), read by the shared same-name grammar. Only the trigger event's
+/// spell is bound here: any other reference fails the count, so it cannot widen to
 /// every card in the zone.
-///
-/// The referent is read without its sentence's context, so it is always the
-/// trigger event's spell. Printed cards that use these words for a targeted
-/// spell, such as Counterbore, Quash and Teferi's Contingency, do not count
-/// cards in a zone; a card that did would need its own antecedent here.
 fn parse_zone_card_count_name_suffix(input: &str) -> OracleResult<'_, Option<FilterProp>> {
-    let (rest, head) = opt(tag(" with the same name as ")).parse(input)?;
+    let (rest, head) =
+        opt(terminated(tag(" "), peek(tag("with the same name as ")))).parse(input)?;
     let Some(_) = head else {
         return Ok((rest, None));
     };
-    let (rest, reference) = terminated(
-        value(
-            TargetFilter::TriggeringSource,
-            alt((tag("that spell"), tag("the spell"))),
-        ),
-        not(alt((
-            value((), parse_apostrophe),
-            value((), satisfy(char::is_alphanumeric)),
-        ))),
-    )
-    .parse(rest)?;
-    Ok((rest, Some(same_name_as(reference))))
-}
-
-/// CR 201.2a: an object that has at least one name in common with `reference`.
-fn same_name_as(reference: TargetFilter) -> FilterProp {
-    FilterProp::SharesQuality {
-        quality: SharedQuality::Name,
-        reference: Some(Box::new(reference)),
-        relation: SharedQualityRelation::Shares,
+    let (rest, property) = parse_search_name_reference_suffix(rest, None)?;
+    if matches!(
+        &property,
+        FilterProp::SharesQuality { reference: Some(reference), .. }
+            if **reference == TargetFilter::TriggeringSource
+    ) {
+        Ok((rest, Some(property)))
+    } else {
+        Err(oracle_err(input))
     }
 }
 
@@ -7130,9 +7115,11 @@ pub(crate) fn parse_cards_named_like_cost_modified_spell(
     let TargetFilter::Typed(mut typed) = population else {
         return Err(oracle_err(input));
     };
-    typed
-        .properties
-        .push(same_name_as(TargetFilter::CastingSpell));
+    typed.properties.push(FilterProp::SharesQuality {
+        quality: SharedQuality::Name,
+        reference: Some(Box::new(TargetFilter::CastingSpell)),
+        relation: Default::default(),
+    });
     Ok((
         rest,
         QuantityRef::ObjectCount {
