@@ -185,12 +185,12 @@ impl std::fmt::Display for AmbiguousDivision {
     }
 }
 
+/// CR 601.2d: each target's announced share.
+type Shares = Vec<(TargetRef, u32)>;
+
 /// CR 601.2d: `division` in the order of `targets`, or `division` as it was when it is
 /// not one share per target.
-fn shares_in_target_order(
-    targets: &[TargetRef],
-    division: Vec<(TargetRef, u32)>,
-) -> Result<Vec<(TargetRef, u32)>, Vec<(TargetRef, u32)>> {
+fn shares_in_target_order(targets: &[TargetRef], division: Shares) -> Result<Shares, Shares> {
     if division.iter().map(|(target, _)| target).eq(targets) {
         return Ok(division);
     }
