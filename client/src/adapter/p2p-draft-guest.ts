@@ -38,6 +38,7 @@ import type {
   AcceptedDraftDeckOwner,
   DraftDeckExactIntent,
   DraftCommanderLaunch,
+  DraftFifoCarriedView,
   DraftFifoMessage,
   DraftMatchLaunch,
   DraftMatchSettlement,
@@ -760,6 +761,15 @@ export class P2PDraftGuest {
     this.emit({ type: "viewUpdated", view, ...(acceptedDeckOwner ? { acceptedDeckOwner, ...(confirmDeckOwner ? { confirmDeckOwner } : {}) } : {}) });
   }
 
+  /** Gives the typed refusal for a FIFO carrier: its view's, or the one the decoder left in its place. */
+  private refuseFifoCarriedView(carried: DraftFifoCarriedView, session: DraftPeerSession): void {
+    if (carried.refusal === undefined) {
+      this.rejectIncompatibleView(carried.view, session);
+      return;
+    }
+    this.rejectIncompatibleDelivery(session, new Draft27IncompatibilityError(carried.refusal));
+  }
+
   /**
    * This guest does not admit FIFO. A FIFO view reaches the typed refusal; a
    * result without a view changes nothing, because this guest never sends a
@@ -768,12 +778,12 @@ export class P2PDraftGuest {
   private refuseFifoHostMessage(msg: DraftFifoMessage, session: DraftPeerSession): void {
     switch (msg.type) {
       case "draft_fifo_snapshot":
-        this.rejectIncompatibleView(msg.view, session);
+        this.refuseFifoCarriedView(msg, session);
         return;
       case "draft_fifo_selection_result":
         switch (msg.outcome.type) {
           case "Accepted":
-            this.rejectIncompatibleView(msg.outcome.data.view, session);
+            this.refuseFifoCarriedView(msg.outcome.data, session);
             return;
           case "Rejected":
           case "ResultUnsaved":

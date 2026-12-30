@@ -2911,12 +2911,51 @@ impl DraftSettingsInput {
 const MULTIPLAYER_SESSION_ID_PREFIX: &str = "pod-";
 
 /// The host's context for a multiplayer create the runtime owns: the time the
-/// start is applied at. Decoded strictly, before the settings and before
-/// anything is installed, so a refused context changes nothing.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// start is applied at. Decoded strictly from a named object only, before the
+/// settings and before anything is installed, so a refused context changes
+/// nothing.
+#[derive(Debug)]
 struct MultiplayerDraftContext {
     now_ms: u64,
+}
+
+impl<'de> Deserialize<'de> for MultiplayerDraftContext {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct DraftContextVisitor;
+
+        impl<'de> de::Visitor<'de> for DraftContextVisitor {
+            type Value = MultiplayerDraftContext;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a draft context object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: de::MapAccess<'de>,
+            {
+                let mut now_ms: Option<u64> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "now_ms" => {
+                            if now_ms.is_some() {
+                                return Err(de::Error::duplicate_field("now_ms"));
+                            }
+                            now_ms = Some(map.next_value::<u64>()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, &["now_ms"])),
+                    }
+                }
+                let now_ms = now_ms.ok_or_else(|| de::Error::missing_field("now_ms"))?;
+                Ok(MultiplayerDraftContext { now_ms })
+            }
+        }
+
+        deserializer.deserialize_map(DraftContextVisitor)
+    }
 }
 
 impl MultiplayerDraftContext {
@@ -10786,8 +10825,11 @@ mod create_multiplayer_draft_tests {
         let before = guard_cells_snapshot();
         for refused in [
             r#"{"now_ms":1,"x":0}"#,
+            r#"{"now_ms":1,"now_ms":2}"#,
             "{}",
             "[]",
+            // The one field in position, not by name.
+            "[1]",
             r#""x""#,
             r#"{"now_ms":-1}"#,
             r#"{"now_ms":1}{}"#,
@@ -10809,8 +10851,13 @@ mod create_multiplayer_draft_tests {
                 "{refused}: {error}"
             );
             assert_eq!(guard_cells_snapshot(), before, "{refused}");
+            assert_eq!(session_cell::local_owner(), Some(live.owner), "{refused}");
         }
-        assert_eq!(session_cell::local_owner(), Some(live.owner));
+        // Reach: the same create with the named object replaces the session.
+        let replaced = owned_pod(43, 1);
+        assert_ne!(replaced.owner, live.owner);
+        assert_eq!(session_cell::local_owner(), Some(replaced.owner));
+        assert_ne!(guard_cells_snapshot(), before);
         clear_state();
     }
 

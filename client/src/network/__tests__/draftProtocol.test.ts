@@ -15,8 +15,9 @@ import {
   normalizeFifoPlayerView,
   validateDraftMessage,
 } from "../draftProtocol";
-import type { DraftMessageFamily, DraftP2PMessage } from "../draftProtocol";
+import type { DraftFifoCarriedView, DraftMessageFamily, DraftP2PMessage } from "../draftProtocol";
 import { draftViewPrompt, draftViewSessionId } from "../../adapter/draft-adapter";
+import { classifyDraft27Compatibility } from "../../adapter/draft-compatibility";
 import { MAX_DRAFT_WORKSPACE_NETWORK_PLACEMENTS } from "../../components/draft/workspace/types";
 
 const validWorkspace = {
@@ -1874,33 +1875,57 @@ describe("draftProtocol", () => {
     const accepted = (view: unknown, selection: unknown = acceptedSelection) =>
       result({ type: "Accepted", data: { view, selection, hostNowMs: 1000 } });
     const acceptedWith = (change: Record<string, unknown>) => accepted(queuedFifoView(), { ...acceptedSelection, ...change });
+    const fifoAdmission = classifyDraft27Compatibility(queuedFifoView());
+    const fifoRefusal = fifoAdmission.ok ? null : fifoAdmission.error;
+    const overWire = async (message: unknown) =>
+      decodeDraftWireMessage(await encodeDraftWireMessage(message as DraftP2PMessage));
+    /** What each carrier's view decodes to, over the wire. */
+    const carriedOverWire = {
+      draft_fifo_snapshot: async (view: unknown): Promise<DraftFifoCarriedView> => {
+        const message = await overWire(snapshot(view));
+        if (message.type !== "draft_fifo_snapshot") throw new Error("Expected a FIFO snapshot");
+        return message;
+      },
+      draft_fifo_selection_result: async (view: unknown): Promise<DraftFifoCarriedView> => {
+        const message = await overWire(accepted(view));
+        if (message.type !== "draft_fifo_selection_result" || message.outcome.type !== "Accepted") {
+          throw new Error("Expected an accepted FIFO selection result");
+        }
+        return message.outcome.data;
+      },
+    };
+    const carriers = Object.keys(carriedOverWire) as (keyof typeof carriedOverWire)[];
+    const withoutFlow = ({ flow: _flow, ...view }: Record<string, unknown>) => view;
     const hostileViews = {
-      "the spectator arm": spectatorFifoView,
-      "a seat holding 256 packs": () => fifoViewWithSeat(1, (seat) => ({ ...seat, active_pack_count: 256 })),
-      "a seat without its progress": () => fifoViewWithSeat(1, ({ fifo_progress: _progress, ...seat }) => seat),
+      "the spectator arm": [spectatorFifoView, "fifo_flow"],
+      "a seat holding 256 packs": [
+        () => fifoViewWithSeat(1, (seat) => ({ ...seat, active_pack_count: 256 })), "fifo_flow",
+      ],
+      "a seat without its progress": [
+        () => fifoViewWithSeat(1, ({ fifo_progress: _progress, ...seat }) => seat), "fifo_flow",
+      ],
+      "a Review status and no flow": [() => withoutFlow(reviewFifoView()), "review_status"],
+      "FIFO state and no flow": [() => withoutFlow(queuedFifoView()), "residual_fifo"],
     } as const;
 
-    it("passes draft-core's FIFO view through both carriers unnormalized", () => {
-      const view = queuedFifoView();
-      // Reach: the view carries the FIFO flow the compatibility check refuses.
-      expect(view).toMatchObject({ flow: "FifoAsync" });
-      const snapshotMessage = validateDraftMessage(snapshot(view)) as Extract<DraftP2PMessage, { type: "draft_fifo_snapshot" }>;
-      expect(snapshotMessage.view).toBe(view);
-      const resultMessage = validateDraftMessage(accepted(view)) as Extract<DraftP2PMessage, { type: "draft_fifo_selection_result" }>;
-      if (resultMessage.outcome.type !== "Accepted") throw new Error("Expected an accepted result");
-      expect(resultMessage.outcome.data.view).toBe(view);
+    it.each(carriers)("decodes draft-core's FIFO view on %s to the validated view", async (carrier) => {
+      // The host-only source is the strict normalizer's to drop.
+      const carried = await carriedOverWire[carrier]({ ...queuedFifoView(), booster_pack_pool: ["Undealt cube entry"] });
+      expect(carried.refusal).toBeUndefined();
+      if (carried.view === undefined) throw new Error("Expected a validated view");
+      expect(carried.view).not.toHaveProperty("booster_pack_pool");
+      expect(carried.view.seats[1]!.active_pack_count).toBe(2);
+      expect(draftViewPrompt(carried.view)).toEqual(prompt);
     });
 
-    it.each(Object.keys(hostileViews) as (keyof typeof hostileViews)[])(
-      "passes a FIFO view with %s through both carriers to the typed refusal",
-      (name) => {
-        const view = hostileViews[name]();
-        expect(view).toMatchObject({ flow: "FifoAsync" });
-        const snapshotMessage = validateDraftMessage(snapshot(view)) as Extract<DraftP2PMessage, { type: "draft_fifo_snapshot" }>;
-        expect(snapshotMessage.view).toBe(view);
-        const resultMessage = validateDraftMessage(accepted(view)) as Extract<DraftP2PMessage, { type: "draft_fifo_selection_result" }>;
-        if (resultMessage.outcome.type !== "Accepted") throw new Error("Expected an accepted result");
-        expect(resultMessage.outcome.data.view).toBe(view);
+    it.each(carriers.flatMap((carrier) =>
+      (Object.keys(hostileViews) as (keyof typeof hostileViews)[]).map((name) => [carrier, name] as const)))(
+      "decodes %s holding a view with %s to its refusal",
+      async (carrier, name) => {
+        const [hostile, code] = hostileViews[name];
+        const carried = await carriedOverWire[carrier](hostile());
+        expect(carried.view).toBeUndefined();
+        expect(carried.refusal).toMatchObject({ kind: "incompatible", code });
       },
     );
 
@@ -1916,6 +1941,7 @@ describe("draftProtocol", () => {
       ["an extra top-level key", { ...snapshot(queuedFifoView()), seat: 2 }, "invalid fields"],
       ["a view that is not a record", snapshot("FifoAsync"), "a FIFO carrier requires a filtered FIFO player view"],
       ["a malformed deck owner", { ...snapshot(queuedFifoView()), acceptedDeckOwner: "owner" }, "Invalid accepted draft deck owner"],
+      ["a refusal in its view's place", { type: "draft_fifo_snapshot", refusal: fifoRefusal, hostNowMs: 1000 }, "invalid fields"],
     ])("refuses a snapshot with %s", (_case, message, error) => {
       expect(() => validateDraftMessage(message)).toThrow(error);
     });
@@ -1930,6 +1956,22 @@ describe("draftProtocol", () => {
         expect(validateDraftMessage(message)).toEqual(message);
         expect(await decodeDraftWireMessage(await encodeDraftWireMessage(message as DraftP2PMessage))).toEqual(message);
       }
+    });
+
+    it.each([
+      ["returned", { returned_card_instance_ids: ["e1", "e1"] }],
+      ["discarded", { discarded_card_instance_ids: ["c3", "c3"] }],
+    ])("refuses an accepted selection that names a %s card twice", async (_list, change) => {
+      await expect(overWire(acceptedWith(change))).rejects.toThrow("a card may be named once");
+    });
+
+    it("accepts a returned card the threshold then discards", async () => {
+      const message = await overWire(acceptedWith({}));
+      if (message.type !== "draft_fifo_selection_result" || message.outcome.type !== "Accepted") {
+        throw new Error("Expected an accepted FIFO selection result");
+      }
+      expect(message.outcome.data.selection.returned_card_instance_ids).toEqual(["e1"]);
+      expect(message.outcome.data.selection.discarded_card_instance_ids).toEqual(["e1", "c3"]);
     });
 
     it("refuses an accepted selection that answers another prompt", () => {
@@ -1947,6 +1989,11 @@ describe("draftProtocol", () => {
       ["a rejection with a view", result({ type: "Rejected", data: { reason: "No", view: queuedFifoView() } }), "invalid fields"],
       ["an unknown outcome", result({ type: "Applied" }), "unknown outcome"],
       ["an outcome that is not a record", result("Rejected"), "outcome must be a plain record"],
+      [
+        "a refusal in its view's place",
+        result({ type: "Accepted", data: { refusal: fifoRefusal, selection: acceptedSelection, hostNowMs: 1000 } }),
+        "invalid fields",
+      ],
     ])("refuses a result with %s", (_case, message, error) => {
       expect(() => validateDraftMessage(message)).toThrow(error);
     });

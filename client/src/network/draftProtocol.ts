@@ -17,7 +17,7 @@
 
 import type { AcceptedLimitedRegistration } from "../adapter/engine-worker-client";
 import { DRAFT_PROTOCOL_VERSION } from "../generated/protocol-versions";
-import { classifyDraft27Compatibility } from "../adapter/draft-compatibility";
+import { classifyDraft27Compatibility, type Draft27CompatibilityError } from "../adapter/draft-compatibility";
 import {
   DRAFT_KINDS,
   hasFifoProgress,
@@ -586,6 +586,18 @@ export interface DraftCommanderLaunch {
 }
 
 /**
+ * What a FIFO carrier holds in its view's place. `view` is a view the strict
+ * normalizer admitted, and it is the only arm a sender writes. `refusal` is the
+ * compatibility refusal the decoder leaves when a view claims FIFO and is not a
+ * complete filtered one, so the receiver still gives the typed refusal and
+ * never reads the view. It is no wire shape: a frame that carries one is
+ * malformed.
+ */
+export type DraftFifoCarriedView =
+  | { view: DraftPlayerViewFields & FifoPlayerDraftViewArm; refusal?: undefined }
+  | { view?: undefined; refusal: Draft27CompatibilityError };
+
+/**
  * How a host answered one FIFO selection: the native correlated result's arms,
  * less the password refusal, which has no P2P meaning. `Accepted` carries the
  * seat's new view and core's `SelectionAccepted` delta; `ResultUnsaved` means
@@ -594,8 +606,7 @@ export interface DraftCommanderLaunch {
 export type DraftFifoSelectionOutcome =
   | {
       type: "Accepted";
-      data: {
-        view: DraftPlayerViewFields & FifoPlayerDraftViewArm;
+      data: DraftFifoCarriedView & {
         selection: Extract<DraftDelta, { type: "SelectionAccepted" }>["data"];
         hostNowMs: number;
       };
@@ -839,18 +850,13 @@ export type DraftP2PMessage =
       type: "draft_commander_launch";
       launch: DraftCommanderLaunch;
     }
-  | {
-      /**
-       * Host → Guest: the seat's filtered FIFO player view. A view the
-       * compatibility check refuses travels unnormalized under this type, as on
-       * every other view carrier; a receiver reads it only through that check.
-       */
+  | (DraftFifoCarriedView & {
+      /** Host → Guest: the seat's filtered FIFO player view. */
       type: "draft_fifo_snapshot";
-      view: DraftPlayerViewFields & FifoPlayerDraftViewArm;
       acceptedDeckOwner?: AcceptedDraftDeckOwner;
       /** The host's clock when it built the view, for the view's deadlines. */
       hostNowMs: number;
-    }
+    })
   | {
       /** Host → Guest: the result of one `draft_fifo_select`, bound to its request and prompt. */
       type: "draft_fifo_selection_result";
@@ -2430,18 +2436,21 @@ export function normalizeFifoPlayerView(raw: unknown): DraftPlayerViewFields & F
 }
 
 /**
- * A view a FIFO carrier holds, classified before any normalization like every
- * other carried view. A view the compatibility check refuses passes through
- * unnormalized, so it reaches the receiver's typed refusal instead of failing
- * as a decode error; one it admits carries no FIFO marker, so it does not
- * belong in a FIFO carrier and is refused.
+ * Decodes the view a FIFO carrier holds, classified before any normalization
+ * like every other carried view. A view the compatibility check admits carries
+ * no FIFO marker, so it does not belong in a FIFO carrier and is refused as
+ * malformed. A marked view the strict normalizer does not admit becomes the
+ * check's refusal instead of a decode error, so the receiver can answer it.
  */
-function requireFifoCarrierView(raw: unknown): DraftPlayerViewFields & FifoPlayerDraftViewArm {
+function decodeFifoCarriedView(raw: unknown): DraftFifoCarriedView {
   if (!isPlainRecord(raw)) throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
-  if (!classifyDraft27Compatibility(raw).ok) {
-    return raw as unknown as DraftPlayerViewFields & FifoPlayerDraftViewArm;
+  const admission = classifyDraft27Compatibility(raw);
+  if (admission.ok) throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
+  try {
+    return { view: normalizeFifoPlayerView(raw) };
+  } catch {
+    return { refusal: admission.error };
   }
-  return normalizeFifoPlayerView(raw);
 }
 
 /** A prompt identity exactly as core serializes it; the host issues every one. */
@@ -2499,14 +2508,17 @@ function validateFifoSelectionOutcome(raw: unknown, promptId: FifoPromptId): Dra
       const picked = requireFifoIdList(selection.picked_card_instance_ids, "picked_card_instance_ids", context);
       const burned = requireFifoIdList(selection.burned_card_instance_ids, "burned_card_instance_ids", context);
       requireDistinctIds([picked, burned], context);
-      // No rule between these two: a draft-effect card put back into the pack
-      // joins the remainder, which the discard threshold may then discard.
+      // Each list names a card once, but the two may share one: a draft-effect
+      // card put back into the pack joins the remainder, which the discard
+      // threshold may then discard.
       const returned = requireFifoIdList(selection.returned_card_instance_ids, "returned_card_instance_ids", context);
       const discarded = requireFifoIdList(selection.discarded_card_instance_ids, "discarded_card_instance_ids", context);
+      requireDistinctIds([returned], context);
+      requireDistinctIds([discarded], context);
       return {
         type: "Accepted",
         data: {
-          view: requireFifoCarrierView(data.view),
+          ...decodeFifoCarriedView(data.view),
           selection: {
             prompt_id: selectionPrompt,
             seat,
@@ -2543,8 +2555,8 @@ function validateFifoSelectionOutcome(raw: unknown, promptId: FifoPromptId): Dra
 
 /**
  * Bound an untrusted FIFO-family frame. The envelope is checked exactly; a
- * carried view is classified first and never refused here for its FIFO
- * content (`requireFifoCarrierView`). Whether a selection is legal is core's.
+ * carried view that claims FIFO is never a decode error for its FIFO content
+ * (`decodeFifoCarriedView`). Whether a selection is legal is core's.
  */
 function validateFifoMessage(raw: Record<string, unknown>, type: DraftFifoMessageType): DraftFifoMessage {
   switch (type) {
@@ -2587,7 +2599,7 @@ function validateFifoMessage(raw: Record<string, unknown>, type: DraftFifoMessag
       const acceptedDeckOwner = hasOwner ? validateWireAcceptedDraftDeckOwner(snapshot.acceptedDeckOwner) : undefined;
       return {
         type: "draft_fifo_snapshot",
-        view: requireFifoCarrierView(snapshot.view),
+        ...decodeFifoCarriedView(snapshot.view),
         ...(acceptedDeckOwner !== undefined ? { acceptedDeckOwner } : {}),
         hostNowMs,
       };

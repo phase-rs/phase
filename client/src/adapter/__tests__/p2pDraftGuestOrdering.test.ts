@@ -1702,8 +1702,8 @@ describe("P2P draft guest receive ordering", () => {
     });
   });
 
-  // An older draft protocol, from before the FIFO message families.
-  const DRAFT_PROTOCOL_BEFORE_MESSAGE_FAMILIES = 36;
+  // The last draft protocol without the FIFO message families.
+  const DRAFT_PROTOCOL_BEFORE_MESSAGE_FAMILIES = 38;
 
   it.each(["new", "reconnect"] as const)(
     "refuses a %s first contact from a host on the draft protocol before message families, with one attempt",
@@ -1731,10 +1731,18 @@ describe("P2P draft guest receive ordering", () => {
       // One first-contact frame, and no retry.
       expect(conn.sentRaw).toHaveLength(1);
       expect(events.some((event) => event.type === "reconnecting")).toBe(false);
+      // That host's own exact check refuses the frame: it names a later protocol.
+      const sent = await decodeDraftWireMessage(conn.sentRaw[0]!);
+      expect(sent.type).toBe(kind === "new" ? "draft_join" : "draft_reconnect");
+      expect(sent).not.toHaveProperty("draftProtocolVersion", DRAFT_PROTOCOL_BEFORE_MESSAGE_FAMILIES);
     },
   );
 
-  async function expectFifoCarrierRefused(message: Record<string, unknown>) {
+  /**
+   * Delivers a FIFO carrier to an admitted guest. `decoded` is what the decoder
+   * leaves in the view's place: the validated view, or its refusal.
+   */
+  async function expectFifoCarrierRefused(message: Record<string, unknown>, decoded: "view" | "refusal") {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const decode = vi.spyOn(protocol, "decodeDraftWireMessage");
     const { guest, conn, events } = createGuest({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
@@ -1752,14 +1760,19 @@ describe("P2P draft guest receive ordering", () => {
     expect(warn.mock.calls
       .filter(([label]) => label === "[DraftPeerSession] decode error:")
       .map(([, error]) => String(error))).toEqual([]);
-    expect(events.slice(-2)).toEqual([
+    const received = await decode.mock.results.at(-1)!.value as DraftP2PMessage;
+    const carried = received.type === "draft_fifo_selection_result" && received.outcome.type === "Accepted"
+      ? received.outcome.data
+      : received;
+    expect(carried).toHaveProperty(decoded);
+    expect(carried).not.toHaveProperty(decoded === "view" ? "refusal" : "view");
+    expect(events).toEqual([
       {
         type: "reconnectFailed",
         failure: { kind: "incompatible", message: INCOMPATIBLE_SHAPE_MESSAGES.fifoFlow, code: "fifo_flow" },
       },
       { type: "error", message: INCOMPATIBLE_SHAPE_MESSAGES.fifoFlow },
     ]);
-    expect(events.some((event) => event.type === "viewUpdated" || event.type === "pickAcknowledged")).toBe(false);
     expect(guest.view).toEqual(admittedView);
     expect(persistence.clearDraftGuestRecovery).not.toHaveBeenCalled();
   }
@@ -1767,13 +1780,28 @@ describe("P2P draft guest receive ordering", () => {
   const fifoSnapshot = (snapshotView: unknown) => ({ type: "draft_fifo_snapshot", view: snapshotView, hostNowMs: 1000 });
   const FIFO_PROMPT = { session_id: "incarnation-one", seat: 2, generation: 1 };
   const fifoResult = (outcome: unknown) => ({ type: "draft_fifo_selection_result", requestId: "r-1", prompt_id: FIFO_PROMPT, outcome });
+  const fifoAccepted = (acceptedView: unknown) => fifoResult({
+    type: "Accepted",
+    data: {
+      view: acceptedView,
+      selection: {
+        prompt_id: FIFO_PROMPT,
+        seat: 2,
+        picked_card_instance_ids: ["c1"],
+        burned_card_instance_ids: [],
+        returned_card_instance_ids: [],
+        discarded_card_instance_ids: [],
+      },
+      hostNowMs: 1000,
+    },
+  });
 
   it("refuses a FIFO snapshot before any view effect", () =>
-    expectFifoCarrierRefused(fifoSnapshot(fifoPlayerView("queued_view"))));
+    expectFifoCarrierRefused(fifoSnapshot(fifoPlayerView("queued_view")), "view"));
 
   it("refuses a FIFO snapshot carrying the spectator arm before any view effect", () => {
     const queued = fifoPlayerView("queued_view") as unknown as { fifo: { state: unknown } };
-    return expectFifoCarrierRefused(fifoSnapshot({ ...queued, fifo: queued.fifo.state }));
+    return expectFifoCarrierRefused(fifoSnapshot({ ...queued, fifo: queued.fifo.state }), "refusal");
   });
 
   it("refuses a FIFO snapshot whose seat holds 256 packs before any view effect", () => {
@@ -1781,25 +1809,16 @@ describe("P2P draft guest receive ordering", () => {
     return expectFifoCarrierRefused(fifoSnapshot({
       ...queued,
       seats: queued.seats.map((seat) => (seat.seat_index === 1 ? { ...seat, active_pack_count: 256 } : seat)),
-    }));
+    }), "refusal");
   });
 
   it("refuses an accepted FIFO selection result before any view effect", () =>
-    expectFifoCarrierRefused(fifoResult({
-      type: "Accepted",
-      data: {
-        view: fifoPlayerView("queued_view"),
-        selection: {
-          prompt_id: FIFO_PROMPT,
-          seat: 2,
-          picked_card_instance_ids: ["c1"],
-          burned_card_instance_ids: [],
-          returned_card_instance_ids: [],
-          discarded_card_instance_ids: [],
-        },
-        hostNowMs: 1000,
-      },
-    })));
+    expectFifoCarrierRefused(fifoAccepted(fifoPlayerView("queued_view")), "view"));
+
+  it("refuses an accepted FIFO selection result carrying the spectator arm before any view effect", () => {
+    const queued = fifoPlayerView("queued_view") as unknown as { fifo: { state: unknown } };
+    return expectFifoCarrierRefused(fifoAccepted({ ...queued, fifo: queued.fifo.state }), "refusal");
+  });
 
   it("changes nothing for a FIFO selection result without a view", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

@@ -273,8 +273,8 @@ async function reconnectedRawGuest() {
   return { pod, raw, received, hostConn, guestConn };
 }
 
-// An older draft protocol, from before the FIFO message families.
-const DRAFT_PROTOCOL_BEFORE_MESSAGE_FAMILIES = 36;
+// The last draft protocol without the FIFO message families.
+const DRAFT_PROTOCOL_BEFORE_MESSAGE_FAMILIES = 38;
 
 it.each(["join", "reconnect"] as const)("refuses a %s from the draft protocol before message families", async (contact) => {
   const reconnect = contact === "reconnect";
