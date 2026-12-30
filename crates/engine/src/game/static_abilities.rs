@@ -1308,8 +1308,8 @@ pub(crate) fn top_of_library_look_owners(
 /// [`transient_grants_static_mode_to_player`]. Scan
 /// `state.transient_continuous_effects` for an effect that grants
 /// `AddStaticMode { mode }` and whose typed/filter `affected` matches
-/// `object_id` (e.g. a spell granting "creatures your opponents control don't
-/// untap during their controllers' next untap steps"). Honors the same
+/// `object_id`. The untap step reads `CantUntap` through
+/// `turns::group_untap_holds` instead, which also asks whose step it is. Honors the same
 /// `ForAsLongAs` duration and explicit `condition` gates as the player sibling.
 ///
 /// `SpecificObject { id }` affecteds are intentionally NOT matched here: those
@@ -1323,42 +1323,42 @@ pub(crate) fn transient_grants_static_mode_to_object(
     object_id: ObjectId,
     mode: &StaticMode,
 ) -> bool {
-    for tce in &state.transient_continuous_effects {
-        // Exact-id and player-scoped affecteds are handled by the dedicated
-        // SpecificObject / SpecificPlayer paths; this query owns the rest.
-        if matches!(
-            tce.affected,
-            TargetFilter::SpecificObject { .. } | TargetFilter::SpecificPlayer { .. }
-        ) {
-            continue;
-        }
-        // CR 611.2b + CR 611.3a: every gate of a resolution-created effect must
-        // hold for it to apply; `transient_gate_conditions` is the authority over
-        // which those are.
-        if !crate::game::layers::transient_gate_conditions(tce)
-            .all(|condition| evaluate_condition(state, condition, tce.controller, tce.source_id))
-        {
-            continue;
-        }
-        // CR 611.2a: a named window holds only while its unit is in progress.
-        if !crate::game::layers::identity_window_holds(state, &tce.duration) {
-            continue;
-        }
-        let grants_mode = tce.modifications.iter().any(|m| {
-            matches!(m, ContinuousModification::AddStaticMode { mode: m_mode } if m_mode == mode)
-        });
-        if !grants_mode {
-            continue;
-        }
-        // CR 109.5: "you" follows the effect's captured controller, not the
-        // source object's current controller (the source may have moved
-        // zones, e.g. a stolen spell's card to the owner's graveyard).
-        let ctx = FilterContext::from_source_with_controller(tce.source_id, tce.controller);
-        if matches_target_filter(state, object_id, &tce.affected, &ctx) {
-            return true;
-        }
+    transient_object_rule_effects(state, mode)
+        .any(|tce| transient_population_includes(state, tce, object_id))
+}
+
+/// The per-effect half of [`transient_grants_static_mode_to_object`]: whether
+/// `tce` is in effect and describes `object_id`.
+pub(crate) fn transient_population_includes(
+    state: &GameState,
+    tce: &TransientContinuousEffect,
+    object_id: ObjectId,
+) -> bool {
+    // Exact-id and player-scoped affecteds are handled by the dedicated
+    // SpecificObject / SpecificPlayer paths; this query owns the rest.
+    if matches!(
+        tce.affected,
+        TargetFilter::SpecificObject { .. } | TargetFilter::SpecificPlayer { .. }
+    ) {
+        return false;
     }
-    false
+    // CR 611.2b + CR 611.3a: every gate of a resolution-created effect must
+    // hold for it to apply; `transient_gate_conditions` is the authority over
+    // which those are.
+    if !crate::game::layers::transient_gate_conditions(tce)
+        .all(|condition| evaluate_condition(state, condition, tce.controller, tce.source_id))
+    {
+        return false;
+    }
+    // CR 611.2a: a named window holds only while its unit is in progress.
+    if !crate::game::layers::identity_window_holds(state, &tce.duration) {
+        return false;
+    }
+    // CR 109.5: "you" follows the effect's captured controller, not the
+    // source object's current controller (the source may have moved
+    // zones, e.g. a stolen spell's card to the owner's graveyard).
+    let ctx = FilterContext::from_source_with_controller(tce.source_id, tce.controller);
+    matches_target_filter(state, object_id, &tce.affected, &ctx)
 }
 
 /// Stored effects supplying an exact object rule. The applicability query

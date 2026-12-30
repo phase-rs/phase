@@ -42,7 +42,9 @@ use super::super::oracle_keyword::parse_granted_keyword_fragment;
 use super::super::oracle_nom::bridge::nom_on_lower;
 use super::super::oracle_nom::condition as nom_condition;
 use super::super::oracle_nom::defender_exception;
-use super::super::oracle_nom::duration::parse_duration;
+use super::super::oracle_nom::duration::{
+    parse_duration, parse_during_declared_players_next_untap_step,
+};
 use super::super::oracle_nom::error::{oracle_err, OracleResult};
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
@@ -9327,11 +9329,27 @@ fn build_restriction_clause(
     let has_next_untap = normalized.to_lowercase().contains("next untap step")
         || predicate.to_lowercase().contains("next untap step");
     let affected = static_affected_for_application(&application);
-    let duration = if has_next_untap && modes.iter().any(|m| matches!(m, StaticMode::CantUntap)) {
+    let holds_through_next_untap =
+        has_next_untap && modes.iter().any(|m| matches!(m, StaticMode::CantUntap));
+    // CR 115.1: "during target player's next untap step" (Blinding Beam) targets
+    // the player whose step it is. The held permanents are not limited to theirs.
+    let step_player = holds_through_next_untap
+        .then(|| {
+            nom_primitives::scan_at_word_boundaries(
+                &lower,
+                parse_during_declared_players_next_untap_step,
+            )
+        })
+        .flatten();
+    // One clause carries one declared target.
+    if step_player.is_some() && application.target.is_some() {
+        return None;
+    }
+    let duration = if holds_through_next_untap {
         // CR 502.3 + CR 611.2a: over a population the declared player controls
         // ("creatures and lands target opponent controls"), "their" / "that
         // player's" names that player, so the untap step is theirs.
-        let player = if filter_references_target_player(&affected) {
+        let player = if step_player.is_some() || filter_references_target_player(&affected) {
             PlayerScope::Target
         } else {
             PlayerScope::Controller
@@ -9437,7 +9455,7 @@ fn build_restriction_clause(
         effect: Effect::GenericEffect {
             static_abilities,
             duration: duration.clone(),
-            target: application.target,
+            target: application.target.or(step_player),
             end_cost: None,
         },
         duration,
@@ -14084,6 +14102,11 @@ mod tests {
                 "artifacts and creatures target opponent controls don't untap during that player's next untap step.",
                 PlayerScope::Target,
             ),
+            // Blinding Beam
+            (
+                "Creatures don't untap during target player's next untap step.",
+                PlayerScope::Target,
+            ),
             // Bontu's Last Reckoning
             (
                 "Lands you control don't untap during your next untap step.",
@@ -14115,6 +14138,37 @@ mod tests {
             assert_eq!(static_abilities.len(), 1, "{text}");
             assert_eq!(static_abilities[0].mode, StaticMode::CantUntap, "{text}");
         }
+    }
+
+    /// CR 115.1: the player whose untap step it is is the only target, and the
+    /// held creatures are anyone's.
+    #[test]
+    fn blinding_beam_targets_the_player_whose_untap_step_it_is() {
+        let clause = try_parse_subject_restriction_clause(
+            "Creatures don't untap during target player's next untap step.",
+            &mut ParseContext::default(),
+        )
+        .expect("Blinding Beam's second mode");
+        let Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } = clause.effect
+        else {
+            panic!("expected GenericEffect, got {:?}", clause.effect);
+        };
+        assert_eq!(target, Some(TargetFilter::Player));
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::Typed(TypedFilter::creature()))
+        );
+
+        // Synthetic; nearest printed: Blinding Beam. Two declared targets are not half-read.
+        assert!(try_parse_subject_restriction_clause(
+            "Target creature doesn't untap during target player's next untap step.",
+            &mut ParseContext::default(),
+        )
+        .is_none());
     }
 
     #[test]

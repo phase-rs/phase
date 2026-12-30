@@ -9,6 +9,11 @@
 //! the game, so it reaches permanents it did not affect when it began. CR 608.2h: the player it
 //! names is fixed as it resolves. CR 611.2a + CR 502.3 + CR 614.10a: it applies during that
 //! player's first untap step that isn't skipped and is retired after the untap action.
+//!
+//! Blinding Beam targets only the player whose untap step it is: "The second mode affects all
+//! creatures during the player's next untap step, including creatures controlled by other players
+//! (who may have untapped because of Seedborn Muse, for example) and creatures that weren't on the
+//! battlefield when Blinding Beam resolved." (2013-06-07)
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -36,6 +41,12 @@ const ICEBREAKER_KRAKEN: &str = "Affinity for snow lands (This spell costs {1} l
      Return three snow lands you control to their owner's hand: Return this creature to its owner's hand.";
 const BONTUS_LAST_RECKONING: &str =
     "Destroy all creatures. Lands you control don't untap during your next untap step.";
+const BLINDING_BEAM: &str = "Choose one \u{2014}\n\
+     \u{2022} Tap two target creatures.\n\
+     \u{2022} Creatures don't untap during target player's next untap step.\n\
+     Entwine {1} (Choose both if you pay the entwine cost.)";
+const SEEDBORN_MUSE: &str =
+    "Untap all permanents you control during each other player's untap step.";
 
 struct Board {
     creature: ObjectId,
@@ -428,4 +439,171 @@ fn exhaustion_holds_one_teammate_in_a_shared_untap_step() {
     assert_eq!(tapped_board(&runner, &boards[3]), (true, true, false));
     to_next_upkeep_of(&mut runner, P2);
     assert_eq!(tapped_board(&runner, &boards[3]), (false, false, false));
+}
+
+fn blinding_beam(scenario: &mut GameScenario) -> ObjectId {
+    let blue = ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]);
+    let white = ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![blue.clone(), blue.clone(), blue, white]);
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "Blinding Beam", true, BLINDING_BEAM)
+        .from_oracle_text_with_keywords(&["Entwine"], BLINDING_BEAM)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{W}"))
+        .id()
+}
+
+/// CR 502.3 + CR 611.2a: P1's untap step comes first and isn't the targeted player's.
+#[test]
+fn blinding_beam_holds_creatures_only_in_the_targets_untap_step() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let boards = board(&mut scenario, 3);
+    let beam = blinding_beam(&mut scenario);
+    let mut runner = scenario.build();
+    tap_everything(&mut runner);
+    runner.cast(beam).modes(&[1]).target_player(P2).resolve();
+    to_next_upkeep_of(&mut runner, P1);
+    assert_eq!(tapped_board(&runner, &boards[1]), (false, false, false));
+    to_next_upkeep_of(&mut runner, P2);
+    assert_eq!(tapped_board(&runner, &boards[2]), (true, false, false));
+    to_next_upkeep_of(&mut runner, P0);
+    assert_eq!(tapped_board(&runner, &boards[0]), (false, false, false));
+    to_next_upkeep_of(&mut runner, P2);
+    assert_eq!(tapped_board(&runner, &boards[2]), (false, false, false));
+}
+
+/// CR 611.2c: the ruling's two cases, on creatures P0 controls in P1's untap step.
+#[test]
+fn blinding_beam_holds_creatures_seedborn_muse_would_untap() {
+    let mut scenario = GameScenario::new();
+    let boards = board(&mut scenario, 2);
+    let muse = scenario
+        .add_creature_from_oracle(P0, "Seedborn Muse", 2, 4, SEEDBORN_MUSE)
+        .id();
+    let late = scenario
+        .add_creature_to_hand_from_oracle(P0, "Memnite", 1, 1, "")
+        .id();
+    let beam = blinding_beam(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(beam).modes(&[1]).target_player(P1).resolve();
+    runner.cast(late).resolve();
+    tap_everything(&mut runner);
+    to_next_upkeep_of(&mut runner, P1);
+    assert_eq!(tapped_board(&runner, &boards[0]), (true, false, false));
+    assert!(tapped(&runner, muse));
+    assert!(tapped(&runner, late));
+    to_next_upkeep_of(&mut runner, P0);
+    assert!(!tapped(&runner, late));
+}
+
+/// CR 502.3: "during your next untap step" says nothing about another player's untap step.
+#[test]
+fn bontus_last_reckoning_lets_seedborn_muse_untap_your_lands() {
+    let mut scenario = GameScenario::new();
+    let boards = board(&mut scenario, 2);
+    let spell = to_hand(
+        &mut scenario,
+        "Bontu's Last Reckoning",
+        "{1}{B}{B}",
+        BONTUS_LAST_RECKONING,
+    );
+    let muse = scenario
+        .add_creature_to_hand_from_oracle(P0, "Seedborn Muse", 2, 4, SEEDBORN_MUSE)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    runner.cast(muse).resolve();
+    tap_everything(&mut runner);
+    to_next_upkeep_of(&mut runner, P1);
+    assert!(!tapped(&runner, boards[0].land));
+}
+
+/// CR 608.2b: with the creatures still legal the spell resolves, but an illegal player names no
+/// untap step, so nothing is held.
+#[test]
+fn entwined_blinding_beam_holds_nothing_once_its_player_is_an_illegal_target() {
+    let mut scenario = GameScenario::new();
+    let boards = board(&mut scenario, 2);
+    let other = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let gilded_light = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Gilded Light",
+            true,
+            "You gain shroud until end of turn.",
+        )
+        .id();
+    let beam = blinding_beam(&mut scenario);
+    let mut runner = scenario.build();
+    runner
+        .cast(beam)
+        .modes(&[0, 1])
+        .target_object(boards[1].creature)
+        .target_object(other)
+        .target_player(P1)
+        .commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(gilded_light).commit();
+    while !runner.state().stack.is_empty() {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(tapped(&runner, boards[1].creature) && tapped(&runner, other));
+    to_next_upkeep_of(&mut runner, P1);
+    assert!(!tapped(&runner, boards[1].creature) && !tapped(&runner, other));
+}
+
+/// CR 502.3: Smoke's choice in P1's untap step still offers the creatures that P2's step will hold.
+#[test]
+fn blinding_beam_leaves_an_earlier_players_smoke_choice_alone() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let boards = board(&mut scenario, 3);
+    let other = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    scenario.add_enchantment_from_oracle(
+        P0,
+        "Smoke",
+        "Players can't untap more than one creature during their untap steps.",
+    );
+    let beam = blinding_beam(&mut scenario);
+    let mut runner = scenario.build();
+    tap_everything(&mut runner);
+    runner.cast(beam).modes(&[1]).target_player(P2).resolve();
+    while runner.state().active_player == P0 {
+        match runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).unwrap();
+            }
+            _ => {
+                runner.pass_holding_team().unwrap();
+            }
+        }
+    }
+    let WaitingFor::ChooseUntapSubset { player, group, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected Smoke's choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(*group, [boards[1].creature, other]);
+}
+
+/// CR 702.42a: both modes, each with its own targets.
+#[test]
+fn entwined_blinding_beam_taps_two_creatures_and_holds_them() {
+    let mut scenario = GameScenario::new();
+    let boards = board(&mut scenario, 2);
+    let other = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let beam = blinding_beam(&mut scenario);
+    let mut runner = scenario.build();
+    runner
+        .cast(beam)
+        .modes(&[0, 1])
+        .target_object(boards[1].creature)
+        .target_object(other)
+        .target_player(P1)
+        .resolve();
+    to_next_upkeep_of(&mut runner, P1);
+    assert_eq!(tapped_board(&runner, &boards[1]), (true, false, false));
+    assert!(tapped(&runner, other));
+    to_next_upkeep_of(&mut runner, P1);
+    assert_eq!(tapped_board(&runner, &boards[1]), (false, false, false));
 }

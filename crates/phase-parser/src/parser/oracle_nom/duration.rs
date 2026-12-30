@@ -27,7 +27,7 @@ use nom::branch::alt;
 use nom::bytes::complete::{tag, take_until};
 use nom::character::complete::multispace0;
 use nom::combinator::{eof, map, opt, recognize, rest, value, verify};
-use nom::sequence::{preceded, terminated};
+use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
 use super::condition::{parse_inner_condition, parse_recipient_has_counters};
@@ -498,6 +498,20 @@ fn parse_object_controller_possessive(input: &str) -> OracleResult<'_, ()> {
             tag(" controller"),
             alt((tag("\u{2019}s"), tag("'s"), tag("s"))),
         ),
+    )
+    .parse(input)
+}
+
+/// CR 502.3 + CR 115.1: "during target player's next untap step" (Blinding
+/// Beam). The phrase itself declares the target, so this returns the filter
+/// that announces the player.
+pub(crate) fn parse_during_declared_players_next_untap_step(
+    input: &str,
+) -> OracleResult<'_, TargetFilter> {
+    delimited(
+        tag("during "),
+        value(TargetFilter::Player, tag("target player's")),
+        tag(" next untap step"),
     )
     .parse(input)
 }

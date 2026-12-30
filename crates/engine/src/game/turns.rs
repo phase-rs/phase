@@ -6,8 +6,8 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     ControlWindow, DelayedTriggerCondition, Duration, EffectKind, GameRestriction,
-    NextTurnExpiryBoundary, ReplacementDefinition, RestrictionExpiry, TargetFilter, TurnGate,
-    WheneverEventExpiry,
+    NextTurnExpiryBoundary, PlayerScope, ReplacementDefinition, RestrictionExpiry, TargetFilter,
+    TurnGate, WheneverEventExpiry,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -16,7 +16,7 @@ use crate::types::game_state::{
     AutoPassMode, EmptyPoolLifeLossCause, ExtraPhase, ExtraTurn, GameState, InsertedPhaseResume,
     PendingBatchZoneChangeCause, PendingCleanupDiscards, PendingCounterAddition,
     PendingEffectResolved, PendingEmptyPoolLifeLoss, PersistedRestoreError, StagedMemberOperation,
-    StepEntryResume, TurnBoundary, UntapStepProgress, WaitingFor,
+    StepEntryResume, TransientContinuousEffect, TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{ExtraPhaseId, ExtraTurnId, ObjectId};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
@@ -3066,6 +3066,7 @@ fn untap_permanents(
     // for every permanent when no functioning CantUntap static exists
     // (O(N^2) -> O(N) on the every-turn untap step).
     let has_cant_untap_static = static_kind_present(state, StaticModeKind::CantUntap);
+    let group_holds = group_untap_holds(state);
     let intrinsic_cant_untap: HashSet<ObjectId> = state
         .battlefield
         .iter()
@@ -3084,11 +3085,7 @@ fn untap_permanents(
                             ..Default::default()
                         },
                     ))
-                    || super::static_abilities::transient_grants_static_mode_to_object(
-                        state,
-                        *id,
-                        &StaticMode::CantUntap,
-                    ))
+                    || held_by_any(state, &group_holds, *id))
         })
         .collect();
 
@@ -3147,11 +3144,17 @@ fn untap_permanents(
     //
     // "Doesn't untap during your untap step" restrictions (Grim Monolith) do
     // not apply to a granted permanent: this is another player's untap step,
-    // not its controller's.
+    // not its controller's. One that names this step by its player (Blinding
+    // Beam) does.
+    let step_holds: Vec<_> = group_holds
+        .into_iter()
+        .filter(|(_, reach)| *reach == UntapHoldReach::AnyPermanent)
+        .collect();
     let mut in_set: HashSet<ObjectId> = to_untap.iter().copied().collect();
     to_untap.extend(
         granted_untap_ids(state)
             .into_iter()
+            .filter(|id| !held_by_any(state, &step_holds, *id))
             .filter(|id| in_set.insert(*id)),
     );
 
@@ -3459,6 +3462,7 @@ fn untap_excluded_ids(state: &GameState, player: PlayerId) -> HashSet<ObjectId> 
     // CR 502.3 + CR 604.1: hoist the CantUntap existence gate once before the
     // per-permanent scan (O(N^2) -> O(N) when no functioning CantUntap exists).
     let has_cant_untap_static = static_kind_present(state, StaticModeKind::CantUntap);
+    let group_holds = group_untap_holds(state);
     for id in state.battlefield.iter().copied() {
         let Some(obj) = state.objects.get(&id) else {
             continue;
@@ -3482,11 +3486,7 @@ fn untap_excluded_ids(state: &GameState, player: PlayerId) -> HashSet<ObjectId> 
         // than a single SpecificObject). Build for the whole class so any such
         // affected permanent is removed from the max-untap cap group and math —
         // the exact-id SpecificObject case is already folded in above.
-        let transient_filtered = super::static_abilities::transient_grants_static_mode_to_object(
-            state,
-            id,
-            &StaticMode::CantUntap,
-        );
+        let transient_filtered = held_by_any(state, &group_holds, id);
         if intrinsic || transient_filtered {
             excluded.insert(id);
         }
@@ -3531,6 +3531,43 @@ fn max_untap_eligible_group(
 /// does not exist).
 fn is_untap_candidate(obj: &crate::game::game_object::GameObject) -> bool {
     obj.tapped && !obj.is_phased_out()
+}
+
+/// Whose permanents a hold keeps from untapping in the current untap step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UntapHoldReach {
+    /// The hold names the untap step of a permanent's controller, so a permanent
+    /// another player's untap step untaps is outside it.
+    TurnPlayersPermanents,
+    /// The hold names this untap step by its player, whoever controls the
+    /// permanent.
+    AnyPermanent,
+}
+
+/// CR 502.3 + CR 611.2a: the resolved "[group] don't untap" effects that apply in
+/// the current untap step. One whose deadline names a player (Blinding Beam,
+/// Exhaustion) applies in that player's untap step and in no earlier one.
+fn group_untap_holds(state: &GameState) -> Vec<(&TransientContinuousEffect, UntapHoldReach)> {
+    super::static_abilities::transient_object_rule_effects(state, &StaticMode::CantUntap)
+        .filter_map(|tce| match &tce.duration {
+            Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player: PlayerScope::SpecificPlayer { id },
+            } => super::players::is_turn_player(state, *id)
+                .then_some((tce, UntapHoldReach::AnyPermanent)),
+            _ => Some((tce, UntapHoldReach::TurnPlayersPermanents)),
+        })
+        .collect()
+}
+
+fn held_by_any(
+    state: &GameState,
+    holds: &[(&TransientContinuousEffect, UntapHoldReach)],
+    id: ObjectId,
+) -> bool {
+    holds
+        .iter()
+        .any(|(tce, _)| super::static_abilities::transient_population_includes(state, tce, id))
 }
 
 /// CR 502.3 + CR 113.6 + CR 114.4: the permanents that
