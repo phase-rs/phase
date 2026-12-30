@@ -756,8 +756,9 @@ pub enum KeywordKind {
 /// printed, or the whole family.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeywordMatch {
-    /// CR 702.1d: every ability with this keyword, whatever its quality, cost
-    /// or number ("protection", "ward", "all landwalk abilities").
+    /// The whole family, whatever the quality, cost or land type of each
+    /// instance ("protection", "ward", "all landwalk abilities"). CR 113.10b:
+    /// an effect that removes an ability removes all instances of it.
     Kind(KeywordKind),
     /// One keyword as printed. Serializes as the bare `Keyword`.
     #[serde(untagged)]

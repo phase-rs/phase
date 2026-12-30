@@ -364,6 +364,36 @@ fn the_bounty_trigger_resolves_after_the_spell_is_countered() {
     assert_eq!(zone(&runner, bears), Zone::Battlefield);
 }
 
+/// "A spell or ability you control": an activated ability's target gets a
+/// bounty counter too, before that ability resolves (CR 603.3).
+#[test]
+fn an_activated_ability_gives_its_target_a_bounty() {
+    let mut scenario = at(Phase::PreCombatMain);
+    add_shay(&mut scenario, P0);
+    let pyromancer = add_card(&mut scenario, P0, "Prodigal Pyromancer", Zone::Battlefield);
+    let bears = add_card(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Prodigal Pyromancer");
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(bears)],
+        })
+        .expect("target the opponent's creature");
+    assert_eq!(runner.state().stack.len(), 2);
+    assert_eq!(bounties(&runner, bears), 0);
+    runner.resolve_top();
+
+    assert_eq!(bounties(&runner, bears), 1);
+    assert_eq!(runner.state().stack.len(), 1);
+}
+
 /// "A creature an opponent controls": targeting your own creature does not
 /// trigger the second ability.
 #[test]

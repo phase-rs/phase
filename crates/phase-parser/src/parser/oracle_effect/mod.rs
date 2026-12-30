@@ -39216,11 +39216,10 @@ fn retarget_player_scoped_keyword_grant(effect: &mut Effect, subject_filter: &Ta
             ContinuousModification::AddKeyword { keyword }
             | ContinuousModification::RemoveKeyword {
                 keyword: KeywordMatch::Concrete(keyword),
-            } => is_player_applicable_keyword(keyword),
-            // Same set as `is_player_applicable_keyword` (CR 702.16b).
+            } => is_player_applicable_keyword(keyword.kind()),
             ContinuousModification::RemoveKeyword {
                 keyword: KeywordMatch::Kind(kind),
-            } => *kind == KeywordKind::Protection,
+            } => is_player_applicable_keyword(*kind),
             _ => false,
         });
         if all_player_applicable {
@@ -39233,8 +39232,8 @@ fn retarget_player_scoped_keyword_grant(effect: &mut Effect, subject_filter: &Ta
 /// Today only Protection (per CR 702.16b/j). Extend as new player-granted
 /// keyword qualities are implemented — always via typed enum variants, never
 /// via string comparison.
-fn is_player_applicable_keyword(keyword: &crate::types::keywords::Keyword) -> bool {
-    matches!(keyword, crate::types::keywords::Keyword::Protection(_))
+fn is_player_applicable_keyword(kind: KeywordKind) -> bool {
+    matches!(kind, KeywordKind::Protection)
 }
 
 /// CR 608.2c + CR 117.3a: Extract a non-caster player anchor from an effect's
