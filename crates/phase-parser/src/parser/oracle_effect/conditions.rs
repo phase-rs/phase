@@ -27,15 +27,18 @@ use super::super::oracle_nom::target as nom_target;
 use super::super::oracle_quantity::{canonicalize_quantity_ref, parse_cda_quantity};
 use super::super::oracle_target::{
     parse_cost_paid_participle_object, parse_exile_cost_paid_object, parse_shared_quality,
-    parse_target, parse_type_phrase_folding, parse_word_bounded, parse_zone_word,
-    peek_zone_boundary, slot_matches_anaphor, slot_zone_class, AnaphorNoun, AnaphorZoneClass,
+    parse_target, parse_targets_constraint, parse_type_phrase_folding, parse_word_bounded,
+    parse_zone_word, peek_zone_boundary, slot_matches_anaphor, slot_zone_class, AnaphorNoun,
+    AnaphorZoneClass,
 };
 use super::super::oracle_util::{parse_comparison_suffix, parse_subtype, TextPair};
 #[cfg(test)]
 use super::parse_effect_chain;
 use super::sequence::parse_dig_from_among;
 use super::subject;
-use super::{parse_effect_clause_inner, scan_contains_phrase, ParseContext};
+use super::{
+    parse_effect_clause_inner, scan_contains_phrase, scan_stack_object_target, ParseContext,
+};
 use crate::parser::oracle_ir::ast::{parsed_clause, ContinuationAst};
 use crate::parser::oracle_ir::context::{
     SpellAnaphorBinding, TriggerConditionScope, TriggerZoneChangeProvenance,
@@ -850,18 +853,90 @@ pub(super) fn strip_target_declaring_player_conditional(
     ))
     .parse(predicate)
     .ok()?;
-    let body_lower = body.to_ascii_lowercase();
-    let (before, (), after) =
-        nom_primitives::scan_preceded(&body_lower, |i| parse_word_bounded(i, "that player"))?;
-    let hoisted = format!(
-        "{}{declared}{}",
-        &body[..before.len()],
-        &body[body.len() - after.len()..]
-    );
+    let hoisted = hoist_declared_phrase(&body, "that player", declared)?;
     // The recognizers may bind context; a clause that is not this shape must
     // leave the caller's context untouched.
     let condition = try_nom_condition_as_ability_condition(predicate, &mut ctx.clone())?;
     Some((condition, hoisted))
+}
+
+/// CR 608.2c: put the target phrase a leading condition declares in place of the
+/// body's first `anaphor` ("that player", "that spell"), so that ordinary target
+/// parsing declares the slot from the body. `None` when the body never uses the
+/// anaphor.
+fn hoist_declared_phrase(body: &str, anaphor: &str, declared: &str) -> Option<String> {
+    let body_lower = body.to_ascii_lowercase();
+    let (before, (), after) =
+        nom_primitives::scan_preceded(&body_lower, |i| parse_word_bounded(i, anaphor))?;
+    Some(format!(
+        "{}{declared}{}",
+        &body[..before.len()],
+        &body[body.len() - after.len()..]
+    ))
+}
+
+/// CR 115.1a + CR 115.1c + CR 608.2c: A leading-if that DECLARES the target spell
+/// and tests that spell's own target, while the body names the spell only as
+/// "that spell": "If target spell has only one target and that target is this
+/// creature, change that spell's target to another creature" (Quicksilver
+/// Dragon; Meddle says "a creature"). Any spell is a legal target. How many
+/// targets it has and what that target is are read when the ability resolves:
+///
+/// - "has only one target" counts every time an object or player was chosen as a
+///   target (CR 115.9a), so a spell that chose one creature three times fails.
+/// - "that target is X" reads the target's current state and ignores one that
+///   left its zone (CR 115.9b).
+///
+/// With exactly one target, "that target is X" and "it targets X" ask the same
+/// question, so the gate holds `HasSingleTarget` and `Targets` side by side.
+/// `TargetsOnly` there would switch the count to CR 115.9c's.
+///
+/// The spell counterpart of [`strip_target_declaring_player_conditional`].
+/// Returns `None` when the body names no "that spell", when the condition is not
+/// read to its end, or when the declared phrase is not only spells ("target spell
+/// or ability"): an ability on the stack has no object for the gate to read.
+pub(super) fn strip_target_declaring_single_target_spell_conditional(
+    text: &str,
+    ctx: &ParseContext,
+) -> Option<(AbilityCondition, String)> {
+    let (condition_fragment, body) = split_leading_conditional(text)?;
+    let condition_lower = condition_fragment.to_lowercase();
+    let predicate = parse_leading_conditional_prefix(&condition_lower)?;
+    let (that_target_is, declared) = terminated(
+        recognize((
+            tag::<_, _, OracleError<'_>>("target "),
+            take_until(" has only one target"),
+        )),
+        (tag(" has only one target"), tag(" and that target is ")),
+    )
+    .parse(predicate)
+    .ok()?;
+    let (_, unread) = parse_target(declared);
+    if !unread.trim().is_empty()
+        || !scan_contains_phrase(declared, "spell")
+        || scan_stack_object_target(declared).is_some()
+    {
+        return None;
+    }
+    let (targets, consumed) = parse_targets_constraint(that_target_is, 0, ctx)?;
+    if consumed != that_target_is.len() {
+        return None;
+    }
+    let hoisted = hoist_declared_phrase(&body, "that spell", declared)?;
+    let mut properties = vec![FilterProp::HasSingleTarget];
+    properties.extend(targets);
+    Some((
+        referent_condition(
+            TargetFilter::Typed(TypedFilter {
+                properties,
+                ..TypedFilter::default()
+            }),
+            ReferentTense::Present,
+            ObjectScope::Target,
+            Some(0),
+        ),
+        hoisted,
+    ))
 }
 
 /// CR 602.2a + CR 608.2c + CR 113.7a + CR 400.7: An activated ability that opens
@@ -12690,6 +12765,80 @@ mod tests {
             (
                 "synthetic: a condition that is not understood stays in place",
                 "If target player has exactly 10 dreams, ~ deals 10 damage to that player.",
+            ),
+        ] {
+            assert!(strip(text).is_none(), "{reason}");
+        }
+    }
+
+    /// CR 115.9a + CR 115.9b: Quicksilver Dragon and Meddle declare the spell inside their
+    /// condition. The gate holds the count and the current target; the body declares any spell.
+    #[test]
+    fn single_target_spell_condition_is_hoisted_into_that_spell() {
+        let strip = |text| {
+            strip_target_declaring_single_target_spell_conditional(text, &ParseContext::default())
+        };
+        let gate = |new_target| AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter {
+                properties: vec![
+                    FilterProp::HasSingleTarget,
+                    FilterProp::Targets {
+                        filter: Box::new(new_target),
+                    },
+                ],
+                ..TypedFilter::default()
+            }),
+            use_lki: false,
+            subject_slot: Some(0),
+            subject: ObjectScope::Target,
+        };
+        for (card, text, current) in [
+            (
+                "Quicksilver Dragon",
+                "If target spell has only one target and that target is this creature, change \
+                 that spell's target to another creature.",
+                TargetFilter::SelfRef,
+            ),
+            (
+                "Meddle",
+                "If target spell has only one target and that target is a creature, change that \
+                 spell's target to another creature.",
+                TargetFilter::Typed(TypedFilter::creature()),
+            ),
+        ] {
+            let (condition, body) = strip(text).unwrap_or_else(|| panic!("{card}"));
+            assert_eq!(condition, gate(current), "{card}");
+            assert_eq!(
+                body, "change target spell's target to another creature.",
+                "{card}"
+            );
+        }
+
+        // Synthetic: each row changes one part of Meddle, the nearest printed card.
+        for (reason, text) in [
+            (
+                "the body does not name the spell",
+                "If target spell has only one target and that target is a creature, draw a card.",
+            ),
+            (
+                "a description of the target that is not read to its end",
+                "If target spell has only one target and that target is a creature with frob, \
+                 change that spell's target to another creature.",
+            ),
+            (
+                "a different number of targets",
+                "If target spell has two targets and that target is a creature, change that \
+                 spell's target to another creature.",
+            ),
+            (
+                "an ability on the stack has no object to read",
+                "If target spell or ability has only one target and that target is a creature, \
+                 change that spell's target to another creature.",
+            ),
+            (
+                "the declared object is not a spell",
+                "If target creature has only one target and that target is a creature, change \
+                 that spell's target to another creature.",
             ),
         ] {
             assert!(strip(text).is_none(), "{reason}");

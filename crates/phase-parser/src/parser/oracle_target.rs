@@ -13612,7 +13612,7 @@ fn parse_targets_only_constraint(
 /// (`bare_pronoun_names_ability_source`); any other antecedent leaves the
 /// constraint unconsumed so the caller fails closed instead of silently
 /// binding the host.
-fn parse_targets_constraint(
+pub(crate) fn parse_targets_constraint(
     text: &str,
     prefix_len: usize,
     ctx: &ParseContext,

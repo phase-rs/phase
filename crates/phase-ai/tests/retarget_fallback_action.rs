@@ -135,6 +135,7 @@ fn fallback_retarget_action_is_legal() {
         }],
         slot_pools: vec![slot_pool.clone()],
         legal_new_targets: slot_pool,
+        new_target: None,
     };
 
     let action = fallback_for_prompt(&runner);
@@ -304,6 +305,7 @@ fn fallback_multi_role_retarget_action_is_slot_legal() {
             ],
         ],
         legal_new_targets: vec![TargetRef::Player(P0), TargetRef::Player(P1)],
+        new_target: None,
     };
 
     let action = fallback_for_prompt(&runner);
@@ -453,6 +455,7 @@ fn park_multi_role_retarget(
         ],
         slot_pools: vec![slot0_pool, legal_new_targets.clone()],
         legal_new_targets,
+        new_target: None,
     };
     runner
 }

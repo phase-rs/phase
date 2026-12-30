@@ -34757,6 +34757,14 @@ pub enum WaitingFor {
         /// width- and node-agnostic. NOT the admission set for any single
         /// position: that is `slot_pools[i]`.
         legal_new_targets: Vec<TargetRef>,
+        /// CR 115.7a + CR 608.2d: how the instruction describes the new target
+        /// ("change that spell's target to another creature" — Meddle). `slot_pools`
+        /// already leaves out what doesn't match. Read only by
+        /// `change_targets::retarget_prompt`, which builds the pools again after a
+        /// restore or a player leaving. Absent when the instruction doesn't describe
+        /// the new target.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_target: Option<NewTargetRestriction>,
     },
     /// CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: A combat declaration is paused
     /// because one or more declared creatures are covered by "can't attack/block unless
@@ -35552,6 +35560,17 @@ pub enum ChainStep {
 pub struct RetargetSlotAddress {
     pub path: Vec<ChainStep>,
     pub slot: usize,
+}
+
+/// CR 115.7a + CR 608.2d: the description that "change that spell's target to
+/// [description]" gives the new target. "You" in `filter` is the prompt's
+/// `player` (CR 109.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewTargetRestriction {
+    pub filter: TargetFilter,
+    /// The object whose spell or ability changes the target. "Another" and "this
+    /// creature" in `filter` are read relative to it.
+    pub source_id: ObjectId,
 }
 
 /// CR 103.5 / CR 104.1: who — if anyone — may act in a `WaitingFor` state. THE single authority
@@ -63762,6 +63781,43 @@ mod tests {
     use crate::types::resolved_commands::ResolvedDelayedTriggerCommand;
     use crate::types::triggers::TriggerMode;
     use EpicIngress::{BareGameState, PersistedRaw, TrustedEnvelope};
+
+    /// CR 115.7a: a choice saved before prompts could describe the new target loads as one that
+    /// doesn't, and is saved again without the field. One that does describe it keeps it.
+    #[test]
+    fn retarget_choice_loads_without_a_description_of_the_new_target() {
+        let prompt = |new_target| WaitingFor::RetargetChoice {
+            player: PlayerId(0),
+            stack_entry_index: 0,
+            stack_entry_id: Some(ObjectId(7)),
+            scope: RetargetScope::Single,
+            current_targets: vec![TargetRef::Object(ObjectId(1))],
+            slots: vec![RetargetSlotAddress {
+                path: vec![],
+                slot: 0,
+            }],
+            slot_pools: vec![vec![TargetRef::Object(ObjectId(2))]],
+            keep_is_distinct: vec![false],
+            legal_new_targets: vec![TargetRef::Object(ObjectId(2))],
+            new_target,
+        };
+        let wire = serde_json::to_value(prompt(None)).unwrap();
+        assert!(wire["data"].get("new_target").is_none(), "{wire}");
+        assert_eq!(
+            serde_json::from_value::<WaitingFor>(wire).unwrap(),
+            prompt(None)
+        );
+
+        let described = prompt(Some(NewTargetRestriction {
+            filter: TargetFilter::Typed(TypedFilter::creature()),
+            source_id: ObjectId(9),
+        }));
+        let wire = serde_json::to_value(&described).unwrap();
+        assert_eq!(
+            serde_json::from_value::<WaitingFor>(wire).unwrap(),
+            described
+        );
+    }
 
     #[test]
     fn legacy_life_trigger_limit_restores_the_triggering_players_turn() {

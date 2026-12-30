@@ -183,6 +183,7 @@ fn interactive_same_object_id_retarget_refreshes_selected_target_pin() {
         }],
         slot_pools: vec![vec![TargetRef::Object(target)]],
         legal_new_targets: vec![TargetRef::Object(target)],
+        new_target: None,
     };
 
     runner

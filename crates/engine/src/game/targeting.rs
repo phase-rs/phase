@@ -5040,12 +5040,10 @@ fn stack_ability_matches_filter(
                 // CR 115.9a / CR 115.9c: "with a single target" counts what was
                 // chosen as a target when the entry was put on the stack, as the
                 // requirement says, not what it holds (CR 115.10a). Shared with
-                // the spell arm (`single_target_count`).
-                FilterProp::HasSingleTarget => entry.ability().is_some_and(|ability| {
-                    super::filter::single_target_count(filter).is_some_and(|count| {
-                        count.admits(&super::ability_utils::declared_targets_in_chain(ability))
-                    })
-                }),
+                // the spell arm (`entry_meets_single_target_count`).
+                FilterProp::HasSingleTarget => {
+                    super::filter::entry_meets_single_target_count(entry, filter)
+                }
                 FilterProp::InZone { zone } => *zone == Zone::Stack,
                 // CR 115.9b / CR 115.9c: "that targets [only] …" reads the
                 // entry's chosen targets through the shared stack-target authority.
@@ -5394,14 +5392,8 @@ fn stack_spell_entry_matches_filter(
         return false;
     }
 
-    let single_target = super::filter::single_target_count(filter);
-    let targets = entry
-        .ability()
-        .map(super::ability_utils::declared_targets_in_chain)
-        .unwrap_or_default();
-
     // CR 115.9a / CR 115.9c: a single target, counted as the requirement says.
-    if single_target.is_some_and(|count| !count.admits(&targets)) {
+    if !super::filter::entry_meets_single_target_count(entry, filter) {
         return false;
     }
 

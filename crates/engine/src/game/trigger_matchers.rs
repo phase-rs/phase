@@ -2794,20 +2794,10 @@ pub(super) fn match_spell_cast(
         return false;
     }
     // CR 115.9a / CR 115.9c: a single target, counted as the requirement says.
-    if let Some(count) = valid_card
-        .as_deref()
-        .and_then(super::filter::single_target_count)
-    {
-        let targets = state
-            .stack
-            .iter()
-            .find(|e| e.id == *object_id)
-            .and_then(|e| e.ability())
-            .map(super::ability_utils::declared_targets_in_chain)
-            .unwrap_or_default();
-        if !count.admits(&targets) {
-            return false;
-        }
+    if valid_card.as_deref().is_some_and(|filter| {
+        !super::filter::stack_object_meets_single_target_count(state, *object_id, filter)
+    }) {
+        return false;
     }
     valid_player_matches(trigger, state, *controller, source_context)
 }
