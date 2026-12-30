@@ -2407,6 +2407,7 @@
     "additionalExile": "+ Exile a card",
     "additionalSacrifice": "+ Sacrifice a permanent",
     "additionalReturnToHand": "+ Return a permanent to its owner's hand",
+    "additionalReturnCreatureToHand": "+ Return a creature you control to its owner's hand",
     "additionalPayLife": "+ Pay life",
     "additionalPayLifeAmount": "+ Pay {{amount}} life",
     "additionalCollectEvidence": "+ Collect evidence {{amount}}",

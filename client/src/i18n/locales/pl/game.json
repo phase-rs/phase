@@ -2363,6 +2363,7 @@
     "additionalExile": "+ Wygnaj kartę",
     "additionalSacrifice": "+ Poświęć trwałego",
     "additionalReturnToHand": "+ Zwróć trwałego do ręki właściciela",
+    "additionalReturnCreatureToHand": "+ Zwróć stwora, którego kontrolujesz, do ręki właściciela",
     "additionalPayLife": "+ Zapłać życie",
     "additionalPayLifeAmount": "+ Zapłać {{amount}} życia",
     "additionalCollectEvidence": "+ Zbierz dowody {{amount}}",

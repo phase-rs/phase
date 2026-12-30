@@ -2363,6 +2363,7 @@
     "additionalExile": "+ Eine Karte ins Exil schicken",
     "additionalSacrifice": "+ Eine bleibende Karte opfern",
     "additionalReturnToHand": "+ Eine bleibende Karte auf die Hand ihres Besitzers zurückgeben",
+    "additionalReturnCreatureToHand": "+ Eine Kreatur, die du kontrollierst, auf die Hand ihres Besitzers zurückgeben",
     "additionalPayLife": "+ Leben bezahlen",
     "additionalPayLifeAmount": "+ {{amount}} Leben bezahlen",
     "additionalCollectEvidence": "+ Beweise sammeln {{amount}}",

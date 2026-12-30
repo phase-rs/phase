@@ -2407,6 +2407,7 @@
     "additionalExile": "+ カード1枚を追放",
     "additionalSacrifice": "+ パーマネント1つを生け贄に捧げる",
     "additionalReturnToHand": "+ パーマネント1つをオーナーの手札に戻す",
+    "additionalReturnCreatureToHand": "+ あなたがコントロールするクリーチャー1体をオーナーの手札に戻す",
     "additionalPayLife": "+ ライフを支払う",
     "additionalPayLifeAmount": "+ {{amount}}点のライフを支払う",
     "additionalCollectEvidence": "+ 証拠収集{{amount}}",

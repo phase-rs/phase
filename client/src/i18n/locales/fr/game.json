@@ -2363,6 +2363,7 @@
     "additionalExile": "+ Exiler une carte",
     "additionalSacrifice": "+ Sacrifier un permanent",
     "additionalReturnToHand": "+ Renvoyer un permanent dans la main de son propriétaire",
+    "additionalReturnCreatureToHand": "+ Renvoyer une créature que vous contrôlez dans la main de son propriétaire",
     "additionalPayLife": "+ Payer des points de vie",
     "additionalPayLifeAmount": "+ Payer {{amount}} points de vie",
     "additionalCollectEvidence": "+ Rassembler des preuves {{amount}}",

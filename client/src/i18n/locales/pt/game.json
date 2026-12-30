@@ -2363,6 +2363,7 @@
     "additionalExile": "+ Exile uma carta",
     "additionalSacrifice": "+ Sacrifique um permanente",
     "additionalReturnToHand": "+ Devolva um permanente à mão do dono",
+    "additionalReturnCreatureToHand": "+ Devolva uma criatura que você controla à mão do dono",
     "additionalPayLife": "+ Pague vida",
     "additionalPayLifeAmount": "+ Pague {{amount}} de vida",
     "additionalCollectEvidence": "+ Coletar evidências {{amount}}",

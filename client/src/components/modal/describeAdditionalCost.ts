@@ -21,7 +21,9 @@ export function describeAdditionalCost(
     case "Sacrifice":
       return t("alternativeCost.additionalSacrifice");
     case "ReturnToHand":
-      return t("alternativeCost.additionalReturnToHand");
+      return returnsOneCreatureYouControl(cost)
+        ? t("alternativeCost.additionalReturnCreatureToHand")
+        : t("alternativeCost.additionalReturnToHand");
     case "PayLife": {
       const amount = fixedAmount(cost.amount);
       return amount === null
@@ -41,6 +43,27 @@ export function describeAdditionalCost(
     default:
       return t("alternativeCost.additionalGeneric", { type: cost.type });
   }
+}
+
+/**
+ * Whether the engine sent a return of exactly one "creature you control".
+ * `CanBeBeamedUp` (CR 702.196b) only bars creatures an effect names, so the
+ * printed requirement reads the same with it.
+ */
+function returnsOneCreatureYouControl(cost: SerializedAbilityCost): boolean {
+  const filter = cost.filter as {
+    type?: string;
+    type_filters?: unknown[];
+    controller?: unknown;
+    properties?: { type?: string }[];
+  } | null | undefined;
+  return cost.count === 1
+    && cost.from_zone == null
+    && filter?.type === "Typed"
+    && filter.controller === "You"
+    && filter.type_filters?.length === 1
+    && filter.type_filters[0] === "Creature"
+    && (filter.properties ?? []).every((property) => property.type === "CanBeBeamedUp");
 }
 
 /**

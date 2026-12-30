@@ -258,8 +258,8 @@ describe("CastingVariantModal", () => {
     render(<CastingVariantModal />);
 
     const beam = screen.getByRole("button", { name: /Cast with Beam me up/ });
-    expect(beam).toHaveTextContent("+ Return a permanent to its owner's hand");
-    expect(beam).not.toHaveTextContent("ReturnToHand");
+    expect(beam).toHaveTextContent("+ Return a creature you control to its owner's hand");
+    expect(beam).not.toHaveTextContent("permanent");
   });
 
   // CR 702.103a + CR 601.2h: Detective's Phoenix's Bestow option shows its
