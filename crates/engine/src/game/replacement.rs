@@ -18311,6 +18311,14 @@ fn rule_derived_candidate_executes(
             pending_combat_phase_skip_position(rid) < state.pending_combat_phase_skips.len(),
         );
     }
+    // CR 122.1c + CR 704.5g/h: a shield counter replaces only destruction by an
+    // effect. A save written before discovery required a source can park a
+    // shield candidate on a source-less (state-based) destruction.
+    if shield_counter_replacement_kind(rid) == Some(ShieldCounterReplacementKind::Destroy)
+        && matches!(proposed, ProposedEvent::Destroy { source: None, .. })
+    {
+        return Some(false);
+    }
     // CR 614.1d: a parked rider still executes while its spell is on the
     // stack carrying it (the spell hasn't moved; the event is only parked).
     if is_cast_permission_enter_tapped_replacement(rid) {
@@ -26494,10 +26502,15 @@ fn continue_replacement_impl(
     // departure can outlive while parked: a draw payment's prompt, a staged
     // payment's prompt (live or replayed), and a parked Damage ordering prompt
     // (CR 800.4a: a concession can remove a protection grant mid-ordering, so a
-    // retired protection candidate must drop out via live re-discovery).
+    // retired protection candidate must drop out via live re-discovery). A
+    // parked state-based destruction is checked too: an older save can hold a
+    // shield candidate there, which CR 122.1c does not allow.
     // Every other prompt keeps its answer as before.
     if (prompt_belongs_to_a_payment(state)
-        || matches!(pending.proposed, ProposedEvent::Damage { .. }))
+        || matches!(
+            pending.proposed,
+            ProposedEvent::Damage { .. } | ProposedEvent::Destroy { source: None, .. }
+        ))
         && !pending_candidates_are_current(state, &pending)
     {
         return pipeline_loop(

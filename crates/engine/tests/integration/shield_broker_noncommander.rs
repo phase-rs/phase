@@ -25,11 +25,14 @@ use engine::game::object_reads::Reader;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{EffectKind, TargetRef};
+use engine::types::ability::{ChosenAttribute, EffectKind, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, CastingVariant, TargetSelectionSlot, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, PersistedGameState, PersistedRestoreFinalization,
+    TargetSelectionSlot, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
@@ -1609,5 +1612,211 @@ fn the_connive_snapshot_of_a_merged_commander_is_a_commander() {
         assert_complete(runner.state());
         assert!(in_graveyard_of(&runner, drawn, P0));
         assert_eq!(power_toughness(&runner, cub), (7, 7));
+    }
+}
+
+/// What the stolen creature attacks in one arm of the block-exception rows.
+#[derive(Debug, Clone, Copy)]
+enum Defended {
+    Owner,
+    OwnersPlaneswalker,
+    /// A Siege the owner controls and the third player protects.
+    OwnersBattle,
+    ThirdPlayer,
+    ThirdPlayersPlaneswalker,
+    /// A Siege the third player controls and the owner protects.
+    BattleTheOwnerProtects,
+}
+
+/// CR 310.12a: put a real Siege on the battlefield with its protector chosen.
+fn siege(runner: &mut GameRunner, id: ObjectId, protector: PlayerId) {
+    let obj = runner.state_mut().objects.get_mut(&id).expect("the battle");
+    let defense = obj
+        .defense(Reader::Outside)
+        .expect("a battle has printed defense");
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, defense);
+    obj.chosen_attributes
+        .push(ChosenAttribute::Player(protector));
+}
+
+/// CR 508.1b + CR 509.1b: Become the Pilot's "You control enchanted creature.
+/// Enchanted creature gets +2/+2 and can't be blocked unless it's attacking its
+/// owner or a permanent its owner controls." P0 casts it on P1's Bear Cub and
+/// attacks with the Cub on a later turn. Eager Cadet attacks alongside, so the
+/// defending player's blocker is shown able to block in every arm.
+#[test]
+fn become_the_pilot_can_be_blocked_only_while_attacking_its_owner_or_their_permanent() {
+    const P2: PlayerId = PlayerId(2);
+    for (defended, defending, blockable) in [
+        (Defended::Owner, P1, true),
+        (Defended::OwnersPlaneswalker, P1, true),
+        (Defended::OwnersBattle, P2, true),
+        (Defended::ThirdPlayer, P2, false),
+        (Defended::ThirdPlayersPlaneswalker, P2, false),
+        (Defended::BattleTheOwnerProtects, P1, false),
+    ] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.with_mana_pool(P0, plenty_of_mana());
+        for player in [P0, P1, P2] {
+            for _ in 0..4 {
+                in_library(&mut s, player, "Eager Cadet");
+            }
+        }
+        let cub = permanent(&mut s, P1, "Bear Cub");
+        let cadet = permanent(&mut s, P0, "Eager Cadet");
+        let blockers = [
+            permanent(&mut s, P1, "Alpine Grizzly"),
+            permanent(&mut s, P2, "Alpine Grizzly"),
+        ];
+        let walkers = [
+            permanent(&mut s, P1, "Ajani Goldmane"),
+            permanent(&mut s, P2, "Ajani Goldmane"),
+        ];
+        let battles = [
+            permanent(&mut s, P1, "Invasion of Alara"),
+            permanent(&mut s, P2, "Invasion of Alara"),
+        ];
+        let pilot = in_hand(&mut s, P0, "Become the Pilot");
+        // Set the phase last: the entries above leave their own priority window.
+        s.at_phase(Phase::PreCombatMain);
+        let mut runner = s.build();
+        siege(&mut runner, battles[0], P2);
+        siege(&mut runner, battles[1], P1);
+
+        cast(&mut runner, pilot, &[cub]);
+        assert_eq!(attached_to(&runner, pilot), Some(cub));
+        assert_eq!(controller(&runner, cub), P0);
+        assert_eq!(runner.state().objects[&cub].owner, P1);
+        assert_eq!(power_toughness(&runner, cub), (4, 4));
+
+        for player in [P1, P2, P0] {
+            advance_without_attacks(&mut runner, Phase::Upkeep);
+            assert_eq!(runner.state().active_player, player, "{defended:?}");
+            runner.advance_to_phase(Phase::PreCombatMain);
+        }
+
+        let target = match defended {
+            Defended::Owner => AttackTarget::Player(P1),
+            Defended::OwnersPlaneswalker => AttackTarget::Planeswalker(walkers[0]),
+            Defended::OwnersBattle => AttackTarget::Battle(battles[0]),
+            Defended::ThirdPlayer => AttackTarget::Player(P2),
+            Defended::ThirdPlayersPlaneswalker => AttackTarget::Planeswalker(walkers[1]),
+            Defended::BattleTheOwnerProtects => AttackTarget::Battle(battles[1]),
+        };
+        let blocker = blockers[usize::from(defending == P2)];
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(cub, target), (cadet, target)])
+            .expect("both creatures can attack");
+        pass(&mut runner);
+        pass(&mut runner);
+        pass(&mut runner);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { player, .. } if player == defending
+            ),
+            "{defended:?}: {:?}",
+            runner.state().waiting_for
+        );
+
+        let on_cub = runner.declare_blockers(&[(blocker, cub)]);
+        if blockable {
+            on_cub.unwrap_or_else(|error| panic!("{defended:?}: {error:?}"));
+        } else {
+            assert!(
+                matches!(on_cub, Err(EngineError::InvalidAction(_))),
+                "{defended:?}: {on_cub:?}"
+            );
+            runner
+                .declare_blockers(&[(blocker, cadet)])
+                .unwrap_or_else(|error| panic!("{defended:?} reach: {error:?}"));
+        }
+        assert!(in_combat(&runner, blocker), "{defended:?}");
+    }
+}
+
+/// Saves written by the released v0.153.0 engine, which offered the shield counter
+/// on a state-based destruction. Each is parked on the CR 616.1 ordering prompt for
+/// Axebane Beast: lethal damage after Disfigure, with a shield counter from Boon of
+/// Safety and either a Death Ward regeneration shield or Hyena Umbra. See
+/// `../fixtures/v0_153_0_shield_sba_prompt.provenance`.
+const V0_153_0_SHIELD_AND_REGENERATION: &str =
+    include_str!("../fixtures/v0_153_0_shield_regeneration_sba_prompt.json");
+const V0_153_0_SHIELD_AND_UMBRA: &str =
+    include_str!("../fixtures/v0_153_0_shield_umbra_sba_prompt.json");
+
+fn restore(saved: &str) -> GameRunner {
+    let state = serde_json::from_str::<PersistedGameState>(saved)
+        .expect("the old save decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("the old save is admissible")
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db(state, db());
+            Ok(())
+        })
+        .expect("the rehydrated save is publishable");
+    GameRunner::from_state(state)
+}
+
+fn named(runner: &GameRunner, name: &str) -> ObjectId {
+    let mut found = runner
+        .state()
+        .objects
+        .values()
+        .filter(|object| object.name == name);
+    let id = found.next().expect(name).id;
+    assert!(found.next().is_none(), "one {name}");
+    id
+}
+
+/// CR 122.1c + CR 704.5g: whichever option a restored v0.153.0 prompt is answered
+/// with, the shield counter does not replace the state-based destruction. The other
+/// effect on the prompt applies and the counter stays.
+#[test]
+fn an_older_save_on_the_ordering_prompt_keeps_the_shield_at_a_state_based_destruction() {
+    for (saved, other) in [
+        (V0_153_0_SHIELD_AND_REGENERATION, "Death Ward"),
+        (V0_153_0_SHIELD_AND_UMBRA, "Hyena Umbra"),
+    ] {
+        for index in [0, 1] {
+            let mut runner = restore(saved);
+            let beast = named(&runner, "Axebane Beast");
+            let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for
+            else {
+                panic!("{other}: {:?}", runner.state().waiting_for);
+            };
+            assert_eq!(candidates.len(), 2, "{other}: reach, the old prompt");
+            assert_eq!(shields(&runner, beast), 1, "{other}");
+            assert_eq!(
+                damage(&runner, beast),
+                if other == "Hyena Umbra" { 4 } else { 2 }
+            );
+
+            let events = runner
+                .act(GameAction::ChooseReplacement { index })
+                .expect("either option answers the prompt")
+                .events;
+
+            assert_complete(runner.state());
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "{other} {index}: {:?}",
+                runner.state().waiting_for
+            );
+            assert_eq!(zone(&runner, beast), Zone::Battlefield, "{other} {index}");
+            assert_eq!(shields(&runner, beast), 1, "{other} {index}");
+            assert_eq!(shield_removals(&events, beast), Vec::<u32>::new());
+            assert_eq!(damage(&runner, beast), 0, "{other} {index}");
+            if other == "Death Ward" {
+                assert_eq!(regenerations(&events, beast), 1, "{index}");
+                assert!(runner.state().objects[&beast].tapped, "{index}");
+            } else {
+                let umbra = named(&runner, "Hyena Umbra");
+                assert_eq!(zone(&runner, umbra), Zone::Graveyard, "{index}");
+                assert_eq!(regenerations(&events, beast), 0, "{index}");
+            }
+        }
     }
 }

@@ -142,7 +142,6 @@ face = [
   { key = "battlefield thaumaturge", class = "wrong_count", clauses = ["Each instant and sorcery spell you cast costs {1} less to cast for each creature it targets."] },
   { key = "beacon of destiny", class = "wrong_duration", clauses = ["The next time a source of your choice would deal damage to you this turn, that damage is dealt to this creature instead."] },
   { key = "beastrider vanguard", class = "dropped_qualifier", clauses = ["Put the rest on the bottom of your library in any order."] },
-  { key = "become the pilot", class = "dropped_qualifier", clauses = ["and can't be blocked unless it's attacking its owner or a permanent its owner controls."] },
   { key = "behemoth of vault 0", class = "cost_wrong", clauses = ["When this creature dies, you may pay an amount of {E} equal to target nonland permanent's mana value. When you do, destroy that permanent."] },
   { key = "behold the sinister six!", class = "dropped_qualifier", clauses = ["Return up to six target creature cards with different names from your graveyard to the battlefield."] },
   { key = "belisarius cawl", class = "wrong_count", clauses = ["Put the rest on the bottom of your library in a random order."] },
