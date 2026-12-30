@@ -240,7 +240,7 @@ fn incarnation(runner: &GameRunner, id: ObjectId) -> u64 {
     runner.state().objects[&id].incarnation
 }
 
-/// The CR 733 attachment rows `object_id`'s own attach edits journaled, in
+/// The CR 734 attachment rows `object_id`'s own attach edits journaled, in
 /// append order.
 fn attachment_rows(runner: &GameRunner, object_id: ObjectId) -> Vec<ObjectIncarnationRef> {
     runner
@@ -663,7 +663,7 @@ fn debug_created_battle_enters_with_printed_defense_counters() {
 /// The raw contract installs only the counters CR 306.5c / CR 310.4c make a
 /// characteristic. A raw Spike Feeder ("enters with two +1/+1 counters") gets
 /// no +1/+1 counter and no loyalty counter, and a raw History of Benalia gets
-/// no lore counter (CR 714.3a is a replacement the raw contract skips). Paired
+/// no lore counter (CR 715.3a is a replacement the raw contract skips). Paired
 /// positives: a raw Comet does get its five loyalty counters, and the
 /// consulting route still applies both printed replacements.
 #[test]
@@ -716,7 +716,7 @@ fn raw_debug_placement_installs_only_characteristic_counters() {
     assert_eq!(
         counter(&runner, saga, CounterType::Lore),
         None,
-        "raw History of Benalia: the CR 714.3a lore replacement is skipped"
+        "raw History of Benalia: the CR 715.3a lore replacement is skipped"
     );
 
     let (runner, feeder) = consulting(SPIKE_FEEDER);
@@ -729,7 +729,7 @@ fn raw_debug_placement_installs_only_characteristic_counters() {
     assert_eq!(
         counter(&runner, saga, CounterType::Lore),
         Some(1),
-        "consulting History of Benalia: CR 714.3a"
+        "consulting History of Benalia: CR 715.3a"
     );
 }
 
@@ -1045,7 +1045,7 @@ fn moving_a_battlefield_planeswalker_onto_the_battlefield_changes_nothing() {
 /// battlefield by Move to zone with simulate, is put there by no event, so
 /// none of them applies again: Spike Feeder keeps its two +1/+1 counters,
 /// History of Benalia keeps its one lore counter and its chapter II does not
-/// trigger (CR 714.2b), Invasion of Amonkhet asks for no protector
+/// trigger (CR 715.2b), Invasion of Amonkhet asks for no protector
 /// (CR 310.9a + CR 310.12a), and an untapped Bloodfell Caves stays untapped.
 /// Paired positives: each replacement applied when the consulting creation
 /// entered the permanent. The refused move still checks state-based actions,
@@ -1085,7 +1085,7 @@ fn moving_a_battlefield_permanent_onto_the_battlefield_reapplies_no_entry_replac
         "Spike Feeder: no counter is put on it"
     );
 
-    // History of Benalia: CR 714.3a, a lore counter as it enters, and its
+    // History of Benalia: CR 715.3a, a lore counter as it enters, and its
     // chapter I triggers.
     let mut runner = created(HISTORY_OF_BENALIA);
     let saga = only_object_named(&runner, HISTORY_OF_BENALIA);
@@ -1108,7 +1108,7 @@ fn moving_a_battlefield_permanent_onto_the_battlefield_reapplies_no_entry_replac
     assert_eq!(
         runner.state().stack.len(),
         1,
-        "History of Benalia: CR 714.2b, chapter II does not trigger"
+        "History of Benalia: CR 715.2b, chapter II does not trigger"
     );
 
     // Invasion of Amonkhet: the CR 614.12a protector choice as it enters.
@@ -1905,6 +1905,7 @@ fn raw_debug_card_is_severed_by_its_move() {
             GameEvent::Unattached {
                 attachment_id,
                 old_target: TargetRef::Object(target),
+                ..
             } if *attachment_id == card && *target == host => Some(index),
             _ => None,
         })

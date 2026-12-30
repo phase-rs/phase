@@ -1,3 +1,4 @@
+use crate::database::synthesis::KeywordTriggerInstaller;
 use crate::game::filter::FilterContext;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::layers::{
@@ -108,6 +109,9 @@ struct OffZoneKeywordFrame {
     /// its source is in a zone the ability functions from, so the list is
     /// valid only for this frame's unchanged state and ends with the frame.
     off_zone_sources: Option<std::rc::Rc<OffZoneStaticSourceIds>>,
+    /// Whether a shared effect can add a keyword that has a triggered ability
+    /// functioning outside the battlefield, once a card in this scope has asked.
+    grants_trigger_keyword: Option<bool>,
 }
 
 thread_local! {
@@ -238,6 +242,7 @@ impl OffZoneKeywordScopeGuard {
                     state: address,
                     gather: SharedGather::Pending,
                     off_zone_sources: None,
+                    grants_trigger_keyword: None,
                 });
                 Some(address)
             }
@@ -526,6 +531,23 @@ pub(crate) fn collect_applicable_off_zone_keyword_effects(
         return Vec::new();
     };
 
+    match gather_shared_keyword_effects(state) {
+        KeywordGather::Shared(effects) => applicable_from_shared_gather(state, obj, &effects),
+        KeywordGather::Owned(effects) => applicable_from_owned_gather(state, obj, effects),
+    }
+}
+
+/// The shared keyword effects one query reads.
+enum KeywordGather {
+    /// The scope's gather, which evaluated no filter and no condition: every
+    /// query in the scope reads the same effects.
+    Shared(std::rc::Rc<[ActiveContinuousEffect]>),
+    /// Gathered for this query alone; another query's gather may differ.
+    Owned(Vec<ActiveContinuousEffect>),
+}
+
+/// Reads the shared keyword gather from `state`'s open scope, or gathers.
+fn gather_shared_keyword_effects(state: &GameState) -> KeywordGather {
     match lookup_off_zone_keyword_frame(state) {
         OffZoneKeywordFrameLookup::Unmatched => {
             #[cfg(test)]
@@ -534,7 +556,7 @@ pub(crate) fn collect_applicable_off_zone_keyword_effects(
                 state,
                 supports_off_zone_keyword_query,
             );
-            applicable_from_owned_gather(state, obj, effects)
+            KeywordGather::Owned(effects)
         }
         OffZoneKeywordFrameLookup::ContextDependent => {
             #[cfg(test)]
@@ -548,7 +570,7 @@ pub(crate) fn collect_applicable_off_zone_keyword_effects(
                 supports_off_zone_keyword_query,
                 OffZoneStaticSources::Known(&sources),
             );
-            applicable_from_owned_gather(state, obj, effects)
+            KeywordGather::Owned(effects)
         }
         OffZoneKeywordFrameLookup::Pending => {
             #[cfg(test)]
@@ -564,7 +586,7 @@ pub(crate) fn collect_applicable_off_zone_keyword_effects(
                     store_off_zone_keyword_gather(state, SharedGather::ContextDependent);
                     #[cfg(test)]
                     record_off_zone_keyword_scope(|counts| counts.context_fall_opens += 1);
-                    applicable_from_owned_gather(state, obj, effects)
+                    KeywordGather::Owned(effects)
                 }
                 GatherDependence::Structural => {
                     // Elements are moved into the shared slice, not cloned.
@@ -573,7 +595,7 @@ pub(crate) fn collect_applicable_off_zone_keyword_effects(
                         state,
                         SharedGather::Reusable(std::rc::Rc::clone(&shared)),
                     );
-                    applicable_from_shared_gather(state, obj, &shared)
+                    KeywordGather::Shared(shared)
                 }
             }
         }
@@ -583,7 +605,7 @@ pub(crate) fn collect_applicable_off_zone_keyword_effects(
                 counts.matched += 1;
                 counts.hits += 1;
             });
-            applicable_from_shared_gather(state, obj, &shared)
+            KeywordGather::Shared(shared)
         }
     }
 }
@@ -716,9 +738,9 @@ pub(crate) fn shared_effects_can_grant_off_zone_keyword_kind(
 ) -> bool {
     let (effects, _) =
         collect_shared_active_continuous_effects_matching(state, supports_off_zone_keyword_query);
-    effects
-        .iter()
-        .any(|effect| effect_can_add_off_zone_keyword_kind(state, effect, kind))
+    effects.iter().any(|effect| {
+        effect_can_add_off_zone_keyword(state, effect, &|keyword: &Keyword| keyword.kind() == kind)
+    })
 }
 
 /// CR 613.1f + CR 113.6b: Could `object_id`'s OWN base statics add a keyword of
@@ -742,6 +764,15 @@ pub(crate) fn base_statics_can_grant_off_zone_keyword_kind(
     object_id: ObjectId,
     kind: crate::types::keywords::KeywordKind,
 ) -> bool {
+    base_statics_can_grant_off_zone_keyword(state, object_id, |keyword| keyword.kind() == kind)
+}
+
+/// [`base_statics_can_grant_off_zone_keyword_kind`] for any keyword `adds` accepts.
+fn base_statics_can_grant_off_zone_keyword(
+    state: &GameState,
+    object_id: ObjectId,
+    adds: impl Fn(&Keyword) -> bool,
+) -> bool {
     let Some(obj) = state.objects.get(&object_id) else {
         return false;
     };
@@ -750,7 +781,90 @@ pub(crate) fn base_statics_can_grant_off_zone_keyword_kind(
     }
     active_continuous_effects_from_base_static_source(state, obj, supports_off_zone_keyword_query)
         .iter()
-        .any(|effect| effect_can_add_off_zone_keyword_kind(state, effect, kind))
+        .any(|effect| effect_can_add_off_zone_keyword(state, effect, &adds))
+}
+
+/// CR 113.6b: whether [`KeywordTriggerInstaller`] gives a granted `keyword` a
+/// trigger that functions outside the battlefield: Suspend's in exile (CR
+/// 702.62a), Recover's in a graveyard (CR 702.59a), Gravestorm's on the stack
+/// (CR 702.69a). Keywords whose triggers are built elsewhere, such as Storm,
+/// Cascade and Madness, answer `false`.
+fn has_off_zone_trigger(keyword: &Keyword) -> bool {
+    KeywordTriggerInstaller::triggers_for(keyword)
+        .iter()
+        .flat_map(|trigger| &trigger.trigger_zones)
+        .any(|zone| *zone != Zone::Battlefield)
+}
+
+/// Whether `modification` could add a keyword that [`has_off_zone_trigger`]
+/// accepts. Removals add none. Anything else that
+/// [`supports_off_zone_keyword_query`] accepts counts as yes.
+fn could_add_off_zone_trigger_keyword(modification: &ContinuousModification) -> bool {
+    match modification {
+        ContinuousModification::AddKeyword { keyword } => has_off_zone_trigger(keyword),
+        ContinuousModification::RemoveKeyword { .. }
+        | ContinuousModification::RemoveChosenKeyword
+        | ContinuousModification::RemoveAllAbilities => false,
+        _ => supports_off_zone_keyword_query(modification),
+    }
+}
+
+/// CR 613.1f + CR 611.3b: could an effect add to `object_id`, outside the
+/// battlefield, a keyword that [`has_off_zone_trigger`] accepts?
+///
+/// `false` is exact: [`collect_applicable_off_zone_keyword_effects`] draws only
+/// on the shared gather and the card's own base statics, and an effect that adds
+/// no such keyword cannot create one. Ask inside [`with_off_zone_keyword_scope`],
+/// which answers the shared half once; outside a scope every call gathers again.
+pub(crate) fn can_be_granted_off_zone_trigger_keyword(
+    state: &GameState,
+    object_id: ObjectId,
+) -> bool {
+    scoped_effects_can_grant_trigger_keyword(state)
+        || base_statics_can_grant_off_zone_keyword(state, object_id, has_off_zone_trigger)
+}
+
+/// The shared half of [`can_be_granted_off_zone_trigger_keyword`], kept in the
+/// open scope's frame once asked.
+fn scoped_effects_can_grant_trigger_keyword(state: &GameState) -> bool {
+    let known = with_off_zone_keyword_frames(|frames| {
+        frames
+            .iter()
+            .find(|frame| std::ptr::eq(frame.state, state))
+            .and_then(|frame| frame.grants_trigger_keyword)
+    });
+    if let Some(known) = known {
+        return known;
+    }
+    let any_adds = |effects: &[ActiveContinuousEffect]| {
+        effects
+            .iter()
+            .any(|effect| effect_can_add_off_zone_keyword(state, effect, &has_off_zone_trigger))
+    };
+    let grants = match gather_shared_keyword_effects(state) {
+        KeywordGather::Shared(effects) => any_adds(&effects),
+        // Another card's gather may differ from this one, but perhaps only in
+        // unrelated effects. Gather just those that could add such a keyword: if
+        // that evaluates no filter or condition, it is the same for every card.
+        KeywordGather::Owned(_) => {
+            let sources = scoped_off_zone_static_sources(state);
+            let (effects, dependence) = collect_shared_active_continuous_effects_matching_from(
+                state,
+                could_add_off_zone_trigger_keyword,
+                OffZoneStaticSources::Known(&sources),
+            );
+            dependence == GatherDependence::ContextDependent || any_adds(&effects)
+        }
+    };
+    with_off_zone_keyword_frames(|frames| {
+        if let Some(frame) = frames
+            .iter_mut()
+            .find(|frame| std::ptr::eq(frame.state, state))
+        {
+            frame.grants_trigger_keyword = Some(grants);
+        }
+    });
+    grants
 }
 
 /// CR 109.5 + CR 400.3: "your" cards in hand/library/graveyard are scoped by owner,
@@ -794,7 +908,8 @@ fn supports_off_zone_keyword_query(modification: &ContinuousModification) -> boo
 }
 
 /// The Layer-6 ADD subset of [`supports_off_zone_keyword_query`]: does this
-/// already-collected effect ADD a keyword of `kind` to whatever it applies to?
+/// already-collected effect ADD a keyword `adds` accepts to whatever it applies
+/// to?
 ///
 /// Reuses verbatim the same two conjuncts
 /// [`collect_applicable_off_zone_keyword_effects`] applies —
@@ -803,20 +918,20 @@ fn supports_off_zone_keyword_query(modification: &ContinuousModification) -> boo
 /// admits. The collector's other two conjuncts (the recipient filter and the
 /// per-effect condition) are the recipient-dependent half and are deliberately
 /// omitted; see [`shared_effects_can_grant_off_zone_keyword_kind`].
-fn effect_can_add_off_zone_keyword_kind(
+fn effect_can_add_off_zone_keyword(
     state: &GameState,
     effect: &ActiveContinuousEffect,
-    kind: crate::types::keywords::KeywordKind,
+    adds: &impl Fn(&Keyword) -> bool,
 ) -> bool {
     effect.layer == Layer::Ability
         && supports_off_zone_keyword_query(&effect.modification)
-        && modification_can_add_keyword_kind(state, effect, kind)
+        && modification_can_add_keyword(state, effect, adds)
 }
 
 /// Which of the seven arms [`supports_off_zone_keyword_query`] admits can
-/// actually produce a `Keyword` of `kind`? Mirrors [`apply_keyword_modification`]
-/// arm for arm, which is why the two sit in the same module: a new arm added to
-/// one is read next to the other.
+/// actually produce a `Keyword` that `adds` accepts? Mirrors
+/// [`apply_keyword_modification`] arm for arm, which is why the two sit in the
+/// same module: a new arm added to one is read next to the other.
 ///
 /// The four ADD arms report the kind they would produce. The `with_value(0)` /
 /// `with_cost(ManaCost::generic(0))` placeholders are deliberate: the concrete
@@ -826,7 +941,10 @@ fn effect_can_add_off_zone_keyword_kind(
 /// the real constructors rather than writing a `kind -> KeywordKind` mapping
 /// table here is what makes this drift-proof — a new variant on either enum
 /// updates this predicate automatically, where a hand mapping would silently
-/// miss it.
+/// miss it. `adds` must therefore not depend on the payload in those two arms.
+/// A kind test does not, and neither does [`has_off_zone_trigger`]: the installer
+/// gives no keyword those arms build a trigger functioning outside the
+/// battlefield (Madness's is built for printed cards only).
 ///
 /// The three removal arms return `false` because a removal can only SHRINK the
 /// contribution list `effective_off_zone_keyword_contributions` seeds from
@@ -837,26 +955,21 @@ fn effect_can_add_off_zone_keyword_kind(
 /// comparison against `printed_dredge_value` matches). `printed_dredge_value`
 /// assumes a single printed instance of the kind, as every real card has.
 /// Skipping the resolve on `false` is therefore exact, not merely conservative.
-fn modification_can_add_keyword_kind(
+fn modification_can_add_keyword(
     state: &GameState,
     effect: &ActiveContinuousEffect,
-    kind: crate::types::keywords::KeywordKind,
+    adds: &impl Fn(&Keyword) -> bool,
 ) -> bool {
     match &effect.modification {
         // `apply_keyword_modification` upserts this keyword verbatim.
-        ContinuousModification::AddKeyword { keyword } => keyword.kind() == kind,
+        ContinuousModification::AddKeyword { keyword } => adds(keyword),
         // `apply_keyword_modification` builds `kind.with_value(resolved)`.
-        ContinuousModification::AddDynamicKeyword { kind: dynamic, .. } => {
-            dynamic.with_value(0).kind() == kind
-        }
+        ContinuousModification::AddDynamicKeyword { kind, .. } => adds(&kind.with_value(0)),
         // `apply_keyword_modification` builds `kind.with_cost(derived)`. Its
         // per-recipient "recipient already has one ⇒ no-op" dedup can only make
         // the real result NARROWER than this predicate, never wider.
-        ContinuousModification::AddKeywordWithDerivedCost { kind: bearing, .. } => {
-            bearing
-                .with_cost(crate::types::mana::ManaCost::generic(0))
-                .kind()
-                == kind
+        ContinuousModification::AddKeywordWithDerivedCost { kind, .. } => {
+            adds(&kind.with_cost(crate::types::mana::ManaCost::generic(0)))
         }
         // CR 608.2d: the keyword identity lives on the granting SOURCE's
         // `chosen_attributes`, never on the modification or on the recipient,
@@ -866,7 +979,7 @@ fn modification_can_add_keyword_kind(
         ContinuousModification::AddChosenKeyword => state
             .objects
             .get(&effect.source_id)
-            .is_some_and(|src| src.chosen_keywords().iter().any(|kw| kw.kind() == kind)),
+            .is_some_and(|src| src.chosen_keywords().into_iter().any(adds)),
         // Removal-only arms: `retain` by the shared removal relation, `retain`
         // by the source's exact chosen keyword, and `keywords.clear()`. None can
         // create a keyword — see the exactness argument on this function's doc.
@@ -874,7 +987,7 @@ fn modification_can_add_keyword_kind(
         | ContinuousModification::RemoveChosenKeyword
         | ContinuousModification::RemoveAllAbilities => false,
         // Non-keyword arms: rejected by `supports_off_zone_keyword_query`, so
-        // unreachable under that conjunct in `effect_can_add_off_zone_keyword_kind`.
+        // unreachable under that conjunct in `effect_can_add_off_zone_keyword`.
         // Listed exhaustively (no wildcard) so a new `ContinuousModification`
         // variant is a compile error here and must be classified explicitly —
         // otherwise a new keyword-ADDING arm would silently answer `false` and
@@ -892,6 +1005,10 @@ fn modification_can_add_keyword_kind(
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
+        // CR 613.1f: removes one printed ACTIVATED ability from `obj.abilities`;
+        // it never writes `keywords`, so it is not a keyword-query arm and is
+        // correctly rejected by `supports_off_zone_keyword_query` above.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -1385,7 +1502,7 @@ mod tests {
         );
     }
 
-    /// Matrix row 2 (F1): `modification_can_add_keyword_kind` is exhaustive over
+    /// Matrix row 2 (F1): `modification_can_add_keyword` is exhaustive over
     /// the seven arms `supports_off_zone_keyword_query` admits. Every ADD arm is
     /// reported for the kind it actually produces and refused for a kind it does
     /// not; every REMOVE arm is refused on a board where the keyword it acts on
@@ -2879,6 +2996,106 @@ mod tests {
             (0, 0, 3),
             "{counts:?}"
         );
+    }
+
+    /// An unrelated keyword transient makes the scope's gather context-dependent
+    /// but leaves the answer `false` for every card. With it live, any shared
+    /// effect that adds a keyword with an off-zone trigger, even to one card, makes
+    /// the answer `true` for every card.
+    #[test]
+    fn only_an_effect_adding_a_trigger_keyword_answers_true() {
+        use crate::types::ability::ChosenAttribute;
+
+        let suspend = Keyword::Suspend {
+            count: crate::types::keywords::SuspendCount::Fixed(1),
+            cost: ManaCost::generic(1),
+        };
+        let recover = Keyword::Recover(ManaCost::generic(1));
+        for keyword in [suspend.clone(), recover.clone(), Keyword::Gravestorm] {
+            assert!(has_off_zone_trigger(&keyword), "{keyword:?}");
+        }
+        let dynamic = [
+            DynamicKeywordKind::Annihilator,
+            DynamicKeywordKind::Modular,
+            DynamicKeywordKind::Mobilize,
+        ]
+        .map(|kind| kind.with_value(1));
+        let derived_cost = [
+            CostBearingKeywordKind::Foretell,
+            CostBearingKeywordKind::Madness,
+            CostBearingKeywordKind::Disturb,
+            CostBearingKeywordKind::Mayhem,
+            CostBearingKeywordKind::Dash,
+            CostBearingKeywordKind::Unearth,
+        ]
+        .map(|kind| kind.with_cost(ManaCost::generic(1)));
+        let others = [Keyword::Flying, Keyword::Undying];
+        for keyword in others.into_iter().chain(dynamic).chain(derived_cost) {
+            assert!(!has_off_zone_trigger(&keyword), "{keyword:?}");
+        }
+
+        let (mut state, source, cards) = sharing_board();
+        let scoped_answers = |state: &GameState| {
+            reset_off_zone_keyword_scope_counts();
+            let answers = with_off_zone_keyword_scope(state, || {
+                cards.map(|card| can_be_granted_off_zone_trigger_keyword(state, card))
+            });
+            (answers, off_zone_keyword_scope_counts().context_fall_opens)
+        };
+        assert_eq!(scoped_answers(&state), ([false; 3], 0));
+
+        let add_transient = |state: &mut GameState, keyword: Keyword| {
+            state.add_transient_continuous_effect(
+                source,
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificObject { id: cards[2] },
+                vec![ContinuousModification::AddKeyword { keyword }],
+                None,
+            );
+        };
+        add_transient(&mut state, Keyword::Dredge(7));
+        assert_eq!(scoped_answers(&state), ([false; 3], 1));
+
+        let mut transient = state.clone();
+        add_transient(&mut transient, suspend.clone());
+        assert_eq!(scoped_answers(&transient), ([true; 3], 1));
+
+        let one_card = TargetFilter::SpecificObject { id: cards[2] };
+        let recover_static = keyword_static(one_card.clone(), recover);
+        let mut printed = state.clone();
+        push_static(&mut printed, source, recover_static.clone());
+        assert_eq!(scoped_answers(&printed), ([true; 3], 1));
+
+        let mut granted = state.clone();
+        let host = TargetFilter::SpecificObject { id: source };
+        push_static(
+            &mut granted,
+            source,
+            StaticDefinition::continuous()
+                .affected(host)
+                .modifications(vec![ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(recover_static),
+                }]),
+        );
+        assert_eq!(scoped_answers(&granted), ([true; 3], 1));
+
+        // CR 608.2d: the source's choice decides what `AddChosenKeyword` adds.
+        for (keyword, answer) in [(Keyword::Dredge(7), false), (suspend, true)] {
+            let mut chosen = state.clone();
+            push_static(
+                &mut chosen,
+                source,
+                StaticDefinition::continuous()
+                    .affected(one_card.clone())
+                    .modifications(vec![ContinuousModification::AddChosenKeyword]),
+            );
+            let granter = chosen.objects.get_mut(&source).unwrap();
+            granter
+                .chosen_attributes
+                .push(ChosenAttribute::Keyword(keyword));
+            assert_eq!(scoped_answers(&chosen), ([answer; 3], 1));
+        }
     }
 
     /// A keyword-inner granted static makes scoped queries fall open, with unscoped results.

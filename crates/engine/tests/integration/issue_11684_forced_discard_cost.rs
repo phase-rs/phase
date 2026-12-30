@@ -14,14 +14,8 @@
 //! Every forced route is the prompt's own answer handler fed the only card, so
 //! the discard events are the ones the prompted route emits.
 //!
-//! CR 601.2g + CR 107.1c: a spell's additional cost is paid before the spell's
-//! mana abilities, so a forced discard there stays a prompt while the payer
-//! controls an activatable reveal-then-mana ability (Metalworker), which could
-//! still reveal the card for mana. Mana abilities that spend a hand card (Skirge
-//! Familiar) or read none (Ashnod's Altar) leave it forced: spending the lone
-//! card would leave the discard unpayable, and moving it changes nothing the
-//! others observe. Answering the prompt on a reader board is a known gap, since
-//! the engine pays a chosen discard before the mana-ability window.
+//! CR 601.2g + CR 601.2h: Metalworker can reveal the card during the
+//! mana window. A forced discard is paid only after that window closes.
 //!
 //! Cards (verbatim Oracle text): Lion's Eye Diamond, Skirge Familiar, Rummaging
 //! Goblin, Kris Mage, Lotleth Troll, Glint-Horn Buccaneer, Thrill of
@@ -843,33 +837,54 @@ fn offered_cast(runner: &GameRunner, spell: ObjectId) -> bool {
     )
 }
 
-/// CR 601.2g + CR 107.1c: Metalworker can reveal the Ornithopter held for
-/// Unexpected Windfall's discard before the discard is paid, so the forced
-/// selection stays a prompt and the cast is offered, as before #11684. Answering
-/// the prompt is not asserted: the engine pays a chosen discard before the
-/// mana-ability window (a known ordering gap).
+/// CR 601.2g + CR 601.2h: reveal the only card, then discard it once.
 #[test]
-fn a_reveal_then_mana_ability_keeps_a_spell_discard_a_prompt() {
+fn metalworker_funds_windfall_before_the_forced_discard() {
     let mut scenario = main_phase();
     scenario.with_library_top(P0, &["Draw A", "Draw B"]);
     let windfall = add_windfall(&mut scenario);
-    add_mountains(&mut scenario, 2);
-    add_metalworker(&mut scenario);
+    let mountains = [
+        scenario.add_basic_land(P0, ManaColor::Red),
+        scenario.add_basic_land(P0, ManaColor::Red),
+    ];
+    let worker = add_metalworker(&mut scenario);
     let ornithopter = add_ornithopter_to_hand(&mut scenario);
     let mut runner = scenario.build();
 
     assert!(offered_cast(&runner, windfall));
     cast(&mut runner, windfall);
-    assert_eq!(discard_prompt(&runner), (1, 0, vec![ornithopter]));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    for land in mountains {
+        activate(&mut runner, land);
+    }
+    activate(&mut runner, worker);
+    select(&mut runner, vec![ornithopter]);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 4);
     assert_eq!(zone(&runner, ornithopter), Zone::Hand);
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("pay mana, then discard");
+    assert_eq!(
+        discard_events(&result, ornithopter)
+            .iter()
+            .filter(|e| matches!(e, GameEvent::Discarded { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    assert_no_prompt(&runner);
+    assert_eq!(runner.state().stack.back().unwrap().id, windfall);
+    assert_eq!(zone(&runner, ornithopter), Zone::Graveyard);
+    assert_eq!(zone(&runner, windfall), Zone::Stack);
 }
 
-/// CR 400.2 + CR 402.3: whether the prompt appears depends on the payer's
-/// battlefield, never on the hidden card. Metalworker can't reveal the Island,
-/// yet the discard still prompts, and answering it completes the cast from the
-/// Mountains.
+/// CR 400.2 + CR 402.3 + CR 601.2h: an unused Metalworker cannot
+/// reopen the mana window, regardless of the lone card's identity.
 #[test]
-fn the_reveal_gate_reads_the_battlefield_not_the_hidden_card() {
+fn unused_metalworker_does_not_prompt_at_payment() {
     let mut scenario = main_phase();
     scenario.with_library_top(P0, &["Draw A", "Draw B"]);
     let windfall = add_windfall(&mut scenario);
@@ -879,8 +894,7 @@ fn the_reveal_gate_reads_the_battlefield_not_the_hidden_card() {
     let mut runner = scenario.build();
 
     cast(&mut runner, windfall);
-    assert_eq!(discard_prompt(&runner), (1, 0, vec![island]));
-    select(&mut runner, vec![island]);
+    assert_no_prompt(&runner);
     assert_eq!(
         runner.state().stack.back().map(|entry| entry.id),
         Some(windfall)
@@ -937,8 +951,7 @@ fn a_sacrifice_mana_ability_leaves_a_spell_discard_forced() {
     assert_eq!(zone(&runner, card), Zone::Graveyard);
 }
 
-/// CR 602.2b: Rummaging Goblin's discard is an activation cost leg, whose offer
-/// the reveal gate doesn't move, so it stays forced beside Metalworker.
+/// CR 602.2b: Rummaging Goblin's discard stays forced beside Metalworker.
 #[test]
 fn a_reveal_then_mana_ability_leaves_an_activation_discard_forced() {
     let mut scenario = main_phase();

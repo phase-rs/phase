@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
 import { MobilePhaseChip } from "../MobilePhaseChip.tsx";
 
 describe("MobilePhaseChip", () => {
@@ -61,6 +62,26 @@ describe("MobilePhaseChip", () => {
     const chip = screen.getByRole("button", { name: /Current phase: Main 1\./ });
     expect(chip).toHaveTextContent("Main 1");
     expect(chip).not.toHaveTextContent("Main Phase 1");
+  });
+
+  // The sheet is no engine prompt, so an answer under way elsewhere leaves it
+  // its Escape.
+  it("closes its sheet on Escape while an answer is in flight", () => {
+    const waitingFor = buildPriorityWaitingFor();
+    useGameStore.setState({ waitingFor });
+    render(<MobilePhaseChip />);
+    fireEvent.click(screen.getByRole("button", { name: /Current phase/ }));
+    act(() => useUiStore.setState({ answeredPrompt: waitingFor }));
+
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      expect(screen.queryByRole("button", { name: /Cleanup step/ })).toBeNull();
+    } finally {
+      cleanup();
+      useGameStore.setState({ waitingFor: null });
+      useUiStore.setState({ answeredPrompt: null });
+    }
   });
 
   it("opens a sheet listing every turn step, including ones absent from the desktop strips", () => {

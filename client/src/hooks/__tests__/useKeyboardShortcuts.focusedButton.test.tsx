@@ -12,6 +12,10 @@ import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildGameState } from "../../test/factories/gameStateFactory";
+import { forgetPassPresses } from "../../game/passPressState";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../game/dispatch", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -1087,6 +1091,8 @@ describe("after a pointer click focus stays on the button but Enter and Space st
     expect(keydownOn(button, " ")).toBe(false);
     expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
 
+    // Later than a double press would be.
+    forgetPassPresses();
     vi.mocked(dispatchAction).mockClear();
     expect(keydownOn(button, " ")).toBe(false);
     expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });

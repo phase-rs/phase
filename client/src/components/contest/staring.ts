@@ -25,7 +25,7 @@ export type StarePose = "Preparing" | "Staring" | StareFinale;
 export function localContestSeats(
   seats: readonly PlayerId[],
   gameMode: GameMode | null,
-  me: PlayerId,
+  me: PlayerId | undefined,
   aiSeatIds: readonly PlayerId[],
 ): PlayerId[] {
   if (gameMode === "local") return seats.filter((seat) => !aiSeatIds.includes(seat));

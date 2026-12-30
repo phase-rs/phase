@@ -833,7 +833,7 @@ fn kannushi_pledge_raw_oracle_and_nonbattlefield_colors() {
     assert_eq!(colors(&runner, kannushi), vec![ManaColor::White]);
 }
 
-// CR 702.160a + CR 718.3b + CR 105.2 + CR 611.3a: a genuinely prototyped entrant
+// CR 702.160a + CR 719.3b + CR 105.2 + CR 611.3a: a genuinely prototyped entrant
 // contributes its alternative color to an already-settled live protection set.
 // No test-side layer flush, dirty marking, keyword seeding, or form assignment.
 #[test]

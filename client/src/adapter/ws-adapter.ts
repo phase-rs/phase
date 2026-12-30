@@ -1,5 +1,6 @@
 import type { DeckListData } from "../multiplayer/seatTypes";
 import { PROTOCOL_VERSION, LOBBY_PROTOCOL_VERSION, MIN_SUPPORTED_LOBBY_PROTOCOL as MIN_SUPPORTED_SERVER_LOBBY_PROTOCOL } from "../generated/protocol-versions";
+import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { initializeLanCapabilities, isLanEndpoint } from "../services/lan";
 import { observeSocketDiagnostics, type SocketDiagnosticObserver } from "../services/socketDiagnostics";
 import { completeSocketDiagnostics, DIAGNOSTIC_HISTORY_LIMIT, type SocketReconnectOutcome } from "../services/troubleshooting";
@@ -140,6 +141,29 @@ function terminalReplyDelivery(data: unknown): FullTerminalDelivery | null {
     throw new Error("Malformed terminal delivery");
   }
   return delivery;
+}
+
+/**
+ * The awaited-seat list a follow-up frame carries, total over JSON input:
+ * `null` when any entry is malformed, so a bad list never replaces the last one.
+ */
+function awaitedSeats(value: unknown): { playerId: PlayerId; graceSeconds: number }[] | null {
+  if (!Array.isArray(value)) return null;
+  const seats: { playerId: PlayerId; graceSeconds: number }[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) return null;
+    const player = "player" in entry ? entry.player : undefined;
+    const grace = "grace_seconds" in entry ? entry.grace_seconds : undefined;
+    if (
+      typeof player !== "number" || !Number.isInteger(player)
+      || player < 0 || player >= SPECTATOR_PLAYER_ID
+    ) return null;
+    // The server sends a u32, and one deadline per seat.
+    if (typeof grace !== "number" || !Number.isInteger(grace) || grace < 0 || grace > 0xffff_ffff) return null;
+    if (seats.some((seat) => seat.playerId === player)) return null;
+    seats.push({ playerId: player, graceSeconds: grace });
+  }
+  return seats;
 }
 
 export async function bootstrapFullTerminalDelivery(
@@ -366,7 +390,7 @@ export class NativeEngineVersionMismatchError extends Error {
  *      ServerMessage::ContestProgress — see PROTOCOL_VERSION's own `/// 147` entry
  *      in crates/lobby-broker/src/protocol.rs. A v146 peer cannot parse them.
  *      Wire 129 moves with it.
- * 146 — ConfirmedPeriod gains counted_by (CR 732.2a: a loop offer counted by
+ * 146 — ConfirmedPeriod gains counted_by (CR 733.2a: a loop offer counted by
  *      replaying its period, with the seats that left in each repetition, a
  *      per_cycle scope stating one repetition, and an optional win_kind with
  *      the count it is decided at) and performance, carried in
@@ -486,11 +510,11 @@ export class NativeEngineVersionMismatchError extends Error {
  *      GameState.resolved_rules_journal; a v123 peer rejects the state. Wire
  *      106 moves with it; no lobby frame names it.
  * 123 — FilterProp PrepareSpell ("a prepared spell" cast-trigger qualifier,
- *      CR 722.3d), scope on Effect BecomePrepared / BecomeUnprepared (mass
- *      "each creature you control becomes prepared", CR 722.3a + CR 115.10a),
+ *      CR 723.3d), scope on Effect BecomePrepared / BecomeUnprepared (mass
+ *      "each creature you control becomes prepared", CR 723.3a + CR 115.10a),
  *      prepared_copy_source on SpellCastRecord, and prepare_face on
  *      CopiableValues and GameObject.copied_prepare_face (a copy of a
- *      preparation creature keeps its prepare spell, CR 722.2b). A v122 peer
+ *      preparation creature keeps its prepare spell, CR 723.2b). A v122 peer
  *      cannot parse the new FilterProp tag and would read a mass scope as a
  *      single-target prepare; the exact-match handshake refuses the pairing.
  *      P2P moves in lockstep (wire 105); lobby messages are unchanged.
@@ -811,7 +835,7 @@ export class NativeEngineVersionMismatchError extends Error {
  *      messages are unchanged.
  * 60 — DerivedViews.back_face_spell_costs publishes, for each card the viewer
  *      may cast whose player chooses a spell face at cast time (a split card
- *      such as a Room, a spell//spell MDFC — CR 709.3 + CR 712.11b), the live
+ *      such as a Room, a spell//spell MDFC — CR 709.3 + CR 712.8b), the live
  *      cost of the OTHER face; spell_costs reports the live face only. The
  *      cost badge renders both faces from this map. Serde-additive, but the
  *      client renders the map directly, so an older server would silently
@@ -1628,8 +1652,9 @@ export type WsAdapterEvent =
   | { type: "passwordRequired"; gameCode: string }
   | { type: "waitingForOpponent" }
   | { type: "opponentJoined"; opponentName?: string }
-  | { type: "opponentDisconnected"; graceSeconds: number }
+  | { type: "opponentDisconnected" }
   | { type: "opponentReconnected" }
+  | { type: "awaitedSeats"; seats: { playerId: PlayerId; graceSeconds: number }[] }
   | { type: "playerDisconnected"; playerId: PlayerId; graceSeconds: number }
   | { type: "playerReconnected"; playerId: PlayerId }
   | { type: "gamePaused"; disconnectedPlayer: PlayerId; timeoutSeconds: number }
@@ -5060,13 +5085,19 @@ export class WebSocketAdapter implements EngineAdapter {
         break;
       }
 
-      case "OpponentDisconnected": {
-        const data = msg.data as { grace_seconds: number; full_key?: FullSessionKey };
+      case "AwaitedSeats": {
+        const data = (msg.data ?? {}) as { full_key?: FullSessionKey; seats?: unknown };
         if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
-        this.emit({
-          type: "opponentDisconnected",
-          graceSeconds: data.grace_seconds,
-        });
+        const seats = awaitedSeats(data.seats);
+        if (seats === null) break;
+        this.emit({ type: "awaitedSeats", seats });
+        break;
+      }
+
+      case "OpponentDisconnected": {
+        const data = (msg.data ?? {}) as { full_key?: FullSessionKey };
+        if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
+        this.emit({ type: "opponentDisconnected" });
         break;
       }
 

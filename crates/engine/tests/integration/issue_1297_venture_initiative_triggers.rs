@@ -5,7 +5,7 @@
 //!   - CR 309.4c: room abilities trigger on dungeon room entry.
 //!   - CR 603.2: triggered abilities trigger when their event occurs.
 //!   - CR 701.49: venture into the dungeon moves the venture marker.
-//!   - CR 726.2 / CR 726.3: taking and holding the initiative.
+//!   - CR 727.2 / CR 727.3: taking and holding the initiative.
 
 use engine::game::combat::AttackTarget;
 use engine::game::dungeon::DungeonId;
@@ -45,7 +45,7 @@ fn zombie_giant_tokens(state: &engine::types::game_state::GameState) -> usize {
 }
 
 /// Acererak-class venture trigger: taking the initiative auto-ventures into
-/// Undercity (CR 726.2), emitting `RoomEntered`, which must fire the venture
+/// Undercity (CR 727.2), emitting `RoomEntered`, which must fire the venture
 /// trigger and create the Zombie Giant token.
 #[test]
 fn venture_into_dungeon_trigger_resolves_after_initiative_venture() {
@@ -147,7 +147,7 @@ fn public_log_initiative_retaking_it_gets_a_second_take_and_a_distinct_room() {
         }
         assert_eq!(runner.state().initiative, Some(P0));
 
-        // CR 726.2 + CR 726.5: even the current holder ventures when taking the initiative.
+        // CR 727.2 + CR 727.5: even the current holder ventures when taking the initiative.
         if index == 0 {
             assert_eq!(runner.state().dungeon_progress[&P0].current_room, 0);
         } else {
@@ -307,6 +307,9 @@ fn initiative_attack_trigger_skips_without_initiative() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P1)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -344,6 +347,9 @@ fn initiative_attack_trigger_draws_with_initiative() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P1)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -367,7 +373,7 @@ fn initiative_attack_trigger_draws_with_initiative() {
 }
 
 /// Discord report: attacking the initiative holder with multiple creatures
-/// produced one venture trigger per creature. CR 726.2 batches the steal as
+/// produced one venture trigger per creature. CR 727.2 batches the steal as
 /// "whenever ONE OR MORE creatures a player controls deal combat damage" —
 /// one trigger per damaging player per damage step, hence one venture.
 #[test]
@@ -417,6 +423,9 @@ fn steal_with_attackers(count: usize) -> (usize, Option<u8>) {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: attackers.clone(),
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P1)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

@@ -10,6 +10,16 @@ pub struct DisconnectInfo {
     pub grace_period: Duration,
     /// Whether the transition a lapse triggers has already run for it.
     pub settlement: LapseSettlement,
+    pub origin: AbsenceOrigin,
+}
+
+/// How a seat came to be timed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbsenceOrigin {
+    /// The player was at the table and left: the others are told they wait.
+    Left,
+    /// Timed since the game was created or restored, without having attached.
+    NeverAttached,
 }
 
 /// Whether a lapsed record still owes its transition.
@@ -34,6 +44,14 @@ impl SeatAbsence {
     pub fn full_expiry_is_due(self, now: Instant) -> bool {
         now >= self.lapses_at + FULL_EXPIRY_MARGIN
     }
+}
+
+/// The whole seconds a countdown of `remaining` shows, rounded up.
+pub fn grace_seconds_left(remaining: Duration) -> u32 {
+    remaining
+        .as_secs()
+        .saturating_add(u64::from(remaining.subsec_nanos() != 0))
+        .min(u64::from(u32::MAX)) as u32
 }
 
 pub struct ReconnectManager {
@@ -67,15 +85,45 @@ impl ReconnectManager {
         grace: Duration,
         disconnected_at: Instant,
     ) {
+        self.record(
+            game_code,
+            player,
+            grace,
+            disconnected_at,
+            AbsenceOrigin::Left,
+        );
+    }
+
+    /// Time a seat that has not attached to its game yet. It lapses like any
+    /// other, but the table is not told to wait for it.
+    pub fn record_unattached(
+        &mut self,
+        game_code: &str,
+        player: PlayerId,
+        grace: Duration,
+        at: Instant,
+    ) {
+        self.record(game_code, player, grace, at, AbsenceOrigin::NeverAttached);
+    }
+
+    fn record(
+        &mut self,
+        game_code: &str,
+        player: PlayerId,
+        grace: Duration,
+        at: Instant,
+        origin: AbsenceOrigin,
+    ) {
         let key = format!("{}:{}", game_code, player.0);
         self.disconnected.insert(
             key,
             DisconnectInfo {
                 player_id: player,
-                disconnect_time: disconnected_at,
+                disconnect_time: at,
                 game_code: game_code.to_string(),
                 grace_period: grace,
                 settlement: LapseSettlement::Owed,
+                origin,
             },
         );
     }
@@ -210,12 +258,15 @@ impl ReconnectManager {
     }
 
     /// Have a settled record owe its transition again; its deadline stands.
+    /// The table waits for the seat from now on, also when it has not attached
+    /// since a restart.
     pub fn reopen(&mut self, game_code: &str, player: PlayerId) {
         if let Some(info) = self
             .disconnected
             .get_mut(&format!("{}:{}", game_code, player.0))
         {
             info.settlement = LapseSettlement::Owed;
+            info.origin = AbsenceOrigin::Left;
         }
     }
 
@@ -244,6 +295,17 @@ impl ReconnectManager {
             left_at: info.disconnect_time,
             lapses_at: info.disconnect_time + info.grace_period,
         })
+    }
+
+    /// The reconnect deadline of a seat that left. Keep reporting it after
+    /// grace runs out so the table can show zero until the absence is resolved.
+    pub fn awaited_until(&self, game_code: &str, player: PlayerId) -> Option<Instant> {
+        let key = format!("{}:{}", game_code, player.0);
+        let info = self.disconnected.get(&key)?;
+        if info.origin == AbsenceOrigin::NeverAttached {
+            return None;
+        }
+        Some(info.disconnect_time + info.grace_period)
     }
 
     pub fn is_disconnected(&self, game_code: &str, player: PlayerId) -> bool {
@@ -390,6 +452,29 @@ mod tests {
         assert!(manager
             .expired_players(just_after_the_first)
             .contains(&("GAME01".to_string(), PlayerId(1))));
+    }
+
+    #[test]
+    fn a_seat_that_never_attached_lapses_but_is_not_awaited() {
+        let grace = Duration::from_secs(120);
+        let at = Instant::now();
+        let mut manager = ReconnectManager::new(grace);
+        manager.record_unattached("GAME01", PlayerId(2), grace, at);
+        assert_eq!(manager.awaited_until("GAME01", PlayerId(2)), None);
+
+        manager.reseat_game("GAME01", |seat| Some(PlayerId(seat.0 - 1)));
+        assert_eq!(manager.awaited_until("GAME01", PlayerId(1)), None);
+        assert_eq!(
+            manager.expired_players(at + grace + Duration::from_nanos(1)),
+            [("GAME01".to_string(), PlayerId(1))]
+        );
+
+        manager.reopen("GAME01", PlayerId(1));
+        assert_eq!(
+            manager.awaited_until("GAME01", PlayerId(1)),
+            Some(at + grace),
+            "a seat a takeback brought back is awaited"
+        );
     }
 
     #[test]

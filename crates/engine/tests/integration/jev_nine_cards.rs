@@ -74,7 +74,7 @@ fn settle(runner: &mut GameRunner, mut answer: impl FnMut(&WaitingFor) -> Option
     panic!("resolution did not settle");
 }
 
-/// CR 601.2f + CR 108.3 + CR 715.2a: owned instants, sorceries, and Adventure
+/// CR 601.2f + CR 108.3 + CR 716.2a: owned instants, sorceries, and Adventure
 /// cards in exile AND in the graveyard each reduce Sailors' Bane by {1}; an
 /// opponent's card and a non-qualifying card do not.
 #[test]
@@ -274,7 +274,7 @@ fn game_preserve_puts_all_revealed_creatures_onto_the_battlefield_under_owners()
     assert_eq!(state.objects[&theirs].controller, P1);
 }
 
-/// CR 701.20b + CR 730.3a: a merged pile put on top of its owner's library
+/// CR 701.20b + CR 731.3a: a merged pile put on top of its owner's library
 /// (Time Ebb) splits into its components, and the owner arranges them in any
 /// order; here the owner puts Gemrazer on top, so it is the revealed card.
 /// Revealing does not move the card (CR 701.20b), so the revealed
@@ -312,7 +312,7 @@ fn game_preserve_reveals_a_merged_piles_top_component_from_the_library() {
     let mut runner = scenario.build();
 
     // Gemrazer goes on TOP, so it is the pile's topmost card (CR 702.140c/e).
-    // Its library position is chosen separately below (CR 730.3a).
+    // Its library position is chosen separately below (CR 731.3a).
     runner
         .cast(gemrazer)
         .casting_variant(CastingVariant::Mutate)
@@ -340,7 +340,7 @@ fn game_preserve_reveals_a_merged_piles_top_component_from_the_library() {
         "reach-guard: one merged permanent"
     );
 
-    // Time Ebb puts the whole pile on top of P0's library (CR 730.3); the
+    // Time Ebb puts the whole pile on top of P0's library (CR 731.3); the
     // owner orders the components there, Gemrazer first (on top).
     let outcome = runner.cast(time_ebb).target_object(grizzly).resolve();
     match outcome.final_waiting_for() {

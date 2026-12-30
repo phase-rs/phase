@@ -1,6 +1,5 @@
 ---
 source: crates/phase-parser/src/parser/oracle_ir/snapshot_tests.rs
-assertion_line: 856
 expression: "&lowered"
 ---
 {
@@ -136,7 +135,12 @@ expression: "&lowered"
       "constraint": {
         "type": "OnlyDuringYourTurn"
       },
-      "condition": null,
+      "condition": {
+        "type": "EventTime",
+        "condition": {
+          "type": "SourceIsSolved"
+        }
+      },
       "batched": false
     }
   ],

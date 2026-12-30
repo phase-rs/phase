@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "Une carte cachée",
+    "Unknown": "Un objet",
+    "source": "Une source",
+    "object": "un objet",
+    "zone": {
+      "Battlefield": "{{card}} a rejoint le champ de bataille",
+      "Graveyard": "{{card}} a rejoint le cimetière",
+      "Exile": "{{card}} a rejoint l’exil",
+      "Hand": "{{card}} a rejoint la main de son propriétaire",
+      "Library": "{{card}} a rejoint la bibliothèque",
+      "Command": "{{card}} a rejoint la zone de commandement",
+      "Stack": "{{card}} a rejoint la pile"
+    },
+    "activatedSource": "Une capacité de {{source}} a été activée",
+    "activated": "Une capacité a été activée",
+    "other": {
+      "cast": "{{player}} a lancé {{spell}}",
+      "castSpell": "{{player}} a lancé un sort",
+      "reveal": "{{player}} a révélé {{card}}",
+      "mill": {
+        "Battlefield": "{{player}} a meulé une carte, qui est arrivée sur le champ de bataille",
+        "Graveyard": "{{player}} a meulé une carte",
+        "Exile": "{{player}} a meulé une carte, qui a été exilée",
+        "Hand": "{{player}} a meulé une carte, qui a rejoint la main de son propriétaire",
+        "Library": "{{player}} a meulé une carte, qui a rejoint la bibliothèque",
+        "Command": "{{player}} a meulé une carte, qui a rejoint la zone de commandement",
+        "Stack": "{{player}} a meulé une carte, qui a rejoint la pile"
+      },
+      "Combat_one": "{{source}} a infligé {{amount}} blessure de combat à {{recipient}}",
+      "Combat_few": "{{source}} a infligé {{amount}} blessures de combat à {{recipient}}",
+      "Combat_many": "{{source}} a infligé {{amount}} blessures de combat à {{recipient}}",
+      "Combat_other": "{{source}} a infligé {{amount}} blessures de combat à {{recipient}}",
+      "Noncombat_one": "{{source}} a infligé {{amount}} blessure à {{recipient}}",
+      "Noncombat_few": "{{source}} a infligé {{amount}} blessures à {{recipient}}",
+      "Noncombat_many": "{{source}} a infligé {{amount}} blessures à {{recipient}}",
+      "Noncombat_other": "{{source}} a infligé {{amount}} blessures à {{recipient}}",
+      "revealCards_one": "{{player}} a révélé {{count}} carte",
+      "revealCards_few": "{{player}} a révélé {{count}} cartes",
+      "revealCards_many": "{{player}} a révélé {{count}} cartes",
+      "revealCards_other": "{{player}} a révélé {{count}} cartes"
+    },
+    "self": {
+      "cast": "Vous avez lancé {{spell}}",
+      "castSpell": "Vous avez lancé un sort",
+      "reveal": "Vous avez révélé {{card}}",
+      "mill": {
+        "Battlefield": "Vous avez meulé une carte, qui est arrivée sur le champ de bataille",
+        "Graveyard": "Vous avez meulé une carte",
+        "Exile": "Vous avez meulé une carte, qui a été exilée",
+        "Hand": "Vous avez meulé une carte, qui a rejoint la main de son propriétaire",
+        "Library": "Vous avez meulé une carte, qui a rejoint la bibliothèque",
+        "Command": "Vous avez meulé une carte, qui a rejoint la zone de commandement",
+        "Stack": "Vous avez meulé une carte, qui a rejoint la pile"
+      },
+      "Combat_one": "{{source}} vous a infligé {{amount}} blessure de combat",
+      "Combat_few": "{{source}} vous a infligé {{amount}} blessures de combat",
+      "Combat_many": "{{source}} vous a infligé {{amount}} blessures de combat",
+      "Combat_other": "{{source}} vous a infligé {{amount}} blessures de combat",
+      "Noncombat_one": "{{source}} vous a infligé {{amount}} blessure",
+      "Noncombat_few": "{{source}} vous a infligé {{amount}} blessures",
+      "Noncombat_many": "{{source}} vous a infligé {{amount}} blessures",
+      "Noncombat_other": "{{source}} vous a infligé {{amount}} blessures",
+      "revealCards_one": "Vous avez révélé {{count}} carte",
+      "revealCards_few": "Vous avez révélé {{count}} cartes",
+      "revealCards_many": "Vous avez révélé {{count}} cartes",
+      "revealCards_other": "Vous avez révélé {{count}} cartes"
+    },
+    "VehicleCrewed": {
+      "Permanent": "Un véhicule a été piloté",
+      "CostOnly": "Le coût de pilotage a été payé",
+      "PermanentBy_one": "Un véhicule a été piloté par {{count}} créature",
+      "PermanentBy_few": "Un véhicule a été piloté par {{count}} créatures",
+      "PermanentBy_many": "Un véhicule a été piloté par {{count}} créatures",
+      "PermanentBy_other": "Un véhicule a été piloté par {{count}} créatures",
+      "CostOnlyBy_one": "Le coût de pilotage a été payé avec {{count}} créature",
+      "CostOnlyBy_few": "Le coût de pilotage a été payé avec {{count}} créatures",
+      "CostOnlyBy_many": "Le coût de pilotage a été payé avec {{count}} créatures",
+      "CostOnlyBy_other": "Le coût de pilotage a été payé avec {{count}} créatures"
+    },
+    "Saddled": {
+      "Permanent": "Un permanent a été sellé",
+      "CostOnly": "Le coût de la capacité de selle a été payé",
+      "PermanentBy_one": "Un permanent a été sellé avec {{count}} créature",
+      "PermanentBy_few": "Un permanent a été sellé avec {{count}} créatures",
+      "PermanentBy_many": "Un permanent a été sellé avec {{count}} créatures",
+      "PermanentBy_other": "Un permanent a été sellé avec {{count}} créatures",
+      "CostOnlyBy_one": "Le coût de la capacité de selle a été payé avec {{count}} créature",
+      "CostOnlyBy_few": "Le coût de la capacité de selle a été payé avec {{count}} créatures",
+      "CostOnlyBy_many": "Le coût de la capacité de selle a été payé avec {{count}} créatures",
+      "CostOnlyBy_other": "Le coût de la capacité de selle a été payé avec {{count}} créatures"
+    }
+  },
   "placementOrder": {
     "title": "Ordre de placement",
     "top": "La position 1 se retrouve au-dessus de la bibliothèque.",
@@ -6,7 +99,8 @@
     "mulliganBottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de votre bibliothèque."
   },
   "animation": {
-    "hiddenCard": "Carte cachée"
+    "hiddenCard": "Carte cachée",
+    "regenerated": "Régénéré"
   },
   "priorZoneChoices": {
     "heading": "Choix précédents",
@@ -44,6 +138,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Si vous le raccourcissez, l'endroit que vous indiquez devient le nouveau point d'arrivée. Si le raccourci s'arrête là, vous devrez faire un choix de jeu différent de celui proposé ; vous n'avez pas à le choisir maintenant.",
+    "watchSubtitle": "{{proposer}} a proposé un raccourci de boucle. En attente que {{responder}} l'accepte ou le raccourcisse.",
+    "shortenedBy": "Raccourci par {{player}}.",
+    "inFlight": "Mise à jour de la partie…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -446,6 +544,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Marqueur",
       "ringBearer": "Ring",
       "keep": "Gard."
     }
@@ -470,8 +569,8 @@
     "attackAll": "Attaquer tous",
     "splitAttacks": "Répartir les attaques",
     "confirmSplitAttacks": "Confirmer la répartition des attaques",
-    "attackWith_one": "Attaquer <name>{{label}}</name> avec {{count}} créature",
-    "attackWith_other": "Attaquer <name>{{label}}</name> avec {{count}} créatures",
+    "attackWith_one": "Attaquer <name/> avec {{count}} créature",
+    "attackWith_other": "Attaquer <name/> avec {{count}} créatures",
     "allTo": "Tous → <name>{{label}}</name>",
     "creatureFallback": "Créature n°{{id}}",
     "planeswalkerFallback": "Planeswalker n°{{id}}",
@@ -1640,6 +1739,8 @@
       "subtitleUpTo_other": "Sélectionnez jusqu'à {{count}} cartes à placer {{destination}}",
       "subtitleManaValueUpTo_one": "Sélectionnez jusqu'à {{count}} carte d'une valeur de mana totale de {{value}} ou moins à placer {{destination}}",
       "subtitleManaValueUpTo_other": "Sélectionnez jusqu'à {{count}} cartes d'une valeur de mana totale de {{value}} ou moins à placer {{destination}}",
+      "subtitleMatchUpTo_one": "Choisissez jusqu'à {{count}} carte, une par description indiquée",
+      "subtitleMatchUpTo_other": "Choisissez jusqu'à {{count}} cartes, une par description indiquée",
       "destinationTop": "au-dessus de votre bibliothèque",
       "destinationBattlefield": "sur le champ de bataille",
       "destinationHand": "dans votre main",
@@ -1706,8 +1807,11 @@
     },
     "outsideGame": {
       "title": "Choisir depuis la réserve",
+      "titleRevealed": "Choisir parmi les cartes révélées",
       "subtitleExact": "Choisissez {{count}}",
-      "subtitleUpTo": "Choisissez jusqu'à {{count}}"
+      "subtitleUpTo": "Choisissez jusqu'à {{count}}",
+      "subtitleDifferentNames": "Choisissez {{count}} avec des noms différents",
+      "subtitleUpToDifferentNames": "Choisissez jusqu'à {{count}} avec des noms différents"
     },
     "chooseFromZone": {
       "title": "Choisir des cartes",
@@ -2073,8 +2177,8 @@
     },
     "revealUntilBottom": {
       "title": "Mettez le reste en dessous",
-      "subtitle_one": "Mettez {{count}} carte révélée au-dessous de votre bibliothèque",
-      "subtitle_other": "Mettez {{count}} cartes révélées au-dessous de votre bibliothèque, dans l'ordre de votre choix",
+      "subtitle_one": "Mettez {{count}} carte au-dessous de votre bibliothèque",
+      "subtitle_other": "Mettez {{count}} cartes au-dessous de votre bibliothèque, dans l'ordre de votre choix",
       "hint": "Faites glisser pour réorganiser · la position 1 se retrouve au-dessus de ce tas"
     },
     "libraryArrangement": {
@@ -2302,6 +2406,63 @@
     "attachments": "Avec {{names}}"
   },
   "optionalCost": {
+    "choose": "Choisissez un coût",
+    "cast": {
+      "mana": "Utiliser le coût de mana",
+      "decline": "Refuser ce coût",
+      "base": "Utiliser le coût de {{cost}}",
+      "waive": "Lancer sans payer son coût de mana",
+      "other": "Utiliser le coût alternatif",
+      "energy": "Payer {{amount}} énergie",
+      "evidence": "Rassembler des preuves {{amount}}",
+      "life_one": "Payer {{count}} point de vie",
+      "life_few": "Payer {{count}} points de vie",
+      "life_many": "Payer {{count}} points de vie",
+      "life_other": "Payer {{count}} points de vie",
+      "color": {
+        "one": {
+          "White": "blanche",
+          "Blue": "bleue",
+          "Black": "noire",
+          "Red": "rouge",
+          "Green": "verte"
+        },
+        "two": {
+          "White": "blanches",
+          "Blue": "bleues",
+          "Black": "noires",
+          "Red": "rouges",
+          "Green": "vertes"
+        }
+      },
+      "you": {
+        "title": "Comment allez-vous lancer {{spell}} ?",
+        "one": "Exiler une carte {{color}} de votre main",
+        "oneLife_one": "Payer {{count}} point de vie et exiler une carte {{color}} de votre main",
+        "oneLife_few": "Payer {{count}} points de vie et exiler une carte {{color}} de votre main",
+        "oneLife_many": "Payer {{count}} points de vie et exiler une carte {{color}} de votre main",
+        "oneLife_other": "Payer {{count}} points de vie et exiler une carte {{color}} de votre main",
+        "two": "Exiler deux cartes {{color}} de votre main",
+        "twoLife_one": "Payer {{count}} point de vie et exiler deux cartes {{color}} de votre main",
+        "twoLife_few": "Payer {{count}} points de vie et exiler deux cartes {{color}} de votre main",
+        "twoLife_many": "Payer {{count}} points de vie et exiler deux cartes {{color}} de votre main",
+        "twoLife_other": "Payer {{count}} points de vie et exiler deux cartes {{color}} de votre main"
+      },
+      "player": {
+        "title": "Comment faire lancer {{spell}} à {{player}} ?",
+        "one": "Exiler une carte {{color}} de la main de {{player}}",
+        "oneLife_one": "Payer {{count}} point de vie et exiler une carte {{color}} de la main de {{player}}",
+        "oneLife_few": "Payer {{count}} points de vie et exiler une carte {{color}} de la main de {{player}}",
+        "oneLife_many": "Payer {{count}} points de vie et exiler une carte {{color}} de la main de {{player}}",
+        "oneLife_other": "Payer {{count}} points de vie et exiler une carte {{color}} de la main de {{player}}",
+        "two": "Exiler deux cartes {{color}} de la main de {{player}}",
+        "twoLife_one": "Payer {{count}} point de vie et exiler deux cartes {{color}} de la main de {{player}}",
+        "twoLife_few": "Payer {{count}} points de vie et exiler deux cartes {{color}} de la main de {{player}}",
+        "twoLife_many": "Payer {{count}} points de vie et exiler deux cartes {{color}} de la main de {{player}}",
+        "twoLife_other": "Payer {{count}} points de vie et exiler deux cartes {{color}} de la main de {{player}}"
+      }
+    },
+    "tapAnyNumberOfCreatures": "Engagez n’importe quel nombre de créatures dégagées",
     "offspring": {
       "question": "Payer le coût de progéniture de {{cost}} ?",
       "pay": "Payer la progéniture",
@@ -2647,7 +2808,9 @@
     "confirm": "Confirmer ({{selected}}/{{count}})",
     "confirmBudget": "Confirmer ({{spent}}/{{budget}} {P})",
     "clear": "Effacer",
-    "alreadyChosen": "(déjà choisi)"
+    "alreadyChosen": "(déjà choisi)",
+    "noLegalTargets": "(aucune cible légale)",
+    "unavailable": "(indisponible)"
   },
   "namedChoice": {
     "title": {
@@ -2727,6 +2890,75 @@
     "keep": "Ne pas se défausser d’un terrain"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "Renvoyer {{card}} dans votre main",
+      "handQuestion": "Renvoyer {{card}} dans votre main ?",
+      "handPlayer": "Renvoyer {{card}} dans la main du joueur {{player}}",
+      "handPlayerQuestion": "Renvoyer {{card}} dans la main du joueur {{player}} ?",
+      "field": "Renvoyer {{card}} sur le champ de bataille",
+      "fieldQuestion": "Renvoyer {{card}} sur le champ de bataille ?",
+      "fieldPlayer": "Renvoyer {{card}} sur le champ de bataille sous le contrôle du joueur {{player}}",
+      "fieldPlayerQuestion": "Renvoyer {{card}} sur le champ de bataille sous le contrôle du joueur {{player}} ?",
+      "putYouQuestion": "Mettre {{card}} sur le champ de bataille sous votre contrôle ?",
+      "putPlayerQuestion": "Mettre {{card}} sur le champ de bataille sous le contrôle du joueur {{player}} ?",
+      "put": "Mettre {{card}} sur le champ de bataille",
+      "leave": "Laisser {{card}} dans votre cimetière",
+      "leavePlayer": "Laisser {{card}} dans le cimetière du joueur {{player}}"
+    },
+    "payDrawQuestion_one": "Payer {{cost}} pour piocher une carte ?",
+    "payDrawQuestion_few": "Payer {{cost}} pour piocher {{count}} cartes ?",
+    "payDrawQuestion_many": "Payer {{cost}} pour piocher {{count}} cartes ?",
+    "payDrawQuestion_other": "Payer {{cost}} pour piocher {{count}} cartes ?",
+    "payDrawPlayerQuestion_one": "Faire payer {{cost}} à {{player}} pour piocher une carte ?",
+    "payDrawPlayerQuestion_few": "Faire payer {{cost}} à {{player}} pour piocher {{count}} cartes ?",
+    "payDrawPlayerQuestion_many": "Faire payer {{cost}} à {{player}} pour piocher {{count}} cartes ?",
+    "payDrawPlayerQuestion_other": "Faire payer {{cost}} à {{player}} pour piocher {{count}} cartes ?",
+    "payDraw_one": "Payer {{cost}} pour piocher une carte",
+    "payDraw_few": "Payer {{cost}} pour piocher {{count}} cartes",
+    "payDraw_many": "Payer {{cost}} pour piocher {{count}} cartes",
+    "payDraw_other": "Payer {{cost}} pour piocher {{count}} cartes",
+    "payDrawPlayer_one": "Faire payer {{cost}} à {{player}} pour piocher une carte",
+    "payDrawPlayer_few": "Faire payer {{cost}} à {{player}} pour piocher {{count}} cartes",
+    "payDrawPlayer_many": "Faire payer {{cost}} à {{player}} pour piocher {{count}} cartes",
+    "payDrawPlayer_other": "Faire payer {{cost}} à {{player}} pour piocher {{count}} cartes",
+    "payGainQuestion_one": "Payer {{cost}} pour gagner {{count}} point de vie ?",
+    "payGainQuestion_few": "Payer {{cost}} pour gagner {{count}} points de vie ?",
+    "payGainQuestion_many": "Payer {{cost}} pour gagner {{count}} points de vie ?",
+    "payGainQuestion_other": "Payer {{cost}} pour gagner {{count}} points de vie ?",
+    "payGainPlayerQuestion_one": "Faire payer {{cost}} à {{player}} pour gagner {{count}} point de vie ?",
+    "payGainPlayerQuestion_few": "Faire payer {{cost}} à {{player}} pour gagner {{count}} points de vie ?",
+    "payGainPlayerQuestion_many": "Faire payer {{cost}} à {{player}} pour gagner {{count}} points de vie ?",
+    "payGainPlayerQuestion_other": "Faire payer {{cost}} à {{player}} pour gagner {{count}} points de vie ?",
+    "payGain_one": "Payer {{cost}} pour gagner {{count}} point de vie",
+    "payGain_few": "Payer {{cost}} pour gagner {{count}} points de vie",
+    "payGain_many": "Payer {{cost}} pour gagner {{count}} points de vie",
+    "payGain_other": "Payer {{cost}} pour gagner {{count}} points de vie",
+    "payGainPlayer_one": "Faire payer {{cost}} à {{player}} pour gagner {{count}} point de vie",
+    "payGainPlayer_few": "Faire payer {{cost}} à {{player}} pour gagner {{count}} points de vie",
+    "payGainPlayer_many": "Faire payer {{cost}} à {{player}} pour gagner {{count}} points de vie",
+    "payGainPlayer_other": "Faire payer {{cost}} à {{player}} pour gagner {{count}} points de vie",
+    "payUntapQuestion": "Payer {{cost}} pour dégager {{source}} ?",
+    "payUntapPlayerQuestion": "Faire payer {{cost}} à {{player}} pour dégager {{source}} ?",
+    "payUntap": "Payer {{cost}} pour dégager {{source}}",
+    "payUntapPlayer": "Faire payer {{cost}} à {{player}} pour dégager {{source}}",
+    "payTransformQuestion": "Payer {{cost}} pour transformer {{source}} ?",
+    "payTransformPlayerQuestion": "Faire payer {{cost}} à {{player}} pour transformer {{source}} ?",
+    "payTransform": "Payer {{cost}} pour transformer {{source}}",
+    "payTransformPlayer": "Faire payer {{cost}} à {{player}} pour transformer {{source}}",
+    "createTreasure_one": "Créer un jeton Trésor",
+    "createTreasure_few": "Créer {{count}} jetons Trésor",
+    "createTreasure_many": "Créer {{count}} jetons Trésor",
+    "createTreasure_other": "Créer {{count}} jetons Trésor",
+    "letCreateTreasure_one": "Laisser {{player}} créer un jeton Trésor",
+    "letCreateTreasure_few": "Laisser {{player}} créer {{count}} jetons Trésor",
+    "letCreateTreasure_many": "Laisser {{player}} créer {{count}} jetons Trésor",
+    "letCreateTreasure_other": "Laisser {{player}} créer {{count}} jetons Trésor",
+    "payQuestion": "Payer {{cost}} ?",
+    "payPlayerQuestion": "Faire payer {{cost}} à {{player}} ?",
+    "pay": "Payer {{cost}}",
+    "dontPay": "Ne pas payer",
+    "payPlayer": "Faire payer {{cost}} à {{player}}",
+    "declinePlayer": "Faire refuser le paiement à {{player}}",
     "step": {
       "lookAtTop_one": "Regarder {{count}} carte",
       "lookAtTop_few": "Regarder {{count}} cartes",
@@ -2907,9 +3139,12 @@
     "title": "Changer de cible",
     "scopeSingle": "Choisissez une nouvelle cible pour le sort",
     "scopeMulti": "Choisissez de nouvelles cibles pour le sort",
+    "scopeNamed": "Choisissez une cible à changer en {{target}}",
     "subtitle": "{{scope}}. Actuelle : {{current}}",
     "confirm": "Confirmer",
     "badgeNewTarget": "Nouvelle cible",
+    "badgeReplaced": "Devient {{target}}",
+    "positionLabel": "Cible {{index}}",
     "slotLabel": "Cible {{index}} : {{current}} → {{chosen}}",
     "unselected": "inchangée",
     "keep": "Conserver"
@@ -3022,6 +3257,7 @@
   "outsideGame": {
     "fromExile": "Depuis l'exil",
     "fromCompanion": "Depuis le compagnon",
+    "fromBasicLandSupply": "Depuis la réserve de terrains de base",
     "fromSideboard": "Depuis la réserve",
     "fromBoosterPack": "D'un booster {{setCode}}",
     "fromCubeBoosterPack": "D'un booster du cube"
@@ -3115,6 +3351,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Mettre des marqueurs",
       "ringBearer": "Choose",
       "keep": "Conserver"
     },
@@ -3125,6 +3362,8 @@
       "protectedObject": "Payez pour protéger {{object}}",
       "blightCounters_one": "Mettez un marqueur -1/-1 sur une créature que vous contrôlez",
       "blightCounters_other": "Mettez {{count}} marqueurs -1/-1 sur une créature que vous contrôlez",
+      "putCounters_one": "Mettez un marqueur {{counter}} sur un permanent que vous contrôlez",
+      "putCounters_other": "Mettez {{count}} marqueurs {{counter}} sur un permanent que vous contrôlez",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -3185,8 +3424,8 @@
     "chooseAttackers": "Choisir attaquants",
     "yourPriority": "Votre priorité",
     "yourPriorityReason": "Votre priorité — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",

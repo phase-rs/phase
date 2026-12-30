@@ -20,6 +20,7 @@ import {
   isBoardChoiceImmediate,
   type BoardChoiceView,
 } from "../../viewmodel/gameStateView.ts";
+import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { renderDescription } from "../../utils/description.ts";
 import {
   HIDDEN_CARD_NAME,
@@ -325,7 +326,7 @@ export function TargetingOverlay({
   // CR 608.2d + CR 115.10a: a single-pick resolution choice picked on the board. It is a
   // CHOICE made while the ability resolves, not a target — so no target wording, and no
   // Cancel: the spell or ability is already resolving (CR 608.2d), so nothing is left to
-  // reverse; `CancelCast` backs out of an incomplete cast or activation (CR 733.1).
+  // reverse; `CancelCast` backs out of an incomplete cast or activation (CR 734.1).
   // Highlights come from the engine's `eligible` via the shared click authorities.
   const isChooseObjectsSinglePick = waitingFor?.type === "ChooseObjectsSelection" && waitingFor.data.max === 1;
   // Skip (choose nothing) only when the engine-published `min` admits an empty selection.
@@ -1163,6 +1164,12 @@ function boardChoicePrompt(
   if (choice.blightCounters !== undefined) {
     return t("boardChoice.prompt.blightCounters", { count: choice.blightCounters });
   }
+  if (choice.putCounters !== undefined) {
+    return t("boardChoice.prompt.putCounters", {
+      count: choice.putCounters.count,
+      counter: formatCounterType(choice.putCounters.counterType),
+    });
+  }
   const action = t(`boardChoice.actions.${choice.intent}`);
   switch (choice.selection.type) {
     case "single":
@@ -1262,6 +1269,7 @@ function boardChoiceConfirmClass(choice: BoardChoiceView): string {
     case "untap":
       return "bg-emerald-700 hover:bg-emerald-600";
     case "blight":
+    case "putCounters":
       return "bg-purple-700 hover:bg-purple-600";
     case "ringBearer":
       return "bg-amber-700 hover:bg-amber-600";

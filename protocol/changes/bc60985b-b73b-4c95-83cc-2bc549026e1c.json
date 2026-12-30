@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "An open vote reports whether it is an actual vote, what may be voted for and which candidates were withdrawn, and a substitute-chooser election can hold the friend-or-foe labeling a departed controller left unfinished; older peers would offer withdrawn candidates"
+}

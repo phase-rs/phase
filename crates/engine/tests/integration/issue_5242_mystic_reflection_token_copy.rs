@@ -7,17 +7,22 @@
 //! Halving Season) have been; a creation they leave with no token contains no
 //! entry, so it does not use Mystic Reflection up (CR 614.3).
 
+use crate::support::shared_card_db;
+use engine::game::combat::AttackTarget;
 use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
+use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{ReplacementChoiceKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -621,4 +626,113 @@ fn mystic_reflection_paused_copy_batch_keeps_whole_referent() {
         assert_eq!(plus_counters(&runner, id), 4);
     }
     assert_eq!(runner.state().last_created_token_ids, copies);
+}
+
+/// CR 508.4 + CR 614.6: "create two 1/1 white Soldier creature tokens that are tapped
+/// and attacking" (Hero of Bladehold). Mystic Reflection changes what the tokens enter
+/// as; they still enter tapped and attacking. So do the two Squirrels Chatterfang adds
+/// ("those tokens plus that many 1/1 green Squirrel creature tokens"): its ruling applies
+/// the creating effect's tapped and attacking to them too.
+#[test]
+fn mystic_reflection_copies_still_enter_tapped_and_attacking() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let hero = scenario.add_real_card(P0, "Hero of Bladehold", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Chatterfang, Squirrel General", Zone::Battlefield, db);
+    let dreadmaw = scenario.add_real_card(P0, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let mystic = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mystic Reflection", true, MYSTIC_REFLECTION)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(mystic).target_object(dreadmaw).resolve();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(hero, AttackTarget::Player(P1))])
+        .expect("Hero of Bladehold attacks");
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order the attack triggers");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("resolve the attack triggers");
+            }
+            other => panic!("unexpected decision {other:?}"),
+        }
+    }
+
+    let copies = tokens_named(&runner, "Colossal Dreadmaw");
+    assert_eq!(copies.len(), 4, "Soldiers and Squirrels enter as copies");
+    let combat = runner.state().combat.as_ref().expect("combat is active");
+    for copy in copies {
+        assert!(copy.tapped, "the copy enters tapped");
+        assert!(
+            combat.attackers.iter().any(|info| {
+                info.object_id == copy.id && info.attack_target == AttackTarget::Player(P1)
+            }),
+            "the copy enters attacking P1"
+        );
+    }
+}
+
+/// CR 122.6a + CR 614.6: "create a token that's a copy of target creature you control,
+/// except it enters with an additional +1/+1 counter on it" (Littjara Mirrorlake). The
+/// counter is the creating instruction's, so the token that Mystic Reflection makes a
+/// Colossal Dreadmaw enters with exactly that one counter.
+#[test]
+fn mystic_reflection_copy_keeps_the_creating_instructions_entry_counter() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let dreadmaw = scenario.add_real_card(P0, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let mirrorlake = scenario.add_real_card(P0, "Littjara Mirrorlake", Zone::Battlefield, db);
+    let mystic = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mystic Reflection", true, MYSTIC_REFLECTION)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Blue,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&mirrorlake)
+        .expect("Mirrorlake is on the battlefield")
+        .tapped = false;
+    runner.cast(mystic).target_object(dreadmaw).resolve();
+    let copy_ability = runner.state().objects[&mirrorlake]
+        .abilities
+        .iter()
+        .position(|ability| matches!(*ability.effect, Effect::CopyTokenOf { .. }))
+        .expect("Littjara Mirrorlake's printed copy ability");
+    runner
+        .activate(mirrorlake, copy_ability)
+        .target_object(bears)
+        .resolve();
+    settle(&mut runner, &[]);
+
+    let copies = tokens_named(&runner, "Colossal Dreadmaw");
+    let [copy] = copies[..] else {
+        panic!("Mirrorlake creates one token, as a Dreadmaw copy: {copies:?}");
+    };
+    assert_eq!(plus_counters(&runner, copy.id), 1);
 }

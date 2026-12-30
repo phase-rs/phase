@@ -70,9 +70,11 @@ pub fn select_commander_decks(
         }
         let label = deck["name"].as_str().unwrap_or("<unnamed>").to_string();
         let commander: Vec<String> = match deck["commander"].as_array() {
-            Some(names) if !names.is_empty() => names
+            Some(entries) if !entries.is_empty() => entries
                 .iter()
-                .filter_map(|name| name.as_str().map(str::to_string))
+                // A commander is a bare name, or an object when the feed names its printing.
+                .filter_map(|entry| entry.as_str().or_else(|| entry["name"].as_str()))
+                .map(str::to_string)
                 .collect(),
             Some(_) | None => vec![label.clone()],
         };
@@ -141,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn feed_loader_handles_both_conventions() {
+    fn feed_loader_handles_every_commander_convention() {
         let dir = std::env::temp_dir().join(format!("phase_pod_feed_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create fixture directory");
         let path = dir.join("feed.json");
@@ -149,6 +151,7 @@ mod tests {
             &path,
             serde_json::json!({ "decks": [
                 { "name": "Precon", "commander": ["Commander X"], "main": [{"name":"Card Z","count":2}] },
+                { "name": "Printed", "commander": [{"name":"Commander X","sourcePrinting":{"setCode":"ddt"}}], "main": [{"name":"Card Z","count":1,"sourcePrinting":{"setCode":"5ed"}}] },
                 { "name": "Commander Y", "main": [{"name":"Commander Y","count":1},{"name":"Card Z","count":1}] }
             ]})
             .to_string(),
@@ -159,9 +162,11 @@ mod tests {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir(dir);
         assert!(skipped.is_empty());
-        assert_eq!(decks.len(), 2);
+        assert_eq!(decks.len(), 3);
         assert_eq!(decks[0].list.commander, vec!["Commander X".to_string()]);
-        assert_eq!(decks[1].list.commander, vec!["Commander Y".to_string()]);
+        assert_eq!(decks[1].list.commander, vec!["Commander X".to_string()]);
         assert_eq!(decks[1].list.main_deck, vec!["Card Z".to_string()]);
+        assert_eq!(decks[2].list.commander, vec!["Commander Y".to_string()]);
+        assert_eq!(decks[2].list.main_deck, vec!["Card Z".to_string()]);
     }
 }

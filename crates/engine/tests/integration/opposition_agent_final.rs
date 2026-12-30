@@ -143,7 +143,7 @@ fn two_headed_giant_teammate_search_is_not_an_opponent_search() {
     assert!(has_agent_permission(&opponent, found, P0));
 }
 
-/// CR 723.5 + CR 701.23a + CR 614.1 + CR 611.2b + CR 609.4b: the semantic
+/// CR 724.5 + CR 701.23a + CR 614.1 + CR 611.2b + CR 609.4b: the semantic
 /// searcher remains P1, P0 makes the latched decision, and the canonical
 /// SearchFound replacement exiles the selected card with P0's exact any-color
 /// persistent play permission.
@@ -186,6 +186,7 @@ fn direct_search_definition(
             target_player,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones,
         },
     )
@@ -305,7 +306,7 @@ fn precedence_runner(
     (runner, tutor, newer_agent)
 }
 
-/// CR 723.1a + CR 723.5: scheduling a future control during an already
+/// CR 724.1a + CR 724.5: scheduling a future control during an already
 /// controlled turn must not lend the future effect's timestamp to the active
 /// control when search authority is selected.
 #[test]
@@ -391,7 +392,7 @@ fn future_scheduled_control_cannot_replace_active_control_provenance() {
     assert_eq!(runner.state().turn_decision_control_timestamp, Some(150));
 }
 
-/// CR 723.1a + CR 723.5: multiple Agents and an active turn-control effect are
+/// CR 724.1a + CR 724.5: multiple Agents and an active turn-control effect are
 /// compared by creation time at search preparation. Each ordering is exercised,
 /// then the winning Agent leaves to prove the already-prepared authority is a
 /// snapshot rather than a live static rescan.

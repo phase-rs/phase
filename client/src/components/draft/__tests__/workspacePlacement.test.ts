@@ -841,6 +841,7 @@ describe("reconciling through the engine's workspace policy", () => {
         { instance_id: "displaced", name: "The Prismatic Piper", zone: "pool" },
         { instance_id: "faceless-kept", name: "Faceless One", zone: "deck" },
       ],
+      drafted_deck: [],
     });
     expect(repairedIds).toEqual(["faceless-kept"]);
     expect(workspace.virtualBasics.map(({ instanceId }) => instanceId)).toEqual(["kept", "displaced"]);

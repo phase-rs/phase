@@ -11,6 +11,7 @@ use engine::game::replay::{reconstruct_initial_state, ReplayPlayer};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::{GameAction, MulliganChoice};
 use engine::types::format::FormatConfig;
+use engine::types::game_record::BlowCause;
 use engine::types::game_state::{
     CastPaymentMode, CommanderDamageEntry, GameState, PersistedGameState, WaitingFor,
 };
@@ -399,10 +400,21 @@ fn record_legacy_game(
 }
 
 /// CR 903.12d: a Brawl deck is exactly 60 cards including its commander; Historic
-/// Brawl declares exactly 100.
+/// Brawl declares exactly 100. The replay also rebuilds the running damage count and
+/// the recorded loss.
 #[test]
 fn legacy_brawl_replay_reconstructs_its_commander_damage_loss() {
     let db = fixture_db();
+    let final_blow = |state: &GameState| {
+        state.game_record.get().as_ref().and_then(|record| {
+            record
+                .departures
+                .iter()
+                .flat_map(|departure| departure.players.iter())
+                .find(|departed| departed.player == P1)
+                .and_then(|departed| departed.final_blow.clone())
+        })
+    };
     for (format, lands) in [
         (FormatConfig::brawl(), 59),
         (FormatConfig::historic_brawl(), 99),
@@ -438,6 +450,53 @@ fn legacy_brawl_replay_reconstructs_its_commander_damage_loss() {
             tally >= 21,
             "{label:?}: CR 704.6c: {tally} commander damage"
         );
+
+        let counted = live
+            .damage_tally
+            .get()
+            .as_ref()
+            .expect("the live game counted its damage");
+        assert!(
+            !counted.cards.is_empty(),
+            "{label:?}: the live game must hold a counted card"
+        );
+        assert_eq!(
+            state.damage_tally.get(),
+            live.damage_tally.get(),
+            "{label:?}"
+        );
+        assert_eq!(state.game_record.get(), live.game_record.get(), "{label:?}");
+        let live_blow = final_blow(&live)
+            .unwrap_or_else(|| panic!("{label:?}: the live game named Red Hulk's last hit"));
+        assert_eq!(
+            final_blow(state),
+            Some(live_blow.clone()),
+            "{label:?}: the replayed final blow"
+        );
+        assert_eq!(live_blow.card.name, "Red Hulk", "{label:?}");
+        assert_eq!(
+            (
+                live_blow.controller,
+                live_blow.cause,
+                live_blow.amount,
+                live_blow.taken_by
+            ),
+            (P0, BlowCause::CommanderDamage, 6, Some(P1)),
+            "{label:?}"
+        );
+        let departed = state
+            .game_record
+            .get()
+            .as_ref()
+            .expect("the replayed game recorded a result")
+            .departures
+            .iter()
+            .flat_map(|departure| departure.players.iter())
+            .find(|departed| departed.player == P1)
+            .expect("P1 left the replayed game");
+        let commander = departed.commander.as_ref().expect("P1 lost to a commander");
+        assert_eq!(commander.name.as_str(), "Red Hulk", "{label:?}");
+        assert_eq!(commander.controller, P0, "{label:?}");
 
         let mut current = load_replay(
             &with_header_threshold(&log, serde_json::Value::Null),

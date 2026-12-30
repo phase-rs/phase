@@ -9,8 +9,8 @@ use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::quantity as nom_quantity;
 use super::oracle_quantity::{parse_cda_quantity, parse_cda_quantity_with_context};
 use crate::types::ability::{
-    Comparator, ControllerRef, FilterProp, ObjectScope, QuantityExpr, QuantityRef, RoundingMode,
-    TargetFilter,
+    Comparator, ControllerRef, FilterProp, ObjectScope, PlayerFilter, QuantityExpr, QuantityRef,
+    RoundingMode, TargetFilter,
 };
 use crate::types::card_type::{
     fixed_noncreature_subtypes, noncreature_subtype_set, CoreType, SubtypeSet,
@@ -34,6 +34,17 @@ pub use crate::types::text_grammar::{parse_subtype, OUTLAW_SUBTYPES};
 pub(super) fn not_owned_by(controller: ControllerRef) -> FilterProp {
     FilterProp::Not {
         prop: Box::new(FilterProp::Owned { controller }),
+    }
+}
+
+/// CR 109.5 + CR 102.2 + CR 102.3: "you don't control" — controlled by anyone
+/// other than the ability's controller, teammates included, which is not the
+/// same set as "an opponent controls" in a team game.
+pub(super) fn not_controlled_by() -> FilterProp {
+    FilterProp::Not {
+        prop: Box::new(FilterProp::ControllerMatches {
+            player: Box::new(PlayerFilter::Controller),
+        }),
     }
 }
 
@@ -2273,14 +2284,16 @@ const KEYWORD_ACTION_WALKER_PLACEHOLDER: &str = "\u{E0003}";
 /// narrow guard avoids touching every other card. The phrase is restored after
 /// normalization so the dispatcher sees the real keyword-action text.
 fn mask_card_name_keyword_action(text: &str, card_name: &str) -> Option<(String, Vec<String>)> {
-    // CR 701.19a / CR 701.40a / CR 701.58a / CR 701.62a: keyword actions whose
-    // phrasing can be an entire card name. These are full keyword-action verb
-    // phrases, not bare nouns, so an exact (case-insensitive) card-name match is
-    // unambiguous. "regenerate" (CR 701.19a) is the card Regenerate — without
-    // masking, the leading verb collapses to the self-reference `~` and the
-    // effect ("Regenerate target creature.") parses to a bare, verbless
-    // `~ target creature`.
-    const KEYWORD_ACTIONS: &[&str] = &["manifest dread", "cloak", "manifest", "regenerate"];
+    // CR 701.13a / CR 701.19a / CR 701.40a / CR 701.58a / CR 701.62a: keyword
+    // actions whose phrasing can be an entire card name. These are full
+    // keyword-action verb phrases, not bare nouns, so an exact (case-insensitive)
+    // card-name match is unambiguous. "exile" (CR 701.13a) is the card Exile and
+    // "regenerate" (CR 701.19a) is the card Regenerate — without masking, the
+    // leading verb collapses to the self-reference `~` and the effect ("Exile
+    // target nonwhite attacking creature.") parses to a bare, verbless
+    // `~ target nonwhite attacking creature`.
+    const KEYWORD_ACTIONS: &[&str] =
+        &["manifest dread", "cloak", "manifest", "regenerate", "exile"];
     let name_lower = card_name.trim().to_ascii_lowercase();
     // allow-noncombinator: Iterator::find over the keyword-action table (slice
     // selection), not string-dispatch parsing.
@@ -3815,6 +3828,13 @@ mod tests {
         assert_eq!(
             normalize_card_name_refs("Cloak the top card of your library.", "Cloak"),
             "Cloak the top card of your library."
+        );
+        // CR 701.13a: the card "Exile" is named after the exile keyword action,
+        // so its leading verb must survive normalization instead of collapsing
+        // to the self-reference `~`.
+        assert_eq!(
+            normalize_card_name_refs("Exile target nonwhite attacking creature.", "Exile"),
+            "Exile target nonwhite attacking creature."
         );
         // The mask is word-boundary-aware: it must not touch a longer word that
         // merely starts with the keyword phrase ("manifested").

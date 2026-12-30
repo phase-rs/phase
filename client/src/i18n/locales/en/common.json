@@ -349,6 +349,8 @@
     "title": "{{action}} failed",
     "skipTarget": "Skip target",
     "genericAction": "Action",
+    "stopUnconfirmed": "Could not confirm Stop",
+    "stopAgain": "If passing is still active after reconnecting, press Stop again.",
     "unknownEngineError": "Unknown engine error"
   },
   "troubleshooting": {

@@ -577,7 +577,11 @@ fn effect_requires_targets(effect: &Effect) -> bool {
         | Effect::Pump { target, .. }
         | Effect::Counter { target, .. }
         | Effect::GainControl { target, .. }
-        | Effect::PhaseOut { target }
+        // CR 115.10a + CR 702.26a: only Single-scope phase-out declares a target.
+        | Effect::PhaseOut {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::Fight { target, .. }
         | Effect::Goad { target }
         | Effect::ChangeZone { target, .. }
@@ -589,7 +593,10 @@ fn effect_requires_targets(effect: &Effect) -> bool {
         | Effect::BecomeCopy { target, .. }
         | Effect::ExtraTurn { target, .. }
         | Effect::SkipNextStep { target, .. }
-        | Effect::Regenerate { target, .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target, .. }
         | Effect::DoublePT { target, .. }
         | Effect::Animate { target, .. }
@@ -962,6 +969,24 @@ mod tests {
         assert_eq!(draw_count, 3);
     }
 
+    // CR 115.10a: "regenerate each creature you control" declares no target, so
+    // it neither requires nor exposes one.
+    #[test]
+    fn mass_regenerate_requires_and_exposes_no_target() {
+        let single = Effect::Regenerate {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: EffectScope::Single,
+        };
+        let mass = Effect::Regenerate {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: EffectScope::All,
+        };
+        assert!(effect_requires_targets(&single));
+        assert!(!effect_requires_targets(&mass));
+        assert!(crate::policies::effect_classify::extract_target_filter(&single).is_some());
+        assert!(crate::policies::effect_classify::extract_target_filter(&mass).is_none());
+    }
+
     // CR 701.60a: mass un-designation ("all suspected creatures are no longer
     // suspected", Absolving Lammasu) is a non-targeting population effect, so it
     // must NOT be scored as target-requiring. Only `EffectScope::Single`
@@ -1020,6 +1045,7 @@ mod tests {
                         scope: PreventionScope::AllDamage,
                         damage_source_filter: None,
                         prevention_duration: None,
+                        lifetime: engine::types::ability::RedirectionLifetime::Continuous,
                     },
                 );
                 let mut object = make_object();
@@ -1065,6 +1091,38 @@ mod tests {
             !effect_requires_targets(&mass),
             "mass Suspect{{All}} must not be target-requiring"
         );
+    }
+
+    // CR 115.10a + CR 702.26a: "all permanents you control phase out" declares
+    // no target, so mass PhaseOut neither requires nor exposes one; a Single
+    // targeted phase-out does. A Single phase-out with `TargetFilter::None`
+    // requires no target.
+    #[test]
+    fn mass_phase_out_is_not_target_requiring() {
+        let phase_out = |scope, target| Effect::PhaseOut { target, scope };
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        let single = phase_out(EffectScope::Single, creature.clone());
+        let mass = phase_out(EffectScope::All, creature);
+        assert!(
+            effect_requires_targets(&single),
+            "single-scope PhaseOut must be target-requiring"
+        );
+        assert!(
+            !effect_requires_targets(&mass),
+            "mass PhaseOut{{All}} must not be target-requiring"
+        );
+        assert!(
+            crate::policies::effect_classify::extract_target_filter(&single).is_some(),
+            "single-scope PhaseOut must expose its target"
+        );
+        assert!(
+            crate::policies::effect_classify::extract_target_filter(&mass).is_none(),
+            "mass PhaseOut{{All}} must expose no target"
+        );
+        assert!(!effect_requires_targets(&phase_out(
+            EffectScope::Single,
+            TargetFilter::None
+        )));
     }
 
     /// CR 601.2 + CR 118.9: every member of the cast family resolves to the card
