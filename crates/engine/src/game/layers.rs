@@ -17623,10 +17623,12 @@ mod tests {
         ChosenSubtypeKind, CommanderOwnership, Comparator, ContinuousModification, ControllerRef,
         CountScope, DamageChannel, DamageKindFilter, Duration, Effect, FilterProp, ManaProduction,
         ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PtStat, PtValueScope, QuantityExpr,
-        QuantityRef, ReplacementDefinition, SacrificeCost, SharedQuality, SharedQualityRelation,
-        StaticCondition, StaticDefinition, TargetFilter, TextSubstitution, TextSubstitutionSpec,
-        TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter, ZoneRef,
+        QuantityRef, ReplacementCondition, ReplacementDefinition, SacrificeCost, SharedQuality,
+        SharedQualityRelation, StaticCondition, StaticDefinition, TargetFilter, TextSubstitution,
+        TextSubstitutionSpec, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
+        ZoneRef,
     };
+    use crate::types::actions::GameAction;
     use crate::types::card_type::{CoreType, Supertype};
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::format::FormatConfig;
@@ -17634,6 +17636,7 @@ mod tests {
     use crate::types::identifiers::CardId;
     use crate::types::keywords::Keyword;
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+    use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
     use crate::types::player::PlayerId;
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::StaticMode;
@@ -31688,9 +31691,6 @@ mod tests {
     /// Isamaru has no abilities: only the permission makes it a walk candidate.
     #[test]
     fn day_of_the_doctor_permission_lapses_through_walk_candidates() {
-        use crate::types::actions::GameAction;
-        use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
-
         let db = crate::test_support::shared_card_db();
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -31748,9 +31748,6 @@ mod tests {
     /// is tested in `load_keeps_exile_and_untap.rs`.
     #[test]
     fn spider_woman_lock_lapses_through_walk_candidates() {
-        use crate::types::ability::ReplacementCondition;
-        use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
-
         fn is_lock(def: &&ReplacementDefinition) -> bool {
             matches!(
                 def.condition,
