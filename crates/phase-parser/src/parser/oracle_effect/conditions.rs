@@ -15694,8 +15694,8 @@ mod tests {
     /// (like Equip) remain separate resolved roots. The engine keys on the
     /// router-typed gift keyword, and the parser also reads an untyped printed gift
     /// line as a gift card from its MTGJSON name, so the rows pass the MTGJSON
-    /// keyword with one printed line: Long River's Pull's
-    /// and Octomancer's "Gift an Octopus" (both typed) and Archival Whorl's "Gift a
+    /// keyword with one printed line: Long River's Pull's "Gift a card" and
+    /// Octomancer's "Gift an Octopus" (both typed) and Archival Whorl's "Gift a
     /// Rhystic Study" (untyped); one more row passes the typed line with no MTGJSON
     /// keyword (a multi-face card gets the sentinel instead), which only the
     /// printed-line read declines. Synthetic text: those lines with

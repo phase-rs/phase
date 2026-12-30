@@ -364,7 +364,7 @@ fn promise_p1_until_end_step(runner: &mut GameRunner, octomancer: ObjectId) -> O
     assert_eq!(runner.state().players[1].library.len(), library);
 
     advance_to(runner, P0, Phase::End);
-    // CR 603.3d: with one legal target, it is chosen without a prompt.
+    // The engine picks a sole legal target (CR 603.3d) without a prompt.
     assert_copy_trigger_targets(runner, octomancer, octopus);
     octopus
 }
@@ -388,11 +388,15 @@ fn promised_octopus_enters_for_the_opponent_and_is_copied_at_the_end_step() {
 }
 
 /// CR 702.174b: a declined gift triggers nothing on entry, and with no creature
-/// token the end step trigger has no legal target (CR 603.3d).
+/// token the end step trigger has no legal target (CR 603.3d). On the next turn
+/// the same Octomancer's trigger targets a creature token that entered.
 #[test]
 fn declined_gift_creates_nothing_and_the_end_step_has_no_target() {
     let mut scenario = main_phase(2);
     let octomancer = octomancer_in_hand(&mut scenario);
+    let krenko = scenario.add_real_card(P1, "Krenko's Command", Zone::Hand, card_db());
+    scenario.add_basic_land(P1, ManaColor::Red);
+    scenario.add_basic_land(P1, ManaColor::Red);
     let mut runner = scenario.build();
 
     let log = cast(&mut runner, octomancer, None, &[]);
@@ -409,6 +413,16 @@ fn declined_gift_creates_nothing_and_the_end_step_has_no_target() {
     advance_to(&mut runner, P0, Phase::End);
     assert_settled(&runner);
     assert_eq!(token_count(&runner), 0);
+
+    // Reach guard: the trigger exists and works once it has a legal target.
+    advance_to(&mut runner, P1, Phase::PreCombatMain);
+    cast(&mut runner, krenko, None, &[]);
+    all_pass(&mut runner);
+    let goblins = tokens_of(&runner, P1, "Goblin");
+    assert_eq!(goblins.len(), 2);
+    advance_to(&mut runner, P1, Phase::End);
+    choose_copy_target(&mut runner, &goblins, goblins[0]);
+    assert_copy_trigger_targets(&runner, octomancer, goblins[0]);
 }
 
 /// CR 702.174a: the gift goes to the opponent chosen while casting.

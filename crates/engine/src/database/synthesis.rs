@@ -1487,7 +1487,7 @@ pub fn synthesize_gift(face: &mut CardFace) {
         return;
     }
     // The keyword merge (`merge_extracted_keywords`) keeps only a parser-recovered
-    // Gift, typed from the printed line (e.g., Gift(TappedFish)); MTGJSON's bare
+    // Gift, typed from the printed line (e.g., Gift(Token(TappedFish))); MTGJSON's bare
     // "Gift" never survives it, so the last match is the printed kind.
     let gift_kind = face.keywords.iter().rev().find_map(|k| match k {
         Keyword::Gift(kind) => Some(kind.clone()),
