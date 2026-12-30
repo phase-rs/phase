@@ -1775,6 +1775,11 @@ describe("P2P draft guest receive ordering", () => {
     ]);
     expect(guest.view).toEqual(admittedView);
     expect(persistence.clearDraftGuestRecovery).not.toHaveBeenCalled();
+
+    // The refusal ended the session: a later legacy view installs nothing.
+    await conn.receiveRaw(rawMessage({ type: "draft_state_update", view: view(2) }));
+    expect(events).toHaveLength(2);
+    expect(guest.view).toEqual(admittedView);
   }
 
   const fifoSnapshot = (snapshotView: unknown) => ({ type: "draft_fifo_snapshot", view: snapshotView, hostNowMs: 1000 });
