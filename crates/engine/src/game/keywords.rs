@@ -143,6 +143,10 @@ pub(crate) enum HeldObject {
     /// (CR 614.12 entry projections, face-down and token entry objects). It
     /// answers from its own keywords: the object `FilterProp::WithKeyword` reads.
     Detached,
+    /// An object rebuilt as it last existed before it left (CR 608.2h). Like
+    /// `Detached`, but its role in combat, which leaving ended (CR 506.4), is the
+    /// one its departure row recorded.
+    Departed,
 }
 
 /// CR 603.10 + CR 608.2i + CR 400.7: whether the object a caller holds has a
@@ -155,7 +159,7 @@ pub(crate) fn effective_keyword_kind_of(
     kind: KeywordKind,
 ) -> bool {
     match held {
-        HeldObject::Detached => has_keyword_kind(obj, kind),
+        HeldObject::Detached | HeldObject::Departed => has_keyword_kind(obj, kind),
         HeldObject::Live if obj.zone == Zone::Battlefield => has_keyword_kind(obj, kind),
         HeldObject::Live => {
             crate::game::off_zone_characteristics::off_zone_has_keyword_kind(state, obj.id, kind)

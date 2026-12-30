@@ -3,19 +3,33 @@
 //!
 //! Prodigal Pyromancer is a red Human Wizard; Rod of Ruin is a colorless
 //! artifact with no creature type. Each deals 1 damage from its own ability.
+//! Mogg Fanatic, a red Goblin, is gone before its damage is dealt, so the class
+//! is read from its last known information (CR 609.7b, CR 608.2h).
 
+use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const PRODIGAL_PYROMANCER: &str = "{T}: This creature deals 1 damage to any target.";
 const ROD_OF_RUIN: &str = "{3}, {T}: This artifact deals 1 damage to any target.";
+const MOGG_FANATIC: &str = "Sacrifice this creature: It deals 1 damage to any target.";
+const MOONLACE: &str = "Target spell or permanent becomes colorless.";
+const GHOST_LIT_RAIDER: &str = "{2}{R}, {T}: This creature deals 2 damage to target creature.\nChannel \u{2014} {3}{R}, Discard this card: It deals 4 damage to target creature.";
 const LITHOMANCERS_FOCUS: &str = "Target creature gets +2/+2 until end of turn. Prevent all damage that would be dealt to that creature this turn by colorless sources.";
+const HEAVY_FOG: &str = "Cast this spell only during the declare attackers step and only if you've been attacked this step.\nPrevent all damage that would be dealt to you this turn by attacking creatures.";
+const WALL_OF_VAPOR: &str = "Defender (This creature can't attack.)\nPrevent all damage that would be dealt to this creature by creatures it's blocking.";
+const NERIV: &str = "Flying\nIf a creature you control that entered this turn would deal damage, it deals twice that much damage instead.";
+const UNCIVIL_UNREST: &str = "Nontoken creatures you control have riot. (They enter with your choice of a +1/+1 counter or haste.)\nIf a creature you control with a +1/+1 counter on it would deal damage to a permanent or player, it deals double that damage instead.";
 const REPEL_THE_ABOMINABLE: &str =
     "Prevent all damage that would be dealt this turn by non-Human sources.";
 const QUEST_FOR_PURE_FLAME: &str = "Whenever a source you control deals damage to an opponent, you may put a quest counter on this enchantment.\nRemove four quest counters from this enchantment and sacrifice it: If any source you control would deal damage to a permanent or player this turn, it deals double that damage to that permanent or player instead.";
@@ -95,6 +109,203 @@ fn repel_the_abominable_lets_human_sources_deal_damage() {
 
     assert_eq!(life_lost_to(&mut runner, rod), 0);
     assert_eq!(life_lost_to(&mut runner, pyromancer), 1);
+}
+
+fn mogg_fanatic(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(P0, "Mogg Fanatic", 1, 1, MOGG_FANATIC)
+        .with_subtypes(vec!["Goblin"])
+        .with_color(vec![ManaColor::Red])
+        .id()
+}
+
+#[test]
+fn repel_the_abominable_reads_a_sacrificed_source_as_it_last_existed() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    for human in [false, true] {
+        let mut scenario = scenario();
+        let fanatic = mogg_fanatic(&mut scenario);
+        let changeling = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db);
+        let repel = scenario
+            .add_spell_to_hand_from_oracle(P0, "Repel the Abominable", true, REPEL_THE_ABOMINABLE)
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vec!["Goblin".to_string(), "Human".to_string()];
+        runner.cast(repel).resolve();
+        if human {
+            runner
+                .activate(changeling, 0)
+                .target_object(fanatic)
+                .resolve();
+        }
+        assert_eq!(
+            runner.state().objects[&fanatic]
+                .card_types
+                .subtypes
+                .iter()
+                .any(|subtype| subtype == "Human"),
+            human
+        );
+
+        assert_eq!(life_lost_to(&mut runner, fanatic), i32::from(human));
+        assert!(!runner.state().battlefield.contains(&fanatic));
+    }
+}
+
+#[test]
+fn lithomancers_focus_reads_a_sacrificed_source_as_it_last_existed() {
+    for colorless in [false, true] {
+        let mut scenario = scenario();
+        let fanatic = mogg_fanatic(&mut scenario);
+        let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+        let focus = scenario
+            .add_spell_to_hand_from_oracle(P0, "Lithomancer's Focus", true, LITHOMANCERS_FOCUS)
+            .id();
+        let moonlace = scenario
+            .add_spell_to_hand_from_oracle(P0, "Moonlace", true, MOONLACE)
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(focus).target_object(giant).resolve();
+        if colorless {
+            runner.cast(moonlace).target_object(fanatic).resolve();
+        }
+
+        runner.activate(fanatic, 0).target_object(giant).resolve();
+        assert!(!runner.state().battlefield.contains(&fanatic));
+        assert_eq!(
+            runner.state().objects[&giant].damage_marked(Reader::Outside),
+            u32::from(!colorless)
+        );
+    }
+}
+
+/// A card discarded from the hand leaves no last known information, so its color
+/// is read from the card itself.
+#[test]
+fn lithomancers_focus_reads_the_color_of_a_channeled_card() {
+    let mut scenario = scenario();
+    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let raider = scenario
+        .add_creature_to_hand_from_oracle(P0, "Ghost-Lit Raider", 2, 1, GHOST_LIT_RAIDER)
+        .with_subtypes(vec!["Spirit"])
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let focus = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lithomancer's Focus", true, LITHOMANCERS_FOCUS)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 4],
+    );
+    let mut runner = scenario.build();
+    runner.cast(focus).target_object(giant).resolve();
+    runner.activate(raider, 1).target_object(giant).resolve();
+    assert!(!runner.state().players[0].hand.contains(&raider));
+    assert_eq!(
+        runner.state().objects[&giant].damage_marked(Reader::Outside),
+        4
+    );
+}
+
+#[test]
+fn neriv_doubles_damage_from_a_sacrificed_creature_that_entered_this_turn() {
+    for cast_this_turn in [false, true] {
+        let mut scenario = scenario();
+        scenario.add_creature_from_oracle(P0, "Neriv, Heart of the Storm", 4, 5, NERIV);
+        let fanatic = if cast_this_turn {
+            scenario
+                .add_creature_to_hand_from_oracle(P0, "Mogg Fanatic", 1, 1, MOGG_FANATIC)
+                .id()
+        } else {
+            mogg_fanatic(&mut scenario)
+        };
+        let mut runner = scenario.build();
+        if cast_this_turn {
+            runner.cast(fanatic).resolve();
+        }
+
+        assert_eq!(
+            life_lost_to(&mut runner, fanatic),
+            1 + i32::from(cast_this_turn)
+        );
+        assert!(!runner.state().battlefield.contains(&fanatic));
+    }
+}
+
+#[test]
+fn uncivil_unrest_reads_the_counters_a_sacrificed_source_had() {
+    for counters in [0, 1] {
+        let mut scenario = scenario();
+        scenario.add_enchantment_from_oracle(P0, "Uncivil Unrest", UNCIVIL_UNREST);
+        let fanatic = mogg_fanatic(&mut scenario);
+        if counters > 0 {
+            scenario.with_counter(fanatic, CounterType::Plus1Plus1, counters);
+        }
+        let mut runner = scenario.build();
+
+        assert_eq!(
+            life_lost_to(&mut runner, fanatic),
+            1 + i32::from(counters > 0)
+        );
+        assert!(!runner.state().battlefield.contains(&fanatic));
+    }
+}
+
+/// Heavy Fog ruling (2009-10-01): damage is prevented if its source was attacking
+/// when it left the battlefield.
+#[test]
+fn heavy_fog_prevents_damage_from_a_creature_sacrificed_while_attacking() {
+    for attacking in [false, true] {
+        let mut scenario = scenario();
+        let fanatic = mogg_fanatic(&mut scenario);
+        let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+        let fog = scenario
+            .add_spell_to_hand_from_oracle(P1, "Heavy Fog", true, HEAVY_FOG)
+            .id();
+        let mut runner = scenario.build();
+        runner.pass_both_players();
+        let attacker = if attacking { fanatic } else { giant };
+        runner
+            .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+            .expect("the creature attacks");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1 gets priority");
+        runner.cast(fog).resolve();
+        assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+
+        assert_eq!(life_lost_to(&mut runner, fanatic), i32::from(!attacking));
+        assert!(!runner.state().battlefield.contains(&fanatic));
+    }
+}
+
+#[test]
+fn wall_of_vapor_prevents_damage_from_a_sacrificed_creature_it_was_blocking() {
+    for blocked in [false, true] {
+        let mut scenario = scenario();
+        let fanatic = mogg_fanatic(&mut scenario);
+        let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+        let wall = scenario
+            .add_creature_from_oracle(P1, "Wall of Vapor", 0, 1, WALL_OF_VAPOR)
+            .id();
+        let mut runner = scenario.build();
+        runner.pass_both_players();
+        runner
+            .declare_attackers(&[
+                (fanatic, AttackTarget::Player(P1)),
+                (giant, AttackTarget::Player(P1)),
+            ])
+            .expect("both creatures attack");
+        runner.pass_both_players();
+        let attacker = if blocked { fanatic } else { giant };
+        runner
+            .declare_blockers(&[(wall, attacker)])
+            .expect("the Wall blocks");
+
+        runner.activate(fanatic, 0).target_object(wall).resolve();
+        assert!(!runner.state().battlefield.contains(&fanatic));
+        assert_eq!(runner.state().battlefield.contains(&wall), blocked);
+    }
 }
 
 #[test]
