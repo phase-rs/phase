@@ -1,12 +1,15 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
-import { nextSnapshotSeq, type GameState } from "../../adapter/types.ts";
+import { nextSnapshotSeq, persistedGameStateView, type GameState } from "../../adapter/types.ts";
+import { noteAdapterEvent } from "../../animation/announcedEvents.ts";
 import { MomentAnnouncer } from "../../components/hud/MomentAnnouncer.tsx";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { presentTerminalResult } from "../../stores/terminalResult.ts";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory.ts";
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory.ts";
-import { processRemoteUpdate } from "../dispatch.ts";
+import { processRemoteUpdate, undoLastAction } from "../dispatch.ts";
 
 const board = gameStateFactory.withPlayers(0, 1, 2);
 const snapshot = (state: GameState) => ({ state, seq: nextSnapshotSeq(), legalResult: buildLegalActionsResult() });
@@ -64,29 +67,62 @@ it("is silent on the first board and on the first board of another game", () => 
   expect(status).toBeEmptyDOMElement();
 });
 
-it("does not treat intermission as a new board, but stays silent when the next game starts", () => {
-  commit(board.build({ game_number: 1, match_phase: "InGame", monarch: 0 }));
+it("stays silent through sideboarding and the next game's first board, then announces its first monarch", () => {
+  commit(board.build({ game_number: 1, match_phase: "InGame", monarch: 1 }));
   const status = renderNews();
 
   commit(board.build({ game_number: 2, match_phase: "BetweenGames", monarch: 1 }));
-  expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
-  commit(board.build({ game_number: 2, match_phase: "InGame", monarch: 2 }));
   expect(status).toBeEmptyDOMElement();
+  commit(board.build({ game_number: 2, match_phase: "InGame" }));
+  expect(status).toBeEmptyDOMElement();
+  commit(board.build({ game_number: 2, match_phase: "InGame", monarch: 1 }));
+  expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
 });
 
-it("names the current holder after an undo, including the spectator's former seat", () => {
-  useMultiplayerStore.setState({ isSpectator: true });
+it("announces the holder restored by Undo", async () => {
   const earlier = board.onTurn(2).build({ monarch: 0 });
+  const later = board.onTurn(3).build({ monarch: 1 });
+  let live = later;
+  const adapter = buildEngineAdapterMock(later, {
+    getState: async () => live,
+    restoreState: async (saved) => { live = persistedGameStateView(saved); },
+  });
   commit(earlier);
   const status = renderNews();
-  commit(board.onTurn(3).build({ monarch: 1 }));
+  const localPosition = mockLocalPosition(later);
+  act(() => {
+    useGameStore.setState({ adapter, gameMode: "local" });
+    useGameStore.getState().commitEngineSnapshot({ ...snapshot(later), localPosition }, {
+      undoCheckpoint: { state: earlier, scope: localPosition.scope! },
+    });
+  });
   expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
 
-  act(() => {
-    const store = useGameStore.getState();
-    store.commitEngineSnapshot(snapshot(earlier), { extraState: { rewindCount: store.rewindCount + 1 } });
-  });
-  expect(status).toHaveTextContent(/^Sam is now the monarch\.$/);
+  await act(async () => { await undoLastAction(); });
+  expect(status).toHaveTextContent(/^You are now the monarch\.$/);
+});
+
+it("announces a changed holder by name on a spectator's eventless reconnect snapshot", async () => {
+  useMultiplayerStore.setState({ isSpectator: true });
+  commit(board.onTurn(2).build({ monarch: 1 }));
+  const status = renderNews();
+
+  noteAdapterEvent({ type: "reconnecting" });
+  expect(status).toBeEmptyDOMElement();
+  // The provider sends reconnect boards through the same remote dispatcher as live frames.
+  await act(async () => { await processRemoteUpdate(snapshot(board.onTurn(3).build({ monarch: 0 })), []); });
+  const line = within(status).getByText("Sam is now the monarch.");
+
+  await act(async () => { await processRemoteUpdate(snapshot(board.onTurn(4).build({ monarch: 0 })), []); });
+  expect(within(status).getByText("Sam is now the monarch.")).toBe(line);
+});
+
+it("announces the holder in a terminal display before the final engine snapshot commits", () => {
+  commit(board.build({ monarch: 1 }));
+  const status = renderNews();
+
+  act(() => { presentTerminalResult(2, board.gameOver(2).build({ monarch: 2 })); });
+  expect(status).toHaveTextContent(/^Lin is now the monarch\.$/);
 });
 
 it("clears a designation that no one holds without announcing anything new", () => {

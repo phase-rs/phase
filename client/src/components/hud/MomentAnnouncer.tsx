@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameState, PlayerId } from "../../adapter/types.ts";
+import type { PlayerId } from "../../adapter/types.ts";
 import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { isSpectatorModeNow } from "../../hooks/useSpectatorMode.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -11,33 +11,28 @@ const ANNOUNCEMENT_CLEAR_MS = 5000;
 
 type Designation = "monarch" | "initiative";
 interface Line {
-  key: string;
+  key: number;
   text: string;
 }
 const EMPTY_LINES: Record<Designation, Line | null> = { monarch: null, initiative: null };
-
-// During sideboarding the engine numbers the upcoming game, but still shows the old board.
-function gameOnBoard(state: GameState): number {
-  return (state.game_number ?? 1) - (state.match_phase === "BetweenGames" ? 1 : 0);
-}
 
 /** Announces the holders on the same committed board the HUD badges read. */
 export function MomentAnnouncer() {
   const { t } = useTranslation("game");
   const [lines, setLines] = useState(EMPTY_LINES);
+  const nextKey = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useLayoutEffect(() => {
     return useGameStore.subscribe((next, previous) => {
       const { gameState: before } = previous;
-      const { gameState: after, gameId, gameSessionGeneration, engineCommitEpoch } = next;
-      if (!before || !after || gameId !== previous.gameId
-        || gameSessionGeneration !== previous.gameSessionGeneration || gameOnBoard(before) !== gameOnBoard(after)) {
+      const { gameState: after, gameId, gameSessionGeneration } = next;
+      if (!before || !after || gameId !== previous.gameId || gameSessionGeneration !== previous.gameSessionGeneration) {
         clearTimeout(timer.current);
         setLines(EMPTY_LINES);
         return;
       }
-      if (engineCommitEpoch === previous.engineCommitEpoch) return;
+      if (before === after) return;
 
       const monarch = after.monarch ?? null;
       const initiative = after.initiative ?? null;
@@ -50,7 +45,7 @@ export function MomentAnnouncer() {
       const ownSeat = (changedMonarch !== null || changedInitiative !== null) && !isSpectatorModeNow()
         ? getPlayerId() : null;
       const makeLine = (designation: Designation, holder: PlayerId): Line => ({
-        key: `${designation}:${gameSessionGeneration}:${engineCommitEpoch}`,
+        key: ++nextKey.current,
         text: holder === ownSeat
           ? t(`badges.${designation}AnnouncementSelf`)
           : t(`badges.${designation}Announcement`, { name: getPlayerDisplayName(holder, undefined, "seat") }),
