@@ -25,9 +25,9 @@ use engine::game::specialize::SpecializeFaceMap;
 use engine::game::static_abilities::{check_static_ability, StaticCheckContext};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{
-    AbilityCondition, AbilityCost, ContinuousModification, Effect, EffectKind, QuantityExpr,
-    RepeatContinuation, ResolvedAbility, SubAbilityLink, TargetFilter, TargetRef,
-    UnlessPayModifier,
+    AbilityCondition, AbilityCost, ContinuousModification, Effect, EffectKind,
+    ObjectSelectionCardinality, QuantityExpr, RepeatContinuation, ResolvedAbility, SubAbilityLink,
+    TargetFilter, TargetRef, UnlessPayModifier,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
@@ -85,7 +85,8 @@ fn grant_priority(runner: &mut GameRunner, player: PlayerId) {
     state.waiting_for = WaitingFor::Priority { player };
 }
 
-/// Drives the game until the stack is empty. Targets are chosen in `wants`
+/// Drives the game until the stack is empty or a player must pick cards to reveal
+/// (the caller answers from there). Targets are chosen in `wants`
 /// order (then none), the optional action is answered `accept`, and `pay` is
 /// added to the deciding player's pool when the action is accepted. Every
 /// submitted action must be accepted.
@@ -140,6 +141,7 @@ fn drive(
                 return events;
             }
             WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority),
+            WaitingFor::RevealChoice { .. } => return events,
             other => panic!("unexpected wait {other:?}"),
         };
         events.extend(result.expect("the action is accepted").events);
@@ -995,46 +997,83 @@ fn hellkite_charger_declined_adds_no_combat_phase() {
     assert!(runner.state().objects[&hellkite].tapped);
 }
 
-fn hollow_specter(accept: bool) -> (GameRunner, Vec<GameEvent>) {
+/// Hollow Specter connects with P1, who holds Grizzly Bears and Hill Giant, and P0
+/// answers "you may pay {X}" with `accept` and enough mana for X = `x`.
+fn hollow_specter(accept: bool, x: usize) -> (GameRunner, [ObjectId; 2], Vec<GameEvent>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::DeclareAttackers);
     let specter = scenario
         .add_creature_from_oracle(P0, "Hollow Specter", 2, 2, HOLLOW_SPECTER)
         .id();
-    scenario.add_card_to_hand(P1, "H1");
-    scenario.add_card_to_hand(P1, "H2");
+    let hand = [("Grizzly Bears", 2, 2), ("Hill Giant", 3, 3)].map(|(name, power, toughness)| {
+        scenario
+            .add_creature_to_hand(P1, name, power, toughness)
+            .id()
+    });
     let mut runner = scenario.build();
     attack_with(&mut runner, specter);
-    let events = drive(&mut runner, &[], accept, mana(1, ManaType::Colorless));
-    (runner, events)
+    let events = drive(&mut runner, &[], accept, mana(x, ManaType::Colorless));
+    (runner, hand, events)
 }
 
 /// J-6 (b2): Hollow Specter declined: nothing is revealed or discarded.
 /// GREEN AT BASE; red under M-4 (measured).
 #[test]
 fn hollow_specter_declined_reveals_and_discards_nothing() {
-    let (runner, events) = hollow_specter(false);
+    let (runner, _, events) = hollow_specter(false, 1);
     assert_eq!(runner.life(P1), 18, "combat damage was dealt");
     assert!(resolved(&events).is_empty());
     assert_eq!(runner.state().players[1].hand.len(), 2);
 }
 
-/// J-6 (b2) at X = 1, paid. CR 701.20a: "reveals X cards from their hand and
-/// you choose one of them" is a counted reveal whose chooser rider the reveal
-/// verb does not read, so the clause is an honest gap instead of a whole-hand
-/// reveal (the count-position migration; base resolved `[Reveal, DiscardCard]`
-/// with both cards revealed). The discard after the gap still resolves and
-/// discards nothing: no card was chosen.
+/// J-6 (b2) paid at X = 1. CR 701.20a + CR 608.2d: the damaged player picks which
+/// card to reveal, and only that card can be chosen and discarded.
 #[test]
-fn hollow_specter_paid_x1_reaches_the_honest_reveal_gap() {
-    let (runner, events) = hollow_specter(true);
-    let kinds = resolved(&events);
-    // Reach guard: the declined row resolves nothing, so a non-empty list is
-    // the paid branch running.
-    assert!(!kinds.is_empty());
-    assert_eq!(kinds, vec![EffectKind::DiscardCard]);
-    assert_eq!(runner.state().players[1].hand.len(), 2);
-    assert!(runner.state().players[1].graveyard.is_empty());
+fn hollow_specter_paid_x1_discards_the_one_revealed_card() {
+    let (mut runner, [bears, giant], _) = hollow_specter(true, 1);
+    let WaitingFor::RevealChoice {
+        player,
+        cards,
+        cardinality,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("P1 must pick a card, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(*cards, [bears, giant]);
+    assert_eq!(
+        *cardinality,
+        ObjectSelectionCardinality::Exactly { count: 1 }
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![giant] })
+        .expect("P1 reveals Hill Giant");
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("P0 must choose, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!((*player, cards.as_slice()), (P0, [giant].as_slice()));
+    runner
+        .act(GameAction::SelectCards { cards: vec![giant] })
+        .expect("P0 chooses Hill Giant");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+}
+
+/// J-6 (b2) paid at X = 0. CR 609.3: no card is revealed, so none is discarded.
+#[test]
+fn hollow_specter_paid_x0_discards_nothing() {
+    let (runner, hand, events) = hollow_specter(true, 0);
+    // Reach guard: the declined row resolves nothing.
+    assert!(!resolved(&events).is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    for card in hand {
+        assert_eq!(runner.state().objects[&card].zone, Zone::Hand);
+    }
 }
 
 /// J-6 (b3): Ardent Dustspeaker declined: nothing is exiled and no play

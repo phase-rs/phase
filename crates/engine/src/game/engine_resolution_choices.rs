@@ -8,8 +8,8 @@ use rand::seq::SliceRandom;
 use crate::types::ability::{
     AbilityCost, ChoiceType, ChosenAttribute, CoinFlipResult, CostPaidObjectSnapshot, DigRestOrder,
     DigRestSplitScope, Effect, EffectKind, ForwardedResultContext, GuessOutcome, LibraryPosition,
-    ParentTargetMissingReason, PendingDamageRiderChoices, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, ResolvedAbility, TapCreaturesSelectionMode, TargetRef,
+    ObjectSelectionCardinality, ParentTargetMissingReason, PendingDamageRiderChoices, QuantityExpr,
+    QuantityRef, ReciprocalZoneChoiceRole, ResolvedAbility, TapCreaturesSelectionMode, TargetRef,
 };
 use crate::types::actions::{GameAction, LearnOption, OutsideGameSelection};
 use crate::types::events::GameEvent;
@@ -1801,42 +1801,74 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
-/// CR 800.4a + CR 101.4 + CR 608.2m + CR 102.1: after a player leaves, settle
-/// the open "up to" zone choice of an "each player" seat that player held
-/// (Sail into the West's "each player returns up to two cards from their
-/// graveyard to their hand"). Every candidate left the game with its owner, so
-/// the departed seat's prompt admits only the empty answer; answering it
-/// continues the walk for the players still in the game. Reports whether it
-/// settled, so a departed controller's spell the walk continued is not retired
-/// as eliminated.
+/// CR 800.4a + CR 101.4 + CR 608.2m + CR 609.3 + CR 102.1: after a player leaves,
+/// settle the open choice that player held among cards that all left the game
+/// with them:
+///
+/// - the "up to" zone choice of an "each player" seat (Sail into the West's
+///   "each player returns up to two cards from their graveyard to their hand");
+/// - the choice of which cards to reveal from their hand (Blackmail's "target
+///   player reveals three cards from their hand"), while the ability's
+///   controller is still in the game to go on with it.
+///
+/// Only the empty answer remains; answering it continues the resolution for the
+/// players still in the game. Reports whether it settled, so a departed
+/// controller's spell the walk continued is not retired as eliminated.
 pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
-    let WaitingFor::EffectZoneChoice {
-        player,
-        cards,
-        min_count: 0,
-        up_to: true,
-        effect_kind: EffectKind::ChangeZone,
-        is_cost_payment: false,
-        mass_library_order: None,
-        zone,
-        ..
-    } = &state.waiting_for
-    else {
-        return Ok(DepartureSettlement::NotSettled);
-    };
-    if super::players::is_alive(state, *player)
-        || cards.iter().any(|card| {
-            state
-                .objects
-                .get(card)
-                .is_some_and(|object| object.zone == *zone)
-        })
-    {
-        return Ok(DepartureSettlement::NotSettled);
+    match &state.waiting_for {
+        WaitingFor::EffectZoneChoice {
+            player,
+            cards,
+            min_count: 0,
+            up_to: true,
+            effect_kind: EffectKind::ChangeZone,
+            is_cost_payment: false,
+            mass_library_order: None,
+            zone,
+            ..
+        } => {
+            if super::players::is_alive(state, *player)
+                || cards.iter().any(|card| {
+                    state
+                        .objects
+                        .get(card)
+                        .is_some_and(|object| object.zone == *zone)
+                })
+            {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+        }
+        WaitingFor::RevealChoice {
+            player,
+            cardinality,
+            purpose,
+            pending_mana_ability: None,
+            ..
+        } if purpose.selection_is_the_reveal(*cardinality) => {
+            if super::players::is_alive(state, *player)
+                || !state
+                    .active_ability_continuation()
+                    .is_some_and(|parked| super::players::is_alive(state, parked.chain.controller))
+            {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::RevealChoice {
+                    cards, cardinality, ..
+                } = waiting
+                {
+                    cards.clear();
+                    if let ObjectSelectionCardinality::Exactly { count } = cardinality {
+                        *count = 0;
+                    }
+                }
+            });
+        }
+        _ => return Ok(DepartureSettlement::NotSettled),
     }
     let waiting_for = state.waiting_for.clone();
     let event_start = events.len();
@@ -1871,8 +1903,8 @@ enum ZoneChoiceDepartureRefresh {
     /// window over "the other cards exiled this way" (`FreeCastFromZones`)
     /// receives its batch even when it is empty, so it offers nothing rather
     /// than reading an unrestricted exile scan. A move of the pick (Godsend's
-    /// "you may exile one of those creatures": `ChangeZone` or `Bounce` of the
-    /// pick) is told that nothing was chosen, so it moves nothing.
+    /// "you may exile one of those creatures": `ChangeZone`, `Bounce` or
+    /// `DiscardCard` of the pick) is told that nothing was chosen, so it moves nothing.
     StoredCandidates,
     /// CR 701.39a: Bolster's tie-break. Its candidates are the creatures tied
     /// for least toughness, a fact of the live battlefield, so they are
@@ -7614,6 +7646,7 @@ pub(super) fn handle_resolution_choice(
                 optional,
                 decline_runs_continuation,
                 cardinality,
+                purpose,
                 pending_mana_ability,
             },
             GameAction::SelectCards { cards: chosen },
@@ -7631,11 +7664,12 @@ pub(super) fn handle_resolution_choice(
                 )
                 .map(ResolutionChoiceOutcome::WaitingFor);
             }
-            // CR 107.1c + CR 701.20a: "reveal any number of [filter] cards" —
-            // the selection is the reveal. Any subset (including none) is legal;
-            // the chosen cards are revealed and become the tracked set the
-            // continuation counts ("for each card revealed this way").
-            if cardinality == crate::types::ability::ObjectSelectionCardinality::AnyNumber {
+            // CR 107.1c + CR 701.20a: "reveal any number of [filter] cards" and
+            // "reveals three cards from their hand" — the selection is the
+            // reveal. The chosen cards are revealed and become the set the
+            // continuation reads ("for each card revealed this way", "one of
+            // them").
+            if purpose.selection_is_the_reveal(cardinality) {
                 effects::reveal_hand::validate_reveal_selection(&cards, cardinality, &chosen)?;
                 if effects::record_player_scope_reveal(state, player, chosen.clone(), events)
                     .is_none()
@@ -7643,7 +7677,14 @@ pub(super) fn handle_resolution_choice(
                     effects::reveal_hand::reveal_selected_hand_cards(
                         state, player, &chosen, events,
                     );
-                    effects::publish_scoped_reveal(state, player, chosen);
+                    match cardinality {
+                        ObjectSelectionCardinality::AnyNumber => {
+                            effects::publish_scoped_reveal(state, player, chosen);
+                        }
+                        ObjectSelectionCardinality::Exactly { .. } => {
+                            effects::publish_reveal_result(state, chosen);
+                        }
+                    }
                 }
                 set_priority(state, player);
                 super::engine::resume_pending_continuation_if_priority(state, events)

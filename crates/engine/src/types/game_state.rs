@@ -31581,6 +31581,40 @@ pub enum NamedChoicePurpose {
     PerPlayerChoiceOrder,
 }
 
+/// CR 701.20a: what answering a [`WaitingFor::RevealChoice`] does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RevealChoicePurpose {
+    /// Pick among cards that were already revealed (Duress). Default, omitted on
+    /// the wire.
+    #[default]
+    PickFromRevealed,
+    /// The selection is the reveal: nothing is shown until it is answered
+    /// (Blackmail, Metalworker).
+    SelectCardsToReveal,
+}
+
+impl RevealChoicePurpose {
+    fn is_pick_from_revealed(&self) -> bool {
+        matches!(self, Self::PickFromRevealed)
+    }
+
+    /// CR 701.20a + CR 107.1c: whether the selected cards are the ones revealed.
+    /// An any-number selection always is, whatever the purpose says: a prompt
+    /// saved before the field existed reads back with the default purpose.
+    pub fn selection_is_the_reveal(
+        self,
+        cardinality: super::ability::ObjectSelectionCardinality,
+    ) -> bool {
+        match cardinality {
+            super::ability::ObjectSelectionCardinality::AnyNumber => true,
+            super::ability::ObjectSelectionCardinality::Exactly { .. } => match self {
+                Self::PickFromRevealed => false,
+                Self::SelectCardsToReveal => true,
+            },
+        }
+    }
+}
+
 /// CR 702.21a + CR 118.12a: Re-exported from the AST so the parser and the
 /// engine share one definition of the payment origin. See
 /// `phase_ast::types::ability::UnlessPaymentKind`.
@@ -32615,6 +32649,14 @@ pub enum WaitingFor {
             skip_serializing_if = "super::ability::ObjectSelectionCardinality::is_single"
         )]
         cardinality: super::ability::ObjectSelectionCardinality,
+        /// CR 701.20a: whether the selection picks among cards already revealed
+        /// or is itself the reveal. Read it through
+        /// [`RevealChoicePurpose::selection_is_the_reveal`].
+        #[serde(
+            default,
+            skip_serializing_if = "RevealChoicePurpose::is_pick_from_revealed"
+        )]
+        purpose: RevealChoicePurpose,
         /// CR 605.3b: the activated mana ability this reveal belongs to, when the
         /// choice is part of a mana ability's immediate resolution (Metalworker).
         /// Its production resumes from this record once the selection is made.
@@ -62606,8 +62648,42 @@ mod option_point_tests {
             optional,
             decline_runs_continuation: false,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         }
+    }
+
+    /// CR 701.20a + CR 107.1c: a prompt saved without `purpose` reads back as a
+    /// pick from revealed cards, and an any-number one is still the reveal itself
+    /// (Kamahl's Summons).
+    #[test]
+    fn a_reveal_prompt_saved_without_a_purpose_keeps_its_meaning() {
+        let restored = |saved: serde_json::Value| {
+            let WaitingFor::RevealChoice {
+                purpose,
+                cardinality,
+                ..
+            } = serde_json::from_value(saved).expect("an older prompt loads")
+            else {
+                panic!("expected a RevealChoice");
+            };
+            (purpose, purpose.selection_is_the_reveal(cardinality))
+        };
+        let duress = serde_json::to_value(reveal_choice(vec![ObjectId(13)], false)).unwrap();
+        assert!(duress["data"].get("purpose").is_none(), "{duress}");
+        let mut any_number = duress.clone();
+        any_number["data"]["cardinality"] =
+            serde_json::to_value(crate::types::ability::ObjectSelectionCardinality::AnyNumber)
+                .unwrap();
+
+        assert_eq!(
+            restored(any_number),
+            (RevealChoicePurpose::PickFromRevealed, true)
+        );
+        assert_eq!(
+            restored(duress),
+            (RevealChoicePurpose::PickFromRevealed, false)
+        );
     }
 
     /// CR 603.3b + CR 601.2c + CR 608.2d: a trigger order, a required target with several legal

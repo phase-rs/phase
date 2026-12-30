@@ -1769,6 +1769,10 @@
       "subtitleReveal": "Elige una carta para revelar, o rechaza",
       "subtitleChoose": "Elige una carta",
       "subtitleRevealAnyNumber": "Elige cualquier cantidad de cartas para revelar",
+      "subtitleRevealCount_one": "Elige {{count}} carta para revelar",
+      "subtitleRevealCount_few": "Elige {{count}} cartas para revelar",
+      "subtitleRevealCount_many": "Elige {{count}} cartas para revelar",
+      "subtitleRevealCount_other": "Elige {{count}} cartas para revelar",
       "subtitleChooseCount": "Elige {{count}} cartas"
     },
     "search": {

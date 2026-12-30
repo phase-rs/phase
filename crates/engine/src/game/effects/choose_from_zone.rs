@@ -398,7 +398,8 @@ pub(crate) fn chooses_from_parent_targets(effect: &Effect) -> bool {
     )
 }
 
-/// CR 608.2c: whether `effect` moves the object(s) the preceding choice picked.
+/// CR 608.2c: whether `effect` moves the object(s) the preceding choice picked
+/// ("exile it", "that player discards that card").
 pub(crate) fn moves_the_pick(effect: &Effect) -> bool {
     matches!(
         effect,
@@ -406,6 +407,9 @@ pub(crate) fn moves_the_pick(effect: &Effect) -> bool {
             target: TargetFilter::ParentTarget,
             ..
         } | Effect::Bounce {
+            target: TargetFilter::ParentTarget,
+            ..
+        } | Effect::DiscardCard {
             target: TargetFilter::ParentTarget,
             ..
         }
@@ -3008,8 +3012,8 @@ fn resolve_zone_owner(
         // correct home in `ZoneOwner::ScopedPlayer`, which resolves the same
         // binding the fan-out sets. Two cards will want it once their parses are
         // repaired — Every Hope Shall Vanish ("a nonland card from each of those
-        // hands") and Tariff ("the creature they control") — both of which
-        // currently misparse to `zone: Exile` and so observe nothing here.
+        // hands"), whose choice is a parser gap, and Tariff ("the creature they
+        // control"), which misparses to `zone: Exile` and so observes nothing here.
         ZoneOwner::Controller => Ok(ability.original_controller.unwrap_or(ability.controller)),
         ZoneOwner::TargetedPlayer => ability
             .targets

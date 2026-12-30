@@ -1813,6 +1813,10 @@
       "subtitleReveal": "公開するカードを選択するか、断る",
       "subtitleChoose": "カードを選択",
       "subtitleRevealAnyNumber": "公開するカードを好きな枚数選択",
+      "subtitleRevealCount_one": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_few": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_many": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_other": "公開するカードを{{count}}枚選択",
       "subtitleChooseCount": "{{count}}枚のカードを選択"
     },
     "search": {

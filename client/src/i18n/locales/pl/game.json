@@ -1769,6 +1769,10 @@
       "subtitleReveal": "Wybierz kartę do ujawnienia lub odmów",
       "subtitleChoose": "Wybierz kartę",
       "subtitleRevealAnyNumber": "Wybierz dowolną liczbę kart do ujawnienia",
+      "subtitleRevealCount_one": "Wybierz {{count}} kartę do ujawnienia",
+      "subtitleRevealCount_few": "Wybierz {{count}} karty do ujawnienia",
+      "subtitleRevealCount_many": "Wybierz {{count}} kart do ujawnienia",
+      "subtitleRevealCount_other": "Wybierz {{count}} karty do ujawnienia",
       "subtitleChooseCount": "Wybierz {{count}} kart"
     },
     "search": {

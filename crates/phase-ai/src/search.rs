@@ -16,15 +16,15 @@ use engine::ai_support::{
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, CoinFlipResult, Effect, ResolvedAbility, TargetFilter,
-    TargetRef,
+    AbilityCost, AbilityDefinition, CoinFlipResult, Effect, ObjectSelectionCardinality,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction, MulliganChoice};
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{
     CastOfferKind, CompanionDeclaration, CostResume, DistributionScope, DistributionUnit,
     GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt, MulliganDecisionPhase,
-    PendingMulliganAction, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    PendingMulliganAction, ReplacementChoiceKind, RevealChoicePurpose, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaType};
@@ -6017,9 +6017,18 @@ pub(crate) fn deterministic_choice_with_deadline(
     // domain is discarded by the final contract gate. The largest issued
     // selection wins (a post-reveal pick over declining; every card for a
     // CR 107.1c "any number" reveal such as Metalworker, whose mana scales with
-    // the cards revealed), then the highest-value cards. Stable sorting keeps
-    // the enumerator's `cmp_stable` order on ties.
-    if matches!(state.waiting_for, WaitingFor::RevealChoice { .. }) {
+    // the cards revealed), then the highest-value cards. The exception is a hand
+    // owner made to reveal a set number of their own cards (Blackmail): an
+    // opponent takes one of those, so the lowest-value cards are shown. Stable
+    // sorting keeps the enumerator's `cmp_stable` order on ties.
+    if let WaitingFor::RevealChoice {
+        cardinality,
+        purpose,
+        ..
+    } = &state.waiting_for
+    {
+        let shows_worst_cards = *purpose == RevealChoicePurpose::SelectCardsToReveal
+            && matches!(cardinality, ObjectSelectionCardinality::Exactly { .. });
         let mut scored: Vec<_> = issued_selections(actions)
             .map(|selection| {
                 let value = selection
@@ -6031,9 +6040,14 @@ pub(crate) fn deterministic_choice_with_deadline(
             .collect();
         scored.sort_by(|(left_cards, left_value), (right_cards, right_value)| {
             right_cards.len().cmp(&left_cards.len()).then_with(|| {
-                right_value
+                let highest_first = right_value
                     .partial_cmp(left_value)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(std::cmp::Ordering::Equal);
+                if shows_worst_cards {
+                    highest_first.reverse()
+                } else {
+                    highest_first
+                }
             })
         });
         if let Some((chosen, _)) = scored.first() {
@@ -8224,6 +8238,68 @@ mod tests {
         );
         assert!(state.stack.is_empty());
         assert!(state.objects[&metalworker].tapped, "the {{T}} cost is paid");
+    }
+
+    /// CR 701.20a: Mire's Toll ("Target player reveals a number of cards from their
+    /// hand equal to the number of Swamps you control. You choose one of them.")
+    /// takes one of the cards the AI shows, so it shows its two worst.
+    #[test]
+    fn ai_shows_its_worst_cards_when_an_opponent_will_take_one() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mires_toll = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Mire's Toll",
+                false,
+                "Target player reveals a number of cards from their hand equal to the number of Swamps you control. You choose one of them. That player discards that card.",
+            )
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        for _ in 0..2 {
+            scenario.add_basic_land(P0, ManaColor::Black);
+        }
+        let [_, raiders, _, bears] = [
+            ("Craw Wurm", 6, 4),
+            ("Mons's Goblin Raiders", 1, 1),
+            ("Hill Giant", 3, 3),
+            ("Grizzly Bears", 2, 2),
+        ]
+        .map(|(name, power, toughness)| {
+            scenario
+                .add_creature_to_hand(P1, name, power, toughness)
+                .id()
+        });
+        let mut runner = scenario.build();
+        runner.cast(mires_toll).target_player(P1).resolve();
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::RevealChoice {
+                    player: P1,
+                    cardinality: ObjectSelectionCardinality::Exactly { count: 2 },
+                    ..
+                }
+            ),
+            "premise: P1 picks two cards to reveal, got {:?}",
+            runner.state().waiting_for
+        );
+
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let action = choose_action(
+            runner.state(),
+            P1,
+            &config,
+            &mut SmallRng::seed_from_u64(701),
+        )
+        .expect("the AI must answer the reveal prompt");
+        let GameAction::SelectCards { cards } = &action else {
+            panic!("expected a SelectCards answer, got {action:?}");
+        };
+        let mut chosen = cards.clone();
+        chosen.sort();
+        assert_eq!(chosen, [raiders, bears]);
+        runner.act(action).expect("the AI's answer is accepted");
     }
 
     /// CR 508.1j: the rollout driver (`deterministic_choice`) and the deadlock-safe
@@ -24029,6 +24105,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: engine::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         });
         push("SearchChoice", &|state| WaitingFor::SearchChoice {
