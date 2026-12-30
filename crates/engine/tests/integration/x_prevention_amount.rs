@@ -1,6 +1,7 @@
 //! Prevention shield amounts. Announced X (issue #10495): "prevent the next X damage"
 //! shields sized by the `{X}` announced at cast/activation time. Divided prevention
 //! (CR 601.2d, Remedy): each shield is sized by the share announced for its target.
+//! The Arc Lightning row checks the same shares in a save from an earlier version.
 //!
 //! Verbatim Oracle text under test (MTGJSON/Scryfall). Every card's exact text
 //! is used; no paraphrases, no synthetic cards.
@@ -31,7 +32,10 @@ use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, DistributionUnit, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, DistributionUnit, GameState, PersistedGameState, PersistedRestoreFinalization,
+    WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -51,6 +55,8 @@ const REMEDY: &str = "Prevent the next 5 damage that would be dealt this turn to
 const EMBOLDEN: &str = "Prevent the next 4 damage that would be dealt this turn to any number of targets, divided as you choose.\nFlashback {1}{W} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 const ANGEL_OF_SALVATION: &str = "Flash; convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature's color.)\nFlying\nWhen this creature enters, prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
 const POLLEN_REMEDY: &str = "Kicker—Sacrifice a land. (You may sacrifice a land in addition to any other costs as you cast this spell.)\nPrevent the next 3 damage that would be dealt this turn to any number of targets, divided as you choose. If this spell was kicked, prevent the next 6 damage this way instead.";
+const ARC_LIGHTNING: &str =
+    "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.";
 const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
 const REDIRECT: &str = "You may choose new targets for target spell.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
@@ -223,6 +229,31 @@ fn divide(runner: &mut GameRunner, offered: usize, division: &[(TargetRef, u32)]
             distribution: division.to_vec(),
         })
         .expect("the division is legal");
+}
+
+/// `divide`, answered with the shares listed last target first.
+fn divide_out_of_order(runner: &mut GameRunner, offered: usize, division: &[(TargetRef, u32)]) {
+    let targets: Vec<_> = division.iter().map(|(target, _)| target.clone()).collect();
+    choose_targets(runner, offered, &targets);
+    assert_division_asked(runner, division);
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: division.iter().rev().cloned().collect(),
+        })
+        .expect("the shares may be listed in any order");
+}
+
+fn save(state: &GameState) -> serde_json::Value {
+    serde_json::to_value(PersistedGameState::capture(state.clone())).expect("the game serializes")
+}
+
+fn restore(save: serde_json::Value) -> Result<GameState, String> {
+    serde_json::from_value::<PersistedGameState>(save)
+        .map_err(|error| error.to_string())?
+        .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+        .map_err(|error| error.to_string())?
+        .finalize_immediately()
+        .map_err(|error| error.to_string())
 }
 
 fn deal(runner: &mut GameRunner, source: ObjectId, target: TargetRef, amount: i32) {
@@ -1163,10 +1194,19 @@ fn flashed_back_embolden_loses_the_share_of_an_illegal_target() {
 
 /// CR 400.7 + CR 608.2b: a creature that left and came back is a new object. Chosen again
 /// for another share, it gets that share and not the one lost with the old object, and
-/// changing that target again moves only that share (CR 115.7f).
+/// changing that target again moves only that share (CR 115.7f). The answer lists the
+/// shares out of target order (CR 601.2d), and a save made while the creature holds both
+/// shares keeps them apart.
 #[test]
 fn a_returned_creature_gets_only_the_remedy_share_it_is_chosen_for_again() {
-    for (retargets, expected) in [(1, [&[3][..], &[], &[]]), (2, [&[][..], &[], &[3]])] {
+    let once = [&[3][..], &[], &[]];
+    let twice = [&[][..], &[], &[3]];
+    for (retargets, saved, expected) in [
+        (1, false, once),
+        (1, true, once),
+        (2, false, twice),
+        (2, true, twice),
+    ] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let bears = [(); 3].map(|()| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id());
@@ -1176,7 +1216,7 @@ fn a_returned_creature_gets_only_the_remedy_share_it_is_chosen_for_again() {
         let mut runner = scenario.build();
 
         announce(&mut runner, remedy);
-        divide(&mut runner, 5, &shares_of(&bears, &[2, 3]));
+        divide_out_of_order(&mut runner, 5, &shares_of(&bears, &[2, 3]));
         runner.cast(cloudshift).target_object(bears[0]).commit();
         runner.resolve_top();
         assert_eq!(
@@ -1199,9 +1239,83 @@ fn a_returned_creature_gets_only_the_remedy_share_it_is_chosen_for_again() {
                     new_targets: vec![None, Some(TargetRef::Object(new_target))],
                 })
                 .expect("the new target is legal");
+            if saved && new_target == bears[0] {
+                let save = save(runner.state());
+                runner = GameRunner::from_state(restore(save).expect("the save restores"));
+            }
         }
         runner.advance_until_stack_empty();
         assert_shields(&runner, &bears, &expected);
+    }
+}
+
+/// CR 400.7 + CR 601.2d: v0.153.0 saved an announced division as the player listed it.
+/// Each share is dealt to the target it names. Once a creature that left and came back is
+/// chosen for a second share, nothing says which share is lost, so that save is refused.
+#[test]
+fn a_v0_153_0_arc_lightning_deals_each_named_share_or_is_refused() {
+    for returned in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let walls = [(); 2].map(|()| scenario.add_creature(P0, "Wall of Stone", 0, 8).id());
+        let arc_lightning = scenario
+            .add_spell_to_hand_from_oracle(P0, "Arc Lightning", false, ARC_LIGHTNING)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let cloudshift = free_instant(&mut scenario, "Cloudshift", CLOUDSHIFT);
+        let redirect = free_instant(&mut scenario, "Redirect", REDIRECT);
+        let mut runner = scenario.build();
+
+        announce(&mut runner, arc_lightning);
+        let mut listed = shares_of(&walls, &[1, 2]);
+        choose_targets(&mut runner, 3, &walls.map(TargetRef::Object));
+        listed.reverse();
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: listed.clone(),
+            })
+            .expect("the division is legal");
+        if returned {
+            runner.cast(cloudshift).target_object(walls[0]).commit();
+            runner.resolve_top();
+            runner.cast(redirect).target_object(arc_lightning).commit();
+            runner.resolve_top();
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .expect("Redirect is optional");
+            runner
+                .act(GameAction::RetargetSpell {
+                    new_targets: vec![None, Some(TargetRef::Object(walls[0]))],
+                })
+                .expect("the new target is legal");
+            // That release gave the moved share its new target's name in place.
+            listed[0].0 = TargetRef::Object(walls[0]);
+        }
+        assert_eq!(runner.stack_names(), ["Arc Lightning"]);
+
+        let mut old = save(runner.state());
+        let ability = old["state"]["stack"][0]["kind"]["data"]["ability"]
+            .as_object_mut()
+            .expect("the spell is on the stack");
+        assert!(ability["target_pins"][0].is_object());
+        ability
+            .remove("distribution_order")
+            .expect("this version records the order");
+        let listed = serde_json::to_value(listed).expect("the shares serialize");
+        ability.insert("distribution".to_string(), listed);
+
+        if returned {
+            let error = restore(old).expect_err("nothing says which share is lost");
+            assert!(
+                error.contains("RESTORE_INCOMPATIBLE_DIVIDED_SHARES"),
+                "{error}"
+            );
+        } else {
+            let mut runner = GameRunner::from_state(restore(old).expect("the save restores"));
+            runner.advance_until_stack_empty();
+            let marked = walls.map(|id| runner.state().objects[&id].damage_marked(Reader::Outside));
+            assert_eq!(marked, [1, 2]);
+        }
     }
 }
 

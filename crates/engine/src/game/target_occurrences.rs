@@ -18,6 +18,8 @@
 //!
 //! [`declared_to_stored`] is the only bridge between them.
 
+use std::collections::{HashMap, VecDeque};
+
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{DivisionOrder, ResolvedAbility, TargetRef};
 use crate::types::game_state::GameState;
@@ -183,21 +185,27 @@ impl std::fmt::Display for AmbiguousDivision {
     }
 }
 
-/// CR 601.2d: `division` in the order of `targets`, or `None` when it is not one share
-/// per target.
+/// CR 601.2d: `division` in the order of `targets`, or `division` as it was when it is
+/// not one share per target.
 fn shares_in_target_order(
     targets: &[TargetRef],
-    division: &[(TargetRef, u32)],
-) -> Option<Vec<(TargetRef, u32)>> {
-    let mut left = division.to_vec();
+    division: Vec<(TargetRef, u32)>,
+) -> Result<Vec<(TargetRef, u32)>, Vec<(TargetRef, u32)>> {
+    if division.iter().map(|(target, _)| target).eq(targets) {
+        return Ok(division);
+    }
+    if division.len() != targets.len() {
+        return Err(division);
+    }
+    let mut shares: HashMap<&TargetRef, VecDeque<u32>> = HashMap::with_capacity(division.len());
+    for (target, share) in &division {
+        shares.entry(target).or_default().push_back(*share);
+    }
     let ordered = targets
         .iter()
-        .map(|target| {
-            let share = left.iter().position(|(recipient, _)| recipient == target)?;
-            Some(left.remove(share))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    left.is_empty().then_some(ordered)
+        .map(|target| Some((target.clone(), shares.get_mut(target)?.pop_front()?)))
+        .collect::<Option<Vec<_>>>();
+    ordered.ok_or(division)
 }
 
 /// CR 400.7: validate every node of a chain (sub and else branches included).
@@ -251,12 +259,12 @@ impl ResolvedAbility {
 
     /// CR 601.2d: store an announced division, each share with its own target.
     pub(crate) fn announce_division(&mut self, division: Vec<(TargetRef, u32)>) {
-        let ordered = shares_in_target_order(&self.targets, &division);
-        self.distribution_order = match ordered {
-            Some(_) => DivisionOrder::ByTarget,
-            None => DivisionOrder::ByRecipient,
+        let (division, order) = match shares_in_target_order(&self.targets, division) {
+            Ok(ordered) => (ordered, DivisionOrder::ByTarget),
+            Err(division) => (division, DivisionOrder::ByRecipient),
         };
-        self.distribution = Some(ordered.unwrap_or(division));
+        self.distribution = Some(division);
+        self.distribution_order = order;
     }
 
     /// CR 400.7 + CR 601.2d: the decode boundary for one node's division. Earlier
@@ -267,21 +275,25 @@ impl ResolvedAbility {
         if self.distribution_order == DivisionOrder::ByTarget {
             return Ok(());
         }
-        let Some(division) = self.distribution.as_deref() else {
+        let Some(division) = self.distribution.take() else {
             return Ok(());
         };
         let ordered = shares_in_target_order(&self.targets, division);
-        let ambiguous = division.iter().enumerate().any(|(i, (target, share))| {
-            division[..i]
-                .iter()
-                .any(|(other, amount)| other == target && (ordered.is_none() || amount != share))
+        let (Ok(shares) | Err(shares)) = &ordered;
+        let mut seen = HashMap::with_capacity(shares.len());
+        let ambiguous = shares.iter().any(|(target, share)| {
+            seen.insert(target, share)
+                .is_some_and(|other| ordered.is_err() || other != share)
         });
         if ambiguous {
             return Err(AmbiguousDivision);
         }
-        if ordered.is_some() {
-            self.distribution = ordered;
-            self.distribution_order = DivisionOrder::ByTarget;
+        match ordered {
+            Ok(ordered) => {
+                self.distribution = Some(ordered);
+                self.distribution_order = DivisionOrder::ByTarget;
+            }
+            Err(division) => self.distribution = Some(division),
         }
         Ok(())
     }
