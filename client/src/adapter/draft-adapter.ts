@@ -5,6 +5,7 @@ import type {
   LlmDraftPickRequest,
   LlmHttpRequestSpec,
 } from "../services/llm/types";
+import { assertNever } from "../utils/assertNever";
 
 /** One seat's LLM reply, handed back to the engine to resolve into a pick. */
 export interface LlmDraftResponsePayload {
@@ -870,6 +871,22 @@ export interface LocalFifoSession {
   view: DraftPlayerView;
 }
 
+/**
+ * The owner draft-wasm issues to a multiplayer session it owns, on a create
+ * with a context or on `import_multiplayer_session`. Only an engine answer
+ * mints one; `export_multiplayer_session` refuses any other.
+ */
+export type MultiplayerDraftOwner = number & { readonly __brand: "MultiplayerDraftOwner" };
+
+/**
+ * What an owned multiplayer create or `import_multiplayer_session` returns:
+ * the issued owner and seat 0's view.
+ */
+export interface MultiplayerDraftSession {
+  owner: MultiplayerDraftOwner;
+  view: DraftPlayerView;
+}
+
 // @sync-with: crates/draft-wasm/src/lib.rs
 /**
  * The local human's composed selection on one prompt, exactly the four fields
@@ -1532,7 +1549,7 @@ export interface CubeDraftSettings {
 
 /**
  * The draft engine's verdict on a saved session, from
- * `check_restorable_draft_session`: admitted or refused by its legacy
+ * `check_restorable_draft_session`: admitted or refused by its multiplayer
  * admission, or unreadable as a draft session.
  */
 export type RestorableDraftSessionVerdict =
@@ -1804,6 +1821,7 @@ export interface DraftEngineSessionOwner {
 
 type DraftEngineRuntime =
   | { type: "legacy"; difficulty: number }
+  | { type: "multiplayer"; owner: MultiplayerDraftOwner; difficulty: number }
   | {
       type: "local-fifo";
       owner: LocalFifoOwner;
@@ -1838,6 +1856,15 @@ function encodeDraftTime(nowMs: number): bigint {
     throw new Error("Invalid draft time");
   }
   return BigInt(nowMs);
+}
+
+/**
+ * The context of a multiplayer create the engine owns: the time its start is
+ * applied at, under `encodeDraftTime`'s rule.
+ */
+function encodeMultiplayerDraftContext(nowMs: number): string {
+  encodeDraftTime(nowMs);
+  return JSON.stringify({ now_ms: nowMs });
 }
 
 function encodeDraftSeat(seat: number): number {
@@ -1991,9 +2018,16 @@ export class DraftEngineOperationLease {
   }
 
   private exportRuntimeSession(runtime: DraftEngineRuntime): string {
-    return runtime.type === "local-fifo"
-      ? this.wasm.export_local_fifo_session(runtime.owner)
-      : this.wasm.export_draft_session();
+    switch (runtime.type) {
+      case "local-fifo":
+        return this.wasm.export_local_fifo_session(runtime.owner);
+      case "multiplayer":
+        return this.wasm.export_multiplayer_session(runtime.owner);
+      case "legacy":
+        return this.wasm.export_draft_session();
+      default:
+        return assertNever(runtime);
+    }
   }
 
   private checkpoint(): DraftEngineCheckpoint {
@@ -2033,6 +2067,23 @@ export class DraftEngineOperationLease {
           issuedOwner: checkpoint.runtime.issuedOwner,
           difficulty: checkpoint.runtime.difficulty,
           drafting: checkpoint.runtime.drafting,
+        },
+      };
+      engineBlocked = false;
+      return owner;
+    }
+    if (checkpoint.runtime.type === "multiplayer") {
+      const restored = this.wasm.import_multiplayer_session(
+        checkpoint.json,
+        checkpoint.runtime.difficulty,
+      ) as MultiplayerDraftSession;
+      const owner = mintEngineSessionOwner();
+      engineSession = {
+        owner,
+        runtime: {
+          type: "multiplayer",
+          owner: restored.owner,
+          difficulty: checkpoint.runtime.difficulty,
         },
       };
       engineBlocked = false;
@@ -2411,8 +2462,9 @@ export class DraftEngineOperationLease {
 
   /**
    * The eight required base arguments end with `difficulty`, followed by
-   * optional `draftSettings`, mirroring the wasm export positionally so every
-   * existing 8-argument call and exact-arg mock stays unchanged.
+   * optional `draftSettings`, then the context the lease supplies, mirroring
+   * the wasm export positionally. With the context, the engine owns the
+   * session it installs and issues its owner, which the lease records.
    *
    * `difficulty` is the strength this pod's bot seats play at
    * (`map_difficulty`, 0..=4), and passing it stops a pod inheriting the
@@ -2430,8 +2482,9 @@ export class DraftEngineOperationLease {
     difficulty: number,
     draftSettings?: MultiplayerDraftSettings,
   ): DraftPlayerView {
+    const context = encodeMultiplayerDraftContext(Date.now());
     return this.replace(
-      () => ({ type: "legacy", difficulty }),
+      (created) => ({ type: "multiplayer", owner: created.owner, difficulty }),
       () => this.wasm.create_multiplayer_draft(
         JSON.stringify(poolInput),
         JSON.stringify(seats),
@@ -2441,9 +2494,10 @@ export class DraftEngineOperationLease {
         tournamentFormat,
         podPolicy,
         difficulty,
-        ...(draftSettings === undefined ? [] : [JSON.stringify(draftSettings)]),
-      ) as DraftPlayerView,
-    );
+        draftSettings === undefined ? undefined : JSON.stringify(draftSettings),
+        context,
+      ) as MultiplayerDraftSession,
+    ).view;
   }
 
   submitPickForSeat(seat: number, cardInstanceIds: string[]): DraftPlayerView {
@@ -2584,7 +2638,10 @@ export class DraftEngineOperationLease {
   exportSession(): string {
     this.assertActive();
     this.assertNotBlocked();
-    return this.wasm.export_draft_session();
+    const runtime = engineSession?.runtime;
+    return runtime?.type === "multiplayer"
+      ? this.wasm.export_multiplayer_session(runtime.owner)
+      : this.wasm.export_draft_session();
   }
 
   /**
@@ -2602,6 +2659,14 @@ export class DraftEngineOperationLease {
       () => ({ type: "legacy", difficulty }),
       () => this.wasm.import_draft_session(json, difficulty) as DraftPlayerView,
     );
+  }
+
+  /** Restore a multiplayer draft from its export; the engine issues a new owner. */
+  importMultiplayerSession(json: string, difficulty: number): DraftPlayerView {
+    return this.replace(
+      (restored) => ({ type: "multiplayer", owner: restored.owner, difficulty }),
+      () => this.wasm.import_multiplayer_session(json, difficulty) as MultiplayerDraftSession,
+    ).view;
   }
 
   /** Restore a local FIFO draft from its export; the engine issues a new owner. */
@@ -3109,9 +3174,9 @@ export class DraftAdapter {
   }
 
   /**
-   * Ask the draft engine whether a saved session passes its legacy admission,
-   * without restoring it. Stateless: no draft session is installed, read or
-   * changed.
+   * Ask the draft engine whether a saved session passes its multiplayer
+   * admission, without restoring it. Stateless: no draft session is
+   * installed, read or changed.
    */
   async checkRestorableSession(json: string): Promise<RestorableDraftSessionVerdict> {
     return this.execute((lease) => lease.checkRestorableSession(json), "stateless");
@@ -3355,7 +3420,7 @@ export class DraftAdapter {
   }
 
   async importSession(json: string, difficulty: number): Promise<DraftPlayerView> {
-    return this.execute((lease) => lease.importSession(json, difficulty), "replace");
+    return this.execute((lease) => lease.importMultiplayerSession(json, difficulty), "replace");
   }
 
   async allPicksSubmitted(): Promise<boolean> {

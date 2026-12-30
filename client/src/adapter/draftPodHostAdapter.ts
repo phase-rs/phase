@@ -247,7 +247,7 @@ export type DraftPodHostRecoveryPreflight =
 /**
  * Allocation-free.  The lifecycle store awaits this before it detaches an
  * installed owner; initialize repeats it as its own boundary.  A started
- * session is decided by the draft engine's own legacy admission alone, asked
+ * session is decided by the draft engine's own multiplayer admission alone, asked
  * without restoring it.  A session the engine cannot read is refused here as
  * well, before any allocation: its restore could only fail, after the
  * handover.  A check that cannot answer rejects, so it admits nothing.

@@ -195,18 +195,23 @@ const wasmMock = vi.hoisted(() => ({
   create_multiplayer_draft: vi.fn((_pool: string, _seats: string, _kind: number, _seed: number, code: string) => {
     wasmState.pickNumber = 1;
     wasmState.sessionJson = JSON.stringify({ status: "Drafting", code, pick_number: 1, tag: "created" });
-    return parseSessionView(wasmState.sessionJson);
+    return { owner: 1, view: parseSessionView(wasmState.sessionJson) };
   }),
-  import_draft_session: vi.fn((json: string, difficulty: number) => {
+  import_multiplayer_session: vi.fn((json: string, difficulty: number) => {
     const fallback = () => {
       wasmState.sessionJson = json;
       const parsed = JSON.parse(json) as { pick_number?: number };
       wasmState.pickNumber = parsed.pick_number ?? 1;
       return parseSessionView(json);
     };
-    return wasmState.importHook ? wasmState.importHook(json, difficulty, fallback) : fallback();
+    return { owner: 1, view: wasmState.importHook ? wasmState.importHook(json, difficulty, fallback) : fallback() };
   }),
-  export_draft_session: vi.fn(() => {
+  // The legacy names read the same session, so a call routed to them reaches
+  // the assertion that names the route instead of failing at the mock.
+  import_draft_session: vi.fn((json: string, difficulty: number) =>
+    wasmMock.import_multiplayer_session.getMockImplementation()!(json, difficulty).view),
+  export_draft_session: vi.fn(() => wasmMock.export_multiplayer_session.getMockImplementation()!()),
+  export_multiplayer_session: vi.fn(() => {
     const fallback = () => {
       if (!wasmState.sessionJson) throw new Error("No active draft session");
       return wasmState.sessionJson;
@@ -726,7 +731,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       "publishHost",
     ]);
     // Flushed post-capture bytes imported (pick_number 5, not stale pick_number 1)
-    expect(wasmMock.import_draft_session).toHaveBeenLastCalledWith(flushedJson, 2);
+    expect(wasmMock.import_multiplayer_session).toHaveBeenLastCalledWith(flushedJson, 2);
     // Predecessor A storage owner & engine binding retired synchronously at commit
     await expect(saveOwnedDraftHostSession(ownerA, makeSavedSession())).rejects.toThrow("Stale");
     await expect(adapterA.getHostView()).rejects.toThrow("Stale");

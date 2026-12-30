@@ -235,9 +235,9 @@ const wasmMock = vi.hoisted(() => ({
   check_restorable_draft_session: vi.fn((json: string) => checkRestorableSession(json)),
   create_multiplayer_draft: vi.fn((_pool: string, _seats: string, _kind: number, _seed: number, code: string) => {
     wasmState.sessionJson = JSON.stringify({ status: "Drafting", code });
-    return viewFromSessionJson(wasmState.sessionJson);
+    return { owner: 1, view: viewFromSessionJson(wasmState.sessionJson) };
   }),
-  import_draft_session: vi.fn((json: string, difficulty: number) => {
+  import_multiplayer_session: vi.fn((json: string, difficulty: number) => {
     const fallback = () => {
       if (wasmState.inAdapterImport && wasmState.importFailure) {
         throw wasmState.importFailure;
@@ -245,9 +245,14 @@ const wasmMock = vi.hoisted(() => ({
       wasmState.sessionJson = json;
       return viewFromSessionJson(json);
     };
-    return wasmState.importHook ? wasmState.importHook(json, difficulty, fallback) : fallback();
+    return { owner: 1, view: wasmState.importHook ? wasmState.importHook(json, difficulty, fallback) : fallback() };
   }),
-  export_draft_session: vi.fn(() => {
+  // The legacy names read the same session, so a call routed to them reaches
+  // the assertion that names the route instead of failing at the mock.
+  import_draft_session: vi.fn((json: string, difficulty: number) =>
+    wasmMock.import_multiplayer_session.getMockImplementation()!(json, difficulty).view),
+  export_draft_session: vi.fn(() => wasmMock.export_multiplayer_session.getMockImplementation()!()),
+  export_multiplayer_session: vi.fn(() => {
     if (wasmState.exportFailure) throw wasmState.exportFailure;
     if (!wasmState.sessionJson) throw new Error("No active draft session");
     return wasmState.sessionJson;
@@ -2679,7 +2684,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
           pool: [],
           current_pack: [card0, card1, card2],
         });
-        return viewFromSessionJson(wasmState.sessionJson);
+        return { owner: 1, view: viewFromSessionJson(wasmState.sessionJson) };
       });
       await useMultiplayerDraftStore.getState().startDraft(true);
 
@@ -2723,7 +2728,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       let exportsAtRecoveredSave = -1;
       wasmState.submitPickHook = (_seat, _ids, fallback) => {
         wasmState.submitPickHook = null;
-        wasmMock.export_draft_session.mockClear();
+        wasmMock.export_multiplayer_session.mockClear();
         blockWrites = true;
         return fallback();
       };
@@ -2732,14 +2737,14 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
           throw new Error("storage offline");
         }
         if (exportsAtRecoveredSave === -1) {
-          exportsAtRecoveredSave = wasmMock.export_draft_session.mock.calls.length;
+          exportsAtRecoveredSave = wasmMock.export_multiplayer_session.mock.calls.length;
         }
         await fallback();
       };
       await expect(useMultiplayerDraftStore.getState().submitPick("card-2", "deck"))
         .resolves.toEqual({ status: "rejected", reason: "adapter" });
       await Reflect.get(host, "mutationQueue");
-      expect(wasmMock.export_draft_session).toHaveBeenCalledOnce();
+      expect(wasmMock.export_multiplayer_session).toHaveBeenCalledOnce();
       expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1"]);
 
       blockWrites = false;
@@ -3161,7 +3166,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       expect(opened).toMatchObject({ status: "opened" });
       wasmMock.create_multiplayer_draft.mockImplementationOnce(() => {
         wasmState.sessionJson = JSON.stringify({ status: "Drafting", pool: [], current_pack: [] });
-        return viewFromSessionJson(wasmState.sessionJson);
+        return { owner: 1, view: viewFromSessionJson(wasmState.sessionJson) };
       });
       await useMultiplayerDraftStore.getState().startDraft(true);
       const hostAdapter = initialized.mock.contexts[0] as DraftPodHostAdapter;
