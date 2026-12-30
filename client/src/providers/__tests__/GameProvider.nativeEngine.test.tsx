@@ -1365,7 +1365,7 @@ describe("GameProvider native AI routing", () => {
     { label: "Commander", source: "multiplayer" as const, mode: "ai" as const },
   ])("restores a saved $label game when handoff storage cannot be read", async ({ source, mode }) => {
     const savedState = { players: [{}, {}] } as never;
-    vi.mocked(loadGame).mockResolvedValueOnce(savedState);
+    loadGameStrict.mockResolvedValueOnce(savedState);
     const read = vi.spyOn(sessionStorage, "getItem").mockImplementation(() => {
       throw new Error("session read failed");
     });
@@ -1617,11 +1617,11 @@ describe("GameProvider native AI routing", () => {
     await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledOnce());
     const saved = gameStateFactory.withPlayers(0, 1).build({ turn_number: 7 });
     Object.assign(gameStoreState, { gameState: saved });
-    vi.mocked(loadGame).mockResolvedValue(saved);
+    loadGameStrict.mockResolvedValue(saved);
     await act(async () => view.rerender(game(true, "Medium")));
     expect(gameStoreState.gameState).toBe(saved);
     expect(gameStoreState.initGame).toHaveBeenCalledOnce();
-    expect(loadGame).not.toHaveBeenCalled();
+    expect(loadGameStrict).not.toHaveBeenCalled();
     expect(gameStoreState.resumeGame).not.toHaveBeenCalled();
 
     // A genuine setup change on the same PUSH must now consult persistence.
@@ -1635,27 +1635,22 @@ describe("GameProvider native AI routing", () => {
   it.each([undefined, "multiplayer"] as const)("initializes a fresh WASM launch from %s despite a refused checkpoint lock", async (source) => {
     preferences.nativeEngineEnabled = false;
     const refused = new DOMException("Lock refused", "SecurityError");
-    vi.mocked(loadGame).mockRejectedValue(refused);
     loadGameStrict.mockRejectedValue(refused);
     const onNoDeck = vi.fn();
     render(<GameProvider gameId="fresh-rematch" mode="ai" source={source} freshAiLaunch onNoDeck={onNoDeck}><div /></GameProvider>);
     await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledOnce());
     expect(gameStoreState.adapter).toBe(wasmAdapters[0]);
     expect(onNoDeck).not.toHaveBeenCalled();
-    expect(loadGame).not.toHaveBeenCalled();
     expect(loadGameStrict).not.toHaveBeenCalled();
   });
 
   it.each(["fresh", "saved", "unreadable"] as const)("keeps a %s launch separate from a refused native checkpoint probe", async (route) => {
     const refused = new DOMException("Checkpoint lock refused", "SecurityError");
     const saved = gameStateFactory.withPlayers(0, 1).build();
-    // Both readers see the same transient refusal. Only the strict reader
-    // can distinguish a failed IndexedDB read from confirmed absence.
-    const probe = vi.fn<typeof loadGame>().mockRejectedValueOnce(refused);
+    const probe = vi.fn<typeof loadGameStrict>().mockRejectedValueOnce(refused);
     if (route === "unreadable") probe.mockRejectedValue(refused);
     else probe.mockResolvedValue(route === "saved" ? saved : null);
     loadGameStrict.mockImplementation(probe);
-    vi.mocked(loadGame).mockImplementation(probe);
     const onNoDeck = vi.fn();
     render(<GameProvider gameId="refused-probe" mode="ai" onNoDeck={onNoDeck}><div /></GameProvider>);
     if (route === "fresh") {
@@ -1684,7 +1679,6 @@ describe("GameProvider native AI routing", () => {
       expect(clearActiveGame).not.toHaveBeenCalled();
     }
     expect(loadGameStrict).toHaveBeenCalledTimes(2);
-    expect(loadGame).not.toHaveBeenCalled();
     expect(multiplayerState.showToast).not.toHaveBeenCalled();
   });
 
