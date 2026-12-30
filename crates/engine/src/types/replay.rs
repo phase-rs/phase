@@ -137,7 +137,9 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// treats Hinder's unsupported redirect as a parse gap. `ReplayPlayer` rejects
 /// earlier recordings at new stack-exit choices and affected moves, and
 /// conservatively rejects casts from another player's graveyard or library.
-/// Version 24 adds player votes. Earlier recordings stop at the first such prompt.
+/// Version 24 adds player votes and starts secret votes in APNAP order.
+/// Earlier recordings stop at a player vote or a secret vote whose first
+/// voter changed from the controller to the active player.
 pub const REPLAY_FORMAT_VERSION: u32 = PLAYER_VOTE_FORMAT_VERSION;
 
 pub const PLAYER_VOTE_FORMAT_VERSION: u32 = 24;

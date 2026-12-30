@@ -1801,14 +1801,14 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
-/// CR 800.4a + CR 101.4 + CR 608.2m + CR 102.1: after a player leaves, settle
-/// the open "up to" zone choice of an "each player" seat that player held
-/// (Sail into the West's "each player returns up to two cards from their
-/// graveyard to their hand"). Every candidate left the game with its owner, so
-/// the departed seat's prompt admits only the empty answer; answering it
-/// continues the walk for the players still in the game. Reports whether it
-/// settled, so a departed controller's spell the walk continued is not retired
-/// as eliminated.
+/// CR 800.4a + CR 609.3 + CR 101.4 + CR 608.2m: after a player leaves, settle the
+/// open zone choice of an "each player" seat that player held, "up to" (Sail into the
+/// West's "each player returns up to two cards from their graveyard to their hand") or
+/// exact (the card for Círdan the Shipwright's accepted "may put a permanent card from
+/// their hand onto the battlefield"). Every candidate left the game with its owner, so
+/// nothing can be chosen and nothing moves; the walk continues for the players still in
+/// the game. Reports whether it settled, so a departed controller's spell the walk
+/// continued is not retired as eliminated.
 pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -1817,8 +1817,8 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     let WaitingFor::EffectZoneChoice {
         player,
         cards,
-        min_count: 0,
-        up_to: true,
+        min_count,
+        up_to,
         effect_kind: EffectKind::ChangeZone,
         is_cost_payment: false,
         mass_library_order: None,
@@ -1828,7 +1828,8 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
-    if super::players::is_alive(state, *player)
+    if (*up_to && *min_count != 0)
+        || super::players::is_alive(state, *player)
         || cards.iter().any(|card| {
             state
                 .objects
@@ -1838,7 +1839,14 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     {
         return Ok(DepartureSettlement::NotSettled);
     }
-    let waiting_for = state.waiting_for.clone();
+    let mut waiting_for = state.waiting_for.clone();
+    if let WaitingFor::EffectZoneChoice {
+        count, min_count, ..
+    } = &mut waiting_for
+    {
+        *count = 0;
+        *min_count = 0;
+    }
     let event_start = events.len();
     let outcome = handle_resolution_choice(
         state,
@@ -1846,15 +1854,7 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
         GameAction::SelectCards { cards: Vec::new() },
         events,
     )?;
-    if departure_triggers == DepartureTriggers::CollectedByDeparture
-        && matches!(
-            &outcome,
-            ResolutionChoiceOutcome::WaitingFor(WaitingFor::Priority { .. })
-        )
-    {
-        super::triggers::collect_unclaimed_triggers_into_deferred(state, events, event_start, None);
-    }
-    adopt_departure_choice_outcome(state, events, outcome, event_start);
+    adopt_answer_after_departure(state, events, departure_triggers, event_start, outcome);
     Ok(DepartureSettlement::Settled)
 }
 

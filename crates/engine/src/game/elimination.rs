@@ -1556,8 +1556,8 @@ pub(crate) fn eliminate_players(
             }
         }
 
-        // CR 800.4a + CR 101.4 + CR 608.2m: a player bound to a "may" offer or an
-        // up-to zone choice (a seat of an "each player …" instruction or a single bound
+        // CR 800.4a + CR 101.4 + CR 608.2m: a player bound to a "may" offer or a
+        // zone choice (a seat of an "each player …" instruction or a single bound
         // player) who left while that choice was open makes no
         // choice; the walk goes on for the players still in the game. Runs after every
         // departure sweep and before the generic dead-actor repoint, which would

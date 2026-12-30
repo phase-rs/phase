@@ -24,6 +24,7 @@ use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AbilityProvenance, AbilityTag,
     CharacteristicSetRef, ChoiceType, Comparator, ContinuousModification, Effect, EffectKind,
     PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
+    VoteVisibility,
 };
 use crate::types::actions::GameAction;
 use crate::types::events::{
@@ -486,7 +487,7 @@ impl ReplayPlayer {
                 });
             }
             reject_legacy_unrevealed_sheets(self.log.format_version, &state, recorded.seq)?;
-            reject_pre_player_vote(self.log.format_version, &state, recorded.seq)?;
+            reject_incompatible_vote_prompt(self.log.format_version, &state, recorded.seq)?;
             reject_pre_exile_card_copy_recording(
                 self.log.format_version,
                 &applied.events,
@@ -602,7 +603,7 @@ impl ReplayPlayer {
                         index: recorded.seq,
                         message: format!("Resolve All boundary is not reproducible: {error}"),
                     })?;
-                reject_pre_player_vote(self.log.format_version, &state, recorded.seq)?;
+                reject_incompatible_vote_prompt(self.log.format_version, &state, recorded.seq)?;
                 reject_pre_exile_card_copy_recording(
                     self.log.format_version,
                     &fast_forward.events,
@@ -673,25 +674,44 @@ fn apply_recorded(
     }
 }
 
-/// CR 701.38b: an unrestricted player vote always prompts unless every living
-/// player is phased out, in which case nobody is available to make a choice.
-fn reject_pre_player_vote(
+/// Earlier formats lacked player votes and started secret votes with the
+/// controller. Stop if the first voter changes under APNAP order (CR 101.4).
+fn reject_incompatible_vote_prompt(
     version: Option<u32>,
     state: &GameState,
     index: u32,
 ) -> Result<(), ReplayError> {
-    if version.is_some_and(|v| v < PLAYER_VOTE_FORMAT_VERSION)
-        && matches!(
-            &state.waiting_for,
-            WaitingFor::VoteChoice {
-                player_filter: Some(_),
-                ..
-            }
-        )
-    {
-        return Err(ReplayError::Desync { index, message: format!("recording predates replay format version {PLAYER_VOTE_FORMAT_VERSION}: player vote") });
+    if version.is_none_or(|v| v >= PLAYER_VOTE_FORMAT_VERSION) {
+        return Ok(());
     }
-    Ok(())
+    let WaitingFor::VoteChoice {
+        player_filter,
+        visibility,
+        ballots,
+        controller,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(());
+    };
+    let reason = if player_filter.is_some() {
+        "player vote"
+    } else if *visibility == VoteVisibility::Secret
+        && ballots.is_empty()
+        && players::apnap_order(state)
+            .first()
+            .is_some_and(|first| first != controller)
+    {
+        "secret voting now starts with the active player instead of the controller"
+    } else {
+        return Ok(());
+    };
+    Err(ReplayError::Desync {
+        index,
+        message: format!(
+            "recording predates replay format version {PLAYER_VOTE_FORMAT_VERSION}: {reason}"
+        ),
+    })
 }
 
 /// CR 707.12: a recording made before `EXILE_CARD_COPY_FORMAT_VERSION` put the copy of an
@@ -4849,17 +4869,7 @@ mod tests {
         let mut runner = scenario.build();
         runner.cast(id).commit();
         runner.pass_both_players();
-        let (ready, boundary) = resolve_all_with_a_boundary(&runner);
-        let mut pass = ReplayLog::new(two_player_header(5));
-        pass.push_action(PlayerId(0), GameAction::PassPriority);
-        let mut old = pass.clone();
-        old.format_version = Some(PLAYER_VOTE_FORMAT_VERSION - 1);
-        let initial = runner.state();
-        player_from(initial, old).seek(1).expect("unaffected pass");
-        let before = player_from(initial, pass).seek(1).unwrap().clone();
-        let mut last = ReplayLog::new(two_player_header(5));
-        last.push_action(PlayerId(1), GameAction::PassPriority);
-        for (initial, mut log) in [(ready, boundary), (before, last)] {
+        for (initial, mut log) in vote_prompt_recordings(&runner) {
             let mut current = player_from(&initial, log.clone());
             assert!(matches!(
                 current.seek(1).unwrap().waiting_for,
@@ -4873,6 +4883,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn legacy_secret_vote_replays_only_when_the_first_voter_is_unchanged() {
+        const TRUTH: &str = "Secret council — Each player secretly votes for truth or consequences, then those votes are revealed. You draw cards equal to the number of truth votes. Then choose an opponent at random. Truth or Consequences deals 3 damage to that player for each consequences vote.";
+        const LEYLINE: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
+        for caster in [PlayerId(0), PlayerId(1)] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.add_enchantment_from_oracle(caster, "Leyline of Anticipation", LEYLINE);
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(caster, "Truth or Consequences", false, TRUTH)
+                .id();
+            let mut runner = scenario.build();
+            if caster == PlayerId(1) {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            runner.cast(spell).commit();
+            for (initial, mut log) in vote_prompt_recordings(&runner) {
+                let mut current = player_from(&initial, log.clone());
+                let prompt = current.seek(1).unwrap();
+                assert!(matches!(
+                    &prompt.waiting_for,
+                    WaitingFor::VoteChoice {
+                        player: PlayerId(0),
+                        controller,
+                        visibility: VoteVisibility::Secret,
+                        player_filter: None,
+                        ballots,
+                        ..
+                    } if *controller == caster && ballots.is_empty()
+                ));
+                log.format_version = Some(PLAYER_VOTE_FORMAT_VERSION - 1);
+                let mut old = player_from(&initial, log);
+                if caster == PlayerId(0) {
+                    assert_eq!(old.seek(1).unwrap(), prompt);
+                } else {
+                    assert_refused_at_version(&mut old, PLAYER_VOTE_FORMAT_VERSION);
+                }
+            }
+        }
+    }
+
+    fn vote_prompt_recordings(runner: &GameRunner) -> [(GameState, ReplayLog); 2] {
+        let initial = runner.state();
+        let mut pass = ReplayLog::new(two_player_header(5));
+        let (actor, action) = next_priority_pass(initial).unwrap();
+        pass.push_action(actor, action);
+        pass.format_version = Some(PLAYER_VOTE_FORMAT_VERSION - 1);
+        let before = player_from(initial, pass)
+            .seek(1)
+            .expect("unaffected pass")
+            .clone();
+        let mut last = ReplayLog::new(two_player_header(5));
+        let (actor, action) = next_priority_pass(&before).unwrap();
+        last.push_action(actor, action);
+        [resolve_all_with_a_boundary(runner), (before, last)]
+    }
+
     fn assert_refused_at_version(player: &mut ReplayPlayer, version: u32) {
         let error = player.seek(1).expect_err("refused");
         assert!(
@@ -4882,14 +4949,17 @@ mod tests {
         );
     }
 
-    /// P0 proposes to resolve the stack of `runner`, and the recording holds P1's consent with
-    /// the Resolve All boundary after it. Only a run without an auto-pass baseline takes one:
-    /// the consent of a newer run resolves the stack itself, as an ordinary action.
+    /// The player with priority proposes to resolve the stack of `runner`, and the recording
+    /// holds the other player's consent with the Resolve All boundary after it. Only a run
+    /// without an auto-pass baseline takes one: the consent of a newer run resolves the stack
+    /// itself, as an ordinary action.
     fn resolve_all_with_a_boundary(runner: &GameRunner) -> (GameState, ReplayLog) {
         let mut initial = runner.state().clone();
         assert_eq!(initial.stack.len(), 1);
+        let requester = initial.priority_player;
+        let responder = players::next_player(&initial, requester);
         initial.auto_pass.insert(
-            PlayerId(1),
+            responder,
             AutoPassMode::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
             },
@@ -4898,22 +4968,22 @@ mod tests {
             max_resolutions: 0,
             scope: ResolveAllScope::Shared,
         };
-        apply(&mut initial, PlayerId(0), begin).expect("P0 begins Resolve All");
+        apply(&mut initial, requester, begin).expect("begin Resolve All");
         let WaitingFor::ResolveAllConsent { epoch, .. } = initial.waiting_for else {
-            panic!("P1 is asked for consent: {:?}", initial.waiting_for);
+            panic!("expected consent prompt: {:?}", initial.waiting_for);
         };
         let run = initial.resolve_all_consent_run.as_mut();
         run.expect("the consent run").auto_pass_baseline = None;
 
         let mut log = ReplayLog::new(two_player_header(5));
         log.push_action(
-            PlayerId(1),
+            responder,
             GameAction::RespondResolveAllConsent {
                 epoch,
                 decision: ResolveAllConsentDecision::Grant,
             },
         );
-        log.push_resolve_all_boundary(PlayerId(0));
+        log.push_resolve_all_boundary(requester);
         (initial, log)
     }
 

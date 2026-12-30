@@ -92,6 +92,26 @@ fn decide(r: &mut GameRunner, p: PlayerId, accept: bool) {
     assert_eq!(r.state().objects[&card].zone, destination);
 }
 
+fn assert_reveal(events: &[GameEvent], expected: &[(&str, u32)]) -> usize {
+    let mut reveals = events.iter().enumerate().filter_map(|(index, event)| {
+        if let GameEvent::VoteResolved { tallies, .. } = event {
+            Some((index, tallies))
+        } else {
+            None
+        }
+    });
+    let (index, tallies) = reveals.next().expect("missing vote reveal");
+    assert!(reveals.next().is_none(), "duplicate vote reveal");
+    assert_eq!(
+        tallies
+            .iter()
+            .map(|(name, count)| (name.as_str(), *count))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    index
+}
+
 fn draws(events: &[GameEvent]) -> Vec<PlayerId> {
     events
         .iter()
@@ -155,10 +175,10 @@ fn secret_ballots_reveal_assignments_and_pay_recipients() {
             );
         }
         let events = vote(&mut r, P2, c);
-        let reveal = events
-            .iter()
-            .position(|e| matches!(e, GameEvent::VoteResolved { .. }))
-            .unwrap();
+        let reveal = assert_reveal(
+            &events,
+            &[("Player 1", 1), ("Player 2", 2), ("Player 3", 0)],
+        );
         for (e, (p, index)) in events[reveal - 3..reveal]
             .iter()
             .zip([(P0, a), (P1, 1), (P2, c)])
@@ -303,6 +323,25 @@ fn departed_voter_and_recipient_do_not_end_the_round() {
 }
 
 #[test]
+fn conceding_after_accepting_continues_with_the_next_offer() {
+    let mut r = enter(board(4));
+    for (player, candidate) in [(P0, 0), (P1, 3), (P2, 0), (P3, 3)] {
+        vote(&mut r, player, candidate);
+    }
+    offer(&r, P1);
+    r.act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(matches!(
+        &r.state().waiting_for,
+        WaitingFor::EffectZoneChoice { player: P1, cards, count: 1, up_to: false, .. }
+            if cards.len() == 2
+    ));
+    concede(&mut r, P1);
+    decide(&mut r, P2, true);
+    assert_complete(r.state());
+}
+
+#[test]
 fn dredge_resumes_with_the_next_players_count() {
     let mut s = board(3);
     let imp = s
@@ -392,6 +431,9 @@ fn truth_or_consequences_hides_every_ballot_until_the_reveal() {
     };
     let (state, events) = choose(P0, "truth");
     assert!(shown(&events).is_empty());
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::VoteResolved { .. })));
     for viewer in [P0, P1] {
         assert!(matches!(
             filter_state_for_viewer(&state, viewer).waiting_for,
@@ -400,6 +442,7 @@ fn truth_or_consequences_hides_every_ballot_until_the_reveal() {
     }
     let hand = state.players[0].hand.len();
     let (state, events) = choose(P1, "consequences");
+    assert_reveal(&events, &[("truth", 1), ("consequences", 1)]);
     assert_eq!(
         shown(&events),
         [(P0, "truth".to_string()), (P1, "consequences".to_string())]
