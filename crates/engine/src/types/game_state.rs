@@ -16091,7 +16091,8 @@ pub struct FinalizePrePaymentChecks {
     pub cast_this_way_enters_mods: crate::types::ability::PendingEntersModifications,
 }
 
-/// CR 602.2b + CR 605.3b: progress of a mana ability's activation publication.
+/// CR 602.2b + CR 605.3b: how far a mana ability's activation has got: costs unpaid,
+/// activated, or mana added with a later instruction waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ManaAbilityActivationStage {
@@ -16100,6 +16101,10 @@ pub enum ManaAbilityActivationStage {
     Unpublished,
     /// The activation event was emitted and its triggers observed.
     Published,
+    /// CR 605.3b + CR 608.2c: the mana was added, and a later instruction of the same
+    /// ability waits for a player. Everything that instruction installed is above `tail`.
+    /// Required on the wire: without it the ability can't tell when it is finished.
+    Produced { tail: ReplacementSubtreeBoundary },
 }
 
 impl ManaAbilityActivationStage {
@@ -16117,6 +16122,20 @@ pub enum ManaAbilityCostResolutionMode {
     #[default]
     Interactive,
     AutoResolved,
+}
+
+/// CR 605.3b: who follows the instructions after a mana ability's mana when no player is
+/// asked ([`GameState::unasked_mana_tail`]). `None` there means the player is asked. A
+/// [`ManaAbilityCostResolutionMode`] can't say this: a search answers color prompts itself,
+/// so it runs `Interactive` cursors, as a player does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnaskedManaTail {
+    /// CR 706.6: an automatic payment. Equal tied rolls are settled; any other question
+    /// still stops.
+    AutomaticPayment,
+    /// CR 706.6 + CR 616.1: a search on a copy of the game. Equal tied rolls are settled,
+    /// and replacement orders are answered on the copy.
+    Search,
 }
 
 /// CR 605.3b + CR 616.1: Re-entry ownership for a costed parent mana ability.
@@ -16322,7 +16341,10 @@ pub enum WardSacrificePaymentResume {
 /// event replacement choice owns `pending_replacement`.
 /// `Foretell` records the special action until its replacement-aware exile move
 /// has been delivered or prevented. `ManaAbilityPayment` owns the exact
-/// activation and unpaid payment cursor until the move has settled.
+/// activation and unpaid payment cursor until the move has settled. It also holds
+/// an activation whose costs are paid and whose mana was added
+/// (`ManaAbilityActivationStage::Produced`), while a later instruction of the
+/// ability waits for a player.
 /// `SacrificeForCost` owns a full selected sacrifice component across one or
 /// more replacement-choice action boundaries, including its event span and
 /// LKI record identities; `Cast` carries the same pair for a multi-object
@@ -16637,46 +16659,84 @@ pub enum TurnFaceUpMoveKind {
     Sacrifice,
 }
 
-/// CR 616.1 + CR 608.2c: where a parked counter-cost root's own replacement
-/// subtree stands. Private plumbing; not serialized.
+/// CR 616.1 + CR 608.2c: where the work above a parked root's boundary stands: the
+/// replacement subtree of a counter cost, or the later instructions of a mana ability that
+/// already added its mana. The name comes from the first of the two. Private plumbing; not
+/// serialized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CounterCostRootSubtree {
+    /// Nothing is parked, or a root of another kind.
     Absent,
     Unfinished,
     Retired,
 }
 
 impl GameState {
-    /// CR 616.1 + CR 608.2c: whether the parked root holds a counter-cost
-    /// removal, and if so whether everything that removal's replacement
-    /// installed has finished.
+    /// CR 616.1 + CR 608.2c: whether the parked root is a counter-cost removal, or a
+    /// mana ability whose later instructions are still being followed, and if so whether
+    /// everything installed above its boundary has finished. A question that is only a
+    /// `pending_replacement` installs no frame, so the root reads `Retired` while that
+    /// question is open; every boundary that resumes it also waits for the answer.
     pub(crate) fn counter_cost_root_subtree(&self) -> CounterCostRootSubtree {
         match self
             .pending_cost_move_resume
             .as_ref()
-            .and_then(PendingCostMoveResume::paused_counter_removal)
+            .and_then(PendingCostMoveResume::parked_subtree)
         {
             None => CounterCostRootSubtree::Absent,
-            Some(paused)
-                if paused
-                    .replacement_subtree
-                    .is_retired(&self.resolution_stack) =>
-            {
+            Some(subtree) if subtree.is_retired(&self.resolution_stack) => {
                 CounterCostRootSubtree::Retired
             }
             Some(_) => CounterCostRootSubtree::Unfinished,
         }
     }
 
-    /// CR 601.2h + CR 605.3b + CR 616.1: a parked counter-cost root whose
-    /// replacement subtree has retired is due: it is the innermost unfinished
-    /// work and resumes before any other resolution work.
+    /// CR 601.2h + CR 605.3b + CR 616.1: a parked counter-cost root, or a mana ability
+    /// that already added its mana, is due once the work above its boundary has retired:
+    /// it is the innermost unfinished work and resumes before any other resolution work.
+    /// An open question without a frame isn't seen here either
+    /// ([`Self::counter_cost_root_subtree`]).
     pub(crate) fn counter_cost_root_is_due(&self) -> bool {
         self.counter_cost_root_subtree() == CounterCostRootSubtree::Retired
+    }
+
+    /// CR 605.3b + CR 608.2c: whether a mana ability that already added its mana is
+    /// parked while one of its later instructions waits for a player.
+    pub(crate) fn has_produced_mana_root(&self) -> bool {
+        self.pending_cost_move_resume
+            .as_ref()
+            .is_some_and(|root| root.produced_mana_tail().is_some())
     }
 }
 
 impl PendingCostMoveResume {
+    /// CR 605.3b + CR 608.2c: where the later instructions of this root's mana ability
+    /// start, once the ability has added its mana.
+    pub(crate) fn produced_mana_tail(&self) -> Option<&ReplacementSubtreeBoundary> {
+        let Self::ManaAbilityPayment { cursor, .. } = self else {
+            return None;
+        };
+        match &cursor.activation {
+            ManaAbilityActivationStage::Produced { tail } => Some(tail),
+            ManaAbilityActivationStage::Unpublished | ManaAbilityActivationStage::Published => None,
+        }
+    }
+
+    /// CR 616.1 + CR 608.2c: the boundary above which this root's own work is: a paused
+    /// counter removal's replacement subtree, or a mana ability's later instructions. A
+    /// counter leg is settled before the mana is produced, so a root never has both.
+    pub(crate) fn parked_subtree(&self) -> Option<&ReplacementSubtreeBoundary> {
+        let removal = self
+            .paused_counter_removal()
+            .map(|paused| &paused.replacement_subtree);
+        let tail = self.produced_mana_tail();
+        debug_assert!(
+            removal.is_none() || tail.is_none(),
+            "a counter cost is settled before the mana is produced"
+        );
+        removal.or(tail)
+    }
+
     /// CR 601.2h + CR 616.1: the counter-cost removal this root holds paused on
     /// its replacement choice — the stack route's own record, or the mana cursor's.
     /// Exhaustive so a new root is classified.
@@ -31526,6 +31586,101 @@ pub enum NamedChoicePurpose {
 /// `phase_ast::types::ability::UnlessPaymentKind`.
 pub use crate::types::ability::UnlessPaymentKind;
 
+/// CR 700.2a-b: Why a mode of a modal spell or ability cannot be chosen at a
+/// `ModeChoice` or `AbilityModeChoice` prompt.
+///
+/// Variant order defines deterministic precedence when a mode fails multiple
+/// checks: `AlreadyChosen` precedes `NoLegalTarget`, which precedes
+/// `Unavailable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ModeUnavailableReason {
+    /// CR 700.2: Excluded by a "that hasn't been chosen" constraint
+    /// (`NoRepeatThisTurn` / `NoRepeatThisGame`) because this source already
+    /// chose the mode within that window.
+    AlreadyChosen,
+    /// CR 700.2a-b + CR 115.1: Excluded because its targeting requirements have
+    /// no legal target assignment in the current game state.
+    NoLegalTarget,
+    /// CR 700.2a-b: Excluded because target legality could not be proved legal
+    /// at prompt construction time without proving target absence specifically.
+    /// Also the reason for a mode restored from a save that recorded no reason.
+    Unavailable,
+}
+
+/// CR 700.2a-b: A mode index that cannot be chosen at a modal prompt, paired
+/// with the single engine-authoritative reason why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct UnavailableMode {
+    pub index: usize,
+    pub reason: ModeUnavailableReason,
+}
+
+impl UnavailableMode {
+    pub const fn already_chosen(index: usize) -> Self {
+        Self {
+            index,
+            reason: ModeUnavailableReason::AlreadyChosen,
+        }
+    }
+
+    pub const fn no_legal_target(index: usize) -> Self {
+        Self {
+            index,
+            reason: ModeUnavailableReason::NoLegalTarget,
+        }
+    }
+
+    pub const fn unavailable(index: usize) -> Self {
+        Self {
+            index,
+            reason: ModeUnavailableReason::Unavailable,
+        }
+    }
+
+    pub fn contains_index(modes: &[Self], index: usize) -> bool {
+        modes.iter().any(|mode| mode.index == index)
+    }
+
+    pub fn reason_for(modes: &[Self], index: usize) -> Option<ModeUnavailableReason> {
+        modes
+            .iter()
+            .find(|mode| mode.index == index)
+            .map(|mode| mode.reason)
+    }
+
+    /// Sort ascending by `(index, reason)` and keep the highest-precedence
+    /// reason for each unique mode index (`AlreadyChosen` < `NoLegalTarget` <
+    /// `Unavailable`).
+    pub fn normalize(modes: &mut Vec<Self>) {
+        modes.sort_unstable();
+        modes.dedup_by_key(|mode| mode.index);
+    }
+}
+
+/// Decodes a modal prompt's `unavailable_modes`, including the bare mode
+/// indices in saves written before each entry carried a reason. Such an index
+/// stays excluded as [`ModeUnavailableReason::Unavailable`], because the save
+/// does not record why.
+fn deserialize_unavailable_modes<'de, D>(deserializer: D) -> Result<Vec<UnavailableMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedMode {
+        Current(UnavailableMode),
+        BareIndex(usize),
+    }
+
+    Ok(Vec::<SavedMode>::deserialize(deserializer)?
+        .into_iter()
+        .map(|mode| match mode {
+            SavedMode::Current(mode) => mode,
+            SavedMode::BareIndex(index) => UnavailableMode::unavailable(index),
+        })
+        .collect())
+}
+
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
 // `types/game_state_size.rs`, and this enum's inline size is already inside
@@ -33104,10 +33259,15 @@ pub enum WaitingFor {
         player: PlayerId,
         modal: ModalChoice,
         pending_cast: Box<PendingCast>,
-        /// Mode indices unavailable due to NoRepeat constraints or unsatisfied
-        /// targeting requirements (CR 700.2a-b). Mirrors `AbilityModeChoice`.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        unavailable_modes: Vec<usize>,
+        /// Modes that cannot be chosen and the engine-authoritative reason why
+        /// (CR 700.2 / CR 700.2a: repeat constraints or unsatisfied targeting
+        /// requirements). Mirrors `AbilityModeChoice`.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_unavailable_modes"
+        )]
+        unavailable_modes: Vec<UnavailableMode>,
     },
     /// Player must choose which cards to discard down to maximum hand size (cleanup step).
     DiscardToHandSize {
@@ -33393,10 +33553,15 @@ pub enum WaitingFor {
         /// selection builds the `PendingCast`.
         #[serde(default, skip_serializing_if = "CastPaymentMode::is_auto")]
         activation_payment_mode: CastPaymentMode,
-        /// Mode indices unavailable due to NoRepeatThisTurn/NoRepeatThisGame constraints.
-        /// CR 700.2: Engine computes which modes have been previously chosen; frontend uses this to disable them.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        unavailable_modes: Vec<usize>,
+        /// Modes that cannot be chosen and the engine-authoritative reason why
+        /// (CR 700.2 / CR 700.2a-b: repeat constraints or unsatisfied targeting
+        /// requirements). Mirrors `ModeChoice`.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_unavailable_modes"
+        )]
+        unavailable_modes: Vec<UnavailableMode>,
     },
     /// CR 608.2d: Player must choose whether to perform an optional effect ("You may X").
     OptionalEffectChoice {
@@ -39622,7 +39787,10 @@ pub fn record_captured_onsets_json(json: &str) -> String {
 }
 
 /// CR 608.2h + CR 400.7: a producing departure names the incarnation whose
-/// snapshot is read. A reveal observation reads the live object by its id.
+/// snapshot is read. An observation (a revealed hand, a population selected before
+/// the instruction that affects it) names the incarnation observed: tracked-set
+/// characteristic reads use the live object, and a batch damage source that has
+/// since left reads that incarnation's exit snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackedMemberOrigin {
     /// CR 701.20b: None observes the live object without moving it.
@@ -41013,6 +41181,11 @@ declare_game_state! {
     /// clockwise turn order (CR 103.1). `#[serde(default)]` for save compat.
     #[serde(default)]
     pub turn_direction: TurnDirection,
+
+    /// CR 500.8 + CR 611.2a: the added combat that has actually begun.
+    /// Selecting a schedule entry can still lead to a replacement or skip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_added_combat: Option<ExtraPhaseId>,
 
     /// CR 508.1c + CR 506.1: When the current combat phase was scheduled with an
     /// attacker restriction (Last Night Together / Bumi), only creatures matching
@@ -43169,7 +43342,9 @@ declare_game_state! {
     /// existed on the stack (`stack::record_departed_stack_spell`) — keyed by storage id,
     /// then the incarnation the spell had on the stack. Consulted by
     /// `targeting::triggering_spell` / `copy_spell::copy_source_entry` once a
-    /// spell-cast trigger's spell has left the stack. Cleared at step transitions by
+    /// spell-cast trigger's spell has left the stack, and by
+    /// `stack::stack_spell_casting_variant` while a countered spell's card is still
+    /// moving. Cleared at step transitions by
     /// `clear_departed_stack_records`, with its ability siblings
     /// `departed_activated_abilities` and `departed_triggered_abilities`.
     #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
@@ -43321,6 +43496,12 @@ declare_game_state! {
     /// to the resolution carrier above it.
     #[serde(skip)]
     pub(crate) mana_subresolution_depth: u32,
+
+    /// CR 605.3b: who follows the later instructions of a mana ability when no player is
+    /// asked. An automatic payment sets it for one synchronous run. A search sets it once
+    /// on its own copy of the game. Never saved, and never part of state equality.
+    #[serde(skip)]
+    pub(crate) unasked_mana_tail: Option<UnaskedManaTail>,
 
     /// Debug-only witness that the trigger-construction finisher ran at most
     /// once per reducer action. The finisher is applied at the outermost handler
@@ -51201,8 +51382,9 @@ impl GameState {
     /// CR 608.2c + CR 608.2e + CR 101.4 + CR 118.12a: make the continuation
     /// directly below the active paused drain that drain's active child, as
     /// `ResolutionStack::promote_ability_continuation_after_post_replacement_draw`
-    /// does — unless it sits below a parked counter-cost root's replacement
-    /// subtree. A continuation below the root's boundary is outer work (a later
+    /// does — unless it sits below the subtree of a parked counter-cost root, or of a
+    /// mana ability whose later instructions are still being followed. A continuation
+    /// below the root's boundary is outer work (a later
     /// seat's "unless" choice of a resolving ability, say), and outer work never
     /// rises above the root's subtree: it stays where it is, and the drain retires
     /// as the top. The stack is `[.., continuation, drain]` here, so the
@@ -51214,10 +51396,8 @@ impl GameState {
         let continuation_is_outer = self
             .pending_cost_move_resume
             .as_ref()
-            .and_then(PendingCostMoveResume::paused_counter_removal)
-            .is_some_and(|paused| {
-                self.resolution_stack.len() < paused.replacement_subtree.resolution_depth + 2
-            });
+            .and_then(PendingCostMoveResume::parked_subtree)
+            .is_some_and(|subtree| self.resolution_stack.len() < subtree.resolution_depth + 2);
         if continuation_is_outer {
             return Ok(false);
         }
@@ -54599,6 +54779,7 @@ impl GameState {
             last_granted_extra_turn_ids: Vec::new(),
             current_extra_turn: None,
             turn_direction: TurnDirection::Normal,
+            current_added_combat: None,
             current_combat_attacker_restriction: None,
             current_combat_attacker_restriction_source: None,
             seat_order,
@@ -54861,6 +55042,7 @@ impl GameState {
             pending_trigger_construction_priority_recipient: None,
             active_accepted_triggered_mana_node: None,
             mana_subresolution_depth: 0,
+            unasked_mana_tail: None,
             trigger_construction_finisher_ran_this_action: false,
             settle_witness: SettleWitness::default(),
             current_step_targets_hydrated_from_event_context: false,
@@ -56601,6 +56783,7 @@ impl GameState {
         clone.next_return_result_occurrence_id = 0;
         clone.active_paid_resolution_offer_tail = None;
         clone.active_auto_tap_row_policy = None;
+        clone.unasked_mana_tail = None;
         // CR 104.4b: pip-id counter is a volatile monotonic field; zero it (like
         // next_object_id) so two otherwise-identical loop states compare equal.
         clone.next_pip_id = 0;
@@ -56766,6 +56949,12 @@ impl GameState {
                     ExtraPhaseId(index as u64 + 1)
                 })
         };
+        clone.current_added_combat = clone.current_added_combat.map(canonical);
+        for effect in clone.transient_continuous_effects.iter_mut() {
+            if let Duration::UntilEndOfAddedCombat { entry: Some(entry) } = &mut effect.duration {
+                *entry = canonical(*entry);
+            }
+        }
         for scheduled in clone.extra_phases.iter_mut() {
             scheduled.id = canonical(scheduled.id);
         }
@@ -59555,6 +59744,7 @@ impl GameState {
             last_granted_extra_turn_ids: _,
             current_extra_turn: _,
             turn_direction: _,
+            current_added_combat: _,
             current_combat_attacker_restriction: _,
             current_combat_attacker_restriction_source: _,
             seat_order: _,
@@ -59765,6 +59955,7 @@ impl GameState {
             pending_trigger_construction_priority_recipient: _,
             active_accepted_triggered_mana_node: _,
             mana_subresolution_depth: _,
+            unasked_mana_tail: _,
             trigger_construction_finisher_ran_this_action: _,
             settle_witness: _,
             current_step_targets_hydrated_from_event_context: _,
@@ -60546,7 +60737,26 @@ pub(crate) fn projected_states_equal(a: &GameState, b: &GameState) -> bool {
 /// `objects.len()` and omits the floating shields, so object content and the
 /// live shields are compared here.
 pub(crate) fn same_position(a: &GameState, b: &GameState) -> bool {
+    // CR 104.4b: PartialEq omits transient effects, but which combat
+    // carries a requirement or restriction changes the legal declarations.
+    fn combat_grants(state: &GameState) -> impl Iterator<Item = impl PartialEq + '_> {
+        state
+            .transient_continuous_effects
+            .iter()
+            .filter(|effect| matches!(effect.duration, Duration::UntilEndOfAddedCombat { .. }))
+            .map(|effect| {
+                (
+                    effect.controller,
+                    &effect.duration,
+                    &effect.affected,
+                    &effect.affected_recipient,
+                    &effect.modifications,
+                    &effect.condition,
+                )
+            })
+    }
     a == b
+        && combat_grants(a).eq(combat_grants(b))
         && a.stack_trigger_firings == b.stack_trigger_firings
         && objects_content_eq(&a.objects, &b.objects)
         && pending_shields_loop_eq(a, b)
@@ -61057,6 +61267,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         last_granted_extra_turn_ids: _,
         current_extra_turn: _,
         turn_direction: _,
+        current_added_combat: _,
         current_combat_attacker_restriction: _,
         current_combat_attacker_restriction_source: _,
         seat_order: _,
@@ -61337,6 +61548,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pending_trigger_construction_priority_recipient: _,
         active_accepted_triggered_mana_node: _,
         mana_subresolution_depth: _,
+        unasked_mana_tail: _,
         trigger_construction_finisher_ran_this_action: _,
         // A memo of a CR 117.5 settle, not position; PartialEq does not compare it.
         settle_witness: _,
@@ -61842,6 +62054,7 @@ impl PartialEq for GameState {
             && self.last_granted_extra_turn_ids == other.last_granted_extra_turn_ids
             && self.current_extra_turn == other.current_extra_turn
             && self.turn_direction == other.turn_direction
+            && self.current_added_combat == other.current_added_combat
             && self.current_combat_attacker_restriction
                 == other.current_combat_attacker_restriction
             && self.current_combat_attacker_restriction_source
@@ -83676,6 +83889,60 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(round_trip, current);
     }
 
+    // CR 104.4b + CR 500.8: minted ids may change, but a grant naming
+    // the current combat must differ from one naming its successor.
+    #[test]
+    fn normalize_for_loop_keeps_which_combat_an_attack_grant_names() {
+        let position = |current, queued, bound, prior_effects| {
+            let mut state = GameState::new_two_player(7);
+            let segment = TurnSegment::Phase(PhaseGroup::Combat);
+            state.extra_phases.push(ExtraPhase {
+                anchor: Phase::EndCombat,
+                segment,
+                id: ExtraPhaseId(queued),
+                attacker_restriction: None,
+                attacker_restriction_source: None,
+            });
+            state.extra_phase_resume.push(InsertedPhaseResume {
+                anchor: Phase::EndCombat,
+                segment,
+                entry: ExtraPhaseId(current),
+            });
+            state.current_added_combat = Some(ExtraPhaseId(current));
+            let install = |state: &mut GameState, duration| {
+                state
+                    .add_transient_continuous_effect(
+                        ObjectId(90),
+                        PlayerId(0),
+                        duration,
+                        TargetFilter::Any,
+                        vec![ContinuousModification::AddStaticMode {
+                            mode: crate::types::statics::StaticMode::MustAttack,
+                        }],
+                        None,
+                    )
+                    .unwrap();
+            };
+            for _ in 0..prior_effects {
+                install(&mut state, Duration::UntilEndOfTurn);
+            }
+            state.transient_continuous_effects.clear();
+            install(
+                &mut state,
+                Duration::UntilEndOfAddedCombat {
+                    entry: Some(ExtraPhaseId(bound)),
+                },
+            );
+            state.normalize_for_loop()
+        };
+        let first = position(1, 2, 1, 0);
+        assert!(loop_states_equal(&first, &position(7, 8, 7, 2)));
+        assert!(!loop_states_equal(&first, &position(1, 2, 2, 0)));
+        let mut pending = first.clone();
+        pending.current_added_combat = None;
+        assert!(!loop_states_equal(&first, &pending));
+    }
+
     /// CR 104.4b + CR 603.7a: a "that combat" trigger's bound id follows its
     /// scheduled entry through loop canonicalization. Which entry it names is
     /// position content; when its ids were minted is not.
@@ -91197,8 +91464,13 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.active_cast_cost_x = Some((ObjectId(123), crate::types::mana::CostXSymbol::Present));
         state.active_auto_tap_row_policy =
             Some(crate::game::casting_costs::AutoTapRowPolicy::AllRows);
+        state.unasked_mana_tail = Some(UnaskedManaTail::Search);
 
         let serialized = serde_json::to_string(&state).expect("state must serialize");
+        assert!(
+            !serialized.contains("unasked_mana_tail"),
+            "unasked_mana_tail must be skipped by serde: {serialized}"
+        );
         assert!(
             !serialized.contains("active_auto_tap_row_policy"),
             "active_auto_tap_row_policy must be skipped by serde: {serialized}"
@@ -91233,6 +91505,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(
             deserialized.active_auto_tap_row_policy, None,
             "deserialized active_auto_tap_row_policy must be None"
+        );
+        assert_eq!(
+            deserialized.unasked_mana_tail, None,
+            "deserialized unasked_mana_tail must be None"
         );
     }
 
@@ -97278,5 +97554,307 @@ mod client_unread_journal_tests {
             unobserved.is_empty(),
             "members empty on both legs, so their omission is unobserved: {unobserved:?}"
         );
+    }
+
+    #[test]
+    fn unavailable_mode_normalize_enforces_reason_precedence() {
+        let mut modes = vec![
+            UnavailableMode::no_legal_target(1),
+            UnavailableMode::unavailable(0),
+            UnavailableMode::already_chosen(1),
+            UnavailableMode::no_legal_target(0),
+            UnavailableMode::unavailable(2),
+        ];
+        UnavailableMode::normalize(&mut modes);
+        assert_eq!(
+            modes,
+            vec![
+                UnavailableMode::no_legal_target(0),
+                UnavailableMode::already_chosen(1),
+                UnavailableMode::unavailable(2),
+            ]
+        );
+        assert!(UnavailableMode::contains_index(&modes, 1));
+        assert!(!UnavailableMode::contains_index(&modes, 3));
+        assert_eq!(
+            UnavailableMode::reason_for(&modes, 0),
+            Some(ModeUnavailableReason::NoLegalTarget)
+        );
+        assert_eq!(
+            UnavailableMode::reason_for(&modes, 1),
+            Some(ModeUnavailableReason::AlreadyChosen)
+        );
+        assert_eq!(
+            UnavailableMode::reason_for(&modes, 2),
+            Some(ModeUnavailableReason::Unavailable)
+        );
+        assert_eq!(UnavailableMode::reason_for(&modes, 3), None);
+    }
+
+    #[test]
+    fn mode_choice_unavailable_modes_serde_round_trip_and_default() {
+        let prompt = WaitingFor::AbilityModeChoice {
+            player: PlayerId(0),
+            modal: ModalChoice {
+                min_choices: 1,
+                max_choices: 1,
+                mode_count: 3,
+                ..Default::default()
+            },
+            source_id: ObjectId(10),
+            mode_abilities: Vec::new(),
+            is_activated: false,
+            ability_index: None,
+            ability_cost: None,
+            activation_cost_snapshot: None,
+            activation_payment_mode: CastPaymentMode::Auto,
+            unavailable_modes: vec![
+                UnavailableMode::no_legal_target(0),
+                UnavailableMode::already_chosen(1),
+                UnavailableMode::unavailable(2),
+            ],
+        };
+        let value = serde_json::to_value(&prompt).expect("serialize prompt");
+        assert_eq!(
+            value["data"]["unavailable_modes"],
+            serde_json::json!([
+                {"index": 0, "reason": "NoLegalTarget"},
+                {"index": 1, "reason": "AlreadyChosen"},
+                {"index": 2, "reason": "Unavailable"},
+            ])
+        );
+        let round_trip: WaitingFor = serde_json::from_value(value).expect("deserialize prompt");
+        assert_eq!(round_trip, prompt);
+
+        // Omitted `unavailable_modes` (empty default) still deserializes cleanly.
+        let omitted = serde_json::json!({
+            "type": "AbilityModeChoice",
+            "data": {
+                "player": 0,
+                "modal": {
+                    "min_choices": 1,
+                    "max_choices": 1,
+                    "mode_count": 2,
+                    "mode_descriptions": ["a", "b"]
+                },
+                "source_id": 10,
+                "mode_abilities": [],
+                "is_activated": true
+            }
+        });
+        let decoded: WaitingFor = serde_json::from_value(omitted).expect("deserialize omitted");
+        assert!(matches!(
+            decoded,
+            WaitingFor::AbilityModeChoice { unavailable_modes, .. } if unavailable_modes.is_empty()
+        ));
+    }
+
+    /// Saves written before each entry carried a reason hold
+    /// `unavailable_modes` as bare indices. Both modal prompts must still load,
+    /// raw and trusted, with the mode still excluded.
+    #[test]
+    fn saved_bare_index_unavailable_modes_restore_as_unavailable() {
+        let player = PlayerId(0);
+        let modal = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 2,
+            mode_descriptions: vec!["a".to_string(), "b".to_string()],
+            ..Default::default()
+        };
+        let unavailable_modes = vec![UnavailableMode::unavailable(0)];
+        let prompts = [
+            WaitingFor::ModeChoice {
+                player,
+                modal: modal.clone(),
+                pending_cast: Box::new(PendingCast::new(
+                    ObjectId(10),
+                    CardId(1),
+                    ResolvedAbility::new(
+                        crate::types::ability::Effect::unimplemented("test", "test"),
+                        Vec::new(),
+                        ObjectId(10),
+                        player,
+                    ),
+                    ManaCost::NoCost,
+                )),
+                unavailable_modes: unavailable_modes.clone(),
+            },
+            WaitingFor::AbilityModeChoice {
+                player,
+                modal,
+                source_id: ObjectId(10),
+                mode_abilities: Vec::new(),
+                is_activated: false,
+                ability_index: None,
+                ability_cost: None,
+                activation_cost_snapshot: None,
+                activation_payment_mode: CastPaymentMode::Auto,
+                unavailable_modes,
+            },
+        ];
+
+        for prompt in prompts {
+            let mut state = GameState::new_two_player(7);
+            state.waiting_for = prompt.clone();
+            let raw = serde_json::to_value(PersistedGameState::Raw(Box::new(state.clone())))
+                .expect("serialize raw save");
+            let trusted = serde_json::to_value(PersistedGameState::capture(state))
+                .expect("serialize trusted save");
+
+            for (mut save, waiting_for) in [(raw, "/waiting_for"), (trusted, "/state/waiting_for")]
+            {
+                let saved_modes = save
+                    .pointer_mut(&format!("{waiting_for}/data/unavailable_modes"))
+                    .expect("the save holds the prompt's unavailable modes");
+                *saved_modes = serde_json::json!([0]);
+
+                let restored = serde_json::from_value::<PersistedGameState>(save)
+                    .expect("a bare-index save decodes")
+                    .into_game_state_unchecked();
+                assert_eq!(restored.waiting_for, prompt);
+            }
+        }
+    }
+}
+
+/// CR 605.3b + CR 608.2c: when a mana ability that already added its mana can be finished.
+#[cfg(test)]
+mod produced_mana_root_tests {
+    use super::*;
+    use crate::types::ability::{Effect, ResolvedAbility, TargetFilter};
+    use crate::types::resolution::AbilityContinuationFrame;
+
+    const P0: PlayerId = PlayerId(0);
+
+    fn park(state: &mut GameState, activation: ManaAbilityActivationStage) {
+        let pending = PendingManaAbility {
+            player: P0,
+            source_id: ObjectId(7),
+            ability_snapshot: None,
+            granted_activation_payment: None,
+            announced_source_incarnation: None,
+            announced_usage_key: None,
+            ability_index: Some(0),
+            rules_execution_node: None,
+            color_override: None,
+            resume: ManaAbilityResume::Priority,
+            cost_move_resume: None,
+            selected_taps_for_mana: Vec::new(),
+            chosen_tappers: None,
+            chosen_discards: Vec::new(),
+            chosen_mana_payment: None,
+            payment_mode: CastPaymentMode::Auto,
+            pinned_pool_units: Vec::new(),
+            chosen_counter_counts: Vec::new(),
+            chosen_x: None,
+            collected_evidence: Vec::new(),
+            chosen_exiled: Vec::new(),
+            chosen_sacrificed_battlefield: Vec::new(),
+            cost_paid_object: None,
+            cost_removed_counters: None,
+            batch_siblings: Vec::new(),
+        };
+        let cursor = serde_json::json!({ "remaining": [] });
+        let mut cursor: ManaAbilityCostCursor =
+            serde_json::from_value(cursor).expect("a cursor with nothing left to pay");
+        cursor.activation = activation;
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::ManaAbilityPayment {
+            pending: Box::new(pending),
+            cursor,
+        });
+    }
+
+    fn produced(state: &GameState) -> ManaAbilityActivationStage {
+        ManaAbilityActivationStage::Produced {
+            tail: ReplacementSubtreeBoundary::at(&state.resolution_stack),
+        }
+    }
+
+    #[test]
+    fn a_mana_ability_is_unfinished_while_its_later_instructions_have_a_frame() {
+        let mut state = GameState::new_two_player(42);
+        let stage = produced(&state);
+        park(&mut state, stage);
+        assert_eq!(
+            state.counter_cost_root_subtree(),
+            CounterCostRootSubtree::Retired
+        );
+        let chain = Box::new(ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Any,
+            },
+            vec![],
+            ObjectId(7),
+            P0,
+        ));
+        let pending = PendingContinuation::new(chain, &state);
+        state.push_ability_continuation(AbilityContinuationFrame {
+            pending,
+            choose_zone_trigger_context: None,
+        });
+        assert_eq!(
+            state.counter_cost_root_subtree(),
+            CounterCostRootSubtree::Unfinished
+        );
+    }
+
+    #[test]
+    fn a_mana_ability_still_paying_its_cost_has_no_later_instructions() {
+        let mut state = GameState::new_two_player(42);
+        park(&mut state, ManaAbilityActivationStage::Published);
+        assert_eq!(
+            state.counter_cost_root_subtree(),
+            CounterCostRootSubtree::Absent
+        );
+        assert!(!state.has_produced_mana_root());
+    }
+
+    /// CR 616.1: the order question of a later instruction installs no frame, and the ability
+    /// still waits for its answer.
+    #[test]
+    fn a_mana_ability_waits_for_an_order_that_has_no_frame() {
+        let mut state = GameState::new_two_player(42);
+        let stage = produced(&state);
+        park(&mut state, stage);
+        state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
+            damage_delivery_owner: None,
+            settled_damage_guards: Default::default(),
+            proposed: ProposedEvent::LifeGain {
+                player_id: PlayerId(0),
+                amount: 1,
+                applied: HashSet::new(),
+                damage_source: Default::default(),
+            },
+            sacrifice_provenance: None,
+            destroy_provenance: None,
+            candidates: Vec::new(),
+            search_found_candidates: Vec::new(),
+            ordering_peers: Vec::new(),
+            depth: 0,
+            is_optional: false,
+            choice_player: None,
+            exile_controller: None,
+            exile_duration: None,
+            exile_tracking: ZoneDeliveryExileTracking::None,
+            excess_recipient: None,
+            lifelink_bonus: 0,
+            source_incarnation: None,
+            may_cost_paid: false,
+            may_cost_remaining: None,
+            delivery_boundary: None,
+            unrepresentable_life_change: UnrepresentablePolicy::default(),
+            token_substitute: None,
+        });
+        assert!(state.counter_cost_root_is_due());
+        let waiting = crate::game::engine::drain_pending_cost_move_resume(
+            &mut state,
+            &mut Vec::new(),
+            crate::game::engine::CostMoveDrainBoundary::PriorityBoundary,
+        )
+        .expect("nothing is resumed");
+        assert!(waiting.is_none());
+        assert!(state.has_produced_mana_root());
     }
 }

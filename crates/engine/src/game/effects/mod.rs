@@ -479,6 +479,24 @@ pub(crate) fn resolved_battlefield_population_ids(
         .collect()
 }
 
+/// CR 608.2h + CR 506.4: freeze the selected population before acting.
+/// Removal clears the attacking status used to select the creatures, and
+/// neither removal nor a tap-state change needs to emit an event per member.
+fn selection_before_resolution(state: &GameState, ability: &ResolvedAbility) -> Vec<ObjectId> {
+    match &ability.effect {
+        Effect::SetTapState {
+            target,
+            scope: EffectScope::All,
+            ..
+        } => tap_untap::mass_tap_state_selection(state, ability, target),
+        Effect::RemoveFromCombat {
+            target,
+            scope: EffectScope::All,
+        } => resolved_battlefield_population_ids(state, ability, target),
+        _ => Vec::new(),
+    }
+}
+
 pub(crate) fn target_filter_controller_scope(filter: &TargetFilter) -> Option<ControllerRef> {
     filter.controller_scope()
 }
@@ -6819,15 +6837,16 @@ fn reflexive_zone_change_entry_suppressed(
         .any(|event| crate::game::triggers::event_is_suppressed_by_static_triggers(state, &event))
 }
 
-/// CR 608.2h: Rebind anaphoric or demonstrative power/toughness references
-/// inside a reflexive damage amount to the pinned damage-dealer incarnation.
-fn pin_referent_quantity_scope(
+/// CR 608.2h: Rebind the power/toughness references inside a damage amount
+/// whose scope `names_dealer` to the pinned damage-dealer incarnation.
+pub(crate) fn pin_referent_quantity_scope(
     expr: &mut QuantityExpr,
     referent: crate::types::identifiers::ObjectIncarnationRef,
+    names_dealer: impl Fn(&ObjectScope) -> bool,
 ) {
     expr.each_ref_mut(&mut |qty| {
         if let QuantityRef::Power { scope, .. } | QuantityRef::Toughness { scope, .. } = qty {
-            if matches!(scope, ObjectScope::Anaphoric | ObjectScope::Demonstrative) {
+            if names_dealer(scope) {
                 *scope = ObjectScope::SpecificObject { object: referent };
             }
         }
@@ -7041,7 +7060,9 @@ fn try_materialize_reflexive_trigger_inner(
         } = &mut pinned.effect
         {
             *object = Some(referent);
-            pin_referent_quantity_scope(amount, referent);
+            pin_referent_quantity_scope(amount, referent, |scope| {
+                matches!(scope, ObjectScope::Anaphoric | ObjectScope::Demonstrative)
+            });
         }
         pinned_reflexive = pinned;
         &pinned_reflexive
@@ -8220,7 +8241,7 @@ pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
     }
 }
 
-fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
+pub(crate) fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
     if waits_for_instruction_choice(waiting_for) {
         return true;
     }
@@ -12518,7 +12539,7 @@ fn duration_outlives_declined_gate(duration: &Duration) -> bool {
         // turn identity, nothing the gated action produced — and the bind
         // prelude fails closed when the grant itself was declined, so this is
         // observably identical to `false` in that case.
-        Duration::UntilEndOfGrantedTurn { .. } => true,
+        Duration::UntilEndOfGrantedTurn { .. } | Duration::UntilEndOfAddedCombat { .. } => true,
         Duration::UntilNextTurnOf { player }
         | Duration::UntilEndOfNextTurnOf { player }
         | Duration::UntilNextStepOf { step: _, player } => match player {
@@ -14309,6 +14330,7 @@ fn duration_reads_filter_population(
         | Duration::UntilEndOfCombat
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilHostLeavesPlay
         | Duration::WhileHostOnBattlefield
@@ -21489,7 +21511,7 @@ fn affected_objects_from_events(
         // untapped). A mass tap/untap publishes the permanents its filter
         // selects (CR 115.10a); a carried or declared target contributes only
         // if it belongs to that selection, which `publish_tracked_set_with_damage_delivery`
-        // unions in from `tap_untap::selection_before_resolution`. Object
+        // unions in from `selection_before_resolution`. Object
         // targets the mass node merely carries — a delayed payload's
         // snapshotted referents (CR 603.7c) or targets inherited from an
         // earlier clause — are not its population. Publishing them made
@@ -22729,7 +22751,14 @@ pub(crate) fn publish_fresh_tracked_set_with_causes(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrackedSetPublicationMode {
     Normal,
-    Prospective { cause: ThisWayCause },
+    Prospective {
+        cause: ThisWayCause,
+    },
+    /// CR 608.2c: pre-action population snapshot for `Effect::DamageAll` when
+    /// followed by a population-reading `Effect::EachSourceDealsDamage` consumer
+    /// (`"each of those creatures deals damage ..."`), NOT `"dealt damage this
+    /// way"` consumers (e.g. `CantBeRegenerated`).
+    SelectionSnapshot,
 }
 
 pub(crate) enum TrackedSetPublicationInput<'a> {
@@ -22741,7 +22770,7 @@ pub(crate) enum TrackedSetPublicationInput<'a> {
         ability: &'a ResolvedAbility,
         events: &'a [GameEvent],
         /// CR 608.2c: the population the instruction selected before acting
-        /// ([`tap_untap::selection_before_resolution`]). A member whose state
+        /// ([`selection_before_resolution`]). A member whose state
         /// the instruction left unchanged emits no event but is still among
         /// its referents; empty when the referents are exactly the events.
         selection: &'a [ObjectId],
@@ -22817,22 +22846,15 @@ pub fn bound_object_move_destination(effect: &Effect) -> Option<Zone> {
     }
 }
 
-/// The first node at or below `ability` (within its mode) that consumes the
-/// chain tracked set.
-fn first_tracked_set_consumer(ability: Option<&ResolvedAbility>) -> Option<&ResolvedAbility> {
-    let ability = ability?;
-    if crosses_modal_boundary(ability) {
-        return None;
-    }
-    if is_owner_library_shuffle_consumer(ability) {
-        return Some(ability);
-    }
+/// Shared consumer predicate for [`first_tracked_set_consumer`] and
+/// [`rebind_first_tracked_set_consumer`] so both traversals share one boundary.
+fn first_consumer_matches_node(ability: &ResolvedAbility) -> bool {
     // CR 608.2c: a `ParentTarget`-affected grant is deliberately NOT treated as
     // a consumer here — `grant_affects_parent_target` is applied only inside
     // `node_or_branch_references_tracked_set`, so this search keeps its base
     // classification. Phase 4 did not establish whether any chain reaches this
     // site carrying such a grant.
-    let consumes_here = matches!(
+    matches!(
         &ability.effect,
         Effect::CreateDelayedTrigger {
             uses_tracked_set: true,
@@ -22844,13 +22866,61 @@ fn first_tracked_set_consumer(ability: Option<&ResolvedAbility>) -> Option<&Reso
         || ability
             .player_scope
             .as_ref()
-            .is_some_and(player_filter_references_tracked_set);
-    if consumes_here {
+            .is_some_and(player_filter_references_tracked_set)
+}
+
+/// The first node at or below `ability` (within its mode) that consumes the
+/// chain tracked set.
+fn first_tracked_set_consumer(ability: Option<&ResolvedAbility>) -> Option<&ResolvedAbility> {
+    let ability = ability?;
+    if crosses_modal_boundary(ability) {
+        return None;
+    }
+    if is_owner_library_shuffle_consumer(ability) {
+        return Some(ability);
+    }
+    if first_consumer_matches_node(ability) {
         return Some(ability);
     }
     ability
         .child_links()
         .find_map(|(_, child)| first_tracked_set_consumer(Some(child)))
+}
+
+/// CR 608.2c: pin the concrete pre-action `TrackedSetId` onto the first
+/// tracked-set consumer below `producer`, mirroring [`first_tracked_set_consumer`]
+/// 1:1 so an intervening replacement/substitute chain cannot hijack the sentinel.
+fn rebind_selection_snapshot_consumer(producer: &mut ResolvedAbility, set_id: TrackedSetId) {
+    if let Some(sub) = producer.sub_ability.as_deref_mut() {
+        rebind_first_tracked_set_consumer(sub, set_id);
+    }
+}
+
+fn rebind_first_tracked_set_consumer(node: &mut ResolvedAbility, set_id: TrackedSetId) -> bool {
+    if crosses_modal_boundary(node) {
+        return false;
+    }
+    if is_owner_library_shuffle_consumer(node) {
+        return true;
+    }
+    if let Effect::EachSourceDealsDamage {
+        ref mut sources, ..
+    } = node.effect
+    {
+        if filter_consumes_tracked_set(sources) {
+            sources.rebind_tracked_set_sentinel(set_id);
+            return true;
+        }
+    }
+    if first_consumer_matches_node(node) {
+        return true;
+    }
+    for (_, child) in node.child_links_mut() {
+        if rebind_first_tracked_set_consumer(child, set_id) {
+            return true;
+        }
+    }
+    false
 }
 
 fn first_tracked_set_consumer_mode(
@@ -22980,6 +23050,16 @@ pub(crate) fn tracked_set_publication_mode(
         TrackedSetPublicationMode::Prospective {
             cause: ThisWayCause::OwnerLibraryShuffleSubject,
         }
+    } else if matches!(producer.effect, Effect::DamageAll { .. })
+        && first_tracked_set_consumer(producer.sub_ability.as_deref()).is_some_and(|consumer| {
+            matches!(
+                consumer.effect,
+                Effect::EachSourceDealsDamage { ref sources, .. }
+                    if filter_consumes_tracked_set(sources)
+            )
+        })
+    {
+        TrackedSetPublicationMode::SelectionSnapshot
     } else {
         first_tracked_set_consumer_mode(producer.sub_ability.as_deref())
             .unwrap_or(TrackedSetPublicationMode::Normal)
@@ -23199,12 +23279,18 @@ pub(crate) fn publish_tracked_set_for_resolution(
 /// CR 608.2c: an instruction that does not happen affects nothing, so a following
 /// "those cards" binds an empty set, never an earlier resolution's.
 fn publish_unperformed_instruction_tracked_set(state: &mut GameState, skipped: &ResolvedAbility) {
-    if matches!(
-        tracked_set_publication_mode(skipped),
+    match tracked_set_publication_mode(skipped) {
+        TrackedSetPublicationMode::Normal if resolution_next_needs_tracked_set(state, skipped) => {
+            publish_tracked_set_with_causes(state, Vec::new());
+        }
+        TrackedSetPublicationMode::SelectionSnapshot
+            if resolution_next_needs_tracked_set(state, skipped) =>
+        {
+            publish_fresh_tracked_set(state, Vec::new());
+        }
         TrackedSetPublicationMode::Normal
-    ) && resolution_next_needs_tracked_set(state, skipped)
-    {
-        publish_tracked_set_with_causes(state, Vec::new());
+        | TrackedSetPublicationMode::SelectionSnapshot
+        | TrackedSetPublicationMode::Prospective { .. } => {}
     }
 }
 
@@ -23253,8 +23339,8 @@ fn publish_tracked_set_with_damage_delivery(
             TrackedSetPublicationMode::Prospective { .. },
             TrackedSetPublicationInput::ResolvedEvents { .. },
         )
-        | (TrackedSetPublicationMode::Normal, TrackedSetPublicationInput::ResolvedEvents { .. }) => {
-        }
+        | (TrackedSetPublicationMode::Normal, TrackedSetPublicationInput::ResolvedEvents { .. })
+        | (TrackedSetPublicationMode::SelectionSnapshot, _) => {}
     }
 }
 
@@ -23285,6 +23371,33 @@ pub(crate) fn publish_fresh_tracked_set(
     let set_id = publish_new_tracked_set(state, affected_ids, None);
     state.chain_tracked_set_id = Some(set_id);
     set_id
+}
+
+/// CR 608.2h + CR 400.7: records which object each member of `set` is now, so a
+/// later instruction that names a member which has since left reads that
+/// object's last known information, never whatever its storage id then holds.
+pub(crate) fn stamp_member_observations(state: &mut GameState, set: TrackedSetId) {
+    let mut origins: Vec<(ObjectId, TrackedMemberOrigin)> = state
+        .tracked_object_sets
+        .get(&set)
+        .into_iter()
+        .flatten()
+        .filter_map(|id| {
+            let object = state.objects.get(id)?;
+            Some((
+                *id,
+                TrackedMemberOrigin {
+                    departed_from: None,
+                    departure_incarnation: object.incarnation,
+                },
+            ))
+        })
+        .collect();
+    if origins.is_empty() {
+        return;
+    }
+    origins.sort_unstable_by_key(|(id, _)| *id);
+    crate::game::ledger::rewrite_tracked_set(state, set, |row| row.origins = Some(origins));
 }
 
 /// Allocates a set strictly greater than every earlier one and publishes
@@ -23750,7 +23863,8 @@ fn phase_out_context_union_requires_parent(effect: &Effect) -> Option<bool> {
 /// do not carry, and no class card uses it. "Damage to each of them" after a
 /// target choice parses to `DealDamage`, which reaches every chosen target.
 pub(crate) fn mass_population_concretizes_parent_legs(effect: &Effect) -> bool {
-    mass_population_target(effect).is_some() && !matches!(effect, Effect::DamageAll { .. })
+    (mass_population_target(effect).is_some() && !matches!(effect, Effect::DamageAll { .. }))
+        || matches!(effect, Effect::EachSourceDealsDamage { .. })
 }
 
 /// True if any object-target slot of the effect references the per-iteration
@@ -36622,7 +36736,7 @@ fn resolve_chain_body(
     // CR 608.2c: the population the instruction selects, read before it acts,
     // for a following reference to it.
     let selection_before = if resolution_next_needs_tracked_set(state, ability) {
-        tap_untap::selection_before_resolution(state, ability)
+        selection_before_resolution(state, ability)
     } else {
         Vec::new()
     };
@@ -36650,6 +36764,7 @@ fn resolve_chain_body(
     let mut damage_records = None;
     let mut joined_run_tail = None;
     let mut joined_damage_identity = None;
+    let mut selection_snapshot_owned: Option<Box<ResolvedAbility>> = None;
     // CR 610.3a / CR 610.3b + CR 118.12: per-call verdicts for this node's bounded zone
     // move. Each `resolve_effect` call (one per repeat iteration) is judged on
     // its OWN event window by the resolver's own predicate; the node counts as
@@ -36695,7 +36810,42 @@ fn resolve_chain_body(
                 source_id: ability.source_id,
                 subject: None,
             });
+            if !is_damage_continuation_node(effective)
+                && tracked_set_publication_mode(effective)
+                    == TrackedSetPublicationMode::SelectionSnapshot
+            {
+                let set_id = publish_fresh_tracked_set(state, Vec::new());
+                selection_snapshot_owned = Some(rebound_ability(ability, |owned| {
+                    rebind_selection_snapshot_consumer(owned, set_id);
+                }));
+            }
         } else {
+            // CR 608.2c: snapshot the pre-action population for `DamageAll`
+            // before dispatch when followed by `EachSourceDealsDamage`, and pin
+            // its fresh `TrackedSetId` onto BOTH `effective` (for
+            // `DamageTail::Stashed` / joined runs) and `selection_snapshot_owned`
+            // (shadowed onto `ability` below for synchronous handoff and
+            // `DamageTail::Caller` pause paths).
+            let effective_snapshot_owned;
+            let effective = if !is_damage_continuation_node(effective)
+                && tracked_set_publication_mode(effective)
+                    == TrackedSetPublicationMode::SelectionSnapshot
+            {
+                let snapshot = deal_damage::selection_before_resolution(state, effective);
+                let set_id = publish_fresh_tracked_set(state, snapshot);
+                // CR 608.2h: this instruction can make a selected creature leave
+                // (Dralnu's sacrifice); it still deals its damage afterwards.
+                stamp_member_observations(state, set_id);
+                selection_snapshot_owned = Some(rebound_ability(ability, |owned| {
+                    rebind_selection_snapshot_consumer(owned, set_id);
+                }));
+                effective_snapshot_owned = rebound_ability(effective, |owned| {
+                    rebind_selection_snapshot_consumer(owned, set_id);
+                });
+                effective_snapshot_owned.as_ref()
+            } else {
+                effective
+            };
             // CR 608.2c + CR 109.5: Per-iteration parent-target
             // rebinding. When the body references the iterated object via a
             // context ref (`ParentTarget` / `ParentTargetController`), each
@@ -37527,6 +37677,10 @@ fn resolve_chain_body(
             }
         } // end shares_quality_failed else
     }
+
+    // CR 608.2c: expose the pinned concrete `TrackedSetId` on `ability` for both
+    // synchronous `sub_ability` handoff and `DamageTail::Caller` pause paths.
+    let ability = selection_snapshot_owned.as_deref().unwrap_or(ability);
 
     // CR 701.61a + CR 608.2c: Forage owns the nested B→C→tail chain it
     // constructs at runtime. Its nested completion node is the sole publisher
@@ -38851,31 +39005,13 @@ fn resolve_chain_body(
         // only conditioned tail in the corpus) reads the tail's first object target,
         // which is why the tail is handed its targets below.
         //
-        // No park site, and none is needed. `counter::resolve` returns early on
-        // `ZoneMoveResult::NeedsChoice` so a CR 616.1 ordering choice can be
-        // parked centrally. By the rules the exile rider IS a replacement effect
-        // (CR 614.1a, "instead") and would be ordered against Rest in Peace by
-        // the spell's controller under CR 616.1; the ENGINE, though, models it as a
-        // static destination rule — `counter::resolve` enters the zone pipeline
-        // with `dest = Exile` before any replacement is consulted (its own
-        // comment says so) — a pre-existing modelling choice this branch
-        // inherits, not one it makes. MEASURED over the corpus: of 2353 `Moved`
-        // replacements, none names exile as the replaced destination; 2138 are
-        // battlefield-bound, 145 graveyard-bound, and of the 70
-        // destination-agnostic ones 65 are unearth-class `SelfRef` grants scoped
-        // `UntilHostLeavesPlay` and 5 are unscoped `SelfRef` battlefield→exile
-        // replacements (Realmbreaker class); all 70 are `valid_card: SelfRef`,
-        // so each can only ever apply to its own host permanent, never to a
-        // spell leaving the stack (their moves run battlefield→exile). The 65
-        // replacements on the separate `ChangeZone` event — a different
-        // population that happens to share the count — are all
-        // battlefield-bound. Spelljack with Rest in Peace on the battlefield
-        // resolves with no choice pending. `NeedsAuraAttachmentChoice` needs an Aura
-        // entering the battlefield and cannot arise from a spell leaving the
-        // stack for exile. So a pending resolution choice here is not reachable
-        // from a printed card; if one ever is, the tail is left as it was on
-        // `main` — dropped — rather than resolved against an unanswered choice.
+        // `counter::resolve` returns early on `BatchMoveResult::NeedsChoice`
+        // so an ordering choice can park centrally. The counter's own exile
+        // rider applies first (CR 614.15 + CR 616.1a), so the proposed move
+        // already goes to exile and graveyard redirects cannot affect it.
         //
+        // The tail receives targets through `should_propagate_parent_targets`
+        // and chain context through `apply_parent_chain_context`.
         // The tail is handed the parent's context the way the generic sub loop
         // below and the `CastFromZone` branch above hand it: targets through
         // `should_propagate_parent_targets` (issue #8795 — Delay's "it gains

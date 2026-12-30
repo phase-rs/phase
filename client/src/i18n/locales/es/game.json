@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "Una carta oculta",
+    "Unknown": "Un objeto",
+    "source": "Una fuente",
+    "object": "un objeto",
+    "zone": {
+      "Battlefield": "{{card}} entró al campo de batalla",
+      "Graveyard": "{{card}} fue al cementerio",
+      "Exile": "{{card}} fue al exilio",
+      "Hand": "{{card}} fue a la mano de su propietario",
+      "Library": "{{card}} fue a la biblioteca",
+      "Command": "{{card}} fue a la zona de mando",
+      "Stack": "{{card}} fue a la pila"
+    },
+    "activatedSource": "Se activó una habilidad de {{source}}",
+    "activated": "Se activó una habilidad",
+    "other": {
+      "cast": "{{player}} lanzó {{spell}}",
+      "castSpell": "{{player}} lanzó un hechizo",
+      "reveal": "{{player}} reveló {{card}}",
+      "mill": {
+        "Battlefield": "{{player}} molió una carta, que entró al campo de batalla",
+        "Graveyard": "{{player}} molió una carta",
+        "Exile": "{{player}} molió una carta, que fue al exilio",
+        "Hand": "{{player}} molió una carta, que fue a la mano de su propietario",
+        "Library": "{{player}} molió una carta, que fue a la biblioteca",
+        "Command": "{{player}} molió una carta, que fue a la zona de mando",
+        "Stack": "{{player}} molió una carta, que fue a la pila"
+      },
+      "Combat_one": "{{source}} hizo {{amount}} de daño de combate a {{recipient}}",
+      "Combat_few": "{{source}} hizo {{amount}} de daño de combate a {{recipient}}",
+      "Combat_many": "{{source}} hizo {{amount}} de daño de combate a {{recipient}}",
+      "Combat_other": "{{source}} hizo {{amount}} de daño de combate a {{recipient}}",
+      "Noncombat_one": "{{source}} hizo {{amount}} de daño a {{recipient}}",
+      "Noncombat_few": "{{source}} hizo {{amount}} de daño a {{recipient}}",
+      "Noncombat_many": "{{source}} hizo {{amount}} de daño a {{recipient}}",
+      "Noncombat_other": "{{source}} hizo {{amount}} de daño a {{recipient}}",
+      "revealCards_one": "{{player}} reveló {{count}} carta",
+      "revealCards_few": "{{player}} reveló {{count}} cartas",
+      "revealCards_many": "{{player}} reveló {{count}} cartas",
+      "revealCards_other": "{{player}} reveló {{count}} cartas"
+    },
+    "self": {
+      "cast": "Lanzaste {{spell}}",
+      "castSpell": "Lanzaste un hechizo",
+      "reveal": "Revelaste {{card}}",
+      "mill": {
+        "Battlefield": "Moliste una carta, que entró al campo de batalla",
+        "Graveyard": "Moliste una carta",
+        "Exile": "Moliste una carta, que fue al exilio",
+        "Hand": "Moliste una carta, que fue a la mano de su propietario",
+        "Library": "Moliste una carta, que fue a la biblioteca",
+        "Command": "Moliste una carta, que fue a la zona de mando",
+        "Stack": "Moliste una carta, que fue a la pila"
+      },
+      "Combat_one": "{{source}} te hizo {{amount}} de daño de combate",
+      "Combat_few": "{{source}} te hizo {{amount}} de daño de combate",
+      "Combat_many": "{{source}} te hizo {{amount}} de daño de combate",
+      "Combat_other": "{{source}} te hizo {{amount}} de daño de combate",
+      "Noncombat_one": "{{source}} te hizo {{amount}} de daño",
+      "Noncombat_few": "{{source}} te hizo {{amount}} de daño",
+      "Noncombat_many": "{{source}} te hizo {{amount}} de daño",
+      "Noncombat_other": "{{source}} te hizo {{amount}} de daño",
+      "revealCards_one": "Revelaste {{count}} carta",
+      "revealCards_few": "Revelaste {{count}} cartas",
+      "revealCards_many": "Revelaste {{count}} cartas",
+      "revealCards_other": "Revelaste {{count}} cartas"
+    },
+    "VehicleCrewed": {
+      "Permanent": "Se tripuló un Vehículo",
+      "CostOnly": "Se pagó el coste de tripular",
+      "PermanentBy_one": "Se tripuló un Vehículo con {{count}} criatura",
+      "PermanentBy_few": "Se tripuló un Vehículo con {{count}} criaturas",
+      "PermanentBy_many": "Se tripuló un Vehículo con {{count}} criaturas",
+      "PermanentBy_other": "Se tripuló un Vehículo con {{count}} criaturas",
+      "CostOnlyBy_one": "Se pagó el coste de tripular con {{count}} criatura",
+      "CostOnlyBy_few": "Se pagó el coste de tripular con {{count}} criaturas",
+      "CostOnlyBy_many": "Se pagó el coste de tripular con {{count}} criaturas",
+      "CostOnlyBy_other": "Se pagó el coste de tripular con {{count}} criaturas"
+    },
+    "Saddled": {
+      "Permanent": "Se ensilló un permanente",
+      "CostOnly": "Se pagó el coste de ensillar",
+      "PermanentBy_one": "Se ensilló un permanente con {{count}} criatura",
+      "PermanentBy_few": "Se ensilló un permanente con {{count}} criaturas",
+      "PermanentBy_many": "Se ensilló un permanente con {{count}} criaturas",
+      "PermanentBy_other": "Se ensilló un permanente con {{count}} criaturas",
+      "CostOnlyBy_one": "Se pagó el coste de ensillar con {{count}} criatura",
+      "CostOnlyBy_few": "Se pagó el coste de ensillar con {{count}} criaturas",
+      "CostOnlyBy_many": "Se pagó el coste de ensillar con {{count}} criaturas",
+      "CostOnlyBy_other": "Se pagó el coste de ensillar con {{count}} criaturas"
+    }
+  },
   "placementOrder": {
     "title": "Orden de colocación",
     "top": "La posición 1 queda en la parte superior de la biblioteca.",
@@ -2715,7 +2808,9 @@
     "confirm": "Confirmar ({{selected}}/{{count}})",
     "confirmBudget": "Confirmar ({{spent}}/{{budget}} {P})",
     "clear": "Limpiar",
-    "alreadyChosen": "(ya elegido)"
+    "alreadyChosen": "(ya elegido)",
+    "noLegalTargets": "(sin objetivos legales)",
+    "unavailable": "(no disponible)"
   },
   "namedChoice": {
     "title": {

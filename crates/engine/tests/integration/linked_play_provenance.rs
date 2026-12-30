@@ -421,7 +421,9 @@ fn raphael_modal_cast_keeps_pair_in_event_and_replayed_ledger() {
     assert!(matches!(
         &runner.state().waiting_for,
         WaitingFor::ModeChoice { player, pending_cast, unavailable_modes, .. }
-            if *player == P0 && pending_cast.object_id == spell && !unavailable_modes.contains(&0)
+            if *player == P0
+                && pending_cast.object_id == spell
+                && !engine::types::game_state::UnavailableMode::contains_index(unavailable_modes, 0)
     ));
     events.extend(
         runner

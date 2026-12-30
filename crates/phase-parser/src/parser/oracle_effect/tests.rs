@@ -10996,6 +10996,40 @@ fn hinder_counter_spell_zone_redirect_unsupported_is_none() {
             countered_spell_zone.is_none(),
             "Hinder's 'your choice of top or bottom' must not match the recognizer, got {countered_spell_zone:?}"
         );
+    let gap = ability
+        .sub_ability
+        .as_deref()
+        .expect("unsupported redirect is explicit");
+    assert!(
+        matches!(
+            gap.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "put_destination_instead_of"
+        ),
+        "expected an unsupported redirect, got {:?}",
+        gap.effect
+    );
+    assert!(gap.sub_ability.is_none());
+}
+
+#[test]
+fn desertion_uses_only_the_replacement_move_for_zone_inference() {
+    let ability = parse_effect_chain(
+        "Put that card onto the battlefield under your control instead of into its owner's graveyard.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(
+            ability.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                origin: None,
+                enters_under: Some(ControllerRef::You),
+                ..
+            }
+        ),
+        "expected the battlefield destination under the caster's control with no origin, got {:?}",
+        ability.effect
+    );
 }
 
 /// NEGATIVE: a plain "Counter target spell." has no redirect — the field
@@ -30172,6 +30206,54 @@ fn strip_temporal_suffix_their_next_step_names_owner_antecedent() {
     ] {
         assert_eq!(strip_temporal_suffix(declined).1, None, "{declined}");
     }
+}
+
+#[test]
+fn that_combat_duration_requires_a_sentence_boundary() {
+    assert!(names_that_combat_duration(
+        "attacks that combat if able. Draw a card."
+    ));
+    assert!(names_that_combat_duration("can't attack you that combat"));
+    assert!(!names_that_combat_duration("prevent that combat damage."));
+    assert!(!names_that_combat_duration("during that combat phase."));
+    assert!(!names_that_combat_duration("attacks this combat if able."));
+}
+
+// Synthetic: Illusionist's Gambit is the nearest printed removal, but has
+// no preceding publisher. A union of two sets cannot identify just the latter.
+#[test]
+fn earlier_publisher_prevents_mass_removal_tap_rebinding() {
+    let mut head = parse_effect_chain("Exile target creature.", AbilityKind::Spell);
+    assert!(publishes_tracked_set_from_resolution(&head.effect));
+    let mut remove = parse_effect_chain(
+        "Remove all attacking creatures from combat.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        remove.effect.as_ref(),
+        Effect::RemoveFromCombat {
+            scope: EffectScope::All,
+            ..
+        }
+    ));
+    remove.sub_ability = Some(Box::new(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
+            state: TapStateChange::Untap,
+        },
+    )));
+    head.sub_ability = Some(Box::new(remove));
+    lower::patch_population_head_tap_anaphor(&mut head);
+    let removal = head.sub_ability.as_deref().unwrap();
+    assert!(matches!(
+        removal.sub_ability.as_ref().unwrap().effect.as_ref(),
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
 }
 
 /// CR 506.1 + CR 608.2c: Noctis's "that combat" rider rides the delayed
@@ -135955,4 +136037,220 @@ fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
         ),
         "expected that permanent's mana value, got {amount:?}"
     );
+}
+
+/// "for each {E} paid this way" (Die Young, Aether Spike).
+mod for_each_energy_paid_this_way_tests {
+    use super::*;
+    use crate::parser::oracle_quantity::parse_for_each_clause;
+    use crate::types::ability::{PtValue, QuantityExpr, QuantityRef, TargetFilter};
+
+    const DIE_YOUNG: &str = "Choose target creature. You get {E}{E} (two energy counters), then you may pay any amount of {E}. The creature gets -1/-1 until end of turn for each {E} paid this way.";
+    const AETHER_SPIKE: &str = "Choose target spell. You get {E}{E} (two energy counters), then you may pay any amount of {E}. Counter that spell unless its controller pays {1} for each {E} paid this way.";
+
+    fn last_node(text: &str, name: &str) -> AbilityDefinition {
+        let parsed = parse_oracle_text(text, name, &[], &["Instant".to_string()], &[]);
+        let mut node = parsed.abilities.first().expect("spell ability");
+        loop {
+            assert!(!matches!(*node.effect, Effect::Unimplemented { .. }));
+            match node.sub_ability.as_deref() {
+                Some(sub) => node = sub,
+                None => return node.clone(),
+            }
+        }
+    }
+
+    fn paid() -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        }
+    }
+
+    #[test]
+    fn die_young_reads_the_energy_paid_on_the_chosen_creature() {
+        let node = last_node(DIE_YOUNG, "Die Young");
+        let Effect::Pump {
+            power,
+            toughness,
+            target,
+        } = &*node.effect
+        else {
+            panic!("expected Pump, got {:?}", node.effect);
+        };
+        let minus = PtValue::Quantity(QuantityExpr::Multiply {
+            factor: -1,
+            inner: Box::new(paid()),
+        });
+        assert_eq!(*power, minus);
+        assert_eq!(*toughness, minus);
+        assert_eq!(*target, TargetFilter::ParentTargetSlot { index: 0 });
+    }
+
+    /// The Die Young recipient binding leaves a gated clause alone, so the
+    /// fight-chain rekey still binds Joust's condition to the pumped creature.
+    #[test]
+    fn joust_gate_stays_on_the_creature_you_control() {
+        let parsed = parse_oracle_text(
+            "Choose target creature you control and target creature you don't control. The creature you control gets +2/+1 until end of turn if it's a Knight. Then those creatures fight each other.",
+            "Joust",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let mut node = parsed.abilities.first().expect("spell ability");
+        while !matches!(*node.effect, Effect::Pump { .. }) {
+            node = node.sub_ability.as_deref().expect("a pump node");
+        }
+        assert!(
+            matches!(
+                node.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject_slot: Some(0),
+                    ..
+                })
+            ),
+            "{:?}",
+            node.condition
+        );
+    }
+
+    #[test]
+    fn aether_spike_tax_reads_the_energy_paid() {
+        let node = last_node(AETHER_SPIKE, "Aether Spike");
+        let unless = node.unless_pay.as_ref().expect("unless tax");
+        let AbilityCost::ManaDynamic { quantity, .. } = &unless.cost else {
+            panic!("expected a dynamic mana tax, got {:?}", unless.cost);
+        };
+        assert_eq!(*quantity, paid());
+    }
+
+    #[test]
+    fn other_this_way_and_energy_clauses_keep_their_readings() {
+        assert_eq!(
+            parse_for_each_clause("{e} paid this way"),
+            Some(QuantityRef::EventContextAmount)
+        );
+        assert!(matches!(
+            parse_for_each_clause("{e} you've paid or lost this turn"),
+            Some(QuantityRef::EnergyPaidOrLostThisTurn)
+        ));
+        assert!(matches!(
+            parse_for_each_clause("card exiled this way"),
+            Some(QuantityRef::FilteredTrackedSetSize { .. })
+        ));
+    }
+}
+
+fn damage_recipients(name: &str, core_type: &str, text: &str) -> Vec<TargetFilter> {
+    printed_ability_nodes(name, core_type, text)
+        .iter()
+        .filter_map(|node| match node.effect.as_ref() {
+            Effect::DealDamage { target, .. } => Some(target.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 608.2c: in a resolving spell, "that permanent" / "that creature" names the
+/// announced target, not an event object. Three cards the fallback leaves alone:
+/// Guilty Conscience (a trigger naming its event object), Trial of Agony (two
+/// matching slots) and Ashuza's Breath (no slot). The last two are still
+/// misparsed and keep their census rows.
+#[test]
+fn spell_damage_anaphor_binds_the_declared_target_slot() {
+    for (name, core_type, text) in [
+        (
+            "Galvanic Discharge",
+            "Instant",
+            "Choose target creature or planeswalker. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Galvanic Discharge deals that much damage to that permanent.",
+        ),
+        (
+            "Harnessed Lightning",
+            "Instant",
+            "Choose target creature. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Harnessed Lightning deals that much damage to that creature.",
+        ),
+        (
+            "Judge Unworthy",
+            "Instant",
+            "Choose target attacking or blocking creature. Scry 3, then reveal the top card of your library. Judge Unworthy deals damage equal to that card's mana value to that creature.",
+        ),
+        (
+            "Spark of Creativity",
+            "Sorcery",
+            "Choose target creature. Exile the top card of your library. You may have Spark of Creativity deal damage to that creature equal to the exiled card's mana value. If you don't, you may play that card until end of turn.",
+        ),
+    ] {
+        assert_eq!(
+            damage_recipients(name, core_type, text),
+            vec![TargetFilter::ParentTargetSlot { index: 0 }],
+            "{name}"
+        );
+    }
+
+    for (name, core_type, text) in [
+        (
+            "Guilty Conscience",
+            "Enchantment",
+            "Enchant creature\nWhenever enchanted creature deals damage, this Aura deals that much damage to that creature.",
+        ),
+        (
+            "Trial of Agony",
+            "Sorcery",
+            "Choose two target creatures controlled by the same opponent. That player chooses one of those creatures. Trial of Agony deals 5 damage to that creature, and the other can't block this turn.",
+        ),
+        (
+            "Ashuza's Breath",
+            "Sorcery",
+            "For each creature, choose a number from 0 to 2 at random. Ashuza's Breath deals that much damage to that creature.",
+        ),
+    ] {
+        assert_eq!(
+            damage_recipients(name, core_type, text),
+            vec![TargetFilter::TriggeringSource],
+            "{name}"
+        );
+    }
+}
+
+/// Parser scope, not a rules limit: CR 608.2c lets a triggered ability's "that
+/// creature" name its own announced target too (Case of the Gateway Express,
+/// bound on the each-source path). This fallback stays out of trigger and
+/// delayed bodies, where `TriggeringSource` can be a real referent. The text is
+/// synthetic; the nearest printed cards are Case of the Gateway Express and, for
+/// a spell, Harnessed Lightning.
+#[test]
+fn damage_anaphor_slot_binding_is_limited_to_spell_instructions() {
+    use crate::parser::oracle_ir::context::SpellAnaphorBinding;
+
+    let text = "Choose target creature. You get {E}. ~ deals 2 damage to that creature.";
+    let recipient = |in_trigger, spell_anaphor_binding| {
+        let mut ctx = ParseContext {
+            in_trigger,
+            spell_anaphor_binding,
+            ..ParseContext::default()
+        };
+        let def = parse_effect_chain_with_context(text, AbilityKind::Spell, &mut ctx);
+        let mut node = Some(&def);
+        while let Some(current) = node {
+            if let Effect::DealDamage { target, .. } = current.effect.as_ref() {
+                return target.clone();
+            }
+            node = current.sub_ability.as_deref();
+        }
+        panic!("expected DealDamage, got {def:?}")
+    };
+
+    assert_eq!(
+        recipient(false, SpellAnaphorBinding::default()),
+        TargetFilter::ParentTargetSlot { index: 0 }
+    );
+    for observed in [
+        recipient(true, SpellAnaphorBinding::default()),
+        recipient(false, SpellAnaphorBinding::EventSource),
+    ] {
+        assert!(
+            !matches!(observed, TargetFilter::ParentTargetSlot { .. }),
+            "{observed:?}"
+        );
+    }
 }

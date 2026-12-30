@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "WaitingFor::ModeChoice and AbilityModeChoice carry typed UnavailableMode entries so clients distinguish AlreadyChosen from NoLegalTarget without inferring game state"
+}
