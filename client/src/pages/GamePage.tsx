@@ -144,7 +144,6 @@ import { CastingVariantModal } from "../components/modal/CastingVariantModal.tsx
 import { MiracleRevealModal } from "../components/modal/MiracleRevealModal.tsx";
 import { SpliceOfferModal } from "../components/modal/SpliceOfferModal.tsx";
 import { CardChoiceModal } from "../components/modal/CardChoiceModal.tsx";
-import { ScrollableCardStrip } from "../components/modal/ChoiceOverlay.tsx";
 import { retryRefusedPreviews } from "../game/previewRetry.ts";
 import { ChoiceModal } from "../components/modal/ChoiceModal.tsx";
 import { promptOccurrence } from "../viewmodel/promptOccurrence.ts";
@@ -3374,6 +3373,66 @@ function MulliganPanel({
   );
 }
 
+const PHONE_ROW_EDGE_QUERY =
+  "(pointer: coarse) and (max-width: 699px), (pointer: coarse) and (max-height: 699px)";
+
+/** Decorative fade and chevron over a card row edge: no pointer events, no focus stop. */
+function RowEdgeHint({ side }: { side: "left" | "right" }) {
+  return (
+    <div
+      aria-hidden="true"
+      data-card-row-edge={side}
+      className={`pointer-events-none absolute inset-y-0 z-[60] flex w-10 items-center ${
+        side === "left"
+          ? "left-0 justify-start bg-gradient-to-r from-[#0b1020] to-transparent pl-1"
+          : "right-0 justify-end bg-gradient-to-l from-[#0b1020] to-transparent pr-1"
+      }`}
+    >
+      <svg viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4 text-white/75">
+        <path
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d={side === "left"
+            ? "M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z"
+            : "M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 1 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"}
+        />
+      </svg>
+    </div>
+  );
+}
+
+/** On phones, shows on which side a card row has more cards. Place it beside the scroller, in a `relative` wrapper. */
+function RowEdgeHints({ row }: { row: RefObject<HTMLElement | null> }) {
+  const phone = useMediaQuery(PHONE_ROW_EDGE_QUERY);
+  const [left, setLeft] = useState(false);
+  const [right, setRight] = useState(false);
+
+  useEffect(() => {
+    const el = row.current;
+    if (!phone || !el) return;
+    const update = () => {
+      setLeft(el.scrollLeft > 1);
+      setRight(el.scrollLeft < el.scrollWidth - el.clientWidth - 1);
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    for (const child of Array.from(el.children)) observer.observe(child);
+    return () => {
+      el.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, [phone, row]);
+
+  return phone && (
+    <>
+      {left && <RowEdgeHint side="left" />}
+      {right && <RowEdgeHint side="right" />}
+    </>
+  );
+}
+
 function MulliganDecisionPrompt({
   playerId,
   mulliganCount,
@@ -3381,6 +3440,7 @@ function MulliganDecisionPrompt({
   onChoose,
 }: MulliganDecisionPromptProps) {
   const { t } = useTranslation("game");
+  const rowRef = useRef<HTMLDivElement>(null);
   const player = useGameStore((s) => s.gameState?.players[playerId]);
   const objects = useGameStore((s) => s.gameState?.objects);
   const legalActions = useGameStore((s) => s.legalActions);
@@ -3559,7 +3619,7 @@ function MulliganDecisionPrompt({
       }
     >
       <div
-        className="modal-card-area flex min-h-0 flex-1 items-center justify-center"
+        className="modal-card-area relative flex min-h-0 flex-1 items-center justify-center"
         style={
           {
             "--card-w": "clamp(140px, 18vw, 257px)",
@@ -3567,7 +3627,7 @@ function MulliganDecisionPrompt({
           } as React.CSSProperties
         }
       >
-        <ScrollableCardStrip overlap>
+        <div ref={rowRef} className="relative w-full overflow-x-auto">
           <div data-draw-review-hand={playerId} className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => (
               <motion.div
@@ -3604,7 +3664,8 @@ function MulliganDecisionPrompt({
               </motion.div>
             ))}
           </div>
-        </ScrollableCardStrip>
+        </div>
+        <RowEdgeHints row={rowRef} />
       </div>
     </MulliganPanel>
   );
@@ -3620,6 +3681,7 @@ function CompanionRevealPrompt({
   onChoose,
 }: CompanionRevealPromptProps) {
   const { t } = useTranslation("game");
+  const rowRef = useRef<HTMLDivElement>(null);
   const [buttonsVisible, setButtonsVisible] = useState(
     eligibleCompanions.length === 0,
   );
@@ -3659,7 +3721,7 @@ function CompanionRevealPrompt({
       }
     >
       <div
-        className="modal-card-area flex min-h-0 flex-1 items-center justify-center"
+        className="modal-card-area relative flex min-h-0 flex-1 items-center justify-center"
         style={
           {
             "--card-w": "clamp(140px, 18vw, 257px)",
@@ -3667,7 +3729,7 @@ function CompanionRevealPrompt({
           } as React.CSSProperties
         }
       >
-        <ScrollableCardStrip overlap>
+        <div ref={rowRef} className="w-full overflow-x-auto">
           <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {eligibleCompanions.map((choice, index) => (
               <motion.div
@@ -3697,7 +3759,8 @@ function CompanionRevealPrompt({
               </motion.div>
             ))}
           </div>
-        </ScrollableCardStrip>
+        </div>
+        <RowEdgeHints row={rowRef} />
       </div>
     </MulliganPanel>
   );
@@ -3711,6 +3774,7 @@ function MulliganBottomCardsPrompt({
   onChoose,
 }: MulliganBottomCardsPromptProps) {
   const { t } = useTranslation("game");
+  const rowRef = useRef<HTMLDivElement>(null);
   const player = useGameStore((s) => s.gameState?.players[playerId]);
   const objects = useGameStore((s) => s.gameState?.objects);
   const selectedCardIds = useUiStore((s) => s.selectedCardIds);
@@ -3846,7 +3910,7 @@ function MulliganBottomCardsPrompt({
       }
     >
       <div
-        className="modal-card-area flex min-h-0 flex-1 items-center justify-center"
+        className="modal-card-area relative flex min-h-0 flex-1 items-center justify-center"
         style={
           {
             "--card-w": "clamp(140px, 18vw, 257px)",
@@ -3854,7 +3918,7 @@ function MulliganBottomCardsPrompt({
           } as React.CSSProperties
         }
       >
-        <ScrollableCardStrip overlap>
+        <div ref={rowRef} className="w-full overflow-x-auto">
           <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => {
               const position = order.indexOf(obj.id) + 1;
@@ -3899,7 +3963,8 @@ function MulliganBottomCardsPrompt({
               );
             })}
           </div>
-        </ScrollableCardStrip>
+        </div>
+        <RowEdgeHints row={rowRef} />
       </div>
       <PlacementOrderStrip order={order} onReorder={reorder} end="mulliganBottom" />
     </MulliganPanel>
