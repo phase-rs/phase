@@ -8379,16 +8379,21 @@ pub(crate) fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
 }
 
 /// CR 601.2a-h: the object of the spell whose casting is in progress, if any —
-/// its face election (`ModalFaceChoice`, before any `PendingCast` exists), or
-/// the announcement held by any live `PendingCastOwner`.
+/// its face election (`ModalFaceChoice`) or the prototype choice of a cast made
+/// during a resolution, before any `PendingCast` exists, or the announcement
+/// held by any live `PendingCastOwner`.
 fn spell_cast_in_flight(state: &GameState) -> Option<ObjectId> {
     match &state.waiting_for {
         WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
-        _ => state
-            .live_pending_cast_owners()
-            .first()
-            .and_then(|owner| state.pending_cast_at(*owner))
-            .map(|pending| pending.object_id),
+        prompt => crate::game::casting::resolution_owned_election_permission(state, prompt)
+            .map(|(object_id, _)| object_id)
+            .or_else(|| {
+                state
+                    .live_pending_cast_owners()
+                    .first()
+                    .and_then(|owner| state.pending_cast_at(*owner))
+                    .map(|pending| pending.object_id)
+            }),
     }
 }
 

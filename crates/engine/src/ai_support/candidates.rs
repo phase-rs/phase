@@ -3135,22 +3135,36 @@ pub fn candidate_actions_broad_with_probe(
         // CR 118.9: Alternative-cast prompt — surface both cost paths
         // uniformly across all keywords. The keyword discriminator lives on the
         // waiting state; the action shape is identical.
-        WaitingFor::AlternativeCastChoice { player, .. } => vec![
-            candidate(
-                GameAction::ChooseAlternativeCast {
-                    choice: crate::types::actions::AlternativeCastDecision::Alternative,
-                },
-                TacticalClass::Selection,
-                Some(*player),
-            ),
-            candidate(
-                GameAction::ChooseAlternativeCast {
-                    choice: crate::types::actions::AlternativeCastDecision::Normal,
-                },
-                TacticalClass::Selection,
-                Some(*player),
-            ),
-        ],
+        WaitingFor::AlternativeCastChoice { player, .. } => {
+            let mut actions = vec![
+                candidate(
+                    GameAction::ChooseAlternativeCast {
+                        choice: crate::types::actions::AlternativeCastDecision::Alternative,
+                    },
+                    TacticalClass::Selection,
+                    Some(*player),
+                ),
+                candidate(
+                    GameAction::ChooseAlternativeCast {
+                        choice: crate::types::actions::AlternativeCastDecision::Normal,
+                    },
+                    TacticalClass::Selection,
+                    Some(*player),
+                ),
+            ];
+            // CR 719.3 + CR 608.2g: the prototype choice of a cast made during a
+            // resolution can also be declined, like the face choice above.
+            if crate::game::casting::resolution_owned_election_permission(state, &state.waiting_for)
+                .is_some()
+            {
+                actions.push(candidate(
+                    GameAction::CancelCast,
+                    TacticalClass::Pass,
+                    Some(*player),
+                ));
+            }
+            actions
+        }
         // CR 702.140c + CR 731.2a: Mutate merge — the controller chooses whether
         // the mutating spell goes on top of or under the target creature. Both
         // sides are always legal options.

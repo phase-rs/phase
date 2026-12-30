@@ -23,6 +23,7 @@ type AlternativeCastChoice = Extract<
   { type: "AlternativeCastChoice" }
 >;
 type Keyword = AlternativeCastChoice["data"]["keyword"]["type"];
+type CancelCastAction = Extract<GameAction, { type: "CancelCast" }>;
 
 interface KeywordCopy {
   eyebrow: string;
@@ -156,8 +157,8 @@ function keywordCopy(
         showOracleText: true,
         subtitle: t("alternativeCost.impendingSubtitle", { name: cardName }),
       };
-    // CR 702.160a: Prototype — pay the prototype cost; the spell/permanent uses
-    // its secondary power, toughness, and mana cost while it is a creature.
+    // CR 719.3b: Prototype — the prototyped spell and the permanent it becomes
+    // have the secondary mana cost, power, and toughness, and that cost's colors.
     case "Prototype":
       return {
         eyebrow: t("alternativeCost.prototypeEyebrow"),
@@ -263,12 +264,17 @@ function describeAdditionalCostDescription(
 export function AlternativeCostModal() {
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const legalActions = useGameStore((s) => s.legalActions);
   const dispatch = useGameDispatch();
 
   if (waitingFor?.type !== "AlternativeCastChoice") return null;
   if (!canActForWaitingState) return null;
 
   const data = waitingFor.data;
+  // The engine issues CancelCast only for a choice that can be declined.
+  const cancelAction = legalActions.find(
+    (action): action is CancelCastAction => action.type === "CancelCast",
+  );
 
   return (
     <AlternativeCostContent
@@ -278,6 +284,7 @@ export function AlternativeCostModal() {
       alternativeCost={data.alternative_cost}
       alternativeAdditionalCost={data.alternative_additional_cost}
       alternativeAdditionalCostDescription={data.alternative_additional_cost_description}
+      cancelAction={cancelAction}
       dispatch={dispatch}
     />
   );
@@ -290,6 +297,7 @@ function AlternativeCostContent({
   alternativeCost,
   alternativeAdditionalCost,
   alternativeAdditionalCostDescription,
+  cancelAction,
   dispatch,
 }: {
   objectId: number;
@@ -298,6 +306,7 @@ function AlternativeCostContent({
   alternativeCost: ManaCost | null;
   alternativeAdditionalCost: SerializedAbilityCost | null;
   alternativeAdditionalCostDescription: AlternativeAdditionalCostDescription | null;
+  cancelAction: CancelCastAction | undefined;
   dispatch: (action: GameAction) => Promise<unknown>;
 }) {
   const { t } = useTranslation("game");
@@ -314,6 +323,7 @@ function AlternativeCostContent({
       title={t("alternativeCost.title")}
       subtitle={copy.subtitle}
       previewObjectId={objectId}
+      onClose={cancelAction ? () => dispatch(cancelAction) : undefined}
     >
       {copy.showOracleText && (
         <div className="px-3 pt-3 lg:px-5 lg:pt-4">

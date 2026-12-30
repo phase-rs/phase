@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   AlternativeAdditionalCostDescription,
+  GameAction,
   GameObject,
   ManaCost,
   WaitingFor,
@@ -43,6 +44,7 @@ type AltKeyword = Extract<
 function setSpectacleChoice(
   keyword: AltKeyword,
   alternativeAdditionalCostDescription: AlternativeAdditionalCostDescription | null = null,
+  legalActions: GameAction[] = [],
 ) {
   const waitingFor: WaitingFor = {
     type: "AlternativeCastChoice",
@@ -69,6 +71,7 @@ function setSpectacleChoice(
   useGameStore.setState({
     gameState,
     waitingFor,
+    legalActions,
     gameMode: "ai",
   });
 }
@@ -156,6 +159,32 @@ describe("AlternativeCostModal", () => {
       ).toBeInTheDocument();
     },
   );
+
+  it("closes with CancelCast when the engine issues it", () => {
+    const cancelAction: GameAction = { type: "CancelCast" };
+    setSpectacleChoice("Prototype", null, [cancelAction]);
+    render(<AlternativeCostModal />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(dispatchMock).toHaveBeenCalledWith(cancelAction);
+  });
+
+  it("offers no way to close without an engine-issued CancelCast", () => {
+    setSpectacleChoice("Prototype");
+    render(<AlternativeCostModal />);
+
+    expect(screen.getByRole("button", { name: /Cast with Prototype/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+  });
+
+  it("describes the prototyped form without promising a payment", () => {
+    setSpectacleChoice("Prototype");
+    render(<AlternativeCostModal />);
+
+    const subtitle = screen.getByText(/as a prototyped spell/);
+    expect(subtitle).toHaveTextContent(/smaller mana cost, power, and toughness/);
+    expect(subtitle).not.toHaveTextContent(/\bpay\b/i);
+  });
 
   it("renders Emerge's engine-provided sacrifice description", () => {
     setSpectacleChoice("Emerge", {

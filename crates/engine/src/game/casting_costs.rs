@@ -26246,7 +26246,6 @@ fn handle_resolution_cast_success(
             let candidates = crate::game::effects::free_cast_from_zones::eligible_candidates(
                 state,
                 &zones,
-                budget_left,
                 // CR 607.2a: the re-offer stays confined to THIS resolution's
                 // "exiled this way" batch (Plargg and Nassari) — see the
                 // window's `member_pool` docs; empty means no restriction.
@@ -26492,6 +26491,7 @@ fn handle_resolution_cast_rejection(
     // An aborted pre-payment cast must restore any swapped spell face (including
     // Adventure/Omen, which intentionally keep `modal_back_face == false`) and
     // release `cast_face_committed` before the card moves or remains in exile.
+    // CR 719.4: so must a prototyped form.
     if state.objects.contains_key(&object_id) {
         let restore_swapped_face = casting_variant.restores_front_face_after_stack_exit()
             || state
@@ -26503,6 +26503,13 @@ fn handle_resolution_cast_rejection(
             if let Some(obj) = state.objects.get_mut(&object_id) {
                 obj.modal_back_face = false;
             }
+        }
+        if let Some(obj) = state
+            .objects
+            .get_mut(&object_id)
+            .filter(|obj| obj.prototype_form.is_some())
+        {
+            super::casting::clear_prototype_form(obj);
         }
         crate::game::zones::stamp_cast(state, object_id, |stamp| {
             stamp.cast_face_committed = false;

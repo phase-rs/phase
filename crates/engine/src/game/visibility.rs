@@ -2933,6 +2933,19 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .union(&face_down_observed_ids)
         .copied()
         .collect();
+    // CR 400.2 + CR 406.3a: a form choice made during a resolution comes before the
+    // card is turned face up or shown, and it can be cancelled. Its costs would
+    // identify a card this viewer can't see, so everyone but the submitter still
+    // sees ordinary priority.
+    let hidden_card_chooser =
+        crate::game::casting::resolution_owned_election_permission(state, &state.waiting_for)
+            .filter(|(card, _)| hidden_identity_ids.contains(card))
+            .and_then(|_| state.waiting_for.acting_player());
+    if let Some(player) = hidden_card_chooser {
+        if viewer != Some(turn_control::authorized_submitter_for_player(state, player)) {
+            filtered.waiting_for = WaitingFor::Priority { player };
+        }
+    }
     // CR 708.5: mask the printed card_id carried by a face-down or hidden spell's stack entry.
     for entry in filtered
         .stack

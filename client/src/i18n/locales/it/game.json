@@ -2327,7 +2327,7 @@
     "prototypeEyebrow": "Prototipo",
     "prototypeNormalLabel": "Lancia normalmente",
     "prototypeAltLabel": "Lancia con Prototipo",
-    "prototypeSubtitle": "Lancia {{name}} normalmente, o paga il suo costo di Prototipo per lanciarla con la sua forza, costituzione e colore inferiori.",
+    "prototypeSubtitle": "Lancia {{name}} normalmente, o lanciala come magia prototipo con costo di mana, forza e costituzione inferiori e con il suo colore.",
     "spectacleEyebrow": "Spettacolo",
     "spectacleNormalLabel": "Lancia normalmente",
     "spectacleAltLabel": "Lancia con Spettacolo",

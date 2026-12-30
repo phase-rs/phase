@@ -423,7 +423,7 @@ fn compute_hand_pick_eligible(
                     *id,
                     &face_policy,
                 )
-                .count()
+                .printed_face_count()
                     != 0;
             }
             crate::game::filter::matches_target_filter(state, *id, target_filter, &ctx)
@@ -1229,10 +1229,21 @@ pub fn resolve(
                 }
             };
             target_ids.retain(|id| {
-                crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy)
-                    .count()
-                    != 0
-                    || land_admission(state, *id, &face_policy)
+                let spell =
+                    crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy);
+                // CR 719.3: a grant for later doesn't offer the prototyped form, so
+                // `LingeringPermission` must not admit a card for that form alone.
+                // `DuringResolution` also grants for later when several cards are
+                // bound (`single_resolution_card`). That grant keeps the mana value
+                // limit, which still refuses a normal form over it.
+                let castable = match driver {
+                    crate::types::ability::CastFromZoneDriver::ResolutionWindow { .. }
+                    | crate::types::ability::CastFromZoneDriver::DuringResolution => spell.count(),
+                    crate::types::ability::CastFromZoneDriver::LingeringPermission { .. } => {
+                        spell.printed_face_count()
+                    }
+                };
+                castable != 0 || land_admission(state, *id, &face_policy)
             });
         }
     }

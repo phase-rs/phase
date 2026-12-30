@@ -2327,7 +2327,7 @@
     "prototypeEyebrow": "Prototype",
     "prototypeNormalLabel": "Lancer normalement",
     "prototypeAltLabel": "Lancer avec Prototype",
-    "prototypeSubtitle": "Lancez {{name}} normalement, ou payez son coût de Prototype pour la lancer avec sa force, son endurance et sa couleur réduites.",
+    "prototypeSubtitle": "Lancez {{name}} normalement, ou lancez-la comme un sort prototype avec son coût de mana, sa force et son endurance réduits et sa couleur.",
     "spectacleEyebrow": "Spectacle",
     "spectacleNormalLabel": "Lancer normalement",
     "spectacleAltLabel": "Lancer avec Spectacle",

@@ -5844,30 +5844,13 @@ pub(super) fn handle_resolution_choice(
                     "Selected card is not an eligible free-cast candidate".to_string(),
                 ));
             }
-            // CR 202.3: Re-check the MV budget at submission so a stale or
-            // hand-crafted action cannot exceed the running total.
-            if let Some(budget) = remaining_mv_budget {
-                let mv = state
-                    .objects
-                    .get(&chosen)
-                    // CR 202.3d + CR 709.4b: the chosen card is off the stack, so
-                    // a split card's MV budget is its combined halves — must match
-                    // the candidate-eligibility check in free_cast_from_zones.
-                    .map(|obj| obj.effective_mana_value())
-                    .unwrap_or(0);
-                if mv > budget {
-                    return Err(EngineError::InvalidAction(
-                        "Selected card exceeds the remaining total mana value".to_string(),
-                    ));
-                }
-            }
             // CR 608.2g: Cast the chosen spell during this resolution. The
             // success action re-opens the window with the count decremented and
             // the budget reduced by the spell's resulting mana value; there are
-            // no dig misses and a declined finalize-time MV check leaves the card
-            // where it is (RemainExiled — never reached here because the
-            // per-card MV is pre-checked and these casts carry no resulting-MV
-            // permission constraint).
+            // no dig misses. The election judges the per-spell limit and the
+            // remaining total again (CR 202.3): a listed card that no longer
+            // fits either is rejected below, stays where it is, and the window
+            // opens again without it.
             let window = FreeCastWindowResume {
                 controller: player,
                 remaining_casts,
@@ -13654,7 +13637,6 @@ impl FreeCastWindowResume {
         let candidates = effects::free_cast_from_zones::eligible_candidates(
             state,
             &self.zones,
-            self.remaining_mv_budget,
             &self.member_pool,
             &self.resolution_request(),
         );

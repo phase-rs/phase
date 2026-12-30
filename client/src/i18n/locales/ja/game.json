@@ -2371,7 +2371,7 @@
     "prototypeEyebrow": "試作",
     "prototypeNormalLabel": "通常どおり唱える",
     "prototypeAltLabel": "試作で唱える",
-    "prototypeSubtitle": "{{name}}を通常どおり唱えるか、試作コストを支払って、より小さいパワー、タフネス、色で唱える。",
+    "prototypeSubtitle": "{{name}}を通常どおり唱えるか、より小さいマナ・コスト、パワー、タフネスと、その色を持つ試作された呪文として唱える。",
     "spectacleEyebrow": "絢爛",
     "spectacleNormalLabel": "通常どおり唱える",
     "spectacleAltLabel": "絢爛で唱える",

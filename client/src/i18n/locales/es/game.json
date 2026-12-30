@@ -2327,7 +2327,7 @@
     "prototypeEyebrow": "Prototipo",
     "prototypeNormalLabel": "Lanzar normalmente",
     "prototypeAltLabel": "Lanzar con Prototipo",
-    "prototypeSubtitle": "Lanza {{name}} normalmente, o paga su coste de Prototipo para lanzarla con su fuerza, resistencia y color menores.",
+    "prototypeSubtitle": "Lanza {{name}} normalmente, o lánzala como hechizo prototipo con su coste de maná, fuerza y resistencia menores y su color.",
     "spectacleEyebrow": "Espectáculo",
     "spectacleNormalLabel": "Lanzar normalmente",
     "spectacleAltLabel": "Lanzar con Espectáculo",

@@ -20885,9 +20885,9 @@ pub enum AlternativeCastKeyword {
     /// permanent enters with N time counters and isn't a creature until the last
     /// is removed. An end-step trigger removes one counter per turn.
     Impending,
-    /// CR 702.160a: Prototype alternative cost paid from hand. The resulting
-    /// spell/permanent uses the secondary power, toughness, and mana cost
-    /// characteristics while it is a creature.
+    /// CR 702.160a + CR 719.3: cast the card as a prototyped spell. The spell and
+    /// the permanent it becomes have only the secondary power, toughness, and mana
+    /// cost (CR 719.3b). This is not an alternative cost, so one can be paid for it.
     Prototype,
     /// CR 702.140a: Mutate alternative cost paid from hand. The spell becomes a
     /// mutating creature spell targeting a non-Human creature the caster owns
@@ -25385,7 +25385,8 @@ pub(crate) fn validate_owed_spell_final_part_coherence(state: &GameState) -> Res
 /// resolution is not done, also when none of its instructions follow the cast.
 fn announces_resolution_cast(state: &GameState) -> bool {
     let card = match &state.waiting_for {
-        WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
+        WaitingFor::ModalFaceChoice { object_id, .. }
+        | WaitingFor::AlternativeCastChoice { object_id, .. } => Some(*object_id),
         prompt => prompt.pending_cast_ref().map(|pending| pending.object_id),
     };
     card.and_then(|card| state.objects.get(&card))
@@ -33410,9 +33411,9 @@ pub enum WaitingFor {
         resolution_additional_cost: Option<ManaCost>,
     },
     /// CR 118.9: Player chooses between paying the spell's printed mana cost
-    /// and paying a keyword-granted alternative mana cost. Only presented when
-    /// both costs are affordable (and, for Bestow, a legal Aura target exists
-    /// per CR 702.103a + CR 303.4a). The `keyword` axis disambiguates the
+    /// and paying a keyword-granted alternative mana cost. For a cast at priority,
+    /// only presented when both costs are affordable (and, for Bestow, a legal
+    /// Aura target exists per CR 702.103a + CR 303.4a). The `keyword` axis disambiguates the
     /// post-payment semantics; the prompt shape is uniform per CR 118.9 ("you
     /// may pay [cost] rather than this spell's mana cost").
     ///
@@ -33425,6 +33426,12 @@ pub enum WaitingFor {
     ///   every "target" in the spell's text to "each" (CR 702.96b-c).
     /// - `Bestow` (CR 702.103a) — substitutes the bestow cost and turns the
     ///   spell into an Aura with enchant creature (CR 702.103b).
+    /// - `Prototype` (CR 719.3) — not an alternative cost: the player chooses
+    ///   whether to cast the card as a prototyped spell. A cast made during a
+    ///   resolution (CR 608.2g) also opens this prompt, when both forms may be
+    ///   cast; that prompt can be cancelled. There `normal_cost` and
+    ///   `alternative_cost` are the mana costs of the two forms, whatever the
+    ///   effect charges for the spell.
     AlternativeCastChoice {
         player: PlayerId,
         object_id: ObjectId,

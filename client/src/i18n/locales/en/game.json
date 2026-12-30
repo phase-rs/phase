@@ -2371,7 +2371,7 @@
     "prototypeEyebrow": "Prototype",
     "prototypeNormalLabel": "Cast Normally",
     "prototypeAltLabel": "Cast with Prototype",
-    "prototypeSubtitle": "Cast {{name}} normally, or pay its Prototype cost to cast it with its smaller power, toughness, and color.",
+    "prototypeSubtitle": "Cast {{name}} normally, or cast it as a prototyped spell with its smaller mana cost, power, and toughness, and its color.",
     "spectacleEyebrow": "Spectacle",
     "spectacleNormalLabel": "Cast Normally",
     "spectacleAltLabel": "Cast with Spectacle",
