@@ -1236,6 +1236,8 @@ fn saved_positions() {
 mod timing {
     use super::*;
     use engine::ai_support::{analyze_land_plays, LandAnalysis, LandAnalysisLimits};
+    use engine::types::events::{GameEvent, PlayerActionKind};
+    use engine::types::game_state::CastPaymentMode;
     use engine::types::zones::EtbTapState;
     use rand::RngCore;
     use std::sync::Arc;
@@ -1498,7 +1500,6 @@ mod timing {
     }
 
     fn respond(r: &mut GameRunner, source: ObjectId, h: &[ObjectId], drops: u8) {
-        use engine::types::game_state::CastPaymentMode;
         // CR 117.1b + CR 117.4: the opponent can act above Elves before it resolves.
         assert_eq!(r.state().stack.len(), 1);
         assert_eq!(r.state().stack[0].source_id, h[1]);
@@ -1624,7 +1625,6 @@ mod timing {
     }
 
     fn threshold(owner: PlayerId) {
-        use engine::types::events::{GameEvent, PlayerActionKind};
         let (mut s, field, h) = setup(&[F; 4], &[CHAMBER, "Explosive Vegetation"]);
         for _ in 0..4 {
             add(&mut s, P1, M, Battlefield);

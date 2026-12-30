@@ -34257,10 +34257,14 @@ one on the bottom of your library.";
 mod land_root_tests {
     use super::*;
     use crate::config::{create_config_for_players, AiDifficulty, Platform};
-    use crate::policies::context::{LandEntry, LandKey, LAND_ANALYSES};
-    use engine::game::scenario::{GameScenario, P0};
+    use crate::policies::context::{LandEntry, LandKey, LAND_ANALYSES, LAND_LIMITS};
+    use engine::ai_support::{analyze_land_plays, CandidateAction};
+    use engine::game::layers::evaluate_layers;
+    use engine::game::replacement::measure_replacement_work;
+    use engine::game::scenario::{GameScenario, P0, P1};
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::format::FormatConfig;
+    use engine::types::zones::EtbTapState;
     use engine::util::Deadline;
     use std::sync::OnceLock;
     fn db() -> &'static engine::database::CardDatabase {
@@ -34722,11 +34726,6 @@ mod land_root_tests {
         );
     }
 
-    use engine::ai_support::CandidateAction;
-    use engine::game::{
-        layers::evaluate_layers, replacement::measure_replacement_work, scenario::P1,
-    };
-
     fn timing_contract(
         st: &GameState,
         lands: &[ObjectId],
@@ -34786,9 +34785,6 @@ mod land_root_tests {
     }
 
     fn observed(st: &GameState, ch: ObjectId, elf: ObjectId, spent: usize, walks: u64) -> bool {
-        use crate::policies::context::LAND_LIMITS;
-        use engine::ai_support::analyze_land_plays;
-        use engine::types::zones::EtbTapState;
         let c = timing_contract(st, &[ch], &[elf]);
         let analysis =
             analyze_land_plays(st, P0, &c.candidates, LAND_LIMITS, Deadline::none()).unwrap();
@@ -34858,7 +34854,7 @@ mod land_root_tests {
         // One Forest and one issued Elves each cost an id, a slot and a node.
         let held = [6, 5].map(|limit| {
             let old = PROHIBITION_LIMIT.replace(Some(limit));
-            let result = observed(&st, ch, e, limit, u64::from(limit == 6));
+            let result = observed(&st, ch, e, limit, 0);
             PROHIBITION_LIMIT.set(old);
             result
         });

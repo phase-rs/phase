@@ -2,6 +2,7 @@ use crate::support::shared_card_db;
 use engine::ai_support::visible_land_play_prohibition;
 use engine::game::{
     derived::continuously_revealed_cards as shown,
+    functioning_abilities::active_static_definitions,
     game_object::PhaseOutCause,
     layers::evaluate_layers,
     phasing::phase_out_object,
@@ -38,7 +39,6 @@ fn board<const N: usize>(cards: [(PlayerId, &str, Zone); N]) -> (GameRunner, [Ob
 
 #[test]
 fn live_permanents() {
-    use engine::game::functioning_abilities::active_static_definitions;
     let read =
         |st: &GameState, ids: &[ObjectId]| visible_land_play_prohibition(st, P0, ids, &mut 1024);
     let ban = StaticMode::Other("CantPlayLand".into());

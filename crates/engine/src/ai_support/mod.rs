@@ -22,6 +22,9 @@ use serde::Serialize;
 
 use crate::game::ability_utils::{choose_target_for_ability, TargetSelectionAdvance};
 use crate::game::casting;
+use crate::game::derived::continuously_revealed_cards;
+use crate::game::functioning_abilities::static_kind_present;
+use crate::game::game_object::GameObject;
 use crate::game::layers;
 use crate::game::mana_abilities;
 use crate::game::mana_abilities::ManaActivationPurpose;
@@ -30,8 +33,8 @@ use crate::game::priority::{standing_priority_pass, StandingPriorityPass};
 use crate::game::restrictions;
 use crate::game::triggers;
 use crate::types::ability::{
-    AbilityBlockEntry, AbilityKind, ChoiceType, CounterCostSelection, TapCreaturesSelectionMode,
-    TargetRef, TriggerDefinition,
+    AbilityBlockEntry, AbilityKind, ChoiceType, CounterCostSelection, Effect, StaticDefinition,
+    TapCreaturesSelectionMode, TargetRef, TriggerDefinition,
 };
 use crate::types::actions::{GameAction, MulliganChoice};
 use crate::types::card_type::CoreType;
@@ -43,6 +46,7 @@ use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
+use crate::types::statics::{StaticMode, StaticModeKind};
 use crate::types::zones::Zone;
 
 /// The engine owns copy-source enumeration: which zone the filter names
@@ -166,12 +170,6 @@ pub fn visible_land_play_prohibition(
     cast_sources: &[ObjectId],
     remaining: &mut usize,
 ) -> Option<bool> {
-    use crate::game::{derived::continuously_revealed_cards, game_object::GameObject};
-    use crate::types::{
-        ability::{Effect, StaticDefinition},
-        statics::StaticMode,
-    };
-
     fn prohibits(defs: &[StaticDefinition], left: &mut usize) -> Option<bool> {
         *left = left.checked_sub(defs.len())?;
         Some(
@@ -221,6 +219,11 @@ pub fn visible_land_play_prohibition(
         if inspect(lookup(id, remaining)?, remaining)? {
             return Some(true);
         }
+    }
+    if !static_kind_present(state, StaticModeKind::RevealHand)
+        && !static_kind_present(state, StaticModeKind::RevealTopOfLibrary)
+    {
+        return Some(false);
     }
     // CR 701.20a: use current continuous disclosures, not past reveals or looks.
     for id in continuously_revealed_cards(state) {
