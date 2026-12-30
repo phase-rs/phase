@@ -1194,19 +1194,25 @@ fn flashed_back_embolden_loses_the_share_of_an_illegal_target() {
 
 /// CR 400.7 + CR 608.2b: a creature that left and came back is a new object. Chosen again
 /// for another share, it gets that share and not the one lost with the old object, and
-/// changing that target again moves only that share (CR 115.7f). The answer lists the
-/// shares out of target order (CR 601.2d), and a save made while the creature holds both
-/// shares keeps them apart.
+/// changing that target again moves only that share (CR 115.7f). That holds whether the
+/// answer lists the shares in target order or not (CR 601.2d), and a save made while the
+/// creature holds both shares keeps them apart.
 #[test]
 fn a_returned_creature_gets_only_the_remedy_share_it_is_chosen_for_again() {
     let once = [&[3][..], &[], &[]];
     let twice = [&[][..], &[], &[3]];
-    for (retargets, saved, expected) in [
-        (1, false, once),
-        (1, true, once),
-        (2, false, twice),
-        (2, true, twice),
-    ] {
+    type Divide = fn(&mut GameRunner, usize, &[(TargetRef, u32)]);
+    for (answer, retargets, saved, expected) in [divide as Divide, divide_out_of_order]
+        .into_iter()
+        .flat_map(|answer| {
+            [
+                (answer, 1, false, once),
+                (answer, 1, true, once),
+                (answer, 2, false, twice),
+                (answer, 2, true, twice),
+            ]
+        })
+    {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let bears = [(); 3].map(|()| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id());
@@ -1216,7 +1222,7 @@ fn a_returned_creature_gets_only_the_remedy_share_it_is_chosen_for_again() {
         let mut runner = scenario.build();
 
         announce(&mut runner, remedy);
-        divide_out_of_order(&mut runner, 5, &shares_of(&bears, &[2, 3]));
+        answer(&mut runner, 5, &shares_of(&bears, &[2, 3]));
         runner.cast(cloudshift).target_object(bears[0]).commit();
         runner.resolve_top();
         assert_eq!(

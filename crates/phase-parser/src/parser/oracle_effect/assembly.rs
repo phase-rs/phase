@@ -5290,12 +5290,16 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             }
         }
 
-        if let (Some(body), Some(antecedent)) = (current_defs.first_mut(), defs.last()) {
-            restate_divided_prevention(
-                body,
-                antecedent,
-                clause_ir.source.fragment().unwrap_or_default(),
-            );
+        if let Some(body) = current_defs.first_mut() {
+            if let Some(antecedent) =
+                env.resolve(&defs, AntecedentSelector::LastEmitted, None, OnMiss::Ignore)
+            {
+                restate_divided_prevention(
+                    body,
+                    &defs[antecedent],
+                    clause_ir.source.fragment().unwrap_or_default(),
+                );
+            }
         }
 
         // CR 608.2c: this clause's definitions begin here. A nested delayed
