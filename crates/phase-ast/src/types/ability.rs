@@ -38243,7 +38243,7 @@ impl Effect {
             ),
 
             // CR 121.1: only the `Card` gift is a draw ("Opponent draws a card").
-            // `Treasure` / `Food` / `TappedFish` create tokens (CR 111.1).
+            // Token gifts create tokens (CR 111.1).
             Effect::GiftDelivery { kind } => {
                 matches!(kind, crate::types::keywords::GiftKind::Card)
             }

@@ -2,7 +2,7 @@ use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::GameState;
-use engine::types::keywords::GiftKind;
+use engine::types::keywords::{GiftKind, GiftToken};
 use engine::types::player::PlayerId;
 
 use crate::eval::evaluate_creature;
@@ -31,9 +31,12 @@ impl DownsideAwarenessPolicy {
             if let Effect::GiftDelivery { kind } = effect {
                 gift_penalty += match kind {
                     GiftKind::Card => ctx.penalties().gift_card_penalty,
-                    GiftKind::Treasure => ctx.penalties().gift_treasure_penalty,
-                    GiftKind::Food => ctx.penalties().gift_food_penalty,
-                    GiftKind::TappedFish => ctx.penalties().gift_fish_penalty,
+                    GiftKind::Token(token) => match token {
+                        GiftToken::Treasure => ctx.penalties().gift_treasure_penalty,
+                        GiftToken::Food => ctx.penalties().gift_food_penalty,
+                        GiftToken::TappedFish => ctx.penalties().gift_fish_penalty,
+                        GiftToken::Octopus => ctx.penalties().gift_octopus_penalty,
+                    },
                     // CR 702.174g: "The chosen player takes an extra turn after
                     // this one." The only promised gift that hands the opponent
                     // a whole turn rather than an object.
@@ -250,7 +253,7 @@ mod tests {
                 selection: BounceSelection::Targeted,
             },
             Some(Effect::GiftDelivery {
-                kind: GiftKind::TappedFish,
+                kind: GiftKind::Token(GiftToken::TappedFish),
             }),
         );
         let score_fish = score_policy(&state_fish, &dec_fish, &can_fish);
@@ -288,7 +291,7 @@ mod tests {
                 selection: BounceSelection::Targeted,
             },
             Some(Effect::GiftDelivery {
-                kind: GiftKind::TappedFish,
+                kind: GiftKind::Token(GiftToken::TappedFish),
             }),
         );
         let base_score = score_policy(&state, &decision, &candidate);
@@ -304,7 +307,7 @@ mod tests {
                 selection: BounceSelection::Targeted,
             },
             Some(Effect::GiftDelivery {
-                kind: GiftKind::TappedFish,
+                kind: GiftKind::Token(GiftToken::TappedFish),
             }),
         );
         let target_score = score_policy(&state_with_creature, &decision2, &candidate2);
@@ -386,6 +389,26 @@ mod tests {
             no_target > -crate::policies::registry::CRITICAL_MAX,
             "and it must not sit ON the clamp, or the next seed bump goes unnoticed: \
              no_target={no_target}"
+        );
+    }
+
+    /// CR 702.174i: an 8/8 body costs more than a card and less than a turn, and
+    /// its doubled pure-downside value stays distinct and off the clamp.
+    #[test]
+    fn gift_octopus_ranks_between_a_card_and_an_extra_turn() {
+        let octopus = GiftKind::Token(GiftToken::Octopus);
+        let with_target = gift_verdict(octopus.clone(), true);
+        let card = gift_verdict(GiftKind::Card, true);
+        let extra_turn = gift_verdict(GiftKind::ExtraTurn, true);
+        assert!(
+            extra_turn < with_target && with_target < card,
+            "extra_turn={extra_turn}, octopus={with_target}, card={card}"
+        );
+
+        let no_target = gift_verdict(octopus, false);
+        assert!(
+            no_target < with_target && no_target > -crate::policies::registry::CRITICAL_MAX,
+            "no_target={no_target}, with_target={with_target}"
         );
     }
 

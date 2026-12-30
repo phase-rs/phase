@@ -10940,10 +10940,9 @@ pub fn merge_extracted_keywords(base: &mut Vec<Keyword>, extracted: Vec<Keyword>
     // [something]; MTGJSON lists only the bare name, which `FromStr` types as `Gift(Card)` for
     // want of a kind. Only the printed line recovers the kind, so a base Gift is never
     // authoritative: a recovered one already superseded it above, and an unrecovered one
-    // ("Gift an Octopus", CR 702.174i, no `GiftKind` yet; "Gift a Rhystic Study") leaves no
-    // typed Gift at all rather than a fabricated card draw. The parser leaves a
-    // `Keyword::Unknown` carrying the printed line for such a declaration
-    // (`parse_untyped_gift_declaration`), which keeps it visible as a coverage gap.
+    // ("Gift a Rhystic Study") leaves no typed Gift at all rather than a fabricated card
+    // draw. The parser leaves a `Keyword::Unknown` carrying the printed line for such a
+    // declaration (`parse_untyped_gift_declaration`), which keeps it visible as a coverage gap.
     base.retain(|existing| !matches!(existing, Keyword::Gift(_)));
     base.extend(extracted);
 }

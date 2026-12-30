@@ -2601,6 +2601,7 @@
         "treasure": "a Treasure",
         "food": "a Food",
         "tappedFish": "a tapped Fish",
+        "octopus": "an Octopus",
         "extraTurn": "an extra turn"
       }
     }

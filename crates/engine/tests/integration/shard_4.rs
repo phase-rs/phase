@@ -584,6 +584,7 @@ mod oath_of_teferi;
 mod ob_nixilis_captive_kingpin_life_loss;
 mod obliterate_regression;
 mod oblivions_hunger_conditional_draw;
+mod octomancer;
 mod off_zone_keyword_instances;
 mod offer_side_auto_payment;
 mod officious_interrogation_bare_strive_surcharge;

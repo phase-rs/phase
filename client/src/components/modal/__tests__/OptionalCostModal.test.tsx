@@ -195,4 +195,29 @@ describe("OptionalCostModalContent (issue #454)", () => {
     expect(screen.getByRole("button", { name: /promise an extra turn/i })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /promise a card/i })).toBeNull();
   });
+
+  // CR 702.174i
+  it("Gift an Octopus is named, not folded into the card fallback", () => {
+    const waitingFor: OptionalCostWaitingFor = {
+      type: "OptionalCostChoice",
+      data: {
+        player: 0,
+        cost: {
+          type: "Optional",
+          data: {
+            cost: { type: "Mana", cost: { type: "Cost", shards: [], generic: 0 } },
+            repeatable: false,
+          },
+        },
+        times_kicked: 0,
+        origin: "Gift",
+        gift_kind: { type: "Octopus" },
+        pending_cast: {} as OptionalCostWaitingFor["data"]["pending_cast"],
+      },
+    };
+    renderModal(waitingFor);
+
+    expect(screen.getByRole("button", { name: /promise an Octopus/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /promise a card/i })).toBeNull();
+  });
 });

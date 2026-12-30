@@ -2601,6 +2601,7 @@
         "treasure": "宝物1つ",
         "food": "食物1つ",
         "tappedFish": "タップ状態の魚1体",
+        "octopus": "タコ1体",
         "extraTurn": "追加ターン1つ"
       }
     }
