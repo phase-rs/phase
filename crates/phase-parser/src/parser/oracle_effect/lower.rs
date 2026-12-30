@@ -13152,7 +13152,8 @@ fn parse_trailing_division(i: &str) -> OracleResult<'_, ()> {
 
 /// CR 601.2d + CR 615.7: a counted prevention divided among its targets (Remedy).
 /// The ordinary prevention parser reads everything before the division; the amount
-/// caps the number of targets.
+/// caps the number of targets. A trailing "where X is" (Serra's Hymn, CR 107.3c) is
+/// only stripped here: `apply_where_x_ability_expression` binds it in both.
 pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectClause> {
     let lower = text.to_lowercase();
     let clause = TextPair::new(text, &lower);
