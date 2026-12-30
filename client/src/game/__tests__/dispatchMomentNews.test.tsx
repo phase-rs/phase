@@ -238,6 +238,7 @@ it("keeps a background holder change in the live region on return after ten seco
       await processRemoteUpdate(snapshot(board.build({ monarch: 1 })), []);
     });
     // The remote delivery committed and announced while the tab was still hidden.
+    expect(status).toHaveTextContent(/^Ada \(Seat 2\) is now the monarch\.$/);
     const line = spoken(status, "Ada (Seat 2) is now the monarch.");
     expect(Array.from(status.children)).toEqual([line]);
     act(() => {
