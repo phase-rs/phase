@@ -61,6 +61,10 @@ const MISTMEADOW_WITCH: &str = "{2}{W}{U}: Exile target creature. Return that ca
 const PLANAR_INCISION: &str = "Exile target artifact or creature, then return it to the battlefield under its owner's control with a +1/+1 counter on it.";
 const COGWORK_ASSEMBLER: &str = "{7}: Create a token that's a copy of target artifact. That token gains haste. Exile it at the beginning of the next end step.";
 const MISHRAS_BAUBLE: &str = "{T}, Sacrifice this artifact: Look at the top card of target player's library. Draw a card at the beginning of the next turn's upkeep.";
+const COPY_ARTIFACT: &str = "You may have this enchantment enter as a copy of any artifact on the battlefield, except it's an enchantment in addition to its other types.";
+const AETHERLING: &str = "{U}: Exile this creature. Return it to the battlefield under its owner's control at the beginning of the next end step.\n{U}: This creature can't be blocked this turn.\n{1}: This creature gets +1/-1 until end of turn.\n{1}: This creature gets -1/+1 until end of turn.";
+const INALLA: &str = "Eminence — Whenever another nontoken Wizard you control enters, if Inalla is in the command zone or on the battlefield, you may pay {1}. If you do, create a token that's a copy of that Wizard. The token gains haste. Exile it at the beginning of the next end step.\nTap five untapped Wizards you control: Target player loses 7 life.";
+const BIOTRANSFERENCE: &str = "Creatures you control are artifacts in addition to their other types. The same is true for creature spells you control and creature cards you own that aren't on the battlefield.\nWhenever you cast an artifact spell, you lose 1 life and create a 2/2 black Necron Warrior artifact creature token.";
 const SAURON: &str = "When you cast this spell, amass Orcs 5, mill five cards, then return a creature card from your graveyard to the battlefield.\nTrample\nWhenever a commander an opponent controls dies, the Ring tempts you.";
 
 // ---- Boards ---------------------------------------------------------------
@@ -385,11 +389,16 @@ fn resolve_all(runner: &mut GameRunner) {
 
 /// Resolves a permanent spell and returns the enters trigger it put on the stack.
 fn enters_trigger(runner: &mut GameRunner, card: ObjectId) -> ObjectId {
+    enters_trigger_from(runner, card, card)
+}
+
+/// As [`enters_trigger`], for a trigger of `source`.
+fn enters_trigger_from(runner: &mut GameRunner, card: ObjectId, source: ObjectId) -> ObjectId {
     let spell = cast(runner, card, &[]);
     resolve(runner, spell);
     assert_eq!(zone(runner, card), Zone::Battlefield, "reach: entered");
     let trigger = runner.state().stack.back().expect("enters trigger");
-    assert_eq!(trigger.source_id, card);
+    assert_eq!(trigger.source_id, source);
     trigger.id
 }
 
@@ -992,6 +1001,115 @@ fn a_delayed_trigger_of_a_token_that_ceased_to_exist_has_its_source() {
     resolve(&mut r, copying);
     resolve_all(&mut r);
     assert_eq!(r.state().players[0].hand.len(), hand + 2);
+}
+
+/// CR 113.7a + CR 603.7e: Copy Artifact, sacrificed as a copy of Mishra's
+/// Bauble, was an artifact; the card it became in the graveyard is not.
+#[test]
+fn a_delayed_trigger_is_not_judged_as_the_card_its_cost_made_of_the_source() {
+    let mut s = board(Phase::PostCombatMain);
+    let tawnos = tawnos(&mut s, P0);
+    let bauble = s
+        .add_artifact_from_oracle(P0, "Mishra's Bauble", MISHRAS_BAUBLE)
+        .id();
+    let copy = s
+        .add_enchantment_to_hand_from_oracle(P0, "Copy Artifact", COPY_ARTIFACT)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut r = start(s, P0);
+
+    r.cast(copy)
+        .replacement_choice(0)
+        .copy_target(bauble)
+        .resolve();
+    assert!(has_type(&r, copy, CoreType::Artifact), "reach: a copy");
+    let look = activate(&mut r, copy, 0, &[TargetRef::Player(P1)]);
+    resolve(&mut r, look);
+    assert_eq!(zone(&r, copy), Zone::Graveyard);
+    assert!(!has_type(&r, copy, CoreType::Artifact));
+
+    r.advance_to_phase(Phase::Upkeep);
+    let draw = top(&r);
+    assert_eq!(r.state().stack.back().unwrap().source_id, copy);
+    if r.state().priority_player == P1 {
+        pass(&mut r);
+    }
+    assert_eq!(offers(&r, tawnos), set(&[draw]));
+}
+
+/// CR 113.7a + CR 603.7e: Aetherling's return is from the creature that was
+/// exiled, as it last existed, not from the card in exile.
+#[test]
+fn a_delayed_trigger_is_not_judged_as_the_card_its_effect_exiled() {
+    for artifact in [true, false] {
+        let mut s = board(Phase::PostCombatMain);
+        let tawnos = tawnos(&mut s, P0);
+        let echo = echo(&mut s);
+        let transmuter = transmuter(&mut s);
+        let aetherling = s
+            .add_creature_from_oracle(P0, "Aetherling", 4, 5, AETHERLING)
+            .with_color(vec![ManaColor::Blue])
+            .id();
+        let mut r = start(s, P0);
+
+        if artifact {
+            let gain_type = activate(&mut r, transmuter, 0, &[object(aetherling)]);
+            resolve(&mut r, gain_type);
+        }
+        assert_eq!(has_type(&r, aetherling, CoreType::Artifact), artifact);
+        let exile = activate(&mut r, aetherling, 0, &[]);
+        resolve(&mut r, exile);
+        assert_eq!(zone(&r, aetherling), Zone::Exile);
+        assert!(!has_type(&r, aetherling, CoreType::Artifact));
+
+        r.advance_to_phase(Phase::End);
+        let returning = top(&r);
+        assert_eq!(r.state().stack.back().unwrap().source_id, aetherling);
+        let expected = if artifact {
+            set(&[returning])
+        } else {
+            set(&[])
+        };
+        assert_eq!(offers(&r, tawnos), expected, "artifact={artifact}");
+        assert_eq!(offers(&r, echo), set(&[returning]));
+    }
+}
+
+/// CR 113.7a: a source still in its zone is read as it is now. Biotransference
+/// makes Inalla an artifact card after Inalla's trigger made the delayed one.
+#[test]
+fn a_delayed_trigger_of_a_source_that_never_moved_reads_it_live() {
+    let mut s = board(Phase::PostCombatMain);
+    let tawnos = tawnos(&mut s, P0);
+    let inalla = s
+        .add_creature_to_hand_from_oracle(P0, "Inalla, Archmage Ritualist", 4, 5, INALLA)
+        .as_legendary()
+        .id();
+    s.with_commander(inalla);
+    let wizard = s
+        .add_creature_to_hand(P0, "Fugitive Wizard", 1, 1)
+        .with_subtypes(vec!["Human", "Wizard"])
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let bio = s
+        .add_enchantment_to_hand_from_oracle(P0, "Biotransference", BIOTRANSFERENCE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut r = start(s, P0);
+
+    enters_trigger_from(&mut r, wizard, inalla);
+    fund(&mut r);
+    resolve_all(&mut r);
+    assert!(!has_type(&r, inalla, CoreType::Artifact));
+    let spell = cast(&mut r, bio, &[]);
+    resolve(&mut r, spell);
+    assert!(has_type(&r, inalla, CoreType::Artifact));
+
+    r.advance_to_phase(Phase::End);
+    let exile = top(&r);
+    assert_eq!(r.state().stack.back().unwrap().source_id, inalla);
+    assert_eq!(zone(&r, inalla), Zone::Command);
+    assert_eq!(offers(&r, tawnos), set(&[exile]));
 }
 
 // ---- V15: a departed commander --------------------------------------------

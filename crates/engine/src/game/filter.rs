@@ -12886,8 +12886,10 @@ pub(crate) fn ability_source_incarnation(
 }
 
 /// CR 113.7 + CR 707.10b: the object that generated the activated or triggered
-/// ability `entry`, as the incarnation it was then. `None` for an entry that is
-/// not an ability, or an ability with no source.
+/// ability `entry`, as the incarnation it was then. A delayed trigger whose
+/// source its creator moved names the card that source became
+/// (`delayed_source_context`). `None` for an entry that is not an ability, or
+/// an ability with no source.
 pub(crate) fn stack_ability_source(
     state: &GameState,
     entry: &StackEntry,
@@ -12944,6 +12946,24 @@ pub(crate) fn stack_ability_source_matches(
             .map(|lki| matches_lki(pin, lki))
     };
     let ability = entry.ability();
+    // CR 603.7e + CR 113.7a: a delayed trigger's binding follows a permanent that
+    // its creator's cost or effect moved. The latched record is the source, not
+    // the card it became. A source that was never a permanent (a commander's
+    // eminence) did not leave that way, and is read as it is now.
+    let is_delayed = state
+        .stack_trigger_firings
+        .get(&entry.id)
+        .is_some_and(|firing| firing.is_delayed());
+    if let Some(moved) = ability
+        .and_then(|ability| ability.trigger_source.as_ref())
+        .filter(|latched| {
+            is_delayed
+                && latched.identity.expected_zone != Zone::Battlefield
+                && latched.entered_battlefield_turn.is_some()
+        })
+    {
+        return matches_lki(source, &moved.lki);
+    }
     read(source)
         // CR 113.7a: the exit record has rolled; the trigger latched its own.
         .or_else(|| {
