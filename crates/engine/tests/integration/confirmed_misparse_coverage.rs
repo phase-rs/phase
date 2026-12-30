@@ -1681,6 +1681,13 @@ fn die_young_census_row_is_retired() {
     assert_released_census_row_retired("die young", MisparseClass::TargetWrong);
 }
 
+/// Runtime witnesses live in `modal_deferred_choice_keeps_later_targets.rs`
+/// and `census_release_batch_11.rs`.
+#[test]
+fn perfect_intimidation_census_row_is_retired() {
+    assert_released_census_row_retired("perfect intimidation", MisparseClass::WrongCount);
+}
+
 /// The one `[−X]` cost of the fixture face `key`.
 fn fixture_minus_x_cost(key: &str) -> AbilityCost {
     let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]
