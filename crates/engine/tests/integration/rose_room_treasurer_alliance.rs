@@ -5,9 +5,10 @@
 //!
 //! Every row casts real spells and answers each prompt until the stack is empty.
 //! Rose Room Treasurer is built from its verbatim Oracle text by the real parser
-//! (one row uses the committed fixture record instead); every other card is the
+//! (three rows use the committed card record instead); every other card is the
 //! printed card.
 
+use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
 use engine::game::engine::EngineError;
 use engine::game::object_reads::Reader;
@@ -18,8 +19,8 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AbilityResolutionKey, AutoMayChoice, ManaAmountComposition, MayTriggerAutoChoiceScope,
-    PayableResource, StackEntryKind, WaitingFor,
+    AbilityResolutionKey, AutoMayChoice, LoopDetectionMode, ManaAmountComposition,
+    MayTriggerAutoChoiceScope, PayableResource, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
@@ -28,7 +29,8 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::{
-    advance_until_stack_empty_and_collect_events as settle, assert_damage_dealt, shared_card_db,
+    accept_shortcut, advance_until_stack_empty_and_collect_events as settle, assert_damage_dealt,
+    assert_no_damage_to, named_on_battlefield, offered_shortcut_count, shared_card_db,
 };
 
 const ROSE_ROOM: &str = "Rose Room Treasurer";
@@ -100,23 +102,16 @@ fn cast(runner: &mut GameRunner, spell: ObjectId) -> Vec<GameEvent> {
 }
 
 /// CR 117.4: both players pass once, so exactly the top of the stack resolves.
+/// `GameRunner::pass_both_players` ignores a rejected pass; this fails on one.
 fn resolve_top_only(runner: &mut GameRunner) {
     for _ in 0..2 {
         runner.act(GameAction::PassPriority).expect("pass priority");
     }
 }
 
-fn treasures(runner: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
-    let state = runner.state();
-    state
-        .battlefield
-        .iter()
-        .copied()
-        .filter(|id| {
-            let object = &state.objects[id];
-            object.controller == player && object.name == "Treasure"
-        })
-        .collect()
+/// Treasures on the battlefield. No row gives P1 one, so all of them are P0's.
+fn treasures(runner: &GameRunner) -> usize {
+    named_on_battlefield(runner.state(), "Treasure")
 }
 
 /// How often `rose_room`'s ability has resolved this turn; `None` before the
@@ -150,6 +145,7 @@ fn assert_life(runner: &GameRunner, p0: i32, p1: i32) {
 }
 
 /// P0 has priority with an empty stack: no prompt and no trigger is pending.
+/// `support::assert_complete` accepts either player's priority; this requires P0's.
 fn assert_idle(runner: &GameRunner) {
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
@@ -172,8 +168,9 @@ fn assert_may_pay(runner: &GameRunner) -> ObjectId {
     }
 }
 
-/// CR 605.3a: accept the payment. The very next prompt asks for X,
-/// from zero to `max`; no target has been asked for yet.
+/// CR 107.3f + CR 605.3a: accept the payment. The very next prompt asks for X,
+/// from zero to `max`, the mana P0 can still make; no target has been asked for
+/// yet.
 fn accept_payment(runner: &mut GameRunner, max: u32) {
     assert_may_pay(runner);
     runner
@@ -248,7 +245,7 @@ fn make_two_treasures(runner: &mut GameRunner, rose_room: ObjectId, creatures: &
         cast(runner, *creature);
         assert_idle(runner);
         assert_eq!(zone(runner, *creature), Zone::Battlefield);
-        assert_eq!(treasures(runner, P0).len(), index + 1);
+        assert_eq!(treasures(runner), index + 1);
         assert_eq!(
             resolutions(runner, rose_room),
             Some(u32::try_from(index).expect("small") + 1)
@@ -270,7 +267,7 @@ fn third_resolution(board: Board) -> (GameRunner, ObjectId, [ObjectId; 4], Vec<O
     cast(&mut runner, creatures[2]);
     assert_eq!(assert_may_pay(&runner), rose_room);
     assert_eq!(resolutions(&runner, rose_room), Some(3));
-    assert_eq!(treasures(&runner, P0).len(), 2, "no third Treasure");
+    assert_eq!(treasures(&runner), 2, "no third Treasure");
     (runner, rose_room, creatures, mountains)
 }
 
@@ -333,7 +330,7 @@ fn third_resolution_pays_x_then_deals_x_damage_to_a_player() {
     assert_life(&runner, 20, 17);
     assert_damage_dealt(&events, rose_room, TargetRef::Player(P1), 3, false);
     assert_eq!(untapped(&runner, &mountains), 0, "the Mountains paid");
-    assert_eq!(treasures(&runner, P0).len(), 2, "no Treasure made or spent");
+    assert_eq!(treasures(&runner), 2, "no Treasure made or spent");
 }
 
 /// "Otherwise" covers every later resolution, not only the third. Treasure mana
@@ -364,7 +361,7 @@ fn fourth_resolution_offers_the_payment_again_and_treasures_pay_it() {
     assert_idle(&runner);
     assert_damage_dealt(&events, rose_room, TargetRef::Object(bears), 2, false);
     assert_eq!(zone(&runner, bears), Zone::Graveyard);
-    assert_eq!(treasures(&runner, P0), Vec::<ObjectId>::new());
+    assert_eq!(treasures(&runner), 0);
     assert_life(&runner, 20, 17);
 }
 
@@ -380,24 +377,25 @@ fn declining_the_payment_deals_no_damage() {
     assert_idle(&runner);
     assert_eq!(untapped(&runner, &mountains), 3);
     assert_life(&runner, 20, 20);
-    assert_eq!(treasures(&runner, P0).len(), 2);
+    assert_eq!(treasures(&runner), 2);
     assert_eq!(resolutions(&runner, rose_room), Some(3));
 }
 
-/// CR 603.12 + CR 120.8: paying {0} is still paying, so the reflexive ability
-/// triggers and is targeted; it then deals no damage.
+/// CR 118.5 + CR 603.12 + CR 120.8: paying {0} is still paying, so the reflexive
+/// ability triggers and is targeted; it then deals no damage.
 #[test]
 fn paying_zero_still_triggers_the_reflexive_ability() {
     let (mut runner, _, _, mountains) = third_resolution(board());
     accept_payment(&mut runner, 5);
     pay(&mut runner, 0);
     choose_target(&mut runner, TargetRef::Player(P1));
-    settle(&mut runner);
+    let events = settle(&mut runner);
 
     assert_idle(&runner);
+    assert_no_damage_to(&events, TargetRef::Player(P1));
     assert_life(&runner, 20, 20);
     assert_eq!(untapped(&runner, &mountains), 3);
-    assert_eq!(treasures(&runner, P0).len(), 2);
+    assert_eq!(treasures(&runner), 2);
 }
 
 /// CR 702.11b: "any target" excludes an opponent's hexproof creature, and the
@@ -461,12 +459,12 @@ fn its_own_entry_does_not_trigger() {
     cast(&mut runner, rose_room);
     assert_idle(&runner);
     assert_eq!(zone(&runner, rose_room), Zone::Battlefield);
-    assert_eq!(treasures(&runner, P0).len(), 0);
+    assert_eq!(treasures(&runner), 0);
     assert_eq!(resolutions(&runner, rose_room), None);
 
     cast(&mut runner, creatures[0]);
     assert_idle(&runner);
-    assert_eq!(treasures(&runner, P0).len(), 1);
+    assert_eq!(treasures(&runner), 1);
     assert_eq!(resolutions(&runner, rose_room), Some(1));
 }
 
@@ -500,12 +498,12 @@ fn opponents_creatures_and_noncreatures_do_not_trigger() {
         })
         .count();
     assert_eq!(soldiers, 2, "reach: P1's creatures entered");
-    assert_eq!(treasures(&runner, P0).len(), 0);
+    assert_eq!(treasures(&runner), 0);
     assert_eq!(resolutions(&runner, rose_room), None);
 
     cast(&mut runner, creatures[0]);
     assert_idle(&runner);
-    assert_eq!(treasures(&runner, P0).len(), 1);
+    assert_eq!(treasures(&runner), 1);
     assert_eq!(resolutions(&runner, rose_room), Some(1));
 }
 
@@ -521,19 +519,19 @@ fn simultaneous_entries_are_counted_as_each_ability_resolves() {
 
     cast(&mut runner, creatures[0]);
     assert_idle(&runner);
-    assert_eq!(treasures(&runner, P0).len(), 1);
+    assert_eq!(treasures(&runner), 1);
     assert_eq!(resolutions(&runner, rose_room), Some(1));
 
     cast(&mut runner, alarm);
     assert_eq!(assert_may_pay(&runner), rose_room);
-    assert_eq!(treasures(&runner, P0).len(), 2);
+    assert_eq!(treasures(&runner), 2);
     assert_eq!(resolutions(&runner, rose_room), Some(3));
     runner
         .act(GameAction::DecideOptionalEffect { accept: false })
         .expect("decline the payment");
     settle(&mut runner);
     assert_idle(&runner);
-    assert_eq!(treasures(&runner, P0).len(), 2);
+    assert_eq!(treasures(&runner), 2);
     assert_eq!(resolutions(&runner, rose_room), Some(3));
     assert_life(&runner, 20, 20);
 }
@@ -549,7 +547,7 @@ fn two_copies_count_separately() {
     for (index, creature) in creatures.iter().take(2).enumerate() {
         cast(&mut runner, *creature);
         assert_idle(&runner);
-        assert_eq!(treasures(&runner, P0).len(), 2 * (index + 1));
+        assert_eq!(treasures(&runner), 2 * (index + 1));
     }
     assert_eq!(resolutions(&runner, first), Some(2));
     assert_eq!(resolutions(&runner, second), Some(2));
@@ -566,7 +564,7 @@ fn two_copies_count_separately() {
     asked.sort();
     assert_eq!(asked, vec![first, second], "each copy asks once");
     assert_idle(&runner);
-    assert_eq!(treasures(&runner, P0).len(), 4);
+    assert_eq!(treasures(&runner), 4);
     assert_life(&runner, 20, 20);
 }
 
@@ -612,7 +610,7 @@ fn the_count_starts_over_each_turn() {
 
     cast(&mut runner, creatures[2]);
     assert_idle(&runner);
-    assert_eq!(treasures(&runner, P0).len(), 3);
+    assert_eq!(treasures(&runner), 3);
     assert_eq!(resolutions(&runner, rose_room), Some(1));
 }
 
@@ -631,7 +629,7 @@ fn source_destroyed_before_the_ability_resolves() {
 
     settle(&mut runner);
     assert_eq!(assert_may_pay(&runner), rose_room);
-    assert_eq!(treasures(&runner, P0).len(), 2);
+    assert_eq!(treasures(&runner), 2);
     accept_payment(&mut runner, 5);
     pay(&mut runner, 1);
     choose_target(&mut runner, TargetRef::Player(P1));
@@ -721,11 +719,23 @@ fn the_card_record_makes_two_treasures_then_offers_the_payment() {
     make_two_treasures(&mut runner, rose_room, &creatures);
     cast(&mut runner, creatures[2]);
     assert_eq!(assert_may_pay(&runner), rose_room);
-    assert_eq!(treasures(&runner, P0).len(), 2);
+    assert_eq!(treasures(&runner), 2);
+    assert_eq!(resolutions(&runner, rose_room), Some(3));
+
+    // CR 605.3a: this board has no lands, so only the two Treasures make mana.
+    accept_payment(&mut runner, 2);
+    pay(&mut runner, 2);
+    choose_target(&mut runner, TargetRef::Player(P1));
+    let events = settle(&mut runner);
+    assert_idle(&runner);
+    assert_damage_dealt(&events, rose_room, TargetRef::Player(P1), 2, false);
+    assert_life(&runner, 20, 18);
+    assert_eq!(treasures(&runner), 0, "both Treasures paid");
     assert_eq!(resolutions(&runner, rose_room), Some(3));
 }
 
-/// CR 603.5: a remembered "no" answers the next offer of the same ability.
+/// Engine convenience, not a rule: a remembered "no" answers the next offer of
+/// the same ability. The ability still resolves and is counted (CR 603.5).
 #[test]
 fn a_remembered_decline_answers_the_next_offer() {
     let (mut runner, rose_room, creatures, mountains) = third_resolution(board());
@@ -741,7 +751,115 @@ fn a_remembered_decline_answers_the_next_offer() {
     cast(&mut runner, creatures[3]);
     assert_idle(&runner);
     assert_eq!(resolutions(&runner, rose_room), Some(4));
-    assert_eq!(treasures(&runner, P0).len(), 2);
+    assert_eq!(treasures(&runner), 2);
     assert_eq!(untapped(&runner, &mountains), 3);
     assert_life(&runner, 20, 20);
+}
+
+/// Shrieking Drake ("When this creature enters, return a creature you control to
+/// its owner's hand.") returns itself, so it can be cast again and again beside
+/// Rose Room Treasurer. Impact Tremors ("Whenever a creature you control enters,
+/// this enchantment deals 1 damage to each opponent.") makes each repetition
+/// count, and `payer` is what the first cast is paid with. The engine looks for
+/// loops to shortcut.
+fn drake_loop(payer: &str) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let rose_room = scenario.add_real_card(P0, ROSE_ROOM, Zone::Battlefield, db());
+    for name in ["Impact Tremors", payer] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db());
+    }
+    let drake = scenario.add_real_card(P0, "Shrieking Drake", Zone::Hand, db());
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    (runner, rose_room, drake)
+}
+
+/// One repetition: cast Shrieking Drake, return it to hand and decline to pay
+/// {X} if asked. Returns whether the engine then offers a loop shortcut.
+/// `support::settle_loop_repetition` accepts every optional payment, so it does
+/// not fit.
+fn recast_drake(runner: &mut GameRunner, drake: ObjectId) -> bool {
+    runner.cast(drake).free_cast().commit();
+    for _ in 0..8 {
+        settle(runner);
+        let action = match &runner.state().waiting_for {
+            WaitingFor::LoopShortcut { .. } => return true,
+            WaitingFor::Priority { .. } => {
+                assert_idle(runner);
+                return false;
+            }
+            WaitingFor::EffectZoneChoice { .. } => GameAction::SelectCards { cards: vec![drake] },
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            other => panic!("unexpected prompt in a repetition: {other:?}"),
+        };
+        runner.act(action).expect("answer the repetition's prompt");
+    }
+    panic!("the repetition did not settle");
+}
+
+/// CR 608.2c: each Treasure pays for the cast that makes the next one, so the
+/// board after the second resolution looks like the board after the first. The
+/// third resolution still makes no Treasure: no shortcut is offered over the first
+/// two, and the loop stops for lack of mana.
+#[test]
+fn a_loop_paid_for_by_its_treasures_stops_at_the_third_resolution() {
+    let (mut runner, rose_room, drake) = drake_loop("Island");
+    for (count, treasures_left, p1_life) in [(1, 1, 19), (2, 1, 18), (3, 0, 17)] {
+        assert!(
+            !recast_drake(&mut runner, drake),
+            "a shortcut was offered after resolution {count}"
+        );
+        assert_eq!(zone(&runner, drake), Zone::Hand);
+        assert_eq!(resolutions(&runner, rose_room), Some(count));
+        assert_eq!(treasures(&runner), treasures_left, "resolution {count}");
+        assert_life(&runner, 20, p1_life);
+    }
+    assert!(
+        !legal_actions(runner.state()).iter().any(
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == drake)
+        ),
+        "no mana is left to cast Shrieking Drake"
+    );
+}
+
+/// CR 608.2c: under Omniscience ("You may cast spells from your hand without paying
+/// their mana costs.") the casts never run out. The loop is offered as a shortcut only once
+/// a repetition has declined to pay {X}, and the repetitions the shortcut takes
+/// make no Treasure: the turn's total stays two.
+#[test]
+fn an_accepted_loop_shortcut_makes_no_third_treasure() {
+    let (mut runner, rose_room, drake) = drake_loop("Omniscience");
+    for (count, p1_life) in [(1, 19), (2, 18)] {
+        assert!(
+            !recast_drake(&mut runner, drake),
+            "a shortcut was offered after resolution {count}"
+        );
+        assert_eq!(resolutions(&runner, rose_room), Some(count));
+        assert_eq!(treasures(&runner), usize::try_from(count).expect("small"));
+        assert_life(&runner, 20, p1_life);
+    }
+
+    assert!(
+        recast_drake(&mut runner, drake),
+        "reach: the repetition that declines to pay is offered as a loop"
+    );
+    assert_eq!(resolutions(&runner, rose_room), Some(3));
+    assert_eq!(treasures(&runner), 2);
+    assert_life(&runner, 20, 17);
+    let offered = offered_shortcut_count(runner.state());
+    assert!(offered >= 2, "two repetitions can be taken: {offered}");
+
+    accept_shortcut(&mut runner, 2);
+    assert_idle(&runner);
+    assert_eq!(zone(&runner, drake), Zone::Hand);
+    assert_eq!(
+        resolutions(&runner, rose_room),
+        Some(5),
+        "reach: the shortcut performed two more resolutions"
+    );
+    assert_eq!(treasures(&runner), 2, "no third Treasure");
+    assert_life(&runner, 20, 15);
 }

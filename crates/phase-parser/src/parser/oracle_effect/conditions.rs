@@ -12418,9 +12418,12 @@ mod tests {
     }
 
     /// CR 608.2c: the ordinal range reads as "at most 2", because the count includes
-    /// the current resolution. "Second or third" and "first or third" are synthetic
-    /// boundaries (no card prints them; the nearest is Rose Room Treasurer's "first
-    /// or second"), and stay unread rather than being given a wrong gate.
+    /// the current resolution. "It's the first or second time" is synthetic: the
+    /// nearest cards are Rose Room Treasurer for the range and Omnath, Locus of
+    /// Creation ("If it's the second time") for the short form. "Second or third" and
+    /// "first or third" are synthetic boundaries (no card prints them; the nearest is
+    /// Rose Room Treasurer's "first or second"), and stay unread rather than being
+    /// given a wrong gate.
     #[test]
     fn ordinal_range_reads_first_or_second_as_at_most_two() {
         let at_most_two = AbilityCondition::AbilityUseCountThisTurn {

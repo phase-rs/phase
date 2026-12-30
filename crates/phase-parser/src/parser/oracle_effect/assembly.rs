@@ -372,7 +372,8 @@ fn def_witness(def: &AbilityDefinition) -> DefWitness {
 /// branch that no longer hangs on a top-level definition is forgotten at the next
 /// `retain_attached`, which runs before each clause and once after the last one.
 /// An address freed after that last call stays recorded, so this record does not
-/// tell a branch attached later apart from a freed one.
+/// tell a branch attached later apart from a freed one. Both calls are defensive:
+/// they matter only if a freed address is reused, and no test fails without them.
 #[derive(Debug, Default)]
 struct OtherwiseBranches(Vec<DefWitness>);
 

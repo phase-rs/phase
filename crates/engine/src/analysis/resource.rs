@@ -10664,8 +10664,9 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // as pumped history. An `EQ n` branch fires once. An `LE 2` branch (Rose Room
     // Treasurer) fires on two resolutions in a row, so two frames can compare equal here
     // although the next resolution takes the other branch: equality of this projection
-    // does not prove that the branch repeats. A branch that changes the board is still
-    // caught by objects_content_eq.
+    // does not prove that the branch repeats. objects_content_eq catches a branch only when
+    // its board change is still there at the compared frame; a Treasure made and spent between
+    // the two frames is not.
     s.ability_resolutions_this_turn.clear();
     // CR 733.2a + CR 104.4b: the "added mana with this ability this turn" ledger is pumped
     // HISTORY, not a repetition-blocking gate, so it is CLEARED. Unlike the constraint-keyed
@@ -11109,16 +11110,16 @@ fn ability_has_per_turn_activation_gate(state: &GameState, key: &AbilityUsageKey
 /// own per-turn ACTIVATION count (`AbilityUseCountThisTurn { tally: Activated }`,
 /// Dragon Whelp's "activated four or more times this turn")?
 ///
-/// Retention rule, and why it is not the `== n` argument used for the `Resolved`
-/// tally below: projecting a count out makes two states compare EQUAL, so it is
-/// only sound while every condition reading that count returns the same answer
-/// for both. That holds once both counts sit on the same side of a threshold,
-/// but NOT for two counts that straddle one — 3 vs 4 under `GE 4` project equal
-/// and evaluate differently, and `EQ`/`LT`/`LE` straddle their thresholds the
-/// same way. Rather than reason per comparator about which straddles are
-/// reachable, retain the count for any ability that reads it at all: retention
-/// can only make states compare DIFFERENT, which is the fail-closed direction
-/// (a loop is rejected, never falsely certified).
+/// Retention rule, and why the `Resolved` tally's clearing in
+/// `project_out_resources` is not repeated here: projecting a count out makes two
+/// states compare EQUAL, so it is only sound while every condition reading that
+/// count returns the same answer for both. That holds once both counts sit on the
+/// same side of a threshold, but NOT for two counts that straddle one — 3 vs 4
+/// under `GE 4` project equal and evaluate differently, and `EQ`/`LT`/`LE` straddle
+/// their thresholds the same way. Rather than reason per comparator about which
+/// straddles are reachable, retain the count for any ability that reads it at all:
+/// retention can only make states compare DIFFERENT, which is the fail-closed
+/// direction (a loop is rejected, never falsely certified).
 fn ability_reads_own_activation_count(state: &GameState, key: &AbilityUsageKey) -> bool {
     // The condition lives on whichever chain node carries the gated clause — for
     // the Dragon Whelp class it is the `SequentialSibling` holding
