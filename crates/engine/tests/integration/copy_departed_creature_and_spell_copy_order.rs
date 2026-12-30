@@ -2,6 +2,7 @@
 //! last existed (Ratadrabik of Urborg), and a spell copy's following instruction
 //! runs once after every copy Twinning Staff adds (Narset's Reversal, Fin Fang Foom).
 
+use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -750,21 +751,50 @@ fn reversal_before_magecraft(spell: &str, retarget: Option<GameAction>) {
     assert_eq!(r.state().stack.last().unwrap().id, reversal);
     let mut events = r.pass_holding_team().unwrap();
     events.extend(r.pass_holding_team().unwrap());
-    if let Some(action) = retarget {
-        assert!(matches!(
-            r.state().waiting_for,
-            WaitingFor::CopyRetarget { player: P0, .. }
-        ));
+    let p1_life = r.state().players[1].life;
+    let shock = retarget.map(|action| {
+        let WaitingFor::CopyRetarget {
+            player: P0,
+            copy_id,
+            ..
+        } = r.state().waiting_for
+        else {
+            panic!("{:?}", r.state().waiting_for)
+        };
+        let (target, zone, life) = match action {
+            GameAction::KeepAllCopyTargets => {
+                (TargetRef::Object(apprentice), Zone::Graveyard, p1_life)
+            }
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            } => (TargetRef::Player(P1), Zone::Battlefield, p1_life - 2),
+            _ => panic!("unexpected Shock choice: {action:?}"),
+        };
         events.extend(r.act(action).unwrap().events);
-    }
+        (copy_id, target, zone, life)
+    });
     assert_eq!(copies_of(&events, original), 1);
     assert_eq!(bounces(&events, Some(reversal)), 1);
     assert_eq!(r.state().objects[&original].zone, Zone::Hand);
     assert_eq!(r.state().objects[&reversal].zone, Zone::Graveyard);
     assert!(r.state().resolving_stack_entry.is_none());
-    let copy = r.state().stack[0].id;
-    target_apprentice(&mut r, apprentice, copy);
+    let copy = &r.state().stack[0];
+    // CR 707.10c: The published copy has the chosen target.
+    if let Some((id, target, _, _)) = &shock {
+        assert_eq!((copy.id, copy.controller), (*id, P0));
+        assert_eq!(
+            declared_targets_in_chain(copy.ability().unwrap()),
+            std::slice::from_ref(target)
+        );
+    }
+    let copy_id = copy.id;
+    target_apprentice(&mut r, apprentice, copy_id);
     assert_eq!(bounces(&settle(&mut r).events, None), 0);
+    // CR 704.5g + CR 120.3a: Shock kills the 2/2 or costs P1 two life.
+    if let Some((_, _, zone, life)) = shock {
+        assert_eq!(r.state().objects[&apprentice].zone, zone);
+        assert_eq!(r.state().players[1].life, life);
+    }
 }
 
 #[test]

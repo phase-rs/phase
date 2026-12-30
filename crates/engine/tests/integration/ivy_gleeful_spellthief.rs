@@ -677,6 +677,64 @@ fn magecraft_with_staff_copy() {
     first_growth(GameAction::DecideOptionalEffect { accept: true });
 }
 
+// CR 707.10c: The prompt identifies the copy before its targets are final.
+fn pending_staff(r: &GameRunner, drake: ObjectId) -> ObjectId {
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id,
+        target_slots,
+        current_slot: 0,
+        can_keep_rest: true,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("{:?}", r.state().waiting_for)
+    };
+    assert_eq!(target_slots.len(), 1);
+    assert_eq!(target_slots[0].current, Some(TargetRef::Object(drake)));
+    assert!(target_slots[0].can_keep);
+    assert!(r.state().pending_trigger.is_none());
+    assert!(
+        r.state().pending_trigger_order.is_none(),
+        "Staff retarget obscures a pending trigger order"
+    );
+    assert!(!r
+        .state()
+        .stack
+        .iter()
+        .any(|e| matches!(e.kind, StackEntryKind::TriggeredAbility { .. })));
+    *copy_id
+}
+
+fn keep_staff(
+    r: &mut GameRunner,
+    ivy: ObjectId,
+    drake: ObjectId,
+    spell: ObjectId,
+) -> (ObjectId, ObjectId) {
+    let second = pending_staff(r, drake);
+    assert_ne!(second, spell);
+    let first = r
+        .state()
+        .stack
+        .iter()
+        .find(|e| e.id != spell && e.id != second)
+        .expect("Ivy copy")
+        .id;
+    assert_eq!(targets(r, first), [TargetRef::Object(ivy)]);
+    r.act(GameAction::KeepAllCopyTargets).unwrap();
+    // The published copy is the one the prompt named. Its place among the
+    // copies is not checked: the order of the copies is the controller's.
+    let stack = &r.state().stack;
+    assert_eq!(stack.len(), 3);
+    assert_eq!(stack[0].id, spell);
+    assert!(stack.iter().any(|e| e.id == first));
+    let published = stack.iter().find(|e| e.id == second).expect("Staff copy");
+    assert_eq!(published.controller, P0);
+    assert_eq!(targets(r, second), [TargetRef::Object(drake)]);
+    (first, second)
+}
+
 fn finish_growth(
     r: &mut GameRunner,
     ivy: ObjectId,
@@ -684,12 +742,7 @@ fn finish_growth(
     apprentice: ObjectId,
     spell: ObjectId,
 ) {
-    let second = extra(r, drake);
-    assert_eq!(r.state().stack.len(), 3);
-    let first = r.state().stack[1].id;
-    assert_ne!(first, second);
-    assert_eq!(targets(r, first), [TargetRef::Object(ivy)]);
-    r.act(GameAction::KeepAllCopyTargets).unwrap();
+    let (first, second) = keep_staff(r, ivy, drake, spell);
 
     assert!(matches!(&r.state().waiting_for,
         WaitingFor::OrderTriggers { player: P0, triggers }
@@ -798,11 +851,11 @@ fn recheck_on_acceptance() {
 #[test]
 fn restore_remembered_staff_walk() {
     let (mut r, ivy, drake, apprentice, spell) = remembered_growth();
-    let staff = extra(&r, drake);
+    let staff = pending_staff(&r, drake);
     let prompt = r.state().waiting_for.clone();
     restore(&mut r);
     assert_eq!(r.state().waiting_for, prompt);
-    assert_eq!(extra(&r, drake), staff);
+    assert_eq!(pending_staff(&r, drake), staff);
     finish_growth(&mut r, ivy, drake, apprentice, spell);
 }
 
@@ -811,7 +864,7 @@ fn restore_remembered_staff_walk() {
 #[test]
 fn copier_concedes_with_magecraft_waiting() {
     let (mut r, _, drake, _, spell) = remembered_growth();
-    extra(&r, drake);
+    pending_staff(&r, drake);
     assert!(!r.state().deferred_triggers.is_empty());
     r.act(GameAction::Concede { player_id: P0 }).unwrap();
     assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P1 });
@@ -837,8 +890,7 @@ fn artist_observes_each_ivy_copy_once() {
     r.cast(spell).target_object(drake).commit();
     offer(&mut r, ivy);
     answer(&mut r, true);
-    extra(&r, drake);
-    r.act(GameAction::KeepAllCopyTargets).unwrap();
+    keep_staff(&mut r, ivy, drake, spell);
     assert!(
         matches!(&r.state().waiting_for, WaitingFor::OrderTriggers {player:P0,triggers}
         if triggers.len()==2 && triggers.iter().all(|t| t.source_id==artist))
@@ -890,16 +942,7 @@ fn two_observers_wait_for_staff() {
             trigger(&r, ivy);
             r.resolve_top();
         }
-        let second = extra(&r, drake);
-        let first = r.state().stack[1].id;
-        assert_ne!(first, second);
-        assert_eq!(targets(&r, first), [TargetRef::Object(ivy)]);
-        assert!(
-            r.state().pending_trigger_order.is_none(),
-            "Staff retarget obscures a pending trigger order on cast {}",
-            i + 1
-        );
-        r.act(GameAction::KeepAllCopyTargets).unwrap();
+        let (first, second) = keep_staff(&mut r, ivy, drake, spell);
         let WaitingFor::OrderTriggers {
             player: P0,
             triggers,
