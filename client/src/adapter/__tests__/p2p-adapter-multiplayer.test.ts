@@ -8980,7 +8980,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     });
 
     it("starts a desktop Archenemy game after removing an open seat moves the seated guests", async () => {
-      const { adapter, emitConnection } = makeNativeHost(4, undefined, {
+      const { adapter, emitConnection } = makeNativeHost(4, { gameId: "reseat", roomCode: "ABCDE" }, {
         ...commanderConfig(), format: "Archenemy", archenemy_player: 3,
       });
       nativeWebSocketMocks.waitForPlayerSlots.mockResolvedValue([]);
@@ -9043,6 +9043,12 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           state: expect.objectContaining({ format_config: expect.objectContaining({ archenemy_player: 2 }) }),
         })));
       }
+      const saves = persistenceMocks.saveP2PHostSession.mock.calls as unknown as Array<
+        [string, { nativeSession: { playerTokens: Record<number, string> } }]
+      >;
+      expect(saves.at(-1)![1].nativeSession.playerTokens).toEqual({
+        0: "native-host-token", 1: "native-guest-2", 2: "native-guest-3",
+      });
       adapter.dispose();
     });
 
