@@ -670,6 +670,32 @@ test.describe("phone 390x844: board choices", () => {
     await expect(chip).toHaveCSS("visibility", "hidden");
   });
 
+  test("the phase button stays hidden until the Conspire tap payment is complete", async ({ page }) => {
+    await openSave(page, readFileSync(new URL("./conspire.state.json", import.meta.url), "utf8"));
+    await page.getByRole("button", { name: "Conspire", exact: true }).tap();
+
+    const choices = page.locator("[data-board-choice-actions]");
+    const confirm = choices.getByRole("button", { name: /^Confirm Tap \(\d+\/2\)$/ });
+    const chip = page.locator("[data-mobile-action-left] button[aria-label^='Current phase:']");
+    await expect(choices.getByRole("button", { name: /^Choose:/ })).toHaveCount(0);
+    await expect(confirm).toHaveAccessibleName("Confirm Tap (0/2)");
+    await expect(confirm).toBeDisabled();
+    await expect(chip).toHaveCSS("visibility", "hidden");
+
+    // Merfolk of the Pearl Trident and Storm Crow are the two blue creatures in the save.
+    await page.locator('[data-battlefield-row] [data-object-id="4"]').tap();
+    await expect(confirm).toHaveAccessibleName("Confirm Tap (1/2)");
+    await expect(confirm).toBeDisabled();
+    await page.locator('[data-battlefield-row] [data-object-id="5"]').tap();
+    await expect(confirm).toHaveAccessibleName("Confirm Tap (2/2)");
+    await expect(confirm).toBeEnabled();
+    await expect(chip).toHaveCSS("visibility", "hidden");
+    await confirm.tap();
+
+    await expect(choices.locator(":scope > button")).toHaveCount(0);
+    await expect(chip).toBeVisible();
+  });
+
   test("the phase button keeps keyboard focus when choice buttons appear", async ({ page }) => {
     await openEntersTargetScene(page, "murderous redcap");
     const chip = page.locator("[data-mobile-action-left] button[aria-label^='Current phase:']");
@@ -776,6 +802,19 @@ test.describe("not a phone: short mouse window, the library order", () => {
       expect(confirm.y).toBeGreaterThan(card.y + card.height / 2);
     });
   }
+});
+
+test.describe("not a phone: 812x375 mouse window", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: false, isMobile: false, deviceScaleFactor: 1 });
+
+  test("the phase button stays visible during target choice in a phone-sized mouse window", async ({ page }) => {
+    await openSave(page, BOLT_SAVE);
+    const choices = page.locator("[data-board-choice-actions]");
+    await expect(choices.getByRole("button", { name: /^Choose:/ })).toHaveCount(4);
+    await expect(choices.getByRole("button", { name: "Choose: Ajani", exact: true })).toBeVisible();
+    await expect(choices.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Current phase:/ })).toBeVisible();
+  });
 });
 
 // Tablets and desktops keep what they have: the phone-only rules never apply to a screen over 700px each way.
