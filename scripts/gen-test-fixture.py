@@ -82,6 +82,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "cosmium confluence",
     "danitha, sword of hope",
     "dawnhand dissident",
+    "donnie & april, adorkable duo",
     "doran, the siege tower",
     "drana, kalastria bloodchief",
     "efreet flamepainter",

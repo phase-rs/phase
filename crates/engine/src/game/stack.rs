@@ -2312,6 +2312,32 @@ fn bind_lone_player_targets(ability: &mut ResolvedAbility) {
     }
 }
 
+/// CR 608.2b: a chosen mode whose target player became illegal does nothing to
+/// that player and can't read "their graveyard" from them (Donnie & April,
+/// Adorkable Duo, after that player gains hexproof). [`bind_lone_player_targets`]
+/// bound the player before the recheck pruned the target, so the mode's
+/// instructions that move that player's objects are dropped here. The other
+/// modes stay.
+fn drop_instructions_of_illegal_players(announced: &ResolvedAbility, legal: &mut ResolvedAbility) {
+    let mut announced = Some(announced);
+    let mut legal = Some(legal);
+    let mut player_is_illegal = false;
+    while let (Some(before), Some(after)) = (announced, legal) {
+        if effects::crosses_modal_boundary(before) {
+            player_is_illegal = false;
+        }
+        player_is_illegal |= before.scoped_player.is_some_and(|player| {
+            let target = TargetRef::Player(player);
+            before.targets.contains(&target) && !after.targets.contains(&target)
+        });
+        if player_is_illegal && effects::effect_moves_scoped_filter(&after.effect) {
+            after.effect = Effect::NoOp;
+        }
+        announced = before.sub_ability.as_deref();
+        legal = after.sub_ability.as_deref_mut();
+    }
+}
+
 /// CR 608.2c + CR 608.2d: whether the object now resolving still has an
 /// instruction of its own outstanding — a question it asked is open, or work
 /// it parked (a continuation, a typed resolution frame, a replacement choice,
@@ -3428,9 +3454,10 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             && !bestow_reverted_at_resolution
             && !mutate_reverted_at_resolution
         {
-            let (validated, validated_view) =
+            let (mut validated, validated_view) =
                 crate::game::ability_utils::validate_targets_in_chain_with_view(state, ability);
             let legal_targets = flatten_specified_targets_in_chain(&validated);
+            drop_instructions_of_illegal_players(ability, &mut validated);
             // CR 608.2b + CR 101.1: the ability's own text ("This ability still resolves if
             // its target becomes illegal") can override non-resolution. Targets are still
             // pruned by validate_targets_in_chain above, so illegal targets stay unaffected.
