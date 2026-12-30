@@ -8064,44 +8064,59 @@ fn scan_fanout_target_spec(
     })
 }
 
-/// CR 107.1: Strip trailing "for each [quantity]" repeat suffixes whose base
-/// action should be repeated rather than have an embedded amount replaced. The
-/// repeat count is an integer per-each quantity (count templating), not the
-/// CR 609.3 "do as much as possible" rule.
-/// CR 707.10 + CR 608.2c: Strip Zada's trailing "each copy targets a different
-/// one of those creatures" rider before lifting the `for each` repeat suffix.
-/// Returns whether the rider was present so chain lowering can stamp
-/// `RetargetEachCopyToIterationMember` even after sentence splitting.
-fn parse_zada_distinct_copy_target_rider_clause(i: &str) -> OracleResult<'_, ()> {
-    all_consuming((
-        tag("each copy targets a different one of those creatures"),
-        opt(tag(".")),
-        multispace0::<_, OracleError<'_>>,
+/// CR 707.10d: The rider must restate the copy population.
+fn copy_rider_noun(input: &str) -> OracleResult<'_, TypeFilter> {
+    all_consuming(terminated(
+        preceded(
+            tag("each copy targets a different one "),
+            map_opt(nom_quantity::parse_population_anaphor, |noun| match noun {
+                nom_quantity::PopulationAnaphor::Restated(ty) => Some(ty),
+                _ => None,
+            }),
+        ),
+        (opt(tag(".")), multispace0),
     ))
-    .parse(i)
-    .map(|(rest, _)| (rest, ()))
+    .parse(input)
 }
 
-pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> (bool, String) {
+/// CR 707.10d: True when the copies are made for each object of the rider's noun.
+fn copy_population_matches(qty: &QuantityExpr, noun: &TypeFilter) -> bool {
+    matches!(qty, QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(tf) },
+    } if tf.type_filters.as_slice() == std::slice::from_ref(noun)
+        && zada_repeat_for_implies_distinct_copy_targets(qty))
+}
+
+/// CR 707.10d: Drop a trailing "Each copy targets a different one of those
+/// [nouns]" rider when the copy instruction before it is made for each of those
+/// objects. Any other rider stays in the text; [`copy_rider_matches_previous`]
+/// then decides whether the split sentence is dropped or stays visible as a gap.
+pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> &str {
     let lower = text.to_ascii_lowercase();
-    if let Some(((consumed, ()), _remainder)) = nom_on_lower(text, &lower, |input| {
-        let before = input.len();
-        let (rest, _) = terminated(
-            take_until("each copy targets a different one of those creatures"),
-            parse_zada_distinct_copy_target_rider_clause,
-        )
-        .parse(input)?;
-        Ok((rest, (before - rest.len(), ())))
-    }) {
-        (
-            true,
-            text[..consumed]
-                .trim_end()
-                .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
-                .to_string(),
-        )
+    let Some((start, noun, _)) =
+        nom_primitives::scan_last_at_word_boundaries_with_offset(&lower, copy_rider_noun)
+    else {
+        return text;
+    };
+    let prefix = text[..start].trim_end().trim_end_matches('.').trim_end();
+    let (qty, head) = parse_repeat_suffix(prefix);
+    let head = head.to_ascii_lowercase();
+    let mut copy_head = all_consuming((
+        alt((
+            tag::<_, _, OracleError<'_>>("copy "),
+            tag("that player copies "),
+        )),
+        alt((tag("that "), tag("the "))),
+        tag("spell"),
+    ));
+    if qty
+        .as_ref()
+        .is_some_and(|q| copy_population_matches(q, &noun))
+        && copy_head.parse(head.as_str()).is_ok()
+    {
+        prefix
     } else {
-        (false, text.to_string())
+        text
     }
 }
 
@@ -8121,13 +8136,25 @@ fn filter_has_could_be_targeted_by_triggering_spell(filter: &TargetFilter) -> bo
     }
 }
 
-/// CR 707.10 + CR 608.2c: True when a clause chunk is only Zada's distinct-copy
-/// target rider (already stripped at chain level when possible; this absorbs a
-/// residual standalone sentence after period splitting).
-pub(super) fn recognize_zada_copy_distinct_target_rider(lower: &str) -> bool {
-    all_consuming(parse_zada_distinct_copy_target_rider_clause)
-        .parse(lower.trim())
-        .is_ok()
+/// CR 707.10d: True when a clause is only the rider (left over after sentence
+/// splitting) and the copy instruction before it is made for each of its objects.
+/// A creature rider after a copy instruction with no parsed population
+/// (Mirrorwing Dragon) also matches, so it is dropped without a visible gap.
+pub(super) fn copy_rider_matches_previous(lower: &str, previous: Option<&ClauseIr>) -> bool {
+    let Ok((_, noun)) = copy_rider_noun(lower.trim()) else {
+        return false;
+    };
+    let Some(previous) = previous else {
+        return false;
+    };
+    if !matches!(previous.parsed.effect, Effect::CopySpell { .. }) {
+        return false;
+    }
+    match previous.repeat_for.as_ref() {
+        Some(qty) => copy_population_matches(qty, &noun),
+        // Preserve the legacy creature rider on incomplete copy instructions.
+        None => noun == TypeFilter::Creature,
+    }
 }
 
 /// CR 707.10 + CR 115.1: Zada's `for each other creature ... the spell could
@@ -8157,9 +8184,16 @@ fn split_for_each_suffix(text: &str) -> Option<(usize, String)> {
     Some((base.len(), tail.to_string()))
 }
 
+/// CR 107.1: Strip trailing "for each [quantity]" repeat suffixes whose base
+/// action should be repeated rather than have an embedded amount replaced. The
+/// repeat count is an integer per-each quantity (count templating), not the
+/// CR 609.3 "do as much as possible" rule.
 pub(super) fn strip_for_each_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
-    let (_, text) = strip_each_copy_targets_distinct_member_suffix(text);
-    if let Some((base_len, tail)) = split_for_each_suffix(&text) {
+    parse_repeat_suffix(strip_each_copy_targets_distinct_member_suffix(text))
+}
+
+fn parse_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
+    if let Some((base_len, tail)) = split_for_each_suffix(text) {
         if let Ok((_, qty)) = all_consuming(terminated(
             nom_quantity::parse_for_each_clause_ref,
             opt(tag::<_, _, OracleError<'_>>(".")),
@@ -8185,7 +8219,7 @@ pub(super) fn strip_for_each_repeat_suffix(text: &str) -> (Option<QuantityExpr>,
             }
         }
     }
-    (None, text)
+    (None, text.to_string())
 }
 
 /// CR 701.16a + CR 608.2c: Lift a trailing "[once] for each ⟨set⟩" multiplier off a
