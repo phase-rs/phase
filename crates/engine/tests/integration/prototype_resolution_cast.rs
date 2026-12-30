@@ -631,7 +631,7 @@ fn a_card_in_hand_keeps_its_ordinary_timing_after_the_chooser_leaves() {
         let oni = scenario.add_real_card(P0, "Silent-Blade Oni", Zone::Battlefield, db());
         let card = scenario.add_real_card(P1, name, Zone::Hand, db());
         for color in [ManaColor::White, ManaColor::Black] {
-            for _ in 0..3 {
+            for _ in 0..4 {
                 scenario.add_basic_land(P1, color);
             }
         }
@@ -670,6 +670,11 @@ fn a_card_in_hand_keeps_its_ordinary_timing_after_the_chooser_leaves() {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         };
+        let is_offered = |runner: &GameRunner| {
+            legal_actions(runner.state()).iter().any(
+                |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == card),
+            )
+        };
         let p1_acts_in_main_phase_of = |state: &GameState, active: PlayerId| {
             state.active_player == active
                 && state.phase == Phase::PreCombatMain
@@ -681,13 +686,25 @@ fn a_card_in_hand_keeps_its_ordinary_timing_after_the_chooser_leaves() {
                 true => p1_acts_in_main_phase_of(state, P2),
                 false => matches!(state.waiting_for, WaitingFor::Priority { player: P1 }),
             });
-            assert!(
-                apply(runner.state_mut(), P1, cast.clone()).is_err(),
-                "{name}"
-            );
-            assert_eq!(runner.state().objects[&card].zone, Zone::Hand);
+            assert!(!is_offered(&runner), "{name}");
+            // Combat Thresher asks for its form before the timing is checked.
+            let mut attempt = runner.state().clone();
+            let mut result = apply(&mut attempt, P1, cast.clone());
+            if matches!(
+                attempt.waiting_for,
+                WaitingFor::AlternativeCastChoice { .. }
+            ) {
+                let choice = Alternative;
+                result = apply(
+                    &mut attempt,
+                    P1,
+                    GameAction::ChooseAlternativeCast { choice },
+                );
+            }
+            assert!(result.is_err(), "{name}");
         }
         walk(&mut runner, |state| p1_acts_in_main_phase_of(state, P1));
+        assert!(is_offered(&runner), "{name}");
         act(&mut runner, cast);
         if name == "Combat Thresher" {
             let choice = Alternative;
@@ -717,8 +734,9 @@ fn tinybones_payment(choice: AlternativeCastDecision) -> (GameRunner, ObjectId) 
         .declare_attackers(&[(tinybones, AttackTarget::Player(P1))])
         .expect("Tinybones attacks");
     walk(&mut runner, |state| {
-        matches!(state.waiting_for, WaitingFor::CastOffer { .. })
+        matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
     });
+    accept_optional(&mut runner);
     accept_paid_offer(&mut runner, thresher);
     elect(&mut runner, thresher, choice);
     assert!(
