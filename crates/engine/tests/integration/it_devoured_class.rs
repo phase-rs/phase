@@ -8,18 +8,24 @@
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::DevourChoice;
 use engine::game::object_reads::Reader;
+use engine::game::printed_cards::{
+    rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+};
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{
+    GameState, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use flate2::read::GzDecoder;
 
 use crate::support::{assert_complete, pass_until_prompt, shared_card_db};
 
@@ -628,4 +634,151 @@ fn a_sacrifice_that_is_not_for_devour_devours_nothing() {
     assert_eq!(zone(&runner, first), Zone::Graveyard);
     assert_eq!(zone(&runner, second), Zone::Battlefield);
     assert!(devoured_ids(&runner, korvold).is_empty());
+}
+
+/// A save written by v0.153.0, which did not record what a permanent devours
+/// (`fixtures/legacy_saves/v0_153_0.provenance`), loaded the way a host loads it.
+fn restore_v0_153_0(save: &[u8]) -> GameRunner {
+    let db = shared_card_db().expect("integration card fixture");
+    let saved: PersistedGameState =
+        serde_json::from_reader(GzDecoder::new(save)).expect("the released save decodes");
+    let state = saved
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .and_then(|prepared| {
+            prepared.finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                Ok(())
+            })
+        })
+        .expect("the released save restores");
+    GameRunner::from_state(state)
+}
+
+/// CR 702.82b: a v0.153.0 save at Voracious Dragon's devour choice. The Goblin sacrificed
+/// after loading counts, so the enters trigger deals 2 damage.
+#[test]
+fn a_v0_153_0_save_at_the_devour_choice_counts_what_is_devoured() {
+    let mut runner = restore_v0_153_0(include_bytes!(
+        "../fixtures/legacy_saves/v0_153_0/voracious_dragon_devour.json.gz"
+    ));
+    let life = runner.life(P1);
+
+    let (dragon, goblins) = sacrifice_prompt(&runner);
+    let [goblin] = goblins[..] else {
+        panic!("one Raging Goblin to devour: {goblins:?}");
+    };
+    sacrifice(&mut runner, dragon, &[goblin]);
+    target_player(&mut runner, P1);
+    assert_eq!(p1p1(&runner, dragon), 1);
+    finish(&mut runner);
+    assert_eq!(runner.life(P1), life - 2);
+}
+
+/// Two Voracious Dragons that enter together, each devouring one Goblin after the load.
+/// The second one's choice had not been offered when the save was written, so its
+/// sacrifice is still a saved definition.
+#[test]
+fn a_v0_153_0_save_counts_a_devour_choice_not_yet_offered() {
+    let mut runner = restore_v0_153_0(include_bytes!(
+        "../fixtures/legacy_saves/v0_153_0/two_voracious_dragons_devour.json.gz"
+    ));
+
+    let (first, goblins) = sacrifice_prompt(&runner);
+    let [one, two] = goblins[..] else {
+        panic!("two Raging Goblins to devour: {goblins:?}");
+    };
+    sacrifice(&mut runner, first, &[one]);
+    let second = sacrifice_prompt(&runner).0;
+    assert_ne!(first, second);
+    sacrifice(&mut runner, second, &[two]);
+    dragons_deal_damage(runner, [(first, &[one]), (second, &[two])]);
+}
+
+/// The same game saved at the second Dragon's choice, after the first one devoured its
+/// Goblin. With P1's Kalitas, Traitor of Ghet the first one devoured two Goblins, and a
+/// Zombie token entered after each.
+#[test]
+fn a_v0_153_0_save_counts_what_another_entrant_already_devoured() {
+    for (save, devoured) in [
+        (
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_153_0/second_voracious_dragon_devour.json.gz"
+            )[..],
+            &[ObjectId(8)][..],
+        ),
+        (
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_153_0/second_voracious_dragon_devour_kalitas.json.gz"
+            )[..],
+            &[ObjectId(8), ObjectId(9)][..],
+        ),
+    ] {
+        let mut runner = restore_v0_153_0(save);
+        let (second, goblins) = sacrifice_prompt(&runner);
+        let [last] = goblins[..] else {
+            panic!("one Raging Goblin left to devour: {goblins:?}");
+        };
+        sacrifice(&mut runner, second, &[last]);
+        dragons_deal_damage(runner, [(ObjectId(6), devoured), (second, &[last])]);
+    }
+}
+
+/// Each of two Voracious Dragons devoured the given Goblins, and its enters trigger deals
+/// 2 damage for each.
+fn dragons_deal_damage(mut runner: GameRunner, devoured: [(ObjectId, &[ObjectId]); 2]) {
+    let life = runner.life(P1);
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("P0 orders the two enters triggers");
+    target_player(&mut runner, P1);
+    target_player(&mut runner, P1);
+    let mut damage = 0;
+    for (dragon, goblins) in devoured {
+        assert_eq!(devoured_ids(&runner, dragon), goblins);
+        assert_eq!(p1p1(&runner, dragon), goblins.len() as u32);
+        damage += 2 * goblins.len() as i32;
+    }
+    finish(&mut runner);
+    assert_eq!(runner.life(P1), life - damage);
+}
+
+/// A v0.153.0 save in the middle of Voracious Dragon's devour sacrifice of two Goblins:
+/// both count. It is paused before either has left, by two Rest in Peace, or after the
+/// first has, by Jinnie Fay replacing the Zombie that Kalitas makes for it.
+#[test]
+fn a_v0_153_0_save_in_the_middle_of_a_devour_sacrifice_counts_it() {
+    for save in [
+        &include_bytes!(
+            "../fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_replacement.json.gz"
+        )[..],
+        &include_bytes!(
+            "../fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_jinnie_fay.json.gz"
+        )[..],
+    ] {
+        let mut runner = restore_v0_153_0(save);
+        let life = runner.life(P1);
+
+        // The last candidate is a Rest in Peace, or declining Jinnie Fay.
+        while let WaitingFor::ReplacementChoice {
+            candidate_count, ..
+        } = runner.state().waiting_for
+        {
+            runner
+                .act(GameAction::ChooseReplacement {
+                    index: candidate_count - 1,
+                })
+                .expect("the replacement choice is answered");
+        }
+        target_player(&mut runner, P1);
+        assert_eq!(
+            devoured_ids(&runner, ObjectId(5)),
+            [ObjectId(6), ObjectId(7)]
+        );
+        finish(&mut runner);
+        assert_eq!(runner.life(P1), life - 4);
+    }
 }

@@ -127,7 +127,8 @@ use crate::game::target_occurrences::{
 use crate::game::triggers::trigger_source_context_for_latch;
 
 use crate::game::game_object::{
-    AttachTarget, BackFaceData, CaseState, DevourRecord, GameObject, LinkedColor, PhaseStatus,
+    AttachTarget, BackFaceData, CaseState, DevourChoice, DevourRecord, GameObject, LinkedColor,
+    PhaseStatus,
 };
 
 fn default_rng() -> GameRng {
@@ -44114,6 +44115,187 @@ fn is_untagged_serialized_modular_dies_transfer_trigger(
         })
 }
 
+/// CR 702.82b: restores the keyword origin (`AbilityTag::Devour`) on the devour
+/// sacrifices of a save from before the origin existed (v0.57.0 to v0.153.0), and
+/// returns whether there were any. A sacrifice is the `execute` of an as-enters
+/// replacement, or that `execute` parked as a post-replacement continuation. Like
+/// Modular's, the origin is fully determined by the synthesized shape, and rehydration
+/// does not refresh a token, a copy payload or a parked continuation.
+fn migrate_legacy_devour_origins(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Array(values) => {
+            let mut migrated = false;
+            for value in values {
+                migrated |= migrate_legacy_devour_origins(value);
+            }
+            migrated
+        }
+        serde_json::Value::Object(object) => {
+            let carrier = if object.get("event").and_then(serde_json::Value::as_str)
+                == Some("Moved")
+                && object
+                    .get("valid_card")
+                    .and_then(|filter| filter.get("type"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("SelfRef")
+            {
+                Some("execute")
+            } else if object.get("kind").and_then(serde_json::Value::as_str) == Some("Template") {
+                Some("ability")
+            } else {
+                None
+            };
+            let sacrifice = carrier
+                .and_then(|key| object.get_mut(key))
+                .filter(|ability| is_untagged_serialized_devour_sacrifice(ability))
+                .and_then(serde_json::Value::as_object_mut);
+            let mut migrated = sacrifice.is_some();
+            if let Some(sacrifice) = sacrifice {
+                sacrifice.insert(
+                    "ability_tag".to_string(),
+                    serde_json::to_value(super::ability::AbilityTag::Devour)
+                        .expect("a unit ability tag serializes"),
+                );
+            }
+            for value in object.values_mut() {
+                migrated |= migrate_legacy_devour_origins(value);
+            }
+            migrated
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => false,
+    }
+}
+
+/// A serialized `AbilityDefinition` that records no keyword origin and has the devour
+/// shape. The JSON checks only keep the typed decode off every other definition.
+fn is_untagged_serialized_devour_sacrifice(ability: &serde_json::Value) -> bool {
+    ability["ability_tag"].is_null()
+        && ability["effect"]["type"] == "Sacrifice"
+        && ability["sub_ability"]["effect"]["type"] == "PutCounter"
+        && serde_json::from_value::<super::ability::AbilityDefinition>(ability.clone()).is_ok_and(
+            |ability| crate::database::synthesis::is_synthesized_devour_sacrifice(&ability),
+        )
+}
+
+/// CR 702.82b: restores the devours in progress in a save whose devour origins
+/// `migrate_legacy_devour_origins` restored, so that a permanent whose enters trigger is
+/// not collected yet counts what it devours. That is the choice the save was written at,
+/// a sacrifice paused at a replacement choice, and what the other permanents of the same
+/// batch of entries have already devoured.
+fn restore_legacy_devours_in_progress(state: &mut GameState) {
+    let devour_counters = |state: &GameState, id: ObjectId| -> Vec<super::ability::Effect> {
+        state
+            .entering_or_live_object(id)
+            .into_iter()
+            .flat_map(|object| object.replacement_definitions.iter_all())
+            .filter_map(|replacement| replacement.execute.as_deref())
+            .filter(|execute| execute.ability_tag == Some(super::ability::AbilityTag::Devour))
+            .filter_map(|execute| execute.sub_ability.as_deref())
+            .map(|counters| (*counters.effect).clone())
+            .collect()
+    };
+    // The sacrifice is devour's when the counters waiting on it are.
+    let awaits_devour_counters = |state: &GameState, id: ObjectId| {
+        let counters = devour_counters(state, id);
+        state
+            .resolution_stack
+            .ability_continuations()
+            .any(|pending| {
+                pending.chain.source_id == id && counters.contains(&pending.chain.effect)
+            })
+    };
+
+    if let WaitingFor::EffectZoneChoice {
+        source_id,
+        effect_kind: crate::types::ability::EffectKind::Sacrifice,
+        ..
+    } = state.waiting_for
+    {
+        if awaits_devour_counters(state, source_id) {
+            if let Some(devour) = state.devour_record_mut(source_id) {
+                devour.choice = DevourChoice::Open;
+            }
+        }
+    }
+
+    let paused = state
+        .pending_player_scope_sacrifice_choice
+        .as_ref()
+        .map(|batch| batch.ability.source_id)
+        .filter(|id| awaits_devour_counters(state, *id))
+        .and_then(|id| Some((id, state.entering_or_live_object(id)?.incarnation)));
+    if let Some((devourer, devourer_incarnation)) = paused {
+        let mut departed = Vec::new();
+        if let Some(batch) = &mut state.pending_player_scope_sacrifice_choice {
+            let completion = &mut batch.completion;
+            completion.follow_up = Some(PendingPlayerScopeSacrificeFollowUp::Devour {
+                devourer,
+                devourer_incarnation,
+            });
+            // A choice within a replacement's own work can follow the first departures.
+            completion.followed_up_sacrifices = completion.sacrificed.clone();
+            departed = completion
+                .departed_zone_change_indices
+                .iter()
+                .filter_map(|index| state.zone_changes_this_turn.get(*index))
+                .map(CostPaidObjectSnapshot::from_departure_record)
+                .collect();
+        }
+        if let Some(devour) = state.devour_record_mut(devourer) {
+            devour.devoured = departed;
+        }
+    }
+
+    let batch: Vec<ObjectId> = state
+        .resolution_stack
+        .iter()
+        .filter_map(|frame| match frame {
+            ResolutionFrame::BatchDelivery(batch) => Some(&batch.attempted),
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .collect();
+    for &id in &batch {
+        if paused.is_some_and(|(devourer, _)| devourer == id)
+            || devour_counters(state, id).is_empty()
+        {
+            continue;
+        }
+        // No player acts between two entries of one batch, so what was sacrificed after
+        // this permanent entered and before the next one did, it devoured.
+        let Some(entry) = state
+            .zone_changes_this_turn
+            .iter()
+            .rposition(|record| record.object_id == id && record.to_zone == Zone::Battlefield)
+        else {
+            continue;
+        };
+        let devoured: Vec<CostPaidObjectSnapshot> = state
+            .zone_changes_this_turn
+            .iter()
+            .skip(entry + 1)
+            .take_while(|record| {
+                record.to_zone != Zone::Battlefield || !batch.contains(&record.object_id)
+            })
+            .filter(|record| {
+                record.from_zone == Some(Zone::Battlefield)
+                    && state
+                        .sacrificed_permanents_this_turn
+                        .iter()
+                        .any(|sacrificed| sacrificed.object_id == record.object_id)
+            })
+            .map(CostPaidObjectSnapshot::from_departure_record)
+            .collect();
+        if let Some(devour) = state.devour_record_mut(id) {
+            devour.devoured = devoured;
+        }
+    }
+}
+
 /// Rejects a snapshot that still carries the removed `deferred_spell_delivery` record.
 ///
 /// CR 608.2n + CR 702.88a: before the final part of an instant or sorcery's
@@ -46753,6 +46935,7 @@ impl GameStateDecode {
         migrate_legacy_batched_zone_change_trigger_fired(&mut value)?;
         migrate_legacy_unrecognized_static_conditions(&mut value);
         migrate_legacy_modular_trigger_origins(&mut value);
+        let legacy_devours = migrate_legacy_devour_origins(&mut value);
         migrate_legacy_pending_cast_timing(&mut value);
         migrate_legacy_remove_counters_choice(&mut value);
         flag_legacy_unmarked_placement_queue(&mut value);
@@ -46789,6 +46972,9 @@ impl GameStateDecode {
             .map(ResolutionStateWire::into_game_state)
             .map_err(|error| error.to_string())?;
         state.missing_player_damage_history = missing_player_damage_history;
+        if legacy_devours {
+            restore_legacy_devours_in_progress(&mut state);
+        }
         // `attackers` answers for a save older than the declaration ledger.
         state.legacy_unrecorded_attack_requirements = attack_cost_unanswered
             || (attack_requirements_absent
@@ -96944,6 +97130,59 @@ mod legacy_modular_trigger_restore_tests {
     fn untagged_non_modular_counter_trigger_is_kept() {
         let state = with_pending_trigger(pending(single_counter(), None));
         assert_eq!(state.refuse_legacy_untagged_modular_trigger(), Ok(()));
+    }
+
+    /// CR 702.82b: a saved devour sacrifice gets its origin back wherever a save holds one,
+    /// whatever its quality. Another sacrifice, or devour's under another event, does not,
+    /// and nothing changes in a save that already records the origin.
+    #[test]
+    fn legacy_devour_origin_migration_restores_only_devour_sacrifices() {
+        use crate::types::ability::TypeFilter;
+
+        let devour = |n: u32, quality: TypeFilter, tagged: bool| {
+            let mut face = crate::types::card::CardFace::default();
+            face.keywords
+                .push(crate::types::keywords::Keyword::Devour { n, quality });
+            crate::database::synthesis::synthesize_devour(&mut face);
+            let [replacement] = &mut face.replacements[..] else {
+                panic!("one devour replacement");
+            };
+            if !tagged {
+                replacement.execute.as_mut().unwrap().ability_tag = None;
+            }
+            serde_json::to_value(replacement).expect("a replacement serializes")
+        };
+        let creature = |tagged| devour(1, TypeFilter::Creature, tagged);
+        let land = |tagged| devour(3, TypeFilter::Land, tagged);
+        let food = |tagged| devour(3, TypeFilter::Subtype("Food".to_string()), tagged);
+        // Devouring Hellion: "any number of creatures and/or planeswalkers".
+        let either = devour(
+            1,
+            TypeFilter::AnyOf(vec![TypeFilter::Creature, TypeFilter::Planeswalker]),
+            false,
+        );
+        let mut other_event = creature(false);
+        other_event["event"] = serde_json::json!("Discard");
+
+        let tree = |tagged| {
+            serde_json::json!({
+                "objects": { "1": {
+                    "replacement_definitions": [creature(tagged)],
+                    "base_replacement_definitions": [land(tagged)]
+                } },
+                "modifications": [{
+                    "type": "CopyValues",
+                    "values": { "replacement_definitions": [food(tagged)] }
+                }],
+                "parked": { "kind": "Template", "ability": creature(tagged)["execute"] },
+                "decoys": [either, other_event]
+            })
+        };
+        let mut legacy = tree(false);
+        assert!(migrate_legacy_devour_origins(&mut legacy));
+        assert_eq!(legacy, tree(true));
+        assert!(!migrate_legacy_devour_origins(&mut legacy));
+        assert_eq!(legacy, tree(true));
     }
 
     /// A serialized "when this dies, you may `effect`" trigger definition in

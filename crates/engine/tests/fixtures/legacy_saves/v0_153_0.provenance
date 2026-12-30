@@ -1,0 +1,212 @@
+Frozen unedited v0.153.0 saves for PR #13135. Never regenerate with a newer engine.
+Generating tag and commit: v0.153.0, b0426e07d890f4064c8de2a241d5fec1fa9bf189
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), nightly-2026-11-19.
+
+The released writer did not record what a permanent devours: neither the open devour
+choice nor the origin of the sacrifice it asks for.
+- voracious_dragon_devour: Voracious Dragon (5) is entering. P0 is asked what to
+  sacrifice for devour 1 and controls one Raging Goblin (6).
+- two_voracious_dragons_devour: Twilight's Call (5) returns two Voracious Dragons (6, 7).
+  P0 is asked for the first one (6) and controls two Raging Goblins (8, 9). The second
+  one's choice has not been offered.
+- second_voracious_dragon_devour: the same game after 6 devoured 8. P0 is asked for 7.
+- voracious_dragon_devour_replacement: Voracious Dragon (5) is entering with two Raging
+  Goblins (6, 7) chosen for its devour. P0 is asked which Rest in Peace (8, 9) replaces
+  the first Goblin's move to the graveyard. Neither has left.
+- second_voracious_dragon_devour_kalitas: Twilight's Call again, with three Raging Goblins
+  (8, 9, 10) and P1's Kalitas, Traitor of Ghet. The first Dragon (6) devoured 8 and 9,
+  and Kalitas made a Zombie for each. P0 is asked for 7.
+- voracious_dragon_devour_jinnie_fay: Voracious Dragon (5) devours two Raging Goblins
+  (6, 7). P1 has Kalitas and Jinnie Fay, Jetmir's Second. 6 is exiled, and P1 is asked
+  whether Jinnie Fay replaces the Zombie. 7 has not left.
+
+GameScenario with public actions and the tag's integration database. No engine changes or
+edits to the serialized state. The writer captures the RNG position and serializes
+PersistedGameState::capture.
+
+Commands (Linux, in a checkout of the tag, with the source below added as
+crates/engine/tests/integration/zz_devour_v0_153_gen.rs and a matching
+`mod zz_devour_v0_153_gen;` line in shard_4.rs)
+  FIXTURE_DIR=<out> cargo test --locked -p phase-parser -p phase-engine \
+    --features phase-engine/test-support --test integration_4 -- generate_devour_v0_153_saves
+  gzip -9nc <out>/<name>.json > <name>.json.gz
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_devour.json.gz
+  gzip size: 9282 bytes
+  gzip SHA-256: ad832c8c485760cc2060eaad25f337ac732fd8f0c805ece727cd4a37dc6ec5f0
+  uncompressed JSON: 77666 bytes, SHA-256
+    c9f5c12948387f0d746094b7656dad5bd1e09d579355f721ccfd10d120f26541
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/two_voracious_dragons_devour.json.gz
+  gzip size: 10606 bytes
+  gzip SHA-256: 896152aa2b4dee1c8823788230d45a42b8d6b2ee5b1a9f43ef91d5c1c2fe8975
+  uncompressed JSON: 96062 bytes, SHA-256
+    e3735a1dea705fa1d127548f02300a732fccdccf46f575b7a0d00cc6e49e1cc5
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/second_voracious_dragon_devour.json.gz
+  gzip size: 13503 bytes
+  gzip SHA-256: dfaa5bdbdb3e4673de7284fb0baf4cba03f8fee1ff7a66b8ef3aaa8d69b09b2d
+  uncompressed JSON: 138203 bytes, SHA-256
+    ad95c826b6f7620702052f5f9b3d383b9c25800a48c5342ddefbd2266ea9269e
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_replacement.json.gz
+  gzip size: 12259 bytes
+  gzip SHA-256: c2bf528ef7d88394b0365ed46f3b818ec8244fed80e9665da8eba7c607e777f2
+  uncompressed JSON: 117530 bytes, SHA-256
+    fcc7abfe66b4f63f4917a26bcbd1a8c1d38384a0ab2f57ed0e1d52b945717aa4
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/second_voracious_dragon_devour_kalitas.json.gz
+  gzip size: 18441 bytes
+  gzip SHA-256: 8ba5004682059cecc3d948a2662f0c778f5f344efc5ace8422a5f3a860372269
+  uncompressed JSON: 210753 bytes, SHA-256
+    5211ec6cdac899b8de2bfbdb52fcc88ca619f365beb2062fbe099d88663fdbcf
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_jinnie_fay.json.gz
+  gzip size: 14296 bytes
+  gzip SHA-256: 1836248ecb0bc052848a97cbde212eaf51e287376474ef3921cbef38da3eb127
+  uncompressed JSON: 128994 bytes, SHA-256
+    67cc31f7ab29b01274df429545e9b56c61a5a5bc8c8d37be637c3b524a87e66d
+
+Generator source
+
+//! v0.153.0 saves written while a devour choice is open.
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+use crate::support::{pass_until_prompt, shared_card_db};
+
+/// P0 has `cards`, P1 has `opposing` on the battlefield.
+fn board(cards: &[(&str, Zone)], opposing: &[&str]) -> (GameRunner, Vec<ObjectId>) {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mana = [ManaType::Red, ManaType::Black, ManaType::Colorless]
+        .into_iter()
+        .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 4])
+        .collect();
+    scenario.with_mana_pool(P0, mana);
+    scenario.with_library_top(P0, &["Forest"; 4]);
+    let ids = cards
+        .iter()
+        .map(|(name, zone)| scenario.add_real_card(P0, name, *zone, db))
+        .collect();
+    for name in opposing {
+        scenario.add_real_card(P1, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    (runner, ids)
+}
+
+fn cast(runner: &mut GameRunner, spell: ObjectId) {
+    drop(runner.cast(spell).commit());
+    pass_until_prompt(runner);
+}
+
+fn sacrifice(runner: &mut GameRunner, cards: Vec<ObjectId>) {
+    runner
+        .act(GameAction::SelectCards { cards })
+        .expect("sacrifice");
+}
+
+fn write(runner: &mut GameRunner, name: &str) {
+    println!("GEN {name}: {:?}", runner.state().waiting_for);
+    let state = runner.state_mut();
+    state.capture_rng_word_pos();
+    let save = PersistedGameState::capture(state.clone());
+    let dir = std::env::var("FIXTURE_DIR").expect("FIXTURE_DIR set");
+    std::fs::write(
+        format!("{dir}/{name}.json"),
+        serde_json::to_string(&save).expect("serialize"),
+    )
+    .expect("write");
+}
+
+#[test]
+fn generate_devour_v0_153_saves() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[0]);
+    write(&mut runner, "voracious_dragon_devour");
+
+    let (mut runner, ids) = board(
+        &[
+            ("Twilight's Call", Zone::Hand),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[0]);
+    write(&mut runner, "two_voracious_dragons_devour");
+    sacrifice(&mut runner, vec![ids[3]]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::EffectZoneChoice { .. }
+    ));
+    write(&mut runner, "second_voracious_dragon_devour");
+
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Rest in Peace", Zone::Battlefield),
+            ("Rest in Peace", Zone::Battlefield),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[0]);
+    sacrifice(&mut runner, vec![ids[1], ids[2]]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    write(&mut runner, "voracious_dragon_devour_replacement");
+
+    let (mut runner, ids) = board(
+        &[
+            ("Twilight's Call", Zone::Hand),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &["Kalitas, Traitor of Ghet"],
+    );
+    cast(&mut runner, ids[0]);
+    sacrifice(&mut runner, vec![ids[3], ids[4]]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::EffectZoneChoice { .. }
+    ));
+    write(&mut runner, "second_voracious_dragon_devour_kalitas");
+
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &["Kalitas, Traitor of Ghet", "Jinnie Fay, Jetmir's Second"],
+    );
+    cast(&mut runner, ids[0]);
+    sacrifice(&mut runner, vec![ids[1], ids[2]]);
+    assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&ids[2]].zone, Zone::Battlefield);
+    write(&mut runner, "voracious_dragon_devour_jinnie_fay");
+}
