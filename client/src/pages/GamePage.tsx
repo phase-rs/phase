@@ -3411,8 +3411,10 @@ function RowEdgeHints({ row }: { row: RefObject<HTMLElement | null> }) {
     const el = row.current;
     if (!phone || !el) return;
     const update = () => {
-      setLeft(el.scrollLeft > 1);
-      setRight(el.scrollLeft < el.scrollWidth - el.clientWidth - 1);
+      // The row's own padding holds no card.
+      const inset = 1 + parseFloat(getComputedStyle(el.firstElementChild ?? el).paddingLeft);
+      setLeft(el.scrollLeft > inset);
+      setRight(el.scrollLeft < el.scrollWidth - el.clientWidth - inset);
     };
     update();
     el.addEventListener("scroll", update, { passive: true });

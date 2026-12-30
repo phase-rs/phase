@@ -372,6 +372,20 @@ for (const { width, height } of PHONES) {
           const hit = document.elementFromPoint(x, y);
           return !!hit?.closest("[data-draw-hand-card]");
         }, { x: hintBox.x + hintBox.width / 2, y: hintBox.y + hintBox.height / 2 })).toBe(true);
+        // The sign doesn't take the swipe that scrolls the row.
+        const cdp = await page.context().newCDPSession(page);
+        const start = { x: Math.round(hintBox.x + hintBox.width / 2), y: Math.round(hintBox.y + hintBox.height / 2) };
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [start] });
+        for (let step = 1; step <= 10; step++) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: start.x - step * 10, y: start.y }] });
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await cdp.detach();
+        await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(20);
+        await expect(leftHint).toBeVisible();
+        // Four pixels before the end only the row's padding is left: the seventh card is whole and the right sign gone.
+        await strip.evaluate((el) => { el.scrollLeft = el.scrollWidth - el.clientWidth - 4; });
+        await expect(rightHint).toHaveCount(0);
         // At the end of the row the hint is on the left, and the seventh card is inside the strip's own clip.
         await row.evaluate((el) => {
           const scroller = el.parentElement!;
@@ -393,6 +407,7 @@ for (const { width, height } of PHONES) {
       await expect(page.locator(".mulligan-turn-position")).toBeVisible();
       const confirm = page.getByRole("button", { name: "Confirm Selection", exact: true });
       await expectOnScreen(page, confirm, "Confirm Selection");
+      if (width === 390 && height === 844) await expect(page.locator('[data-card-row-edge="right"]')).toBeVisible();
       // At 812x375 main's cards already leave room, and keep their size.
       if (width === 812) expect((await mulliganCardAgainstMain(page)).same).toBe(true);
       // By touch: the card tapped is the one picked (the small cards overlap), then confirm.
