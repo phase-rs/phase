@@ -116,6 +116,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "the dawning archaic",
     "tracker's instincts",
     "victor timely, wily tycoon",
+    "visions of dread",
     "voltaic visionary",
     "wargling",
     "witherbloom apprentice",
