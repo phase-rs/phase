@@ -1021,6 +1021,36 @@ fn can_compose_leading_turn_scope(def: &StaticDefinition) -> bool {
             .is_some_and(StaticCondition::contains_unrecognized)
 }
 
+/// The typed subject of "<subject>'s activated abilities …", or `None` when the
+/// line has no possessive subject the shared rule-static subject parser types.
+fn possessive_subject_filter(tp: &TextPair<'_>) -> Option<TargetFilter> {
+    let (_, before) = alt((
+        take_until::<_, _, OracleError<'_>>("'s activated abilities"),
+        take_until("\u{2019}s activated abilities"),
+    ))
+    .parse(tp.lower)
+    .ok()?;
+    super::shared::parse_rule_static_subject_filter(tp.original.get(..before.len())?.trim())
+}
+
+/// CR 509.1b + CR 303.4b: the host named by "enchanted creature can't block if …"
+/// (Hobble). Only a bare predicate followed by its gate qualifies: an object
+/// phrase ("can't block creatures with …") is a different restriction.
+fn gated_attached_cant_block_subject(tp: &TextPair<'_>) -> Option<TargetFilter> {
+    let (filter, predicate) = super::shared::attached_subject_filter(tp)?;
+    let lower = predicate.to_lowercase();
+    let gated = preceded(
+        alt((
+            tag::<_, _, OracleError<'_>>("can't block"),
+            tag("can\u{2019}t block"),
+        )),
+        alt((tag(" if "), tag(" as long as "))),
+    )
+    .parse(lower.as_str())
+    .is_ok();
+    gated.then_some(filter)
+}
+
 /// CR 109.2a + CR 115.1: the subject a targeting prohibition ("<subject> can't be
 /// the target of ...") binds to, typed by the shared rule-static subject parser.
 /// `None` when the text before the prohibition is not a subject that parser
@@ -3108,7 +3138,7 @@ pub(crate) fn parse_static_line_inner(
             return None;
         }
         let mut def = StaticDefinition::new(StaticMode::CantBlock)
-            .affected(TargetFilter::SelfRef)
+            .affected(gated_attached_cant_block_subject(&tp).unwrap_or(TargetFilter::SelfRef))
             .description(text.to_string());
         // CR 509.1b + CR 611.3a: a trailing "unless [cost]", "as long as
         // [board-state]", or "if [board-state]" clause scopes the restriction;
@@ -3260,14 +3290,17 @@ pub(crate) fn parse_static_line_inner(
     // which runs earlier via the "activated abilities of " prefix dispatch.
     if super::shared::contains_activated_abilities_cant_be_activated(tp.lower) {
         let exemption = parse_cant_be_activated_exemption_in_text(tp.lower);
+        // CR 303.4b: "enchanted creature's activated abilities …" binds to the
+        // host, not to the Aura that prints it.
+        let subject = possessive_subject_filter(&tp).unwrap_or(TargetFilter::SelfRef);
         let mut def = StaticDefinition::new(StaticMode::CantBeActivated {
             who: ProhibitionScope::AllPlayers,
-            source_filter: TargetFilter::SelfRef,
+            source_filter: subject.clone(),
             exemption,
-            // CR 606.2: self-reference form blocks any activated ability.
+            // CR 606.2: this form blocks any activated ability.
             kind: None,
         })
-        .affected(TargetFilter::SelfRef)
+        .affected(subject)
         .description(text.to_string());
         if let Some(condition) = parse_unless_static_condition(&tp, def.affected.as_ref()) {
             // CR 602.5 + CR 118.12a: the prohibition is enforced when a player

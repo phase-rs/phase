@@ -234,6 +234,22 @@ pub enum ActivationExemption {
     /// "unless they're mana abilities" — activations classified as mana abilities
     /// (CR 605.1a) bypass the prohibition.
     ManaAbilities,
+    /// "activated abilities with {T} in their costs can't be activated" (Serra
+    /// Bestiary, Katabatic Winds) — an ability without the tap symbol in its
+    /// cost (CR 107.5) bypasses the prohibition.
+    NonTapAbilities,
+}
+
+impl ActivationExemption {
+    /// CR 602.5: Whether an ability with these two properties stays activatable
+    /// under a prohibition carrying this exemption.
+    pub fn exempts(self, is_mana_ability: bool, has_tap_cost: bool) -> bool {
+        match self {
+            ActivationExemption::None => false,
+            ActivationExemption::ManaAbilities => is_mana_ability,
+            ActivationExemption::NonTapAbilities => !has_tap_cost,
+        }
+    }
 }
 
 impl fmt::Display for ActivationExemption {
@@ -241,6 +257,7 @@ impl fmt::Display for ActivationExemption {
         match self {
             ActivationExemption::None => write!(f, "none"),
             ActivationExemption::ManaAbilities => write!(f, "mana"),
+            ActivationExemption::NonTapAbilities => write!(f, "non_tap"),
         }
     }
 }

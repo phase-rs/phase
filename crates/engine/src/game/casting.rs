@@ -1681,13 +1681,10 @@ fn cant_activate_abilities_restriction_hits(
             return false;
         }
     }
-    match exemption {
-        ActivationExemption::None => true,
-        ActivationExemption::ManaAbilities => {
-            // CR 605.1a: Mana abilities are exempt from this prohibition.
-            !super::mana_abilities::is_mana_ability(activating_ability)
-        }
-    }
+    !exemption.exempts(
+        super::mana_abilities::is_mana_ability(activating_ability),
+        super::mana_sources::has_tap_component(&activating_ability.cost),
+    )
 }
 
 /// CR 602.5: sorted, deduped sources of every in-force `ProhibitActivity`
@@ -47462,12 +47459,10 @@ fn cant_be_activated_static_hits(
     }
     // CR 605.1a: Apply the exemption gate. Routes through the single
     // `mana_abilities::is_mana_ability` classifier — no duplicated logic.
-    match exemption {
-        ActivationExemption::None => true,
-        ActivationExemption::ManaAbilities => {
-            !super::mana_abilities::is_mana_ability(activating_ability)
-        }
-    }
+    !exemption.exempts(
+        super::mana_abilities::is_mana_ability(activating_ability),
+        super::mana_sources::has_tap_component(&activating_ability.cost),
+    )
 }
 
 /// CR 602.5 + CR 605.1a: sorted, deduped carriers of every `CantBeActivated`
@@ -47689,6 +47684,7 @@ fn cant_activate_during_static_hits_for(
     activator: PlayerId,
     activating_source_id: ObjectId,
     is_mana_ability: bool,
+    has_tap_cost: bool,
     bf_obj: &GameObject,
     def: &StaticDefinition,
 ) -> bool {
@@ -47718,10 +47714,7 @@ fn cant_activate_during_static_hits_for(
         }
     }
     // CR 605.1a: Apply the exemption gate via the single classifier authority.
-    match exemption {
-        ActivationExemption::None => true,
-        ActivationExemption::ManaAbilities => !is_mana_ability,
-    }
+    !exemption.exempts(is_mana_ability, has_tap_cost)
 }
 
 /// CR 602.5 + CR 117.1b: Shared predicate for an `AbilityDefinition`-backed
@@ -47739,6 +47732,7 @@ fn cant_activate_during_static_hits(
         activator,
         activating_source_id,
         super::mana_abilities::is_mana_ability(activating_ability),
+        super::mana_sources::has_tap_component(&activating_ability.cost),
         bf_obj,
         def,
     )
@@ -47874,6 +47868,7 @@ pub(crate) fn non_mana_keyword_activation_block_reason(
                 state,
                 activator,
                 activating_source_id,
+                false,
                 false,
                 bf_obj,
                 def,

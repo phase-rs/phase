@@ -450,6 +450,13 @@ pub(crate) fn parse_activation_exemption_suffix(
 }
 
 pub(crate) fn parse_cant_be_activated_exemption_in_text(lower: &str) -> ActivationExemption {
+    // CR 107.5: "with {T} in their costs" narrows the prohibition from inside the
+    // subject, ahead of the predicate the suffix scan below anchors on.
+    if let Some((_, narrowed @ ActivationExemption::NonTapAbilities, _)) =
+        nom_primitives::scan_preceded(lower, super::shared::parse_activation_prohibition_phrase)
+    {
+        return narrowed;
+    }
     nom_primitives::scan_preceded(lower, |i| {
         // CR 605.1a: dual-apostrophe predicate + dual-apostrophe exemption suffix,
         // so a U+2019 self-reference / attached line still records the carve-out.
