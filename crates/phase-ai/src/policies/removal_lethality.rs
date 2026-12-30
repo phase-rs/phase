@@ -563,7 +563,7 @@ pub(super) fn declared_targets_share_damage(ctx: &PolicyContext<'_>) -> bool {
 /// opponent its share eliminates (CR 704.5a) is worth sparing permanents for, so it is
 /// `Lethal` unless it spares another opponent. `None` for other damage, for the first
 /// target, for an opponent or planeswalker that only loses life or loyalty, for a
-/// recipient whose death isn't modeled (a battle, the AI's own side), and while its result
+/// recipient whose death isn't modeled (a battle, the AI's own permanents), and while its result
 /// is unknown.
 pub(super) fn even_split_verdict_in_sweep(
     ctx: &PolicyContext<'_>,
