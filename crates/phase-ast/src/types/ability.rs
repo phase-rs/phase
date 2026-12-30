@@ -2314,17 +2314,6 @@ pub enum TextSubstitutionSpec {
 }
 
 impl TextSubstitution {
-    /// CR 612.2: a color word as printed in Oracle text.
-    fn color_word(color: ManaColor) -> &'static str {
-        match color {
-            ManaColor::White => "White",
-            ManaColor::Blue => "Blue",
-            ManaColor::Black => "Black",
-            ManaColor::Red => "Red",
-            ManaColor::Green => "Green",
-        }
-    }
-
     /// Builds a color substitution; "it can't change a word to the same word" so
     /// `from == to` is rejected.
     pub fn color(from: ManaColor, to: ManaColor) -> Option<Self> {
@@ -2372,7 +2361,7 @@ impl TextSubstitution {
     /// The (from, to) words as the serialized carriers and the type line spell them.
     pub fn words(&self) -> (&'static str, &'static str) {
         match self {
-            Self::Color { from, to } => (Self::color_word(*from), Self::color_word(*to)),
+            Self::Color { from, to } => (from.color_word(), to.color_word()),
             Self::BasicLandType { from, to } => (from.as_subtype_str(), to.as_subtype_str()),
         }
     }

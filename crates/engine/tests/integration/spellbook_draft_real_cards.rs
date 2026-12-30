@@ -91,7 +91,7 @@
 //! exile riders are read literally (CR 608.2c, instructions in the order
 //! written): the card is drafted into hand, then exiled from hand.
 
-use engine::game::casting::can_activate_ability_now;
+use engine::game::casting::{can_activate_ability_now, can_cast_object_now};
 use engine::game::layers::evaluate_layers;
 use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
@@ -122,7 +122,9 @@ use engine::types::game_state::{
     PersistedRestoreFinalization, ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{
+    ManaColor, ManaCost, ManaCostShard, ManaRestriction, ManaType, ManaUnit,
+};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::ProposedEvent;
@@ -2249,6 +2251,90 @@ fn oyaminartok_keeps_its_own_spellbook_after_becoming_key_to_the_archive() {
     for copier in [None, Some("Clone")] {
         oyaminartok_drafts_after_true_polymorph(copier, KEY);
     }
+}
+
+/// "Spend this mana only to cast blue creature spells."
+#[test]
+fn oyaminartok_mana_pays_only_for_blue_creature_spells() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let drake = game.add_real_card(P0, "Wind Drake", Zone::Hand, db);
+    let myr = game.add_real_card(P0, "Alpha Myr", Zone::Hand, db);
+    let divination = game.add_real_card(P0, "Divination", Zone::Hand, db);
+    let unit = |kind| ManaUnit::new(kind, ObjectId(0), false, vec![]);
+    game.with_mana_pool(P0, vec![unit(ManaType::Green), unit(ManaType::Blue)]);
+    let mut runner = build(game, db);
+
+    runner
+        .cast(goose)
+        .resolve()
+        .assert_zone(&[goose], Zone::Battlefield);
+    let food = object_named(runner.state(), "Food");
+    let ability_index = runner.state().objects[&bear]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.effect.as_ref(), Effect::DraftFromSpellbook { .. }))
+        .expect("Oyaminartok has the draft ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: bear,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    runner
+        .act(GameAction::SelectCards { cards: vec![food] })
+        .unwrap();
+    drive_until(&mut runner, at_draft);
+    let (_, _, options) = pending_draft(runner.state());
+    submit(&mut runner, &options[0]);
+    drive_until(&mut runner, settled);
+
+    // Reach guard: the "When you do" trigger produced the restricted mana.
+    let pool = |runner: &GameRunner| -> Vec<(ManaType, Vec<ManaRestriction>)> {
+        runner.state().players[0]
+            .mana_pool
+            .units()
+            .map(|mana| (mana.color, mana.restrictions))
+            .collect()
+    };
+    let restricted = (
+        ManaType::Blue,
+        vec![ManaRestriction::OnlyForSpellType(
+            "Blue Creature".to_string(),
+        )],
+    );
+    assert_eq!(pool(&runner), vec![restricted; 3]);
+
+    // A nonblue creature and a blue noncreature are refused.
+    for (spell, extra) in [(myr, ManaType::Colorless), (divination, ManaType::Blue)] {
+        assert!(!can_cast_object_now(runner.state(), P0, spell));
+        let card_id = runner.state().objects[&spell].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect_err("the restricted mana cannot pay for this spell");
+        assert_eq!(pool(&runner).len(), 3);
+
+        // Control: unrestricted mana makes the same spell castable.
+        let mut funded = runner.state().clone();
+        for _ in 0..3 {
+            funded.add_mana_to_pool(P0, unit(extra)).unwrap();
+        }
+        assert!(can_cast_object_now(&funded, P0, spell));
+    }
+
+    runner
+        .cast(drake)
+        .resolve()
+        .assert_zone(&[drake], Zone::Battlefield);
+    assert!(pool(&runner).is_empty());
 }
 
 /// Remove the list of every spellbook instruction. v0.148.0 did not write it.

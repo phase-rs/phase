@@ -4164,7 +4164,11 @@ pub(super) fn build_spell_meta(
         crate::types::mana::KickerStatus::NotKicked
     };
     Some(SpellMeta {
-        types: object_type_names(obj),
+        types: mana_restriction_type_names(
+            &obj.card_types.supertypes,
+            &obj.card_types.core_types,
+            &obj.spell_colors(),
+        ),
         subtypes: obj.card_types.subtypes.clone(),
         keyword_kinds,
         cast_origin: spell_cast_provenance(state, object_id),
@@ -4416,6 +4420,9 @@ fn mana_restriction_type_names(
         .map(|st| st.to_string())
         .chain(core_types.iter().map(|ct| ct.to_string()))
         .collect::<Vec<_>>();
+    // CR 105.2 + CR 106.6: a spend restriction may name a color ("blue
+    // creature spells") or colorlessness alongside types.
+    names.extend(colors.iter().map(|color| color.color_word().to_string()));
     if colors.is_empty() {
         names.push("Colorless".to_string());
     }
