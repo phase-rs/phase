@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useTranslation } from "react-i18next";
+import i18n from "i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
 import { getPlayerId } from "../../hooks/usePlayerId.ts";
@@ -18,7 +18,6 @@ const EMPTY_LINES: Record<Designation, Line | null> = { monarch: null, initiativ
 
 /** Announces the holders on the same committed board the HUD badges read. */
 export function MomentAnnouncer() {
-  const { t } = useTranslation("game");
   const [lines, setLines] = useState(EMPTY_LINES);
   const nextKey = useRef(0);
 
@@ -46,6 +45,7 @@ export function MomentAnnouncer() {
       const changedInitiative = initiativeChanged ? initiative : null;
       const ownSeat = (changedMonarch !== null || changedInitiative !== null) && !isSpectatorModeNow()
         ? getPlayerId() : null;
+      const t = i18n.getFixedT(i18n.language, "game");
       const makeLine = (designation: Designation, holder: PlayerId): Line => {
         const self = holder === ownSeat;
         const { res, usedLng } = self
@@ -67,7 +67,7 @@ export function MomentAnnouncer() {
         return { monarch: nextMonarch, initiative: nextInitiative };
       });
     });
-  }, [t]);
+  }, []);
 
   return (
     <div role="status" aria-live="polite" aria-atomic="false" className="sr-only">

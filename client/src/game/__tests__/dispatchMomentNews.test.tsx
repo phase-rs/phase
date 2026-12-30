@@ -228,6 +228,39 @@ it("keeps a spoken line in its original language when the UI language changes", 
   }
 });
 
+it("translates an eventless remote announcement in the language switched before its commit", async () => {
+  const { language, setLanguage } = usePreferencesStore.getState();
+  try {
+    useMultiplayerStore.setState({ playerNames: new Map() });
+    commit(board.build());
+    const status = renderNews();
+    commit(board.build({ monarch: 1 }));
+    const original = spoken(status, "Seat 2 is now the monarch.");
+    expect(original).toHaveAttribute("lang", "en");
+
+    expect(usePreferencesStore.getState().language).toBe("en");
+    const delivered = board.build({ monarch: 1, initiative: 1 });
+    const deliveredSnapshot = snapshot(delivered);
+    let remote!: Promise<void>;
+    act(() => {
+      setLanguage("de");
+      expect(usePreferencesStore.getState().language).toBe("de");
+      remote = processRemoteUpdate(deliveredSnapshot, []);
+      expect(useGameStore.getState().gameState).toBe(delivered);
+      expect(useGameStore.getState().lastCommittedSeq).toBe(deliveredSnapshot.seq);
+    });
+
+    expect(spoken(status, "Seat 2 is now the monarch.")).toBe(original);
+    expect(original).toHaveAttribute("lang", "en");
+    const line = spoken(status, "Platz 2 hat die Initiative.");
+    expect(line).toHaveAttribute("lang", "de");
+    expect(Array.from(status.children)).toEqual([original, line]);
+    await remote;
+  } finally {
+    await act(async () => { setLanguage(language); });
+  }
+});
+
 it("keeps a background holder change in the live region on return after ten seconds", async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
