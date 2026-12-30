@@ -350,21 +350,40 @@ fn murdered_landfall() -> (GameRunner, ObjectId) {
     r.pass_both_players();
     assert!(r.state().players[0].graveyard.contains(&id));
     assert_eq!(r.state().stack.back().unwrap().source_id, id);
-    assert_eq!(departed_counts(&r), [1]);
+    assert_eq!(departed_counts(&r, id), [1]);
     (r, id)
 }
 
-fn departed_counts(r: &GameRunner) -> Vec<u32> {
-    let rows = &r.state().departed_ability_resolutions_this_turn;
-    rows.values().copied().collect()
+fn source_of(key: &AbilityResolutionKey) -> ObjectId {
+    match key {
+        AbilityResolutionKey::Activated(key) => key.source,
+        AbilityResolutionKey::Indexed { source, .. } => *source,
+    }
 }
 
-// `r` with its only departed count set to `count`.
-fn with_departed_count(r: &GameRunner, count: u32) -> GameState {
+fn departed_counts(r: &GameRunner, id: ObjectId) -> Vec<u32> {
+    let rows = r.state().departed_ability_resolutions_this_turn.iter();
+    rows.filter(|((key, _), _)| source_of(key) == id)
+        .map(|(_, count)| *count)
+        .collect()
+}
+
+fn live_counts(r: &GameRunner, id: ObjectId) -> Vec<u32> {
+    let rows = r.state().ability_resolutions_this_turn.iter();
+    rows.filter(|(key, _)| source_of(key) == id)
+        .map(|(_, count)| *count)
+        .collect()
+}
+
+// `r` with the only departed count of `id` set to `count`.
+fn with_departed_count(r: &GameRunner, id: ObjectId, count: u32) -> GameState {
+    assert_eq!(departed_counts(r, id).len(), 1);
     let mut state = r.state().clone();
-    let rows = &mut state.departed_ability_resolutions_this_turn;
-    assert_eq!(rows.len(), 1);
-    *rows.iter_mut().next().unwrap().1 = count;
+    for ((key, _), row) in state.departed_ability_resolutions_this_turn.iter_mut() {
+        if source_of(key) == id {
+            *row = count;
+        }
+    }
     state
 }
 
@@ -381,10 +400,9 @@ fn pending_landfall_in_a_wire_36_save() {
 // Omnath's largest ordinal is the third resolution.
 #[test]
 fn loop_samples_keep_a_dead_omnaths_count() {
-    let (r, _) = murdered_landfall();
-    let equal = |a, b| {
-        loop_states_equal_modulo_resources(&with_departed_count(&r, a), &with_departed_count(&r, b))
-    };
+    let (r, id) = murdered_landfall();
+    let sample = |count| with_departed_count(&r, id, count);
+    let equal = |a, b| loop_states_equal_modulo_resources(&sample(a), &sample(b));
     assert!(!equal(2, 3));
     assert!(!equal(3, 4));
     assert!(equal(4, 5));
@@ -468,7 +486,7 @@ fn pending_rings() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     assert_eq!(r.state().stack.len(), 1);
     assert_eq!(r.state().stack[0].source_id, rings);
     assert_eq!(r.state().players[0].mana_pool.total(), 2);
-    assert_eq!(departed_counts(&r), [2]);
+    assert_eq!(departed_counts(&r, igniter), [2]);
     assert!(!r.state().objects[&bears].has_keyword(&Keyword::FirstStrike));
     (r, rings, igniter, bears)
 }
@@ -477,7 +495,7 @@ fn pending_rings() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
 #[test]
 fn rings_copy_is_the_third_resolution() {
     let (r, rings, igniter, bears) = pending_rings();
-    assert!(r.state().ability_resolutions_this_turn.is_empty());
+    assert!(live_counts(&r, igniter).is_empty());
     copy_is_the_third(r, rings, igniter, bears);
 }
 
@@ -488,8 +506,8 @@ fn rings_wire_36_copy_is_the_third_resolution() {
 }
 
 fn copy_is_the_third(mut r: GameRunner, rings: ObjectId, igniter: ObjectId, bears: ObjectId) {
-    let live = r.state().ability_resolutions_this_turn.clone();
-    assert_eq!(departed_counts(&r), [2]);
+    let live = live_counts(&r, igniter);
+    assert_eq!(departed_counts(&r, igniter), [2]);
     answer_rings(&mut r, rings, true);
     assert_eq!(r.state().players[0].mana_pool.total(), 0);
     assert_eq!(r.state().stack.len(), 1);
@@ -497,14 +515,14 @@ fn copy_is_the_third(mut r: GameRunner, rings: ObjectId, igniter: ObjectId, bear
     r.pass_both_players();
     settled(&r);
     assert!(r.state().objects[&bears].has_keyword(&Keyword::FirstStrike));
-    assert_eq!(departed_counts(&r), [3]);
-    assert_eq!(r.state().ability_resolutions_this_turn, live);
+    assert_eq!(departed_counts(&r, igniter), [3]);
+    assert_eq!(live_counts(&r, igniter), live);
 }
 
 #[test]
 fn rings_loop_keeps_only_referenced_counts() {
-    let (mut r, rings, _, _) = pending_rings();
-    let sample = with_departed_count;
+    let (mut r, rings, igniter, _) = pending_rings();
+    let sample = |r: &GameRunner, count| with_departed_count(r, igniter, count);
     assert!(!loop_states_equal_modulo_resources(
         &sample(&r, 1),
         &sample(&r, 2)
@@ -602,15 +620,8 @@ fn ashling_pending() {
     assert_eq!(r.state().stack.len(), 1);
     r.pass_both_players();
     settled(&r);
-    assert_eq!(departed_counts(&r), [2]);
-    assert_eq!(
-        r.state()
-            .ability_resolutions_this_turn
-            .values()
-            .copied()
-            .collect::<Vec<_>>(),
-        [1]
-    );
+    assert_eq!(departed_counts(&r, id), [2]);
+    assert_eq!(live_counts(&r, id), [1]);
 }
 
 #[test]
