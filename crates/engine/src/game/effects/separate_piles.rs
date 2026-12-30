@@ -147,8 +147,10 @@ fn resolve_battlefield(
     let subjects: Vec<PlayerId> = apnap_order_from(state, None, controller)
         .into_iter()
         .filter(|pid| match partition_subject {
-            // CR 800.4g: `EachOpponent` excludes the controller.
-            VoterScope::EachOpponent | VoterScope::AnOpponent => *pid != controller,
+            // CR 102.3: `EachOpponent` excludes the controller and teammates.
+            VoterScope::EachOpponent | VoterScope::AnOpponent => {
+                crate::game::players::is_opponent(state, controller, *pid)
+            }
             VoterScope::AllPlayers => true,
             VoterScope::ControllerLabels => false,
         })
@@ -281,16 +283,8 @@ fn resolve_revealed_from_library_top(
 
     // CR 608.2d + CR 700.3: "An opponent" — the controller chooses which opponent
     // performs the partition. With a single opponent the choice is trivial. A CHOICE,
-    // not a target (CR 115.10a): existence authority only, no targeting exclusions.
-    // `p.id != controller` stays — opponent SCOPE, not legality.
-    let candidates: Vec<PlayerId> = state
-        .players
-        .iter()
-        .filter(|p| {
-            p.id != controller && crate::game::players::player_exists_for_choice(state, p.id)
-        })
-        .map(|p| p.id)
-        .collect();
+    // not a target (CR 115.10a): no targeting exclusions.
+    let candidates = crate::game::players::choosable_opponents(state, controller);
 
     let eligible: crate::im::Vector<ObjectId> = revealed_ids.into_iter().collect();
 
@@ -364,16 +358,9 @@ fn resolve_exiled_this_way(
 
     // CR 608.2d + CR 700.3: "An opponent" — the controller chooses which
     // opponent performs the partition (trivial in two-player). A CHOICE, not a target
-    // (CR 115.10a): existence authority only. The SECOND pile-source mint of this
-    // variant; it must narrow identically to the `RevealedFromLibraryTop` mint above.
-    let candidates: Vec<PlayerId> = state
-        .players
-        .iter()
-        .filter(|p| {
-            p.id != controller && crate::game::players::player_exists_for_choice(state, p.id)
-        })
-        .map(|p| p.id)
-        .collect();
+    // (CR 115.10a). The SECOND pile-source mint of this variant; it must narrow
+    // identically to the `RevealedFromLibraryTop` mint above.
+    let candidates = crate::game::players::choosable_opponents(state, controller);
 
     if candidates.len() >= 2 {
         state.set_waiting_for(WaitingFor::SeparatePilesChooseOpponent {
@@ -640,13 +627,46 @@ mod tests {
         }
     }
 
+    /// CR 102.3: "each opponent" of Make an Example leaves the caster's teammate out.
+    #[test]
+    fn make_an_example_skips_a_teammate() {
+        let mut state = GameState::new(
+            crate::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        place_creature(&mut state, PlayerId(1), 1);
+        let theirs = place_creature(&mut state, PlayerId(2), 2);
+
+        let ability = make_an_example_ability(ObjectId(100), PlayerId(0));
+        resolve(&mut state, &ability, &mut Vec::new()).expect("resolves");
+
+        let WaitingFor::SeparatePilesPartition {
+            player,
+            eligible,
+            remaining_subjects,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "expected SeparatePilesPartition, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*player, PlayerId(2));
+        assert_eq!(eligible.iter().copied().collect::<Vec<_>>(), [theirs]);
+        assert!(remaining_subjects
+            .iter()
+            .all(|(subject, _)| *subject == PlayerId(3)));
+    }
+
     /// R4k — CR 608.2d + CR 700.3: *"an opponent"* separates the piles, and WHICH opponent
     /// is the controller's CHOICE (CR 115.10a), not a target. Both pile-source mints of
     /// `SeparatePilesChooseOpponent` must narrow identically: a phased-out seat (the
     /// CR 702.26b MIRROR) and a departed seat (CR 800.4 + CR 102.1) are not choosable.
     ///
     /// TWO ARMS, ONE PER MINT, because the two are separate code paths that were changed
-    /// separately — restoring either inline filter alone must flip its own arm. Neither is
+    /// separately — widening either candidate list alone must flip its own arm. Neither is
     /// reachable from the file's existing row: `make_an_example_ability` uses
     /// `PileSource::Battlefield`, which dispatches to `resolve_battlefield` and reaches
     /// neither site.
@@ -657,8 +677,8 @@ mod tests {
     /// pass without the routed code ever running. Asserting the published variant IS the
     /// reach-guard. Pre-fix value measured, not assumed: `[P1, P3, P4]`.
     ///
-    /// REVERT-PROBE: restore either `.filter(|p| p.id != controller && !p.is_eliminated)`
-    /// ⇒ P1 reappears in that arm ⇒ that arm's total equality FAILS.
+    /// REVERT-PROBE: replace either `choosable_opponents` with `opponents` ⇒ P1 reappears
+    /// in that arm ⇒ that arm's total equality FAILS.
     #[test]
     fn separate_piles_offer_excludes_a_phased_out_opponent_at_both_pile_sources() {
         use crate::types::format::FormatConfig;

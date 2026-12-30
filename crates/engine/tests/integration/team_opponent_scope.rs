@@ -1,0 +1,589 @@
+//! CR 102.3: in a multiplayer game between teams, a player's teammates are not
+//! their opponents. Each card here says "opponent" (Shaman's Trance says "other
+//! players", which includes teammates) and is played from its printed Oracle
+//! text in a team format.
+
+use engine::ai_support;
+use engine::game::casting::{can_cast_object_now, display_spell_cost};
+use engine::game::derived_views::{derive_views, PlayerConditionKind};
+use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
+use engine::game::players::team_life_total;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
+use engine::types::ability::ChosenAttribute;
+use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
+
+const BEAST_WITHIN: &str =
+    "Destroy target permanent. Its controller creates a 3/3 green Beast creature token.";
+const MURDER: &str = "Destroy target creature.";
+const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
+const SHOCK: &str = "Shock deals 2 damage to any target.";
+const SINEW_DANCER: &str = "{3}{W}, {T}: Tap target creature.\nCorrupted — {W}, {T}: Tap target creature. Activate only if an opponent has three or more poison counters.";
+const LUXURY_SUITE: &str =
+    "This land enters tapped unless you have two or more opponents.\n{T}: Add {B} or {R}.";
+
+/// P0 and P1 against P2 and P3, in P0's team's main phase.
+fn two_headed_giant() -> GameScenario {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+/// A free instant in `player`'s hand.
+fn instant(scenario: &mut GameScenario, player: PlayerId, name: &str, oracle: &str) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(player, name, true, oracle)
+        .id()
+}
+
+fn mana(scenario: &mut GameScenario, player: PlayerId, color: ManaType, amount: usize) {
+    let unit = ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(player, vec![unit; amount]);
+}
+
+fn power(runner: &mut GameRunner, creature: ObjectId) -> Option<i32> {
+    evaluate_layers(runner.state_mut());
+    runner.state().objects[&creature].power(Reader::Outside)
+}
+
+/// Casts Beast Within on a land of each of P1 and P2, and returns how many
+/// Beasts P0, P1 and P2 then control.
+fn beasts_after_beast_within(
+    runner: &mut GameRunner,
+    spells: [ObjectId; 2],
+    lands: [ObjectId; 2],
+) -> [usize; 3] {
+    for (spell, land) in spells.into_iter().zip(lands) {
+        runner.cast(spell).target_object(land).resolve();
+        assert_eq!(runner.state().objects[&land].zone, Zone::Graveyard);
+    }
+    let state = runner.state();
+    [P0, P1, P2].map(|player| {
+        state
+            .battlefield
+            .iter()
+            .map(|id| &state.objects[id])
+            .filter(|object| object.name == "Beast" && object.controller == player)
+            .count()
+    })
+}
+
+/// Whether P0 may activate Sinew Dancer's corrupted ability.
+fn corrupted_ability_is_legal(runner: &GameRunner, dancer: ObjectId) -> bool {
+    ai_support::legal_actions(runner.state())
+        .iter()
+        .any(|action| {
+            matches!(action, GameAction::ActivateAbility { source_id, ability_index: 1, .. } if *source_id == dancer)
+        })
+}
+
+#[test]
+fn silence_stops_only_the_other_team() {
+    let mut scenario = two_headed_giant();
+    let silence = instant(
+        &mut scenario,
+        P0,
+        "Silence",
+        "Your opponents can't cast spells this turn.",
+    );
+    let spells = [P1, P2].map(|player| (player, instant(&mut scenario, player, "Opt", OPT)));
+    let mut runner = scenario.build();
+    let castable = |runner: &GameRunner| {
+        spells.map(|(player, spell)| can_cast_object_now(runner.state(), player, spell))
+    };
+    assert_eq!(castable(&runner), [true, true]);
+
+    runner.cast(silence).resolve();
+
+    let marked: Vec<PlayerId> = derive_views(runner.state(), None)
+        .player_status
+        .into_iter()
+        .filter(|row| row.kind == PlayerConditionKind::CantCastSpells)
+        .map(|row| row.player)
+        .collect();
+    assert_eq!((castable(&runner), marked), ([true, false], vec![P2, P3]));
+}
+
+#[test]
+fn shamans_trance_stops_a_teammate_too() {
+    let mut scenario = two_headed_giant();
+    let trance = instant(&mut scenario, P0, "Shaman's Trance", "Other players can't play lands or cast spells from their graveyards this turn. You may play lands and cast spells from other players' graveyards this turn as though those cards were in your graveyard.");
+    let flashback = [P0, P1, P2].map(|player| {
+        mana(&mut scenario, player, ManaType::Blue, 3);
+        let spell = scenario
+            .add_spell_to_graveyard(player, "Think Twice", true)
+            .from_oracle_text_with_keywords(&["Flashback"], "Draw a card.\nFlashback {2}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)")
+            .id();
+        (player, spell)
+    });
+    let mut runner = scenario.build();
+    let castable = |runner: &GameRunner| {
+        flashback.map(|(player, spell)| can_cast_object_now(runner.state(), player, spell))
+    };
+    assert_eq!(castable(&runner), [true, true, true]);
+
+    runner.cast(trance).resolve();
+
+    assert_eq!(castable(&runner), [true, false, false]);
+}
+
+#[test]
+fn malignus_ignores_its_controllers_team() {
+    let mut scenario = two_headed_giant();
+    scenario.with_life(P0, 25).with_life(P1, 25);
+    scenario.with_life(P2, 5).with_life(P3, 5);
+    let malignus = scenario
+        .add_creature_from_oracle(P0, "Malignus", 0, 0, "Malignus's power and toughness are each equal to half the highest life total among your opponents, rounded up.\nDamage that would be dealt by this creature can't be prevented.")
+        .id();
+    let mut runner = scenario.build();
+    assert_eq!(power(&mut runner, malignus), Some(5));
+}
+
+#[test]
+fn adamaro_ignores_a_teammates_hand() {
+    let mut scenario = two_headed_giant();
+    scenario
+        .with_cards_in_hand(P1, &["Forest"; 6])
+        .with_cards_in_hand(P2, &["Forest"; 3])
+        .with_cards_in_hand(P3, &["Forest"; 1]);
+    let adamaro = scenario
+        .add_creature_from_oracle(P0, "Adamaro, First to Desire", 0, 0, "Adamaro's power and toughness are each equal to the number of cards in the hand of the opponent with the most cards in hand.")
+        .id();
+    let mut runner = scenario.build();
+    assert_eq!(power(&mut runner, adamaro), Some(3));
+}
+
+#[test]
+fn gnoll_war_band_counts_only_damaged_opponents() {
+    let mut scenario = two_headed_giant();
+    let shocks = [(); 2].map(|()| instant(&mut scenario, P0, "Shock", SHOCK));
+    let gnolls = scenario
+        .add_creature_to_hand(P0, "Gnoll War Band", 5, 5)
+        .from_oracle_text_with_keywords(&["Menace", "Myriad"], "This spell costs {1} less to cast for each opponent who was dealt damage this turn.\nMenace\nMyriad (Whenever this creature attacks, for each opponent other than defending player, you may create a token copy that's tapped and attacking that player or a planeswalker they control. Exile the tokens at end of combat.)")
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 5,
+        })
+        .id();
+    let mut runner = scenario.build();
+    for (shock, target, generic) in [(shocks[0], P1, 5), (shocks[1], P2, 4)] {
+        runner.cast(shock).target_player(target).resolve();
+        assert_eq!(
+            display_spell_cost(runner.state(), P0, gnolls),
+            Some(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic,
+            }),
+            "after damage to {target:?}"
+        );
+    }
+}
+
+#[test]
+fn atarkas_command_leaves_its_controllers_team_able_to_gain_life() {
+    let mut scenario = two_headed_giant();
+    let command = instant(&mut scenario, P0, "Atarka's Command", "Choose two —\n• Your opponents can't gain life this turn.\n• Atarka's Command deals 3 damage to each opponent.\n• You may put a land card from your hand onto the battlefield.\n• Creatures you control get +1/+1 and gain reach until end of turn.");
+    let reunions = [(); 3].map(|()| {
+        instant(
+            &mut scenario,
+            P0,
+            "Heroes' Reunion",
+            "Target player gains 7 life.",
+        )
+    });
+    let mut runner = scenario.build();
+    let gain = |runner: &mut GameRunner, spell: ObjectId, player: PlayerId| {
+        let before = team_life_total(runner.state(), player);
+        runner.cast(spell).target_player(player).resolve();
+        team_life_total(runner.state(), player) - before
+    };
+    assert_eq!(gain(&mut runner, reunions[0], P2), 7);
+
+    runner.cast(command).modes(&[0, 3]).resolve();
+
+    assert_eq!(gain(&mut runner, reunions[1], P0), 7);
+    assert_eq!(gain(&mut runner, reunions[2], P2), 0);
+}
+
+#[test]
+fn fact_or_fiction_offers_only_the_other_team() {
+    let mut scenario = two_headed_giant();
+    scenario.with_library_top(P0, &["Forest"; 5]);
+    let spell = instant(&mut scenario, P0, "Fact or Fiction", "Reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.");
+    let mut runner = scenario.build();
+    let outcome = runner.cast(spell).resolve();
+    match outcome.final_waiting_for() {
+        WaitingFor::SeparatePilesChooseOpponent { candidates, .. } => {
+            assert_eq!(candidates, &vec![P2, P3])
+        }
+        other => panic!("expected the opponent choice, got {other:?}"),
+    }
+}
+
+#[test]
+fn boneyard_parley_offers_only_the_other_team() {
+    let mut scenario = two_headed_giant();
+    let creatures = [P0, P2].map(|player| {
+        scenario
+            .add_creature_to_graveyard(player, "Grizzly Bears", 2, 2)
+            .id()
+    });
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Boneyard Parley", false, "Exile up to five target creature cards from graveyards. An opponent separates those cards into two piles. Put all cards from the pile of your choice onto the battlefield under your control and the rest into their owners' graveyards.")
+        .id();
+    let mut runner = scenario.build();
+    let outcome = runner.cast(spell).target_objects(&creatures).resolve();
+    match outcome.final_waiting_for() {
+        WaitingFor::SeparatePilesChooseOpponent { candidates, .. } => {
+            assert_eq!(candidates, &vec![P2, P3])
+        }
+        other => panic!("expected the opponent choice, got {other:?}"),
+    }
+}
+
+#[test]
+fn lash_out_clashes_only_with_the_other_team() {
+    let mut scenario = two_headed_giant();
+    for player in [P0, P1, P2, P3] {
+        scenario.add_card_to_library_top(player, "Forest");
+    }
+    let target = scenario.add_vanilla(P2, 5, 5);
+    let spell = instant(&mut scenario, P0, "Lash Out", "Lash Out deals 3 damage to target creature. Clash with an opponent. If you win, Lash Out deals 3 damage to that creature's controller. (Each clashing player reveals the top card of their library, then puts that card on their choice of the top or bottom. A player wins if their card had a greater mana value.)");
+    let mut runner = scenario.build();
+    let outcome = runner.cast(spell).target_object(target).resolve();
+    match outcome.final_waiting_for() {
+        WaitingFor::ClashChooseOpponent { candidates, .. } => {
+            assert_eq!(candidates, &vec![P2, P3])
+        }
+        other => panic!("expected the clash choice, got {other:?}"),
+    }
+}
+
+#[test]
+fn master_of_ceremonies_asks_only_the_other_team() {
+    let mut scenario = two_headed_giant();
+    scenario.at_phase(Phase::Untap);
+    scenario.add_creature_from_oracle(P0, "Master of Ceremonies", 3, 4, "At the beginning of your upkeep, each opponent chooses money, friends, or secrets. For each player who chose money, you and that player each create a Treasure token. For each player who chose friends, you and that player each create a 1/1 green and white Citizen creature token. For each player who chose secrets, you and that player each draw a card.");
+    let mut runner = scenario.build();
+    runner.advance_to_upkeep();
+    runner.advance_until_stack_empty();
+    let mut asked = Vec::new();
+    while let WaitingFor::VoteChoice { player, .. } = runner.state().waiting_for {
+        asked.push(player);
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "money".to_string(),
+            })
+            .expect("the choice is accepted");
+    }
+    assert_eq!(asked, vec![P2, P3]);
+}
+
+#[test]
+fn desecration_demon_offers_only_the_other_team() {
+    let mut scenario = two_headed_giant();
+    scenario.add_creature_from_oracle(P0, "Desecration Demon", 6, 6, "Flying\nAt the beginning of each combat, any opponent may sacrifice a creature of their choice. If a player does, tap this creature and put a +1/+1 counter on it.");
+    for player in [P1, P2, P3] {
+        scenario.add_vanilla(player, 2, 2);
+    }
+    let mut runner = scenario.build();
+    runner.advance_to_phase(Phase::BeginCombat);
+    runner.advance_until_stack_empty();
+    let mut asked = Vec::new();
+    while let WaitingFor::OpponentMayChoice { player, .. } = runner.state().waiting_for {
+        asked.push(player);
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .expect("the offer may be declined");
+    }
+    assert_eq!(asked, vec![P2, P3]);
+}
+
+#[test]
+fn luxury_suite_enters_tapped_for_a_hero_but_not_for_the_archenemy() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::archenemy(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let suites = [P0, P1].map(|player| {
+        let suite = scenario
+            .add_land_to_hand(player, "Luxury Suite")
+            .from_oracle_text(LUXURY_SUITE)
+            .id();
+        (player, suite)
+    });
+    let mut runner = scenario.build();
+    let enters_tapped = suites.map(|(player, suite)| {
+        let state = runner.state_mut();
+        state.active_player = player;
+        state.priority_player = player;
+        state.waiting_for = WaitingFor::Priority { player };
+        let card_id = state.objects[&suite].card_id;
+        runner
+            .act(GameAction::PlayLand {
+                object_id: suite,
+                card_id,
+            })
+            .expect("the land is played");
+        runner.state().objects[&suite].tapped
+    });
+    assert_eq!(enters_tapped, [false, true]);
+}
+
+#[test]
+fn fiendish_duo_doubles_only_damage_to_the_other_team() {
+    let mut scenario = two_headed_giant();
+    scenario
+        .add_creature(P0, "Fiendish Duo", 5, 5)
+        .from_oracle_text_with_keywords(&["First strike"], "First strike (This creature deals combat damage before creatures without first strike.)\nIf a source would deal damage to an opponent, it deals double that damage to that player instead.");
+    let shocks = [P1, P2].map(|target| (instant(&mut scenario, P0, "Shock", SHOCK), target));
+    let mut runner = scenario.build();
+    let lost = shocks.map(|(shock, target)| {
+        let before = team_life_total(runner.state(), target);
+        runner.cast(shock).target_player(target).resolve();
+        before - team_life_total(runner.state(), target)
+    });
+    assert_eq!(lost, [2, 4]);
+}
+
+#[test]
+fn bruvac_doubles_only_the_other_teams_mill() {
+    let mut scenario = two_headed_giant();
+    scenario.add_creature_from_oracle(P0, "Bruvac the Grandiloquent", 1, 4, "If an opponent would mill one or more cards, they mill twice that many cards instead. (To mill a card, a player puts the top card of their library into their graveyard.)");
+    let scours = [P1, P2].map(|target| {
+        scenario.with_library_top(target, &["Forest"; 12]);
+        let scour = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Tome Scour",
+                false,
+                "Target player mills five cards.",
+            )
+            .id();
+        (scour, target)
+    });
+    let mut runner = scenario.build();
+    let milled = scours.map(|(scour, target)| {
+        let outcome = runner.cast(scour).target_player(target).resolve();
+        outcome.zone_count(target, Zone::Graveyard)
+    });
+    assert_eq!(milled, [5, 10]);
+}
+
+#[test]
+fn crafty_cutpurse_takes_only_the_other_teams_tokens() {
+    let mut scenario = two_headed_giant();
+    let cutpurse = scenario
+        .add_creature_to_hand(P0, "Crafty Cutpurse", 2, 2)
+        .from_oracle_text_with_keywords(&["Flash"], "Flash\nWhen this creature enters, each token that would be created under an opponent's control this turn is created under your control instead.")
+        .id();
+    let spells = [(); 2].map(|()| instant(&mut scenario, P0, "Beast Within", BEAST_WITHIN));
+    let lands = [P1, P2].map(|player| scenario.add_land(player, "Forest").id());
+    let mut runner = scenario.build();
+    runner.cast(cutpurse).resolve();
+    assert_eq!(
+        beasts_after_beast_within(&mut runner, spells, lands),
+        [1, 1, 0]
+    );
+}
+
+#[test]
+fn halving_season_halves_only_the_other_teams_tokens() {
+    let mut scenario = two_headed_giant();
+    scenario.add_enchantment_from_oracle(P0, "Halving Season", "If an opponent would create one or more tokens, they create half that many of each of those kinds of tokens instead, rounded down.\nIf an opponent would put one or more counters on a permanent or player, they put half that many of each of those kinds of counters on that permanent or player instead, rounded down.");
+    let spells = [(); 2].map(|()| instant(&mut scenario, P0, "Beast Within", BEAST_WITHIN));
+    let lands = [P1, P2].map(|player| scenario.add_land(player, "Forest").id());
+    let mut runner = scenario.build();
+    assert_eq!(
+        beasts_after_beast_within(&mut runner, spells, lands),
+        [0, 1, 0]
+    );
+}
+
+#[test]
+fn sinew_dancer_reads_the_other_teams_poison() {
+    let mut scenario = two_headed_giant();
+    mana(&mut scenario, P0, ManaType::White, 1);
+    let dancer = scenario
+        .add_creature_from_oracle(P0, "Sinew Dancer", 1, 1, SINEW_DANCER)
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().players[1].poison_counters = 3;
+    assert!(!corrupted_ability_is_legal(&runner, dancer));
+
+    // CR 810.10a: a player's poison is read as the team's total.
+    runner.state_mut().players[2].poison_counters = 2;
+    runner.state_mut().players[3].poison_counters = 1;
+    assert!(corrupted_ability_is_legal(&runner, dancer));
+}
+
+#[test]
+fn sinew_dancer_ignores_a_poisoned_opponent_who_left_the_game() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    mana(&mut scenario, P0, ManaType::White, 1);
+    let dancer = scenario
+        .add_creature_from_oracle(P0, "Sinew Dancer", 1, 1, SINEW_DANCER)
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().players[1].poison_counters = 3;
+    assert!(corrupted_ability_is_legal(&runner, dancer));
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time");
+
+    // CR 800.4a: a player who left the game is no longer an opponent.
+    assert!(!corrupted_ability_is_legal(&runner, dancer));
+}
+
+#[test]
+fn aura_of_silence_taxes_only_the_other_team() {
+    let mut scenario = two_headed_giant();
+    scenario.add_enchantment_from_oracle(P0, "Aura of Silence", "Artifact and enchantment spells your opponents cast cost {2} more to cast.\nSacrifice this enchantment: Destroy target artifact or enchantment.");
+    let rings = [P1, P2].map(|player| {
+        let ring = scenario
+            .add_artifact_to_hand_from_oracle(player, "Sol Ring", "{T}: Add {C}{C}.")
+            .with_mana_cost(ManaCost::generic(1))
+            .id();
+        (player, ring)
+    });
+    let runner = scenario.build();
+    assert_eq!(
+        rings.map(|(player, ring)| display_spell_cost(runner.state(), player, ring)),
+        [Some(ManaCost::generic(1)), Some(ManaCost::generic(3))]
+    );
+}
+
+#[test]
+fn telepathy_reveals_only_the_other_teams_hands() {
+    let mut scenario = two_headed_giant();
+    scenario.add_enchantment_from_oracle(
+        P0,
+        "Telepathy",
+        "Your opponents play with their hands revealed.",
+    );
+    let teammate_card = scenario.add_card_to_hand(P1, "Shivan Dragon");
+    let opponent_card = scenario.add_card_to_hand(P2, "Serra Angel");
+    let mut runner = scenario.build();
+    // Continuous reveals are published at the end of an action.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("passing priority is legal");
+    let seen = |viewer, card| {
+        filter_state_for_viewer(runner.state(), viewer).objects[&card]
+            .name
+            .clone()
+    };
+    assert_eq!(seen(P2, teammate_card), HIDDEN_CARD_NAME);
+    assert_eq!(seen(P0, opponent_card), "Serra Angel");
+}
+
+#[test]
+fn abyssal_persecutor_does_not_save_its_controllers_team() {
+    let mut scenario = two_headed_giant();
+    for player in [P0, P1, P2, P3] {
+        scenario.with_life(player, 1);
+    }
+    scenario
+        .add_creature(P0, "Abyssal Persecutor", 6, 6)
+        .from_oracle_text_with_keywords(
+            &["Flying", "Trample"],
+            "Flying, trample\nYou can't win the game and your opponents can't lose the game.",
+        );
+    let shocks = [(); 2].map(|()| instant(&mut scenario, P0, "Shock", SHOCK));
+    let mut runner = scenario.build();
+    let lost = |runner: &GameRunner| {
+        [P0, P1, P2, P3].map(|p| runner.state().players[p.0 as usize].is_eliminated)
+    };
+
+    runner.cast(shocks[0]).target_player(P2).resolve();
+    assert_eq!(team_life_total(runner.state(), P2), 0);
+    assert_eq!(lost(&runner), [false; 4]);
+
+    // CR 810.8a: the team at 0 life loses together.
+    runner.cast(shocks[1]).target_player(P0).resolve();
+    assert_eq!(team_life_total(runner.state(), P0), 0);
+    assert_eq!(lost(&runner), [true, true, false, false]);
+}
+
+#[test]
+fn joyful_stormsculptor_spares_a_battle_a_teammate_protects() {
+    let mut scenario = two_headed_giant();
+    scenario.add_creature_from_oracle(P0, "Joyful Stormsculptor", 2, 3, "When this creature enters, create two 1/1 blue and red Elemental creature tokens.\nWhenever you cast a spell that has convoke, this creature deals 1 damage to each opponent and each battle they protect.");
+    let spirits = scenario
+        .add_spell_to_hand(P0, "Triplicate Spirits", false)
+        .from_oracle_text_with_keywords(&["Convoke"], "Convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature's color.)\nCreate three 1/1 white Spirit creature tokens with flying.")
+        .id();
+    let sieges = [(P2, P1), (P0, P2)].map(|(controller, protector)| {
+        let siege = scenario
+            .add_creature(controller, "Invasion of Ergamon", 0, 0)
+            .id();
+        (siege, protector)
+    });
+    let mut runner = scenario.build();
+    for (siege, protector) in sieges {
+        let object = runner.state_mut().objects.get_mut(&siege).unwrap();
+        object.card_types.core_types = vec![CoreType::Battle];
+        object.card_types.subtypes = vec!["Siege".to_string()];
+        object.base_card_types = object.card_types.clone();
+        object.set_power(None);
+        object.set_toughness(None);
+        object.set_copiable_base_power(None);
+        object.set_copiable_base_toughness(None);
+        object.set_defense(Some(5));
+        object.base_defense = Some(5);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 5);
+        object
+            .chosen_attributes
+            .push(ChosenAttribute::Player(protector));
+    }
+
+    let outcome = runner.cast(spirits).resolve();
+
+    assert_eq!(
+        sieges.map(|(siege, _)| outcome.counters(siege, CounterType::Defense)),
+        [5, 4]
+    );
+}
+
+#[test]
+fn cliffside_rescuer_protects_only_from_the_other_team() {
+    let mut scenario = two_headed_giant();
+    let rescuer = scenario
+        .add_creature(P0, "Cliffside Rescuer", 2, 2)
+        .from_oracle_text_with_keywords(&["Vigilance"], "Vigilance\n{T}, Sacrifice this creature: Target permanent you control gains protection from each of your opponents until end of turn. (It can't be blocked, targeted, dealt damage, enchanted, or equipped by anything controlled by those players.)")
+        .id();
+    let protected = scenario.add_vanilla(P0, 2, 2);
+    let murders = [P1, P2].map(|player| {
+        let murder = instant(&mut scenario, player, "Murder", MURDER);
+        (player, murder)
+    });
+    let mut runner = scenario.build();
+    let castable = |runner: &GameRunner| {
+        murders.map(|(player, murder)| can_cast_object_now(runner.state(), player, murder))
+    };
+    assert_eq!(castable(&runner), [true, true]);
+
+    // The protected creature is then the only creature on the battlefield.
+    runner
+        .activate(rescuer, 0)
+        .target_object(protected)
+        .resolve();
+
+    assert_eq!(runner.state().objects[&rescuer].zone, Zone::Graveyard);
+    assert_eq!(castable(&runner), [true, false]);
+}

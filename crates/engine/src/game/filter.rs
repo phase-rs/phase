@@ -13544,6 +13544,7 @@ fn damage_recipient_matches(
 /// `QuantityContext` iteration scope. `ScopedPlayer`/`SourceChosenPlayer` fall
 /// back to the controller, matching the quantity path's out-of-iteration default.
 fn filter_count_scope_actor_matches(
+    state: &GameState,
     scope: &CountScope,
     controller: PlayerId,
     actor: PlayerId,
@@ -13554,7 +13555,8 @@ fn filter_count_scope_actor_matches(
         | CountScope::ScopedPlayer
         | CountScope::SourceChosenPlayer => actor == controller,
         CountScope::All => true,
-        CountScope::Opponents => actor != controller,
+        // CR 102.3: a teammate is not an opponent.
+        CountScope::Opponents => super::players::is_opponent(state, controller, actor),
     }
 }
 
@@ -13820,7 +13822,9 @@ fn matches_filter_prop(
                 return false;
             };
             match controller {
-                ControllerRef::Opponent => source.controller.is_some_and(|sc| sc != protector),
+                ControllerRef::Opponent => source
+                    .controller
+                    .is_some_and(|sc| super::players::is_opponent(state, sc, protector)),
                 ControllerRef::You => source.controller == Some(protector),
                 _ => false,
             }
@@ -14671,7 +14675,7 @@ fn matches_filter_prop(
                             .incarnation
                             .is_none_or(|stamp| stamp == current_incarnation)
                         && counters.matches(&record.counter_type)
-                        && filter_count_scope_actor_matches(actor, controller, record.actor)
+                        && filter_count_scope_actor_matches(state, actor, controller, record.actor)
                 })
                 .fold(0, |sum: u32, entry| {
                     sum.saturating_add(entry.counters_placed())
@@ -17113,6 +17117,24 @@ mod tests {
     use crate::types::statics::StaticMode;
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
+
+    /// CR 102.3: a teammate who put counters on an object is not an opponent. No
+    /// printed card filters on counters an opponent put; the nearest is Kid Loki
+    /// ("each creature you control that you've put one or more +1/+1 counters on").
+    #[test]
+    fn count_scope_opponents_skips_a_teammate_actor() {
+        let state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        let admitted = [0, 1, 2, 3].map(|actor| {
+            filter_count_scope_actor_matches(
+                &state,
+                &CountScope::Opponents,
+                PlayerId(0),
+                PlayerId(actor),
+            )
+        });
+
+        assert_eq!(admitted, [false, false, true, true]);
+    }
 
     /// PR-C F5 ΓÇö VISITOR. A `TrackedSet` member filter participates in
     /// input discovery exactly like the `Objects`/`TurnJournal` peers: a

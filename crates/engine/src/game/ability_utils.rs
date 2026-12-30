@@ -9168,7 +9168,10 @@ pub(crate) fn collect_player_targets(
             .iter()
             .filter(|p| match controller {
                 Some(ControllerRef::You) => p.id == ability.controller,
-                Some(ControllerRef::Opponent) => p.id != ability.controller,
+                // CR 102.3: a teammate is not an opponent.
+                Some(ControllerRef::Opponent) => {
+                    super::players::is_opponent(state, ability.controller, p.id)
+                }
                 Some(ControllerRef::ScopedPlayer) => {
                     p.id == ability.scoped_player.unwrap_or(ability.controller)
                 }

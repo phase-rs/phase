@@ -25617,7 +25617,10 @@ fn check_trigger_constraint_with_ref(
                 Some(GameEvent::LifeChanged { player_id, .. }) => *player_id,
                 _ => return false,
             };
-            if opponent_id == controller || !super::players::is_turn_player(state, opponent_id) {
+            // CR 102.3: a teammate is not an opponent.
+            if !super::players::is_opponent(state, controller, opponent_id)
+                || !super::players::is_turn_player(state, opponent_id)
+            {
                 return false;
             }
             let Some(key) = ledger_ref else {
@@ -25758,7 +25761,7 @@ fn matched_trigger_constraint_allows_admission(
             let GameEvent::LifeChanged { player_id, .. } = event else {
                 return false;
             };
-            *player_id != matched.pending.controller
+            super::players::is_opponent(state, matched.pending.controller, *player_id)
                 && super::players::is_turn_player(state, *player_id)
                 && matched.ledger_ref.as_ref().is_none_or(|key| {
                     !state
@@ -27451,10 +27454,9 @@ fn evaluate_trigger_condition_with_source(
             .any(|entry| entry.record.actor == controller),
         // CR 603.4: "if an opponent lost life during their last turn" — check the opponent's
         // snapshotted life_lost_last_turn. True if any opponent lost life during the previous turn.
-        TriggerCondition::LostLifeLastTurn => state
-            .players
-            .iter()
-            .any(|p| p.id != controller && p.life_lost_last_turn > 0),
+        TriggerCondition::LostLifeLastTurn => state.players.iter().any(|p| {
+            super::players::is_opponent(state, controller, p.id) && p.life_lost_last_turn > 0
+        }),
         // CR 509.1a + CR 603.4: "if defending player controls no [type]" — check if the
         // defending player in combat controls no permanents matching the filter.
         // Census shares `filter::player_controls_matching` with the static-condition
@@ -28818,7 +28820,10 @@ fn record_trigger_fired_with_ref(
             else {
                 return;
             };
-            if opponent_id == controller || !super::players::is_turn_player(state, opponent_id) {
+            // CR 102.3: a teammate is not an opponent.
+            if !super::players::is_opponent(state, controller, opponent_id)
+                || !super::players::is_turn_player(state, opponent_id)
+            {
                 return;
             }
             crate::game::ledger::record_trigger_fired(
@@ -43565,13 +43570,15 @@ pub mod tests {
         );
     }
 
-    #[test]
-    fn transactional_per_opponent_admission_rechecks_already_matched_candidates() {
-        let mut state = setup();
+    /// A `OncePerOpponentPerTurn` trigger of P0 matched to `loser` losing life on
+    /// their own turn.
+    fn matched_life_loss_on_own_turn(
+        state: &mut GameState,
+        loser: PlayerId,
+    ) -> (ObjectId, MatchedTrigger, GameEvent) {
         let controller = PlayerId(0);
-        let opponent = PlayerId(1);
-        state.active_player = opponent;
-        let source = make_creature(&mut state, controller, "Opponent ledger watcher", 1, 1);
+        state.active_player = loser;
+        let source = make_creature(state, controller, "Opponent ledger watcher", 1, 1);
         let mut trigger = TriggerDefinition::new(TriggerMode::LifeLost);
         trigger.constraint = Some(TriggerConstraint::OncePerOpponentPerTurn);
         {
@@ -43580,7 +43587,7 @@ pub mod tests {
             source_object.materialize_base_trigger_definitions();
         }
         let source_context =
-            trigger_source_context_for_latch(&state, state.objects.get(&source).unwrap());
+            trigger_source_context_for_latch(state, state.objects.get(&source).unwrap());
         let definition_ref = state.objects[&source].trigger_definition_ref(
             state.objects[&source]
                 .trigger_definitions
@@ -43590,7 +43597,7 @@ pub mod tests {
         );
         let event = GameEvent::LifeChanged {
             position: Default::default(),
-            player_id: opponent,
+            player_id: loser,
             amount: -1,
             new_total: crate::types::events::LifeTotalReading::default(),
             damage_source: Default::default(),
@@ -43633,6 +43640,26 @@ pub mod tests {
             batched: false,
             constraint: Some(TriggerConstraint::OncePerOpponentPerTurn),
         };
+        (source, matched, event)
+    }
+
+    /// CR 102.3: a teammate losing life on their own turn is not admitted. Valgavoth,
+    /// Harrower of Souls prints this limit.
+    #[test]
+    fn per_opponent_admission_skips_a_teammate() {
+        let admitted = [PlayerId(1), PlayerId(2)].map(|loser| {
+            let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+            let (_, matched, event) = matched_life_loss_on_own_turn(&mut state, loser);
+            matched_trigger_constraint_allows_admission(&state, &matched, &event)
+        });
+
+        assert_eq!(admitted, [false, true]);
+    }
+
+    #[test]
+    fn transactional_per_opponent_admission_rechecks_already_matched_candidates() {
+        let mut state = setup();
+        let (source, matched, event) = matched_life_loss_on_own_turn(&mut state, PlayerId(1));
         let before = state.clone();
         let mut session = TriggerCollectionSession::transactional(
             TriggerCollectionOverlay::default(),
@@ -53253,6 +53280,60 @@ pub mod tests {
             controller,
             &controller_life_loss,
         ));
+    }
+
+    /// CR 102.3: a teammate's own turn never satisfies "each opponent's turn", and
+    /// spends no ledger entry. Valgavoth, Harrower of Souls prints this limit.
+    #[test]
+    fn once_per_opponent_per_turn_skips_a_teammate() {
+        let observed = |loser: PlayerId| {
+            let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+            let controller = PlayerId(0);
+            let source = make_creature(&mut state, controller, "Valgavoth", 4, 4);
+            let mut trigger = make_trigger(TriggerMode::LifeLost);
+            trigger.constraint = Some(TriggerConstraint::OncePerOpponentPerTurn);
+            let life_loss = GameEvent::LifeChanged {
+                position: Default::default(),
+                player_id: loser,
+                amount: -3,
+                new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
+            };
+            state.active_player = loser;
+
+            let fires =
+                check_trigger_constraint(&state, &trigger, source, 0, controller, &life_loss);
+            record_trigger_fired(
+                &mut state,
+                trigger.constraint.as_ref(),
+                source,
+                0,
+                &life_loss,
+            );
+            (fires, state.triggers_fired_this_turn_per_opponent.len())
+        };
+
+        assert_eq!(observed(PlayerId(1)), (false, 0));
+        assert_eq!(observed(PlayerId(2)), (true, 1));
+    }
+
+    /// CR 102.3: a teammate's life loss is not an opponent's. Feast on the Fallen
+    /// ("if an opponent lost life last turn") is the nearest printed card.
+    #[test]
+    fn lost_life_last_turn_ignores_a_teammate() {
+        let holds = [0, 1, 2].map(|loser| {
+            let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+            state.players[loser].life_lost_last_turn = 2;
+            check_trigger_condition(
+                &state,
+                &TriggerCondition::LostLifeLastTurn,
+                PlayerId(0),
+                None,
+                None,
+            )
+        });
+
+        assert_eq!(holds, [false, false, true]);
     }
 
     #[test]

@@ -1280,6 +1280,82 @@ fn each_other_player_scopes_to_all_except_controller() {
     );
 }
 
+/// CR 102.3: Shaman's Trance stops "other players", teammates included. The
+/// subject is the node's player scope and the restriction names the scoped player,
+/// so the caster is left out; the second sentence is not repeated per player.
+#[test]
+fn shamans_trance_restricts_each_other_player() {
+    let parsed = parse_oracle_text(
+        "Other players can't play lands or cast spells from their graveyards this turn. You may play lands and cast spells from other players' graveyards this turn as though those cards were in your graveyard.",
+        "Shaman's Trance",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let nodes = chain_nodes(&parsed.abilities[0]);
+
+    assert_eq!(
+        nodes[0].player_scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
+    assert!(
+        matches!(
+            &*nodes[0].effect,
+            Effect::AddRestriction {
+                restriction: GameRestriction::ProhibitActivity {
+                    affected_players: RestrictionPlayerScope::ScopedPlayer,
+                    activity: ProhibitedActivity::ProhibitPlayFromZone {
+                        zone: Zone::Graveyard
+                    },
+                    ..
+                }
+            }
+        ),
+        "{:#?}",
+        nodes[0]
+    );
+    assert!(nodes.len() > 1, "the second sentence: {nodes:#?}");
+    assert!(
+        nodes[1..].iter().all(|node| node.player_scope.is_none()),
+        "{nodes:#?}"
+    );
+}
+
+/// A clause that names no player restricts the player its scope names, and with no
+/// scope read either, no one. No printed card has the unscoped shape; the nearest is
+/// Memory Vessel ("they can't play cards from their hand"), which names its subject.
+#[test]
+fn subjectless_cant_play_from_zone_needs_a_player_scope() {
+    let parse = |clause_player_scope| {
+        parse_effect_clause(
+            "can't play cards from their hands",
+            &mut ParseContext {
+                clause_player_scope,
+                ..Default::default()
+            },
+        )
+        .effect
+    };
+
+    assert!(matches!(
+        parse(Some(PlayerFilter::All)),
+        Effect::AddRestriction {
+            restriction: GameRestriction::ProhibitActivity {
+                affected_players: RestrictionPlayerScope::ScopedPlayer,
+                ..
+            }
+        }
+    ));
+    let unscoped = parse(None);
+    assert!(
+        !matches!(unscoped, Effect::AddRestriction { .. }),
+        "{unscoped:?}"
+    );
+}
+
 #[test]
 fn grip_of_phyresis_exact_oracle_lowers_gain_control_token_attach_chain() {
     assert_grip_of_phyresis_chain(

@@ -6381,7 +6381,8 @@ fn restriction_affected_players(
                     .players
                     .iter()
                     .map(|p| p.id)
-                    .filter(|&pid| pid != controller)
+                    // CR 102.3: a teammate is not an opponent.
+                    .filter(|&pid| crate::game::players::is_opponent(state, controller, pid))
                     .collect(),
                 None => Vec::new(),
             }
@@ -11543,8 +11544,8 @@ mod tests {
         );
     }
 
-    /// CR 101.2: `OpponentsOfSourceController` resolves to every player except
-    /// the source's controller.
+    /// CR 101.2 + CR 102.3: `OpponentsOfSourceController` resolves to the
+    /// opponents of the source's controller, who are all the other players here.
     #[test]
     fn derive_views_resolves_opponents_of_source_controller() {
         let mut state = GameState::new(FormatConfig::commander(), 3, 42);

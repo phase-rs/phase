@@ -17,12 +17,6 @@ pub(crate) fn players_for_filter(
     let source_id = ability.source_id;
     match filter {
         PlayerFilter::Controller => vec![controller],
-        PlayerFilter::Opponent => state
-            .players
-            .iter()
-            .filter(|player| !player.is_eliminated && player.id != controller)
-            .map(|player| player.id)
-            .collect(),
         PlayerFilter::DefendingPlayer => {
             crate::game::targeting::resolve_event_context_target_for_event_or_state(
                 state,
@@ -39,20 +33,6 @@ pub(crate) fn players_for_filter(
             .into_iter()
             .collect()
         }
-        PlayerFilter::OpponentLostLife => state
-            .players
-            .iter()
-            .filter(|player| !player.is_eliminated)
-            .filter(|player| player.id != controller && player.life_lost_this_turn > 0)
-            .map(|player| player.id)
-            .collect(),
-        PlayerFilter::OpponentGainedLife => state
-            .players
-            .iter()
-            .filter(|player| !player.is_eliminated)
-            .filter(|player| player.id != controller && player.life_gained_this_turn > 0)
-            .map(|player| player.id)
-            .collect(),
         // CR 104.5 / CR 800.4: Players who lost have left the game; this
         // filter is quantity-only and has no live speed-effect recipient.
         PlayerFilter::HasLostTheGame => Vec::new(),
@@ -73,22 +53,14 @@ pub(crate) fn players_for_filter(
             })
             .map(|player| player.id)
             .collect(),
-        // CR 508.6: each opponent the subject attacked within scope.
-        PlayerFilter::OpponentAttacked { subject, scope } => state
-            .players
-            .iter()
-            .filter(|player| !player.is_eliminated)
-            .filter(|player| {
-                player.id != controller
-                    && state.opponent_attacked(*subject, *scope, controller, source_id, player.id)
-            })
-            .map(|player| player.id)
-            .collect(),
-        // CR 508.6 + CR 102.2 + CR 102.3: each opponent of the controller who is
-        // attacking the enchanted player (the Commander 2017 "each opponent
-        // attacking that player does the same" curse rider). Delegates to the
-        // single scope authority (live, kind-preserving, team-aware).
-        PlayerFilter::OpponentAttackingEnchantedPlayer => state
+        // CR 102.2 / CR 102.3: scopes the single scope authority
+        // (`matches_player_scope`) answers in full, team relation included.
+        PlayerFilter::Opponent
+        | PlayerFilter::OpponentLostLife
+        | PlayerFilter::OpponentGainedLife
+        | PlayerFilter::OpponentAttacked { .. }
+        | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::TriggeringSourceController => state
             .players
             .iter()
             .filter(|player| !player.is_eliminated)
@@ -185,19 +157,6 @@ pub(crate) fn players_for_filter(
             state.current_trigger_event.as_ref(),
             &state.current_trigger_events,
         ),
-        // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's controller.
-        // Delegates to the single scope authority (`matches_player_scope`).
-        PlayerFilter::TriggeringSourceController => state
-            .players
-            .iter()
-            .filter(|player| !player.is_eliminated)
-            .filter(|player| {
-                crate::game::effects::matches_player_scope(
-                    state, player.id, filter, controller, source_id,
-                )
-            })
-            .map(|player| player.id)
-            .collect(),
         // CR 120.3 + CR 603.2c: Each opponent other than the triggering opponent.
         // Falls back to plain Opponent semantics when no trigger event is in scope.
         PlayerFilter::OpponentOtherThanTriggering => {
@@ -567,6 +526,31 @@ mod tests {
             players_for_filter(&state, &filter, &ability),
             [PlayerId(1), PlayerId(2)]
         );
+    }
+
+    /// CR 102.3: a teammate is not an opponent. No printed card changes the speed
+    /// of each opponent; Spikeshell Harrier ("reduce that opponent's speed by 1")
+    /// is the nearest.
+    #[test]
+    fn opponent_filters_skip_a_teammate() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        for seat in [1, 2] {
+            state.players[seat].life_lost_this_turn = 1;
+            state.players[seat].life_gained_this_turn = 1;
+        }
+        let ability = ResolvedAbility::new(
+            Effect::StartYourEngines {
+                player_scope: PlayerFilter::Opponent,
+            },
+            Vec::<TargetRef>::new(),
+            ObjectId(900),
+            PlayerId(0),
+        );
+        let selected = |filter| players_for_filter(&state, &filter, &ability);
+
+        assert_eq!(selected(PlayerFilter::Opponent), [PlayerId(2), PlayerId(3)]);
+        assert_eq!(selected(PlayerFilter::OpponentLostLife), [PlayerId(2)]);
+        assert_eq!(selected(PlayerFilter::OpponentGainedLife), [PlayerId(2)]);
     }
 
     #[test]

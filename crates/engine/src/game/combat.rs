@@ -9627,7 +9627,8 @@ fn attack_passes_temporary_prohibition(
                 *p == attacker_controller
             }
             crate::types::ability::RestrictionPlayerScope::OpponentsOfSourceController => {
-                attacker_controller != protected
+                // CR 102.3: a teammate is not an opponent.
+                players::is_opponent(state, protected, attacker_controller)
             }
             // CR 109.5 + CR 611.2c: `SourceController` (the "you" in a "you can't
             // attack" rider) is lowered to `SpecificPlayer(original_controller)`
@@ -17738,6 +17739,36 @@ mod tests {
             &gates,
             &[PlayerId(1)],
         ));
+    }
+
+    /// CR 102.3: "your opponents can't attack you" doesn't name a teammate. No
+    /// printed card resolves to that ban for each opponent; Sandswirl Wanderglyph
+    /// ("they can't attack you … this turn") is the nearest.
+    #[test]
+    fn opponents_attack_prohibition_skips_a_teammate() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let source = create_creature(&mut state, PlayerId(0), "Restriction Source", 1, 1);
+        let attackers =
+            [1, 2].map(|seat| create_creature(&mut state, PlayerId(seat), "Attacker", 2, 2));
+        state
+            .restrictions
+            .push(crate::types::ability::GameRestriction::ProhibitActivity {
+                source,
+                affected_players:
+                    crate::types::ability::RestrictionPlayerScope::OpponentsOfSourceController,
+                expiry: crate::types::ability::RestrictionExpiry::EndOfTurn,
+                activity: crate::types::ability::ProhibitedActivity::Attack {
+                    defended: crate::types::triggers::AttackTargetFilter::Player,
+                    protected_player: Some(PlayerId(0)),
+                    protected_scope: None,
+                },
+            });
+
+        let passes = attackers.map(|attacker| {
+            attack_passes_temporary_prohibition(&state, attacker, AttackTarget::Player(PlayerId(0)))
+        });
+
+        assert_eq!(passes, [true, false]);
     }
 
     #[test]

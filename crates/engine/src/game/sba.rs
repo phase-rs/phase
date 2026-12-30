@@ -864,7 +864,8 @@ fn loss_static_active_for(state: &GameState, player_id: PlayerId, mode: &StaticM
     let from_permanent = static_kind_present(state, mode.kind()) && {
         crate::game::perf_counters::record_static_full_scan();
         super::functioning_abilities::game_active_statics(state).any(|(obj, def)| {
-            def.mode == *mode && static_affects_player(obj.controller, &def.affected, player_id)
+            def.mode == *mode
+                && static_affects_player(state, obj.controller, &def.affected, player_id)
         })
     };
     from_permanent
@@ -891,6 +892,7 @@ pub fn has_pending_player_loss_sba(state: &GameState, actors: Option<&[PlayerId]
 /// Check if a static ability from `source_controller` with the given `affected` filter
 /// applies to `player_id`.
 fn static_affects_player(
+    state: &GameState,
     source_controller: PlayerId,
     affected: &Option<TargetFilter>,
     player_id: PlayerId,
@@ -898,7 +900,10 @@ fn static_affects_player(
     match affected {
         Some(TargetFilter::Typed(TypedFilter { controller, .. })) => match controller {
             Some(ControllerRef::You) => source_controller == player_id,
-            Some(ControllerRef::Opponent) => source_controller != player_id,
+            // CR 102.3: a teammate is not an opponent.
+            Some(ControllerRef::Opponent) => {
+                super::players::is_opponent(state, source_controller, player_id)
+            }
             // CR 109.4: TargetPlayer has no meaning for static-ability scoping
             // against a player. Fail closed.
             Some(ControllerRef::ScopedPlayer) => false,
@@ -925,8 +930,8 @@ fn static_affects_player(
             Some(ControllerRef::TriggeringPlayer) => false,
             // CR 303.4b: Enchanted-player scope has no SBA context. Fail closed.
             Some(ControllerRef::EnchantedPlayer) => false,
-            // CR 102.1: this matcher has no `GameState` to read
-            // `active_player` from. Fail closed (mirrors the siblings above).
+            // CR 102.1: this matcher does not read the active player. Fail
+            // closed (mirrors the siblings above).
             Some(ControllerRef::ActivePlayer) => false,
             // CR 109.4 + CR 611.2: a snapshotted id IS resolvable here.
             Some(ControllerRef::SpecificPlayer { id }) => *id == player_id,

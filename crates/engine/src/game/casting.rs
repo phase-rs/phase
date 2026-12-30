@@ -1273,12 +1273,15 @@ fn append_to_ability_def_sub_chain(ability: &mut AbilityDefinition, next: Abilit
 /// CR 101.2 + CR 601.2a: Temporary restrictions can limit which zones affected
 /// players may cast spells from.
 fn restriction_scope_matches_player(
+    state: &GameState,
     source_controller: Option<PlayerId>,
     affected_players: &RestrictionPlayerScope,
     caster: PlayerId,
 ) -> bool {
     restrictions::restriction_scope_matches_player(affected_players, caster, || {
-        source_controller.is_some_and(|controller| controller != caster)
+        // CR 102.3: a teammate is not an opponent.
+        source_controller
+            .is_some_and(|controller| super::players::is_opponent(state, controller, caster))
     })
 }
 
@@ -1301,8 +1304,12 @@ fn is_blocked_by_cast_only_from_zones(
                     .objects
                     .get(source)
                     .map(|source_obj| source_obj.controller);
-                let caster_affected =
-                    restriction_scope_matches_player(source_controller, affected_players, caster);
+                let caster_affected = restriction_scope_matches_player(
+                    state,
+                    source_controller,
+                    affected_players,
+                    caster,
+                );
                 caster_affected && !allowed_zones.contains(&obj.zone)
             }
             _ => false,
@@ -1335,7 +1342,7 @@ pub(crate) fn is_blocked_by_prohibit_play_from_zone(
                     .objects
                     .get(source)
                     .map(|source_obj| source_obj.controller);
-                restriction_scope_matches_player(source_controller, affected_players, player)
+                restriction_scope_matches_player(state, source_controller, affected_players, player)
                     && obj.zone == *zone
             }
             _ => false,
@@ -1506,7 +1513,7 @@ fn is_blocked_by_cant_cast_spells_for(
             .get(source)
             .map(|source_obj| source_obj.controller);
         let caster_affected =
-            restriction_scope_matches_player(source_controller, affected_players, caster);
+            restriction_scope_matches_player(state, source_controller, affected_players, caster);
 
         // CR 101.2: Once scope matches, filter-matching spells are prohibited.
         caster_affected
@@ -1576,7 +1583,7 @@ pub(crate) fn is_blocked_by_cant_play_lands(
         }
         let source_controller = state.objects.get(source).map(|obj| obj.controller);
         let player_affected =
-            restriction_scope_matches_player(source_controller, affected_players, player);
+            restriction_scope_matches_player(state, source_controller, affected_players, player);
 
         player_affected
             && match land_filter {
@@ -1669,7 +1676,7 @@ fn cant_activate_abilities_restriction_hits(
         .get(source)
         .map(|source_obj| source_obj.controller);
     let caster_affected =
-        restriction_scope_matches_player(source_controller, affected_players, caster);
+        restriction_scope_matches_player(state, source_controller, affected_players, caster);
     if !caster_affected {
         return false;
     }
@@ -16845,7 +16852,9 @@ fn battlefield_cost_modifier_applies_on_view(
     } else if !definition.active_zones.contains(&source.zone) {
         return false;
     }
-    if !modifier.caster_scope.admits(caster, source.controller) {
+    if !modifier.caster_scope.admits(caster, source.controller, || {
+        super::players::is_opponent(state, source.controller, caster)
+    }) {
         return false;
     }
     if definition.condition.as_ref().is_some_and(|condition| {
@@ -17063,7 +17072,9 @@ fn collect_battlefield_cost_modifiers(
             }) {
                 continue;
             }
-            if !modifier.caster_scope.admits(caster, tce.controller) {
+            if !modifier.caster_scope.admits(caster, tce.controller, || {
+                super::players::is_opponent(state, tce.controller, caster)
+            }) {
                 continue;
             }
             let BoardWideCostModifier {
