@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, WaitingFor } from "../../../adapter/types.ts";
 import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -405,12 +406,33 @@ it("holds only the focused source preview on pointer exit until blur or outside 
   vi.spyOn(document, "elementFromPoint").mockReturnValue(backdrop);
   vi.useFakeTimers();
   const dismiss = renderHook(() => usePreviewDismiss());
+  function hoverCard() {
+    hovered = card;
+    fireEvent.pointerOver(card, mouse);
+    expect(ui().inspectedObjectId).toBe(8);
+  }
   function leave(element: HTMLElement) {
     hovered = null;
     fireEvent.pointerOut(element, { ...mouse, relatedTarget: backdrop });
     act(() => vi.advanceTimersByTime(60));
   }
   try {
+    // The pointer stays on the card while focus visits the name.
+    hoverCard();
+    act(() => label.focus());
+    expect(ui().inspectedObjectId).toBe(6);
+    act(() => filter.focus());
+    expect(ui().inspectedObjectId).toBeNull();
+    act(() => vi.advanceTimersByTime(650));
+    expect(ui().inspectedObjectId).toBeNull();
+
+    leave(card);
+    act(() => label.focus());
+    hoverCard();
+    act(() => filter.focus());
+    expect(ui().inspectedObjectId).toBe(8);
+    leave(card);
+
     hovered = label;
     fireEvent.pointerOver(label, mouse);
     act(() => label.focus());
@@ -426,9 +448,7 @@ it("holds only the focused source preview on pointer exit until blur or outside 
     expect(ui().inspectedObjectId).toBeNull();
 
     act(() => label.focus());
-    hovered = card;
-    fireEvent.pointerOver(card, mouse);
-    expect(ui().inspectedObjectId).toBe(8);
+    hoverCard();
     leave(card);
     expect(label).toHaveFocus();
     expect(ui().inspectedObjectId).toBeNull();
@@ -444,6 +464,88 @@ it("holds only the focused source preview on pointer exit until blur or outside 
     vi.restoreAllMocks();
     vi.useRealTimers();
   }
+});
+
+describe("replacing the search source", () => {
+  const ui = useUiStore.getState;
+  const state = tableState().searchChoice({ cards: LIBRARY_IDS }).build();
+
+  function replaceSource() {
+    const gameState = { ...state, derived: { choice_source: { name: "Next", object_id: 7 } } };
+    act(() => setGameStoreForTest({ gameState, gameMode: "online" }));
+    expect(screen.getByText("Next")).toBeInTheDocument();
+  }
+
+  beforeEach(() => {
+    showPrompt({ ...state, derived: { choice_source: { name: "Source", object_id: 6 } } });
+  });
+
+  afterEach(() => {
+    ui().dismissPreview();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("cancels the source's delayed hover before it opens", () => {
+    vi.useFakeTimers();
+    const matchMedia = window.matchMedia.bind(window);
+    const media = matchMedia("(hover: hover)");
+    vi.spyOn(media, "matches", "get").mockReturnValue(true);
+    vi.spyOn(window, "matchMedia").mockImplementation((q) => q === "(hover: hover)" ? media : matchMedia(q));
+    const { cardPreviewHoverDelayMs } = usePreferencesStore.getState();
+    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
+    try {
+      fireEvent.pointerOver(screen.getByText("Source"), { pointerType: "mouse" });
+      expect(ui().isPreviewShownOrPending()).toBe(true);
+      expect(ui().inspectedObjectId).toBeNull();
+      replaceSource();
+      act(() => vi.advanceTimersByTime(500));
+      expect(ui().isPreviewShownOrPending()).toBe(false);
+    } finally {
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs });
+    }
+  });
+
+  it("keeps an Alt-pinned preview on blur until the source changes", () => {
+    act(() => screen.getByText("Source").focus());
+    act(() => ui().setAltHeld(true));
+    act(() => screen.getByRole("searchbox").focus());
+    expect(ui().inspectedObjectId).toBe(6);
+    expect(ui().altHeld).toBe(true);
+    replaceSource();
+    expect(ui().inspectedObjectId).toBeNull();
+    expect(ui().altHeld).toBe(false);
+  });
+
+  it("cancels a pending touch hold and lets the new source open its own preview", () => {
+    vi.useFakeTimers();
+    const touch = { pointerType: "touch", isPrimary: true, button: 0 };
+    fireEvent.pointerDown(screen.getByText("Source"), touch);
+    act(() => vi.advanceTimersByTime(250));
+    replaceSource();
+    act(() => vi.advanceTimersByTime(500));
+    expect(ui().isPreviewShownOrPending()).toBe(false);
+
+    fireEvent.pointerDown(screen.getByText("Next"), touch);
+    act(() => vi.advanceTimersByTime(500));
+    expect(ui().inspectedObjectId).toBe(7);
+    expect(ui().previewSticky).toBe(true);
+  });
+
+  it("closes the focused source preview", () => {
+    act(() => screen.getByText("Source").focus());
+    expect(ui().inspectedObjectId).toBe(6);
+    replaceSource();
+    expect(ui().inspectedObjectId).toBeNull();
+  });
+
+  it("preserves a newer library card preview", () => {
+    act(() => screen.getByText("Source").focus());
+    fireEvent.pointerOver(cardButton("Hotel"), { pointerType: "mouse" });
+    expect(ui().inspectedObjectId).toBe(8);
+    replaceSource();
+    expect(ui().inspectedObjectId).toBe(8);
+  });
 });
 
 describe("Search Library on a landscape phone", () => {

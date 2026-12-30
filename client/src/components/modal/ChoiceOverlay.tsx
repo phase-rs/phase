@@ -5,7 +5,7 @@ import type { MotionProps } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { FOCUS_INSPECT_ATTRIBUTE } from "../../utils/cardHoverProbe.ts";
 import { menuButtonClass } from "../menu/buttonStyles.ts";
 import { useChoiceCardLayout } from "../../hooks/useChoiceCardLayout.ts";
@@ -178,6 +178,38 @@ type ChoiceOverlayProps = {
     }
 );
 
+// Owns the previews it opens and closes them, shown or still delayed, when it goes away.
+// Keyed by object ID, so a changed source also cancels a pending touch hold.
+function PreviewableSourceName({ objectId, ...label }: {
+  objectId: ObjectId;
+  id: string;
+  className: string;
+  tabIndex: number;
+  children: string;
+}) {
+  const surface = `choice-source:${useId()}`;
+  const owner = hoverOwner(surface);
+  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
+  useEffect(() => () => {
+    useUiStore.getState().closePreviewOf(owner);
+  }, [owner]);
+
+  return (
+    <bdi
+      {...label}
+      {...hoverProps(objectId, surface, owner)}
+      {...{ [FOCUS_INSPECT_ATTRIBUTE]: objectId }}
+      onFocus={() => useUiStore.getState().inspectObject(objectId, undefined, "immediate", "side", "pointerHover", owner)}
+      onBlur={() => {
+        const ui = useUiStore.getState();
+        // Alt pins the shown preview for reading, as on the stack.
+        if (ui.altHeld && ui.cardReturnPreviewOwners.size === 0 && ui.previewOwner === owner && ui.inspectedObjectId !== null) return;
+        ui.closePreviewOf(owner);
+      }}
+    />
+  );
+}
+
 export function ChoiceOverlay({
   source,
   title,
@@ -192,25 +224,24 @@ export function ChoiceOverlay({
   const titleId = useId();
   const sourceId = useId();
   const subtitleId = useId();
-  const id = source?.object_id;
-  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
   const peek = useOptionalDialogPeek();
-  const label = source && (
-    <bdi
-      id={sourceId}
-      className={`order-first block min-w-0 truncate text-sm font-semibold text-slate-300 ${headerActions === undefined ? "" : "max-w-[35%]"}`}
-      {...(id != null && {
-        ...hoverProps(id),
-        // Peeked, the name is off screen and must not open a preview over the board.
-        tabIndex: peek?.peeked ? -1 : 0,
-        [FOCUS_INSPECT_ATTRIBUTE]: id,
-        onFocus: () => useUiStore.getState().inspectObject(id, undefined, "immediate", "side", "pointerHover"),
-        onBlur: () => useUiStore.getState().leaveInspect(id),
-      })}
+  const labelProps = {
+    id: sourceId,
+    className: `order-first block min-w-0 truncate text-sm font-semibold text-slate-300 ${headerActions === undefined ? "" : "max-w-[35%]"}`,
+  };
+  const label = source && (source.object_id == null ? (
+    <bdi {...labelProps}>{source.name}</bdi>
+  ) : (
+    <PreviewableSourceName
+      key={source.object_id}
+      objectId={source.object_id}
+      // Peeked, the name is off screen and must not open a preview over the board.
+      tabIndex={peek?.peeked ? -1 : 0}
+      {...labelProps}
     >
       {source.name}
-    </bdi>
-  );
+    </PreviewableSourceName>
+  ));
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollEdges = useScrollEdges(contentRef, children);
   const { dialogRef, onFocus } = useFocusKeptInDialog();
