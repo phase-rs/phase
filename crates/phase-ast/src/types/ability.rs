@@ -13740,6 +13740,9 @@ pub enum PlayerScope {
     /// receiving a layer effect. Used for Aura/Equipment statics such as
     /// "enchanted creature gets +1/+1 for each card in its controller's
     /// hand", where "its" refers to the enchanted creature, not the Aura.
+    ///
+    /// CR 109.4 + CR 611.2a: as a duration's player, the controller of each
+    /// object the effect holds ("its controller's next untap step", Tangle).
     RecipientController,
     /// CR 508.5 / CR 508.5a + CR 508.7a: The player the source attacking
     /// creature's attack relates to, resolved per attacker through
