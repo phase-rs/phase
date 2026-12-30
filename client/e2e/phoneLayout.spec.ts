@@ -752,6 +752,32 @@ test.describe("not a phone: short mouse window, the library order", () => {
   }
 });
 
+test.describe("phone 1024x600", () => {
+  test.use({ viewport: { width: 1024, height: 600 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("the opening-hand fade lines up with the scrolling viewport, not the padded panel", async ({ page }) => {
+    await openScene(page, "mulligan", 2);
+    await expect(page.getByRole("button", { name: "Keep Hand", exact: true })).toBeVisible();
+    const row = page.locator("[data-draw-review-hand]");
+    await expect(row.locator("[data-draw-hand-card]")).toHaveCount(7);
+    const strip = row.locator("xpath=..");
+    expect(await strip.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
+
+    const hint = page.locator('[data-card-row-edge="right"]');
+    await expect(hint).toBeVisible();
+    const [fade, clip] = [(await hint.boundingBox())!, (await strip.boundingBox())!];
+    expect({
+      right: fade.x + fade.width - (clip.x + clip.width),
+      top: fade.y - clip.y,
+      bottom: fade.y + fade.height - (clip.y + clip.height),
+    }).toEqual({
+      right: expect.closeTo(0, 0),
+      top: expect.closeTo(0, 0),
+      bottom: expect.closeTo(0, 0),
+    });
+  });
+});
+
 // Tablets and desktops keep what they have: the phone-only rules never apply to a screen over 700px each way.
 const LARGER = [
   { name: "iPad landscape, touch", width: 1024, height: 768, touch: true },
@@ -790,7 +816,7 @@ for (const { name, width, height, touch } of LARGER) {
       expect(await position(page.getByRole("button", { name: "Cancel", exact: true }))).toBe("static");
       await openScene(page, "mulligan", 2);
       await expect(page.getByRole("button", { name: "Keep Hand", exact: true })).toBeVisible();
-      await expect(page.locator("[data-card-row-edge]")).toHaveCount(0);
+      await expect(page.locator("[data-card-row-edge]:visible")).toHaveCount(0);
       expect((await mulliganCardAgainstMain(page)).same).toBe(true);
     });
   });
