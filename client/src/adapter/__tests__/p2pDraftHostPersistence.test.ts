@@ -36,6 +36,7 @@ vi.mock("../draft-adapter", async (importOriginal) => {
 vi.mock("../../services/draftPersistence", () => ({
   clearDraftHostSession,
   clearOwnedDraftHostSession,
+  loadDraftHostSession: vi.fn(async () => ({ type: "absent" })),
   releaseDraftHostSession,
   saveDraftHostSession,
   saveOwnedDraftHostSession,
@@ -502,6 +503,67 @@ describe("P2PDraftHost persistence disposal", () => {
 
     expect(saveDraftHostSession).toHaveBeenCalledTimes(1);
     await current.dispose();
+  });
+
+  describe.each(["retireInstallation", "blockInstallation"] as const)("a save cut off by %s", (end) => {
+    /** A started host whose session exports its own number of saves so far, over a gated store. */
+    function savingHost() {
+      const host = recoveredHost("Cut off");
+      const priv = host as unknown as PersistenceHost;
+      priv.draftStarted = true;
+      let exported = 0;
+      priv.adapter.exportSession = vi.fn(async () => JSON.stringify({ status: "Drafting", exported: ++exported }));
+      const save = () => priv.persistSessionStrict().then(() => "saved", (error: unknown) => String(error));
+      /** Holds the next write open. */
+      const holdWrite = () => {
+        let release!: () => void;
+        const reached = new Promise<void>((resolve) => {
+          saveDraftHostSession.mockImplementationOnce(() => {
+            resolve();
+            return new Promise<void>((open) => { release = open; });
+          });
+        });
+        return { reached, release: () => release() };
+      };
+      return { host, priv, save, holdWrite };
+    }
+
+    it.each([
+      ["before it was asked for", 0],
+      ["while it waited for an earlier save", 1],
+      ["while its session was exported", 0],
+      ["while an earlier failed result was saved first", 2],
+    ] as const)("fails for its caller when that comes %s", async (when, writes) => {
+      const { host, priv, save, holdWrite } = savingHost();
+      let outcome: Promise<string>;
+      if (when === "before it was asked for") {
+        host[end]();
+        outcome = save();
+      } else if (when === "while its session was exported") {
+        priv.adapter.exportSession = vi.fn(async () => {
+          host[end]();
+          return "{}";
+        });
+        outcome = save();
+      } else {
+        if (writes === 2) {
+          saveDraftHostSession.mockRejectedValueOnce(new Error("disk full"));
+          await expect(save()).resolves.toBe("Error: disk full");
+        }
+        const held = holdWrite();
+        const earlier = writes === 1 ? save() : null;
+        outcome = save();
+        await held.reached;
+        host[end]();
+        held.release();
+        // The earlier save did land.
+        if (earlier) await expect(earlier).resolves.toBe("saved");
+      }
+
+      await expect(outcome).resolves.toContain("draft host installation");
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(writes);
+      await host.dispose();
+    });
   });
 
   it("finishes draft termination after a guest notification send fails", async () => {
@@ -7988,7 +8050,9 @@ describe("P2PDraftHost persistence disposal", () => {
       else if (end === "block") pod.host.blockInstallation();
       else void pod.host.dispose();
       expect(pod.priv.owed.size).toBe(0);
-      await overlap.release();
+      // The overlapping save was never written: only a closed host's caller is not told.
+      if (end === "dispose") await overlap.release();
+      else await expect(overlap.release()).rejects.toThrow("draft host installation");
       await settle(pod.priv);
       for (const session of pod.sessions.values()) expect(countOf(session, "draft_bo3_sideboard_prompt")).toBe(0);
       expect(eventCount(pod.events, "bo3SideboardPromptSent")).toBe(0);

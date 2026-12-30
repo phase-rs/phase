@@ -47,7 +47,7 @@ describe("P2PDraftHost server backup", () => {
 
   function makeHost(): P2PDraftHost {
     return new P2PDraftHost(
-      { id: "host-peer-abc" } as never,
+      { id: "phase2-RMABC" } as never,
       () => () => {},
       { type: "Set", data: { set_pool_json: "{}" } } as never,
       "Premier",
@@ -91,7 +91,7 @@ describe("P2PDraftHost server backup", () => {
     );
 
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-    expect(body.host_peer_id).toBe("host-peer-abc");
+    expect(body.host_peer_id).toBe("phase2-RMABC");
     // The server's `is_valid_draft_code` (crates/phase-server/src/admin.rs):
     // exactly six uppercase ASCII alphanumerics, else HTTP 400 before storage.
     expect(body.draft_code).toMatch(/^[A-Z0-9]{6}$/);
@@ -205,7 +205,7 @@ describe("P2PDraftHost server backup", () => {
     adapter.reportMatchResult = vi.fn().mockResolvedValue({ ...draftingView, status: "Complete" });
     await host.reportMatchResult("match-2", 0);
     expect(deleteCalls()).toHaveLength(1);
-    expect(deleteCalls()[0]![0]).toBe(`${BACKUP_URL}/p2p-draft-backup/${(host as unknown as { draftCode: string }).draftCode}?host_peer_id=host-peer-abc`);
+    expect(deleteCalls()[0]![0]).toBe(`${BACKUP_URL}/p2p-draft-backup/${(host as unknown as { draftCode: string }).draftCode}?host_peer_id=phase2-RMABC`);
   });
 
   it("strips pick_log and removed_pick_log_cards from the uploaded public backup", async () => {
@@ -244,5 +244,132 @@ describe("P2PDraftHost server backup", () => {
 
     await host.terminateDraft();
     expect(deleteCalls()).toHaveLength(1);
+  });
+
+  describe("requests that hang", () => {
+    /** A fetch whose requests stay open until answered or given up, over bounds the test fires. */
+    function openRequests() {
+      const requests: Array<{ method: string; answer: () => void; state: "open" | "answered" | "given up" }> = [];
+      const bounds: AbortController[] = [];
+      vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+        const controller = new AbortController();
+        bounds.push(controller);
+        return controller.signal;
+      });
+      fetchMock.mockImplementation((_url: string, init: RequestInit) => new Promise((resolve, reject) => {
+        const request = {
+          method: init.method!,
+          state: "open" as "open" | "answered" | "given up",
+          answer: () => {
+            request.state = "answered";
+            resolve({ ok: true });
+          },
+        };
+        init.signal?.addEventListener("abort", () => {
+          request.state = "given up";
+          reject(new Error("timed out"));
+        });
+        requests.push(request);
+      }));
+      const seen = () => requests.map(({ method, state }) => `${method} ${state}`);
+      return { requests, bounds, seen };
+    }
+
+    async function startedHost() {
+      const host = makeHost();
+      wireAdapter(host);
+      await host.startDraft();
+      await flushPersistQueue(host);
+      return host;
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    /** Three full upload intervals of saves, each asking for an upload of its own snapshot. */
+    async function askForThreeUploads(host: P2PDraftHost) {
+      const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
+      for (let save = 1; save <= 15; save++) {
+        adapter.exportSession = vi.fn().mockResolvedValue(JSON.stringify({ status: "Drafting", save }));
+        await (host as unknown as { persistSessionStrict: () => Promise<void> }).persistSessionStrict();
+      }
+    }
+
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it("sends one upload at a time, and only the newest of those that waited", async () => {
+      const { requests, seen } = openRequests();
+      const host = await startedHost();
+      await askForThreeUploads(host);
+      expect(seen()).toEqual(["POST open"]);
+
+      requests[0]!.answer();
+      await vi.waitFor(() => expect(seen()).toEqual(["POST answered", "POST open"]));
+      const body = JSON.parse(fetchMock.mock.calls[1]![1].body as string) as { snapshot_json: string };
+      expect(JSON.parse(body.snapshot_json).draftSessionJson).toContain('"save":15');
+      requests[1]!.answer();
+      await settled();
+      expect(seen()).toEqual(["POST answered", "POST answered"]);
+      await host.dispose();
+    });
+
+    it("sends the delete right after the open upload, and no upload that still waited", async () => {
+      const { requests, seen } = openRequests();
+      const host = await startedHost();
+      await askForThreeUploads(host);
+      await host.terminateDraft();
+      expect(seen()).toEqual(["POST open"]);
+
+      requests[0]!.answer();
+      await vi.waitFor(() => expect(seen()).toEqual(["POST answered", "DELETE open"]));
+      requests[1]!.answer();
+      await settled();
+      expect(seen()).toEqual(["POST answered", "DELETE answered"]);
+    });
+
+    it("sends no waiting upload once the host was set down", async () => {
+      const { requests, seen } = openRequests();
+      const host = await startedHost();
+      await askForThreeUploads(host);
+      await host.dispose();
+      requests[0]!.answer();
+      await settled();
+      expect(seen()).toEqual(["POST answered"]);
+    });
+
+    it("gives up a backup upload and then a backup delete that are never answered", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { bounds, seen } = openRequests();
+      const host = await startedHost();
+      await host.terminateDraft();
+
+      bounds.shift()?.abort();
+      await vi.waitFor(() => expect(seen()).toEqual(["POST given up", "DELETE open"]));
+      bounds.shift()?.abort();
+      expect(seen()).toEqual(["POST given up", "DELETE given up"]);
+      expect(warn).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("uploads nothing more once a completed draft's backup was deleted", async () => {
+    const host = makeHost();
+    wireAdapter(host);
+    const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
+    await host.startDraft();
+    adapter.reportMatchResult = vi.fn().mockResolvedValue({ ...draftingView, status: "Complete" });
+    await host.reportMatchResult("match-1", 0);
+    const methods = () => fetchMock.mock.calls.map(([, init]) => (init as { method: string }).method);
+    expect(methods()).toEqual(["POST", "DELETE"]);
+
+    // A full upload interval of saves, as receipts and departures still make.
+    const saves = vi.mocked(saveDraftHostSession).mock.calls.length;
+    for (let save = 0; save < 5; save++) {
+      await (host as unknown as { persistSessionStrict: () => Promise<void> }).persistSessionStrict();
+    }
+
+    expect(vi.mocked(saveDraftHostSession).mock.calls.length).toBe(saves + 5);
+    expect(methods()).toEqual(["POST", "DELETE"]);
+    await host.dispose();
   });
 });
