@@ -95,11 +95,11 @@ use super::{
     def_is_bare_private_peek, def_is_damage_dealer, def_is_dig_look, def_is_dig_or_mill,
     def_is_generic_effect_head, def_is_keyword_counter_placement, def_is_perpetual_keyword_grant,
     demote_unbindable_batch_aggregate, draw_object_count_filter, fold_cast_copy_of_card_defs,
-    has_explicit_player_target, inject_chosen_color_choice_grant,
-    inject_printed_color_choice_filter, instead_override_body_mut, intrinsic_continuation_effect,
-    nearest_self_move_destination, parse_spell_graveyard_replacement_rider,
+    has_explicit_player_target, inject_chosen_color_choice_grant, inject_printed_choice_filter,
+    instead_override_body_mut, intrinsic_continuation_effect, nearest_self_move_destination,
+    parse_spell_graveyard_replacement_rider,
     parse_spells_cast_this_way_graveyard_replacement_rider, plural_library_shuffle_recall,
-    positive_parent_quality, publishes_aggregate_set_from_resolution,
+    positive_parent_quality, printed_choice_reader, publishes_aggregate_set_from_resolution,
     publishes_exiled_cause_at_resolution, publishes_tracked_set_from_resolution,
     rebind_plural_recall_delayed_payload_to_tracked_set, rebind_tracked_aggregate_to_chain_set,
     release_iteration_destination, resolve_difference_anaphor_in_ability,
@@ -110,8 +110,8 @@ use super::{
     rewrite_that_type_mana_instead, scan_contains_phrase, singular_battlefield_recall,
     stamp_delayed_returns, starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
     starts_with_singular_subject_anaphor, try_fold_roll_result_repeat_into_count,
-    try_fold_token_repeat_into_count, wire_optional_cast_decline_fallback, PrintedColorCarrier,
-    PrintedColorCarrierScope,
+    try_fold_token_repeat_into_count, wire_optional_cast_decline_fallback, PrintedChoiceCarrier,
+    PrintedChoiceCarrierScope,
 };
 
 /// CR 601.2c: True when the assembled head chose one or more players at
@@ -5717,109 +5717,45 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // rider modifies the damage printed before it, so it must be in force when
     // that damage is dealt.
     order_source_damage_prevention_disabled_before_its_damage(&mut result);
-    // CR 105.4 + CR 608.2c: supply a colour choice for a clause that printed its
-    // own ("of the color of your choice") on an object filter. Gated on DECLARED
-    // per-clause provenance, never on a shape scan. Runs BEFORE the keyword-grant
-    // injector so that injector's `Effect::Choose{Color}` recursion guard
-    // (`child_under_color_choice`) sees this wrap and cannot double-prompt.
+    // CR 608.2c + CR 608.2d: supply the choice a clause printed for its own object
+    // filter. Gated on DECLARED per-clause provenance, never on a shape scan. Runs
+    // BEFORE the keyword-grant injector so that injector's
+    // `child_under_color_choice` guard sees this wrap and cannot double-prompt.
     //
-    // The "a clause the parser refused must not raise a prompt for semantics it
-    // did not model" guard lives HERE, on the clause that DECLARED the
-    // provenance, not on the chain head the wrap lands on: a head != carrier
-    // chain (head refused, a LATER clause printed the qualifier) would otherwise
-    // lose its chooser while still stamping `FilterProp::IsChosenColor` — a
-    // fail-closed match-NOTHING filter with no `Effect::Unimplemented` and no
-    // parse warning.
-    //
-    // CR 607.1c + CR 607.2d: EVERY surviving carrier is collected, in printed
-    // order — never just the first. Each printed "of the color of your choice"
-    // is its own choice linked to its own filter (CR 607.2d is the "choose a
-    // [value]" / "the chosen [value]" linkage; CR 607.1c is the half that covers
-    // two such occurrences inside ONE ability, which is the chain shape here),
-    // so a first-wins `find_map` over a chain that printed the qualifier TWICE
-    // would bind both stamped filters to one `ChosenAttribute::Color` and
-    // silently discard the second answer. The arity contract — and the honest
-    // `Effect::unimplemented` refusal the multi-carrier case now produces
-    // instead — is the single authority on
-    // `inject_printed_color_choice_filter`, so this call site deliberately does
-    // NOT pre-filter: the empty and non-colour cases are decided there too,
-    // never twice.
-    //
-    // The fragment is built from the SAME filtered clause set as the choices,
-    // so a refusal's description names exactly the clauses whose printed choices
-    // could not be modelled.
-    //
-    // CENSUS, re-measured 2026-08-29 against the pool whose tracked vintage
-    // sidecar `crates/phase-ast/data/mtgjson-vintage` reads 2026-08-28: the printed
-    // form appears on 4 card faces (Avacyn, Guardian Angel / Prismatic Strands /
-    // Root Greevil / Wash Out) and NO ability line prints it twice — Avacyn's
-    // two occurrences sit in two SEPARATE activated abilities, i.e. two chains
-    // carrying one occurrence each. Nothing rests on that any more; it says only
-    // that the refusal arm is not taken by today's pool. Re-measure rather than
-    // trusting the constant:
-    //
-    //   jq -r '.data | to_entries[] | .value[]
-    //          | select((.text // "") | test("of the color of your choice"))
-    //          | (.faceName // .name)' data/mtgjson/AtomicCards.json | sort -u
-    //
-    // The full census, including why Avacyn's two printed occurrences do not
-    // violate "twice in one chain", is on `inject_printed_color_choice_filter`.
-    // CR 608.2c SCOPE: the wrap can only ever land on the chain HEAD, so the
-    // injector also needs to know whether the head IS the carrier's own node.
-    // That is decided here, where the clause list is still visible, and it is
-    // deliberately NOT derived from the carrier's clause INDEX: an index rule
-    // would assume "index 0 ⇒ the head node is clause 0's node", which the
-    // assembly folds falsify — `collapse_ephemeral_color_choice_mana` OVERWRITES
-    // `def.effect` with its sub-ability's effect, and
-    // `fold_deal_damage_then_prevent_into_computed_amount` splices a node out and
-    // renumbers everything behind it, so a head node whose ORIGIN clause is not
-    // clause 0 is constructible. `SoleClause` needs neither assumption: with
-    // exactly one surviving clause, every node in the assembled tree is that
-    // clause's own subtree, so no fold can move the wrap outside the carrying
-    // clause. The property is one-directional and that is what makes it safe —
-    // a non-sole carrier always REFUSES, and a sole carrier always has
-    // head == carrier.
-    //
-    // The clause count is taken over the SAME filtered set the carriers come
-    // from, so the `Unimplemented` guard's subject and the provenance's subject
-    // stay the same clause: a chain whose head the parser refused and whose only
-    // surviving clause printed the qualifier is a sole-clause carrier, not a
-    // later-clause one (pinned by `V-UNIMPL`).
+    // Clauses the parser refused are filtered out here rather than by testing the
+    // chain head: a refused head with one surviving carrier still gets its choice.
+    // The clause count, the carriers and the refusal fragment all come from that
+    // same filtered set. Which carriers may be wrapped is decided in
+    // `inject_printed_choice_filter`.
     let surviving: Vec<_> = ir
         .clauses
         .iter()
         .filter(|clause| !matches!(clause.parsed.effect, Effect::Unimplemented { .. }))
         .collect();
     let sole_surviving_clause = surviving.len() == 1;
-    let printed_color_carriers: Vec<(PrintedColorCarrier, &str)> = surviving
+    let (carriers, fragments): (Vec<PrintedChoiceCarrier>, Vec<&str>) = surviving
         .iter()
         .enumerate()
         .filter_map(|(index, clause)| {
-            clause.printed_color_choice.clone().map(|choice| {
-                let scope = if sole_surviving_clause {
-                    PrintedColorCarrierScope::SoleClause
-                } else if index == 0 {
-                    PrintedColorCarrierScope::ChainHeadOfMany
-                } else {
-                    PrintedColorCarrierScope::LaterClause
-                };
-                (
-                    PrintedColorCarrier { choice, scope },
-                    clause.source.fragment().unwrap_or_default(),
-                )
-            })
+            let kind = clause.printed_choice?;
+            let scope = if sole_surviving_clause {
+                PrintedChoiceCarrierScope::SoleClause
+            } else if index == 0 {
+                PrintedChoiceCarrierScope::ChainHeadOfMany
+            } else {
+                PrintedChoiceCarrierScope::LaterClause
+            };
+            Some((
+                PrintedChoiceCarrier {
+                    kind,
+                    reader: printed_choice_reader(&clause.parsed.effect, kind),
+                    scope,
+                },
+                clause.source.fragment().unwrap_or_default(),
+            ))
         })
-        .collect();
-    let carriers: Vec<PrintedColorCarrier> = printed_color_carriers
-        .iter()
-        .map(|(carrier, _)| carrier.clone())
-        .collect();
-    let fragment = printed_color_carriers
-        .iter()
-        .map(|(_, source)| *source)
-        .collect::<Vec<_>>()
-        .join(" ");
-    inject_printed_color_choice_filter(&mut result, &carriers, &fragment);
+        .unzip();
+    inject_printed_choice_filter(&mut result, &carriers, &fragments.join(" "));
     // CR 105.4 + CR 702.16: inject a color choice ahead of a "gains
     // protection/hexproof from the color of your choice" grant so the source
     // carries a chosen color for the layer applier to bake in.

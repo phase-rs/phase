@@ -229,9 +229,9 @@ use crate::parser::oracle_ir::context::{
     ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
-    BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
-    HeadWindowProbe, ParseContext, PriorZoneChoicePartition, SpellAnaphorBinding, TokenPtFollowup,
-    TriggerConditionScope,
+    BareCardAggregateBinding, DeclaredSlotEntry, DeclaredSlotRegistry, HeadWindowProbe,
+    ParseContext, PrintedChoiceQualifierScope, PriorZoneChoicePartition, SpellAnaphorBinding,
+    TokenPtFollowup, TriggerConditionScope,
 };
 use crate::parser::oracle_ir::effect_chain::{
     AbilityIr, AbilityRootTransform, AbilityShellIr, AbsorbKind, ClauseDisposition, ClauseId,
@@ -242,6 +242,7 @@ use crate::parser::oracle_ir::effect_chain::{
 use crate::parser::oracle_ir::effect_chain::{
     TokenCreationResultGuard, UNPROVED_TOKEN_CREATION_RESULT,
 };
+use crate::parser::oracle_nom::filter::PrintedChoiceKind;
 use crate::types::ability::TargetChoiceTiming;
 
 use crate::types::mana::ManaExpiry;
@@ -1822,7 +1823,7 @@ enum PopulationWalkStep {
 /// `player_scope` (a player population), `starting_with`,
 /// `delayed_condition`, `prefix_delayed_condition`, `multi_target`,
 /// `unless_pay`, `declares_chosen_clause`, `reads_chosen_clause`,
-/// `reads_return_result`, `token_creation_result`, `printed_color_choice`, `chosen_color_grant`,
+/// `reads_return_result`, `token_creation_result`, `printed_choice`, `chosen_color_grant`,
 /// `target_chooser`, a non-`Chosen` `target_selection_mode`, a non-own
 /// `target_reads` and a non-`Sibling` `placement` each stop the walk.
 /// Deliberately not guards: `where_x_expression` (binds the clause's own
@@ -1913,7 +1914,7 @@ fn classify_population_walk_step(
         || clause.reads_chosen_clause.is_some()
         || clause.reads_return_result.is_some()
         || clause.token_creation_result.is_some()
-        || clause.printed_color_choice.is_some()
+        || clause.printed_choice.is_some()
         || clause.chosen_color_grant.is_some()
         || clause.target_chooser.is_some()
         || !clause.target_selection_mode.is_chosen()
@@ -7439,7 +7440,7 @@ fn try_parse_inline_delayed_trigger(
     let condition_referent = (!declared_death && scan_tracked_set_reference(condition_text))
         .then_some(crate::types::identifiers::TrackedSetId(0));
 
-    // Throwaway (`ChosenColorQualifierScope` rule 1) — the parsed `inner` is
+    // Throwaway (`PrintedChoiceQualifierScope` rule 1) — the parsed `inner` is
     // kept, `inner_ctx` is dropped.
     let mut inner_ctx = ctx.clone_throwaway();
     // CR 603.7 + CR 608.2k: delayed body, no announced parent target.
@@ -11177,7 +11178,7 @@ fn try_parse_choose_one_of_inline(
     let mut left_lowered;
     let right_lowered;
     if scoped_choice_player {
-        // Throwaway (`ChosenColorQualifierScope` rule 1) — only `diagnostics`
+        // Throwaway (`PrintedChoiceQualifierScope` rule 1) — only `diagnostics`
         // is copied back, never `*ctx = branch_ctx`.
         let mut branch_ctx = ctx.clone_throwaway();
         branch_ctx.relative_player_scope = Some(ControllerRef::ScopedPlayer);
@@ -12807,7 +12808,7 @@ fn try_parse_for_each_target_copy_token(
     // Map the lowercase offset back onto the original-case `text` (ASCII Oracle
     // text keeps byte offsets aligned).
     let target_start = lower.len() - after_count.len();
-    // Throwaway (`ChosenColorQualifierScope` rule 1) — the parsed `target` is
+    // Throwaway (`PrintedChoiceQualifierScope` rule 1) — the parsed `target` is
     // kept, `target_ctx` is dropped.
     let mut target_ctx = ctx.clone_throwaway();
     let (target, target_rem) = parse_target_with_ctx(&text[target_start..], &mut target_ctx);
@@ -13091,7 +13092,7 @@ fn parse_for_each_object_copy_parts(
         if let Some(source_filter) =
             parse_for_each_object_filter_clause_with_context(clause, &candidate_ctx)
         {
-            // Throwaway (`ChosenColorQualifierScope` rule 1) — only
+            // Throwaway (`PrintedChoiceQualifierScope` rule 1) — only
             // `candidate_ctx` is merged back (`*ctx = candidate_ctx` below);
             // `body_ctx` itself never is.
             let mut body_ctx = candidate_ctx.clone_throwaway();
@@ -24932,7 +24933,7 @@ fn for_each_quantity_context(
     numeric: Option<&NumericImperativeAst>,
     ctx: &ParseContext,
 ) -> ParseContext {
-    // Both are throwaways (`ChosenColorQualifierScope` rule 1) — the caller
+    // Both are throwaways (`PrintedChoiceQualifierScope` rule 1) — the caller
     // reads `quantity_ctx` only through a shared `&ParseContext` and never
     // merges either back.
     let mut quantity_ctx = ctx.clone_throwaway();
@@ -27616,7 +27617,7 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
             ..Default::default()
         }
     } else {
-        // Throwaway (`ChosenColorQualifierScope` rule 1) — the parsed
+        // Throwaway (`PrintedChoiceQualifierScope` rule 1) — the parsed
         // `sub_clause` is kept, `continuation_ctx` is dropped. (The `if` arm is
         // already `Unbound` by construction, so both arms agree.)
         ctx.clone_throwaway()
@@ -28182,7 +28183,7 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
     // direct-clause fixup in `lower_imperative_clause` never runs for the compound
     // return. Re-derive from the same building block that produced the effect.
     // Both re-derivations run against THROWAWAY contexts
-    // (`ChosenColorQualifierScope` rule 1) — only the recovered `multi` bound
+    // (`PrintedChoiceQualifierScope` rule 1) — only the recovered `multi` bound
     // is kept, the derived contexts are dropped.
     let primary_multi_target = match &primary_effect {
         Effect::PutCounter { .. } => {
@@ -31062,7 +31063,7 @@ fn try_parse_compound_subject_each(
 
     // Parse the body once. Re-using `parse_effect_chain_with_context`
     // composes the existing body parser surface (Token, Draw, etc.).
-    // Throwaway (`ChosenColorQualifierScope` rule 1) — the parsed body is
+    // Throwaway (`PrintedChoiceQualifierScope` rule 1) — the parsed body is
     // kept, `body_ctx` is dropped.
     let mut body_ctx = ctx.clone_throwaway();
     let lowered_body = parse_nested_effect_chain_with_damage_context_and_provenance(
@@ -52285,6 +52286,193 @@ fn choose_on_activation_as_any_one_color(effect: &mut Effect) {
     }
 }
 
+/// CR 608.2c + CR 608.2d: SINGLE AUTHORITY for the injected-choice wrap, shared by
+/// the keyword-grant injector (`inject_chosen_color_choice_grant`) and the printed
+/// object-filter one (`inject_printed_choice_filter`).
+///
+/// Moves `def`'s effect, its prior `sub_ability` chain and its `duration` under a
+/// freshly injected choice.
+///
+/// LIMITATION: every other slot (`condition`, `optional`, `optional_for`,
+/// `entry_onset`, …) stays on the injected `Effect::Choose`, so a head decorated
+/// with one of them would gate the choice rather than the effect. Follow-up **F6**
+/// moves the wrap onto the carrying clause's own node.
+fn wrap_in_choice(def: &mut AbilityDefinition, choice_type: ChoiceType) {
+    let displaced_effect = std::mem::replace(
+        &mut def.effect,
+        Box::new(Effect::Choose {
+            chooser: crate::types::ability::ControllerRef::You,
+            choice_type,
+            // CR 607.2d + CR 613.1: `persist: true` routes the answer through
+            // `bind_named_choice`, which writes it onto the source and re-runs
+            // layers. An object filter reads it from there; without it the filter
+            // matches nothing.
+            persist: true,
+            selection: crate::types::ability::TargetSelectionMode::Chosen,
+        }),
+    );
+    let prior_sub = def.sub_ability.take();
+    let mut displaced_ability = AbilityDefinition::new(AbilityKind::Spell, *displaced_effect);
+    displaced_ability.sub_ability = prior_sub;
+    // CR 611.2a: the duration belongs to the displaced effect, not to the choice.
+    displaced_ability.duration = def.duration.take();
+    def.sub_ability = Some(Box::new(displaced_ability));
+}
+
+/// CR 608.2c: how the clause that PRINTED a choice for its object filter sits
+/// relative to its chain, which decides whether the chain HEAD — the only node
+/// `inject_printed_choice_filter` can wrap — is that clause's own node.
+///
+/// Not derived from the clause's index: `collapse_ephemeral_color_choice_mana` and
+/// `fold_deal_damage_then_prevent_into_computed_amount` can replace or renumber
+/// nodes, so index 0 does not prove the head is clause 0's. With exactly one
+/// surviving clause, every node in the chain is that clause's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrintedChoiceCarrierScope {
+    /// The carrier is the chain's only surviving clause.
+    SoleClause,
+    /// The carrier is the first of several surviving clauses.
+    ChainHeadOfMany,
+    /// A later clause printed the choice.
+    LaterClause,
+}
+
+/// Whether a clause's own effect reads the choice that clause printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrintedChoiceReader {
+    /// It reads the choice from a population fixed while the ability resolves.
+    ResolutionPopulation,
+    /// Anything else: it targets, keeps a live population, does not read the choice, or
+    /// reads it through an effect `mass_all_target_filter` does not list.
+    Unsupported,
+}
+
+/// CR 608.2d: classify how `effect` reads a printed choice of `kind`.
+///
+/// Targets are chosen before the ability resolves (CR 601.2c), so a choice made on
+/// resolution comes too late to restrict them.
+pub(crate) fn printed_choice_reader(
+    effect: &Effect,
+    kind: PrintedChoiceKind,
+) -> PrintedChoiceReader {
+    let prop = kind.filter_prop();
+    let reads = |filter: &TargetFilter| {
+        crate::types::ability::filter_contains_filter_prop(filter, &|p| *p == prop)
+    };
+    let bound = match effect {
+        // CR 611.2c: a mass attack requirement keeps a live population.
+        Effect::ForceAttack { .. } => false,
+        // CR 611.2c: a rule such as "can't be sacrificed" keeps a live population too,
+        // whether it is the static's own mode or a granted one.
+        Effect::GenericEffect {
+            static_abilities,
+            target: None,
+            ..
+        } => {
+            static_abilities
+                .iter()
+                .any(|s| s.affected.as_ref().is_some_and(reads))
+                && static_abilities.iter().all(|s| {
+                    s.mode == StaticMode::Continuous
+                        && !s
+                            .modifications
+                            .iter()
+                            .any(|m| matches!(m, ContinuousModification::AddStaticMode { .. }))
+                })
+        }
+        effect => crate::types::ability::mass_all_target_filter(effect).is_some_and(reads),
+    };
+    if bound {
+        PrintedChoiceReader::ResolutionPopulation
+    } else {
+        PrintedChoiceReader::Unsupported
+    }
+}
+
+/// One clause that printed a choice for its object filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PrintedChoiceCarrier {
+    pub(crate) kind: PrintedChoiceKind,
+    pub(crate) reader: PrintedChoiceReader,
+    pub(crate) scope: PrintedChoiceCarrierScope,
+}
+
+/// CR 608.2c + CR 608.2d: supply the choice a clause PRINTED for its own object
+/// filter ("Return all permanents of the color of your choice …", "Destroy all
+/// creatures of the creature type of your choice.").
+///
+/// `carriers` is every surviving clause that declared one
+/// (`ClauseIr.printed_choice`), in printed order. The wrap can only land on the
+/// chain head, so any shape where that would be wrong is refused:
+///   * two or more carriers — each printed occurrence is its own choice
+///     (CR 607.1c), and one chooser would bind them all to one answer;
+///   * a carrier whose effect does not read the choice from a population fixed at
+///     resolution ([`PrintedChoiceReader`]);
+///   * a carrier that is not the only surviving clause
+///     ([`PrintedChoiceCarrierScope`]); follow-up **F6** would make these wrappable;
+///   * a head that already chooses the same kind of value — wrapping would prompt
+///     twice for one printed choice.
+///
+/// CENSUS, measured 2026-12-29 on MTGJSON 5.3.0+20261229; re-measure rather than
+/// trusting it. "of the color of your choice" is on 4 faces: Wash Out and Root
+/// Greevil are wrapped here, Prismatic Strands is built in `oracle.rs`, and
+/// Avacyn, Guardian Angel's prevention clauses do not consume the phrase. "of the
+/// creature type of your choice" is on 10: seven are wrapped here, and Aphetto
+/// Dredging, Selective Snare and Walking Desecration are refused. No ability line
+/// prints either phrase twice.
+///
+/// ```text
+/// jq -r '.data | to_entries[] | .value[]
+///        | select((.text // "") | test("of the (color|creature type) of your choice"))
+///        | (.faceName // .name)' data/mtgjson/AtomicCards.json | sort -u
+/// ```
+pub(crate) fn inject_printed_choice_filter(
+    def: &mut AbilityDefinition,
+    carriers: &[PrintedChoiceCarrier],
+    fragment: &str,
+) {
+    let carrier = match carriers {
+        [] => return,
+        [carrier] => carrier,
+        _ => return refuse_printed_choice(def, "multiple_printed_choices", fragment),
+    };
+    if carrier.reader == PrintedChoiceReader::Unsupported {
+        return refuse_printed_choice(
+            def,
+            "printed_choice_without_resolution_population",
+            fragment,
+        );
+    }
+    let choice_type = carrier.kind.choice_type();
+    match carrier.scope {
+        PrintedChoiceCarrierScope::LaterClause => {
+            refuse_printed_choice(def, "later_clause_printed_choice", fragment)
+        }
+        PrintedChoiceCarrierScope::ChainHeadOfMany => {
+            refuse_printed_choice(def, "printed_choice_not_sole_clause", fragment)
+        }
+        PrintedChoiceCarrierScope::SoleClause
+            if matches!(
+                &*def.effect,
+                Effect::Choose { choice_type: existing, .. }
+                    if std::mem::discriminant(existing) == std::mem::discriminant(&choice_type)
+            ) =>
+        {
+            refuse_printed_choice(def, "printed_choice_over_existing_chooser", fragment)
+        }
+        PrintedChoiceCarrierScope::SoleClause => wrap_in_choice(def, choice_type),
+    }
+}
+
+/// Replace a chain with the single "the parser could not handle this" authority,
+/// preserving the ability kind. Runs inside `assemble_effect_chain`, i.e. before
+/// `oracle_cost.rs` attaches the activation cost, so a refused activated ability
+/// keeps its printed cost.
+fn refuse_printed_choice(def: &mut AbilityDefinition, name: &str, fragment: &str) {
+    let kind = def.kind;
+    *def = AbilityDefinition::new(kind, Effect::unimplemented(name, fragment));
+}
+
 /// CR 105.4 + CR 702.11d + CR 702.16: A grant of "protection/hexproof from the
 /// color of your choice" needs a color choice at resolution, whose answer the
 /// grant latches when it is applied (`choose::resolution_chosen_color`, read by
@@ -52303,343 +52491,6 @@ fn choose_on_activation_as_any_one_color(effect: &mut Effect) {
 /// "Choose a color. Target creature gains protection from that color" already
 /// supplies the choice, so re-wrapping would double-prompt.
 ///
-/// CR 105.4 + CR 608.2c: SINGLE AUTHORITY for the colour-choice wrap. Both
-/// injectors — the keyword-grant one (`inject_chosen_color_choice_grant`) and
-/// the printed object-filter one (`inject_printed_color_choice_filter`) — call
-/// this rather than each spelling the `Effect::Choose` literal, so the two can
-/// never drift on the load-bearing `persist: true`.
-///
-/// Moves `def`'s current effect under a freshly injected colour choice. Any
-/// existing `sub_ability` chain rides along beneath the displaced effect so
-/// downstream effects still resolve after it.
-///
-/// CR 608.2c LIMITATION — stated rather than silently inherited: the wrap moves
-/// ONLY `effect` and any prior `sub_ability`. The `std::mem::replace` below
-/// swaps just the effect, and the displaced ability is rebuilt with
-/// `AbilityDefinition::new`, which DEFAULTS every other slot — so a DECORATED
-/// chain head (one carrying `condition`, `optional`, `optional_for`, or
-/// `duration`) leaves those slots behind on the injected `Effect::Choose`
-/// instead of moving them down with the displaced effect. A leading condition
-/// would then gate the PROMPT while the effect it was printed to guard became
-/// unconditional; a "you may" would make the CHOICE optional rather than the
-/// effect; a duration would attach to the chooser.
-///
-/// This is PRE-EXISTING behaviour shared with the keyword-grant injector, not a
-/// regression introduced by the printed-filter one: it is exactly what
-/// `inject_chosen_color_choice_grant` has always done. Mother of Runes' lowered
-/// snapshot shows it directly — the ability-level `duration: UntilEndOfTurn`
-/// ends up on the injected `Choose(Color)` node, and the displaced grant's own
-/// ability-level `duration` is `null`. It is not OBSERVABLE there, because what
-/// actually bounds the protection is the grant's own effect-level `duration` on
-/// the `GenericEffect`. The misplaced ability-level slot is not ignored — it is
-/// still threaded onto the resolved chooser by `build_resolved_from_def`
-/// (`game/ability_utils.rs`) — it simply has nothing to bound on a resolved
-/// `Choose`. What is new is only the EXPOSURE: this function is now the single
-/// authority and is applied to an arbitrary chain head.
-///
-/// So the stranding itself is REACHED today (Mother of Runes), but it is
-/// HARMLESS at both live seams, and no card reaches the harmful shape — a head
-/// whose `condition` / `optional` / `optional_for` genuinely gates the displaced
-/// effect. At the printed-filter seam specifically the printed slice is 4 card
-/// faces (census with its measurement date on
-/// `inject_printed_color_choice_filter` below), and both faces at the
-/// object-filter seam are bare single-clause chains whose head carries no
-/// condition, no `optional`, and no `duration` at all.
-///
-/// The field-moving behaviour is deliberately NOT changed here. Relocating
-/// those slots would be a real behaviour change needing its own regression
-/// proof, and follow-up **F6** supersedes it: F6 moves the wrap off the chain
-/// head onto the carrying clause's OWN node, which removes the decorated-head
-/// case rather than patching around it.
-fn wrap_in_color_choice(def: &mut AbilityDefinition) {
-    let displaced_effect = std::mem::replace(
-        &mut def.effect,
-        Box::new(Effect::Choose {
-            chooser: crate::types::ability::ControllerRef::You,
-            choice_type: ChoiceType::color(),
-            // CR 607.2d + CR 613.1: `persist: true` so the choice resolver
-            // carries exact source authority into `WaitingFor::NamedChoice`;
-            // answering it then routes through `bind_named_choice`, which writes
-            // `ChosenAttribute::Color` onto the granting source and re-runs
-            // layers. A grant latches this resolution's answer
-            // (`choose::resolution_chosen_color`) and does not depend on
-            // persistence. An object filter's `FilterProp::IsChosenColor` does:
-            // it is a fail-closed read of the source's `ChosenAttribute::Color`,
-            // so without `persist: true` it matches nothing.
-            persist: true,
-            selection: crate::types::ability::TargetSelectionMode::Chosen,
-        }),
-    );
-    let prior_sub = def.sub_ability.take();
-    let mut displaced_ability = AbilityDefinition::new(AbilityKind::Spell, *displaced_effect);
-    displaced_ability.sub_ability = prior_sub;
-    def.sub_ability = Some(Box::new(displaced_ability));
-}
-
-/// CR 608.2c: how the clause that PRINTED "of the color of your choice" sits
-/// relative to its chain, which decides whether the chain HEAD — the only node
-/// `inject_printed_color_choice_filter` can wrap — is that clause's own node.
-///
-/// Derived from the DECLARED per-clause provenance in `assembly.rs`, never from a
-/// scan of the lowered tree, and deliberately NOT from the clause's index. An
-/// index rule would assume "index 0 ⇒ the head node is clause 0's node", which
-/// the assembly folds falsify: `collapse_ephemeral_color_choice_mana` OVERWRITES
-/// `def.effect` with its sub-ability's effect, and
-/// `fold_deal_damage_then_prevent_into_computed_amount` splices a node out and
-/// renumbers everything behind it. `SoleClause` needs neither assumption: with
-/// exactly one surviving clause, every node in the chain is that clause's own
-/// subtree, so no fold can move the wrap outside the carrying clause. Follow-up
-/// **F6** wraps at the carrying clause's own node, at which point the other two
-/// variants become wrappable rather than refusable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PrintedColorCarrierScope {
-    /// The carrier is the chain's ONLY surviving clause, so head == carrier by
-    /// construction. Every card in the printed slice today (Wash Out, Root
-    /// Greevil, Prismatic Strands) lands here.
-    SoleClause,
-    /// The carrier is the FIRST of several surviving clauses. Head-node identity
-    /// is not established under the folds above, so this refuses rather than
-    /// wrapping a node that may not be the carrier's.
-    ChainHeadOfMany,
-    /// A LATER clause printed the qualifier. Wrapping at the head would raise the
-    /// prompt earlier than printed (CR 608.2c).
-    LaterClause,
-}
-
-/// One clause that printed the colour qualifier, with its chain scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PrintedColorCarrier {
-    pub(crate) choice: ChoiceType,
-    pub(crate) scope: PrintedColorCarrierScope,
-}
-
-/// CR 105.4 + CR 608.2c: supply the colour choice a clause PRINTED for its own
-/// object filter ("Return all permanents of the color of your choice …" —
-/// Wash Out; "Destroy all enchantments of the color of your choice." — Root
-/// Greevil). Gated on DECLARED per-clause provenance
-/// (`ClauseIr.printed_color_choice`), never on a scan of the lowered tree.
-///
-/// CLASS SCOPE, measured rather than asserted. The printed form
-/// ("… of the color of your choice") appears on exactly 4 card faces:
-///   * **Wash Out** and **Root Greevil** — the object-filter seam this function
-///     serves. Both are single-clause chains, so head == carrying clause.
-///   * **Prismatic Strands** — the prevention *damage-source* seam. Already
-///     correct before this change and untouched by it: its own parser route
-///     emits `Effect::Choose { Color, persist: true }` plus a `PreventDamage`
-///     whose `damage_source_filter` carries `FilterProp::IsChosenColor`.
-///   * **Avacyn, Guardian Angel** — the SAME prevention damage-source seam, and
-///     still silently misparsed. Both of its activated abilities export
-///     `Effect::PreventDamage` with NO `damage_source_filter` at all, so they
-///     prevent all damage from every source, with no `Effect::Unimplemented`
-///     and no parse warning. That failure is at the sibling seam, not this one
-///     (`docs/parser-misparse-backlog.md` root cause 11, "Replacement /
-///     prevention / 'instead' effect mis-modeled", which lists it), so this
-///     change neither closes it nor makes it worse — it is named here so the
-///     class scope is not overstated.
-///
-/// CENSUS PROVENANCE — a measurement carrying a DATE, not an invariant. No
-/// correctness argument rests on it any more: a chain that prints the qualifier
-/// more than once is REFUSED rather than collapsed (see the ARITY CONTRACT
-/// below), so the census records only which arm today's pool takes.
-/// RE-MEASURED **2026-08-29** against the MTGJSON pool whose tracked vintage
-/// sidecar `crates/phase-ast/data/mtgjson-vintage` reads **2026-08-28**.
-/// Re-measure rather than trusting the constant:
-///
-/// ```text
-/// jq -r '.data | to_entries[] | .value[]
-///        | select((.text // "") | test("of the color of your choice"))
-///        | (.faceName // .name)' data/mtgjson/AtomicCards.json | sort -u
-/// ```
-///
-/// Reading that output: Avacyn prints the phrase TWICE, but across two SEPARATE
-/// activated abilities — two chains, one occurrence each — which is why "no face
-/// prints it twice in ONE chain" still holds. Swap the projection for
-/// `[match("of the color of your choice";"g")] | length` per face to see the raw
-/// counts, then split by ability line before concluding anything about chains.
-///
-/// Nothing FAILS if a future set prints a fifth face. `V-PAIR`
-/// (`chosen_color_filter_is_always_paired_with_a_color_chooser`) enumerates
-/// these faces by LITERAL Oracle text, so a new card is invisible to it. The
-/// alternative — a drift guard over the full card export — is deliberately NOT
-/// built: it would require a test that loads the full export, which
-/// `scripts/check-test-card-data-load.sh` forbids for newly added test code.
-/// Hence the census is documented with a date rather than pinned by a test.
-///
-/// ARITY-AND-SCOPE CONTRACT — `carriers` is EVERY surviving carrier in the
-/// chain, in printed order, never just the first one found, and each carries the
-/// scope its clause occupied. This function is the SINGLE authority on both
-/// axes: callers pass what the chain declared and never pre-filter, so the empty
-/// case is decided here too.
-///
-/// The arity is counted over COLOUR carriers, not over carriers in general. A
-/// declared provenance that is not a `ChoiceType::Color` is not this injector's
-/// job (the body's opening comment says why it cannot arise today), and must
-/// therefore neither trigger a wrap nor — this is the asymmetry the count
-/// closes — push a chain into the refusal arm when no colour chooser is needed
-/// at all. The six arms, exhaustively:
-///
-///   * **no colour carrier** — nothing declared a colour provenance (an empty
-///     slice, or a slice of non-colour provenances only): no-op.
-///   * **exactly one, `SoleClause`, head is not already a colour chooser** — the
-///     live case (Wash Out, Root Greevil): wrap.
-///   * **exactly one, `SoleClause`, head IS already an `Effect::Choose(Color)`**
-///     — CR 105.4 + CR 607.2d. Wrapping would raise TWO prompts for ONE printed
-///     choice, so one answer is spurious whichever end a reader takes; SKIPPING would
-///     leave the stamped `FilterProp::IsChosenColor` bound to a chooser that —
-///     with `ChoiceType::Color` still absent from the `persist:` match in
-///     `oracle_effect/imperative.rs` (follow-up **F1**) — writes no
-///     `ChosenAttribute::Color` at all, so the filter's fail-closed `is_some_and`
-///     read matches NOTHING with no `Effect::Unimplemented` and no parse warning.
-///     Refuse instead of either: `printed_color_choice_over_existing_color_chooser`.
-///   * **exactly one, `ChainHeadOfMany`** — the carrier is clause 0 of several,
-///     so the head node's ORIGIN clause is not established (see
-///     `PrintedColorCarrierScope`'s doc for the folds that falsify an index
-///     rule). Refuse rather than wrap a node a fold may have re-sourced:
-///     `printed_color_choice_not_sole_clause`.
-///   * **exactly one, `LaterClause`** — CR 608.2c: the wrap can only land on the
-///     chain head, so the prompt would be raised before clauses printed ahead of
-///     it. Refuse rather than silently reorder: `later_clause_printed_color_choice`.
-///     Follow-up **F6** makes both non-sole scopes wrappable by moving the wrap
-///     onto the carrying clause's own node.
-///   * **two or more** — CR 607.1c + CR 607.2d: linkage is per printed
-///     occurrence, and CR 607.1c is the half that covers TWO occurrences inside
-///     ONE ability (an ability fulfilling both criteria of CR 607.1 is linked to
-///     itself), which is the shape this arm sees; CR 607.2d is the "choose a
-///     [value]" / "the chosen [value]" linkage itself. Each printed "of the
-///     color of your choice" is its OWN choice, linked to its own filter. One
-///     injected chooser writes ONE `ChosenAttribute::Color`, so a single wrap
-///     would bind BOTH stamped filters to that one answer and silently discard
-///     the second — with no `Effect::Unimplemented` and no parse warning. The
-///     refusal is about the PARSER emitting one chooser for two printed
-///     choices; it does not depend on which end of the attribute list a reader
-///     takes.
-///     (Runtime shape, corrected — an earlier revision of this paragraph
-///     described the opposite and was the stated rationale for this arm, so it
-///     is spelled out rather than merely deleted: `apply_choice_attributes`
-///     ACCUMULATES `ChosenAttribute::Color` rather than replacing it — see
-///     `game/effects/choose.rs` and its unit test
-///     `apply_choice_attributes_accumulates_color_and_preserves_the_accumulating_kinds`
-///     — and both `game/filter.rs` readers now take the LAST entry, via
-///     `current_chosen_color()` and a `.rev()` scan. A source can therefore hold
-///     several answers, and each reader takes the end its own rule entitles it
-///     to: CR 608.2d the newest, CR 607.2d the one its linked ability chose.)
-///     The parser cannot model that shape until follow-up
-///     **F6** gives each carrying clause its own wrap at its own node, so the
-///     chain is REFUSED here: the definition becomes
-///     `Effect::unimplemented("multiple_printed_color_choices", …)`, the single
-///     authority for "the parser could not handle this". Coverage goes red for
-///     the card and the misparse backlog picks it up, instead of a
-///     wrong-but-green resolution. Refusing the CHAIN rather than the carrying
-///     CLAUSE is forced by the same head-vs-clause seam F6 closes: by the time
-///     the lowered tree reaches this injector it can no longer be addressed per
-///     clause (see the LIMITATION below).
-///
-/// The multi-carrier arm is unreachable from card text today — the census above
-/// is what says so — so it is pinned synthetically by
-/// `two_printed_color_choices_in_one_chain_are_refused_not_collapsed`.
-///
-/// CR 608.2c: the wrap is applied to the CHAIN HEAD, which is why non-sole
-/// carriers are REFUSED rather than silently reordered — see the scope arms
-/// above and `PrintedColorCarrierScope`. Every card at THIS seam is a
-/// single-clause carrier, so head == carrier for all of them.
-/// The same head-vs-clause seam has a second consequence at the node level:
-/// `wrap_in_color_choice` moves only `effect` and the prior `sub_ability`, so a
-/// DECORATED head would strand `condition` / `optional` / `optional_for` /
-/// `duration` on the chooser — see that function's own LIMITATION paragraph for
-/// why it is pre-existing, unreachable here, and closed by the same F6.
-///
-/// Skipped when the parser REFUSED the clause that would have declared the
-/// provenance: a clause the parser refused must not raise a prompt for
-/// semantics it did not model. That guard's subject is the CARRYING clause, and
-/// it is therefore applied at the provenance SELECTION in `assembly.rs`, which
-/// filters `ir.clauses` to clauses whose own `parsed.effect` is not
-/// `Effect::Unimplemented`. Selecting there rather than testing the chain HEAD
-/// here keeps the guard's subject and the provenance's subject the same clause
-/// on a head == carrier chain and a head != carrier chain alike. Testing the
-/// head instead would suppress the chooser for a LATER clause that DID stamp
-/// `FilterProp::IsChosenColor`, leaving a fail-closed match-NOTHING filter
-/// (`game/filter.rs` reads it with `is_some_and`) carrying no
-/// `Effect::Unimplemented` and no parse warning. Pinned by `V-UNIMPL`.
-///
-/// Refused when the head effect is ALREADY an `Effect::Choose(Color)` — the same
-/// concept `inject_chosen_color_choice_grant` spells as `parent_is_color_choice`
-/// / `child_under_color_choice`, so the two injectors agree on what "a colour
-/// choice already stands here" means, but here it is a REFUSAL rather than a
-/// skip, for the reason on that arm above.
-pub(crate) fn inject_printed_color_choice_filter(
-    def: &mut AbilityDefinition,
-    carriers: &[PrintedColorCarrier],
-    fragment: &str,
-) {
-    // Arity is over COLOUR carriers only. A declared provenance that is not a
-    // `ChoiceType::Color` cannot arise today — `oracle_target.rs` stamps
-    // `ChoiceType::color()` and nothing else — and modelling some other printed
-    // choice is not this injector's job. Counting it would make two non-colour
-    // qualifiers refuse a chain that needs no chooser at all, so it is filtered
-    // out here rather than being allowed to reach the refusal arm below.
-    //
-    // Two carriers is all the arity that has to be distinguished, so the count
-    // is taken lazily off the iterator rather than materialized.
-    let mut color_carriers = carriers
-        .iter()
-        .filter(|carrier| matches!(carrier.choice, ChoiceType::Color { .. }));
-    match (color_carriers.next(), color_carriers.next()) {
-        // No clause declared a COLOUR provenance. Covers the empty slice (no
-        // clause declared any provenance at all — this function, not its caller,
-        // owns that decision) and a slice of non-colour provenances alike.
-        (None, _) => {}
-        // CR 607.1c + CR 607.2d: two or more printed colour choices in one
-        // chain. Refuse honestly instead of collapsing them onto one chooser —
-        // see the ARITY-AND-SCOPE CONTRACT on this function.
-        (Some(_), Some(_)) => {
-            refuse_printed_color_choice(def, "multiple_printed_color_choices", fragment)
-        }
-        // Exactly one colour carrier: the scope decides, exhaustively, so a
-        // future scope variant is a compile error rather than a silent
-        // fall-through.
-        (Some(carrier), None) => match carrier.scope {
-            // CR 608.2c: the prompt would be raised before clauses printed ahead
-            // of it.
-            PrintedColorCarrierScope::LaterClause => {
-                refuse_printed_color_choice(def, "later_clause_printed_color_choice", fragment)
-            }
-            // The carrier is clause 0 of many, so the head node's ORIGIN clause
-            // is not established (see `PrintedColorCarrierScope`). Refuse rather
-            // than wrap a node a fold may have re-sourced.
-            PrintedColorCarrierScope::ChainHeadOfMany => {
-                refuse_printed_color_choice(def, "printed_color_choice_not_sole_clause", fragment)
-            }
-            // CR 105.4 + CR 607.2d: a colour chooser already stands at the head.
-            PrintedColorCarrierScope::SoleClause
-                if matches!(
-                    &*def.effect,
-                    Effect::Choose {
-                        choice_type: ChoiceType::Color { .. },
-                        ..
-                    }
-                ) =>
-            {
-                refuse_printed_color_choice(
-                    def,
-                    "printed_color_choice_over_existing_color_chooser",
-                    fragment,
-                )
-            }
-            // THE LIVE CASE: Wash Out, Root Greevil, Prismatic Strands.
-            PrintedColorCarrierScope::SoleClause => wrap_in_color_choice(def),
-        },
-    }
-}
-
-/// Replace a chain with the single "the parser could not handle this" authority,
-/// preserving the ability kind. Runs inside `assemble_effect_chain`, i.e. before
-/// `oracle_cost.rs` attaches the activation cost, so a refused activated ability
-/// keeps its printed cost.
-fn refuse_printed_color_choice(def: &mut AbilityDefinition, name: &str, fragment: &str) {
-    let kind = def.kind;
-    *def = AbilityDefinition::new(kind, Effect::unimplemented(name, fragment));
-}
-
 /// CR 105.4 + CR 702.16 + CR 702.11d: supply the colour choice a
 /// `Protection`/`HexproofFrom(ChosenColor)` grant needs, so the grant has an
 /// answer to latch when it is applied (`choose::resolution_chosen_color`).
@@ -52659,7 +52510,7 @@ fn refuse_printed_color_choice(def: &mut AbilityDefinition, name: &str, fragment
 /// your choice" onto `ProtectionTarget::ChosenColor`. **F8**: the keyword-grant
 /// route now has its own per-clause provenance channel,
 /// `ClauseIr.chosen_color_grant`, derived at `ClauseDraft::push` from the clause's
-/// own verbatim fragment, as `ClauseIr.printed_color_choice` already does for the
+/// own verbatim fragment, as `ClauseIr.printed_choice` already does for the
 /// object-filter route. The `ParseContext` route stays blocked for the reason F8
 /// already gave: `types/keywords.rs::parse_protection_target` /
 /// `parse_hexproof_filter` are pure, context-free functions with ten call sites
@@ -52678,7 +52529,7 @@ fn inject_chosen_color_choice_grant(
         return;
     }
     if !parent_is_color_choice && effect_grants_chosen_color_keyword(&def.effect) {
-        wrap_in_color_choice(def);
+        wrap_in_choice(def, ChoiceType::color());
         // The grant is now a leaf beneath the choice; recurse into it with the
         // parent flag set so it is not re-wrapped, while any prior downstream
         // chain it carries is still visited.
@@ -61315,12 +61166,10 @@ fn parse_effect_chain_ir_body(
             chosen_number_antecedent: chain_chosen_number_antecedent(builder.clauses()),
             // CR 201.4a: propagate the card-name choice's dropped characteristic.
             pending_card_name_characteristic: chain_pending_card_name_characteristic.clone(),
-            // CR 105.4: this is the ONE context that WRITES this gate, because it is the
-            // one that reads `pending_printed_color_choice` back (below) and injects the
-            // choice. NOTE: `ParseContext` is `Clone` — a context derived from this one
-            // inherits `ChainBound`. That is correct for derived contexts merged back with
-            // `*ctx = ..`; a throwaway derived context must reset the field to `Unbound`.
-            chosen_color_qualifier: ChosenColorQualifierScope::ChainBound,
+            // CR 608.2d: the ONE context that opens this gate, because it is the one
+            // that reads `pending_printed_choice` back (below). A context cloned from
+            // it inherits `ChainBound`; see `PrintedChoiceQualifierScope`.
+            printed_choice_qualifier: PrintedChoiceQualifierScope::ChainBound,
             // CR 303.4 + CR 702.103: propagate the enclosing card's typed host
             // self-reference so a `"that creature"` copy-token anaphor in any
             // chunk of an Aura/bestow card remaps to the enchanted host.
@@ -61871,10 +61720,10 @@ fn parse_effect_chain_ir_body(
                         // accepted branch parses `body` a second time below.
                         //
                         // Named consequence of that second parse: `clone_throwaway`
-                        // resets `chosen_color_qualifier` to `Unbound` (so a
+                        // resets `printed_choice_qualifier` to `Unbound` (so a
                         // `ChainBound` qualifier does not reach the probe), and
                         // everything the probe itself accumulates — diagnostics,
-                        // `chosen_player_count`, any `pending_printed_color_choice`
+                        // `chosen_player_count`, any `pending_printed_choice`
                         // it sets — is discarded with the clone. It does NOT start
                         // without the caller's pending choice; that field rides in on
                         // `..self.clone()`. Either way the probe and the shipped
@@ -62103,7 +61952,7 @@ fn parse_effect_chain_ir_body(
                 .target_chooser(chunk_ctx.target_chooser.clone())
                 .optional_player_actor(leading_optional_player_actor.clone())
                 .declared_target_choice_timing(chunk_ctx.declared_target_choice_timing.take())
-                .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
+                .printed_choice(chunk_ctx.pending_printed_choice.take())
                 .push();
             continue;
         }
@@ -63476,15 +63325,11 @@ fn parse_effect_chain_ir_body(
                 .multi_target(multi_target)
                 .where_x_expression(where_x_expression)
                 .where_x_player_antecedents(chunk_ctx.player_antecedents())
-                // CR 105.4: `clause` came from the REAL chunk parse, so this
-                // early-return arm must carry the same declared provenance the
-                // three main `.push()` sites do. Dropping it is compile-silent
-                // and leaves `FilterProp::IsChosenColor` stamped with no
-                // injected chooser — a fail-closed, match-NOTHING filter.
-                // (`target_selection_mode` / `target_chooser` are dropped here
-                // too, but that predates this change and is left as-is rather
-                // than folded into an unrelated fix.)
-                .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
+                // CR 608.2d: `clause` came from the REAL chunk parse, so this
+                // early-return arm must carry the same declared choice the three
+                // main `.push()` sites do. (`target_selection_mode` /
+                // `target_chooser` are dropped here too; that is unchanged.)
+                .printed_choice(chunk_ctx.pending_printed_choice.take())
                 .head_window(head_window.clone())
                 .push();
             continue;
@@ -63550,10 +63395,8 @@ fn parse_effect_chain_ir_body(
                     .multi_target(multi_target)
                     .where_x_expression(where_x_expression)
                     .where_x_player_antecedents(chunk_ctx.player_antecedents())
-                    // CR 105.4: same as the `KeywordOverride` arm above — this
-                    // clause is a real chunk parse, so its declared provenance
-                    // must be threaded rather than defaulted to `None`.
-                    .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
+                    // CR 608.2d: same as the `KeywordOverride` arm above.
+                    .printed_choice(chunk_ctx.pending_printed_choice.take())
                     .head_window(head_window.clone())
                     .push();
                 continue;
@@ -64676,7 +64519,7 @@ fn parse_effect_chain_ir_body(
                         .declared_target_choice_timing(
                             chunk_ctx.declared_target_choice_timing.take(),
                         )
-                        .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
+                        .printed_choice(chunk_ctx.pending_printed_choice.take())
                         .head_window(head_window.clone())
                         .push();
                 }
@@ -64914,7 +64757,7 @@ fn parse_effect_chain_ir_body(
                         .take()
                         .or(accepting_player_resolution_timing),
                 )
-                .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
+                .printed_choice(chunk_ctx.pending_printed_choice.take())
                 .head_window(head_window.clone())
                 .declared_player_group(clause_declared_group)
                 .push();

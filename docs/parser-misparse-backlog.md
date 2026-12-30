@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4097
-- **Total card appearances across root causes:** 4124 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4089
+- **Total card appearances across root causes:** 4116 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -71,10 +71,10 @@ per-player target announcement.
 
 | # | Root cause | # cards | Fix hint (where it likely lives) |
 |---|------------|--------:|----------------------------------|
-| 1 | Relative-clause / filter restriction on target dropped | 629 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
+| 1 | Relative-clause / filter restriction on target dropped | 628 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
 | 2 | Dropped intervening-if / gating condition (condition: null) | 516 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
-| 3 | Anaphor bound to wrong referent | 349 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
-| 4 | Conjoined / chained second effect clause dropped | 343 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
+| 3 | Anaphor bound to wrong referent | 346 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
+| 4 | Conjoined / chained second effect clause dropped | 342 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
 | 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 303 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
 | 6 | Disjunctive (or-list) collapsed to first branch | 215 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
 | 7 | Wrong / dropped zone parameters on zone-change effect | 186 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
@@ -86,7 +86,7 @@ per-player target announcement.
 | 13 | State/game-state condition → StaticCondition::Unrecognized | 119 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
 | 14 | Granted/quoted ability or continuous modification dropped | 84 | oracle_static.rs continuous-modification extraction — emit all conjuncts incl. GrantAbility/GrantKeyword |
 | 15 | Multi-target / 'up to N' optionality or count dropped | 70 | parser/oracle_effect/lower.rs `apply_optional_target_fixup` + `imperative.rs` Attach host capture — preserve MultiTargetSpec / optional_targeting; lift the detector exclusions (Transform, Any-target, Token, Counter, MoveCounters, BecomeCopy, CopySpell) as each resolver grows a declined-target no-op |
-| 16 | Keyword payload / multiplicity / mis-tokenization | 74 | game/keywords.rs + oracle keyword parsing — use typed discriminants and guard ability-word labels |
+| 16 | Keyword payload / multiplicity / mis-tokenization | 73 | game/keywords.rs + oracle keyword parsing — use typed discriminants and guard ability-word labels |
 | 17 | Copy 'except' / additional-modification clause dropped | 76 | oracle parser copy handling — populate BecomeCopy/CopyTokenOf additional_modifications from the except-list (CR 707.2) |
 | 18 | Subtype / type-change modification malformed or dropped | 68 | oracle_util.rs SUBTYPES + parse_enchanted_is_type — register subtypes and emit full type-change set |
 | 20 | Damage subject/recipient set incomplete | 63 | Effect::DealDamage handling — capture all damage subjects/recipients per CR 120 |
@@ -101,11 +101,11 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The first **5** root causes cover 2141 of the 4124 card bullets below (≈ 51.9%); the first 10 cover 3066 (≈ 74.3%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The first **5** root causes cover 2135 of the 4116 card bullets below (≈ 51.9%); the first 10 cover 3060 (≈ 74.3%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
-### 1. Relative-clause / filter restriction on target dropped  (629 cards)
+### 1. Relative-clause / filter restriction on target dropped  (628 cards)
 
 **Signature.** TargetFilter/affected emitted with empty or missing properties; a trailing restrictive clause (type, subtype, color, mana value, zone, combat/temporal/control predicate, exclusion) is silently dropped, over-broadening the filter.
 
@@ -716,7 +716,6 @@ per-player target announcement.
 - Wine of Blood and Iron
 - Wingbright Thief
 - Winter Blast
-- Witch's Vengeance
 - Witch-king, Bringer of Ruin
 - Wondrous Crucible
 - Wood Sage
@@ -1272,7 +1271,7 @@ per-player target announcement.
 
 </details>
 
-### 3. Anaphor bound to wrong referent  (349 cards)
+### 3. Anaphor bound to wrong referent  (346 cards)
 
 **Signature.** A pronoun/demonstrative ('it', 'that creature/player', 'them', 'they') resolves to the wrong slot (Self/Source/Controller/Any/ParentTarget) instead of the bound parent target, forwarded result, or triggering player (CR 608.2k). Includes the runtime half of the same defect class, where the referent slot is bound correctly but resolves to a STALE prior answer.
 
@@ -1351,7 +1350,6 @@ per-player target announcement.
 - Debt to the Kami
 - Decree of Silence
 - Defang
-- Defensive Maneuvers
 - Dennick, Pious Apprentice
 - Dense Foliage
 - Desperate Gambit
@@ -1599,8 +1597,6 @@ per-player target announcement.
 - Tourach's Canticle
 - Tranquil Frillback
 - Trial of Agony
-- Tribal Forcemage
-- Tribal Unity
 - Truth or Tale
 - Trygon Prime
 - Turn the Earth
@@ -1632,7 +1628,7 @@ per-player target announcement.
 
 </details>
 
-### 4. Conjoined / chained second effect clause dropped  (343 cards)
+### 4. Conjoined / chained second effect clause dropped  (342 cards)
 
 **Signature.** A multi-clause effect ('X and Y' / 'then Z') emits only the first conjunct; sub_ability is null and the trailing imperative/effect chain is omitted.
 
@@ -1861,7 +1857,6 @@ per-player target announcement.
 - Rhystic Scrying
 - Rimewall Protector
 - Rip to Pieces
-- Riptide Chronologist
 - Riptide Replicator
 - Rise from the Wreck
 - Roalesk, Apex Hybrid
@@ -3913,7 +3908,7 @@ are outside the detector's class.
 
 </details>
 
-### 16. Keyword payload / multiplicity / mis-tokenization  (74 cards)
+### 16. Keyword payload / multiplicity / mis-tokenization  (73 cards)
 
 **Signature.** A keyword cost or discriminant is wrong (ward life cost as {0}, devour type hardcoded, multi-kicker merged, protection color stored on CardType axis), a keyword is deduped, or a flavor ability-word label is read as a keyword.
 
@@ -3954,7 +3949,6 @@ are outside the detector's class.
 - Emrakul, the World Anew
 - Encase in Ice
 - Evil's Thrall
-- Extinction
 - Extinction Event
 - Fascist Art Director
 - Flesh Duplicate
@@ -4637,14 +4631,14 @@ CLOSED. The "becomes the creature type / basic land type of your choice" class
 resolution's answer when the effect is applied, and distinguishes set from
 retain semantics; see "Named follow-ups — the chosen-subtype class" below.
 
-**F6 — wrap the printed colour choice at the CARRYING clause's own node.**
-`inject_printed_color_choice_filter`
-(`crates/engine/src/parser/oracle_effect/mod.rs`) can only wrap the chain HEAD,
-so `PrintedColorCarrierScope::LaterClause` and
-`PrintedColorCarrierScope::ChainHeadOfMany` are REFUSED (CR 608.2c) rather than
+**F6 — wrap the printed choice at the CARRYING clause's own node.**
+`inject_printed_choice_filter`
+(`crates/phase-parser/src/parser/oracle_effect/mod.rs`) can only wrap the chain HEAD,
+so `PrintedChoiceCarrierScope::LaterClause` and
+`PrintedChoiceCarrierScope::ChainHeadOfMany` are REFUSED (CR 608.2c) rather than
 silently reordered. Wrapping at the carrying clause's own arena node makes both
 wrappable and also removes the decorated-head field-moving limitation on
-`wrap_in_color_choice`.
+`wrap_in_choice`.
 
 **F8 — CLOSED (channel) — declared per-clause provenance for keyword grants.**
 `crates/engine/src/types/keywords.rs::parse_protection_target` /
@@ -4658,7 +4652,7 @@ entry called for now exists**: `ClauseIr.chosen_color_grant`
 (`parser/oracle_ir/effect_chain.rs`), derived at `ClauseDraft::push` — the
 sealed single construction gate — from the clause's own verbatim `source_text`
 via `parser/oracle_nom/filter.rs::classify_chosen_color_grant`, mirroring
-`ClauseIr.printed_color_choice`'s shape exactly. The `ParseContext` route stays
+`ClauseIr.printed_choice`'s shape exactly. The `ParseContext` route stays
 blocked for the reason this entry already gave:
 `parse_protection_target` / `parse_hexproof_filter` (nee
 `parse_granted_keyword_fragment`) are pure, context-free functions with ten call
@@ -4863,3 +4857,13 @@ Morphling, Mondo Gecko) is not touched by this latch — its `AddChosenColor`
 still reads the source's chosen colour at layer time and is tracked by F1 in
 the chosen-colour follow-ups above. Mondo Gecko's "gains hexproof from that
 color" half is fixed; its colour change is not.
+
+**S4 — a type chosen before targets is refused.** Aphetto Dredging and Selective
+Snare restrict their targets to "the creature type of your choice", so the type is
+chosen before the targets (Aphetto Dredging ruling; CR 601.2c). The parser refuses
+both as `printed_choice_without_resolution_population`.
+
+**S5 — a live attack requirement over a chosen type is refused.** Walking
+Desecration's "Creatures of the creature type of your choice attack this turn if
+able" needs a live population (CR 611.2c) tied to that activation's own answer.
+Refused under the same name as S4.

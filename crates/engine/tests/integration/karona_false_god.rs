@@ -1,7 +1,15 @@
-//! Regression for Karona, False God's phase-triggered control handoff.
+//! Karona, False God: the phase-triggered control handoff, and the creature type
+//! chosen each time it attacks.
 
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::{ChoiceType, ChosenAttribute};
+use engine::types::actions::GameAction;
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 
 const KARONA_ORACLE: &str = "Haste\n\
@@ -82,5 +90,109 @@ fn karona_upkeep_untaps_and_transfers_to_the_upkeep_player() {
     assert!(
         !object.tapped,
         "Karona's trigger must untap it before the handoff"
+    );
+}
+
+/// Attack `defender` with Karona and answer the attack trigger's choice.
+fn attack_and_choose(
+    runner: &mut GameRunner,
+    karona: ObjectId,
+    defender: PlayerId,
+    creature_type: &str,
+) {
+    let attacker = runner.state().active_player;
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(karona, AttackTarget::Player(defender))])
+        .expect("Karona attacks");
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::NamedChoice {
+                player,
+                choice_type: ChoiceType::CreatureType { .. },
+                ..
+            } if *player == attacker
+        ),
+        "Karona's controller must choose a creature type, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseOption {
+            choice: creature_type.to_string(),
+        })
+        .expect("answer the creature type prompt");
+    runner.advance_until_stack_empty();
+}
+
+/// CR 608.2d: each resolution of the attack trigger reads its own choice. Karona is
+/// the same object on both turns and keeps the first answer.
+#[test]
+fn karona_reads_the_creature_type_chosen_for_this_attack() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for &player in &[P0, P1] {
+        scenario.with_library_top(player, &["Lib A", "Lib B", "Lib C", "Lib D"]);
+    }
+    let karona = scenario
+        .add_creature_from_oracle(P0, "Karona, False God", 5, 5, KARONA_ORACLE)
+        .with_subtypes(vec!["Avatar"])
+        .id();
+    let elf = scenario
+        .add_creature(P0, "Elf", 1, 1)
+        .with_subtypes(vec!["Elf"])
+        .id();
+    let goblin = scenario
+        .add_creature(P0, "Goblin", 1, 1)
+        .with_subtypes(vec!["Goblin"])
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = ["Avatar", "Elf", "Goblin"]
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+    let pt = |runner: &GameRunner, id: ObjectId| {
+        let obj = &runner.state().objects[&id];
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
+    };
+
+    attack_and_choose(&mut runner, karona, P1, "Elf");
+    assert_eq!(pt(&runner, elf), (Some(4), Some(4)));
+    assert_eq!(pt(&runner, goblin), (Some(1), Some(1)));
+
+    runner.combat_damage();
+    runner.advance_to_upkeep();
+    assert!(
+        runner.state().active_player == P1 && runner.state().phase == Phase::Upkeep,
+        "must reach P1's upkeep; stopped at {:?} of {:?}'s turn on {:?}",
+        runner.state().phase,
+        runner.state().active_player,
+        runner.state().waiting_for
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&karona].controller,
+        P1,
+        "P1 must gain control of Karona to attack with it"
+    );
+    assert_eq!(pt(&runner, elf), (Some(1), Some(1)), "the boost has ended");
+
+    attack_and_choose(&mut runner, karona, P0, "Goblin");
+    let answers: Vec<_> = runner.state().objects[&karona]
+        .chosen_attributes
+        .iter()
+        .filter_map(ChosenAttribute::creature_type)
+        .collect();
+    assert_eq!(
+        answers,
+        ["Elf", "Goblin"],
+        "Karona must hold both answers, oldest first"
+    );
+    assert_eq!(pt(&runner, goblin), (Some(4), Some(4)));
+    assert_eq!(
+        pt(&runner, elf),
+        (Some(1), Some(1)),
+        "the first attack's type must not be read again"
     );
 }

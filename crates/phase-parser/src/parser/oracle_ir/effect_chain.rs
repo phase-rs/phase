@@ -18,16 +18,16 @@ use super::doc::{OracleDocBuilder, OracleSourceSpan, OracleUnitSource};
 use crate::parser::oracle_effect::lower::strip_trailing_duration;
 use crate::parser::oracle_nom::condition::AffirmativeReflexiveConnector;
 use crate::parser::oracle_nom::error::OracleResult;
-use crate::parser::oracle_nom::filter::ChosenColorGrantReference;
+use crate::parser::oracle_nom::filter::{ChosenColorGrantReference, PrintedChoiceKind};
 use crate::parser::oracle_nom::primitives::scan_at_word_boundaries;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
-    ActivationManaPaymentRestriction, ActivationRestriction, ChoiceType, ChosenGroupId,
-    ControllerRef, CostReduction, DelayedTriggerCondition, Duration, Effect, ExileConcealment,
-    InstructionJoin, InstructionResultRead, ManaSpendPermission, MultiTargetSpec, OpponentMayScope,
-    PlayerFilter, QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SiblingCondition,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode,
-    TurnOrderAnchor, UnlessPayModifier,
+    ActivationManaPaymentRestriction, ActivationRestriction, ChosenGroupId, ControllerRef,
+    CostReduction, DelayedTriggerCondition, Duration, Effect, ExileConcealment, InstructionJoin,
+    InstructionResultRead, ManaSpendPermission, MultiTargetSpec, OpponentMayScope, PlayerFilter,
+    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SiblingCondition, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode, TurnOrderAnchor,
+    UnlessPayModifier,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaExpiry;
@@ -1070,18 +1070,15 @@ pub(crate) struct ClauseIr {
     /// default) leaves that ladder in charge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) declared_target_choice_timing: Option<TargetChoiceTiming>,
-    /// CR 105.4 + CR 608.2c: this clause's text printed its own colour choice
+    /// CR 608.2d: the choice this clause's text printed for its own object filter
     /// ("of the color of your choice"), captured from `ParseContext` after this
-    /// chunk was parsed. Declared per-clause provenance — assembly gates the
-    /// injected `Effect::Choose(Color)` on THIS, never on a shape scan of the
-    /// lowered tree ("antecedents are named, never searched").
+    /// chunk was parsed. Assembly supplies the matching `Effect::Choose` from THIS,
+    /// never from a shape scan of the lowered tree.
     ///
-    /// Propagated by `absorb_clause` like every other intrinsic field: dropping it
-    /// there is compile-silent (the `ClauseDraft` default supplies `None`) and
-    /// would leave a nested-chain clause with `IsChosenColor` stamped and no
-    /// chooser injected — a fail-closed, match-NOTHING filter.
+    /// Propagated by `absorb_clause`: dropping it there is compile-silent and would
+    /// leave the clause's filter with no choice to read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) printed_color_choice: Option<ChoiceType>,
+    pub(crate) printed_choice: Option<PrintedChoiceKind>,
     /// CR 608.2c: the group a later clause's `TargetFilter::DeclaredPlayer` names
     /// this clause by; lowered onto its node's `declares_chosen_group`. Set by the
     /// chunk loop after the clause is pushed, and propagated by `absorb_clause`.
@@ -1237,7 +1234,7 @@ impl ClauseIr {
             target_chooser,
             optional_player_actor,
             declared_target_choice_timing,
-            printed_color_choice,
+            printed_choice,
             declared_player_group,
             chosen_color_grant,
             placement,
@@ -1280,7 +1277,7 @@ impl ClauseIr {
         *target_chooser = None;
         *optional_player_actor = None;
         *declared_target_choice_timing = None;
-        *printed_color_choice = None;
+        *printed_choice = None;
         *declared_player_group = None;
         *chosen_color_grant = None;
         *placement = ClausePlacement::Sibling;
@@ -1472,7 +1469,7 @@ impl ClauseIrBuilder {
             target_chooser: None,
             optional_player_actor: None,
             declared_target_choice_timing: None,
-            printed_color_choice: None,
+            printed_choice: None,
             declared_player_group: None,
             placement: ClausePlacement::Sibling,
             head_window: None,
@@ -1568,7 +1565,7 @@ impl ClauseIrBuilder {
         .target_chooser(c.target_chooser)
         .optional_player_actor(c.optional_player_actor)
         .declared_target_choice_timing(c.declared_target_choice_timing)
-        .printed_color_choice(c.printed_color_choice)
+        .printed_choice(c.printed_choice)
         .declared_player_group(c.declared_player_group)
         .head_window(c.head_window)
         .push();
@@ -1674,7 +1671,7 @@ struct ClauseDraftFields<'a> {
     target_chooser: Option<TargetFilter>,
     optional_player_actor: Option<TargetFilter>,
     declared_target_choice_timing: Option<TargetChoiceTiming>,
-    printed_color_choice: Option<ChoiceType>,
+    printed_choice: Option<PrintedChoiceKind>,
     declared_player_group: Option<ChosenGroupId>,
     placement: ClausePlacement,
     head_window: Option<Duration>,
@@ -1866,20 +1863,12 @@ impl ClauseDraft<'_> {
         self.0.declared_target_choice_timing = v;
         self
     }
-    /// CR 105.4 + CR 608.2c: declare that THIS clause's text printed its own
-    /// colour choice ("… of the color of your choice").
-    ///
-    /// The only writer is the chain chunk loop, lifting
-    /// `ParseContext::pending_printed_color_choice` immediately after the chunk
-    /// parses. Setting it here is what licenses `assemble_effect_chain` to
-    /// inject the matching `Effect::Choose(Color)`; the injector reads THIS
-    /// declared provenance and never a shape scan of the lowered tree, so a
-    /// clause that stamped `FilterProp::IsChosenColor` and a clause that gets a
-    /// chooser are the same clause by construction. Leaving it `None` on a
-    /// clause that did stamp the filter yields a fail-closed, match-NOTHING
-    /// filter with no `Effect::Unimplemented` and no parse warning.
-    pub(crate) fn printed_color_choice(mut self, v: Option<ChoiceType>) -> Self {
-        self.0.printed_color_choice = v;
+    /// CR 608.2d: declare the choice THIS clause's text printed for its own object
+    /// filter. The only writers are the chain chunk loop, which lifts
+    /// `ParseContext::pending_printed_choice` after the chunk parses, and
+    /// `absorb_clause`.
+    pub(crate) fn printed_choice(mut self, v: Option<PrintedChoiceKind>) -> Self {
+        self.0.printed_choice = v;
         self
     }
     pub(crate) fn declared_player_group(mut self, v: Option<ChosenGroupId>) -> Self {
@@ -2261,7 +2250,7 @@ impl ClauseDraftFields<'_> {
             target_chooser: self.target_chooser,
             optional_player_actor: self.optional_player_actor,
             declared_target_choice_timing: self.declared_target_choice_timing,
-            printed_color_choice: self.printed_color_choice,
+            printed_choice: self.printed_choice,
             chosen_color_grant: crate::parser::oracle_nom::filter::classify_chosen_color_grant(
                 &self.source_text,
             ),

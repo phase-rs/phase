@@ -5,9 +5,9 @@
 //! qualifier arm but no chosen-COLOUR sibling, so the colour restriction was
 //! silently dropped: Wash Out returned EVERY permanent and Root Greevil
 //! destroyed EVERY enchantment. The fix adds the arm (gated on
-//! `ChosenColorQualifierScope::ChainBound`) plus an assembly-time
+//! `PrintedChoiceQualifierScope::ChainBound`) plus an assembly-time
 //! `Effect::Choose { ChoiceType::Color, persist: true }` injection driven by
-//! declared per-clause provenance (`ClauseIr.printed_color_choice`).
+//! declared per-clause provenance (`ClauseIr.printed_choice`).
 //!
 //! Built via the `/card-test` recipe: `GameScenario` +
 //! `GameRunner::cast(..)/activate(..).resolve()` + `CastOutcome`/`Outcome`

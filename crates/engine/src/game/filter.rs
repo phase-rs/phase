@@ -12614,13 +12614,9 @@ fn source_context_from_filter<'a>(
     };
     let source_is_aura = source_is_aura_or_bestow(&lki.subtypes, &lki.keywords);
     let source_is_equipment = lki.subtypes.iter().any(|subtype| subtype == "Equipment");
-    let chosen_creature_type = lki
-        .chosen_attributes
-        .iter()
-        .find_map(|attribute| match attribute {
-            ChosenAttribute::CreatureType(value) => Some(value.clone()),
-            _ => None,
-        });
+    let chosen_creature_type =
+        crate::game::game_object::chosen_creature_type_of(&lki.chosen_attributes)
+            .map(str::to_owned);
 
     SourceContext {
         threshold_binding: ThresholdBinding::Ability,
@@ -16254,13 +16250,10 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
             .is_some_and(|o| o.card_types.subtypes.iter().any(|s| s == "Equipment")),
         saddled_by: source_obj.map_or_else(Vec::new, |o| o.saddled_by.clone()),
         convoked_creatures: source_obj.map_or_else(Vec::new, |o| o.convoked_creatures.clone()),
-        chosen_creature_type: lki
-            .chosen_attributes
-            .iter()
-            .find_map(|attribute| match attribute {
-                ChosenAttribute::CreatureType(value) => Some(value.clone()),
-                _ => None,
-            }),
+        chosen_creature_type: crate::game::game_object::chosen_creature_type_of(
+            &lki.chosen_attributes,
+        )
+        .map(str::to_owned),
         chosen_attributes: lki.chosen_attributes,
         ability: None,
         recipient_id: None,
@@ -23106,6 +23099,47 @@ mod tests {
             !matches_target_filter(&state, goblin, &filter, source),
             "Goblin should not match chosen creature type Elf"
         );
+
+        // CR 608.2d: a later choice supersedes the earlier one on the same source.
+        state
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .chosen_attributes
+            .push(ChosenAttribute::CreatureType("Goblin".to_string()));
+        assert!(
+            matches_target_filter(&state, goblin, &filter, source),
+            "Goblin should match the newest chosen creature type"
+        );
+        assert!(
+            !matches_target_filter(&state, elf, &filter, source),
+            "Elf should not match once Goblin was chosen"
+        );
+    }
+
+    #[test]
+    fn spell_filter_source_reads_the_newest_creature_type() {
+        use crate::types::ability::ChosenAttribute;
+
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        state
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .chosen_attributes
+            .extend([
+                ChosenAttribute::CreatureType("Elf".to_string()),
+                ChosenAttribute::CreatureType("Goblin".to_string()),
+            ]);
+        let context = source_context_from_spell_filter(SpellFilterContext {
+            state: &state,
+            source_id: source,
+            source_controller: PlayerId(0),
+            spell_object_id: None,
+            projected_spell: None,
+        });
+        assert_eq!(context.chosen_creature_type.as_deref(), Some("Goblin"));
     }
 
     #[test]
