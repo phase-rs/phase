@@ -1258,7 +1258,7 @@ mod tests {
             Duration::UntilEndOfTurn,
             TargetFilter::SpecificObject { id: recipient },
             vec![ContinuousModification::RemoveKeyword {
-                keyword: Keyword::Hexproof,
+                keyword: Keyword::Hexproof.into(),
             }],
             None,
         );
@@ -1482,7 +1482,7 @@ mod tests {
             TargetFilter::SpecificObject { id: victim },
             vec![
                 ContinuousModification::RemoveKeyword {
-                    keyword: Keyword::Dredge(2),
+                    keyword: Keyword::Dredge(2).into(),
                 },
                 ContinuousModification::RemoveAllAbilities,
             ],
@@ -1622,7 +1622,7 @@ mod tests {
             (
                 "RemoveKeyword",
                 ContinuousModification::RemoveKeyword {
-                    keyword: Keyword::Dredge(2),
+                    keyword: Keyword::Dredge(2).into(),
                 },
             ),
             (
@@ -2076,7 +2076,8 @@ mod tests {
                         keyword: Keyword::Flashback(FlashbackCost::Mana(ManaCost::Cost {
                             generic: 2,
                             shards: vec![ManaCostShard::Red],
-                        })),
+                        }))
+                        .into(),
                     }]),
             );
 
@@ -2355,7 +2356,7 @@ mod tests {
                 .modifications(vec![
                     ContinuousModification::AddPower { value: 1 },
                     ContinuousModification::RemoveKeyword {
-                        keyword: Keyword::Dredge(1),
+                        keyword: Keyword::Dredge(1).into(),
                     },
                 ]),
         );

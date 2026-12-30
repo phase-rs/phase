@@ -16,6 +16,7 @@ use crate::parser::oracle_nom::defender_exception::DefenderExceptionSegment;
 use crate::types::ability::spell_history_filter_is_evaluable;
 use crate::types::ability::PlayerFilter;
 use crate::types::ability::TurnWindow;
+use crate::types::keywords::KeywordMatch;
 use nom::bytes::complete::is_not;
 use nom::character::complete::{alphanumeric1, char, digit1, one_of, satisfy};
 use nom::combinator::{all_consuming, map_res, not, opt, peek, recognize, verify};
@@ -2376,6 +2377,42 @@ pub(crate) fn map_keyword(text: &str) -> Option<Keyword> {
         }
         keyword => keyword,
     }
+}
+
+/// Parse one member of a "lose(s) ..." keyword list. A keyword with a complete
+/// printed form stays `Concrete`; a bare family name becomes `Kind`.
+pub(crate) fn map_lost_keyword(text: &str) -> Option<KeywordMatch> {
+    let word = text.trim().trim_end_matches('.').trim();
+    map_keyword(word).map(KeywordMatch::Concrete).or_else(|| {
+        nom_parse_lower(&word.to_lowercase(), |input| {
+            all_consuming(parse_lost_keyword_family).parse(input)
+        })
+        .map(KeywordMatch::Kind)
+    })
+}
+
+/// CR 113.10b: "lose [family]" and "lose all [family] abilities" both remove
+/// every instance of the family.
+fn parse_lost_keyword_family(input: &str) -> OracleResult<'_, KeywordKind> {
+    alt((
+        delimited(tag("all "), parse_keyword_family_name, tag(" abilities")),
+        parse_keyword_family_name,
+    ))
+    .parse(input)
+}
+
+/// Keyword families whose bare name is not itself a complete keyword: each
+/// instance also carries a quality, a land type or a cost.
+fn parse_keyword_family_name(input: &str) -> OracleResult<'_, KeywordKind> {
+    alt((
+        // CR 702.16a: protection from [quality].
+        value(KeywordKind::Protection, tag("protection")),
+        // CR 702.14a: landwalk is the generic term for "[type]walk".
+        value(KeywordKind::Landwalk, tag("landwalk")),
+        // CR 702.21a: ward [cost].
+        value(KeywordKind::Ward, tag("ward")),
+    ))
+    .parse(input)
 }
 
 pub(crate) fn parse_landwalk_keyword(text: &str) -> Option<Keyword> {

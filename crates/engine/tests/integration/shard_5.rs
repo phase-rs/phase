@@ -181,6 +181,7 @@ mod shadowfax_lesser_power_put;
 mod shakedown_heavy;
 mod shared_budget_pile_election_gap;
 mod shared_quality_target_choice_768;
+mod shay_cormac;
 mod she_hulk_wallbreaker_becomes_blocked_4599;
 mod shelinda_yevon_acolyte_otherwise;
 mod shelob_repro_token;

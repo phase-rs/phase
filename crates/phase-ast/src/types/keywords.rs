@@ -752,6 +752,24 @@ pub enum KeywordKind {
     Unknown,
 }
 
+/// What an effect names when it names a keyword ability: one keyword as
+/// printed, or the whole family.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeywordMatch {
+    /// CR 702.1d: every ability with this keyword, whatever its quality, cost
+    /// or number ("protection", "ward", "all landwalk abilities").
+    Kind(KeywordKind),
+    /// One keyword as printed. Serializes as the bare `Keyword`.
+    #[serde(untagged)]
+    Concrete(Keyword),
+}
+
+impl From<Keyword> for KeywordMatch {
+    fn from(keyword: Keyword) -> Self {
+        Self::Concrete(keyword)
+    }
+}
+
 /// Keywords that accept a dynamic numeric parameter via "where X is [quantity]".
 /// Used by `ContinuousModification::AddDynamicKeyword` to construct the runtime keyword.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7754,5 +7772,35 @@ mod tests {
                 parsed.unwrap()
             );
         }
+    }
+
+    /// `Concrete` keeps the bare `Keyword` wire shape, so exports and saves
+    /// written before the family form still load; `Kind` round-trips.
+    #[test]
+    fn keyword_match_serde_keeps_the_bare_keyword_shape() {
+        let black = Keyword::Protection(ProtectionTarget::Color(ManaColor::Black));
+        for keyword in [Keyword::Flying, black.clone(), Keyword::Toxic(1)] {
+            let bare = serde_json::to_value(&keyword).unwrap();
+            let operand = KeywordMatch::from(keyword);
+            assert_eq!(serde_json::to_value(&operand).unwrap(), bare);
+            assert_eq!(
+                serde_json::from_value::<KeywordMatch>(bare).unwrap(),
+                operand
+            );
+        }
+        for (legacy, keyword) in [
+            (r#""Flying""#, Keyword::Flying),
+            (r#"{"Protection":{"Color":"Black"}}"#, black),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<KeywordMatch>(legacy).unwrap(),
+                KeywordMatch::Concrete(keyword)
+            );
+        }
+
+        let family = KeywordMatch::Kind(KeywordKind::Protection);
+        let json = serde_json::to_string(&family).unwrap();
+        assert_eq!(json, r#"{"Kind":"Protection"}"#);
+        assert_eq!(serde_json::from_str::<KeywordMatch>(&json).unwrap(), family);
     }
 }

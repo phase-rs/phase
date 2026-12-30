@@ -700,7 +700,7 @@ fn printed_foretell_removed_off_zone_is_not_foretellable() {
                 StaticDefinition::continuous()
                     .affected(TargetFilter::SpecificObject { id: card })
                     .modifications(vec![ContinuousModification::RemoveKeyword {
-                        keyword: Keyword::Foretell(foretell_cost.clone()),
+                        keyword: Keyword::Foretell(foretell_cost.clone()).into(),
                     }]),
             );
 

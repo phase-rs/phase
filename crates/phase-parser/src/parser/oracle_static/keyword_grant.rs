@@ -1797,9 +1797,7 @@ pub(super) fn parse_continuous_modifications_for(
         };
         if let Some(kw_text) = cant_text {
             if let Some(kw) = map_keyword(kw_text.trim().trim_end_matches('.')) {
-                modifications.push(ContinuousModification::RemoveKeyword {
-                    keyword: kw.clone(),
-                });
+                modifications.push(ContinuousModification::RemoveKeyword { keyword: kw.into() });
                 // Note: CantHaveKeyword is a StaticMode variant, not a ContinuousModification.
                 // It will be handled at the static definition level.
             }
@@ -1874,8 +1872,8 @@ pub(super) fn parse_continuous_modifications_for(
         // "loses all creature types" maps to no keyword: its layer-4 removal
         // comes from `scan_loss_enumeration` (CR 205.1a + CR 613.1d).
         for part in split_keyword_list(keyword_text.trim().trim_end_matches('.')) {
-            if let Some(kw) = map_keyword(part.trim().trim_end_matches('.')) {
-                modifications.push(ContinuousModification::RemoveKeyword { keyword: kw });
+            if let Some(keyword) = map_lost_keyword(part.as_ref()) {
+                modifications.push(ContinuousModification::RemoveKeyword { keyword });
             }
         }
     }

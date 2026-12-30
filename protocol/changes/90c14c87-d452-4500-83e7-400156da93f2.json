@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "RemoveKeyword can name a whole keyword family; an older peer reads it as an unknown keyword and keeps protection, ward or landwalk"
+}

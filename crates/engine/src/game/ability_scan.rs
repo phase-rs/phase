@@ -126,8 +126,8 @@ use crate::types::card::{CardFace, CleaveVariant};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
     BestowCost, BlitzCost, BuybackCost, CyclingCost, DisguiseCost, EchoCost, EmbalmCost,
-    EntwineCost, EscapeCost, EternalizeCost, EvokeCost, FlashbackCost, Keyword, MorphCost,
-    ProtectionColorSet, ProtectionTarget, ReplicateCost, WardCost,
+    EntwineCost, EscapeCost, EternalizeCost, EvokeCost, FlashbackCost, Keyword, KeywordMatch,
+    MorphCost, ProtectionColorSet, ProtectionTarget, ReplicateCost, WardCost,
 };
 use crate::types::mana::CouldProduceMeasure;
 use crate::types::mana::{ManaRestriction, ManaSpellGrant};
@@ -9513,7 +9513,13 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         } => scan_quantity_expr(count, mode),
         // descend the granted keyword (routes through the same authority)
         ContinuousModification::AddKeyword { keyword }
-        | ContinuousModification::RemoveKeyword { keyword } => scan_keyword(keyword, mode),
+        | ContinuousModification::RemoveKeyword {
+            keyword: KeywordMatch::Concrete(keyword),
+        } => scan_keyword(keyword, mode),
+        // A family name carries no payload, so it reads nothing.
+        ContinuousModification::RemoveKeyword {
+            keyword: KeywordMatch::Kind(_),
+        } => Axes::NONE,
         // descend a granted ability body (GrantAbility). Presence of Gond's aura
         // grants a `{T}: Create ...` activated ability whose token body reads
         // nothing sibling — descending is what lets the firewall NOT over-veto it.

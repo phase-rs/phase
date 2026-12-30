@@ -40937,7 +40937,7 @@ fn assert_reanimator_chain(oracle: &str, card_name: &str, expect_tapped: bool) {
         sd.modifications,
         vec![
             ContinuousModification::RemoveKeyword {
-                keyword: Keyword::Enchant(TargetFilter::Any),
+                keyword: Keyword::Enchant(TargetFilter::Any).into(),
             },
             ContinuousModification::AddKeyword {
                 keyword: Keyword::Enchant(TargetFilter::ParentTarget),

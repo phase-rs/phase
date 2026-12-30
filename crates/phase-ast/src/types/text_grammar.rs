@@ -30,6 +30,7 @@ use super::ability::{
 use super::card_type::{
     fixed_noncreature_subtypes, noncreature_subtype_set, SubtypeSet, Supertype,
 };
+pub use super::keywords::KeywordMatch;
 use super::keywords::{Keyword, KeywordKind};
 use super::mana::ManaColor;
 use super::zones::Zone;
@@ -1278,11 +1279,6 @@ pub fn parse_without_keyword_suffix(text: &str) -> Option<(Vec<FilterProp>, usiz
     } else {
         Some((properties, consumed))
     }
-}
-
-pub enum KeywordMatch {
-    Concrete(Keyword),
-    Kind(KeywordKind),
 }
 
 pub fn parse_leading_keyword_match(text: &str) -> Option<(KeywordMatch, usize)> {

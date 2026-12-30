@@ -4830,7 +4830,7 @@ mod tests {
                 ContinuousModification::AddPower { value: -2 },
                 ContinuousModification::AddToughness { value: 0 },
                 ContinuousModification::RemoveKeyword {
-                    keyword: Keyword::Flying,
+                    keyword: Keyword::Flying.into(),
                 },
             ]);
         let ability = ResolvedAbility::new(

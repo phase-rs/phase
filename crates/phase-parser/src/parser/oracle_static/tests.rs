@@ -40531,11 +40531,59 @@ fn lose_this_ability_does_not_displace_the_total_or_keyword_removals() {
     assert_eq!(
         keyword,
         vec![ContinuousModification::RemoveKeyword {
-            keyword: crate::types::keywords::Keyword::Flying
+            keyword: crate::types::keywords::Keyword::Flying.into()
         }]
     );
     // A bare "this ability" with no lose verb is not a removal.
     assert!(scan_loss_enumeration("has this ability").is_empty());
+}
+
+/// CR 113.10b: a bare family name in a loss list removes the whole family; a
+/// keyword named with its quality stays that keyword.
+#[test]
+fn lost_keyword_families_lower_to_kind_operands() {
+    use crate::types::keywords::KeywordMatch;
+
+    let removed = |text: &str| -> Vec<KeywordMatch> {
+        parse_continuous_modifications(text)
+            .into_iter()
+            .map(|modification| match modification {
+                ContinuousModification::RemoveKeyword { keyword } => keyword,
+                other => panic!("{text}: expected only keyword removals, got {other:?}"),
+            })
+            .collect()
+    };
+
+    // Shay Cormac
+    assert_eq!(
+        removed("lose hexproof, indestructible, protection, shroud, and ward"),
+        vec![
+            KeywordMatch::Concrete(Keyword::Hexproof),
+            KeywordMatch::Concrete(Keyword::Indestructible),
+            KeywordMatch::Kind(KeywordKind::Protection),
+            KeywordMatch::Concrete(Keyword::Shroud),
+            KeywordMatch::Kind(KeywordKind::Ward),
+        ]
+    );
+    // Hammerheim
+    assert_eq!(
+        removed("loses all landwalk abilities"),
+        vec![KeywordMatch::Kind(KeywordKind::Landwalk)]
+    );
+    // Cephalid Snitch
+    assert_eq!(
+        removed("loses protection from black"),
+        vec![KeywordMatch::Concrete(Keyword::Protection(
+            ProtectionTarget::Color(ManaColor::Black)
+        ))]
+    );
+    // Humility
+    let humility =
+        parse_continuous_modifications("lose all abilities and have base power and toughness 1/1");
+    assert!(humility.contains(&ContinuousModification::RemoveAllAbilities));
+    assert!(!humility
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::RemoveKeyword { .. })));
 }
 
 /// Lithoform Blight: "Enchanted land loses all land types and abilities and

@@ -19,7 +19,7 @@ use engine::types::ability::{ContinuousModification, Effect, TargetFilter, Targe
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
+use engine::types::keywords::{Keyword, KeywordMatch};
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -97,7 +97,7 @@ fn quick_draw_sentence_two_parses_target_opponent_keyword_removal() {
                 matches!(
                     m,
                     ContinuousModification::RemoveKeyword {
-                        keyword: Keyword::FirstStrike
+                        keyword: KeywordMatch::Concrete(Keyword::FirstStrike)
                     }
                 )
             });
@@ -105,7 +105,7 @@ fn quick_draw_sentence_two_parses_target_opponent_keyword_removal() {
                 matches!(
                     m,
                     ContinuousModification::RemoveKeyword {
-                        keyword: Keyword::DoubleStrike
+                        keyword: KeywordMatch::Concrete(Keyword::DoubleStrike)
                     }
                 )
             });

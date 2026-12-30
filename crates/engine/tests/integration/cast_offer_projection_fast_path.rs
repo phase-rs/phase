@@ -11,7 +11,7 @@ use engine::types::ability::{ContinuousModification, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
+use engine::types::keywords::{Keyword, KeywordKind, KeywordMatch};
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::statics::StaticMode;
@@ -439,7 +439,13 @@ fn shay_cormac_mixed_keyword_removal_keeps_projection() {
     assert!(effect.affected_recipient.is_some_and(
         |recipient| recipient.object_id == bogle && recipient.is_current(runner.state())
     ));
-    for keyword in [Keyword::Hexproof, Keyword::Indestructible, Keyword::Shroud] {
+    for keyword in [
+        KeywordMatch::Concrete(Keyword::Hexproof),
+        KeywordMatch::Concrete(Keyword::Indestructible),
+        KeywordMatch::Kind(KeywordKind::Protection),
+        KeywordMatch::Concrete(Keyword::Shroud),
+        KeywordMatch::Kind(KeywordKind::Ward),
+    ] {
         assert!(effect
             .modifications
             .contains(&ContinuousModification::RemoveKeyword { keyword }));

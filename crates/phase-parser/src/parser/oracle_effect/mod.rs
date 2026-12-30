@@ -186,7 +186,7 @@ use crate::types::contest::ContestKind;
 use crate::types::counter::CounterType;
 use crate::types::game_state_kinds::{NextSpellModifier, RetargetScope};
 use crate::types::identifiers::{ObjectId, TrackedSetId};
-use crate::types::keywords::Keyword;
+use crate::types::keywords::{Keyword, KeywordKind, KeywordMatch};
 use crate::types::mana::ManaCost;
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
 use crate::types::replacements::ReplacementEvent;
@@ -22404,7 +22404,7 @@ fn build_aura_attach_clause(
     // keyword (CR 613.1f, Layer 6).
     let mut modifications = match shape {
         EnchantGrantShape::Swap => vec![ContinuousModification::RemoveKeyword {
-            keyword: Keyword::Enchant(TargetFilter::Any),
+            keyword: Keyword::Enchant(TargetFilter::Any).into(),
         }],
         EnchantGrantShape::GrantOnly => vec![ContinuousModification::AddSubtype {
             subtype: "Aura".to_string(),
@@ -39214,9 +39214,13 @@ fn retarget_player_scoped_keyword_grant(effect: &mut Effect, subject_filter: &Ta
         }
         let all_player_applicable = sd.modifications.iter().all(|m| match m {
             ContinuousModification::AddKeyword { keyword }
-            | ContinuousModification::RemoveKeyword { keyword } => {
-                is_player_applicable_keyword(keyword)
-            }
+            | ContinuousModification::RemoveKeyword {
+                keyword: KeywordMatch::Concrete(keyword),
+            } => is_player_applicable_keyword(keyword),
+            // Same set as `is_player_applicable_keyword` (CR 702.16b).
+            ContinuousModification::RemoveKeyword {
+                keyword: KeywordMatch::Kind(kind),
+            } => *kind == KeywordKind::Protection,
             _ => false,
         });
         if all_player_applicable {

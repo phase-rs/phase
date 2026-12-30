@@ -6657,7 +6657,9 @@ fn keyword_choice_branch(
     };
     let modification = match operation {
         KeywordChoiceOperation::Add => ContinuousModification::AddKeyword { keyword },
-        KeywordChoiceOperation::Remove => ContinuousModification::RemoveKeyword { keyword },
+        KeywordChoiceOperation::Remove => ContinuousModification::RemoveKeyword {
+            keyword: keyword.into(),
+        },
     };
     let mut branch = AbilityDefinition::new(
         AbilityKind::Spell,

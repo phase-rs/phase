@@ -73,6 +73,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::{
     DamageDeliveryOwnerId, DiscardFrameId, ObjectId, ObjectIncarnationRef, TrackedSetId,
 };
+use crate::types::keywords::KeywordMatch;
 use crate::types::mana::ManaCost;
 use crate::types::phase::Phase;
 use crate::types::player::{Player, PlayerCounterKind, PlayerId};
@@ -15398,7 +15399,10 @@ pub(crate) fn continuous_modification_reads_filter_population(
     };
     match modification {
         ContinuousModification::AddKeyword { keyword } => has_keyword(keyword),
-        ContinuousModification::RemoveKeyword { keyword } => has_keyword(keyword),
+        ContinuousModification::RemoveKeyword { keyword } => match keyword {
+            KeywordMatch::Concrete(keyword) => has_keyword(keyword),
+            KeywordMatch::Kind(_) => false,
+        },
         // `kind` is a closed ActivatedAbilityKind selector: it names no population.
         ContinuousModification::GrantAllActivatedAbilitiesOf {
             source,
