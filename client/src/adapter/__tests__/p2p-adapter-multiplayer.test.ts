@@ -19,8 +19,6 @@ import type { DataConnection } from "peerjs";
 
 import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json";
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
-import { MomentAnnouncer } from "../../components/hud/MomentAnnouncer";
-import { TargetsIllegalAnnouncer } from "../../components/stack/TargetsIllegalAnnouncer";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useContestStore } from "../../stores/contestStore";
 import { useGameStore } from "../../stores/gameStore";
@@ -8087,62 +8085,6 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       await conn.simulateData(frame);
       expect(updates).toHaveLength(1);
     } finally {
-      adapter.dispose();
-    }
-  });
-
-  it.each(["p2p-join", "draft-match"] as const)("announces the recovered guest board once in %s", async (gameMode) => {
-    const { adapter, conn } = await joinedGuest();
-    const store = useGameStore.getState();
-    const { activePlayerId, isSpectator } = useMultiplayerStore.getState();
-    const { animationSpeedMultiplier } = usePreferencesStore.getState();
-    const before = gameStateFactory.withPlayers(0, 1).onTurn(3).activePlayer(1).priority(1)
-      .build({ derived: buildPassOffer() });
-    const after = gameStateFactory.withPlayers(0, 1).onTurn(4).activePlayer(1).priority(1)
-      .build({ monarch: 1 });
-    const frameBase = { type: "state_update" as const, legalActions: [], autoPassRecommended: false };
-    const updates: Promise<void>[] = [];
-    store.reset();
-    try {
-      useMultiplayerStore.setState({ activePlayerId: 1, isSpectator: false });
-      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
-      await conn.simulateData({
-        ...frameBase, revision: 3, state: before, events: [], legalActions: [{ type: "PassPriority" }],
-      });
-      useGameStore.setState({ adapter, gameMode });
-      store.commitEngineSnapshot(await adapter.getSnapshot());
-      const unsubscribe = adapter.onEvent((event) => {
-        if (event.type === "stateChanged") updates.push(processRemoteUpdate(event.snapshot, event.events, event.logEntries));
-      });
-      try {
-        const view = render(React.createElement(TargetsIllegalAnnouncer, {},
-          React.createElement(MomentAnnouncer)));
-        const run = dispatchActionWithOutcome({ type: "PassPriority" }, 1);
-        const requestId = await lastRequestId(conn, "interaction");
-        const frame: P2PMessage = {
-          ...frameBase, revision: 7, completedRequestId: requestId, state: after,
-          events: [{ type: "MonarchChanged", data: { player_id: 1 } }],
-        };
-        await act(async () => {
-          await conn.simulateData(frame);
-          await expect(run).resolves.toEqual({ status: "superseded", cause: "later-board" });
-          await Promise.all(updates);
-        });
-        const status = view.getByRole("status");
-        expect(status).toHaveTextContent(/^You are now the monarch\.$/);
-        const line = view.getByText("You are now the monarch.");
-        await act(async () => { await conn.simulateData(frame); });
-        expect(view.getByText("You are now the monarch.")).toBe(line);
-        expect(status).toHaveTextContent(/^You are now the monarch\.$/);
-      } finally {
-        unsubscribe();
-      }
-    } finally {
-      cleanup();
-      abandonPendingDispatches();
-      usePreferencesStore.setState({ animationSpeedMultiplier });
-      useMultiplayerStore.setState({ activePlayerId, isSpectator });
-      store.reset();
       adapter.dispose();
     }
   });

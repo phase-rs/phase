@@ -713,7 +713,7 @@
   "badges": {
     "hordeRulesAriaLabel": "Règles du deck de la Horde",
     "monarch": "Monarque",
-    "monarchAnnouncement": "{{name}} devient le monarque.",
+    "monarchAnnouncement": "{{name}} est maintenant le monarque.",
     "monarchAnnouncementSelf": "Vous êtes désormais le monarque.",
     "monarchTooltip": "Le Monarque — pioche une carte supplémentaire en fin de tour",
     "initiative": "Initiative",

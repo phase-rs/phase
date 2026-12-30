@@ -2791,9 +2791,8 @@ function GamePageContent({
           <MeldPictureProbes />
           <TargetsIllegalNoticeLayer />
           <PreventionShieldLayer />
-          <TargetsIllegalAnnouncer>
-            <MomentAnnouncer />
-          </TargetsIllegalAnnouncer>
+          <TargetsIllegalAnnouncer />
+          <MomentAnnouncer />
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
           <TurnBanner />

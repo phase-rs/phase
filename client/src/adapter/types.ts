@@ -4645,7 +4645,6 @@ export type GameEvent =
   | { type: "RoomEntered"; data: { player_id: PlayerId; dungeon: DungeonId; room_index: number; room_name: string } }
   | { type: "BecomesPlotted"; data: { object_id: ObjectId; player_id: PlayerId } }
   | { type: "DungeonCompleted"; data: { player_id: PlayerId; dungeon: DungeonId } }
-  | { type: "MonarchChanged"; data: { player_id: PlayerId } }
   | { type: "InitiativeTaken"; data: { player_id: PlayerId } }
   | { type: "CardPredicateGuessMade"; data: { player_id: PlayerId; source_id: ObjectId | null; choice: string } }
   | { type: "FaceDilemmaPlaced"; data: { player_id: PlayerId } }
@@ -7330,8 +7329,6 @@ export interface EngineAdapter {
    * genuinely need one half in isolation.
    */
   getSnapshot(): Promise<EngineSnapshot>;
-  /** Ordered host publications can name designation changes up through an advanced snapshot. */
-  readonly queuedMomentPublication?: "ordered-authority";
   /**
    * Explicitly resume automation carried by a persisted state after a normal
    * restore. Undo and developer restores deliberately do not call this.

@@ -713,8 +713,8 @@
   "badges": {
     "hordeRulesAriaLabel": "Horde-Deck-Regeln",
     "monarch": "Monarch",
-    "monarchAnnouncement": "{{name}} übernimmt die Monarchie.",
-    "monarchAnnouncementSelf": "Du übernimmst die Monarchie.",
+    "monarchAnnouncement": "{{name}} hat jetzt die Monarchie.",
+    "monarchAnnouncementSelf": "Du hast jetzt die Monarchie.",
     "monarchTooltip": "Der Monarch — zieht am Zugende eine zusätzliche Karte",
     "initiative": "Initiative",
     "initiativeAnnouncement": "{{name}} hat die Initiative.",

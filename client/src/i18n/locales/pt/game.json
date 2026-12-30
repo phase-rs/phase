@@ -713,7 +713,7 @@
   "badges": {
     "hordeRulesAriaLabel": "Regras do baralho da Horda",
     "monarch": "Monarca",
-    "monarchAnnouncement": "{{name}} se torna o monarca.",
+    "monarchAnnouncement": "{{name}} agora é o monarca.",
     "monarchAnnouncementSelf": "Você é agora o monarca.",
     "monarchTooltip": "O Monarca — compra uma carta extra no fim do turno",
     "initiative": "Iniciativa",

@@ -60,8 +60,7 @@ import {
   STATE_CODEC_PREPARATION_TIMEOUT_MS,
   STATE_CODEC_SOCKET_TIMEOUT_MS,
 } from "../../services/stateCodecSocket";
-import type { FormatConfig, GameAction, GameEvent, GameState, SubmitResult } from "../types";
-import { buildPassOffer, gameStateFactory } from "../../test/factories/gameStateFactory";
+import type { FormatConfig, GameAction, GameState, SubmitResult } from "../types";
 import type {
   InteractionChoiceId,
   InteractionId,
@@ -3993,87 +3992,6 @@ describe("WebSocketAdapter", () => {
     });
 
     afterEach(() => subject.dispose());
-
-    it.each([
-      {
-        release: "staleFrame",
-        event: { type: "MonarchChanged", data: { player_id: 1 } } as GameEvent,
-        wording: "Ada is now the monarch.",
-      },
-      {
-        release: "noOp",
-        event: { type: "InitiativeTaken", data: { player_id: 1 } } as GameEvent,
-        wording: "Ada has the initiative.",
-      },
-      {
-        release: "staleWithheld",
-        event: { type: "MonarchChanged", data: { player_id: 1 } } as GameEvent,
-        wording: "Ada is now the monarch.",
-      },
-    ])("announces only the exact queued frame's proven designation after $release", async ({ event, wording, release }) => {
-      const [
-        { useGameStore }, { useMultiplayerStore }, { usePreferencesStore },
-        { abandonPendingDispatches, dispatchActionWithOutcome, processRemoteUpdate },
-        { MomentAnnouncer }, { TargetsIllegalAnnouncer },
-      ] = await Promise.all([
-        import("../../stores/gameStore"), import("../../stores/multiplayerStore"),
-        import("../../stores/preferencesStore"), import("../../game/dispatch"),
-        import("../../components/hud/MomentAnnouncer"), import("../../components/stack/TargetsIllegalAnnouncer"),
-      ]);
-      const store = useGameStore.getState();
-      const { activePlayerId, playerNames, isSpectator } = useMultiplayerStore.getState();
-      const { animationSpeedMultiplier } = usePreferencesStore.getState();
-      const board = gameStateFactory.withPlayers(0, 1).priority(0);
-      const before = board.build({ derived: buildPassOffer() });
-      const after = board.onTurn(2).build({ monarch: 1, initiative: 1 });
-      const update = (state_revision: number, state: GameState, events: GameEvent[], command_id?: unknown) =>
-        socket.dispatchSynthetic("message", JSON.stringify({
-          type: "StateUpdate", command_id,
-          data: { full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision, state, events, log_entries: [] },
-        }));
-      const updates: Promise<void>[] = [];
-      store.reset();
-      try {
-        useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map([[1, "Ada"]]), isSpectator: false });
-        usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
-        update(2, before, []);
-        useGameStore.setState({ adapter: subject, gameMode: "online" });
-        store.commitEngineSnapshot(await subject.getSnapshot());
-        const unsubscribe = subject.onEvent((frame) => {
-          if (frame.type === "stateChanged") {
-            updates.push(processRemoteUpdate(frame.snapshot, frame.events, frame.logEntries, frame.rewindTargets));
-          }
-        });
-        try {
-          const view = render(React.createElement(TargetsIllegalAnnouncer, {}, React.createElement(MomentAnnouncer)));
-          const run = dispatchActionWithOutcome({ type: "PassPriority" }, 0);
-          await waitFor(() => expect(submissionTypes(socket)).toEqual(["Interaction"]));
-          const commandId = lastSubmissionCommandId(socket);
-          await act(async () => {
-            update(4, after, [event]);
-            expect(view.getByRole("status")).toBeEmptyDOMElement();
-            if (release === "staleFrame") {
-              update(3, { ...before, monarch: 0 }, [{ type: "MonarchChanged", data: { player_id: 0 } }], commandId);
-            } else if (release === "staleWithheld") {
-              deliverWithheld(3, commandId);
-            } else {
-              socket.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: commandId }));
-            }
-            await run;
-            await Promise.all(updates);
-          });
-          expect(view.getByRole("status").textContent).toBe(wording);
-        } finally {
-          unsubscribe();
-        }
-      } finally {
-        cleanup();
-        abandonPendingDispatches();
-        usePreferencesStore.setState({ animationSpeedMultiplier });
-        useMultiplayerStore.setState({ activePlayerId, playerNames, isSpectator });
-        store.reset();
-      }
-    });
 
     const WITHHELD_REASON = "The game state after this action is too large to send.";
 

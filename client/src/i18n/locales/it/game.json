@@ -713,7 +713,7 @@
   "badges": {
     "hordeRulesAriaLabel": "Regole del mazzo dell'Orda",
     "monarch": "Monarca",
-    "monarchAnnouncement": "{{name}} diventa il monarca.",
+    "monarchAnnouncement": "{{name}} è ora il monarca.",
     "monarchAnnouncementSelf": "Ora sei il monarca.",
     "monarchTooltip": "Il Monarca — pesca una carta extra a fine turno",
     "initiative": "Iniziativa",

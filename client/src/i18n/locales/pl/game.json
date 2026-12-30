@@ -713,7 +713,7 @@
   "badges": {
     "hordeRulesAriaLabel": "Zasady talii Hordy",
     "monarch": "Monarcha",
-    "monarchAnnouncement": "{{name}} zostaje monarchą.",
+    "monarchAnnouncement": "{{name}} jest teraz monarchą.",
     "monarchAnnouncementSelf": "Jesteś teraz monarchą.",
     "monarchTooltip": "Monarcha — dobiera dodatkową kartę na końcu tury",
     "initiative": "Inicjatywa",
