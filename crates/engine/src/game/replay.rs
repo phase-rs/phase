@@ -840,6 +840,9 @@ fn checks_exact_target_life(condition: Option<&AbilityCondition>) -> bool {
     )
 }
 
+/// Whether a spell ability has the target that a change gave it.
+type MatchesSpell = fn(&AbilityDefinition) -> bool;
+
 /// CR 601.2 + CR 601.2c + CR 608.2g: finds the step in which an older recording and the
 /// current engine part over such a spell. The older engine cast it without a target. The
 /// current engine asks for the target, chooses the only legal one itself, or can't cast the
@@ -858,7 +861,7 @@ struct TargetlessRerun {
 impl TargetlessRerun {
     /// One rerun for each change that the recording predates and that a spell in the game has.
     fn capture(format_version: Option<u32>, state: &GameState) -> Vec<Self> {
-        let changes: [(u32, fn(&AbilityDefinition) -> bool); 2] = [
+        let changes: [(u32, MatchesSpell); 2] = [
             (TARGET_LIFE_CHECK_FORMAT_VERSION, |ability| {
                 checks_exact_target_life(ability.condition.as_ref())
             }),
@@ -875,11 +878,7 @@ impl TargetlessRerun {
             .collect()
     }
 
-    fn for_change(
-        state: &GameState,
-        since: u32,
-        matches_spell: fn(&AbilityDefinition) -> bool,
-    ) -> Option<Self> {
+    fn for_change(state: &GameState, since: u32, matches_spell: MatchesSpell) -> Option<Self> {
         let affected = |ability: &AbilityDefinition| {
             ability.kind == AbilityKind::Spell && matches_spell(ability)
         };
