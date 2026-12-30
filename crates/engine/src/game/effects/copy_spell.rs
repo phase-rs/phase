@@ -5,8 +5,9 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::object_reads::Reader;
 use crate::game::targeting::{TriggeringActivation, TriggeringObservedAbility, TriggeringSpell};
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef, CopyRetargetPermission,
-    CopyTargetReferent, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
+    AbilityDefinition, AbilityKind, CardPlayMode, CastFromZoneDriver, ContinuousModification,
+    ControllerRef, CopyRetargetPermission, CopyTargetReferent, Effect, EffectError, EffectKind,
+    ResolvedAbility, SubAbilityLink, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -28,6 +29,11 @@ pub fn resolve(
 ) -> Result<(), EffectError> {
     if let Some(card) = card_copied_to_be_cast(state, ability) {
         return copy_exiled_card(state, ability, card, events);
+    }
+    // CR 707.12: a missing card or copier cannot turn this into a stack copy.
+    if feeds_paid_copy_cast(ability) {
+        emit_copy_resolved(ability.source_id, events);
+        return Ok(());
     }
     let Some(copy) = prepare(state, ability, None)? else {
         emit_copy_resolved(ability.source_id, events);
@@ -64,12 +70,52 @@ pub fn resolve(
     Ok(())
 }
 
+/// CR 707.12 + CR 608.2g: a plain "Copy it. You may cast the copy."
+/// bound by the parser to the preceding targeted exile. Classification
+/// is independent of whether the exiled card is still available.
+pub(super) fn feeds_paid_copy_cast(ability: &ResolvedAbility) -> bool {
+    matches!(&ability.effect, Effect::CopySpell {
+        target: TargetFilter::ParentTarget,
+        retarget: CopyRetargetPermission::KeepOriginalTargets,
+        copier: None,
+        additional_modifications,
+        starting_loyalty_from_casualty_sacrifice: false,
+    } if additional_modifications.is_empty())
+        && ability.sub_link == SubAbilityLink::SequentialSibling
+        && !ability.optional
+        && ability.condition.is_none()
+        && ability.repeat_for.is_none()
+        && ability.sub_ability.as_deref().is_some_and(|cast| {
+            cast.sub_link == SubAbilityLink::SequentialSibling
+                && !cast.optional
+                && cast.condition.is_none()
+                && cast.repeat_for.is_none()
+                && cast.sub_ability.is_none()
+                && matches!(
+                    &cast.effect,
+                    Effect::CastFromZone {
+                        target: TargetFilter::ParentTarget,
+                        mode: CardPlayMode::Cast,
+                        driver: CastFromZoneDriver::DuringResolution,
+                        without_paying_mana_cost: false,
+                        cast_transformed: false,
+                        alt_ability_cost: None,
+                        constraint: None,
+                        duration: None,
+                        mana_spend_permission: None,
+                        additional_cost: None,
+                        cast_cost_modifier: None,
+                    }
+                )
+        })
+}
+
 /// CR 707.12: the exiled card that an instruction copies for its controller to cast the copy
 /// ("You may copy the exiled card. If you do, you may cast the copy …", Spellbinder, Isochron
 /// Scepter). Such a copy is a copy of a card, not of a spell: it is created in exile, where the
 /// card is, and becomes a spell only if the next instruction casts it.
 ///
-/// `None` keeps the CR 707.10 route, which puts the copy onto the stack: a spell or ability
+/// Outside the paid pair above, `None` keeps the CR 707.10 route: a spell or ability
 /// on the stack is copied there, and so is a card whose copy the next instruction does not
 /// bind (Eye of the Storm, whose cast doesn't parse), one copied with exceptions, which no such
 /// card prints, or one that the parser doesn't bind to the source's exile (Reversal of
@@ -103,6 +149,20 @@ fn card_copied_to_be_cast(state: &GameState, ability: &ResolvedAbility) -> Optio
         || !crate::game::players::is_alive(state, resolve_copy_controller(state, ability))
     {
         return None;
+    }
+    if feeds_paid_copy_cast(ability) {
+        // CR 400.7j: use only the preceding exile's rebound object.
+        return match ability.live_object_targets(state).as_slice() {
+            [TargetRef::Object(id)]
+                if state
+                    .objects
+                    .get(id)
+                    .is_some_and(|card| card.zone == Zone::Exile) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        };
     }
     target
         .references_exiled_by_source()
@@ -1056,7 +1116,7 @@ pub(crate) fn copy_count_with_replacements(
     }
 
     // CR 707.10 + CR 707.12: a copy of a card isn't a copied spell.
-    if card_copied_to_be_cast(state, ability).is_some() {
+    if feeds_paid_copy_cast(ability) || card_copied_to_be_cast(state, ability).is_some() {
         return base;
     }
 

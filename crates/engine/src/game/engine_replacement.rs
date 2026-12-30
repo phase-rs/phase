@@ -1489,6 +1489,26 @@ fn settle_replacement_after_departure_inner(
         state.set_waiting_for(waiting);
         return Ok(replacement_departure_settlement(state));
     }
+    // CR 800.4a + CR 614.12a: control of a spell can revert while its
+    // as-enters choice is pending. Ask the surviving entrant's controller
+    // before applying the replacement or delivering the spell.
+    if interrupted
+        .actor
+        .is_some_and(|actor| interrupted.leaving.contains(&actor))
+        && state.waiting_for.acting_player() == interrupted.actor
+        && !pending.may_cost_paid
+        && super::replacement::pending_entry_named_choice_is_live(state)
+        && super::replacement::projected_stack_entry_choice_controller(state, &pending.proposed)
+            .is_some_and(|player| super::players::is_alive(state, player))
+    {
+        let waiting = resolve_pending_replacement(
+            state,
+            events,
+            super::replacement::reraise_pending_entry_prompt,
+        )?;
+        state.set_waiting_for(waiting);
+        return Ok(replacement_departure_settlement(state));
+    }
     if interrupted.replacement_choice.is_none()
         || state
             .pending_replacement
@@ -1523,29 +1543,65 @@ fn replacement_departure_settlement(
     }
 }
 
+fn retire_abandoned_spell_move(state: &mut GameState, boundary: &ProposedEvent) {
+    use crate::types::game_state::{StackEntryKind, StackReportDebt};
+
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        ..
+    } = boundary
+    else {
+        return;
+    };
+    match state.resolving_stack_outcome {
+        // CR 608.2n: cancellation does not deliver a terminal spell move.
+        Some(StackReportDebt::SpellDelivery {
+            spell, destination, ..
+        }) => {
+            if *object_id != spell.object_id || *to != destination || spell.is_current(state) {
+                return;
+            }
+        }
+        // CR 608.3 + CR 614.12a + CR 800.4a: only the permanent spell's own
+        // undelivered entry ends its resolution when it leaves with its owner.
+        Some(StackReportDebt::Instructions { entry }) => {
+            if *object_id != entry
+                || *to != Zone::Battlefield
+                || !state.resolving_stack_entry.as_ref().is_some_and(|carrier| {
+                    carrier.id == entry && matches!(carrier.kind, StackEntryKind::Spell { .. })
+                })
+                || !state
+                    .resolving_stack_object
+                    .is_some_and(|pin| pin.object_id == entry && !pin.is_current(state))
+            {
+                return;
+            }
+            // CR 400.7: if the caster survived, discard the entry frame before
+            // the epilogue can restore cast metadata on the departed card.
+            if state
+                .active_spell_resolution()
+                .is_some_and(|frame| frame.object_id == entry)
+            {
+                let _ = state.take_active_spell_resolution();
+            }
+        }
+        None => return,
+    }
+    super::stack::finish_resolving_stack_entry(
+        state,
+        super::lifecycle::DelayedTerminalDisposition::Eliminated,
+    );
+    state.resolution_source_relatch = None;
+}
+
 fn finish_abandoned_replacement(
     state: &mut GameState,
     boundary: &ProposedEvent,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 608.2n: cancellation does not deliver a terminal spell move.
-    if let Some(crate::types::game_state::StackReportDebt::SpellDelivery {
-        spell,
-        destination,
-        ..
-    }) = state.resolving_stack_outcome
-    {
-        if matches!(boundary, ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
-            if *object_id == spell.object_id && *to == destination)
-            && !spell.is_current(state)
-        {
-            super::stack::finish_resolving_stack_entry(
-                state,
-                super::lifecycle::DelayedTerminalDisposition::Eliminated,
-            );
-            state.resolution_source_relatch = None;
-        }
-    }
+    retire_abandoned_spell_move(state, boundary);
     // This is cancellation, not replacement prevention: no paid-cost completion,
     // occurrence, or Prevented staged terminal is fabricated for the lost member.
     // CR 800.4j + CR 500.8: a continuing game's BeginPhase menu is obsolete,
@@ -4899,21 +4955,50 @@ pub(super) fn handle_entry_named_choice(
             "as-enters choice has no pending battlefield entry".to_string(),
         ));
     }
+    let rid = state
+        .pending_replacement
+        .as_ref()
+        .expect("a live pre-entry choice owns the pending replacement")
+        .candidates[0];
+    let attributes = effects::choose::chosen_attributes_for_choice(choice_type, choice);
+    // CR 715.3b + CR 122.6: only this answer supplies the initial count.
+    // Later counter replacements may change the placement independently.
+    let counter =
+        if let Some(kind) = super::replacement::as_enters_number_counter_for_id(state, rid) {
+            let [ChosenAttribute::Number(count)] = attributes.as_slice() else {
+                return Err(EngineError::InvalidAction(
+                    "entry counter requires a number".to_string(),
+                ));
+            };
+            Some((kind.clone(), *count))
+        } else {
+            None
+        };
     let pending = state
         .pending_replacement
         .as_mut()
         .expect("a live pre-entry choice owns the pending replacement");
     pending.pin_delivery_boundary();
-    let rid = pending.candidates[0];
+    if let Some(counter) = counter {
+        let (ProposedEvent::ZoneChange {
+            enter_with_counters,
+            ..
+        }
+        | ProposedEvent::OutsideGameCardEntry {
+            enter_with_counters,
+            ..
+        }) = &mut pending.proposed
+        else {
+            unreachable!("a live pre-entry choice parks a battlefield entry");
+        };
+        enter_with_counters.push(counter);
+    }
     let enter_with_choices = super::replacement::proposed_entry_choices_mut(&mut pending.proposed)
         .expect("a live pre-entry choice parks a battlefield entry");
     enter_with_choices
         .get_or_insert_with(Default::default)
         .0
-        .extend(effects::choose::chosen_attributes_for_choice(
-            choice_type,
-            choice,
-        ));
+        .extend(attributes);
     // Mark before re-entering the ordinary handler so the choice is not raised
     // again while that handler applies this same replacement.
     pending.proposed.mark_applied(rid);

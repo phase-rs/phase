@@ -11922,7 +11922,17 @@ fn extract_card_features(face: &CardFace, features: &mut HashMap<String, Feature
         extract_trigger_features(trig, features, TokenStaticTraversal::Include);
     }
     for repl in &face.replacements {
-        extract_replacement_features(repl, features);
+        // CR 715.3b: the entry answer supplies this pair's sole quantity.
+        // Keep other occurrences of the same reference independently visible.
+        if super::replacement::as_enters_number_counter(repl).is_some() {
+            record_feature(
+                features,
+                ResolverFeatureFamily::QuantityRef.key("ChosenNumber"),
+                FeatureSupport::Handled,
+            );
+        } else {
+            extract_replacement_features(repl, features);
+        }
     }
     // Static abilities and all definitions they grant.
     for stat in &face.static_abilities {
@@ -27547,6 +27557,68 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 );
             }
         }
+    }
+
+    #[test]
+    fn chosen_number_support_requires_the_exact_entry_counter_pair() {
+        let gix = crate::test_support::shared_card_db()
+            .get_face_by_name("The Cruelty of Gix")
+            .expect("printed Read Ahead fixture");
+        let support = |face: &CardFace| {
+            let mut features = HashMap::new();
+            extract_card_features(face, &mut features);
+            features[&ResolverFeatureFamily::QuantityRef.key("ChosenNumber")]
+        };
+        assert_eq!(support(gix), FeatureSupport::Handled);
+
+        // No printed Read Ahead Saga has these extra instructions. Vary just
+        // the binding around the same traversed quantity to test the boundary.
+        let [bound] = gix.replacements.as_slice() else {
+            panic!("expected one Read Ahead replacement");
+        };
+        let reject = |mutate: fn(&mut AbilityDefinition)| {
+            let mut face = gix.clone();
+            mutate(face.replacements[0].execute.as_deref_mut().unwrap());
+            assert_eq!(support(&face), FeatureSupport::Unhandled);
+            face
+        };
+        let mut mixed = reject(|choice| {
+            let Effect::Choose { persist, .. } = choice.effect.as_mut() else {
+                panic!("expected a choice");
+            };
+            *persist = false;
+        });
+        mixed.replacements.push(bound.clone());
+        assert_eq!(support(&mixed), FeatureSupport::Unhandled);
+        mixed.replacements.reverse();
+        assert_eq!(support(&mixed), FeatureSupport::Unhandled);
+
+        reject(|choice| choice.optional = true);
+        reject(|choice| {
+            choice.sub_ability.as_mut().unwrap().condition =
+                Some(AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn);
+        });
+        reject(|choice| {
+            let tail = choice.sub_ability.as_mut().unwrap();
+            let Effect::PutCounter { target, .. } = tail.effect.as_mut() else {
+                panic!("expected counter placement");
+            };
+            *target = TargetFilter::Any;
+        });
+        reject(|choice| {
+            let rider = choice.sub_ability.clone();
+            choice.sub_ability.as_mut().unwrap().sub_ability = rider;
+        });
+        reject(|choice| {
+            let tail = choice.sub_ability.as_mut().unwrap();
+            let Effect::PutCounter { count, .. } = tail.effect.as_mut() else {
+                panic!("expected counter placement");
+            };
+            *count = QuantityExpr::Offset {
+                inner: Box::new(count.clone()),
+                offset: 1,
+            };
+        });
     }
 
     /// M1: an unhandled reference nested inside a note value or a perpetual

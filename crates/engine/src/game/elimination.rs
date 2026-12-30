@@ -3484,6 +3484,17 @@ fn exile_owned_objects_on_player_left_game(
     // graveyard.
     let resolving_spell =
         super::stack::resolving_instant_or_sorcery_on_stack(state).map(|entry| entry.id);
+    // CR 112.1 + CR 614.12a + CR 800.4a: a resolving permanent spell still
+    // on the stack during entry choices leaves with its owner. The caster's
+    // pending resolution frame may already be gone, so use the stack pin.
+    let resolving_permanent = state
+        .resolving_stack_object
+        .filter(|pin| {
+            pin.is_current(state)
+                && super::stack::resolving_spell_is_still_on_the_stack(state, pin.object_id)
+                && super::stack::is_permanent_spell(state, pin.object_id)
+        })
+        .map(|pin| pin.object_id);
     // CR 800.4a + CR 702.140c: a permanent spell waiting for its merge side is
     // physically on the stack, but its entry, too, has already been popped.
     let merging_spell = state
@@ -3545,6 +3556,7 @@ fn exile_owned_objects_on_player_left_game(
                 .flat_map(|zone| super::targeting::zone_object_ids(state, zone)),
         )
         .chain(resolving_spell)
+        .chain(resolving_permanent)
         .chain(merging_spell)
         .chain(countered_spells)
         .chain(held_components.iter().copied())

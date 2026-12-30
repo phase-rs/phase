@@ -787,6 +787,7 @@ mod random_discard_cost_replacement_resume;
 mod rankle_and_torbran;
 mod raubahn_bull_of_ala_mhigo;
 mod razorkin_needlehead_opponent_draw_damage_2869;
+mod read_ahead;
 mod reapers_scythe;
 mod rebased_attack_declaration_ordinal;
 mod recipient_scoped_discard_filter;

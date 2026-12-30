@@ -95,20 +95,17 @@ impl LayerZoneObjectCache {
         self.ids_by_zone.entry(zone).or_insert_with(|| {
             #[cfg(test)]
             record_layer_zone_materialization(zone);
-            let mut ids = super::targeting::zone_object_ids(state, zone);
-            // CR 608.2n + CR 613.1: an instant or sorcery whose resolution is
-            // paused for a choice is popped off `state.stack` but is still on the
-            // stack until its final part. The keyword-reset loop below already
-            // resets it, so a continuous effect granting it a keyword (Taigam's
-            // rebound) must be re-applied to it in the same pass.
+            // CR 112.1 + CR 608.2n + CR 608.3a: a spell popped for resolution
+            // stays on the stack until it leaves, including during entry choices.
+            // Share targeting's stack iterator so layers reapply keyword grants
+            // and control changes (CR 613.1b) after the reset.
             if zone == Zone::Stack {
-                if let Some(entry) = super::stack::resolving_instant_or_sorcery_on_stack(state) {
-                    if !ids.contains(&entry.id) {
-                        ids.push(entry.id);
-                    }
-                }
+                super::targeting::targetable_stack_spell_entries(state)
+                    .map(|entry| entry.id)
+                    .collect()
+            } else {
+                super::targeting::zone_object_ids(state, zone)
             }
-            ids
         })
     }
 

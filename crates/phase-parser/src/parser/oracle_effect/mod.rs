@@ -49783,7 +49783,82 @@ pub(super) fn rewrite_conditional_grant_parent_to_filter(
     }
 }
 
+// CR 707.12 + CR 608.2g: "Exile [target]. Copy it. You may cast the copy."
+// Keep the two producer instructions. The normal-cost cast driver offers
+// the single election itself, just as it does for a paid graveyard cast.
+fn bind_paid_cast_of_targeted_copy(defs: &mut [AbilityDefinition]) {
+    let [exile, copy, cast] = defs else { return };
+    if [&*exile, &*copy, &*cast].into_iter().any(|def| {
+        def.condition.is_some()
+            || def.cost.is_some()
+            || def.duration.is_some()
+            || def.sub_ability.is_some()
+            || def.else_ability.is_some()
+            || def.optional_targeting
+            || def.optional_player.is_some()
+            || def.optional_for.is_some()
+            || def.unless_pay.is_some()
+            || def.repeat_for.is_some()
+            || def.repeat_until.is_some()
+            || def.player_scope.is_some()
+            || def.modal.is_some()
+            || !def.mode_abilities.is_empty()
+            || def.target_chooser.is_some()
+            || def.target_selection_mode != TargetSelectionMode::Chosen
+            || def.forward_result
+    }) || exile.optional
+        || copy.optional
+        || !cast.optional
+        || copy.sub_link != SubAbilityLink::SequentialSibling
+        || cast.sub_link != SubAbilityLink::SequentialSibling
+        || copy.multi_target.is_some()
+        || cast.multi_target.is_some()
+        || exile.target_choice_timing != TargetChoiceTiming::Stack
+        || !matches!(
+            &*exile.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Exile,
+                ..
+            }
+        )
+        || extract_target_filter_from_effect(&exile.effect).is_none()
+        || exile.multi_target.as_ref().is_some_and(|bounds| {
+            *bounds != MultiTargetSpec::fixed(0, 1) && *bounds != MultiTargetSpec::fixed(1, 1)
+        })
+        || !matches!(&*copy.effect, Effect::CopySpell {
+            target: TargetFilter::ParentTarget,
+            copier: None,
+            retarget: CopyRetargetPermission::KeepOriginalTargets,
+            additional_modifications,
+            starting_loyalty_from_casualty_sacrifice: false,
+        } if additional_modifications.is_empty())
+    {
+        return;
+    }
+    if let Effect::CastFromZone {
+        target: TargetFilter::ParentTarget,
+        mode: CardPlayMode::Cast,
+        without_paying_mana_cost: false,
+        cast_transformed: false,
+        alt_ability_cost: None,
+        constraint: None,
+        duration: None,
+        mana_spend_permission: None,
+        additional_cost: None,
+        cast_cost_modifier: None,
+        driver,
+    } = &mut *cast.effect
+    {
+        if *driver == CastFromZoneDriver::PER_OBJECT_LINGERING {
+            *driver = CastFromZoneDriver::DuringResolution;
+            cast.optional = false;
+        }
+    }
+}
+
 fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
+    bind_paid_cast_of_targeted_copy(defs);
     let mut index = 0;
     while index + 1 < defs.len() {
         // CR 707.12 + CR 607.2a: "Copy each card exiled with ~. You may cast any number of the

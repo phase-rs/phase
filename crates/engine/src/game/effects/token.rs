@@ -21,9 +21,10 @@ use crate::types::ability::{
     Comparator, ContinuousModification, ControllerRef, CopiableValues, DelayedTriggerCondition,
     DelayedTriggerKind, Duration, Effect, EffectError, EffectKind, EntryAttackDestination,
     FilterProp, ManaContribution, ManaProduction, PermissionGrantee, PlayerFilter, PtValue,
-    QuantityExpr, QuantityRef, RecipientRead, ResolvedAbility, SacrificeCost,
-    SearchSelectionConstraint, StaticDefinition, TargetFilter, TargetRef, TokenAttackDestination,
-    TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
+    QuantityExpr, QuantityRef, RecipientRead, RepeatForTiming, ResolvedAbility, SacrificeCost,
+    SearchSelectionConstraint, StaticDefinition, SubAbilityLink, TargetFilter, TargetRef,
+    ThisWayCause, TokenAttackDestination, TriggerCondition, TriggerDefinition, TypeFilter,
+    TypedFilter,
 };
 use crate::types::card::PrintedLoyalty;
 use crate::types::card_type::{CardType, CoreType, Supertype};
@@ -703,6 +704,48 @@ fn format_display_name(subtypes: &[String]) -> String {
 
 // ── Effect resolver ─────────────────────────────────────────────────────
 
+// CR 608.2f: the whole "for each ... destroyed this way" instruction
+// creates simultaneously. Only plain, host-free occurrences can be
+// proposed together without first resolving a choice per occurrence.
+pub(super) fn destroyed_creator_population(
+    ability: &ResolvedAbility,
+) -> Option<(&TargetFilter, Option<Zone>)> {
+    let Some(QuantityExpr::Ref {
+        qty:
+            QuantityRef::FilteredTrackedSetSize {
+                filter,
+                caused_by: Some(ThisWayCause::Destroyed),
+                destination,
+            },
+    }) = &ability.repeat_for
+    else {
+        return None;
+    };
+    let Effect::Token {
+        owner: TargetFilter::ParentTargetController,
+        count: QuantityExpr::Fixed { .. },
+        attach_to: None,
+        enters_attacking: false,
+        attack_destination: TokenAttackDestination::ControllerChooses,
+        enters_blocking: None,
+        additional_members,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    (ability.repeat_timing == RepeatForTiming::SimultaneousInstances
+        && additional_members.is_empty()
+        && !ability.optional
+        && ability.unless_pay.is_none()
+        && ability.repeat_until.is_none()
+        && ability
+            .sub_ability
+            .as_deref()
+            .is_none_or(|sub| sub.sub_link == SubAbilityLink::SequentialSibling))
+    .then_some((filter.as_ref(), *destination))
+}
+
 /// CR 701.7a: To create a token, put the specified token onto the battlefield.
 /// CR 111.2: The player who creates a token is its owner.
 ///
@@ -714,7 +757,37 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    resolve_with_token_hosts(state, ability, events, Vec::new())
+    let Some((filter, destination)) = destroyed_creator_population(ability) else {
+        return resolve_with_token_hosts(state, ability, events, Vec::new());
+    };
+    // CR 608.2h + CR 111.2: freeze each creator before replacement can
+    // pause. The resolving spell or ability keeps its own controller.
+    let members =
+        crate::game::quantity::destroyed_member_controllers(state, ability, filter, destination);
+    let mut views = Vec::with_capacity(members.len());
+    for (member, creator) in members {
+        // CR 800.4d: a departed player cannot own a new token.
+        if !crate::game::players::is_alive(state, creator) {
+            continue;
+        }
+        let mut occurrence = ability.clone();
+        occurrence.repeat_for = None;
+        super::bind_iteration_member(&mut occurrence, member);
+        let Effect::Token { owner, .. } = &mut occurrence.effect else {
+            unreachable!("token population")
+        };
+        *owner = TargetFilter::SpecificPlayer { id: creator };
+        match propose_token_instruction(state, &occurrence, Vec::new()) {
+            TokenBatchProposal::Ready(view) => views.push(*view),
+            TokenBatchProposal::NoToken => {}
+            TokenBatchProposal::Parked => unreachable!("host-free creation has no host decision"),
+        }
+    }
+    let proposal = ProposedEvent::from_token_batch_views(views)
+        .map_or(TokenBatchProposal::NoToken, |event| {
+            TokenBatchProposal::Ready(Box::new(event))
+        });
+    resolve_token_proposal(state, ability, events, proposal)
 }
 
 /// CR 608.2f: one seat's token-batch proposal for a simultaneous multi-seat
@@ -1017,7 +1090,17 @@ pub(crate) fn resolve_with_token_hosts(
     events: &mut Vec<GameEvent>,
     chosen_hosts: Vec<Option<TargetRef>>,
 ) -> Result<(), EffectError> {
-    match propose_token_instruction(state, ability, chosen_hosts) {
+    let proposal = propose_token_instruction(state, ability, chosen_hosts);
+    resolve_token_proposal(state, ability, events, proposal)
+}
+
+fn resolve_token_proposal(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    proposal: TokenBatchProposal,
+) -> Result<(), EffectError> {
+    match proposal {
         TokenBatchProposal::Parked => Ok(()),
         TokenBatchProposal::NoToken => no_token(state, ability, events),
         TokenBatchProposal::Ready(proposed) => {

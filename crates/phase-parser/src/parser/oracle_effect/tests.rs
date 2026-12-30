@@ -53010,6 +53010,141 @@ fn linked_exile_paid_cast_stays_lingering() {
     );
 }
 
+// CR 707.12 + CR 608.2g: the two sentences create one copy and
+// offer its cast immediately. The paid driver owns the only election.
+#[test]
+fn independent_copy_of_a_targeted_exile_has_one_paid_offer() {
+    let cases = [
+        ("Founding the Third Path",
+         "Read ahead (Choose a chapter and start with that many lore counters. Add one after your draw step. Skipped chapters don't trigger. Sacrifice after III.)\nI — You may cast an instant or sorcery spell with mana value 1 or 2 from your hand without paying its mana cost.\nII — Target player mills four cards.\nIII — Exile target instant or sorcery card from your graveyard. Copy it. You may cast the copy.",
+         vec!["mill".to_string(), "read ahead".to_string()], "Enchantment", vec!["Saga".to_string()], None),
+        ("Demilich",
+         "This spell costs {U} less to cast for each instant and sorcery spell you've cast this turn.\nWhenever this creature attacks, exile up to one target instant or sorcery card from your graveyard. Copy it. You may cast the copy.\nYou may cast this card from your graveyard by exiling four instant and/or sorcery cards from your graveyard in addition to paying its other costs.",
+         vec![], "Creature", vec!["Skeleton".to_string(), "Wizard".to_string()], Some(MultiTargetSpec::fixed(0, 1))),
+    ];
+    for (name, text, keywords, kind, subtypes, bounds) in cases {
+        let parsed = parse_oracle_text(text, name, &keywords, &[kind.to_string()], &subtypes);
+        assert!(outer_gap_names(&parsed).is_empty(), "{name}");
+        let exile = parsed
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.execute.as_deref())
+            .find(|def| {
+                matches!(
+                    &*def.effect,
+                    Effect::ChangeZone {
+                        origin: Some(Zone::Graveyard),
+                        destination: Zone::Exile,
+                        ..
+                    }
+                )
+            })
+            .expect("targeted exile");
+        assert_eq!(exile.target_choice_timing, TargetChoiceTiming::Stack);
+        assert_eq!(exile.multi_target, bounds);
+        assert!(extract_target_filter_from_effect(&exile.effect).is_some());
+        let copy = exile.sub_ability.as_deref().unwrap();
+        assert_eq!(copy.sub_link, SubAbilityLink::SequentialSibling);
+        assert!(!copy.optional && copy.condition.is_none());
+        assert!(matches!(
+            &*copy.effect,
+            Effect::CopySpell {
+                target: TargetFilter::ParentTarget,
+                retarget: CopyRetargetPermission::KeepOriginalTargets,
+                ..
+            }
+        ));
+        let cast = copy.sub_ability.as_deref().unwrap();
+        assert_eq!(cast.sub_link, SubAbilityLink::SequentialSibling);
+        assert_eq!(cast.target_choice_timing, TargetChoiceTiming::Resolution);
+        assert!(!cast.optional && cast.condition.is_none() && cast.sub_ability.is_none());
+        assert!(
+            matches!(
+                &*cast.effect,
+                Effect::CastFromZone {
+                    target: TargetFilter::ParentTarget,
+                    driver: DuringResolution,
+                    mode: Cast,
+                    without_paying_mana_cost: false,
+                    alt_ability_cost: None,
+                    additional_cost: None,
+                    cast_cost_modifier: None,
+                    ..
+                }
+            ),
+            "{name}: {:?}",
+            cast.effect
+        );
+    }
+}
+
+#[test]
+fn free_conditional_and_die_roll_copies_keep_their_distinct_instructions() {
+    let reenact = parse_oracle_text(
+        "Exile target nonland card in a graveyard that was put there from anywhere this turn. Copy it. You may cast the copy without paying its mana cost.",
+        "Reenact the Crime", &[], &["Instant".into()], &[],
+    );
+    let free = reenact.abilities[0].sub_ability.as_deref().unwrap();
+    assert!(matches!(&*free.effect, Effect::CastCopyOfCard {
+            target: TargetFilter::TrackedSet { id: TrackedSetId(0) }, cost, ..
+        } if *cost == ManaCost::zero()));
+
+    let cases = [
+        ("Jacob Frye",
+         "Partner with Evie Frye (When this creature enters, target player may put Evie into their hand from their library, then shuffle.)\nWhenever one or more Assassins you control deal combat damage to a player, exile up to one target Assassin card or card with freerunning from your graveyard. If you do, copy it. You may cast the copy.",
+         "Creature", vec!["Human".to_string(), "Assassin".to_string()]),
+        ("Blue Mage's Cane",
+         "Job select\nEquipped creature gets +0/+2, is a Wizard in addition to its other types, and has \"Whenever this creature attacks, exile up to one target instant or sorcery card from defending player's graveyard. If you do, copy it. You may cast the copy by paying {3} rather than paying its mana cost.\"\nSpirit of the Whalaqee — Equip {2}",
+         "Artifact", vec!["Equipment".to_string()]),
+    ];
+    for (name, text, kind, subtypes) in cases {
+        let parsed = parse_oracle_text(text, name, &[], &[kind.to_string()], &subtypes);
+        let grants = parsed
+            .statics
+            .iter()
+            .flat_map(|s| &s.modifications)
+            .filter_map(|modification| match modification {
+                ContinuousModification::GrantTrigger { trigger } => Some(trigger.as_ref()),
+                _ => None,
+            });
+        let copy = parsed
+            .triggers
+            .iter()
+            .chain(grants)
+            .filter_map(|trigger| trigger.execute.as_deref()?.sub_ability.as_deref())
+            .find(|def| matches!(*def.effect, Effect::CopySpell { .. }))
+            .expect("conditional copy");
+        assert!(copy
+            .condition
+            .as_ref()
+            .is_some_and(AbilityCondition::is_optional_effect_performed));
+        let cast = copy.sub_ability.as_deref().unwrap();
+        assert!(
+            cast.optional
+                && matches!(
+                    &*cast.effect,
+                    Effect::CastFromZone {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    }
+                )
+        );
+    }
+    let spellbook = parse_oracle_text(
+        "{T}: Exile target instant or sorcery card from a graveyard. Roll a d20. Activate only as a sorcery.\n1—9 | Copy that card. You may cast the copy.\n10—19 | Copy that card. You may cast the copy by paying {1} rather than paying its mana cost.\n20 | Copy each card exiled with this artifact. You may cast any number of the copies without paying their mana costs.",
+        "Wizard's Spellbook", &[], &["Artifact".into()], &[],
+    );
+    let die = spellbook.abilities[0].sub_ability.as_deref().unwrap();
+    let Effect::RollDie { results, .. } = &*die.effect else {
+        panic!("expected intervening roll")
+    };
+    assert_eq!(results.len(), 3);
+    for result in &results[..2] {
+        assert!(matches!(*result.effect.effect, Effect::CopySpell { .. }));
+        assert!(result.effect.sub_ability.as_deref().unwrap().optional);
+    }
+}
+
 /// CR 608.2g + CR 707.12 (gate-exclusion shape; pre-existing engine lowering,
 /// out of scope): "the copy" anaphor in a same-chain-exile cast is excluded
 /// structurally even though a prior clause exiled a card, so Kaervek the
@@ -53088,7 +53223,10 @@ fn copy_spell_cast_anaphor_stays_lingering_in_same_chain_exile() {
                     destination: Zone::Exile,
                     ..
                 } => saw_exile = true,
-                Effect::CopySpell { .. } => saw_copy = true,
+                Effect::CopySpell { .. } => {
+                    assert_eq!(node.sub_link, SubAbilityLink::ContinuationStep);
+                    saw_copy = true;
+                }
                 Effect::CastFromZone { .. } => {
                     saw_cast_after_both = saw_exile && saw_copy;
                     break;

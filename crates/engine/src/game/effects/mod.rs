@@ -6308,6 +6308,31 @@ fn exiled_card_copy_context_from_events(
         .then(|| CostPaidObjectSnapshot::capture(copy, copy.snapshot_for_mana_spent()))
 }
 
+// CR 608.2b + CR 400.7j: only the surviving announced target that this
+// instruction moved to exile can be the antecedent of "Copy it."
+fn targeted_exile_result(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    events: &[GameEvent],
+) -> Option<ObjectId> {
+    let [TargetRef::Object(id)] = ability.targets.as_slice() else {
+        return None;
+    };
+    if ability.has_authoritative_empty_binding() || state.objects.get(id)?.zone != Zone::Exile {
+        return None;
+    }
+    events
+        .iter()
+        .any(|event| {
+            matches!(event,
+                GameEvent::ZoneChanged {
+                    object_id, from: Some(Zone::Graveyard), to: Zone::Exile, ..
+                } if object_id == id
+            )
+        })
+        .then_some(*id)
+}
+
 /// CR 707.10 + CR 608.2c: A `CopySpell` that puts a copy onto the stack
 /// introduces a singular object that a chained `ParentTarget` consumer binds to.
 fn stack_pushed_object_context_from_events(
@@ -37069,7 +37094,10 @@ fn resolve_chain_body(
             // so that ability.chosen_x (the paid X value) is passed through. The
             // plain resolve_quantity path passes chosen_x=None, causing X to always
             // resolve to 0 and the loop to never execute (Torment of Hailfire bug).
-            let base_iterations = if member_driven {
+            let base_iterations = if token::destroyed_creator_population(effective).is_some() {
+                // CR 608.2f: the token resolver proposes all creators together.
+                1
+            } else if member_driven {
                 iter_tracked_members.len()
             } else if kind_driven {
                 // CR 122.1: count and per-iteration kind binding come from one
@@ -38209,6 +38237,36 @@ fn resolve_chain_body(
         );
     }
     let effect_events = &events[events_before..];
+    // CR 400.7j + CR 707.12: retain only this instruction's public result.
+    // An empty result on either edge must supersede cached parent targets.
+    let paid_copy_result = if matches!(
+        ability.effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Exile,
+            ..
+        }
+    ) && ability
+        .sub_ability
+        .as_deref()
+        .is_some_and(copy_spell::feeds_paid_copy_cast)
+        && crate::game::ability_utils::node_has_stack_target_declaration(ability)
+    {
+        Some(targeted_exile_result(state, ability, effect_events))
+    } else if copy_spell::feeds_paid_copy_cast(ability) {
+        Some(
+            exiled_card_copy_context_from_events(state, effect_events)
+                .map(|snapshot| snapshot.object_id)
+                .filter(|id| {
+                    state
+                        .objects
+                        .get(id)
+                        .is_some_and(|card| card.is_copy && card.zone == Zone::Exile)
+                }),
+        )
+    } else {
+        None
+    };
     // CR 608.2c: collect the phase population only when the immediate rider
     // actually consumes it. The owned vector ends the borrow of `events` before
     // later resolution steps mutate the event log.
@@ -39649,6 +39707,19 @@ fn resolve_chain_body(
             // here still binds the hit card as its referent (no-op otherwise).
             stamp_discovered_referent_onto_continuation(state);
             return Ok(progress);
+        }
+
+        if let Some(result) = paid_copy_result {
+            // CR 608.2c: both children are dependent and the offer is terminal.
+            // Without an exile or copy there is no card to pass on.
+            let Some(id) = result else {
+                return Ok(progress);
+            };
+            let mut child = rebound_ability(sub, |child| {
+                child.set_unpinned_targets(vec![TargetRef::Object(id)]);
+            });
+            apply_parent_chain_context(&mut child, ability, effect_context_object.as_ref(), state);
+            return resolve_chain_step_with_look(state, &child, events, depth + 1, private_look);
         }
 
         // CR 608.2c: evaluate an entry rider through its ordinary condition entry,

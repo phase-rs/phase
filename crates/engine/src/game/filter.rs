@@ -34851,8 +34851,9 @@ mod entry_projection_tests {
             .destination_zone(Zone::Battlefield)
     }
 
-    /// CR 614.12a: only the single persisting, player-chosen as-enters choice
-    /// is made before entry; chained, random, optional-cost and non-self shapes
+    /// CR 614.12a: only the single persisting, player-chosen as-enters choice,
+    /// alone or as the exact number-choice-plus-self-counter pair, is made
+    /// before entry; other chained, random, optional-cost and non-self shapes
     /// keep their post-entry continuation.
     #[test]
     fn as_enters_choice_shape_is_exact() {
