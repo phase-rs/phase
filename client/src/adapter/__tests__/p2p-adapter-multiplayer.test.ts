@@ -8993,12 +8993,13 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     }
 
     /**
-     * A four-seat desktop Archenemy lobby with seat 3 picked, an AI at seat 1 and a guest at
-     * seat 2. The next guest takes seat 3; then the host can open and remove seat 1.
+     * A four-seat desktop Archenemy lobby with an AI at seat 1 and the picked archenemy, a
+     * guest, at seat 2. The next guest takes seat 3; then the host can open and remove seat 1,
+     * which puts that next guest at the pick's old number.
      */
     async function archenemyLobby() {
       const { adapter, emitConnection } = makeNativeHost(4, { gameId: "reseat", roomCode: "ABCDE" }, {
-        ...commanderConfig(), format: "Archenemy", archenemy_player: 3,
+        ...commanderConfig(), format: "Archenemy", archenemy_player: 2,
       });
       nativeWebSocketMocks.waitForPlayerSlots.mockResolvedValue([]);
       nativeWebSocketMocks.initializePregame.mockResolvedValueOnce(NATIVE_HOST_ATTACHMENT);
@@ -9042,7 +9043,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         reduceOnce((state) => {
           state.seats.splice(1, 1);
           state.tokens.splice(1, 1);
-          state.format.archenemy_player = 2;
+          state.format.archenemy_player = 1;
         }, [[2, 1], [3, 2]], until);
         return adapter.applySeatMutation({ type: "Remove", data: { seatIndex: 1 } });
       };
@@ -9059,7 +9060,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       const start = pressStart(adapter);
       await vi.waitFor(() => expect(nativeWebSocketMocks.sendSeatMutation).toHaveBeenLastCalledWith({ type: "Start" }));
       // `GameStarted` names each client's new seat before it reports the first view.
-      const board = { ...remoteState("started"), format_config: { ...commanderConfig(), archenemy_player: 2 } };
+      const board = { ...remoteState("started"), format_config: { ...commanderConfig(), archenemy_player: 1 } };
       const snapshot: EngineSnapshot = {
         state: board as GameState, legalResult: { actions: [], autoPassRecommended: false }, seq: 1,
       };
@@ -9076,7 +9077,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         await vi.waitFor(async () => expect(await guest.getSentMessages()).toContainEqual(expect.objectContaining({
           type: "game_setup",
           assignedPlayerId: index + 1,
-          state: expect.objectContaining({ format_config: expect.objectContaining({ archenemy_player: 2 }) }),
+          state: expect.objectContaining({ format_config: expect.objectContaining({ archenemy_player: 1 }) }),
         })));
       }
       expect(lastSave().nativeSession.playerTokens).toEqual({
@@ -9085,7 +9086,11 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     });
 
-    it("frees the departed guest's own seat when it disconnects while an open seat is being removed", async () => {
+    it.each([
+      ["without a start", []],
+      ["before Start is pressed", ["drop", "start"]],
+      ["after Start is pressed", ["start", "drop"]],
+    ] as const)("frees a moved guest's own seat when they drop during a removal, %s", async (_when, order) => {
       const { adapter, first, joinSecond, openSeatOne, removeSeatOne } = await archenemyLobby();
       await joinSecond();
       await openSeatOne();
@@ -9095,9 +9100,14 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       const removal = removeSeatOne(new Promise<void>((resolve) => { resume = resolve; }));
       await vi.waitFor(() => expect(mocks.applySeatMutation).toHaveBeenCalledTimes(calls + 1));
 
-      first.simulateClose();
+      let start: Promise<void> | undefined;
+      for (const step of order.length ? order : ["drop"]) {
+        if (step === "drop") first.simulateClose();
+        else start = expect(pressStart(adapter)).rejects.toThrow("A player left while the game was starting");
+      }
       resume();
       await removal;
+      await start;
 
       // The guest that left sat at seat 2, which is seat 1 once the removal lands.
       const reopened = { type: "SetKind", data: { seatIndex: 1, kind: { type: "WaitingHuman" } } };
@@ -9105,6 +9115,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       await vi.waitFor(() => expect(lastSave().nativeSession.playerTokens).toEqual({
         0: "native-host-token", 2: "native-guest-3",
       }));
+      expect(nativeWebSocketMocks.sendSeatMutation).not.toHaveBeenCalledWith({ type: "Start" });
       expect(adapter.getPlayerSlots().map((slot) => slot.kind.type)).toEqual(["HostHuman", "WaitingHuman", "JoinedHuman"]);
       expect(lastSave().playerTokens[1]).toBeUndefined();
       expect(lastSave().playerTokens[2]).toBe(survivor);
@@ -9114,21 +9125,26 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     });
 
-    it("refuses a start pressed during a removal when a guest's disconnect empties its seat", async () => {
-      const { adapter, first, joinSecond, openSeatOne, removeSeatOne } = await archenemyLobby();
-      await joinSecond();
-      await openSeatOne();
-      let resume!: () => void;
-      const calls = mocks.applySeatMutation.mock.calls.length;
-      const removal = removeSeatOne(new Promise<void>((resolve) => { resume = resolve; }));
-      await vi.waitFor(() => expect(mocks.applySeatMutation).toHaveBeenCalledTimes(calls + 1));
+    it("pauses for a guest who drops while the engine installs the game", async () => {
+      const { adapter, emitConnection } = makeHost(3);
+      await adapter.initialize();
+      const leaver = await joinGuest(emitConnection, EMPTY_DECK);
+      const stayer = await joinGuest(emitConnection, EMPTY_DECK);
+      const installed = mockInitializeHostGame.getMockImplementation()!;
+      let install!: () => void;
+      const held = new Promise<void>((resolve) => { install = resolve; });
+      mockInitializeHostGame.mockImplementationOnce(async (...args) => { await held; return installed(...args); });
 
-      first.simulateClose();
-      const start = expect(pressStart(adapter)).rejects.toThrow("A player left while the game was starting");
-      resume();
-      await removal;
+      const start = pressStart(adapter);
+      await vi.waitFor(() => expect(mockInitializeHostGame).toHaveBeenCalledOnce());
+      leaver.simulateClose();
+      install();
       await start;
-      expect(nativeWebSocketMocks.sendSeatMutation).not.toHaveBeenCalledWith({ type: "Start" });
+
+      await vi.waitFor(async () => expect(await stayer.getSentMessages()).toContainEqual(
+        expect.objectContaining({ type: "player_disconnected", playerId: 1 }),
+      ));
+      expect((adapter as unknown as { gameRunState: string }).gameRunState).toBe("paused-disconnect");
       adapter.dispose();
     });
 

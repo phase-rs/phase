@@ -3830,6 +3830,20 @@ export class P2PHostAdapter implements EngineAdapter {
     return this.enqueuePregameOp(() => this.startPregameGameInner());
   }
 
+  /**
+   * A dropped guest's seat is released by a queued operation, so a Start queued ahead of it
+   * still finds the seat taken. A resumed host's guests count as away, not dropped, and a
+   * draft room holds its guest's seat.
+   */
+  private assertSeatedGuestsConnected(): void {
+    if (this.draftRoom) return;
+    const dropped = this.pregameSeatState.seats.some((seat, pid) =>
+      seat.type === "JoinedHuman" && !this.guestSessions.has(pid) && !this.disconnectedSeats.has(pid));
+    if (dropped) {
+      throw new AdapterError("P2P_ERROR", i18n.t("multiplayer:p2pPlayerLeftDuringStart"), false);
+    }
+  }
+
   private async startPregameGameInner(): Promise<SubmitResult> {
       this.assertNotDisposed();
       if (!this.ownsAuthority()) {
@@ -3850,6 +3864,7 @@ export class P2PHostAdapter implements EngineAdapter {
       if (allowPartialStart && [...seatsFilledAtStart].some((seat) => this.pregameSeatState.seats[seat]?.type === "WaitingHuman")) {
         throw new AdapterError("P2P_ERROR", i18n.t("multiplayer:p2pPlayerLeftDuringStart"), false);
       }
+      this.assertSeatedGuestsConnected();
 
       const hostDeck = this.hostDeckData as DeckListPayload;
       const orderedOpponents: DeckListPayload["player"][] = [];
@@ -3973,6 +3988,8 @@ export class P2PHostAdapter implements EngineAdapter {
       }
 
       if (this.disposed) await this.bailDisposed(false, "start");
+      // The Horde seating query above yields.
+      this.assertSeatedGuestsConnected();
       // The occupancy test, the install, and the multiplayer claim are one
       // engine call. `initializeMultiplayerHostGame` refuses an engine that
       // already holds a game and claims the flag on the line after it installs
@@ -7122,9 +7139,13 @@ export class P2PHostAdapter implements EngineAdapter {
       const token = this.playerTokens.get(pid);
       void this.enqueuePregameOp(async () => {
         if (!this.ownsAuthority()) return;
-        if (this.gameStarted) return;
         const seat = this.seatForToken(token);
         if (seat === undefined) return;
+        if (this.gameStarted) {
+          // The guest dropped while the engine was installing the game.
+          if (!this.guestSessions.has(seat) && !this.disconnectedSeats.has(seat)) this.holdAwaySeat(seat);
+          return;
+        }
         await this.releaseNativePregameSeat(seat, "disconnect");
         if (!this.ownsAuthority()) return;
         // Pre-game disconnect: free the seat back to the lobby. Drop the token
@@ -7147,6 +7168,11 @@ export class P2PHostAdapter implements EngineAdapter {
       return;
     }
 
+    this.holdAwaySeat(pid);
+  }
+
+  /** Keeps a dropped guest's seat in the started game and pauses play until they return. */
+  private holdAwaySeat(pid: PlayerId): void {
     if (this.gameRunState === "terminal") {
       this.disconnectedSeats.set(pid, {
         disconnectedAt: Date.now(),
