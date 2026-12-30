@@ -16284,7 +16284,8 @@ mod tests {
             let signal_a = src.contains("resolved_battlefield_object_ids(");
             let signal_b = (src.contains("battlefield_phased_in_ids")
                 || src.contains("zone_object_ids"))
-                && src.contains("matches_target_filter");
+                && (src.contains("matches_target_filter")
+                    || src.contains("damage_source_matches_filter"));
             signal_a || signal_b
         }
 

@@ -151,6 +151,34 @@ pub(crate) fn resolve_source_filter(
     }
 }
 
+/// CR 609.7a + CR 400.7: the one object a shield's resolved source filter names, if it names
+/// one: the source of the player's choice, the ability's own source ("this creature"), or a
+/// target. The shield covers that object, not whatever its card becomes after a zone change.
+fn named_damage_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    resolved_filter: &TargetFilter,
+) -> Option<ObjectIncarnationRef> {
+    match resolved_filter {
+        TargetFilter::SpecificObject { id } => match &state.last_chosen_damage_source {
+            Some(chosen) if chosen.source_id == *id => {
+                choose_damage_source::damage_source_reference(state, *id)
+            }
+            _ => state.objects.get(id).map(ObjectIncarnationRef::from_object),
+        },
+        TargetFilter::SelfRef => {
+            let source = super::deal_damage::damage_context_from_ability(state, ability);
+            source
+                .source_incarnation
+                .map(|incarnation| ObjectIncarnationRef::of(source.source_id, incarnation))
+        }
+        TargetFilter::And { filters } => filters
+            .iter()
+            .find_map(|filter| named_damage_source(state, ability, filter)),
+        _ => None,
+    }
+}
+
 /// CR 113.7a + CR 611.2a: install a player-scoped prevention shield ("prevent all
 /// damage that would be dealt to target player this turn").
 ///
@@ -677,16 +705,8 @@ pub fn resolve(
     // Filters using IsChosenColor need the chosen color resolved from the source object
     // and converted to a concrete HasColor filter for the shield.
     if let Some(src_filter) = effect_source_filter {
-        // CR 609.7a + CR 400.7: "a source of your choice" names that one object,
-        // not whatever its card becomes after a zone change.
-        if matches!(src_filter, TargetFilter::ChosenDamageSource { .. }) {
-            shield.chosen_damage_source = state
-                .last_chosen_damage_source
-                .as_ref()
-                .and_then(|chosen| state.objects.get(&chosen.source_id))
-                .map(ObjectIncarnationRef::from_object);
-        }
         let resolved_filter = resolve_source_filter(&src_filter, state, ability);
+        shield.chosen_damage_source = named_damage_source(state, ability, &resolved_filter);
         shield = shield.damage_source_filter(resolved_filter);
     }
 
@@ -1297,7 +1317,7 @@ mod tests {
                 amount: PreventionAmount::All,
                 amount_dynamic: None,
                 target: TargetFilter::Any,
-                recipient_scope: EffectScope::All,
+                recipient_scope: EffectScope::Single,
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(TargetFilter::ChosenDamageSource { filter: None }),
                 prevention_duration: None,
@@ -1387,7 +1407,6 @@ mod tests {
 
     /// A Circle/Rune of Protection prevention ability: "prevent that damage" from
     /// "a <qualifier> source of your choice". `qualifier: None` is the bare form.
-    /// This helper names no recipient, which the parser lowers to `EffectScope::All`.
     fn source_choice_prevent_ability(
         source: ObjectId,
         qualifier: Option<TargetFilter>,
@@ -1397,7 +1416,7 @@ mod tests {
                 amount: PreventionAmount::All,
                 amount_dynamic: None,
                 target: TargetFilter::Any,
-                recipient_scope: EffectScope::All,
+                recipient_scope: EffectScope::Single,
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(TargetFilter::ChosenDamageSource {
                     filter: qualifier.map(Box::new),

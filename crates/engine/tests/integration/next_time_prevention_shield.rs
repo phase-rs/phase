@@ -70,6 +70,14 @@ const GREATER_REALM: &str = "{1}{W}: The next time a black or red source of your
 const STORY_CIRCLE: &str = "As this enchantment enters, choose a color.\n{W}: The next time a source of your choice of the chosen color would deal damage to you this turn, prevent that damage.";
 const PRISMATIC_CIRCLE: &str = "Cumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)\nAs this enchantment enters, choose a color.\n{1}: The next time a source of your choice of the chosen color would deal damage to you this turn, prevent that damage.";
 
+const LIGHTNING_RUNNER: &str = "Double strike, haste\nWhenever this creature attacks, you get {E}{E} (two energy counters), then you may pay eight {E}. If you pay, untap all creatures you control, and after this phase, there is an additional combat phase.";
+const FRONTLINE_STRATEGIST: &str = "Morph {W} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, prevent all combat damage non-Soldier creatures would deal this turn.";
+const KITHKIN_ARMOR: &str = "Enchant creature\nEnchanted creature can't be blocked by creatures with power 3 or greater.\nSacrifice this Aura: The next time a source of your choice would deal damage to enchanted creature this turn, prevent that damage.";
+
+const MOGG_FANATIC: &str = "Sacrifice this creature: It deals 1 damage to any target.";
+const MOONLACE: &str = "Target spell or permanent becomes colorless.";
+const MAZE_OF_ITH: &str = "{T}: Untap target attacking creature. Prevent all combat damage that would be dealt to and dealt by that creature this turn.";
+const FERVOR: &str = "Creatures you control have haste. (They can attack and {T} as soon as they come under your control.)";
 const PYROHEMIA: &str = "At the beginning of the end step, if no creatures are on the battlefield, sacrifice this enchantment.\n{R}: This enchantment deals 1 damage to each creature and each player.";
 const PESTILENCE: &str = "At the beginning of the end step, if no creatures are on the battlefield, sacrifice this enchantment.\n{B}: This enchantment deals 1 damage to each creature and each player.";
 const CRYPT_RATS: &str = "{X}: This creature deals X damage to each creature and each player. Spend only black mana on X.";
@@ -1663,9 +1671,9 @@ fn pay_no_heed_follows_a_creature_spell_onto_the_battlefield() {
         .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
         .id();
     let source = scenario
-        .add_creature_to_hand(P1, "Boros Swiftblade", 1, 2)
-        .from_oracle_text_with_keywords(&["Double strike", "Haste"], "Double strike, haste")
-        .with_color(vec![ManaColor::Red, ManaColor::White])
+        .add_creature_to_hand(P1, "Lightning Runner", 2, 2)
+        .from_oracle_text_with_keywords(&["Double strike", "Haste"], LIGHTNING_RUNNER)
+        .with_color(vec![ManaColor::Red])
         .id();
     let mut runner = scenario.build();
     start_main_of(&mut runner, P1);
@@ -1676,10 +1684,176 @@ fn pay_no_heed_follows_a_creature_spell_onto_the_battlefield() {
     assert_quiet(&runner);
     assert_eq!(zone_of(&runner, source), Zone::Battlefield);
 
-    let events = attack_p0(&mut runner, &[source], &[]);
+    let events = attack_p0_with_triggers(&mut runner, &[source], source);
     assert_quiet(&runner);
     assert_eq!(lives(&runner), [20, 20, 20]);
-    assert_eq!(prevented(&events), 2, "one for each strike");
+    assert_eq!(prevented(&events), 4, "2 for each strike");
+}
+
+fn mogg_fanatic(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(P1, "Mogg Fanatic", 1, 1, MOGG_FANATIC)
+        .with_subtypes(vec!["Goblin"])
+        .with_color(vec![ManaColor::Red])
+        .id()
+}
+
+/// P1 sacrifices `fanatic`, a Mogg Fanatic, aiming its damage at `target`.
+fn sacrifice_fanatic(runner: &mut GameRunner, fanatic: ObjectId, target: TargetRef) {
+    give_priority(runner, P1);
+    act(
+        runner,
+        GameAction::ActivateAbility {
+            source_id: fanatic,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { player: P1, .. }
+    ));
+    act(
+        runner,
+        GameAction::ChooseTarget {
+            target: Some(target),
+        },
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(!runner.state().battlefield.contains(&fanatic));
+}
+
+/// P1 makes `permanent` colorless with a Moonlace from hand.
+fn moonlace(runner: &mut GameRunner, spell: ObjectId, permanent: ObjectId) {
+    give_priority(runner, P1);
+    runner.cast(spell).target_object(permanent).commit();
+    resolve_top(runner);
+}
+
+/// CR 609.7a: the source of an ability on the stack may be chosen "even if that object is no
+/// longer in the zone it used to be in", for a turn-long shield and a "next time" one.
+#[test]
+fn a_sacrificed_source_with_its_ability_on_the_stack_can_be_chosen() {
+    for (name, text) in [
+        ("Pay No Heed", PAY_NO_HEED),
+        ("Reverse Damage", REVERSE_DAMAGE),
+        ("Deflecting Palm", DEFLECTING_PALM),
+    ] {
+        let mut scenario = board();
+        let fanatic = mogg_fanatic(&mut scenario);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, name, true, text)
+            .id();
+        let mut runner = scenario.build();
+        start_main_of(&mut runner, P1);
+
+        sacrifice_fanatic(&mut runner, fanatic, TargetRef::Player(P0));
+        assert_eq!(zone_of(&runner, fanatic), Zone::Graveyard);
+        give_priority(&mut runner, P0);
+        runner.cast(spell).commit();
+        resolve_top(&mut runner);
+        assert!(offered_sources(&runner).contains(&fanatic), "{name}");
+        choose_source(&mut runner, fanatic);
+        assert_eq!(runner.state().stack.len(), 1, "{name}");
+
+        let events = resolve_top(&mut runner);
+        assert_eq!(prevented(&events), 1, "{name}");
+        assert_eq!(runner.life(P0), 20 + i32::from(name == "Reverse Damage"));
+        assert_eq!(runner.life(P1), 20 - i32::from(name == "Deflecting Palm"));
+    }
+}
+
+/// CR 609.7a + CR 609.7b: a departed source is offered by the color it last had.
+#[test]
+fn a_sacrificed_source_is_offered_by_its_last_known_color() {
+    for colorless in [false, true] {
+        let mut scenario = board();
+        let tender = pilgrim(
+            &mut scenario,
+            "Burrenton Forge-Tender",
+            BURRENTON_FORGE_TENDER,
+        );
+        let fanatic = mogg_fanatic(&mut scenario);
+        let lace = scenario
+            .add_spell_to_hand_from_oracle(P1, "Moonlace", true, MOONLACE)
+            .id();
+        let mut runner = scenario.build();
+        start_main_of(&mut runner, P1);
+        if colorless {
+            moonlace(&mut runner, lace, fanatic);
+        }
+
+        sacrifice_fanatic(&mut runner, fanatic, TargetRef::Player(P0));
+        announce(&mut runner, P0, tender);
+        resolve_top(&mut runner);
+        if colorless {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "no red source is left to choose, got {:?}",
+                runner.state().waiting_for
+            );
+        } else {
+            assert_eq!(offered_sources(&runner), HashSet::from([fanatic]));
+            choose_source(&mut runner, fanatic);
+        }
+        resolve_top(&mut runner);
+        assert_eq!(runner.life(P0), 20 - i32::from(colorless));
+    }
+}
+
+/// CR 115.10a: up to v0.153.0 Kithkin Armor's ability was written with a `Single` recipient
+/// and no lifetime. A game saved then goes on without asking for a target the card does not
+/// print, and its shield still answers to the chosen source.
+#[test]
+fn a_released_kithkin_armor_save_declares_no_target() {
+    fn as_released(value: &mut serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut rewritten = 0;
+                if map.get("type").and_then(|kind| kind.as_str()) == Some("PreventDamage") {
+                    assert!(map.get("lifetime").is_none());
+                    assert!(map.get("prevention_duration").is_none());
+                    assert_eq!(map["damage_source_filter"]["type"], "ChosenDamageSource");
+                    assert_eq!(map["recipient_scope"]["type"], "All");
+                    map["recipient_scope"]["type"] = "Single".into();
+                    rewritten = 1;
+                }
+                rewritten + map.values_mut().map(as_released).sum::<usize>()
+            }
+            serde_json::Value::Array(items) => items.iter_mut().map(as_released).sum(),
+            _ => 0,
+        }
+    }
+
+    let mut scenario = board();
+    let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let armor = scenario
+        .add_spell_to_hand(P0, "Kithkin Armor", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], KITHKIN_ARMOR)
+        .id();
+    let source = pyrohemia(&mut scenario, P1);
+    let other = pestilence(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(armor).target_object(giant).commit();
+    resolve_top(&mut runner);
+    assert_eq!(zone_of(&runner, armor), Zone::Battlefield);
+    let mut json = serde_json::to_value(runner.state()).expect("save");
+    assert!(as_released(&mut json) > 0, "the Armor writes its shield");
+    let mut runner = GameRunner::from_state(
+        serde_json::from_str::<GameState>(&json.to_string()).expect("load the released save"),
+    );
+
+    announce(&mut runner, P0, armor);
+    assert!(announced_targets(&runner).is_empty());
+    resolve_top(&mut runner);
+    choose_source(&mut runner, source);
+    assert_quiet(&runner);
+    pyrohemia_hit(&mut runner, source);
+    assert_eq!(damage_on(&runner, giant), 0);
+    pestilence_hit(&mut runner, other);
+    assert_eq!(damage_on(&runner, giant), 1);
 }
 
 /// CR 609.7a + CR 609.7b: Burrenton Forge-Tender offers red sources only, and covers everyone.
@@ -1915,6 +2089,56 @@ fn avacyn_gone_in_response_still_stops_only_the_chosen_color() {
     }
 }
 
+/// CR 111.7 + CR 609.7b: the shield asks a source that has left for the color it last had,
+/// even a token that no longer exists, whether the shield is on a creature or on a player.
+#[test]
+fn avacyn_reads_the_last_color_of_a_sacrificed_token() {
+    let db = shared_card_db().expect("the committed card fixture");
+    for (ability, colorless) in [(0, false), (0, true), (1, false), (1, true)] {
+        let mut scenario = board();
+        let avacyn = avacyn(&mut scenario);
+        let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+        let fanatic = mogg_fanatic(&mut scenario);
+        let shimmer = scenario.add_real_card(P1, "Heat Shimmer", Zone::Hand, db);
+        let lace = scenario
+            .add_spell_to_hand_from_oracle(P1, "Moonlace", true, MOONLACE)
+            .id();
+        let mut runner = scenario.build();
+        start_main_of(&mut runner, P1);
+        add_mana(&mut runner, P1, ManaType::Red, 3);
+        runner.cast(shimmer).target_object(fanatic).commit();
+        resolve_top(&mut runner);
+        let token = *runner
+            .state()
+            .battlefield
+            .iter()
+            .find(|id| runner.state().objects[id].is_token)
+            .expect("Heat Shimmer makes a token");
+        assert_eq!(runner.state().objects[&token].color, [ManaColor::Red]);
+
+        let target = [TargetRef::Object(giant), TargetRef::Player(P0)][ability].clone();
+        activate_avacyn(&mut runner, avacyn, ability, target.clone());
+        resolve_top(&mut runner);
+        choose_color(&mut runner, "Red");
+        assert_quiet(&runner);
+        if colorless {
+            moonlace(&mut runner, lace, token);
+        }
+
+        sacrifice_fanatic(&mut runner, token, target);
+        assert!(!runner.state().objects.contains_key(&token));
+        let events = resolve_top(&mut runner);
+        assert_quiet(&runner);
+        assert_eq!(prevented(&events), u32::from(!colorless));
+        let dealt = [
+            damage_on(&runner, giant),
+            (20 - runner.life(P0)).unsigned_abs(),
+        ];
+        assert_eq!(dealt[ability], u32::from(colorless));
+        assert_eq!(dealt[1 - ability], 0);
+    }
+}
+
 /// CR 607.5a: the color chosen for Avacyn's ability is not a linked choice of the card the
 /// same permanent copies next. Lazav never entered as Voice of All, so its "chosen color" is
 /// undefined and protects it from nothing.
@@ -2009,13 +2233,13 @@ fn radiant_kavu_stops_only_blue_and_black_creatures_in_combat() {
         .add_creature_from_oracle(P0, "Radiant Kavu", 3, 3, RADIANT_KAVU)
         .id();
     let attackers = [
-        (ManaColor::Blue, 1),
-        (ManaColor::Black, 2),
-        (ManaColor::Green, 4),
+        ("Vizzerdrix", 6, 6, ManaColor::Blue),
+        ("Walking Corpse", 2, 2, ManaColor::Black),
+        ("Centaur Courser", 3, 3, ManaColor::Green),
     ]
-    .map(|(color, power)| {
+    .map(|(name, power, toughness, color)| {
         scenario
-            .add_creature(P1, "Hill Giant", power, 3)
+            .add_creature(P1, name, power, toughness)
             .with_color(vec![color])
             .id()
     });
@@ -2034,8 +2258,8 @@ fn radiant_kavu_stops_only_blue_and_black_creatures_in_combat() {
     assert_eq!(lives(&runner), [19, 19, 19]);
     let events = attack_p0(&mut runner, &attackers, &[]);
     assert_quiet(&runner);
-    assert_eq!(lives(&runner), [15, 19, 19]);
-    assert_eq!(prevented(&events), 3);
+    assert_eq!(lives(&runner), [16, 19, 19]);
+    assert_eq!(prevented(&events), 6 + 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -2078,18 +2302,18 @@ fn attack_p0_with_triggers(
 fn zealot_il_vec_prevents_its_own_combat_damage() {
     let mut scenario = board();
     let zealot = scenario
-        .add_creature(P1, "Zealot il-Vec", 2, 1)
+        .add_creature(P1, "Zealot il-Vec", 1, 1)
         .from_oracle_text_with_keywords(&["Shadow"], ZEALOT_IL_VEC)
         .id();
-    let other = scenario.add_creature(P1, "Savannah Lions", 3, 1).id();
+    let other = scenario.add_creature(P1, "Savannah Lions", 2, 1).id();
     let giant = scenario.add_creature(P2, "Hill Giant", 3, 3).id();
     let mut runner = scenario.build();
     start_main_of(&mut runner, P1);
 
     let events = attack_p0_with_triggers(&mut runner, &[zealot, other], giant);
     assert_eq!(damage_on(&runner, giant), 1);
-    assert_eq!(lives(&runner), [17, 20, 20]);
-    assert_eq!(prevented(&events), 2);
+    assert_eq!(lives(&runner), [18, 20, 20]);
+    assert_eq!(prevented(&events), 1);
 }
 
 /// Loafing Giant holds back its own combat damage only when it milled a land.
@@ -2100,7 +2324,7 @@ fn loafing_giant_prevents_its_own_combat_damage_after_milling_a_land() {
         let giant = scenario
             .add_creature_from_oracle(P1, "Loafing Giant", 4, 6, LOAFING_GIANT)
             .id();
-        let other = scenario.add_creature(P1, "Savannah Lions", 3, 1).id();
+        let other = scenario.add_creature(P1, "Savannah Lions", 2, 1).id();
         if mills_land {
             scenario.add_land_to_library_top(P1, "Mountain");
         } else {
@@ -2110,8 +2334,180 @@ fn loafing_giant_prevents_its_own_combat_damage_after_milling_a_land() {
         start_main_of(&mut runner, P1);
 
         let events = attack_p0_with_triggers(&mut runner, &[giant, other], giant);
-        let (life, stopped) = if mills_land { (17, 4) } else { (13, 0) };
+        let (life, stopped) = if mills_land { (18, 4) } else { (14, 0) };
         assert_eq!(lives(&runner), [life, 20, 20], "land: {mills_land}");
         assert_eq!(prevented(&events), stopped, "land: {mills_land}");
     }
+}
+
+/// Pass, without blocks, until the main phase after this combat.
+fn finish_combat(runner: &mut GameRunner) {
+    for _ in 0..32 {
+        if runner.state().phase == Phase::PostCombatMain {
+            return;
+        }
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            runner.declare_blockers(&[]).expect("declare no blocks");
+        } else {
+            act(runner, GameAction::PassPriority);
+        }
+    }
+    panic!("combat never ended");
+}
+
+/// CR 400.7: after its shield is up, `creature` is blinked in P1's second main phase, and an
+/// additional combat phase follows. The returned creature attacks with haste as a new object.
+fn attack_again_after_a_blink(
+    runner: &mut GameRunner,
+    creature: ObjectId,
+    cloudshift: ObjectId,
+    assault: ObjectId,
+) -> Vec<GameEvent> {
+    finish_combat(runner);
+    assert_quiet(runner);
+    assert!(!unspent(runner).is_empty(), "the shield lasts all turn");
+    runner.cast(cloudshift).target_object(creature).commit();
+    resolve_top(runner);
+    assert_eq!(zone_of(runner, creature), Zone::Battlefield);
+    add_mana(runner, P1, ManaType::Red, 4);
+    runner.cast(assault).commit();
+    resolve_top(runner);
+    attack_p0_with_triggers(runner, &[creature], creature)
+}
+
+/// CR 400.7: Loafing Giant's shield names the Giant that attacked, not the new object the card
+/// becomes after a blink.
+#[test]
+fn loafing_giant_shield_does_not_follow_a_blinked_giant() {
+    let db = shared_card_db().expect("the committed card fixture");
+    let mut scenario = board();
+    let giant = scenario
+        .add_creature_from_oracle(P1, "Loafing Giant", 4, 6, LOAFING_GIANT)
+        .id();
+    scenario.add_enchantment_from_oracle(P1, "Fervor", FERVOR);
+    scenario.add_creature_to_library_top(P1, "Hill Giant", 3, 3);
+    scenario.add_land_to_library_top(P1, "Mountain");
+    let cloudshift = scenario
+        .add_spell_to_hand_from_oracle(P1, "Cloudshift", true, CLOUDSHIFT)
+        .id();
+    let assault = scenario.add_real_card(P1, "Relentless Assault", Zone::Hand, db);
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+
+    let events = attack_p0_with_triggers(&mut runner, &[giant], giant);
+    assert_eq!(prevented(&events), 4);
+    assert_eq!(lives(&runner), [20, 20, 20]);
+
+    let events = attack_again_after_a_blink(&mut runner, giant, cloudshift, assault);
+    assert_eq!(prevented(&events), 0);
+    assert_eq!(lives(&runner), [16, 20, 20]);
+}
+
+/// CR 400.7: the same holds for a shield that names a target as its source (Maze of Ith).
+#[test]
+fn maze_of_ith_shield_does_not_follow_a_blinked_attacker() {
+    let db = shared_card_db().expect("the committed card fixture");
+    let mut scenario = board();
+    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let maze = scenario
+        .add_land_from_oracle(P0, "Maze of Ith", MAZE_OF_ITH)
+        .id();
+    scenario.add_enchantment_from_oracle(P1, "Fervor", FERVOR);
+    let cloudshift = scenario
+        .add_spell_to_hand_from_oracle(P1, "Cloudshift", true, CLOUDSHIFT)
+        .id();
+    let assault = scenario.add_real_card(P1, "Relentless Assault", Zone::Hand, db);
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+
+    while !matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { .. }
+    ) {
+        assert!(runner.state().phase <= Phase::BeginCombat);
+        act(&mut runner, GameAction::PassPriority);
+    }
+    runner
+        .declare_attackers(&[(giant, AttackTarget::Player(P0))])
+        .expect("declare the attack");
+    announce(&mut runner, P0, maze);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        choose_target(&mut runner, TargetRef::Object(giant));
+    }
+    assert_eq!(announced_targets(&runner), [TargetRef::Object(giant)]);
+    resolve_top(&mut runner);
+    finish_combat(&mut runner);
+    assert_eq!(lives(&runner), [20, 20, 20]);
+
+    let events = attack_again_after_a_blink(&mut runner, giant, cloudshift, assault);
+    assert_eq!(prevented(&events), 0);
+    assert_eq!(lives(&runner), [17, 20, 20]);
+}
+
+/// CR 702.37e + CR 609.7b: Frontline Strategist, cast face down and turned face up in combat,
+/// stops the combat damage of non-Soldier creatures only.
+#[test]
+fn frontline_strategist_turned_face_up_stops_non_soldiers() {
+    let mut scenario = board();
+    let strategist = scenario
+        .add_creature_to_hand_from_oracle(P0, "Frontline Strategist", 1, 1, FRONTLINE_STRATEGIST)
+        .with_subtypes(vec!["Human", "Soldier"])
+        .id();
+    let giant = scenario
+        .add_creature(P0, "Hill Giant", 3, 3)
+        .with_subtypes(vec!["Giant"])
+        .id();
+    let vanguard = scenario
+        .add_creature(P0, "Elite Vanguard", 2, 1)
+        .with_subtypes(vec!["Human", "Soldier"])
+        .id();
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&strategist].card_id;
+    add_mana(&mut runner, P0, ManaType::White, 3);
+    act(
+        &mut runner,
+        GameAction::PlayFaceDown {
+            object_id: strategist,
+            card_id,
+        },
+    );
+    resolve_top(&mut runner);
+    assert!(runner.state().objects[&strategist].face_down);
+    assert_eq!(zone_of(&runner, strategist), Zone::Battlefield);
+
+    while !matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { .. }
+    ) {
+        assert!(runner.state().phase <= Phase::BeginCombat);
+        act(&mut runner, GameAction::PassPriority);
+    }
+    runner
+        .declare_attackers(&[
+            (giant, AttackTarget::Player(P1)),
+            (vanguard, AttackTarget::Player(P1)),
+        ])
+        .expect("declare the attack");
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+    add_mana(&mut runner, P0, ManaType::White, 1);
+    give_priority(&mut runner, P0);
+    act(
+        &mut runner,
+        GameAction::TurnFaceUp {
+            object_id: strategist,
+            x: Some(0),
+        },
+    );
+    assert!(!runner.state().objects[&strategist].face_down);
+    assert_eq!(runner.state().stack.len(), 1, "its trigger");
+    resolve_top(&mut runner);
+
+    finish_combat(&mut runner);
+    assert_eq!(lives(&runner), [20, 18, 20]);
 }

@@ -993,14 +993,16 @@ fn proposed_events(
         TargetRef::Object(_) => None,
     });
     let source = Some(bound.source_id);
-    let damage = |source_id: ObjectId, target: TargetRef| ProposedEvent::Damage {
-        source_id,
-        target,
-        amount: 1,
-        is_combat: false,
-        source_name: None,
-        source_incarnation: None,
-        applied: Default::default(),
+    let damage = |(source_id, source_incarnation): (ObjectId, Option<u64>), target: TargetRef| {
+        ProposedEvent::Damage {
+            source_id,
+            target,
+            amount: 1,
+            is_combat: false,
+            source_name: None,
+            source_incarnation,
+            applied: Default::default(),
+        }
     };
     let add_counters = |counter_type: &CounterType, ability_tag: Option<AbilityTag>| {
         objects
@@ -1037,10 +1039,10 @@ fn proposed_events(
         // recipient, the object itself among them ("and X damage to itself").
         Effect::DealDamage { .. } => super::deal_damage::damage_sources(board, bound)
             .into_iter()
-            .flat_map(|source_id| {
+            .flat_map(|dealer| {
                 acted_on
                     .iter()
-                    .map(move |target| damage(source_id, target.clone()))
+                    .map(move |target| damage(dealer, target.clone()))
             })
             .collect(),
         // CR 701.14a + CR 701.14c: each fighter deals damage to the other, and
@@ -1049,9 +1051,10 @@ fn proposed_events(
             .ok()
             .flatten()
             .map(|(subject, fought)| {
+                let dealer = |id| (id, super::deal_damage::live_incarnation(board, id));
                 vec![
-                    damage(subject, TargetRef::Object(fought)),
-                    damage(fought, TargetRef::Object(subject)),
+                    damage(dealer(subject), TargetRef::Object(fought)),
+                    damage(dealer(fought), TargetRef::Object(subject)),
                 ]
             })
             .unwrap_or_default(),

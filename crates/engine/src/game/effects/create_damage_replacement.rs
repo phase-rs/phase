@@ -387,10 +387,10 @@ pub fn resolve(
                 // CR 609.7a + CR 609.7b + CR 400.7: bind the actual source
                 // choice alongside its qualifier when the shield requires one.
                 if matches!(source_filter, Some(TargetFilter::ChosenDamageSource { .. })) {
-                    let Some(source) = state
-                        .last_chosen_damage_source
-                        .as_ref()
-                        .and_then(|choice| state.objects.get(&choice.source_id))
+                    let Some(source) =
+                        state.last_chosen_damage_source.as_ref().and_then(|choice| {
+                            choose_damage_source::damage_source_reference(state, choice.source_id)
+                        })
                     else {
                         events.push(GameEvent::EffectResolved {
                             kind: EffectKind::CreateDamageReplacement,
@@ -399,7 +399,7 @@ pub fn resolve(
                         });
                         return Ok(());
                     };
-                    shield.chosen_damage_source = Some(ObjectIncarnationRef::from_object(source));
+                    shield.chosen_damage_source = Some(source);
                 }
                 // CR 608.2b + CR 400.7: only a chosen destination takes its pin
                 // from the live target. A self-reference already has its source pin.
