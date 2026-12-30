@@ -1925,7 +1925,10 @@ fn zone_choice_departure_refresh(
 ///   impossible, so nothing is chosen: the prompt is answered with no
 ///   selection through its own handler, and the resolution goes on exactly as
 ///   after an answer (the next ballot of the vote; a cast window over an empty
-///   batch that offers nothing; a move of nothing).
+///   batch that offers nothing; a move of nothing). A card withheld when the
+///   prompt was raised because it couldn't enter the battlefield is not
+///   offered again, because this prompt doesn't store it (`EffectZoneChoice`
+///   does).
 /// - Bolster's tie-break (CR 701.39a). The creatures tied for least toughness
 ///   are recomputed from the live battlefield. Two or more are re-offered; a
 ///   single one gets the counters as with an untied bolster; with none, the
@@ -2016,17 +2019,6 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     let Some(answer) = answer else {
         return Ok(DepartureSettlement::NotSettled);
     };
-    // CR 608.2c + CR 609.3: a move of a pick nobody could make names no object,
-    // not the trigger's event or the ability's source.
-    if answer.is_empty() {
-        if let Some(frame) = state.active_ability_continuation_frame_mut() {
-            let chain = &mut frame.pending.chain;
-            if effects::choose_from_zone::moves_the_pick(&chain.effect) {
-                chain.parent_target_missing_reason =
-                    Some(ParentTargetMissingReason::ChooseFromZone);
-            }
-        }
-    }
     // CR 608.2d + CR 609.3: the choice is settled with what is left to choose
     // (nothing, or Bolster's one creature); the answer continues the resolution.
     let waiting_for = state.waiting_for.clone();
@@ -8776,6 +8768,15 @@ pub(super) fn handle_resolution_choice(
                     cont.chain.set_unpinned_targets(
                         chosen.iter().map(|&id| TargetRef::Object(id)).collect(),
                     );
+                    // CR 608.2c + CR 609.3: a move of a pick that named no card
+                    // moves nothing, not the trigger's event object or the
+                    // ability's source.
+                    if chosen.is_empty()
+                        && effects::choose_from_zone::moves_the_pick(&cont.chain.effect)
+                    {
+                        cont.chain.parent_target_missing_reason =
+                            Some(ParentTargetMissingReason::ChooseFromZone);
+                    }
                 }
                 // CR 607.2a + CR 608.2g: A `FreeCastFromZones` continuation
                 // over "the other cards exiled this way" (Plargg and Nassari)

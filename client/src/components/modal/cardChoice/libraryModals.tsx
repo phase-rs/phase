@@ -6,8 +6,6 @@ import { create } from "zustand";
 import type { ObjectId, WaitingFor } from "../../../adapter/types";
 import { CardImage } from "../../card/CardImage";
 import { objectImageProps } from "../../../services/cardImageLookup";
-import { renderDescription } from "../../../utils/description.ts";
-import { stackEntryDescription } from "../../../utils/stackEntryDescription.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { dispatchInteraction } from "../../../game/dispatch";
 import { getOpponentDisplayName } from "../../../stores/multiplayerStore";
@@ -22,6 +20,7 @@ import { ReorderCardItem } from "../reorder/ReorderCardItem";
 import { ReorderableCardStrip } from "../reorder/ReorderableCardStrip";
 import { isReorderOf, useReorderList } from "../reorder/useReorderList";
 import { CHOICE_CARD_IMAGE_CLASS } from "./shared";
+import { useChoiceSourceRules } from "./useChoiceSourceRules.ts";
 
 type ScryChoice = Extract<WaitingFor, { type: "ScryChoice" }>;
 type ArrangePlanarDeckTopChoice = Extract<
@@ -739,24 +738,11 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
-  const resolvingEntry = useGameStore((s) => s.gameState?.resolving_stack_entry);
   const hoverProps = useInspectHoverProps();
   const [selected, setSelected] = useState<ObjectId[]>([]);
 
   const matchEachDescription = data.constraint?.type === "MatchEachFilter";
-  const source = data.source_id == null ? undefined : objects?.[data.source_id];
-  let sourceRules: string | undefined;
-  if (
-    matchEachDescription &&
-    source?.display_visible_to_viewer &&
-    resolvingEntry?.source_id === source.id
-  ) {
-    sourceRules = stackEntryDescription(resolvingEntry, undefined, source.name);
-    if (!sourceRules && "ability" in resolvingEntry.kind.data) {
-      const description = resolvingEntry.kind.data.ability?.description;
-      if (description) sourceRules = renderDescription(description, source.name);
-    }
-  }
+  const sourceRules = useChoiceSourceRules(data.source_id, matchEachDescription);
   const isUpTo = data.up_to ?? false;
   const selectableSet = new Set(data.selectable_cards ?? data.cards);
 

@@ -90,6 +90,7 @@ import {
   searchChoiceSubtitle,
   type EffectZoneMode,
 } from "./cardChoice/shared.tsx";
+import { useChoiceSourceRules } from "./cardChoice/useChoiceSourceRules.ts";
 import { useManaValues } from "./cardChoice/useManaValues.ts";
 import SelectableCardGrid from "./cardChoice/SelectableCardGrid.tsx";
 import { PlacementOrderStrip } from "./reorder/PlacementOrderStrip";
@@ -1245,6 +1246,8 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
   const [selectedSet, setSelectedSet] = useState<Set<ObjectId>>(new Set());
   const selectedIds = useMemo(() => Array.from(selectedSet), [selectedSet]);
   const selectionRule = data.constraint;
+  const matchEachDescription = selectionRule?.type === "MatchEachFilter";
+  const sourceRules = useChoiceSourceRules(data.source_id, matchEachDescription);
   const selectionValid =
     !!objects &&
     (() => {
@@ -1303,9 +1306,11 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
       ? t("cardChoice.chooseFromZone.subtitleDistinctCardTypes", {
           count: data.count,
         })
-      : data.up_to
-        ? t("cardChoice.chooseFromZone.subtitleUpTo", { count: data.count })
-        : t("cardChoice.chooseFromZone.subtitleExact", { count: data.count });
+      : matchEachDescription
+        ? t("cardChoice.dig.subtitleMatchUpTo", { count: data.count })
+        : data.up_to
+          ? t("cardChoice.chooseFromZone.subtitleUpTo", { count: data.count })
+          : t("cardChoice.chooseFromZone.subtitleExact", { count: data.count });
 
   return (
     <ChoiceOverlay
@@ -1314,6 +1319,11 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
       footer={<ConfirmButton onClick={handleConfirm} disabled={!canConfirm} />}
     >
       <PriorZoneChoices choices={data.prior_choices} />
+      {sourceRules && (
+        <p className="mx-auto mb-3 max-w-xl whitespace-pre-line px-4 text-sm text-gray-300">
+          {sourceRules}
+        </p>
+      )}
       <ScrollableCardStrip>
         {data.cards.map((id, index) => {
           const obj = objects[id];

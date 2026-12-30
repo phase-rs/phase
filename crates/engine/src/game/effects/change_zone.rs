@@ -1464,7 +1464,7 @@ fn untargeted_zone_holds(
 }
 
 /// CR 608.2d + CR 110.2a: the battlefield-entry gate of an untargeted pick onto the battlefield.
-fn battlefield_pick_gate<'a>(
+pub(crate) fn battlefield_pick_gate<'a>(
     state: &'a GameState,
     ability: &'a ResolvedAbility,
     destination: Zone,

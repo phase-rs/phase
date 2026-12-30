@@ -1,0 +1,527 @@
+//! "Mill N cards. You may put a X card and/or a Y card from among them ..." is
+//! one optional pick per description, and the picked cards move together.
+//!
+//! CR 608.2d: the picks are made while the ability resolves.
+//! CR 205.2b: a card with several types satisfies any of them, so it can fill
+//! either slot, but only one.
+
+use std::collections::HashSet;
+
+use engine::ai_support::legal_actions;
+use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::ChooseFromZoneConstraint;
+use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+use crate::support::{assert_complete, shared_card_db};
+
+const TITAN: &str = "Trample\nWhenever this creature enters or attacks, mill five cards. You may put a creature card and/or a land card from among them into your hand.";
+const EIVOR: &str = "Trample, haste\nWhenever Eivor deals combat damage to a player, you mill that many cards. You may put a Saga card and/or a land card from among them onto the battlefield.";
+const EIVOR_POWER: u8 = 7;
+
+fn fixture() -> &'static CardDatabase {
+    shared_card_db().expect("integration card fixture")
+}
+
+fn zone_of(runner: &GameRunner, id: ObjectId) -> Zone {
+    runner.state().objects[&id].zone
+}
+
+fn assert_zones(runner: &GameRunner, ids: &[ObjectId], zone: Zone) {
+    for &id in ids {
+        assert_eq!(
+            zone_of(runner, id),
+            zone,
+            "{}",
+            runner.state().objects[&id].name
+        );
+    }
+}
+
+fn library(runner: &GameRunner) -> Vec<ObjectId> {
+    runner.state().players[P0.0 as usize]
+        .library
+        .iter()
+        .copied()
+        .collect()
+}
+
+fn id_set(ids: &[ObjectId]) -> HashSet<ObjectId> {
+    ids.iter().copied().collect()
+}
+
+/// Puts `names` under P0's library, so the first name of the first call is on top.
+fn library_cards<const N: usize>(scenario: &mut GameScenario, names: [&str; N]) -> [ObjectId; N] {
+    names.map(|name| scenario.add_real_card(P0, name, Zone::Library, fixture()))
+}
+
+fn main_phase() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+fn at_pick(runner: &GameRunner) -> bool {
+    matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { .. }
+    )
+}
+
+struct Played<const N: usize> {
+    runner: GameRunner,
+    source: ObjectId,
+    cards: [ObjectId; N],
+}
+
+/// Sludge Titan cast and resolved over a library of `names`, up to its pick, or
+/// past its trigger when there is nothing to pick.
+fn titan_enters<const N: usize>(
+    names: [&str; N],
+    setup: impl FnOnce(&mut GameScenario),
+) -> Played<N> {
+    let mut scenario = main_phase();
+    let source = scenario
+        .add_creature_to_hand_from_oracle(P0, "Sludge Titan", 6, 6, TITAN)
+        .id();
+    let cards = library_cards(&mut scenario, names);
+    setup(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(source).resolve();
+    assert_eq!(zone_of(&runner, source), Zone::Battlefield);
+    Played {
+        runner,
+        source,
+        cards,
+    }
+}
+
+/// Attacks P1 and passes priority until the attacker's pick is offered, or its
+/// trigger has milled `first_milled` and finished without one.
+fn attack(runner: &mut GameRunner, attacker: ObjectId, first_milled: ObjectId) {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("declare the attack");
+    for _ in 0..40 {
+        if at_pick(runner)
+            || (zone_of(runner, first_milled) != Zone::Library && runner.state().stack.is_empty())
+        {
+            return;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("no blocks");
+            }
+            other => panic!("unexpected prompt: {}", other.variant_name()),
+        }
+    }
+    panic!("the attacker's trigger never milled");
+}
+
+fn titan_attacks<const N: usize>(names: [&str; N]) -> Played<N> {
+    let mut scenario = main_phase();
+    let source = {
+        let mut card = scenario.add_creature(P0, "Sludge Titan", 6, 6);
+        card.from_oracle_text_with_keywords(&["Trample"], TITAN);
+        card.id()
+    };
+    let cards = library_cards(&mut scenario, names);
+    let mut runner = scenario.build();
+    attack(&mut runner, source, cards[0]);
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+    Played {
+        runner,
+        source,
+        cards,
+    }
+}
+
+/// Eivor's unblocked combat damage over a library of `names`, filled with
+/// instants to exactly the damage dealt, plus one card that stays.
+fn eivor_connects<const N: usize>(
+    names: [&str; N],
+    setup: impl FnOnce(&mut GameScenario),
+) -> Played<N> {
+    let mut scenario = main_phase();
+    let source = {
+        let mut card = scenario.add_creature(P0, "Eivor, Wolf-Kissed", EIVOR_POWER.into(), 6);
+        card.from_oracle_text_with_keywords(&["Trample", "Haste"], EIVOR);
+        card.id()
+    };
+    let cards = library_cards(&mut scenario, names);
+    let fillers: Vec<ObjectId> = (N..EIVOR_POWER.into())
+        .flat_map(|_| library_cards(&mut scenario, ["Opt"]))
+        .collect();
+    let [stays] = library_cards(&mut scenario, ["Forest"]);
+    setup(&mut scenario);
+    let mut runner = scenario.build();
+    attack(&mut runner, source, cards[0]);
+    assert_zones(&runner, &cards, Zone::Graveyard);
+    assert_zones(&runner, &fillers, Zone::Graveyard);
+    assert_eq!(library(&runner), vec![stays], "seven damage mills seven");
+    Played {
+        runner,
+        source,
+        cards,
+    }
+}
+
+/// The offered cards and the number that may be picked.
+fn offered(runner: &GameRunner) -> (HashSet<ObjectId>, usize) {
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        cards,
+        count,
+        up_to,
+        constraint,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected ChooseFromZoneChoice, got {}",
+            runner.state().waiting_for.variant_name()
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(*up_to, "every pick is optional");
+    let Some(ChooseFromZoneConstraint::MatchEachFilter { filters }) = constraint else {
+        panic!("expected one slot per description, got {constraint:?}");
+    };
+    assert_eq!(filters.len(), 2);
+    (id_set(cards), *count)
+}
+
+fn pick(runner: &mut GameRunner, cards: &[ObjectId]) -> Vec<GameEvent> {
+    runner
+        .act(GameAction::SelectCards {
+            cards: cards.to_vec(),
+        })
+        .expect("a legal pick")
+        .events
+}
+
+/// A refused pick leaves the prompt and the cards as they were.
+fn assert_refused(runner: &mut GameRunner, cards: &[ObjectId]) {
+    let prompt = runner.state().waiting_for.clone();
+    let zones: Vec<Zone> = cards.iter().map(|&id| zone_of(runner, id)).collect();
+    assert!(
+        runner
+            .act(GameAction::SelectCards {
+                cards: cards.to_vec(),
+            })
+            .is_err(),
+        "{cards:?} must be refused"
+    );
+    assert_eq!(runner.state().waiting_for, prompt);
+    let after: Vec<Zone> = cards.iter().map(|&id| zone_of(runner, id)).collect();
+    assert_eq!(after, zones);
+}
+
+/// The card sets the engine offers as answers.
+fn offered_answers(runner: &GameRunner) -> Vec<HashSet<ObjectId>> {
+    legal_actions(runner.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::SelectCards { cards } => Some(id_set(&cards)),
+            _ => None,
+        })
+        .collect()
+}
+
+const MIXED: [&str; 5] = [
+    "Grizzly Bears",
+    "Colossal Dreadmaw",
+    "Forest",
+    "Opt",
+    "Lightning Bolt",
+];
+
+#[test]
+fn sludge_titan_enters_and_takes_a_creature_and_a_land_together() {
+    let mut older = Vec::new();
+    let mut t = titan_enters(MIXED, |scenario| {
+        older.push(scenario.add_real_card(P0, "Hill Giant", Zone::Graveyard, fixture()));
+        older.push(scenario.add_real_card(P0, "Hill Giant", Zone::Battlefield, fixture()));
+    });
+    let [bears, dreadmaw, forest, opt, bolt] = t.cards;
+    let (cards, count) = offered(&t.runner);
+    assert_eq!(count, 2);
+    assert_eq!(cards, id_set(&[bears, dreadmaw, forest]));
+    assert!(older.iter().all(|id| !cards.contains(id)));
+
+    pick(&mut t.runner, &[bears, forest]);
+    assert_zones(&t.runner, &[bears, forest], Zone::Hand);
+    assert_zones(&t.runner, &[dreadmaw, opt, bolt], Zone::Graveyard);
+    assert_complete(t.runner.state());
+}
+
+#[test]
+fn sludge_titan_attacks_and_takes_a_creature_and_a_land() {
+    let mut t = titan_attacks(MIXED);
+    let [bears, dreadmaw, forest, opt, bolt] = t.cards;
+    assert_eq!(offered(&t.runner).1, 2);
+    pick(&mut t.runner, &[dreadmaw, forest]);
+    assert_zones(&t.runner, &[dreadmaw, forest], Zone::Hand);
+    assert_zones(&t.runner, &[bears, opt, bolt], Zone::Graveyard);
+    assert_complete(t.runner.state());
+}
+
+#[test]
+fn eivor_puts_a_saga_and_a_land_onto_the_battlefield_together() {
+    let mut e = eivor_connects(["History of Benalia", "Forest"], |_| {});
+    let [saga, forest] = e.cards;
+    assert_eq!(offered(&e.runner), (id_set(&[saga, forest]), 2));
+
+    let entered: Vec<(ObjectId, Zone)> = pick(&mut e.runner, &[saga, forest])
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged { object_id, to, .. } => Some((*object_id, *to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(entered.len(), 2, "one action moves the two cards");
+    assert_eq!(
+        entered.into_iter().collect::<HashSet<_>>(),
+        HashSet::from([(saga, Zone::Battlefield), (forest, Zone::Battlefield)])
+    );
+    for id in [saga, forest] {
+        assert_eq!(zone_of(&e.runner, id), Zone::Battlefield);
+        assert_eq!(e.runner.state().objects[&id].controller, P0);
+    }
+    assert_eq!(
+        e.runner.state().stack.len(),
+        1,
+        "chapter I waits until both have entered"
+    );
+    e.runner.advance_until_stack_empty();
+    assert_complete(e.runner.state());
+}
+
+#[test]
+fn either_card_may_be_taken_alone() {
+    for index in [0, 2] {
+        let mut t = titan_enters(MIXED, |_| {});
+        assert_eq!(offered(&t.runner).1, 2);
+        let taken = t.cards[index];
+        pick(&mut t.runner, &[taken]);
+        for id in t.cards {
+            let expected = if id == taken {
+                Zone::Hand
+            } else {
+                Zone::Graveyard
+            };
+            assert_eq!(zone_of(&t.runner, id), expected);
+        }
+    }
+    for index in [0, 1] {
+        let mut e = eivor_connects(["History of Benalia", "Forest"], |_| {});
+        assert_eq!(offered(&e.runner).1, 2);
+        pick(&mut e.runner, &[e.cards[index]]);
+        assert_zones(&e.runner, &[e.cards[index]], Zone::Battlefield);
+        assert_zones(&e.runner, &[e.cards[1 - index]], Zone::Graveyard);
+    }
+}
+
+/// CR 608.2c + CR 609.3: declining moves nothing; the move does not fall back to
+/// the creature whose entry or attack triggered the ability.
+#[test]
+fn declining_sludge_titans_pick_moves_nothing() {
+    for mut t in [titan_enters(MIXED, |_| {}), titan_attacks(MIXED)] {
+        assert_eq!(offered(&t.runner).1, 2);
+        pick(&mut t.runner, &[]);
+        assert_zones(&t.runner, &t.cards, Zone::Graveyard);
+        assert_eq!(zone_of(&t.runner, t.source), Zone::Battlefield);
+        assert_complete(t.runner.state());
+    }
+}
+
+#[test]
+fn declining_eivors_pick_leaves_the_milled_cards() {
+    let mut e = eivor_connects(["History of Benalia", "Forest"], |_| {});
+    assert_eq!(offered(&e.runner).1, 2);
+    pick(&mut e.runner, &[]);
+    assert_zones(&e.runner, &e.cards, Zone::Graveyard);
+    assert_eq!(zone_of(&e.runner, e.source), Zone::Battlefield);
+    assert_complete(e.runner.state());
+}
+
+#[test]
+fn two_cards_for_one_description_are_refused() {
+    let mut t = titan_enters(MIXED, |_| {});
+    let [bears, dreadmaw, forest, ..] = t.cards;
+    assert_refused(&mut t.runner, &[bears, dreadmaw]);
+    pick(&mut t.runner, &[bears, forest]);
+    assert_zones(&t.runner, &[bears, forest], Zone::Hand);
+
+    let mut e = eivor_connects(
+        ["History of Benalia", "The Eldest Reborn", "Forest"],
+        |_| {},
+    );
+    let [history, eldest, forest] = e.cards;
+    assert_refused(&mut e.runner, &[history, eldest]);
+    pick(&mut e.runner, &[history, forest]);
+    assert_zones(&e.runner, &[history, forest], Zone::Battlefield);
+    assert_eq!(zone_of(&e.runner, eldest), Zone::Graveyard);
+}
+
+/// CR 205.2b: Dryad Arbor is a creature and a land. CR 205.3a: Urza's Saga is a land with the
+/// subtype Saga.
+#[test]
+fn a_card_with_both_descriptions_fills_either_slot_but_not_both() {
+    for partner in [1, 2] {
+        let mut t = titan_enters(
+            ["Dryad Arbor", "Grizzly Bears", "Forest", "Opt", "Opt"],
+            |_| {},
+        );
+        assert_eq!(offered(&t.runner).1, 2);
+        assert_refused(&mut t.runner, &[t.cards[0], t.cards[1], t.cards[2]]);
+        let pair = [t.cards[0], t.cards[partner]];
+        pick(&mut t.runner, &pair);
+        assert_zones(&t.runner, &pair, Zone::Hand);
+
+        let mut e = eivor_connects(["Urza's Saga", "History of Benalia", "Forest"], |_| {});
+        assert_eq!(offered(&e.runner).1, 2);
+        assert_refused(&mut e.runner, &[e.cards[0], e.cards[1], e.cards[2]]);
+        let pair = [e.cards[0], e.cards[partner]];
+        pick(&mut e.runner, &pair);
+        assert_zones(&e.runner, &pair, Zone::Battlefield);
+    }
+}
+
+#[test]
+fn one_eligible_card_offers_one_pick() {
+    let mut t = titan_enters(["Grizzly Bears", "Opt", "Opt", "Opt", "Opt"], |_| {});
+    let [bears, rest @ ..] = t.cards;
+    assert_eq!(offered(&t.runner), (id_set(&[bears]), 1));
+    pick(&mut t.runner, &[bears]);
+    assert_zones(&t.runner, &[bears], Zone::Hand);
+    assert_zones(&t.runner, &rest, Zone::Graveyard);
+}
+
+#[test]
+fn no_eligible_card_asks_nothing_and_moves_nothing() {
+    let t = titan_enters(["Opt"; 5], |_| {});
+    assert_complete(t.runner.state());
+    assert_zones(&t.runner, &t.cards, Zone::Graveyard);
+    assert_eq!(zone_of(&t.runner, t.source), Zone::Battlefield);
+}
+
+#[test]
+fn two_creatures_without_a_land_allow_one_of_them() {
+    let mut t = titan_enters(
+        ["Grizzly Bears", "Colossal Dreadmaw", "Opt", "Opt", "Opt"],
+        |_| {},
+    );
+    let [bears, dreadmaw, ..] = t.cards;
+    assert_zones(&t.runner, &t.cards, Zone::Graveyard);
+    assert_eq!(offered(&t.runner), (id_set(&[bears, dreadmaw]), 2));
+    assert_refused(&mut t.runner, &[bears, dreadmaw]);
+    let answers = offered_answers(&t.runner);
+    assert_eq!(answers.len(), 3);
+    for set in [vec![], vec![bears], vec![dreadmaw]] {
+        assert!(answers.contains(&id_set(&set)), "{set:?} is legal");
+    }
+    pick(&mut t.runner, &[dreadmaw]);
+    assert_eq!(zone_of(&t.runner, dreadmaw), Zone::Hand);
+    assert_eq!(zone_of(&t.runner, bears), Zone::Graveyard);
+}
+
+/// CR 701.17c: a milled card is found in the public zone it went to.
+#[test]
+fn milled_cards_are_found_in_exile() {
+    let mut t = titan_enters(MIXED, |scenario| {
+        scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, fixture());
+    });
+    let [bears, dreadmaw, forest, opt, bolt] = t.cards;
+    assert_zones(&t.runner, &t.cards, Zone::Exile);
+    assert_eq!(offered(&t.runner), (id_set(&[bears, dreadmaw, forest]), 2));
+    pick(&mut t.runner, &[bears, forest]);
+    assert_zones(&t.runner, &[bears, forest], Zone::Hand);
+    assert_zones(&t.runner, &[dreadmaw, opt, bolt], Zone::Exile);
+}
+
+#[test]
+fn legal_answers_are_the_pairs_the_singles_and_none() {
+    let t = titan_enters(MIXED, |_| {});
+    let [bears, dreadmaw, forest, ..] = t.cards;
+    let answers = offered_answers(&t.runner);
+    for set in [
+        vec![],
+        vec![bears],
+        vec![dreadmaw],
+        vec![forest],
+        vec![bears, forest],
+        vec![dreadmaw, forest],
+    ] {
+        assert!(answers.contains(&id_set(&set)), "{set:?} is legal");
+    }
+    assert!(!answers
+        .iter()
+        .any(|set| set.contains(&bears) && set.contains(&dreadmaw)));
+}
+
+/// CR 608.2d + CR 614.17d: a card that can't enter the battlefield is not an option.
+#[test]
+fn eivor_does_not_offer_a_card_that_cannot_enter() {
+    let cage = |scenario: &mut GameScenario| {
+        scenario.add_real_card(P1, "Grafdigger's Cage", Zone::Battlefield, fixture());
+    };
+    let mut e = eivor_connects(["Dryad Arbor", "History of Benalia", "Forest"], cage);
+    let [arbor, saga, forest] = e.cards;
+    assert_eq!(offered(&e.runner), (id_set(&[saga, forest]), 2));
+    pick(&mut e.runner, &[saga, forest]);
+    assert_zones(&e.runner, &[saga, forest], Zone::Battlefield);
+    assert_eq!(zone_of(&e.runner, arbor), Zone::Graveyard);
+
+    let e = eivor_connects(["Dryad Arbor"], cage);
+    assert_complete(e.runner.state());
+    assert_zones(&e.runner, &e.cards, Zone::Graveyard);
+}
+
+/// CR 608.2d + CR 614.17d + CR 303.4g: Eerie Ultimatum's pool is a graveyard, not
+/// a milled set. Neither a creature card under Grafdigger's Cage nor an Aura with
+/// nothing to enchant can enter, so neither is offered.
+#[test]
+fn eerie_ultimatum_does_not_offer_a_card_that_cannot_enter() {
+    let mut scenario = main_phase();
+    let mana = [
+        ManaType::White,
+        ManaType::White,
+        ManaType::Black,
+        ManaType::Black,
+        ManaType::Black,
+        ManaType::Green,
+        ManaType::Green,
+    ]
+    .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]));
+    scenario.with_mana_pool(P0, mana.to_vec());
+    scenario.add_real_card(P1, "Grafdigger's Cage", Zone::Battlefield, fixture());
+    let eerie = scenario.add_real_card(P0, "Eerie Ultimatum", Zone::Hand, fixture());
+    let [forest, bears, pacifism] = ["Forest", "Grizzly Bears", "Pacifism"]
+        .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, fixture()));
+    let mut runner = scenario.build();
+    runner.cast(eerie).resolve();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("got {}", runner.state().waiting_for.variant_name());
+    };
+    assert_eq!(cards.as_slice(), [forest]);
+    pick(&mut runner, &[forest]);
+    assert_eq!(zone_of(&runner, forest), Zone::Battlefield);
+    assert_zones(&runner, &[bears, pacifism], Zone::Graveyard);
+    assert_complete(runner.state());
+}

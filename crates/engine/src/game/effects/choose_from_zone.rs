@@ -3,10 +3,12 @@ use std::collections::BTreeMap;
 use crate::types::game_state::RandomDraw;
 use rand::seq::IndexedRandom; // rand 0.9: `choose_multiple` on `[T]` lives here.
 
+use super::change_zone::battlefield_pick_gate;
 use crate::game::filter::{matches_target_filter, scan_linked_pile, FilterContext};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::players;
 use crate::game::topology;
+use crate::game::zone_pipeline::BattlefieldPickGate;
 use crate::types::ability::{
     effect_refs_parent_target, keyed_target_pin_is_current, CardSelectionMode, ChoiceRepetition,
     ChooseFromZoneConstraint, Effect, EffectError, EffectKind, ForEachCategoryAction,
@@ -2501,7 +2503,61 @@ fn collect_player_zone_cards(
 /// the arm exists to keep an unsupported combination loud instead of silently
 /// answered. Each player's pool reads the source-bound candidates through
 /// `source_bound_candidates`, narrowed to that player's zone(s).
+///
+/// A card [`pick_entry_gate`] withholds is left out of the pool.
 fn resolve_candidate_cards(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    zone: Zone,
+    additional_zones: &[Zone],
+    zone_owner: ZoneOwner,
+    filter: Option<&TargetFilter>,
+    candidate_source: ZoneChoiceCandidateSource,
+) -> Result<Vec<ObjectId>, EffectError> {
+    let cards = ungated_candidate_cards(
+        state,
+        ability,
+        zone,
+        additional_zones,
+        zone_owner,
+        filter,
+        candidate_source,
+    )?;
+    Ok(match pick_entry_gate(state, ability) {
+        Some(mut gate) => gate.partition(cards).0,
+        None => cards,
+    })
+}
+
+/// CR 608.2d + CR 614.17d + CR 303.4g: the battlefield-entry gate of an optional pick that is
+/// itself the put ("you may put a <card> onto the battlefield"), where a card that can't enter
+/// is not an option.
+fn pick_entry_gate<'a>(
+    state: &'a GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<BattlefieldPickGate<'a>> {
+    let Effect::ChooseFromZone {
+        up_to: true,
+        selection: CardSelectionMode::Chosen,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let put = ability.sub_ability.as_deref()?;
+    let Effect::ChangeZone {
+        destination,
+        target: TargetFilter::ParentTarget,
+        ..
+    } = &put.effect
+    else {
+        return None;
+    };
+    battlefield_pick_gate(state, put, *destination)
+}
+
+/// The pool of [`resolve_candidate_cards`], before the battlefield-entry gate.
+fn ungated_candidate_cards(
     state: &GameState,
     ability: &ResolvedAbility,
     zone: Zone,

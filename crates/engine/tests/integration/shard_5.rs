@@ -216,6 +216,7 @@ mod slime_molding_x_token_pt;
 mod slitherwisp_flash_spell_cast_trigger;
 mod sliver_overlord_activation_offer;
 mod slow_motion_upkeep_sacrifice_return;
+mod sludge_titan_mill_slots;
 mod snow_mana_production;
 mod sojourners_companion_artifact_landcycling;
 mod solar_tide_entwine_non_mana;

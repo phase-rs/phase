@@ -1,11 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChooseFromZoneConstraint, GameObject, PublicZoneChoice } from "../../../adapter/types.ts";
+import type { ChooseFromZoneConstraint, GameObject, PublicZoneChoice, StackEntry } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
 
@@ -26,16 +26,20 @@ function artifactCreature(id: number, manaValue: number) {
 
 function seed(cards: GameObject[], {
   count = cards.length, upTo = true, constraint = budget, player = 0, sourceId = 1, priorChoices,
+  source, resolvingEntry,
 }: {
   count?: number; upTo?: boolean; constraint?: ChooseFromZoneConstraint | null;
   player?: number; sourceId?: number; priorChoices?: PublicZoneChoice[];
+  source?: GameObject; resolvingEntry?: StackEntry;
 } = {}) {
-  const gameState = gameStateFactory.withPlayers(0, 1).withObjects(...cards)
+  const gameState = gameStateFactory.withPlayers(0, 1).withObjects(...cards, ...(source ? [source] : []))
     .chooseFromZoneChoice({
       player, source_id: sourceId, cards: cards.map((card) => card.id),
       count, up_to: upTo, constraint, prior_choices: priorChoices,
     }).build();
-  setGameStoreForTest({ gameState, gameMode: "online" });
+  setGameStoreForTest({
+    gameState: { ...gameState, resolving_stack_entry: resolvingEntry }, gameMode: "online",
+  });
 }
 
 function select(card: GameObject) {
@@ -159,6 +163,50 @@ describe("ChooseFromZone modal", () => {
     select(second);
     select(artifact);
     confirm([42, 44]);
+  });
+
+  it.each([true, false])("names one pick per description with the source's text (slots: %s)", (slots) => {
+    const creature = gameObjectFactory.creature().inGraveyard().withId(42).named("Grizzly Bears").build();
+    const land = gameObjectFactory.land().inGraveyard().withId(43).named("Forest").build();
+    const source = gameObjectFactory.creature().onBattlefield().withId(45).named("Sludge Titan")
+      .params({ display_visible_to_viewer: true }).build();
+    seed([creature, land], {
+      constraint: slots ? {
+        type: "MatchEachFilter",
+        filters: [
+          { type: "Typed", type_filters: ["Creature"] },
+          { type: "Typed", type_filters: ["Land"] },
+        ],
+      } : null,
+      source,
+      sourceId: 45,
+      resolvingEntry: buildStackEntry({
+        id: 46,
+        source_id: 45,
+        kind: {
+          type: "TriggeredAbility",
+          data: {
+            source_id: 45,
+            description: "Whenever ~ enters or attacks, mill five cards. You may put a creature card and/or a land card from among them into your hand.",
+            ability: { targets: [] },
+          },
+        },
+      }),
+    });
+    render(<CardChoiceModal />);
+    const perDescription = "Choose up to 2 cards, one for each listed description";
+    const rules = /Whenever Sludge Titan enters or attacks.*a creature card and\/or a land card/;
+    if (slots) {
+      expect(screen.getByText(perDescription)).toBeInTheDocument();
+      expect(screen.getByText(rules)).toBeInTheDocument();
+    } else {
+      expect(screen.getByText("Choose up to 2 cards")).toBeInTheDocument();
+      expect(screen.queryByText(perDescription)).not.toBeInTheDocument();
+      expect(screen.queryByText(rules)).not.toBeInTheDocument();
+    }
+    select(creature);
+    select(land);
+    confirm([42, 43]);
   });
 
   it("requires one public recipient and submits the reselected card", () => {
