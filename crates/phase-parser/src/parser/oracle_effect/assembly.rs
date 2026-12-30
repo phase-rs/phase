@@ -362,14 +362,17 @@ fn def_witness(def: &AbilityDefinition) -> DefWitness {
 }
 
 /// CR 608.2c: the `else_ability` branches that hold a printed "Otherwise"
-/// instruction, by identity. An "instead" override keeps the EARLIER instruction
-/// in the same field, sometimes under an ordinary condition, so neither the field
-/// nor the head's condition says which of the two a branch is.
+/// instruction (or its "If you don't control it" form, Auntie Ool, Cursewretch),
+/// by identity. An "instead" override keeps the EARLIER instruction in the same
+/// field, sometimes under an ordinary condition, so neither the field nor the
+/// head's condition says which of the two a branch is.
 ///
 /// A branch is recorded where it is attached and found again in the chain fold,
 /// after passes that move definitions and rewrite their contents in place. A
 /// branch that no longer hangs on a top-level definition is forgotten at the next
-/// `retain_attached`, so its address cannot stand for a later branch.
+/// `retain_attached`, which runs before each clause and once after the last one.
+/// An address freed after that last call stays recorded, so this record does not
+/// tell a branch attached later apart from a freed one.
 #[derive(Debug, Default)]
 struct OtherwiseBranches(Vec<DefWitness>);
 
