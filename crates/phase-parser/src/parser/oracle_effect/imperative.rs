@@ -25232,7 +25232,7 @@ mod tests {
                 },
             ),
             (
-                "You may reveal a white card you own from outside the game. If you do, exchange that card with a card in your hand.",
+                "You may reveal a white card you own from outside the game.",
                 FilterProp::HasColor {
                     color: crate::types::mana::ManaColor::White,
                 },
@@ -25248,6 +25248,26 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// CR 701.12a: Wizened Arbiter's exchange isn't supported, so its reveal must not
+    /// bring the card to hand on its own.
+    #[test]
+    fn parse_outside_game_exchange_is_unimplemented() {
+        let ability = super::super::parse_effect_chain(
+            "You may reveal a white card you own from outside the game. If you do, exchange that card with a card in your hand.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(&*ability.effect, Effect::Unimplemented { name, .. } if name == "outside_game_exchange"),
+            "{:?}",
+            ability.effect
+        );
+        assert!(
+            std::iter::successors(Some(&ability), |def| def.sub_ability.as_deref())
+                .all(|def| !matches!(*def.effect, Effect::SearchOutsideGame { .. })),
+            "{ability:?}"
+        );
     }
 
     /// Regression (issue #1976): Wish (M19) — "You may play a card you own from

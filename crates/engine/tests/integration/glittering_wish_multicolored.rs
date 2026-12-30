@@ -7,20 +7,16 @@ use std::sync::Arc;
 use engine::database::ComboTable;
 use engine::game::deck_loading::{resolve_player_deck_list, PlayerDeckList};
 use engine::game::scenario::{GameScenario, P0};
+use engine::types::events::GameEvent;
 use engine::types::game_state::{OutsideGameChoiceSource, PlayerDeckPool, WaitingFor};
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
-/// Casts the wish, a sorcery or a creature with the given power and toughness, with
-/// `sideboard` outside the game and returns the names of the sideboard entries it offers.
-fn offered(
-    wish: &str,
-    creature: Option<(i32, i32)>,
-    oracle_text: &str,
-    sideboard: &[&str],
-) -> Vec<String> {
+/// P0's deck with only `sideboard`, outside the game.
+fn deck_pool(sideboard: &[&str]) -> PlayerDeckPool {
     let db = shared_card_db().expect("integration card fixture");
     let deck = resolve_player_deck_list(
         db,
@@ -31,22 +27,24 @@ fn offered(
         },
     );
     assert_eq!(deck.sideboard.len(), sideboard.len(), "every card resolves");
-
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let mut card = match creature {
-        Some((power, toughness)) => {
-            scenario.add_creature_to_hand_from_oracle(P0, wish, power, toughness, oracle_text)
-        }
-        None => scenario.add_spell_to_hand_from_oracle(P0, wish, false, oracle_text),
-    };
-    let spell = card.with_mana_cost(ManaCost::zero()).id();
-    let mut runner = scenario.build();
-    runner.state_mut().deck_pools = vec![PlayerDeckPool {
+    PlayerDeckPool {
         player: P0,
         current_sideboard: Arc::new(deck.sideboard),
         ..Default::default()
-    }];
+    }
+}
+
+/// Casts the wish with `sideboard` outside the game and returns the names of the
+/// sideboard entries it offers.
+fn offered(wish: &str, oracle_text: &str, sideboard: &[&str]) -> Vec<String> {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, wish, false, oracle_text)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().deck_pools = vec![deck_pool(sideboard)];
     runner.cast(spell).commit().accept_optional().resolve();
 
     let WaitingFor::OutsideGameChoice { choices, .. } = &runner.state().waiting_for else {
@@ -68,7 +66,6 @@ fn glittering_wish_offers_exactly_the_multicolored_cards() {
     assert_eq!(
         offered(
             "Glittering Wish",
-            None,
             "You may reveal a multicolored card you own from outside the game and put it into your hand. Exile Glittering Wish.",
             &["Watchwolf", "Destined // Lead", "Llanowar Elves", "Sol Ring"],
         ),
@@ -83,7 +80,6 @@ fn burning_wish_reads_the_whole_card() {
     assert_eq!(
         offered(
             "Burning Wish",
-            None,
             "You may reveal a sorcery card you own from outside the game and put it into your hand. Exile Burning Wish.",
             &["Pyroclasm", "Destined // Lead", "Bala Ged Sanctuary", "Lightning Bolt"],
         ),
@@ -92,16 +88,59 @@ fn burning_wish_reads_the_whole_card() {
 }
 
 /// CR 709.4b: Beck // Call is white because Call's mana cost is, although Beck is
-/// only green and blue.
+/// only green and blue. The wish is synthetic: no supported printed wish names a single
+/// color. The nearest printed card is Wizened Arbiter.
 #[test]
-fn wizened_arbiter_offers_a_split_card_with_one_white_half() {
+fn synthetic_white_wish_offers_a_split_card_with_one_white_half() {
     assert_eq!(
         offered(
-            "Wizened Arbiter",
-            Some((2, 1)),
-            "When Wizened Arbiter enters, you may reveal a white card you own from outside the game. If you do, exchange that card with a card in your hand.",
+            "Synthetic White Wish",
+            "You may reveal a white card you own from outside the game and put it into your hand.",
             &["Beck // Call", "Savannah Lions", "Llanowar Elves"],
         ),
         ["Beck", "Savannah Lions"]
     );
+}
+
+/// CR 701.12a: with no card in hand the exchange can't be completed, so the white card
+/// stays outside the game. The exchange isn't supported yet, so the trigger does nothing
+/// and asks nothing; `accept_optional` accepts the "you may" if it is ever offered.
+#[test]
+fn wizened_arbiter_with_an_empty_hand_brings_in_no_card() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let arbiter = scenario
+        .add_creature_to_hand_from_oracle(
+            P0,
+            "Wizened Arbiter",
+            2,
+            1,
+            "When Wizened Arbiter enters, you may reveal a white card you own from outside the game. If you do, exchange that card with a card in your hand.",
+        )
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().deck_pools = vec![deck_pool(&["Savannah Lions"])];
+    let outcome = runner.cast(arbiter).commit().accept_optional().resolve();
+
+    assert!(
+        matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::Priority { player: P0 }
+        ),
+        "{:?}",
+        outcome.final_waiting_for()
+    );
+    assert!(
+        outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::StackResolved { object_id, .. } if *object_id != arbiter
+        )),
+        "the enters trigger resolved"
+    );
+    let state = outcome.state();
+    assert!(state.stack.is_empty());
+    assert_eq!(state.objects[&arbiter].zone, Zone::Battlefield);
+    assert!(state.players[0].hand.is_empty());
+    assert!(state.outside_game_cards_brought_in.is_empty());
 }
