@@ -8,6 +8,8 @@ const idbState = vi.hoisted(() => {
     getHook: null as ((key: string, fallback: () => Promise<unknown>) => Promise<unknown>) | null,
     setHook: null as ((key: string, value: unknown, fallback: () => Promise<void>) => Promise<void>) | null,
     delHook: null as ((key: string, fallback: () => Promise<void>) => Promise<void>) | null,
+    /** Runs as a compare-and-write transaction opens, after everything this context read before it. */
+    transactionHook: null as (() => void) | null,
   };
 });
 
@@ -34,6 +36,7 @@ vi.mock("idb-keyval", () => {
     }
   });
   const fakeStore = (_mode: string, run: (store: unknown) => unknown) => {
+    idbState.transactionHook?.();
     const writes: Array<Promise<unknown>> = [];
     const transaction = { get done() { return Promise.all(writes).then(() => undefined); } };
     const objectStore = {
@@ -322,6 +325,7 @@ import {
 } from "../../services/draftPersistence";
 import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 import type { DraftPeerSession } from "../../network/draftPeerSession";
+import { P2PDraftGuest, type DraftGuestEvent } from "../p2p-draft-guest";
 import { P2PDraftHost } from "../p2p-draft-host";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
 import { decodeDraftWireMessage, encodeDraftWireMessage, DRAFT_PROTOCOL_VERSION } from "../../network/draftProtocol";
@@ -466,6 +470,25 @@ function makeInstallation(options: {
   };
 }
 
+/** Two ends of one draft connection: what one sends the other receives, and a close ends both. */
+function linkedDraftConnections(): [FakeDraftDataConnection, FakeDraftDataConnection] {
+  class LinkedDraftConnection extends FakeDraftDataConnection {
+    other?: LinkedDraftConnection;
+    override send(bytes: Uint8Array): void {
+      super.send(bytes);
+      void this.other?.receiveRaw(bytes);
+    }
+    override close(): void {
+      super.close();
+      if (this.other?.open) this.other.close();
+    }
+  }
+  const [left, right] = [new LinkedDraftConnection(), new LinkedDraftConnection()];
+  left.other = right;
+  right.other = left;
+  return [left, right];
+}
+
 function internalHost(adapter: DraftPodHostAdapter): P2PDraftHost {
   const host = (adapter as unknown as { host: P2PDraftHost | null }).host;
   if (!host) throw new Error("Expected installed internal host");
@@ -489,6 +512,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
     idbState.getHook = null;
     idbState.setHook = null;
     idbState.delHook = null;
+    idbState.transactionHook = null;
     wasmState.sessionJson = null;
     wasmState.pickNumber = 1;
     roomState.nextRoomSeq = 0;
@@ -2357,17 +2381,28 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       expect(storedPod("last-reopened")?.draftSessionJson).toContain('"pick_number":2');
     });
 
-    it("leaves a record another tab has taken over alone, so the pod can be opened again", async () => {
-      const pod = await openUnsavedPod("last-taken", "HASTK");
-      const saved = storedPod("last-taken")!;
-      const taken = { ...saved, generation: saved.generation! + 1, hostDisplayName: "Other tab" };
-      idbState.store.set("phase-draft-host:last-taken", taken);
+    it.each(["before the pod is closed", "just before the last save's own write"] as const)(
+      "leaves a record another tab takes over %s alone, so the pod can be opened again",
+      async (when) => {
+        const key = when === "before the pod is closed" ? "last-taken" : "last-raced";
+        const pod = await openUnsavedPod(key, "HASTK");
+        const saved = storedPod(key)!;
+        const taken = { ...saved, generation: saved.generation! + 1, hostDisplayName: "Other tab" };
+        const takeOver = vi.fn(() => {
+          idbState.transactionHook = null;
+          idbState.store.set(`phase-draft-host:${key}`, taken);
+        });
+        if (when === "before the pod is closed") takeOver();
+        else idbState.transactionHook = takeOver;
 
-      await pod.dispose({ preserveSession: true });
+        await pod.dispose({ preserveSession: true });
 
-      expect(storedPod("last-taken")).toEqual(taken);
-      await reopen("last-taken", "HASTK");
-    });
+        // Reach guard: the other tab's write landed during the close at the latest.
+        expect(takeOver).toHaveBeenCalledOnce();
+        expect(JSON.stringify(storedPod(key))).toBe(JSON.stringify(taken));
+        await reopen(key, "HASTK");
+      },
+    );
 
     /** A pod whose end could not delete its record. */
     const failedEnd = async (key: string, roomCode: string) => {
@@ -2415,26 +2450,29 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       expect(attempts).toBe(7);
     });
 
-    it.each(["left once more", "set down"] as const)(
-      "keeps the owner of a record it could not delete while it is open, until it is %s",
-      async (then) => {
-        const key = then === "set down" ? "end-open-down" : "end-open-left";
-        idbState.delHook = async () => {
-          throw new Error("delete failed");
-        };
-        const pod = await failedEnd(key, "HENDE");
-        await vi.advanceTimersByTimeAsync(120_000);
-        expect(vi.getTimerCount()).toBe(0);
-        vi.useRealTimers();
-        await expect(reopen(key, "HENDE")).rejects.toThrow("Stale draft host reservation or installed owner");
-        idbState.delHook = null;
+    it("gives up a record it could not delete after its last try though it is still open, and not before", async () => {
+      const pod = await openUnsavedPod("end-open", "HENDE");
+      idbState.delHook = async () => {
+        throw new Error("delete failed");
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await expect(pod.dispose({ preserveSession: false })).rejects.toThrow("delete failed");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(vi.getTimerCount()).toBe(1);
+      await expect(reopen("end-open", "HENDE")).rejects.toThrow("Stale draft host reservation or installed owner");
 
-        await pod.dispose({ preserveSession: then === "set down" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.useRealTimers();
 
-        expect(storedPod(key) === undefined).toBe(then !== "set down");
-        await reopen(key, "HENDE");
-      },
-    );
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(storedPod("end-open")).toBeDefined();
+      await reopen("end-open", "HENDE");
+      await pod.dispose({ preserveSession: true });
+      // It wrote nothing more through the owner it gave up.
+      expect(warn).not.toHaveBeenCalledWith("[P2PDraftHost] last save failed:", expect.anything());
+      warn.mockRestore();
+    });
 
     it("still deletes its record when it is set down during its last try", async () => {
       let refusals = 6;
@@ -2607,6 +2645,58 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       await pod.startDraft();
       return { pod, guest, received, welcome };
     };
+
+    it("returns a seat to what is left of its outage when the guest cannot save its reconnect, until the guest's own next try saves it", async () => {
+      const key = "guest-unsaved";
+      const { pod, guest: joined, welcome } = await openPodWithGuest(key);
+      if (welcome.type !== "draft_welcome") throw new Error("expected draft_welcome");
+      const events: string[] = [];
+      internalHost(pod).onEvent(({ type }) => events.push(type));
+      const outage = () => (internalHost(pod) as unknown as {
+        disconnectedSeats: Map<number, { deadlineAt: number }>;
+      }).disconnectedSeats.get(1);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      joined.close();
+      await vi.waitFor(() => expect(events).toContain("seatDisconnected"));
+      const deadlineAt = outage()!.deadlineAt;
+
+      /** The guest's end of a connection the pod's room has just accepted. */
+      const dial = () => {
+        const [hostEnd, guestEnd] = linkedDraftConnections();
+        roomState.guestHandlers.get("HACKS")!(hostEnd);
+        queueMicrotask(() => guestEnd.simulateOpen());
+        return guestEnd;
+      };
+      const guest = new P2PDraftGuest(
+        { connect: dial } as never, "phase2-HACKS", dial() as never,
+        { kind: "reconnect", roomCode: "HACKS", displayName: "Guest", draftToken: welcome.draftToken },
+      );
+      const told: DraftGuestEvent["type"][] = [];
+      guest.onEvent(({ type }) => told.push(type));
+      let refusals = 1;
+      idbState.setHook = async (target, _value, fallback) => {
+        if (target.startsWith("phase-draft-guest:") && refusals-- > 0) throw new Error("disk full");
+        await fallback();
+      };
+      const initialized = guest.initialize();
+      await vi.waitFor(() => expect(told).toContain("reconnecting"));
+      await vi.waitFor(() => expect(events.filter((type) => type === "seatDisconnected")).toHaveLength(2));
+
+      // The host had sent its acknowledgement and ended the outage before the guest closed.
+      expect(events.filter((type) => type === "seatReconnected")).toHaveLength(1);
+      expect(told).toEqual(["error", "reconnecting"]);
+      expect(outage()?.deadlineAt).toBe(deadlineAt);
+      expect(internalHost(pod).isPaused).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(told).toContain("reconnected"));
+      await initialized;
+      expect(refusals).toBe(-1);
+      expect(events.filter((type) => type === "seatReconnected")).toHaveLength(2);
+      expect(outage()).toBeUndefined();
+      guest.dispose();
+      await pod.dispose({ preserveSession: true });
+    });
 
     it("acknowledges no deck sent again when another draft takes the engine before it is saved", async () => {
       const key = "unsaved-deck";

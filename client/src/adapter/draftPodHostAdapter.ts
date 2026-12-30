@@ -15,7 +15,7 @@ import type { AcceptedDraftDeckOwner, DraftDeckExactIntent } from "../network/dr
 import type { DraftEngineSessionOwner, DraftKind, DraftPlayerView, MultiplayerDraftSettings, PairingView, PodPolicy, PoolInput, SeatPublicView, SharedStackPileDecision, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, draftEngineRefusal, requireDraft27HostValue } from "./draft-compatibility";
 import type { DraftLobbyMetadata, MatchScore } from "./types";
-import { P2PDraftHost, type DraftHostEvent } from "./p2p-draft-host";
+import { P2PDraftHost, type DraftHostEvent, type DraftHostTerminalOutcome } from "./p2p-draft-host";
 import { hostRoom, type HostResult } from "../network/connection";
 import type { CommanderSeatDecks, DraftCommanderLaunch, DraftDeckPayload, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
 import type { BrokerClient, RegisterHostRequest } from "../services/brokerClient";
@@ -1139,8 +1139,10 @@ export class DraftPodHostAdapter {
 
   private blockedHostSeen = false;
 
+  /** A pod whose record is deleted has no authority left to lose. */
   get isInstallationBlocked(): boolean {
-    return this.blockedHostSeen || (this.host?.installationBlocked ?? false);
+    return this.terminalStatus.type !== "completed"
+      && (this.blockedHostSeen || (this.host?.installationBlocked ?? false));
   }
 
   async dispose(rawOptions: { preserveSession?: boolean } = {}): Promise<void> {
@@ -1202,6 +1204,21 @@ export class DraftPodHostAdapter {
     if (terminated) {
       this.host = null;
     }
+  }
+
+  /**
+   * After an end that failed: waits until the host makes no further try of its
+   * own, takes over the outcome and returns it. The caller then disposes this pod
+   * as after any other end. Null when there is nothing to take over: no host is
+   * held, or another end has taken the outcome over or is under way.
+   */
+  async settleRetriedEnd(): Promise<DraftHostTerminalOutcome | null> {
+    const host = this.host;
+    if (!host) return null;
+    const outcome = await host.terminalOutcome;
+    if (this.host !== host || this.terminalStatus.type !== "failed") return null;
+    if (outcome === "deleted") this.terminalStatus = { type: "completed" };
+    return outcome;
   }
 
   /** Settles a landed publication's recorded predecessor; a refused or failed settle is only reported. */

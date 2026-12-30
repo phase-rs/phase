@@ -52,8 +52,8 @@ import {
   clearDraftHostSession,
   clearOwnedDraftHostSession,
   isDraftRoomLaunchForSeat,
-  loadDraftHostSession,
   releaseDraftHostSession,
+  releaseDraftHostSessionAfterSave,
   saveDraftHostSession,
   saveOwnedDraftHostSession,
   type DraftHostSessionOwner,
@@ -304,6 +304,12 @@ interface GuestLandSuggestionReservation {
   readonly session: DraftPeerSession;
   readonly requestId: string;
 }
+
+/**
+ * How the end of a draft came out: its record `deleted`; `kept`, because every
+ * try to delete it failed; or `takenOver` by another tab, which it now belongs to.
+ */
+export type DraftHostTerminalOutcome = "deleted" | "kept" | "takenOver";
 
 export type DraftHostEvent =
   | { type: "seatJoined"; seatIndex: number; displayName: string }
@@ -967,8 +973,11 @@ export class P2PDraftHost {
   private terminalOwner: DraftHostSessionOwner | null = null;
   private terminalRetryStep = 0;
   private terminalRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The generation of the stored record as this host last wrote it. */
-  private recordGeneration = 0;
+  private settleTerminalOutcome!: (outcome: DraftHostTerminalOutcome) => void;
+  /** How this draft's end came out, once no try can change it any more. A try that fails and is made again settles nothing. */
+  readonly terminalOutcome = new Promise<DraftHostTerminalOutcome>((resolve) => {
+    this.settleTerminalOutcome = resolve;
+  });
 
   /**
    * The engine-owned per-kind axes, fetched once in `initialize()`. Snapshotted
@@ -1127,7 +1136,10 @@ export class P2PDraftHost {
   private backupUploads: Promise<void> = Promise.resolve();
   /** The snapshot of the waiting upload; a newer one takes its place. */
   private waitingBackup: PersistedDraftHostSession | null = null;
-  private backupDeleted = false;
+  /** Set once the backup's delete was first asked for. No upload is sent from then on, whatever came of the delete. */
+  private backupEnded = false;
+  /** The backup delete that is open or succeeded, shared by everything that ends the draft. It never rejects. */
+  private backupDelete: Promise<void> | null = null;
   /** The id the room is registered under. The peer has none while it reconnects, or once it is destroyed. */
   private readonly hostPeerId: string;
 
@@ -1668,7 +1680,6 @@ export class P2PDraftHost {
     this.lifecycle = "provisional";
     this.installedViaTransaction = true;
     this.storage = transfer ? { type: "transfer", transfer } : null;
-    this.recordGeneration = session?.generation ?? 0;
     if (this.persistenceId && !transfer) {
       throw new Error("Persistent draft host lacks transfer rights");
     }
@@ -1705,8 +1716,6 @@ export class P2PDraftHost {
 
   activateInstallation(owner: DraftHostSessionOwner | null): void {
     this.storage = owner ? { type: "owned", owner } : null;
-    // Landing the installation stamped the record once.
-    this.recordGeneration++;
     this.adapter = this.boundAdapter;
     this.lifecycle = "installed";
   }
@@ -2281,9 +2290,12 @@ export class P2PDraftHost {
         if (!live || this.guestSessions.get(reconnectSeat) !== session) {
           throw new Error("Reconnect session ended during acknowledgement");
         }
-        // The saved, acknowledged seat is back: only now does its outage end.
-        // Every failure above leaves the grace record and an owed disconnect
-        // standing, so nothing has to be reinstalled after a compensation.
+        // The seat is saved and its acknowledgement was sent, so its outage ends here.
+        // The guest has yet to save its own recovery details: when that fails it
+        // closes this session and dials again, and the seat returns to its outage
+        // with what is left of its window. Every failure above leaves the grace
+        // record and an owed disconnect standing, so nothing has to be reinstalled
+        // after a compensation.
         this.owed.delete(`disconnect:${reconnectSeat}`);
         this.clearReconnectGrace(reconnectSeat);
       } catch (err) {
@@ -2316,8 +2328,8 @@ export class P2PDraftHost {
       stopWatching();
     }
 
-    // The reconnect is committed. Nothing below undoes it, and each publication
-    // the gate holds back stays owed until the gate opens again.
+    // The reconnect is committed on this side. Nothing below undoes it, and each
+    // publication the gate holds back stays owed until the gate opens again.
     this.emit({ type: "seatReconnected", seatIndex: reconnectSeat });
     if (this.draftStarted) {
       this.recordViews();
@@ -6584,9 +6596,7 @@ export class P2PDraftHost {
       return this.storage.transfer.save(snapshot);
     }
     if (this.storage?.type === "owned") {
-      return saveOwnedDraftHostSession(this.storage.owner, snapshot).then(() => {
-        this.recordGeneration++;
-      });
+      return saveOwnedDraftHostSession(this.storage.owner, snapshot);
     }
     if (
       !this.installedViaTransaction
@@ -6884,7 +6894,8 @@ export class P2PDraftHost {
   /**
    * Gives up the installed storage owner. A result whose own save failed is held
    * by this host alone, so it gets one last save before the owner is released.
-   * While a mutation runs, the result may still be one it is about to undo.
+   * While a mutation runs, the result may still be one it is about to undo. A
+   * record another tab has taken meanwhile is that tab's.
    */
   private releaseInstalledStorage(): void {
     const owner = this.installedStorageOwner;
@@ -6896,25 +6907,16 @@ export class P2PDraftHost {
       return;
     }
     this.persistQueue = this.persistQueue.then(async () => {
+      if (this.resultState !== unsaved) {
+        releaseDraftHostSession(owner);
+        return;
+      }
       try {
-        if (this.resultState === unsaved && await this.stillHoldsRecord(unsaved.persistenceId)) {
-          await saveOwnedDraftHostSession(owner, unsaved.snapshot);
-        }
+        await releaseDraftHostSessionAfterSave(owner, unsaved.snapshot);
       } catch (error) {
         console.warn("[P2PDraftHost] last save failed:", error);
-      } finally {
-        releaseDraftHostSession(owner);
       }
     });
-  }
-
-  /**
-   * Whether the stored record is still the one this host wrote last. A write
-   * over a record another tab has taken would block this pod in this tab.
-   */
-  private async stillHoldsRecord(id: string): Promise<boolean> {
-    const stored = await loadDraftHostSession(id);
-    return "session" in stored && (stored.session.generation ?? 0) === this.recordGeneration;
   }
 
   private buildPersistedSnapshot(draftSessionJson: string | null): PersistedDraftHostSession {
@@ -6959,13 +6961,13 @@ export class P2PDraftHost {
   }
 
   /**
-   * Sends the waiting upload, unless the backup was deleted meanwhile, or the
+   * Sends the waiting upload, unless the backup's delete was asked for meanwhile, or the
    * host was set down and the backup may be its successor's.
    */
   private async uploadWaitingBackup(): Promise<void> {
     const snapshot = this.waitingBackup;
     this.waitingBackup = null;
-    if (!snapshot || this.backupDeleted || this.isPersistenceFenced()) return;
+    if (!snapshot || this.backupEnded || this.isPersistenceFenced()) return;
     await this.uploadBackupSnapshot(snapshot);
   }
 
@@ -7007,19 +7009,33 @@ export class P2PDraftHost {
     await this.deleteServerBackup();
   }
 
-  private async deleteServerBackup(): Promise<void> {
-    if (!this.backupEndpoint) return;
-    // An upload that lands after the delete would bring the backup back.
-    this.backupDeleted = true;
+  /**
+   * Best effort: no upload is sent once it was asked for, and it goes out only
+   * after the open upload was answered or given up. Ends that ask while it is open
+   * or after it succeeded share the one request; after it failed, a later end sends
+   * another. An upload the host gave up may still reach the server after the
+   * delete, which then leaves a backup for the server's own expiry to remove.
+   */
+  private deleteServerBackup(): Promise<void> {
+    this.backupEnded = true;
+    return this.backupDelete ??= this.sendBackupDelete().then((deleted) => {
+      if (!deleted) this.backupDelete = null;
+    });
+  }
+
+  /** Whether the server answered that it holds no backup of this draft any more. */
+  private async sendBackupDelete(): Promise<boolean> {
+    if (!this.backupEndpoint) return true;
     await this.backupUploads;
     try {
       const params = new URLSearchParams({ host_peer_id: this.hostPeerId });
-      await fetch(
+      const response = await fetch(
         `${this.backupEndpoint}/p2p-draft-backup/${this.draftCode}?${params}`,
         { method: "DELETE", signal: AbortSignal.timeout(P2PDraftHost.BACKUP_REQUEST_TIMEOUT_MS) },
       );
+      return response.ok || response.status === 404;
     } catch {
-      // Best-effort cleanup
+      return false;
     }
   }
 
@@ -7414,13 +7430,16 @@ export class P2PDraftHost {
 
   terminateDraft(): Promise<void> {
     if (this.terminalSettlement) return this.terminalSettlement;
-    const terminal: Promise<void> = this.terminateOwnedDraft().catch((error: unknown) => {
+    const terminal: Promise<void> = this.terminateOwnedDraft().then(() => {
+      this.settleTerminalOutcome("deleted");
+    }, (error: unknown) => {
       if (this.terminalSettlement === terminal) this.terminalSettlement = null;
       // A record another tab has taken over is not this host's to delete. Any
       // other block, such as a guest's command cut off by this end, is no reason
       // to stop trying.
       if (this.classifyOwnerWriteFailure(error) === "blocked") {
         this.terminalRetryStep = P2PDraftHost.DURABILITY_RETRY_DELAYS_MS.length;
+        this.settleTerminalOutcome("takenOver");
       }
       this.retryTerminalClear();
       throw error;
@@ -7432,10 +7451,9 @@ export class P2PDraftHost {
   /**
    * A rejected terminal clear keeps its storage owner and is tried again on the
    * schedule of a failed save, whether or not the page that asked for it is
-   * still there. After the last try a host that was set down releases the owner,
-   * so the record it could not delete can be opened again; until then a player's
-   * own Leave may still end it. An end still under way comes back here itself
-   * if it fails.
+   * still there. After the last try the owner is released, so the record it could
+   * not delete can be opened again; until then a player's own Leave may still
+   * end it. An end still under way comes back here itself if it fails.
    */
   private retryTerminalClear(): void {
     if (!this.terminalOwner || this.terminalSettlement || this.terminalRetryTimer !== null) return;
@@ -7446,10 +7464,16 @@ export class P2PDraftHost {
         this.terminalRetryTimer = null;
         void this.terminateDraft().catch(() => {});
       }, delay);
-    } else if (this.disposal) {
-      releaseDraftHostSession(this.terminalOwner);
-      this.terminalOwner = null;
+    } else {
+      this.releaseTerminalOwner(this.terminalOwner);
+      this.settleTerminalOutcome("kept");
     }
+  }
+
+  private releaseTerminalOwner(owner: DraftHostSessionOwner): void {
+    if (this.installedStorageOwner === owner) this.storage = null;
+    releaseDraftHostSession(owner);
+    this.terminalOwner = null;
   }
 
   private async terminateOwnedDraft(): Promise<void> {
@@ -7477,14 +7501,7 @@ export class P2PDraftHost {
         throw error;
       }
     }
-    if (this.terminalOwner) {
-      const owner = this.terminalOwner;
-      if (this.storage?.type === "owned" && this.storage.owner === owner) {
-        this.storage = null;
-      }
-      releaseDraftHostSession(owner);
-      this.terminalOwner = null;
-    }
+    if (this.terminalOwner) this.releaseTerminalOwner(this.terminalOwner);
     void this.cleanupServerBackup();
     await this.dispose();
     try {

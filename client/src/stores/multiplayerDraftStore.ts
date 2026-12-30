@@ -1943,14 +1943,47 @@ async function tearDownHostAdapter(adapter: DraftPodHostAdapter, preserveSession
     await adapter.dispose({ preserveSession });
     return;
   }
+  const persistenceId = leftHostAdapters.get(adapter) ?? null;
   try {
     await adapter.dispose({ preserveSession: false });
   } catch (error) {
     leftHostAdapters.delete(adapter);
+    void finishLeftHost(adapter, persistenceId).catch(console.warn);
     throw error;
   }
-  const persistenceId = leftHostAdapters.get(adapter);
   if (persistenceId) clearActiveDraftPodFor(persistenceId);
+}
+
+/**
+ * Carries the outcome of the tries a host makes after its Leave was refused
+ * through the same teardown. A deleted record ends the pod as that Leave would
+ * have; a record the host gave up on leaves the pod set down, with its record
+ * and locator, so it can be opened again. A pod whose record another tab took
+ * stays as its Leave left it.
+ */
+async function finishLeftHost(adapter: DraftPodHostAdapter, persistenceId: string | null): Promise<void> {
+  const outcome = await adapter.settleRetriedEnd();
+  if (outcome === null || outcome === "takenOver") return;
+  if (outcome === "deleted") {
+    leftHostAdapters.set(adapter, persistenceId);
+    // A teardown that only set the pod down left its locator.
+    hostAdapterTeardowns.delete(adapter);
+  }
+  const owner = installedDraftOwner;
+  if (owner?.role === "host" && owner.adapter === adapter) {
+    const set = useMultiplayerDraftStore.setState;
+    disposeMatchAdapter(set);
+    // Nothing replaces this pod and no route ends it, so the epoch stays: a start
+    // or a resume that is still waiting or reading beside it goes on.
+    const teardown = disposeDetachedOwner(detachInstalledDraftOwner(), true);
+    retainDraftSessionTeardown(owner.persistenceId, teardown);
+    set(initialState);
+  } else {
+    // A pod being installed meanwhile publishes only over the locator it read, so
+    // this pod's stays until that installation has settled.
+    while (activeHostInstallations > 0) await hostInstallationSettlement;
+    await disposeHostAdapter(adapter, true);
+  }
 }
 
 async function disposeGuestAdapter(adapter: DraftPodGuestAdapter, preserveRecovery = true): Promise<void> {
