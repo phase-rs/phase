@@ -49736,7 +49736,9 @@ fn spell_cost_and_cant_be_countered_line_fails_closed_on_untyped_half() {
 }
 
 /// CR 602.5: a possessive subject the shared grammar cannot type must not fall
-/// back to locking the source's own abilities. Synthetic wording.
+/// back to locking the source's own abilities. Synthetic wording: no printed card
+/// reaches this; the nearest is Interdict ("That permanent's activated abilities
+/// can't be activated this turn."), which the effect parser reads.
 #[test]
 fn unread_possessive_subject_does_not_lock_the_source() {
     let def =
