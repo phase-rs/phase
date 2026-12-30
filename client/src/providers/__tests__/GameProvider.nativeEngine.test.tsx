@@ -1640,7 +1640,7 @@ describe("GameProvider native AI routing", () => {
     expect(loadGameStrict).not.toHaveBeenCalled();
   });
 
-  it.each(["fresh", "saved", "unreadable"] as const)("keeps a %s launch separate from a refused native checkpoint probe", async (route) => {
+  it.each(["missing", "saved", "unreadable"] as const)("routes the %s result after a refused native checkpoint probe", async (route) => {
     const refused = new DOMException("Checkpoint lock refused", "SecurityError");
     const saved = gameStateFactory.withPlayers(0, 1).build();
     const probe = vi.fn<typeof loadGameStrict>().mockRejectedValueOnce(refused);
@@ -1648,8 +1648,9 @@ describe("GameProvider native AI routing", () => {
     else probe.mockResolvedValue(route === "saved" ? saved : null);
     loadGameStrict.mockImplementation(probe);
     const onNoDeck = vi.fn();
-    render(<GameProvider gameId="refused-probe" mode="ai" onNoDeck={onNoDeck}><div /></GameProvider>);
-    if (route === "fresh") {
+    const onLocalResumeFailed = vi.fn();
+    render(<GameProvider gameId="refused-probe" mode="ai" onNoDeck={onNoDeck} onLocalResumeFailed={onLocalResumeFailed}><div /></GameProvider>);
+    if (route === "missing") {
       await waitFor(() => expect(saveActiveGame).toHaveBeenCalledWith(expect.objectContaining({
         id: "refused-probe", nativeSession: expect.objectContaining({ gameCode: "NATIVE-SESSION" }),
       })));
@@ -1666,7 +1667,7 @@ describe("GameProvider native AI routing", () => {
           "refused-probe", expect.anything(), saved, expect.anything(),
         ));
       } else {
-        await waitFor(() => expect(onNoDeck).toHaveBeenCalledWith(refused.message));
+        await waitFor(() => expect(onLocalResumeFailed).toHaveBeenCalledExactlyOnceWith(refused.message));
         expect(gameStoreState.resumeGame).not.toHaveBeenCalled();
       }
       expect(gameStoreState.initGame).not.toHaveBeenCalled();
@@ -1675,6 +1676,8 @@ describe("GameProvider native AI routing", () => {
       expect(clearActiveGame).not.toHaveBeenCalled();
     }
     expect(loadGameStrict).toHaveBeenCalledTimes(2);
+    expect(onNoDeck).not.toHaveBeenCalled();
+    if (route !== "unreadable") expect(onLocalResumeFailed).not.toHaveBeenCalled();
     expect(multiplayerState.showToast).not.toHaveBeenCalled();
   });
 

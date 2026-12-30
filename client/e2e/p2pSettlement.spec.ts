@@ -50,7 +50,7 @@ for (const failure of ["engine", "storage"] as const) {
     const gameUrl = /\/game\/settlement-local-save\?mode=local$/;
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAccessibleDescription(failure === "engine"
-      ? /Failed to deserialize GameState:.*invalid saved turn/
+      ? "Could not restore saved game: Failed to deserialize GameState: persisted game state has an invalid turn_number"
       : "Saved game temporarily unavailable");
     await expect(page).toHaveURL(gameUrl);
 
