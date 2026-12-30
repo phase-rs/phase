@@ -19411,6 +19411,16 @@ pub(crate) fn record_runtime_unimplemented(state: &mut GameState, source_id: Obj
     }
 }
 
+/// Records the card of an ability that begins with an unread effect. An unread effect without a
+/// name isn't a gap: a spell with no spell ability carries it while it is cast.
+pub(crate) fn record_unread_ability(state: &mut GameState, ability: &ResolvedAbility) {
+    if let Effect::Unimplemented { name, .. } = &ability.effect {
+        if !name.is_empty() {
+            record_runtime_unimplemented(state, ability.source_id, name);
+        }
+    }
+}
+
 /// Returns true if the given effect has a handler in the engine.
 /// `Unimplemented` effects are the only genuinely unsupported effects.
 /// `RuntimeHandled` effects are supported but handled by dedicated engine paths.

@@ -25114,6 +25114,10 @@ fn finalize_cast_with_phyrexian_choices_inner(
                 )
             })
         });
+    if is_placeholder {
+        // A spell whose first instruction is unread loses its ability here, before it can resolve.
+        super::effects::record_unread_ability(state, &ability);
+    }
     let stack_ability = (!is_placeholder).then_some(ability);
     let cast_timing = cast_timing_permission.map(|route| (route.permission(), state.turn_number));
     // CR 601.2a + CR 601.2i: every cast spell carries its cast provenance on

@@ -16,20 +16,9 @@
 //! is pinned by `u2_r3_multi_authority_tie_blocks_trigger` below.
 //!
 //! Several rows below also assert `state.unimplemented_oracle_ids` is EMPTY,
-//! alongside the controller check. **Corrected by the F1 fix (see
-//! `f1_unimplemented_oracle_ids_not_recorded_for_bare_top_level_unimplemented`
-//! below): this does NOT discriminate a revert of U2.** With U2 reverted the
-//! clause lowers to `Effect::Unimplemented{name: "unbound_subject"}` as a
-//! BARE top-level ability effect (no `sub_ability` chain), and
-//! `game/stack.rs::execute_effect` skips such an ability before
-//! `effects::resolve_effect`'s `Effect::Unimplemented` recording arm
-//! (`game/effects/mod.rs`) is ever reached — so
-//! `unimplemented_oracle_ids` stays empty whether U2 is
-//! present or reverted. The rows on which the final-controller observable
-//! ALSO coincides (`u2_r1`, `u2_r5`, `u2_r6` — leader already controls the
-//! permanent) have no revert-discriminating assertion of their own; the
-//! genuine hand-size-axis coverage for that is `u2_r5b`
-//! (`u2_r2` already covers the life axis).
+//! alongside the controller check: with U2 reverted the clause lowers to
+//! `Effect::Unimplemented{name: "unbound_subject"}`, which is recorded as it
+//! resolves (`f1_a_bare_top_level_unimplemented_is_recorded` below).
 
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
@@ -113,16 +102,8 @@ fn u2_r0_positive_reach_guard_neighbor_control_moves() {
 
 /// U2-R1 — Ghazbán Ogre under P0, unique life leader IS P0 (controller).
 /// The final-controller observable (`P0`) is IDENTICAL whether U2 is present
-/// or reverted (P0 already controls it), so that alone does not discriminate
-/// — passes either way, like U1-R1/R3. The `unimplemented_oracle_ids` check
-/// does NOT discriminate either (see the F1 fix,
-/// `f1_unimplemented_oracle_ids_not_recorded_for_bare_top_level_unimplemented`):
-/// a reverted clause lowers to a bare top-level
-/// `Effect::Unimplemented{"unbound_subject"}`, which `game/stack.rs`'s
-/// `execute_effect` skips before the recording arm is ever reached, so the
-/// set stays empty either way. Kept here as a same-shape sanity check
-/// (nothing unimplemented executes in the shipped, non-reverted path); the
-/// genuine revert-discriminating coverage for this axis is `u2_r2`.
+/// or reverted (P0 already controls it), so the `unimplemented_oracle_ids`
+/// check is what discriminates.
 #[test]
 fn u2_r1_leader_is_controller_resolves_cleanly() {
     let mut scenario = upkeep_scenario(3, 101);
@@ -141,7 +122,7 @@ fn u2_r1_leader_is_controller_resolves_cleanly() {
     assert!(
         runner.state().unimplemented_oracle_ids.is_empty(),
         "in the shipped path nothing unimplemented executes here, so the set \
-         should stay empty (NOT revert-discriminating — see the F1 fix); got {:?}",
+         should stay empty; got {:?}",
         runner.state().unimplemented_oracle_ids
     );
 }
@@ -372,13 +353,7 @@ fn g2_target_opponent_leader_scopes_to_opponents_not_all_players() {
 }
 
 /// U2-R5 — the `HandSize` axis end-to-end (Sokenzan Renegade), inline
-/// Bushido keyword. Same leader-is-controller shape as R1: the
-/// `unimplemented_oracle_ids` check does NOT discriminate a revert of U2
-/// (see the F1 fix,
-/// `f1_unimplemented_oracle_ids_not_recorded_for_bare_top_level_unimplemented`
-/// — a bare top-level `Effect::Unimplemented` never populates the set, so
-/// it stays empty either way). Kept as a same-shape sanity check; `u2_r5b`
-/// below is the genuine revert-discriminating coverage for this axis.
+/// Bushido keyword. Same leader-is-controller shape as R1.
 #[test]
 fn u2_r5_sokenzan_renegade_hand_axis_resolves_cleanly() {
     let mut scenario = upkeep_scenario(3, 106);
@@ -397,20 +372,14 @@ fn u2_r5_sokenzan_renegade_hand_axis_resolves_cleanly() {
     assert!(
         runner.state().unimplemented_oracle_ids.is_empty(),
         "in the shipped path Sokenzan Renegade's subject does not lower to \
-         Effect::Unimplemented, so the set should stay empty (NOT \
-         revert-discriminating — see the F1 fix); got {:?}",
+         Effect::Unimplemented, so the set should stay empty; got {:?}",
         runner.state().unimplemented_oracle_ids
     );
 }
 
 /// U2-R6 — the LIFE axis end-to-end via Wild Dogs, inline Cycling keyword.
 /// Pins that the inline Cycling line does not derail the upkeep line's
-/// parse. Same leader-is-controller shape as R1: the
-/// `unimplemented_oracle_ids` check does NOT discriminate a revert of U2
-/// (see the F1 fix,
-/// `f1_unimplemented_oracle_ids_not_recorded_for_bare_top_level_unimplemented`).
-/// Kept as a same-shape sanity check; `u2_r2` is the genuine
-/// revert-discriminating coverage for the life axis.
+/// parse. Same leader-is-controller shape as R1.
 #[test]
 fn u2_r6_wild_dogs_life_axis_resolves_cleanly() {
     let mut scenario = upkeep_scenario(3, 107);
@@ -430,8 +399,7 @@ fn u2_r6_wild_dogs_life_axis_resolves_cleanly() {
         runner.state().unimplemented_oracle_ids.is_empty(),
         "in the shipped path Wild Dogs' subject does not lower to \
          Effect::Unimplemented (and the inline Cycling line must not derail the \
-         upkeep line's parse), so the set should stay empty (NOT \
-         revert-discriminating — see the F1 fix); got {:?}",
+         upkeep line's parse), so the set should stay empty; got {:?}",
         runner.state().unimplemented_oracle_ids
     );
 }
@@ -470,46 +438,11 @@ fn subfamily_b_object_count_noun_declines_honestly() {
     );
 }
 
-/// F1 — RUNTIME CONTROL for the `unimplemented_oracle_ids` discriminator
-/// used (as a secondary check) by `u2_r1`/`u2_r5`/`u2_r6` above. Those rows
-/// assert `unimplemented_oracle_ids.is_empty()`, which would ALSO pass
-/// vacuously if the upkeep trigger never fired, never resolved, or an
-/// inline keyword derailed the parse so no trigger existed at all.
-/// `subfamily_b_object_count_noun_declines_honestly` above proves
-/// `SUBFAMILY_B_DECLINE_LINE` parses to
-/// `Effect::Unimplemented{"unbound_subject"}`, but only asserts parse SHAPE
-/// — it never executes the trigger. This row drives the same shape through
-/// the SAME runtime harness the `is_empty()` rows use (`upkeep_scenario` +
-/// `advance_until_stack_empty`) to check what the instrument actually does.
-///
-/// MEASURED RESULT (not the outcome originally expected): `state.stack`
-/// carries the triggered ability with `execute.effect ==
-/// Effect::Unimplemented{"unbound_subject"}` immediately after
-/// `advance_to_upkeep` (confirmed via direct inspection), and the stack
-/// drains to empty via `advance_until_stack_empty` — but
-/// `unimplemented_oracle_ids` stays EMPTY. The reason is
-/// `game/stack.rs::execute_effect`: for a stack entry whose OWN
-/// `ability.effect` is `Effect::Unimplemented` (no `sub_ability` chain), it
-/// returns immediately ("Skip unimplemented effects (logged elsewhere as
-/// warnings)") without ever calling `resolve_ability_chain` /
-/// `effects::resolve_effect` — so the latter's `Effect::Unimplemented`
-/// recording arm (`game/effects/mod.rs`) is never reached. That skip is
-/// PRE-EXISTING baseline behavior (untouched by this branch), not
-/// introduced by U1/U2, and out of scope to change here — it is a broad,
-/// unmeasured-blast-radius engine change, not a parser/test fix.
-///
-/// CONSEQUENCE: `unimplemented_oracle_ids.is_empty()` does **not**
-/// discriminate a revert of U2 on `u2_r1`/`u2_r5`/`u2_r6` — a reverted U2
-/// would lower those clauses to exactly this bare top-level
-/// `Effect::Unimplemented` shape, which (per this measurement) never
-/// populates the set either. Those three rows' `unimplemented_oracle_ids`
-/// checks are corrected below to say so; their REAL revert-discriminating
-/// coverage is the final-controller assertions in the sibling
-/// leader-not-controller rows (`u2_r2` for the life axis;
-/// `u2_r5b`, added below, for the hand-size axis, which had no such row
-/// before this fix).
+/// F1 — RUNTIME CONTROL for the `unimplemented_oracle_ids` checks of
+/// `u2_r1`/`u2_r5`/`u2_r6`: the same harness records a trigger whose whole
+/// effect is unread.
 #[test]
-fn f1_unimplemented_oracle_ids_not_recorded_for_bare_top_level_unimplemented() {
+fn f1_a_bare_top_level_unimplemented_is_recorded() {
     let mut scenario = upkeep_scenario(3, 109);
     let card = scenario
         .add_creature(P0, "Subfamily-B Decline Test Card", 2, 2)
@@ -518,16 +451,6 @@ fn f1_unimplemented_oracle_ids_not_recorded_for_bare_top_level_unimplemented() {
     let mut runner = scenario.build();
     runner.advance_to_upkeep();
 
-    // The post-drain assertion below is an ABSENCE check, and absence is also
-    // what you get when the trigger never fires at all. Pin the antecedent
-    // first: the ability really does reach the stack carrying the bare
-    // top-level `Effect::Unimplemented`, so the empty set measured afterwards
-    // is the skip in `game/stack.rs::execute_effect` and not a no-show.
-    //
-    // Measured non-vacuous: drop the `advance_to_upkeep()` above so the
-    // trigger never reaches the stack, and this pair fails with `got []`
-    // (left 0, right 1) while the post-drain absence check still passes.
-    // That difference is exactly the gap these two assertions close.
     let staged: Vec<Effect> = runner
         .state()
         .stack
@@ -552,24 +475,16 @@ fn f1_unimplemented_oracle_ids_not_recorded_for_bare_top_level_unimplemented() {
     );
 
     runner.advance_until_stack_empty();
-    assert!(
-        runner.state().unimplemented_oracle_ids.is_empty(),
-        "MEASURED (not originally expected): a bare top-level \
-         Effect::Unimplemented ability is skipped by \
-         game/stack.rs::execute_effect before effects::resolve_effect's \
-         recording arm is ever reached, so unimplemented_oracle_ids stays \
-         empty even though the trigger genuinely fired and resolved; got {:?}",
+    assert_eq!(
+        runner.state().unimplemented_oracle_ids.len(),
+        1,
+        "the unread trigger resolved, so its card is recorded; got {:?}",
         runner.state().unimplemented_oracle_ids
     );
 }
 
 /// U2-R5b — HAND-SIZE AXIS, LEADER NOT CONTROLLER (Sokenzan Renegade). The
-/// mirror of `u2_r2` (life axis) for the hand-size axis, added by the F1 fix:
-/// `u2_r5` alone (leader IS controller, P0) cannot discriminate a revert of
-/// U2, because both the final-controller observable (P0 either way) AND the
-/// `unimplemented_oracle_ids` check (proven non-discriminating above) hold
-/// regardless of whether U2 is present. This row's final-controller
-/// observable is genuinely revert-discriminating: reverted, U2's clause
+/// mirror of `u2_r2` (life axis) for the hand-size axis: reverted, U2's clause
 /// lowers to `Effect::Unimplemented`, no control move happens, and control
 /// stays with the controller P0; fixed, control moves to the unique
 /// hand-size leader P1.

@@ -7483,11 +7483,12 @@ fn execute_effect(
     ability: &crate::types::ability::ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) {
-    // Skip unimplemented effects (logged elsewhere as warnings)
+    // An ability whose first instruction is unread does nothing, so its card is recorded here.
     if matches!(
         ability.effect,
         crate::types::ability::Effect::Unimplemented { .. }
     ) {
+        effects::record_unread_ability(state, ability);
         return;
     }
     let _fresh_damage = super::game_record::FreshStackDamage::enter(state, ability.source_id);
