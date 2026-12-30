@@ -61416,7 +61416,7 @@ mod static_condition_traversal_tests {
         );
     }
 
-    /// Engine limitation, not CR-mandated. CR 725.1 designation leaves carry a
+    /// Engine limitation, not CR-mandated. CR 726.1 designation leaves carry a
     /// [`PlayerScope`]; `Controller` binds at every mode and
     /// `RecipientController` binds at CantUntap (CR 502.3 + CR 303.4m) and
     /// BlockRestriction (CR 509.1b).

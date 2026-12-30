@@ -1,9 +1,9 @@
 //! Azure Fleet Admiral: "This creature can't be blocked by creatures the monarch
 //! controls."
 //!
-//! CR 509.1b + CR 725.1: the restriction reads the designation off each blocker's
+//! CR 509.1b + CR 726.1: the restriction reads the designation off each blocker's
 //! controller as blockers are declared. It does not ask who controls the Admiral,
-//! which player is attacked, or who owns the blocker, and CR 725.5 leaves it
+//! which player is attacked, or who owns the blocker, and CR 726.5 leaves it
 //! doing nothing while no player is the monarch.
 //!
 //! Every "cannot block" board also has a vanilla attacker (see `attackers`).
@@ -17,6 +17,7 @@ use engine::game::effects::attach::attach_to;
 use engine::game::engine::{apply, EngineError};
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
@@ -35,6 +36,9 @@ const JACE_BELEREN: &str = "[+2]: Each player draws a card.\n[\u{2212}1]: Target
 
 const RAY_OF_COMMAND: &str = "Untap target creature an opponent controls and gain control of it until end of turn. That creature gains haste until end of turn. When you lose control of the creature, tap it.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const MIRROR_STRIKE: &str = "All combat damage that would be dealt to you this turn by target unblocked creature is dealt to its controller instead.";
+const TURN_AGAINST: &str = "Devoid (This card has no color.)\nGain control of target creature until end of turn. Untap that creature. It gains haste until end of turn.";
+const CUSTODI_LICH: &str = "When this creature enters, you become the monarch.\nWhenever you become the monarch, target player sacrifices a creature of their choice.";
 
 /// Index of Throne of the High City's monarch ability; index 0 is its mana ability.
 const THRONE_MONARCH: usize = 1;
@@ -80,16 +84,9 @@ fn declare_attack(runner: &mut GameRunner, attackers: &[ObjectId], target: Attac
 }
 
 fn pass_to_blocks(runner: &mut GameRunner) {
-    for _ in 0..16 {
-        match runner.state().waiting_for {
-            WaitingFor::DeclareBlockers { .. } => return,
-            WaitingFor::Priority { .. } => {
-                runner.pass_holding_team().expect("the holder passes");
-            }
-            ref other => panic!("unexpected prompt {other:?}"),
-        }
-    }
-    panic!("did not reach declare blockers");
+    pass_until(runner, "declare blockers", |state| {
+        matches!(state.waiting_for, WaitingFor::DeclareBlockers { .. })
+    });
 }
 
 fn attack_to_blocks(runner: &mut GameRunner, attackers: &[ObjectId], target: AttackTarget) {
@@ -202,14 +199,12 @@ fn become_monarch_with_throne(runner: &mut GameRunner, player: PlayerId, throne:
         })
         .expect("Throne is activated");
     assert_eq!(runner.state().stack.len(), before + 1, "Throne's ability");
-    for _ in 0..runner.state().players.len() {
-        runner.act(GameAction::PassPriority).expect("pass");
-    }
+    runner.resolve_top();
     assert_eq!(runner.state().stack.len(), before, "Throne's ability left");
     assert_eq!(runner.state().monarch, Some(player), "Throne resolved");
 }
 
-/// The Admiral's first line, through a real cast: CR 725.1.
+/// The Admiral's first line, through a real cast: CR 726.1.
 #[test]
 fn casting_the_admiral_makes_its_controller_the_monarch() {
     let mut scenario = at_main(2);
@@ -229,7 +224,7 @@ fn casting_the_admiral_makes_its_controller_the_monarch() {
     assert_eq!(runner.state().monarch, Some(P0));
 }
 
-/// CR 725.5 and the 2020-11-10 ruling "The game starts with no monarch": with no
+/// CR 726.5 and the 2020-11-10 ruling "The game starts with no monarch": with no
 /// monarch nothing is restricted. The Admiral's own controller being the monarch
 /// restricts only that player's creatures, which are not blocking.
 #[test]
@@ -456,7 +451,7 @@ fn resolve_the_last_trigger(runner: &mut GameRunner) {
     pass_until(runner, "an empty stack", |state| state.stack.is_empty());
 }
 
-/// CR 725.4, CR 800.4d and the 2020-11-10 ruling: "If combat damage dealt to the
+/// CR 726.4, CR 800.4d and the 2020-11-10 ruling: "If combat damage dealt to the
 /// monarch causes that player to lose the game, the triggered ability that causes
 /// the controller of the attacking creature to become the monarch doesn't
 /// resolve." The active player is the monarch by succession alone, so a third
@@ -489,7 +484,7 @@ fn the_active_player_succeeds_a_monarch_killed_by_the_admiral() {
     assert_eq!(runner.state().monarch, Some(P2));
 }
 
-/// CR 725.2: the trigger is "controlled by the player who was the monarch at the
+/// CR 726.2: the trigger is "controlled by the player who was the monarch at the
 /// time the abilities triggered", and it still resolves after another player has
 /// become the monarch in response.
 #[test]
@@ -508,7 +503,7 @@ fn the_damaged_monarch_controls_the_combat_damage_trigger() {
 }
 
 /// CR 603.3b: two creatures make two triggers, and the damaged monarch, who
-/// controls both, orders them.
+/// controls both, orders them. The first one named goes on the stack first.
 #[test]
 fn the_damaged_monarch_orders_two_combat_damage_triggers() {
     let mut scenario = at_main(3);
@@ -526,9 +521,15 @@ fn the_damaged_monarch_orders_two_combat_damage_triggers() {
     let sources: Vec<_> = triggers.iter().map(|trigger| trigger.source_id).collect();
     assert_eq!(sources, vec![first, second]);
     runner
-        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .act(GameAction::OrderTriggers { order: vec![1, 0] })
         .expect("P1 orders the triggers");
-    assert_eq!(runner.state().stack.len(), 2);
+    let stacked: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .map(|entry| entry.source_id)
+        .collect();
+    assert_eq!(stacked, vec![second, first]);
     pass_until(&mut runner, "an empty stack", |state| {
         state.stack.is_empty()
     });
@@ -564,6 +565,192 @@ fn a_new_controller_of_the_attacker_becomes_the_monarch() {
     assert_eq!(runner.state().monarch, Some(P2));
 }
 
+/// CR 726.2: "Whenever a creature deals combat damage to the monarch" includes a
+/// creature the monarch controls. Mirror Strike turns P0's attacker on P0, and P1
+/// takes it with Turn Against before the trigger resolves (CR 608.2h).
+#[test]
+fn the_monarchs_own_creature_triggers_and_its_new_controller_becomes_the_monarch() {
+    let mut scenario = at_main(2);
+    let attacker = scenario.add_vanilla(P0, 2, 2);
+    scenario.add_vanilla(P1, 1, 1);
+    for (color, lands) in [(ManaColor::White, 4), (ManaColor::Red, 5)] {
+        for _ in 0..lands {
+            scenario.add_basic_land(P1, color);
+        }
+    }
+    let mirror_strike = scenario
+        .add_spell_to_hand_from_oracle(P1, "Mirror Strike", true, MIRROR_STRIKE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 3,
+        })
+        .id();
+    let turn_against = scenario
+        .add_spell_to_hand_from_oracle(P1, "Turn Against", true, TURN_AGAINST)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 4,
+        })
+        .id();
+    let mut runner = build(scenario, Some(P0));
+    let life = [runner.life(P0), runner.life(P1)];
+    attack_to_blocks(&mut runner, &[attacker], AttackTarget::Player(P1));
+    runner.declare_blockers(&[]).expect("P1 does not block");
+    pass_priority_to(&mut runner, P1);
+    runner.cast(mirror_strike).target_object(attacker).commit();
+    pass_until(&mut runner, "Mirror Strike's resolution", |state| {
+        state.stack.is_empty()
+    });
+    assert_eq!(runner.state().phase, Phase::DeclareBlockers);
+
+    pass_until(&mut runner, "the combat damage trigger", |state| {
+        !state.stack.is_empty() || state.phase == Phase::EndCombat
+    });
+    assert_eq!(
+        [runner.life(P0), runner.life(P1)],
+        [life[0] - 2, life[1]],
+        "the monarch's own creature damaged the monarch"
+    );
+    assert_eq!(runner.state().stack.len(), 1, "the monarch trigger");
+    assert_eq!(runner.state().stack[0].source_id, attacker);
+    assert_eq!(runner.state().stack[0].controller, P0);
+
+    pass_priority_to(&mut runner, P1);
+    runner.cast(turn_against).target_object(attacker).commit();
+    pass_until(&mut runner, "Turn Against's resolution", |state| {
+        state.stack.len() == 1
+    });
+    assert_eq!(runner.state().objects[&attacker].controller, P1);
+    assert_eq!(runner.state().monarch, Some(P0));
+    resolve_the_last_trigger(&mut runner);
+    assert_eq!(runner.state().monarch, Some(P1));
+}
+
+/// P0 has just become the monarch and `lich` triggered: P0 targets P1, who
+/// sacrifices `victim`.
+fn resolve_the_lich_trigger(runner: &mut GameRunner, lich: ObjectId, victim: ObjectId) {
+    assert_eq!(runner.state().monarch, Some(P0));
+    let WaitingFor::TriggerTargetSelection { player, .. } = &runner.state().waiting_for else {
+        panic!("unexpected prompt {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P0);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P0 targets P1");
+    assert_eq!(
+        runner.state().stack.last().map(|entry| entry.source_id),
+        Some(lich)
+    );
+    pass_until(runner, "P1's sacrifice", |state| {
+        !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    });
+    let WaitingFor::EffectZoneChoice {
+        player,
+        effect_kind: EffectKind::Sacrifice,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("unexpected prompt {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P1);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![victim],
+        })
+        .expect("P1 sacrifices the creature");
+}
+
+/// Everything has resolved, no choice is open, and P1 sacrificed `victim` alone.
+fn assert_only_sacrifice(state: &GameState, victim: ObjectId, survivor: ObjectId) {
+    assert!(state.stack.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    let graveyard: Vec<_> = state.players[1].graveyard.iter().copied().collect();
+    assert_eq!(graveyard, vec![victim]);
+    assert!(state.battlefield.contains(&survivor));
+    assert_eq!(state.monarch, Some(P0));
+}
+
+/// CR 726.3 and the Custodi Lich ruling of 2016-08-23: "Abilities that trigger
+/// whenever you “become the monarch” trigger only if you aren't already the
+/// monarch." P0 becomes the monarch as the Lich enters, and is told to again as
+/// the Admiral enters.
+#[test]
+fn a_monarch_does_not_become_the_monarch_again_as_the_admiral_enters() {
+    let mut scenario = at_main(2);
+    for (color, lands) in [(ManaColor::Black, 5), (ManaColor::Blue, 4)] {
+        for _ in 0..lands {
+            scenario.add_basic_land(P0, color);
+        }
+    }
+    let lich = scenario
+        .add_creature_to_hand_from_oracle(P0, "Custodi Lich", 4, 2, CUSTODI_LICH)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 3,
+        })
+        .id();
+    let admiral = scenario
+        .add_creature_to_hand_from_oracle(P0, "Azure Fleet Admiral", 3, 3, ADMIRAL)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 3,
+        })
+        .id();
+    let victim = scenario.add_vanilla(P1, 1, 1);
+    let survivor = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = build(scenario, None);
+
+    runner.cast(lich).commit();
+    pass_until(&mut runner, "the Lich's second trigger", |state| {
+        !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    });
+    resolve_the_lich_trigger(&mut runner, lich, victim);
+    assert_only_sacrifice(runner.state(), victim, survivor);
+
+    runner.cast(admiral).commit();
+    pass_until(&mut runner, "the Admiral's arrival", |state| {
+        state.battlefield.contains(&admiral)
+    });
+    assert_eq!(runner.state().stack[0].source_id, admiral);
+    resolve_the_last_trigger(&mut runner);
+    assert_only_sacrifice(runner.state(), victim, survivor);
+}
+
+/// CR 726.3: two of P0's creatures hit the monarch. The first trigger to resolve
+/// makes P0 the monarch, and the second finds P0 already the monarch.
+#[test]
+fn two_hits_on_the_monarch_make_the_attacker_the_monarch_once() {
+    let mut scenario = at_main(2);
+    let lich = scenario
+        .add_creature_from_oracle(P0, "Custodi Lich", 4, 2, CUSTODI_LICH)
+        .id();
+    let first = scenario.add_vanilla(P0, 2, 2);
+    let second = scenario.add_vanilla(P0, 3, 3);
+    let victim = scenario.add_vanilla(P1, 1, 1);
+    let survivor = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = build(scenario, Some(P1));
+    attack_to_blocks(&mut runner, &[first, second], AttackTarget::Player(P1));
+    runner.declare_blockers(&[]).expect("P1 does not block");
+    pass_until(&mut runner, "the ordering prompt", |state| {
+        !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    });
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("P1 orders the triggers");
+    assert_eq!(runner.state().stack.len(), 2);
+    assert_eq!(runner.state().monarch, Some(P1));
+
+    pass_until(&mut runner, "the Lich's trigger", |state| {
+        !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    });
+    resolve_the_lich_trigger(&mut runner, lich, victim);
+    assert_eq!(runner.state().stack[0].source_id, first);
+    resolve_the_last_trigger(&mut runner);
+    assert_only_sacrifice(runner.state(), victim, survivor);
+}
+
 /// CR 608.2h: a creature that has left the battlefield answers with its last known
 /// controller. P0 attacked with a creature P2 owns.
 #[test]
@@ -594,7 +781,7 @@ fn the_last_controller_of_a_departed_attacker_becomes_the_monarch() {
     assert_eq!(runner.state().monarch, Some(P0));
 }
 
-/// CR 725.4 lets only a "player still in the game" become the monarch, so the
+/// CR 726.4 lets only a "player still in the game" become the monarch, so the
 /// trigger does nothing once the attacker's controller has left.
 #[test]
 fn a_departed_attacking_player_does_not_become_the_monarch() {
@@ -610,7 +797,7 @@ fn a_departed_attacking_player_does_not_become_the_monarch() {
     assert_eq!(runner.state().monarch, Some(P1));
 }
 
-/// CR 725.2 and the 2020-11-10 ruling: "If the triggered ability that causes the
+/// CR 726.2 and the 2020-11-10 ruling: "If the triggered ability that causes the
 /// monarch to draw a card goes on the stack and a different player becomes the
 /// monarch before that ability resolves, the first player will still draw the
 /// card."

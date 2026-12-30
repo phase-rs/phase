@@ -13740,7 +13740,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::SourceIsAttacking => ("SourceIsAttacking", Handled),
         StaticCondition::SourceIsBlocking => ("SourceIsBlocking", Handled),
         StaticCondition::SourceIsBlocked => ("SourceIsBlocked", Handled),
-        // CR 725.1: Controller binds at every mode; RecipientController binds
+        // CR 726.1: Controller binds at every mode; RecipientController binds
         // at CantUntap (CR 502.3 + CR 303.4m) and BlockRestriction (CR 509.1b,
         // the blocker's controller). A mode that cannot bind this
         // subject is replaced by `gate_static_condition`'s gap marker before

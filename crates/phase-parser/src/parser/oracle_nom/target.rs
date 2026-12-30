@@ -225,7 +225,7 @@ pub(crate) enum PlayerAnaphor {
 
 /// Who a controller phrase names: a player the phrase itself identifies, an
 /// anaphor that must be bound against the parse context, or the holder of a
-/// designation (CR 725.1: "the monarch"), which no `ControllerRef` names.
+/// designation (CR 726.1: "the monarch"), which no `ControllerRef` names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ControllerSubject {
     Direct(ControllerRef),
@@ -350,7 +350,7 @@ fn singular_controller_subject(input: &str) -> OracleResult<'_, ControllerSubjec
                     ControllerSubject::Direct(ControllerRef::SourceChosenPlayer),
                     tag("chosen player"),
                 ),
-                // CR 725.1: the monarch is a designation a player can have.
+                // CR 726.1: the monarch is a designation a player can have.
                 value(
                     ControllerSubject::Designation(Designation::Monarch),
                     tag("monarch"),

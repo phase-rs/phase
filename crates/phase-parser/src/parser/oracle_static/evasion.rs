@@ -2537,11 +2537,11 @@ pub(crate) fn parse_attached_creature_assign_damage_as_though_unblocked(
     )
 }
 
-/// CR 509.1b + CR 725.1: "<subject> can't be blocked by <blockers> the monarch
-/// controls" restricts the blockers: each of <blockers> whose controller holds
-/// the designation can block only creatures other than the subject. The
+/// CR 509.1b + CR 726.1: "This creature can't be blocked by <blockers> the
+/// monarch controls" (Azure Fleet Admiral) restricts the blockers: each of
+/// <blockers> whose controller holds the designation can't block it. The
 /// designation is a condition on the BLOCKER's controller, read as blocks are
-/// declared. CR 725.5: while no player is the monarch the condition fails and
+/// declared. CR 726.5: while no player is the monarch the condition fails and
 /// nothing is restricted.
 ///
 /// `clause` is the lowercased predicate without its terminal period. `None` for
