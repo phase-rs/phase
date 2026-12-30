@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameState, PlayerId } from "../../adapter/types.ts";
+import type { PlayerId } from "../../adapter/types.ts";
 import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { isSpectatorModeNow } from "../../hooks/useSpectatorMode.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -17,21 +17,24 @@ interface Line {
 }
 const EMPTY_LINES: Record<Designation, Line | null> = { monarch: null, initiative: null };
 
-// Sideboarding numbers the upcoming game while keeping the previous game's board.
-const gameOnBoard = (state: GameState) => (state.game_number ?? 1) - Number(state.match_phase === "BetweenGames");
-
 /** Announces the holders on the same committed board the HUD badges read. */
 export function MomentAnnouncer() {
   const { t } = useTranslation("game");
   const [lines, setLines] = useState(EMPTY_LINES);
   const nextKey = useRef(0);
+  const lastInGame = useRef<number | undefined>(undefined);
 
   useLayoutEffect(() => {
+    const board = useGameStore.getState().gameState;
+    if (board?.match_phase === "InGame") lastInGame.current = board.game_number;
     return useGameStore.subscribe((next, previous) => {
       const { gameState: before } = previous;
       const { gameState: after, gameId, gameSessionGeneration } = next;
-      if (!before || !after || gameId !== previous.gameId
-        || gameSessionGeneration !== previous.gameSessionGeneration || gameOnBoard(before) !== gameOnBoard(after)) {
+      const newSession = !before || !after || gameId !== previous.gameId || gameSessionGeneration !== previous.gameSessionGeneration;
+      const game = after?.match_phase === "InGame" ? after.game_number : undefined;
+      const newGame = game !== undefined && game !== lastInGame.current;
+      if (newSession || game !== undefined) lastInGame.current = game;
+      if (newSession || newGame) {
         setLines(EMPTY_LINES);
         return;
       }

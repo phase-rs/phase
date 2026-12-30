@@ -91,17 +91,30 @@ it("in a two-seat best-of-three, keeps the old board's news during sideboarding 
   expect(status).toBeEmptyDOMElement();
 });
 
-it("clears the old game on a resync that skips straight to a new holder in game two", async () => {
-  commit(board.build({ game_number: 1 }));
+it("keeps the same announcement when a sideboarding forfeit completes the match", () => {
+  const match = gameStateFactory.withPlayers(0, 1).params({ match_config: { match_type: "Bo3" } });
+  commit(match.build({ game_number: 1, match_phase: "InGame" }));
   const status = renderNews();
-  commit(board.build({ game_number: 1, monarch: 1 }));
+  commit(match.build({ game_number: 1, match_phase: "InGame", monarch: 1 }));
+  const line = spoken(status, "Ada is now the monarch.");
+
+  commit(match.build({ game_number: 2, match_phase: "BetweenGames", monarch: 1 }));
+  act(() => { presentTerminalResult(1, match.gameOver(1).build({ game_number: 2, match_phase: "Completed", monarch: 1 })); });
+  expect(spoken(status, "Ada is now the monarch.")).toBe(line);
+});
+
+it("clears the old game on a resync that skips straight to a new holder in game two", async () => {
+  const inGame = board.params({ match_phase: "InGame" });
+  commit(inGame.build({ game_number: 1 }));
+  const status = renderNews();
+  commit(inGame.build({ game_number: 1, monarch: 1 }));
   expect(status).toHaveTextContent(/^Ada is now the monarch\.$/);
 
-  await act(async () => { await processRemoteUpdate(snapshot(board.build({ game_number: 2, monarch: 2 })), []); });
+  await act(async () => { await processRemoteUpdate(snapshot(inGame.build({ game_number: 2, monarch: 2 })), []); });
   expect(status).toBeEmptyDOMElement();
-  commit(board.build({ game_number: 2, monarch: 1 }));
+  commit(inGame.build({ game_number: 2, monarch: 1 }));
   const line = spoken(status, "Ada is now the monarch.");
-  commit(board.onTurn(2).build({ game_number: 2, monarch: 1 }));
+  commit(inGame.onTurn(2).build({ game_number: 2, monarch: 1 }));
   expect(spoken(status, "Ada is now the monarch.")).toBe(line);
 });
 

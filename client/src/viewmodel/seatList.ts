@@ -10,8 +10,8 @@ type IntlWithListFormat = typeof Intl & {
 };
 
 /**
- * Each seat's name, with its seat added where another player at the table has the
- * same name: the server lets two players use one. `table` names every seat.
+ * Each seat's name, with its seat added if it matches another player's name or
+ * seat label. `table` names every seat.
  */
 export function distinctSeatNames(
   seats: readonly number[],
@@ -19,9 +19,13 @@ export function distinctSeatNames(
   withSeat: (name: string, seat: number) => string,
 ): string[] {
   const names = [...table.values()];
+  const qualify = new Set(names.filter((name, index) => names.indexOf(name) !== index));
+  for (const name of qualify) {
+    for (const [seat, raw] of table) if (raw === name) qualify.add(withSeat(raw, seat));
+  }
   return seats.map((seat) => {
     const name = table.get(seat) ?? "";
-    return names.indexOf(name) === names.lastIndexOf(name) ? name : withSeat(name, seat);
+    return qualify.has(name) ? withSeat(name, seat) : name;
   });
 }
 
