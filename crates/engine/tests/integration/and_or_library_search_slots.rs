@@ -5,8 +5,9 @@
 //! CR 701.23b: a card with a stated quality may be left in a hidden zone.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::{play_trace_view, AnswerOptionality, EntryKind};
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{LoopDetectionMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -207,7 +208,18 @@ fn and_lists_find_one_of_each_across_zones() {
             .add_spell_to_hand_from_oracle(P0, name, false, text)
             .id();
         let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
         let _ = runner.cast(spell).commit();
         find_together(&mut runner, &found, Zone::Hand);
+        // The Forest in the graveyard could have been left too.
+        let find = GameAction::SelectCards { cards: found };
+        let trace = play_trace_view(runner.state()).expect("the search was recorded");
+        assert!(
+            trace.entries.iter().any(|entry| matches!(
+                &entry.kind,
+                EntryKind::Answer { action, optional: AnswerOptionality::Optional, .. } if *action == find
+            )),
+            "{name}"
+        );
     }
 }
