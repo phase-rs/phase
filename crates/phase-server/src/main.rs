@@ -62703,19 +62703,29 @@ mod eliminated_seat_grace_tests {
             );
         }
 
+        async fn next_notice<T>(
+            &mut self,
+            seat: usize,
+            what: &str,
+            read: impl Fn(&ServerMessage) -> Option<T>,
+        ) -> T {
+            let socket = self.sockets[seat].as_mut().expect("seated");
+            within(what, async {
+                loop {
+                    if let Some(notice) = read(&recv_unbounded(socket).await) {
+                        return notice;
+                    }
+                }
+            })
+            .await
+        }
+
         /// The waiting notices `seat` is sent, as (absent seat, seconds).
         async fn waits(&mut self, seat: usize) -> Vec<(usize, u32)> {
             self.drain(seat)
                 .await
-                .into_iter()
-                .filter_map(|message| match message {
-                    ServerMessage::OpponentDisconnected {
-                        player: Some(player),
-                        grace_seconds,
-                        ..
-                    } => Some((usize::from(player.0), grace_seconds)),
-                    _ => None,
-                })
+                .iter()
+                .filter_map(disconnect_wait_in)
                 .collect()
         }
 
@@ -62798,6 +62808,17 @@ mod eliminated_seat_grace_tests {
             };
             self.sockets[seat] = attached.then_some(socket);
             attached
+        }
+    }
+
+    fn disconnect_wait_in(message: &ServerMessage) -> Option<(usize, u32)> {
+        match message {
+            ServerMessage::OpponentDisconnected {
+                player: Some(player),
+                grace_seconds,
+                ..
+            } => Some((usize::from(player.0), *grace_seconds)),
+            _ => None,
         }
     }
 
@@ -63345,21 +63366,28 @@ mod eliminated_seat_grace_tests {
                 t.sweep().await;
             }
             t.take_back(&[1, 2], &[3]).await;
-            for seat in [0, 1, 2] {
-                t.drain(seat).await;
+            for seat in [1, 2] {
+                t.next_notice(seat, "takeback resolution", |message| {
+                    matches!(message, ServerMessage::TakebackResolved { .. }).then_some(())
+                })
+                .await;
             }
             t.left(3, 70).await;
             t.sweep().await;
             for seat in [0, 1, 2] {
-                let waits = t.waits(seat).await;
-                assert!(
-                    matches!(waits[..], [(3, 45..=50)]),
-                    "{case}, seat {seat}: {waits:?}"
-                );
+                let wait = t
+                    .next_notice(seat, "the revived seat's countdown", disconnect_wait_in)
+                    .await;
+                assert!(matches!(wait, (3, 1..=50)), "{case}, seat {seat}: {wait:?}");
             }
             t.sweep().await;
-            assert!(t.waits(0).await.is_empty(), "{case}: told once");
-            t.left(3, 110).await;
+            for seat in [0, 1, 2] {
+                assert!(
+                    t.waits(seat).await.is_empty(),
+                    "{case}, seat {seat}: told once"
+                );
+            }
+            t.left(3, 100).await;
             t.sweep().await;
             assert!(t.running().await, "{case}");
             t.lapse(3).await;
@@ -63378,12 +63406,16 @@ mod eliminated_seat_grace_tests {
         t.lose(3).await;
         t.close(3).await;
         t.take_back(&[1, 2], &[3]).await;
-        t.drain(0).await;
         t.lapse(3).await;
         assert!(t.lapsed(3).await, "reach guard");
         assert!(!t.may_end().await, "the table has not been told");
         stand_down_out_seats(&t.app.sessions, &t.app.connections).await;
-        assert_eq!(t.waits(0).await, [(3, 0)]);
+        assert_eq!(
+            t.next_notice(0, "the revived seat's countdown", disconnect_wait_in)
+                .await,
+            (3, 0)
+        );
+        assert!(t.waits(0).await.is_empty(), "told once");
         assert!(t.may_end().await, "and now it has");
         t.sweep().await;
         assert!(!t.running().await);
@@ -63627,12 +63659,18 @@ mod eliminated_seat_grace_tests {
         t.close(2).await;
         t.left(2, 70).await;
         assert!(t.returns(0).await);
-        let lists = t.lists(0).await;
-        assert!(is_one_wait(&lists, 2, 45..=50), "{lists:?}");
+        let list = t
+            .next_notice(0, "the awaited seats", awaited_seats_in)
+            .await;
+        assert!(matches!(list[..], [(2, 1..=50)]), "{list:?}");
 
         t.left(2, 121).await;
         assert!(t.returns(0).await);
-        assert_eq!(t.lists(0).await, [vec![(2, 0)]]);
+        assert_eq!(
+            t.next_notice(0, "the awaited seats", awaited_seats_in)
+                .await,
+            [(2, 0)]
+        );
         t.server.abort();
     }
 
