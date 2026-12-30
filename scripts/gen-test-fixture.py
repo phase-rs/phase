@@ -109,6 +109,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "sakashima of a thousand faces",
     "sanctum lurker",
     "savage offensive",
+    "scour for scrap",
     "sigil blessing",
     "sojourner's companion",
     "sphinx of foresight",
