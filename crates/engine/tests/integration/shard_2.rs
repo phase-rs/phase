@@ -327,6 +327,7 @@ mod census_release_energy_damage;
 mod census_release_hand_exile;
 mod census_release_hand_token_cards;
 mod census_release_implicit_you_gain_draw;
+mod census_release_massacre_girl;
 mod census_release_next_cast;
 mod census_release_next_turn_prohibition;
 mod census_release_opponent_fanout;
