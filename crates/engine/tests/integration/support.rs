@@ -968,6 +968,10 @@ pub fn assert_exile_payment(state: &GameState) {
 /// The ability Master Chef grants: "Other creatures you control enter with an additional +1/+1
 /// counter on them." A granted ability is a static, applied as the entry is delivered; a printed
 /// line (Deanna Troi, Psychic Counsel) is a replacement effect that joins the CR 616.1 choice.
+///
+/// Put directly on a synthetic card, it stands in for a commander beside Master Chef where a test
+/// needs an entry counter that asks no ordering question. That is not coverage of Master Chef
+/// itself: `issue_10431_resumed_batch_terminal_completion.rs` plays the real card.
 pub fn granted_entry_counter_static() -> StaticDefinition {
     StaticDefinition::new(StaticMode::EntersWithAdditionalCounters {
         counter_type: CounterType::Plus1Plus1,

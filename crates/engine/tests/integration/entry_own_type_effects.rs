@@ -220,6 +220,33 @@ fn riot_belongs_to_the_player_the_creature_enters_under() {
     }
 }
 
+/// CR 616.1b: Xantcha, cast by P0, enters under P1, so only P1's effects reach it.
+#[test]
+fn xantcha_counts_for_the_player_it_enters_under() {
+    for source in ["Deanna Troi, Psychic Counsel", "Rhythm of the Wild"] {
+        for (controller, expected) in [(P0, 0), (P1, 1)] {
+            let mut s = table();
+            card(&mut s, controller, source, Zone::Battlefield);
+            let xantcha = card(&mut s, P0, "Xantcha, Sleeper Agent", Zone::Hand);
+            let mut r = build(s);
+            r.cast(xantcha).resolve();
+            if source == "Rhythm of the Wild" && controller == P1 {
+                assert!(
+                    matches!(
+                        r.state().waiting_for,
+                        WaitingFor::ReplacementChoice { player: P1, .. }
+                    ),
+                    "P1 chooses for riot: {:?}",
+                    r.state().waiting_for
+                );
+            }
+            let got = counters(&mut r, xantcha);
+            assert_eq!(got, expected, "{source} of {controller:?}");
+            assert_eq!(r.state().objects[&xantcha].controller, P1);
+        }
+    }
+}
+
 /// Displaced Dinosaurs: P0 returns P1's Ornithopter, so it is "a historic permanent you control"
 /// for P0 as it enters (CR 110.2a).
 #[test]

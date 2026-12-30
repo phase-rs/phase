@@ -15499,7 +15499,16 @@ pub(crate) fn deserialize_boxed_filter_prop_compat<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    filter_prop_from_value(serde_json::Value::deserialize(deserializer)?).map(Box::new)
+    let prop = filter_prop_from_value(serde_json::Value::deserialize(deserializer)?)?;
+    Ok(Box::new(match prop {
+        // CR 305.9: up to v0.153.0 "wasn't cast" (Containment Priest, Hallowed Moonlight,
+        // Mistcaller) was `Not(WasPlayed)`, and no other filter negated `WasPlayed`.
+        FilterProp::WasPlayed => FilterProp::WasCast {
+            zone: None,
+            owner: None,
+        },
+        prop => prop,
+    }))
 }
 
 pub(crate) fn deserialize_optional_filter_prop_compat<'de, D>(

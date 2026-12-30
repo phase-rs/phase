@@ -8,15 +8,16 @@
 //! `zone_pipeline.rs` ("resumed batch delivery records its exact terminal
 //! completion"). The fix records the classification before either terminal.
 //!
-//! Fixture provenance. Every card with rules text but one is a real printed card
+//! Fixture provenance. Every card with rules text is a real printed card
 //! with its verbatim Oracle text, parsed through `*_from_oracle`: Proteus Staff (the
 //! activated reveal-until `BatchDelivery` producer), Archelos, Lagoon Mystic and
 //! Imposing Sovereign (the CR 616.1 entry tap-state ordering prompt), Hardened
-//! Scales and Branching Evolution (the CR 616.1 counter ordering prompt). The
-//! exception is the synthetic Test Kitchen, with the static ability Master Chef
-//! grants: a printed "enter with an additional +1/+1 counter" line would join the
-//! first prompt as a third choice. The victim and the revealed entrant are
-//! textless filler creatures, which carry no Oracle text to paraphrase.
+//! Scales and Branching Evolution (the CR 616.1 counter ordering prompt), and
+//! Master Chef, whose granted ability gives the entrant its counter. A printed
+//! "enter with an additional +1/+1 counter" line (Deanna Troi, Psychic Counsel)
+//! would join the first prompt as a third choice. The victim, the revealed entrant
+//! and P0's commander are textless filler creatures, which carry no Oracle text to
+//! paraphrase.
 //!
 //! The ordering prompt that parks the batch (pause 1) needs no controller choice:
 //! Imposing Sovereign's "enter tapped" and Archelos's "enter untapped" are both
@@ -76,15 +77,19 @@ const HARDENED_SCALES: &str =
 const BRANCHING_EVOLUTION: &str = "If one or more +1/+1 counters would be put on a creature you \
      control, twice that many +1/+1 counters are put on that creature instead.";
 
-/// P0 controls Archelos and Test Kitchen, which has the ability Master Chef grants (plus
-/// Hardened Scales, and Branching Evolution when `branching_evolution`); P1 controls Imposing
-/// Sovereign, which taps creatures P0 puts onto the battlefield.
+const MASTER_CHEF: &str = "Commander creatures you own have \"This creature enters with an \
+     additional +1/+1 counter on it\" and \"Other creatures you control enter with an additional \
+     +1/+1 counter on them.\"";
+
+/// P0 controls Archelos, a commander and Master Chef (plus Hardened Scales, and Branching
+/// Evolution when `branching_evolution`); P1 controls Imposing Sovereign, which taps creatures P0
+/// puts onto the battlefield.
 fn add_board(scenario: &mut GameScenario, branching_evolution: bool) {
     scenario.add_creature_from_oracle(P0, "Archelos, Lagoon Mystic", 2, 4, ARCHELOS_LAGOON_MYSTIC);
     scenario
-        .add_creature(P0, "Test Kitchen", 0, 4)
-        .as_enchantment()
-        .with_static_definition(crate::support::granted_entry_counter_static());
+        .add_creature(P0, "Textless Filler Commander", 2, 2)
+        .commander();
+    scenario.add_enchantment_from_oracle(P0, "Master Chef", MASTER_CHEF);
     scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
     if branching_evolution {
         scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);

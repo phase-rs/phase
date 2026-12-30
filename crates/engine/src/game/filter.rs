@@ -41,8 +41,8 @@ use crate::types::events::EventObjectSnapshot;
 use crate::types::game_state::{
     battlefield_departure_source_context_from_record, AttackDeclarationRecord,
     BattlefieldDepartureSourceContext, CounterAddedRecord, DamageEventKey, DamageRecord, FaceState,
-    GameState, LKISnapshot, SpellCastRecord, StackEntryKind, TriggerSourceContext,
-    ZoneChangeRecord,
+    GameState, LKISnapshot, LiminalEntryKind, SpellCastRecord, StackEntryKind,
+    TriggerSourceContext, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TriggeringObjectRef};
 use crate::types::keywords::Keyword;
@@ -6442,7 +6442,8 @@ fn entering_object_projection(
 ///   (`EntryProjection::proposed`) of such a spell still reads the override.
 ///   KNOWN LIMITATION (CR 616.1b + CR 616.1f): when the spell's own replacement has rewritten
 ///   the override (Xantcha, Sleeper Agent), this still reads the live controller, not the
-///   player the permanent enters under.
+///   player the permanent enters under. Another source's entry replacement doesn't get this
+///   read: `EntryScan::entry_controller_is_unsettled` projects the entrant for it.
 fn stored_entrant_under_entry_controller(
     state: &GameState,
     object_id: ObjectId,
@@ -6695,8 +6696,7 @@ impl BattlefieldEntrantProjection {
     ///
     /// Known gaps: an effect-carried entry gate does not install a with-entry
     /// effect (no printed return carries both a gate and a `WithEntry` rider); and a
-    /// liminal (transformed or melded) entrant with a rider keeps its liminal read
-    /// (none printed).
+    /// melded entrant with a rider keeps its liminal read (none printed).
     pub(crate) fn new(
         state: &GameState,
         entrant: ObjectId,
@@ -6735,7 +6735,7 @@ impl BattlefieldEntrantProjection {
     /// face up when it enters transformed (CR 712.11a), the carried effect installed on it, and the
     /// full layer pass run (CR 613.1, 613.3, 613.6, 613.7), which a detached applier cannot reproduce.
     /// `None` when the event carries no such effect, is not a battlefield entry, or its entrant can't
-    /// be placed (a liminal entrant keeps its liminal read; a refused placement keeps today's read).
+    /// be placed (a melded entrant keeps its liminal read; a refused placement keeps today's read).
     /// CR 614.4: the entrant is placed on the board before the event, so a member of the same
     /// event delivered earlier is moved back on a copy first ([`Self::pre_event_board`]);
     /// `None` also when such a member has no entry record (not expected).
@@ -6773,7 +6773,16 @@ impl BattlefieldEntrantProjection {
         BATTLEFIELD_ENTRY_PROJECTION_BUILDS.with(|builds| builds.set(builds.get() + 1));
         // CR 614.12 + CR 614.4: the continuous effects that "already exist" are those of the
         // board before the event; a member of this event delivered earlier is not on it.
-        let pre_event = Self::pre_event_board(state, co_entrants.as_deref())?;
+        let mut pre_event = Self::pre_event_board(state, co_entrants.as_deref())?;
+        // CR 712.11a: the back face staged for a transformed entry stands in for a card that is
+        // still in its old zone. Place that card, which `place` turns over.
+        if pre_event
+            .liminal_entries
+            .get(object_id)
+            .is_some_and(|entry| matches!(entry.kind, LiminalEntryKind::TransformedEntry))
+        {
+            pre_event.to_mut().liminal_entries.remove(object_id);
+        }
         let (mut scratch, origin, _) =
             Self::place(Cow::Borrowed(pre_event.as_ref()), *object_id, &staging)?;
         // CR 608.3a + CR 614.12: the resolving spell becomes this permanent, so Containment
@@ -7764,6 +7773,26 @@ impl<'a> EntryScan<'a> {
         ) && target_filter_characteristic_reads(filter).intersects(CharacteristicKinds::MANA_COST)
     }
 
+    /// CR 110.2b + CR 616.1b: whether the entering spell's controller and the player it enters
+    /// under by the event differ. Either a replacement already moved the entry to another player
+    /// (Xantcha, Sleeper Agent) or another player gained control of the spell, and only the placed
+    /// permanent answers who controls it.
+    fn entry_controller_is_unsettled(&self) -> bool {
+        matches!(
+            self.event,
+            ProposedEvent::ZoneChange {
+                object_id,
+                from: Zone::Stack,
+                controller_override: Some(player),
+                ..
+            } if self
+                .state
+                .objects
+                .get(object_id)
+                .is_some_and(|spell| spell.controller != *player)
+        )
+    }
+
     /// CR 614.12: whether a continuous effect could change `filter`'s answer for the scanned
     /// zone change's entrant once it is on the battlefield: it writes a part of the type line
     /// (CR 613.1d) or the color (CR 613.1e) that the filter reads. The effect already exists
@@ -7802,7 +7831,67 @@ impl<'a> EntryScan<'a> {
                 .filter(|effect| match &effect.affected_filter {
                     TargetFilter::SelfRef => Some(effect.source_id) == entrant,
                     TargetFilter::SpecificObject { id } => Some(*id) == entrant,
-                    _ => true,
+                    TargetFilter::None
+                    | TargetFilter::Any
+                    | TargetFilter::Player
+                    | TargetFilter::Controller
+                    | TargetFilter::SourceController
+                    | TargetFilter::ControllerAndControlledPermanents { .. }
+                    | TargetFilter::Opponent
+                    | TargetFilter::GrantingObject { .. }
+                    | TargetFilter::SourceOrPaired
+                    | TargetFilter::Typed(..)
+                    | TargetFilter::Not { .. }
+                    | TargetFilter::Or { .. }
+                    | TargetFilter::And { .. }
+                    | TargetFilter::StackAbility { .. }
+                    | TargetFilter::StackSpell
+                    | TargetFilter::CastingSpell
+                    | TargetFilter::SpecificPlayer { .. }
+                    | TargetFilter::PlayerWhoChoseLabel { .. }
+                    | TargetFilter::PlayerMatching { .. }
+                    | TargetFilter::Neighbor { .. }
+                    | TargetFilter::ScopedPlayer
+                    | TargetFilter::AttachedTo
+                    | TargetFilter::LastCreated
+                    | TargetFilter::LastRevealed
+                    | TargetFilter::LastZoneChanged
+                    | TargetFilter::CostPaidObject
+                    | TargetFilter::AmassedArmy
+                    | TargetFilter::ChosenCard
+                    | TargetFilter::ChoiceResult
+                    | TargetFilter::TrackedSet { .. }
+                    | TargetFilter::TrackedSetFiltered { .. }
+                    | TargetFilter::ChoiceAssignment { .. }
+                    | TargetFilter::ExiledBySource
+                    | TargetFilter::ExiledCardByIndex { .. }
+                    | TargetFilter::TriggeringSpellController
+                    | TargetFilter::TriggeringSpellOwner
+                    | TargetFilter::TriggeringPlayer
+                    | TargetFilter::TriggeringSource
+                    | TargetFilter::AttackedPlayerOrPlaneswalker
+                    | TargetFilter::EventTarget
+                    | TargetFilter::TriggeringSourceController
+                    | TargetFilter::EventTargetController
+                    | TargetFilter::ParentTarget
+                    | TargetFilter::ParentTargetSlot { .. }
+                    | TargetFilter::DeclaredPlayer { .. }
+                    | TargetFilter::ParentTargetController
+                    | TargetFilter::ParentTargetOwner
+                    | TargetFilter::AffectedObjectOwner
+                    | TargetFilter::SourceChosenPlayer
+                    | TargetFilter::OriginalController
+                    | TargetFilter::OriginalSource
+                    | TargetFilter::PostReplacementSourceController
+                    | TargetFilter::PostReplacementDamageSource
+                    | TargetFilter::PostReplacementDamageTarget
+                    | TargetFilter::PostReplacementDamageTargetOwner
+                    | TargetFilter::DefendingPlayer { .. }
+                    | TargetFilter::HasChosenName
+                    | TargetFilter::ChosenDamageSource { .. }
+                    | TargetFilter::Named { .. }
+                    | TargetFilter::Owner
+                    | TargetFilter::AllPlayers => true,
                 })
                 .map(|effect| &effect.modification),
         )
@@ -7847,7 +7936,8 @@ impl<'a> EntryScan<'a> {
         let Some(object) = self.state.entering_or_live_object(*object_id) else {
             return CharacteristicKinds::EMPTY;
         };
-        match (*enter_transformed, &object.back_face) {
+        // CR 712.11a: a staged transformed entrant already has its back face up.
+        match (*enter_transformed && !object.transformed, &object.back_face) {
             (true, Some(back)) => of_definitions(back.static_definitions.iter_unchecked()),
             _ => of_definitions(object.base_static_definitions.iter()),
         }
@@ -7874,10 +7964,12 @@ fn characteristic_writes<'m>(
 /// is projected on the board without the tokens entering in the same event, and a `CreateToken`
 /// batch view or an outside-the-game card on the board as it is. A zone change is projected on
 /// the board before its event when it carries an effect, when it is a spell whose paid X counts in
-/// a mana value the filter reads, when it is a land play and the filter asks whether the permanent
-/// was played, or when an existing effect or the entrant's own abilities could change the answer
+/// a mana value the filter reads, when it is a spell that enters under another player than its
+/// controller, when it is a land play and the filter asks whether the permanent was played, or when an existing effect or the entrant's own abilities could change the answer
 /// (`EntryScan::effect_can_change_entry_match`);
-/// a transformed or melded entrant can't be placed and keeps its liminal read. Every other
+/// a melded entrant can't be placed and keeps its liminal read. Known gap: Displaced Dinosaurs'
+/// "it becomes a 7/7 Dinosaur creature" is applied after the entry, so Deanna Troi, checked after
+/// it (CR 616.1f), still reads an entering Sol Ring as a noncreature. Every other
 /// entry, a reference to the replacement's own source, and every entry replacement of the
 /// entrant's own (whose retention is checked through the same projection) read
 /// [`matches_target_filter_on_battlefield_entry`] unchanged.
@@ -7905,6 +7997,7 @@ pub(crate) fn matches_target_filter_on_projected_battlefield_entry(
             // CR 611.2e: the projection includes an effect the entry carries.
             (with_entry_effect.is_some() && !filter_verdict_is_identity_only(filter))
                 || scan.entry_drops_paid_x(filter)
+                || scan.entry_controller_is_unsettled()
                 // CR 305.1: the projection also includes the land play that Uphill Battle's
                 // "played by" reads.
                 || (played_from.is_some()

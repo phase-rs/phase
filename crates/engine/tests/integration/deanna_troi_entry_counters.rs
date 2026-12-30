@@ -96,6 +96,30 @@ fn an_artifact_that_enters_as_a_creature_gets_the_counter() {
     }
 }
 
+/// CR 712.11a: Opalescence makes The Great Synthesis, Jin-Gitaxias's back face, a creature as it
+/// enters transformed.
+#[test]
+fn an_enchantment_that_enters_transformed_as_a_creature_gets_the_counter() {
+    let got = [false, true].map(|opalescence| {
+        let mut s = table();
+        card(&mut s, DEANNA, Zone::Battlefield);
+        if opalescence {
+            card(&mut s, "Opalescence", Zone::Battlefield);
+        }
+        let jin = card(&mut s, "Jin-Gitaxias", Zone::Battlefield);
+        for zone in [Zone::Hand, Zone::Library] {
+            for _ in 0..7 {
+                card(&mut s, "Forest", zone);
+            }
+        }
+        let mut r = s.build();
+        r.activate(jin, 0).resolve();
+        assert_eq!(r.state().objects[&jin].name, "The Great Synthesis");
+        counters(&r, jin)
+    });
+    assert_eq!(got, [0, 1]);
+}
+
 /// CR 202.3e: Walking Ballista cast for X = 3 has mana value 6 as a spell and 0 as a permanent,
 /// so Velocipede adds one counter to its three. Serra Angel's five is above the bound.
 #[test]
@@ -113,7 +137,9 @@ fn velocipede_reads_the_mana_value_of_the_permanent() {
     assert_eq!(got, [4, 1, 3]);
 }
 
-/// "Each creature you control that has an Adventure": Bonecrusher Giant has one.
+/// "Each creature you control that has an Adventure": Bonecrusher Giant has one. Known gap, not
+/// covered here: a token copy of it should have one too (CR 716.2b), but the copy doesn't carry
+/// the Adventure.
 #[test]
 fn pathlighter_counts_only_a_creature_with_an_adventure() {
     let mut s = table();

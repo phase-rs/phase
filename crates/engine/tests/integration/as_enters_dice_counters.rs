@@ -3124,7 +3124,8 @@ fn add_counter_replacements(scenario: &mut GameScenario) {
     scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);
 }
 
-/// A permanent with the ability Master Chef grants, whose counter asks no ordering question.
+/// A synthetic permanent whose entry counter asks no ordering question
+/// (`granted_entry_counter_static`).
 fn add_test_kitchen(scenario: &mut GameScenario) {
     scenario
         .add_creature(P0, "Test Kitchen", 0, 4)
