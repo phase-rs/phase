@@ -5006,27 +5006,31 @@ fn auction_cap(
             AuctionResult::Worth(worth)
         }
     };
-    let raise = |amount| {
-        result(HighBid {
-            bidder: player,
-            amount,
-        })
+    let own_bid = |amount| HighBid {
+        bidder: player,
+        amount,
     };
+    let raise = |amount| result(own_bid(amount));
     let next_bid = high.map_or(1, |h| h.amount.saturating_add(1));
     let life = team_life_total(state, player);
     let affordable = |worth: u32| worth.min(life.saturating_sub(1).max(0) as u32);
     let declining = high.map_or_else(|| AuctionResult::Worth(worth(state)), result);
-    // Nobody can top this bid.
+    // Nobody can top this bid. It costs nothing when the life total can't change (CR 101.2).
     let highest = raise(u32::MAX);
+    let highest_is_free = || {
+        preview_winning_bid(state, own_bid(u32::MAX))
+            .is_some_and(|after| team_life_total(&after, player) >= life)
+    };
     let most = match (raise(next_bid), declining) {
         (winning, declining) if winning <= declining => return 0,
         // The game ends before the bidder's life total matters.
         _ if highest == AuctionResult::Win => return u32::MAX,
+        _ if highest > declining && highest_is_free() => return u32::MAX,
         (AuctionResult::Worth(won), AuctionResult::Worth(left)) => affordable(won - left),
-        // Somebody loses the game over this bid: any raise is worth it. Two players who can
-        // both do without the life would go on raising by one.
-        _ if i64::from(next_bid) >= i64::from(life) && highest > declining => return u32::MAX,
+        // Staying in the game is worth any life the bidder can do without.
+        (_, AuctionResult::Loss) if highest > declining => return u32::MAX,
         (AuctionResult::Worth(won), _) => affordable(won).max(next_bid),
+        // An opponent loses the game over this bid.
         _ => next_bid,
     };
     // A replacement can make the bidder lose more life than the bid (CR 614.6).
