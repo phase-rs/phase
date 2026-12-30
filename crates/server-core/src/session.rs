@@ -10121,8 +10121,9 @@ mod tests {
         );
     }
 
-    /// CR 904.2a: removing open seats moves the host's archenemy pick with the
-    /// seats, so "Start now" designates a seated player.
+    /// The one archenemy (CR 904.2a) is still the host's pick after open seats are
+    /// removed: the lobby moves the pick with the seats, so "Start now" designates
+    /// a seated player.
     #[test]
     fn archenemy_pick_follows_removed_seats_into_the_game() {
         // CR 904.3: the archenemy's default scheme deck takes twenty schemes.

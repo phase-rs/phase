@@ -678,8 +678,8 @@ fn deck_data_and_player_deck_list_serialize_the_same_fields() {
     assert_eq!(deck_data, player_deck_list);
 }
 
-/// CR 904.2a: the designated archenemy is a player, so a removal below them
-/// moves the designation with their seat.
+/// The one archenemy (CR 904.2a) is a player, and the lobby keeps the pick on that
+/// player: a removal below them moves the designation with their seat.
 #[test]
 fn remove_moves_the_designated_archenemy_with_its_seat() {
     let archenemy_after_removal = |archenemy: u8, removed: u8| {

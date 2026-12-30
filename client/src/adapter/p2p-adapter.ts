@@ -323,14 +323,23 @@ function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => Error)
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+function remapSeatMap<T>(source: Map<PlayerId, T>, remapping: Array<[number, number]>): Map<PlayerId, T> {
+  const remapped = new Map<PlayerId, T>();
+  for (const [pid, value] of source.entries()) {
+    const mapped = remapping.find(([oldPid]) => oldPid === pid)?.[1] ?? pid;
+    remapped.set(mapped, value);
+  }
+  return remapped;
+}
+
 /**
  * Local-only multiplexor for a native authoritative P2P host. There is one
  * loopback socket for every human P2P seat; the server authenticates each
  * action from that socket while PeerJS remains the guest-facing transport.
  */
 export class NativeP2PBridge {
-  private readonly clients = new Map<PlayerId, WebSocketAdapter>();
-  private readonly playerTokens = new Map<PlayerId, string>();
+  private clients = new Map<PlayerId, WebSocketAdapter>();
+  private playerTokens = new Map<PlayerId, string>();
   private readonly latestViews = new Map<PlayerId, NativeViewerUpdate>();
   private readonly terminalDeliveries = new Map<PlayerId, FullTerminalDelivery>();
   private readonly pendingViews = new Map<number, Map<PlayerId, NativeSeatReport>>();
@@ -513,6 +522,13 @@ export class NativeP2PBridge {
 
   async applySeatMutation(mutation: SeatMutation): Promise<void> {
     await this.clientFor(0).sendSeatMutation(mutation);
+  }
+
+  /** Follow a pregame renumbering. A moved client learns its new seat only from
+   * `GameStarted`, and `start` waits until every key here has reported. */
+  reseatGuests(remapping: Array<[number, number]>): void {
+    this.clients = remapSeatMap(this.clients, remapping);
+    this.playerTokens = remapSeatMap(this.playerTokens, remapping);
   }
 
   async submitAction(action: GameAction, playerId: PlayerId): Promise<SubmitResult> {
@@ -2683,15 +2699,6 @@ export class P2PHostAdapter implements EngineAdapter {
     return null;
   }
 
-  private remapSeatMap<T>(source: Map<PlayerId, T>, remapping: Array<[number, number]>): Map<PlayerId, T> {
-    const remapped = new Map<PlayerId, T>();
-    for (const [pid, value] of source.entries()) {
-      const mapped = remapping.find(([oldPid]) => oldPid === pid)?.[1] ?? pid;
-      remapped.set(mapped, value);
-    }
-    return remapped;
-  }
-
   private remapSeatSet(source: Set<PlayerId>, remapping: Array<[number, number]>): Set<PlayerId> {
     const remapped = new Set<PlayerId>();
     for (const pid of source.values()) {
@@ -2789,13 +2796,14 @@ export class P2PHostAdapter implements EngineAdapter {
 
       if (result.delta.renumbering) {
         const { remapping } = result.delta.renumbering;
-        this.guestSessions = this.remapSeatMap(this.guestSessions, remapping);
-        this.guestDecks = this.remapSeatMap(this.guestDecks, remapping);
-        this.aiDecks = this.remapSeatMap(this.aiDecks, remapping);
-        this.playerTokens = this.remapSeatMap(this.playerTokens, remapping);
-        this.guestNames = this.remapSeatMap(this.guestNames, remapping);
-        this.disconnectedSeats = this.remapSeatMap(this.disconnectedSeats, remapping);
+        this.guestSessions = remapSeatMap(this.guestSessions, remapping);
+        this.guestDecks = remapSeatMap(this.guestDecks, remapping);
+        this.aiDecks = remapSeatMap(this.aiDecks, remapping);
+        this.playerTokens = remapSeatMap(this.playerTokens, remapping);
+        this.guestNames = remapSeatMap(this.guestNames, remapping);
+        this.disconnectedSeats = remapSeatMap(this.disconnectedSeats, remapping);
         this.eliminatedSeats = this.remapSeatSet(this.eliminatedSeats, remapping);
+        this.nativeBridge?.reseatGuests(remapping);
       }
 
       this.pregameSeatState = result.state;

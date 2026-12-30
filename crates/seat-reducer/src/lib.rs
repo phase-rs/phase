@@ -129,10 +129,11 @@ fn apply_set_kind(
 /// through [`FormatConfig::horde_anchor`], so the anchor must be recomputed over
 /// the smaller roster rather than read from the room's current format.
 ///
-/// CR 904.2a: any other designated archenemy is one player, who keeps the role
-/// when a removal below them renumbers their seat. Removing the designated seat
-/// itself passes the role to the seat that takes its number, or to the last seat
-/// when none does.
+/// Any other room has one designated archenemy (CR 904.2a). Which seat holds the
+/// role after a removal is this lobby's own policy: the pick follows its player
+/// when a removal below renumbers their seat, and removing the picked seat itself
+/// passes the role to the seat that takes its number, or to the last seat when
+/// none does.
 fn format_after_removal(state: &SeatState, seat: usize) -> FormatConfig {
     let mut format = state.format.clone();
     if format.format != GameFormat::Horde {

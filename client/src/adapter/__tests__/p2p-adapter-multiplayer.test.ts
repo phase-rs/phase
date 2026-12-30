@@ -29,7 +29,7 @@ import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, pr
 import { retainTouchTracking, UN_TOUCH_ATTRIBUTE, UN_TOUCH_INCARNATION_ATTRIBUTE } from "../../game/unTouch";
 import { P2PGuestAdapter, P2PHostAdapter, playerSlotsFromSeatView, type P2PAdapterEvent } from "../p2p-adapter";
 import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type MatchConfig, type PersistedGameState, type WaitingFor, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
-import { PROTOCOL_VERSION, type WsAdapterEvent } from "../ws-adapter";
+import { PROTOCOL_VERSION, WebSocketAdapter, type WsAdapterEvent } from "../ws-adapter";
 import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "../generated/interaction";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
 import type { SeatKind, SeatState } from "../../multiplayer/seatTypes";
@@ -1083,6 +1083,7 @@ function makeResumedHost(sessionOverrides: Partial<PersistedP2PHostSession> = {}
 function makeNativeHost(
   playerCount = 2,
   persistence?: { gameId: string; roomCode: string },
+  formatConfig: FormatConfig = commanderConfig(),
 ) {
   const { peer, onGuestConnected, emitConnection } = createFakePeer();
   const adapter = new P2PHostAdapter(
@@ -1094,7 +1095,7 @@ function makeNativeHost(
     peer as unknown as Peer,
     onGuestConnected,
     playerCount,
-    commanderConfig(),
+    formatConfig,
     undefined,
     5_000,
     undefined,
@@ -8975,6 +8976,73 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       await pressStart(adapter);
       const [, format] = mockInitializeHostGame.mock.calls[0] as unknown as [unknown, FormatConfig];
       expect(format.archenemy_player).toBe(2);
+      adapter.dispose();
+    });
+
+    it("starts a desktop Archenemy game after removing an open seat moves the seated guests", async () => {
+      const { adapter, emitConnection } = makeNativeHost(4, undefined, {
+        ...commanderConfig(), format: "Archenemy", archenemy_player: 3,
+      });
+      nativeWebSocketMocks.waitForPlayerSlots.mockResolvedValue([]);
+      nativeWebSocketMocks.initializePregame.mockResolvedValueOnce(NATIVE_HOST_ATTACHMENT);
+      for (const playerId of [2, 3]) {
+        nativeWebSocketMocks.initializePregame.mockResolvedValueOnce({
+          ...NATIVE_GUEST_ATTACHMENT, playerId, playerToken: `native-guest-${playerId}`,
+        });
+      }
+      type Lobby = { seats: Array<{ type: string; data?: unknown }>; tokens: string[]; format: FormatConfig };
+      const reduceOnce = (edit: (state: Lobby) => void, remapping?: Array<[number, number]>) =>
+        mocks.applySeatMutation.mockImplementationOnce(async (stateJson: string) => {
+          const state = JSON.parse(stateJson) as Lobby;
+          edit(state);
+          return {
+            state,
+            delta: {
+              mutatedSeats: [], invalidatedTokens: [], removedAi: [], newAi: [],
+              renumbering: remapping ? { removedIndex: 1, remapping } : null, nowStarted: false,
+            },
+          } as unknown as Awaited<ReturnType<typeof mocks.applySeatMutation>>;
+        });
+      const ai: SeatKind = { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } };
+
+      await adapter.initialize();
+      reduceOnce((state) => { state.seats[1] = ai; });
+      await adapter.applySeatMutation({ type: "SetKind", data: { seatIndex: 1, kind: ai } });
+      const guests = [await joinGuest(emitConnection, EMPTY_DECK), await joinGuest(emitConnection, EMPTY_DECK)];
+      const open: SeatKind = { type: "WaitingHuman" };
+      reduceOnce((state) => { state.seats[1] = open; });
+      await adapter.applySeatMutation({ type: "SetKind", data: { seatIndex: 1, kind: open } });
+      reduceOnce((state) => {
+        state.seats.splice(1, 1);
+        state.tokens.splice(1, 1);
+        state.format.archenemy_player = 2;
+      }, [[2, 1], [3, 2]]);
+      await adapter.applySeatMutation({ type: "Remove", data: { seatIndex: 1 } });
+      expect(nativeWebSocketMocks.sendSeatMutation).toHaveBeenLastCalledWith({ type: "Remove", data: { seatIndex: 1 } });
+
+      const start = pressStart(adapter);
+      await vi.waitFor(() => expect(nativeWebSocketMocks.sendSeatMutation).toHaveBeenLastCalledWith({ type: "Start" }));
+      // `GameStarted` names each client's new seat before it reports the first view.
+      const board = { ...remoteState("started"), format_config: { ...commanderConfig(), archenemy_player: 2 } };
+      const snapshot: EngineSnapshot = {
+        state: board as GameState, legalResult: { actions: [], autoPassRecommended: false }, seq: 1,
+      };
+      const clients = vi.mocked(WebSocketAdapter).mock.results.slice(-3).map((result) => result.value as object);
+      const reports = nativeWebSocketMocks.onEvent.mock.calls.map(([listener]) => listener as (event: WsAdapterEvent) => void);
+      expect(reports).toHaveLength(3);
+      clients.forEach((client, seat) => {
+        Object.defineProperty(client, "playerId", { value: seat });
+        reports[seat]({ type: "stateChanged", snapshot, events: [], serverRevision: 1 });
+      });
+      await start;
+
+      for (const [index, guest] of guests.entries()) {
+        await vi.waitFor(async () => expect(await guest.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "game_setup",
+          assignedPlayerId: index + 1,
+          state: expect.objectContaining({ format_config: expect.objectContaining({ archenemy_player: 2 }) }),
+        })));
+      }
       adapter.dispose();
     });
 
