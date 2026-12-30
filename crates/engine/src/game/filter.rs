@@ -7647,43 +7647,146 @@ fn entry_filter_matches_staged(
     )
 }
 
-/// CR 614.12: whether a continuous effect that already exists could change `filter`'s answer
-/// for `entrant` once it is on the battlefield: it writes a part of the type line
-/// (CR 613.1d) or the color (CR 613.1e) that the filter reads, and it isn't fixed by id to
-/// another object. Other effects that can't reach the entrant (an Aura's "enchanted creature
-/// is") only cost a projection. Ability writes don't count, although a subtype filter reads
-/// Changeling: they apply in a later layer (CR 613.1f), and Bramblewood Paragon's own trample
-/// grant would otherwise project every entry beside it. So a granted Changeling (Everyone's
-/// an Impostor, a playtest card) doesn't open the gate.
-fn existing_effect_can_change_entry_match(
-    state: &GameState,
-    entrant: ObjectId,
-    filter: &TargetFilter,
-) -> bool {
-    const TYPE_OR_COLOR: CharacteristicKinds =
-        CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::COLOR);
-    fn writes_type_or_color(modification: &ContinuousModification) -> bool {
-        crate::game::layers::modification_characteristic_writes(modification)
-            .intersects(TYPE_OR_COLOR)
+/// One scan for the replacement effects applicable to `event`, with what the CR 614.12 reads
+/// of other sources share: the state and the event are fixed for the scan, so the projected
+/// entrant is the same for all of them and is built at most once. The next CR 616.1f pass is a
+/// new scan, because the effect just applied may have changed the entrant.
+pub(crate) struct EntryScan<'a> {
+    state: &'a GameState,
+    event: &'a ProposedEvent,
+    entry_board: Option<&'a GameState>,
+    projection: std::cell::OnceCell<Option<Box<BattlefieldEntrantProjection>>>,
+    existing_writes: std::cell::OnceCell<CharacteristicKinds>,
+}
+
+impl<'a> EntryScan<'a> {
+    /// `entry_board` is a token batch's pre-entry board, when the caller holds one.
+    pub(crate) fn new(
+        state: &'a GameState,
+        event: &'a ProposedEvent,
+        entry_board: Option<&'a GameState>,
+    ) -> Self {
+        Self {
+            state,
+            event,
+            entry_board,
+            projection: std::cell::OnceCell::new(),
+            existing_writes: std::cell::OnceCell::new(),
+        }
     }
-    let reads = target_filter_characteristic_reads(filter).intersection(TYPE_OR_COLOR);
-    if reads.is_empty() {
-        return false;
+
+    pub(crate) fn state(&self) -> &'a GameState {
+        self.state
     }
-    let (effects, _) = crate::game::layers::collect_shared_active_continuous_effects_matching(
-        state,
-        writes_type_or_color,
-    );
-    effects.iter().any(|effect| {
-        let bound_to_another = match &effect.affected_filter {
-            TargetFilter::SelfRef => effect.source_id != entrant,
-            TargetFilter::SpecificObject { id } => *id != entrant,
-            _ => false,
-        };
-        !bound_to_another
-            && crate::game::layers::modification_characteristic_writes(&effect.modification)
-                .intersects(reads)
-    })
+
+    pub(crate) fn event(&self) -> &'a ProposedEvent {
+        self.event
+    }
+
+    pub(crate) fn entry_board(&self) -> Option<&'a GameState> {
+        self.entry_board
+    }
+
+    /// CR 614.12: the scanned event's entrant as it would exist on the battlefield. `None` for
+    /// an event that puts nothing onto the battlefield, or an entrant that can't be placed.
+    fn projected_entrant(&self) -> Option<&BattlefieldEntrantProjection> {
+        self.projection
+            .get_or_init(|| self.project_entrant().map(Box::new))
+            .as_deref()
+    }
+
+    fn project_entrant(&self) -> Option<BattlefieldEntrantProjection> {
+        let state = self.state;
+        match self.event {
+            // CR 614.12 + CR 614.4: every token entering in the same event is absent from the board
+            // (Clone Legion ruling: the tokens enter at the same time), the resolution's earlier
+            // batches included — the same authority the entrant's own-replacement retention reads.
+            ProposedEvent::TokenEntry { entry_ref, .. }
+                if state.liminal_entries.contains_key(entry_ref) =>
+            {
+                let co_entrants =
+                    crate::game::effects::token_copy::entering_token_co_entrants(state, *entry_ref);
+                BattlefieldEntrantProjection::for_liminal_token(state, *entry_ref, &co_entrants)
+            }
+            ProposedEvent::CreateToken {
+                owner,
+                spec,
+                copy,
+                enter_tapped,
+                ..
+            } => {
+                // CR 707.2 + CR 614.12: a copy batch's entrant is its complete copy body — the
+                // copied statics and mana cost included — not the flattened characteristics of
+                // the replacement-matching spec.
+                let obj = match copy.as_deref() {
+                    Some(copy) => {
+                        build_battlefield_entry_copy_object(state, *owner, copy, *enter_tapped)
+                    }
+                    None => build_battlefield_entry_token_object(*owner, spec, *enter_tapped),
+                };
+                // CR 614.12 + CR 614.4: the resolution's earlier batches enter in the same event.
+                let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
+                    state,
+                    ObjectId(u64::MAX),
+                    &[],
+                );
+                BattlefieldEntrantProjection::token_on_pre_entry_board(
+                    pre_entry_board(state, &co_entrants),
+                    &obj,
+                )
+            }
+            ProposedEvent::OutsideGameCardEntry { .. } => {
+                BattlefieldEntrantProjection::for_outside_game_card(state, self.event)
+            }
+            _ => BattlefieldEntrantProjection::for_battlefield_entry(state, self.event),
+        }
+    }
+
+    /// CR 614.12: whether a continuous effect that already exists could change `filter`'s answer
+    /// for `entrant` once it is on the battlefield: it writes a part of the type line
+    /// (CR 613.1d) or the color (CR 613.1e) that the filter reads, and it isn't fixed by id to
+    /// another object. Other effects that can't reach the entrant (an Aura's "enchanted creature
+    /// is") only cost a projection. Ability writes don't count, although a subtype filter reads
+    /// Changeling: they apply in a later layer (CR 613.1f), and Bramblewood Paragon's own trample
+    /// grant would otherwise project every entry beside it. So a granted Changeling (Everyone's
+    /// an Impostor, a playtest card) doesn't open the gate.
+    fn existing_effect_can_change_entry_match(
+        &self,
+        entrant: ObjectId,
+        filter: &TargetFilter,
+    ) -> bool {
+        const TYPE_OR_COLOR: CharacteristicKinds =
+            CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::COLOR);
+        fn writes_type_or_color(modification: &ContinuousModification) -> bool {
+            crate::game::layers::modification_characteristic_writes(modification)
+                .intersects(TYPE_OR_COLOR)
+        }
+        let reads = target_filter_characteristic_reads(filter).intersection(TYPE_OR_COLOR);
+        if reads.is_empty() {
+            return false;
+        }
+        self.existing_writes
+            .get_or_init(|| {
+                let (effects, _) =
+                    crate::game::layers::collect_shared_active_continuous_effects_matching(
+                        self.state,
+                        writes_type_or_color,
+                    );
+                effects
+                    .iter()
+                    .filter(|effect| match &effect.affected_filter {
+                        TargetFilter::SelfRef => effect.source_id == entrant,
+                        TargetFilter::SpecificObject { id } => *id == entrant,
+                        _ => true,
+                    })
+                    .fold(CharacteristicKinds::EMPTY, |writes, effect| {
+                        writes.union(crate::game::layers::modification_characteristic_writes(
+                            &effect.modification,
+                        ))
+                    })
+            })
+            .intersects(reads)
+    }
 }
 
 /// CR 614.12: an entry replacement of ANOTHER source (Hallowed Moonlight, Containment
@@ -7691,79 +7794,44 @@ fn existing_effect_can_change_entry_match(
 /// continuous effects that already exist applied (Opalescence makes an Enchantment token a
 /// creature). The single authority for that reading: a liminal `TokenEntry`
 /// is projected on the board without the tokens entering in the same event, and a `CreateToken`
-/// batch view on the board as it is. A zone change is projected on the board before its event
-/// when an existing effect could change the answer (`existing_effect_can_change_entry_match`);
+/// batch view or an outside-the-game card on the board as it is. A zone change is projected on
+/// the board before its event when it carries an effect, or when an existing effect could change
+/// the answer (`EntryScan::existing_effect_can_change_entry_match`);
 /// a transformed or melded entrant can't be placed and keeps its liminal read. Every other
 /// entry, a reference to the replacement's own source, and every entry replacement of the
 /// entrant's own (whose retention is checked through the same projection) read
 /// [`matches_target_filter_on_battlefield_entry`] unchanged.
 pub(crate) fn matches_target_filter_on_projected_battlefield_entry(
-    state: &GameState,
-    event: &ProposedEvent,
+    scan: &EntryScan<'_>,
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
+    let (state, event) = (scan.state, scan.event);
     if matches!(filter, TargetFilter::SelfRef) {
         return matches_target_filter_on_battlefield_entry(state, event, filter, ctx);
     }
-    match event {
-        // CR 614.12 + CR 614.4: every token entering in the same event is absent from the board
-        // (Clone Legion ruling: the tokens enter at the same time), the resolution's earlier
-        // batches included — the same authority the entrant's own-replacement retention reads.
-        ProposedEvent::TokenEntry { entry_ref, .. }
-            if state.liminal_entries.contains_key(entry_ref) =>
-        {
-            let co_entrants =
-                crate::game::effects::token_copy::entering_token_co_entrants(state, *entry_ref);
-            if let Some(projection) =
-                BattlefieldEntrantProjection::for_liminal_token(state, *entry_ref, &co_entrants)
-            {
-                return projection.matches(filter, ctx);
-            }
-        }
-        ProposedEvent::CreateToken {
-            owner,
-            spec,
-            copy,
-            enter_tapped,
-            ..
-        } => {
-            // CR 707.2 + CR 614.12: a copy batch's entrant is its complete copy body — the
-            // copied statics and mana cost included — not the flattened characteristics of
-            // the replacement-matching spec.
-            let obj = match copy.as_deref() {
-                Some(copy) => {
-                    build_battlefield_entry_copy_object(state, *owner, copy, *enter_tapped)
-                }
-                None => build_battlefield_entry_token_object(*owner, spec, *enter_tapped),
-            };
-            // CR 614.12 + CR 614.4: the resolution's earlier batches enter in the same event.
-            let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
-                state,
-                ObjectId(u64::MAX),
-                &[],
-            );
-            if let Some(projection) = BattlefieldEntrantProjection::token_on_pre_entry_board(
-                pre_entry_board(state, &co_entrants),
-                &obj,
-            ) {
-                return projection.matches(filter, ctx);
-            }
-        }
+    let projected = match event {
+        ProposedEvent::TokenEntry { .. }
+        | ProposedEvent::CreateToken { .. }
+        | ProposedEvent::OutsideGameCardEntry { .. } => true,
         // CR 614.12: Xenograft naming Warrior makes an entering Runeclaw Bear a Warrior for
         // Bramblewood Paragon.
         ProposedEvent::ZoneChange {
             object_id,
             to: Zone::Battlefield,
+            with_entry_effect,
             ..
-        } if existing_effect_can_change_entry_match(state, *object_id, filter) => {
-            if let Some(projection) =
-                BattlefieldEntrantProjection::for_battlefield_entry(state, event)
-            {
-                return projection.matches(filter, ctx);
-            }
+        } => {
+            // CR 611.2e: the projection includes an effect the entry carries.
+            (with_entry_effect.is_some() && !filter_verdict_is_identity_only(filter))
+                || scan.existing_effect_can_change_entry_match(*object_id, filter)
         }
-        _ => {}
+        _ => false,
+    };
+    if projected {
+        if let Some(projection) = scan.projected_entrant() {
+            return projection.matches(filter, ctx);
+        }
     }
     matches_target_filter_on_battlefield_entry(state, event, filter, ctx)
 }

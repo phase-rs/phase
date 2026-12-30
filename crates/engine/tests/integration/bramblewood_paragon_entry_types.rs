@@ -193,6 +193,27 @@ fn xenograft_makes_a_bear_count_for_the_lord_of_the_chosen_type() {
     assert_eq!(got, expected);
 }
 
+/// Every Paragon reads the same entering creature, so one projected board serves each pass over
+/// the replacement effects however many Paragons there are.
+#[test]
+fn many_paragons_share_the_projected_entrant() {
+    let builds = [1u32, 4, 8].map(|lords| {
+        let mut s = table();
+        for _ in 0..lords {
+            card(&mut s, P0, "Bramblewood Paragon", Zone::Battlefield);
+        }
+        let xenograft = card(&mut s, P0, "Xenograft", Zone::Hand);
+        let bear = card(&mut s, P0, "Runeclaw Bear", Zone::Hand);
+        let mut r = build(s);
+        r.cast(xenograft).choose_option("Warrior").resolve();
+        reset_battlefield_entry_projection_builds();
+        assert_eq!(cast(&mut r, bear), lords);
+        battlefield_entry_projection_builds()
+    });
+    // One pass per applied Paragon. Projecting for every check instead gave [2, 14, 44].
+    assert_eq!(builds, [1, 4, 8]);
+}
+
 /// "Each other non-Human creature you control": here the added type stops the match.
 #[test]
 fn xenograft_naming_human_turns_off_grumgullys_counter() {
