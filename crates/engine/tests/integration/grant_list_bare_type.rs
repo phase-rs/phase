@@ -6,15 +6,16 @@ use engine::game::effects::attach::attach_to;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 
-const NIM_DEATHMANTLE: &str = "Equipped creature gets +2/+2, has intimidate, and is a black \
-Zombie.\nEquip {4}";
-const WEREWOLF_PACK_LEADER: &str = "{3}{G}: Until end of turn, this creature has base power and \
-toughness 5/3, gains trample, and is a Werewolf.";
+const NIM_DEATHMANTLE: &str = "Equipped creature gets +2/+2, has intimidate, and is a black Zombie. (A creature with intimidate can't be blocked except by artifact creatures and/or creatures that share a color with it.)\nWhenever a nontoken creature is put into your graveyard from the battlefield, you may pay {4}. If you do, return that card to the battlefield and attach this Equipment to it.\nEquip {4}";
+const WEREWOLF_PACK_LEADER: &str = "Pack tactics — Whenever this creature attacks, if you attacked with creatures with total power 6 or greater this combat, draw a card.\n{3}{G}: Until end of turn, this creature has base power and toughness 5/3, gains trample, and is a Werewolf.";
+const DE_EVOLVE: &str = "Enchant creature\nEnchanted creature gets -4/-0, can't block, and is a Salamander. (It loses all other creature types.)\nThreshold — At the beginning of each upkeep, if there are seven or more cards in your graveyard, exile enchanted creature.";
+const DEMONIC_EMBRACE: &str = "Enchant creature\nEnchanted creature gets +3/+1, has flying, and is a Demon in addition to its other types.\nYou may cast this card from your graveyard by paying 3 life and discarding a card in addition to paying its other costs.";
 
 /// CR 702.13b: the equipped creature is black, so a creature sharing only its
 /// printed color can't block it and a black one can.
@@ -97,4 +98,41 @@ fn werewolf_pack_leader_is_only_a_werewolf_until_end_of_turn() {
         runner.state().objects[&leader].card_types.subtypes,
         vec!["Human".to_string(), "Werewolf".to_string()]
     );
+}
+
+/// CR 205.1a / CR 205.1b: De-evolve replaces the creature types of the creature
+/// it enchants; Demonic Embrace, "in addition to its other types", adds one.
+#[test]
+fn auras_replace_or_add_creature_types_as_printed() {
+    for (name, text, power, subtypes) in [
+        ("De-evolve", DE_EVOLVE, -2, vec!["Salamander"]),
+        ("Demonic Embrace", DEMONIC_EMBRACE, 5, vec!["Bear", "Demon"]),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bear = scenario
+            .add_creature(P1, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id();
+        let aura = scenario
+            .add_enchantment_to_hand_from_oracle(P0, name, text)
+            .with_subtypes(vec!["Aura"])
+            .with_mana_cost(ManaCost::zero())
+            .from_oracle_text_with_keywords(&["Enchant"], text)
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types =
+            ["Bear", "Demon", "Salamander"].map(String::from).to_vec();
+
+        runner.cast(aura).target_object(bear).resolve();
+        assert_eq!(
+            runner.state().objects[&aura].attached_to,
+            Some(bear.into()),
+            "{name} enchants the creature"
+        );
+        let enchanted = &runner.state().objects[&bear];
+        assert_eq!(enchanted.power(Reader::Outside), Some(power), "{name}");
+        assert_eq!(enchanted.card_types.core_types, vec![CoreType::Creature]);
+        assert_eq!(enchanted.card_types.subtypes, subtypes, "{name}");
+    }
 }
