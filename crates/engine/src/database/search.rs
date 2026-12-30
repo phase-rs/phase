@@ -167,11 +167,13 @@ impl CardDatabase {
                 }
             }
             if let Some(format) = legal_format {
+                // CR 100.6: `Restricted` cards are playable at one copy, so
+                // default Legal search admits them; validation caps the count.
                 let legal = self
                     .legalities
                     .get(key)
                     .and_then(|m| m.get(&format))
-                    .is_some_and(|status| status.is_legal());
+                    .is_some_and(|status| status.is_search_legal());
                 if !legal {
                     continue;
                 }
@@ -780,6 +782,47 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(result_names(&res), vec!["Grizzly Bears", "Lightning Bolt"]);
+    }
+
+    #[test]
+    fn legal_format_includes_restricted() {
+        // CR 100.6: Restricted cards are playable at one copy, so default
+        // Legal search admits them; validation still caps the count.
+        let db = db_from(&[
+            (
+                "brainstorm",
+                card(
+                    "Brainstorm",
+                    "o-brain",
+                    &["Blue"],
+                    0,
+                    "Instant",
+                    &["Blue"],
+                    "Draw three cards.",
+                    json!({ "vintage": "restricted" }),
+                    &["LEA"],
+                ),
+            ),
+            (
+                "ancestral recall",
+                card(
+                    "Ancestral Recall",
+                    "o-anc",
+                    &["Blue"],
+                    0,
+                    "Instant",
+                    &["Blue"],
+                    "Draw three cards.",
+                    json!({ "vintage": "banned" }),
+                    &["LEA"],
+                ),
+            ),
+        ]);
+        let res = db.search(&CardSearchQuery {
+            legal_format: Some(LegalityFormat::Vintage),
+            ..Default::default()
+        });
+        assert_eq!(result_names(&res), vec!["Brainstorm"]);
     }
 
     #[test]

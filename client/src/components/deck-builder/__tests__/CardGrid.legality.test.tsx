@@ -91,6 +91,18 @@ describe("CardGrid legality lens", () => {
     }
   });
 
+  it("a Restricted card counts as legal (one-copy ceiling is enforced by validation)", () => {
+    render(
+      <CardGrid
+        cards={[card("Brainstorm", { vintage: "restricted" })]}
+        legalityFormat="Vintage"
+        onAddCard={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button")).not.toBeDisabled();
+    expect(screen.queryByText(/Not .* legal/i)).toBeNull();
+  });
+
   it("the deck browser's key for each format is the engine-published one", () => {
     for (const entry of FORMAT_REGISTRY) {
       expect(scryfallLegalityKey(entry.format)).toBe(entry.legality_key ?? undefined);

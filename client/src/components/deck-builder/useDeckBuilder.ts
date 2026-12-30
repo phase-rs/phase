@@ -298,14 +298,25 @@ export function useDeckBuilder({
       return;
     }
     let cancelled = false;
-    const timer = setTimeout(() => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const run = () => {
       evaluateDeckCompatibility(currentDeck, { selectedFormat: format }).then((result) => {
         if (!cancelled) setCompatibilityAnswer({ request: currentDeck, format, commandersKey, result });
       }).catch(() => {
-        // WASM may not be loaded yet; silently ignore
+        // A rejected evaluation (e.g. card data still loading) must not leave
+        // Legal search unrestricted: retry once so a transient failure still
+        // resolves the commander color restriction. CardSearch withholds
+        // results while pending.
+        if (!cancelled && retryTimer === null) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            if (!cancelled) run();
+          }, 1500);
+        }
       });
-    }, 300);
-    return () => { cancelled = true; clearTimeout(timer); };
+    };
+    const timer = setTimeout(run, 300);
+    return () => { cancelled = true; clearTimeout(timer); if (retryTimer) clearTimeout(retryTimer); };
   }, [currentDeck, format, commandersKey]);
 
   useEffect(() => {
@@ -1133,11 +1144,31 @@ export function useDeckBuilder({
   // and commanders match, so editing a card never flashes unfiltered off-color
   // results during evaluateDeckCompatibility's debounce. Still refreshes as
   // soon as the new answer resolves (e.g. for CR 903.4b pre-game color choices).
-  const searchCommanderColorIdentity =
+  //
+  // CR 903.4b: an empty identity with commanders set and an empty main deck is
+  // ambiguous (colorless commander vs an open pre-game choice such as The
+  // Prismatic Piper). Send unfiltered so Legal never hides cards the open
+  // choice can still supply; the engine validator stays authoritative, and the
+  // filter tightens once the deck fixes the choice.
+  const resolvedSearchIdentity =
     compatibilityAnswer?.format === format
     && compatibilityAnswer.commandersKey === commandersKey
       ? compatibilityAnswer.result.commander_color_identity ?? []
       : undefined;
+  const searchCommanderColorIdentity =
+    resolvedSearchIdentity !== undefined
+    && resolvedSearchIdentity.length === 0
+    && commanders.length > 0
+    && deck.main.length === 0
+      ? undefined
+      : resolvedSearchIdentity;
+  // Pending/failed compatibility with commanders set must not read as
+  // "unrestricted Legal": CardSearch surfaces this as checking and withholds
+  // results until the identity resolves.
+  const searchColorIdentityPending =
+    (formatMetadata(format)?.default_config.uses_commander ?? false)
+    && commanders.length > 0
+    && searchCommanderColorIdentity === undefined;
 
   const cardCounts = countDeckEntriesByName(deck.main);
   for (const commander of commanders) {
@@ -1200,6 +1231,7 @@ export function useDeckBuilder({
     commanderColorIdentity,
     commanderColorIdentityReady,
     searchCommanderColorIdentity,
+    searchColorIdentityPending,
     cardCounts,
     warnings,
     // Handlers

@@ -13,6 +13,7 @@ let capturedProps:
       onFormatChange: (format: GameFormat) => void;
       onSearchFiltersChange: (filters: CardSearchFilters) => void;
       onResetSearch: () => void;
+      onLegalize?: () => void;
     }
   | undefined;
 
@@ -35,6 +36,7 @@ vi.mock("../../components/deck-builder/DeckBuilder", () => ({
     onFormatChange: (format: GameFormat) => void;
     onSearchFiltersChange: (filters: CardSearchFilters) => void;
     onResetSearch: () => void;
+    onLegalize?: () => void;
   }) => {
     capturedProps = {
       format: props.format,
@@ -42,6 +44,7 @@ vi.mock("../../components/deck-builder/DeckBuilder", () => ({
       onFormatChange: props.onFormatChange,
       onSearchFiltersChange: props.onSearchFiltersChange,
       onResetSearch: props.onResetSearch,
+      onLegalize: props.onLegalize,
     };
     return <div>Deck Builder</div>;
   },
@@ -136,6 +139,29 @@ describe("DeckBuilderPage format routing", () => {
       capturedProps?.onResetSearch();
     });
     expect(capturedProps?.searchFilters.browseFormat).toBe("Commander");
+  });
+
+  it("Legal clears the pinned browse format so later deck-format changes are followed", () => {
+    renderDeckBuilderPage("/deck-builder?format=commander");
+
+    act(() => {
+      capturedProps?.onSearchFiltersChange({
+        ...capturedProps.searchFilters,
+        browseFormat: "all",
+      });
+    });
+    expect(capturedProps?.searchFilters.browseFormat).toBe("all");
+
+    act(() => {
+      capturedProps?.onLegalize?.();
+    });
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Commander");
+
+    act(() => {
+      capturedProps?.onFormatChange("Modern");
+    });
+    expect(capturedProps?.format).toBe("Modern");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Modern");
   });
 
   it("handles uppercase browseFormat=ALL, falls back invalid values to deckFormat, and keeps explicit pins", () => {

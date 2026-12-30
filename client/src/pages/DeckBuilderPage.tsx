@@ -130,6 +130,17 @@ export function DeckBuilderPage() {
     });
   }, [format, updateSearchParams]);
 
+  const handleLegalize = useCallback(() => {
+    // Legal follows the active deck: clear the pinned browseFormat param so
+    // later deck-format changes keep following instead of sticking to the old
+    // format. The explicit browse-format menu keeps pinning via
+    // handleSearchFiltersChange.
+    updateSearchParams({
+      searchFilters: { ...searchFilters, browseFormat: format },
+      clearBrowseFormat: true,
+    });
+  }, [format, searchFilters, updateSearchParams]);
+
   return (
     <div className="menu-scene deck-builder-shell flex flex-col overflow-hidden">
       <DeckBuilder
@@ -141,6 +152,7 @@ export function DeckBuilderPage() {
         searchFilters={searchFilters}
         onSearchFiltersChange={handleSearchFiltersChange}
         onResetSearch={handleResetSearch}
+        onLegalize={handleLegalize}
       />
       <HoverCardPreview
         card={hoveredCard}

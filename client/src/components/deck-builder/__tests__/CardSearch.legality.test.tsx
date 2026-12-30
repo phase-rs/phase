@@ -184,6 +184,47 @@ describe("CardSearch deck-legality defaults and toggle", () => {
     );
   });
 
+  it("Legal calls onLegalize to clear the pinned browse format instead of pinning it", async () => {
+    const onLegalize = vi.fn();
+    render(
+      <CardSearch
+        onResults={vi.fn()}
+        filters={{ text: "bolt", colors: [], type: "", sets: [], browseFormat: "all" }}
+        onFiltersChange={vi.fn()}
+        onReset={vi.fn()}
+        onLegalize={onLegalize}
+        deckFormat="Commander"
+        legalColorIdentity={["Green"]}
+      />,
+    );
+
+    await act(async () => {
+      screen.getByRole("button", { name: "Legal" }).click();
+    });
+
+    expect(onLegalize).toHaveBeenCalledTimes(1);
+  });
+
+  it("withholds Legal results while commander identity is pending instead of searching unrestricted", async () => {
+    const onResults = vi.fn();
+    render(
+      <CardSearch
+        onResults={onResults}
+        filters={{ text: "bolt", colors: [], type: "", sets: [], browseFormat: "Commander" }}
+        onFiltersChange={vi.fn()}
+        onReset={vi.fn()}
+        deckFormat="Commander"
+        legalColorIdentity={undefined}
+        legalColorIdentityPending
+      />,
+    );
+
+    await flushSearch();
+
+    expect(searchCardsMock).not.toHaveBeenCalled();
+    expect(onResults).toHaveBeenLastCalledWith([], 0);
+  });
+
   it("hides the Legal / All cards toggle when the deck format has neither a legality table nor commander identity", () => {
     render(
       <Harness

@@ -19,7 +19,9 @@ function isFormatLegal(card: ScryfallCard, format: BrowserLegalityFilter): boole
   if (format === "all") return true;
   const legalityKey = scryfallLegalityKey(format);
   if (!legalityKey) return true;
-  return card.legalities?.[legalityKey] === "legal";
+  // CR 100.6: Restricted cards are playable at one copy; validation caps count.
+  const status = card.legalities?.[legalityKey];
+  return status === "legal" || status === "restricted";
 }
 
 export function CardGrid({

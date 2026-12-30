@@ -36,6 +36,7 @@ interface DeckBuilderProps {
   searchFilters: CardSearchFilters;
   onSearchFiltersChange: (filters: CardSearchFilters) => void;
   onResetSearch: () => void;
+  onLegalize?: () => void;
 }
 
 export function DeckBuilder({
@@ -47,6 +48,7 @@ export function DeckBuilder({
   searchFilters,
   onSearchFiltersChange,
   onResetSearch,
+  onLegalize,
 }: DeckBuilderProps) {
   const {
     sleeve,
@@ -88,6 +90,7 @@ export function DeckBuilder({
     colorDistribution,
     commanderColorIdentity,
     searchCommanderColorIdentity,
+    searchColorIdentityPending,
     cardCounts,
     warnings,
     handleListContextMenu,
@@ -384,10 +387,32 @@ export function DeckBuilder({
           filters={searchFilters}
           onFiltersChange={onSearchFiltersChange}
           onReset={onResetSearch}
+          onLegalize={onLegalize}
           deckFormat={format}
           legalColorIdentity={legalColorIdentity}
+          legalColorIdentityPending={searchColorIdentityPending}
         />
       </div>
+    </div>
+  ) : null;
+
+  // Keep search ownership mounted while the filter panel is closed so results
+  // stay aligned with the current legal scope (commander identity + browse
+  // format). Only one CardSearch is mounted at a time: the visible panel when
+  // open, this hidden owner when closed.
+  const hiddenSearchOwner = !filtersOpen ? (
+    <div className="hidden" aria-hidden="true">
+      <CardSearch
+        onResults={handleSearchResults}
+        onSearchTrigger={handleSearchTrigger}
+        filters={searchFilters}
+        onFiltersChange={onSearchFiltersChange}
+        onReset={onResetSearch}
+        onLegalize={onLegalize}
+        deckFormat={format}
+        legalColorIdentity={legalColorIdentity}
+        legalColorIdentityPending={searchColorIdentityPending}
+      />
     </div>
   ) : null;
 
@@ -433,6 +458,7 @@ export function DeckBuilder({
           )}
         {/* Desktop inline filter rail (≥820px). */}
         {filtersOpen && !isNarrow && filterPanel}
+        {hiddenSearchOwner}
 
         {/* Main canvas: the deck (idle) or search results (searching). Tab panel
             for the phone tab bar; on md+ it's simply a visible column (the

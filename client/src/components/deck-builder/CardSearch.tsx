@@ -53,6 +53,8 @@ interface CardSearchProps {
   filters: CardSearchFilters;
   onFiltersChange: (filters: CardSearchFilters) => void;
   onReset: () => void;
+  /** Legal follows the active deck: clears the pinned browseFormat param. */
+  onLegalize?: () => void;
   /** Active deck format; used when toggling back from "All cards" to deck-legal. */
   deckFormat?: GameFormat;
   /**
@@ -61,6 +63,12 @@ interface CardSearchProps {
    * or compatibility check still pending).
    */
   legalColorIdentity?: ManaColor[];
+  /**
+   * True while commander color identity is pending/failed with commanders set.
+   * Legal search withholds results until it resolves instead of searching
+   * unrestricted.
+   */
+  legalColorIdentityPending?: boolean;
 }
 
 export function CardSearch({
@@ -69,8 +77,10 @@ export function CardSearch({
   filters,
   onFiltersChange,
   onReset,
+  onLegalize,
   deckFormat,
   legalColorIdentity,
+  legalColorIdentityPending,
 }: CardSearchProps) {
   const { t } = useTranslation("deck-builder");
   const browserFormats = useMemo<{ value: BrowserLegalityFilter; label: string }[]>(
@@ -224,9 +234,26 @@ export function CardSearch({
     };
   }, []);
 
+  const legalPending =
+    Boolean(legalColorIdentityPending)
+    && deckFormat !== undefined
+    && filters.browseFormat === deckFormat;
+
   useEffect(() => {
+    if (legalPending) {
+      // Commander identity pending/failed: withhold results instead of
+      // searching unrestricted. The compatibility retry resolves it; the
+      // loading indicator surfaces the checking state.
+      abortRef.current?.abort();
+      if (timerRef.current) clearTimeout(timerRef.current);
+      onResults([], 0);
+      setResultCount(null);
+      setError(null);
+      setLoading(true);
+      return;
+    }
     scheduleSearch(filters, stableColorIdentity);
-  }, [filters, stableColorIdentity, scheduleSearch]);
+  }, [filters, stableColorIdentity, scheduleSearch, legalPending, onResults]);
 
   const handleTextChange = (value: string) => {
     onFiltersChange({
@@ -375,7 +402,10 @@ export function CardSearch({
           <button
             type="button"
             aria-pressed={filters.browseFormat === deckFormat}
-            onClick={() => handleBrowseFormatChange(deckFormat)}
+            onClick={() => {
+              if (deckFormat && onLegalize) onLegalize();
+              else if (deckFormat) handleBrowseFormatChange(deckFormat);
+            }}
             className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
               filters.browseFormat === deckFormat
                 ? "bg-white/14 text-white"
