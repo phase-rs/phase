@@ -378,7 +378,7 @@ export function PopoverMenu({
           <div
             key={open ? "open" : "closing"}
             ref={menuRef}
-            data-popover-menu=""
+            data-popover-menu={ownsActivationKeys ? "owns-keys" : ""}
             data-state={open ? "open" : "closing"}
             // The fade-out shows a fresh copy of the menu: it takes no focus, no pointer and no accessibility tree entry (a
             // selected item's focus-on-mount would otherwise pull the keyboard back into a menu that is closing, and into nothing

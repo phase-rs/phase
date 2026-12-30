@@ -6030,20 +6030,12 @@ pub(super) fn handle_resolution_choice(
             } else {
                 LibraryPosition::Bottom
             };
-            // CR 702.34a / CR 702.127a / CR 702.133a / CR 702.180a: a spell on the
-            // stack can be exiled instead, whichever end its owner chose (Aether Gust,
-            // Subtlety, Endless Detour, Sudden Setback, Swat Away).
-            let destination = super::stack::destination_from_stack(state, object_id, Zone::Library);
             let request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
                 object_id,
-                destination,
+                Zone::Library,
                 object_id,
-            );
-            let request = if destination == Zone::Library {
-                request.at_library_position(position)
-            } else {
-                request
-            };
+            )
+            .at_library_position(position);
             crate::game::zone_pipeline::move_objects_simultaneously_then(
                 state,
                 vec![request],
