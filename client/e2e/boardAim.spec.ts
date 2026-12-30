@@ -79,7 +79,7 @@ class Table {
     });
     const page = await context.newPage();
     await page.addInitScript((motion) => {
-      const view = window as Window & BlockProbe;
+      const view = window as unknown as Window & BlockProbe;
       view.__blocks = [];
       // Observe what the engine accepted, not just what the client asked for.
       const readBlocks = (value: unknown, depth = 0) => {
@@ -162,7 +162,7 @@ class Table {
   confirm(count: number) { return this.page.getByRole("button", { name: `Confirm Blockers (${count})`, exact: true }); }
   async committedBlocks() {
     const declarations = await this.page.evaluate(() => {
-      const view = window as Window & BlockProbe;
+      const view = window as unknown as Window & BlockProbe;
       return view.__blocks;
     });
     return declarations.map((pairs) => pairs.sort(([blockerA, attackerA], [blockerB, attackerB]) => blockerA - blockerB || attackerA - attackerB));
