@@ -1998,6 +1998,7 @@ fn protection_prop_matches(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -2071,6 +2072,7 @@ fn protection_prop_matches(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown

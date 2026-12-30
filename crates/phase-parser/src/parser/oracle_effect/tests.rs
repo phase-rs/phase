@@ -4062,7 +4062,7 @@ fn delayed_trigger_no_infix_window_splits_on_comma() {
 /// Hunter's Insight's "this turn" window — rather than falling through to
 /// `Effect::Unimplemented`. Mirrors
 /// `hunters_insight_class_builds_whenever_event_delayed_trigger` for the
-/// "this combat" window + prepare effect. CR 603.7b/603.7c + CR 722.
+/// "this combat" window + prepare effect. CR 603.7b/603.7c + CR 723.
 #[test]
 fn stensian_class_builds_whenever_event_this_combat_delayed_trigger() {
     use crate::types::ability::{DamageKindFilter, TargetFilter};
@@ -4138,7 +4138,7 @@ fn stensian_class_builds_whenever_event_this_combat_delayed_trigger() {
     // ability's source (Stensian), distinct from "that creature" (the
     // targeted attacker), so it must lower to a self-reference — NOT
     // ParentTarget, which would (wrongly) bind the prepare to the targeted
-    // creature. CR 722.3a.
+    // creature. CR 723.3a.
     assert!(
         matches!(
             effect.effect.as_ref(),
@@ -4162,7 +4162,7 @@ fn stensian_class_builds_whenever_event_this_combat_delayed_trigger() {
     );
 }
 
-/// CR 115.10a + CR 722.3a/b: the scope of "<subject> becomes (un)prepared"
+/// CR 115.10a + CR 723.3a/b: the scope of "<subject> becomes (un)prepared"
 /// follows the subject's shape. An untargeted population ("each creature you
 /// control") is `All` and keeps its filter; a declared target is `Single`.
 /// Each `All` positive is paired with a `Single` negative of the same verb.
@@ -4212,7 +4212,7 @@ fn becomes_prepared_scope_follows_subject_shape() {
     }
 }
 
-/// CR 115.10a + CR 722.3a: the mass (`All`) reading of "<subject> becomes
+/// CR 115.10a + CR 723.3a: the mass (`All`) reading of "<subject> becomes
 /// (un)prepared" is fail-closed. Only an untargeted subject that names an
 /// enumerable population ("each creature you control") is `All`; a subject the
 /// parser could not classify (`Any`, a contentless `Typed`, a player filter)
@@ -10996,6 +10996,40 @@ fn hinder_counter_spell_zone_redirect_unsupported_is_none() {
             countered_spell_zone.is_none(),
             "Hinder's 'your choice of top or bottom' must not match the recognizer, got {countered_spell_zone:?}"
         );
+    let gap = ability
+        .sub_ability
+        .as_deref()
+        .expect("unsupported redirect is explicit");
+    assert!(
+        matches!(
+            gap.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "put_destination_instead_of"
+        ),
+        "expected an unsupported redirect, got {:?}",
+        gap.effect
+    );
+    assert!(gap.sub_ability.is_none());
+}
+
+#[test]
+fn desertion_uses_only_the_replacement_move_for_zone_inference() {
+    let ability = parse_effect_chain(
+        "Put that card onto the battlefield under your control instead of into its owner's graveyard.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(
+            ability.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                origin: None,
+                enters_under: Some(ControllerRef::You),
+                ..
+            }
+        ),
+        "expected the battlefield destination under the caster's control with no origin, got {:?}",
+        ability.effect
+    );
 }
 
 /// NEGATIVE: a plain "Counter target spell." has no redirect — the field
@@ -12310,10 +12344,9 @@ fn energy_vortex_per_counter_keeps_chosen_player_payer() {
 
 /// CR 608.2c + CR 118.12a + CR 608.2h: Cyclone puts the counter, then sacrifices
 /// unless {G} is paid per wind counter (read after the counter). The unless binds to
-/// the sacrifice, not the trigger root. The "If you pay, …" continuation has no
-/// connector arm, so it fails closed instead of dealing damage unconditionally.
+/// the sacrifice. Paying gates the damage to all creatures and players.
 #[test]
-fn cyclone_paid_continuation_fails_closed() {
+fn cyclone_payment_gates_damage_per_wind_counter() {
     let parsed = parse_card(CYCLONE_ORACLE, "Cyclone", &[], &["Enchantment"]);
     assert_eq!(parsed.triggers.len(), 1);
     let trigger = &parsed.triggers[0];
@@ -12365,19 +12398,23 @@ fn cyclone_paid_continuation_fails_closed() {
             payer: TargetFilter::OriginalController,
         })
     );
-    let Effect::Unimplemented { name, description } = &*defs[2].effect else {
-        panic!(
-            "the paid continuation must fail closed: {:?}",
-            defs[2].effect
-        );
-    };
-    assert_eq!(name, "unless_paid_continuation_dropped");
     assert_eq!(
-        description.as_deref(),
-        Some(
-            "If you pay, ~ deals damage equal to the number of wind counters on it to each \
-             creature and each player"
-        )
+        defs[2].condition,
+        Some(AbilityCondition::effect_performed())
+    );
+    assert_eq!(
+        *defs[2].effect,
+        Effect::DamageAll {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::Source,
+                    counter_type: Some(CounterType::Generic("wind".into())),
+                },
+            },
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            player_filter: Some(PlayerFilter::All),
+            damage_source: None,
+        }
     );
 }
 
@@ -16871,13 +16908,22 @@ fn leading_duration_conjunct_cut_leaves_other_shapes_alone() {
     };
     // Synthetic: Perch Protection's clause minus its "until your next turn, "
     // window. Perch Protection is the nearest printed card, and the only one that
-    // prints "phase out, and …". No earlier arm cuts this ", and <subject> …"
-    // conjunct, so only the leading-duration recognizer could, and it must not
-    // without a window.
-    assert_eq!(
-        texts("all permanents you control phase out, and your life total can't change"),
-        vec!["all permanents you control phase out, and your life total can't change"]
+    // prints "phase out, and …". The leading-duration guard does not cut it
+    // without a window; the second conjunct is a life-lock instruction in its own
+    // right (CR 608.2c + CR 119.7/119.8), so the bare-"and" life-lock rule cuts
+    // it into its own chunk with the `Comma` boundary the old guard would use.
+    let windowless = split_clause_sequence(
+        "all permanents you control phase out, and your life total can't change",
     );
+    let windowless_texts: Vec<&str> = windowless.iter().map(|chunk| chunk.text.as_str()).collect();
+    assert_eq!(
+        windowless_texts,
+        vec![
+            "all permanents you control phase out",
+            "your life total can't change",
+        ]
+    );
+    assert_eq!(windowless[0].boundary_after, Some(ClauseBoundary::Comma));
     assert_eq!(
         texts(
             "target creature gains flying until end of turn, or until any player rolls a 1, \
@@ -16897,6 +16943,25 @@ fn leading_duration_conjunct_cut_leaves_other_shapes_alone() {
         2,
         "the prefix clause keeps the outer split whole up to the bare \" and \" conjunct"
     );
+}
+
+/// CR 608.2c + CR 119.7 + CR 119.8: a windowless near-miss conjunct ("can't be
+/// changed") is neither a life-lock clause nor a leading-duration conjunct, so
+/// it stays one chunk; the genuine windowed positive still splits.
+#[test]
+fn windowless_non_life_lock_conjunct_is_not_cut_by_leading_duration_guard() {
+    let chunks = split_clause_sequence(
+        "all permanents you control phase out, and their life total can't be changed",
+    );
+    assert_eq!(chunks.len(), 1, "{chunks:#?}");
+    assert_eq!(
+        chunks[0].text,
+        "all permanents you control phase out, and their life total can't be changed"
+    );
+    let positive = split_clause_sequence(
+        "all permanents you control phase out, and until your next turn, your life total can't change",
+    );
+    assert_eq!(positive.len(), 2, "{positive:#?}");
 }
 
 /// CR 611.2a + CR 608.2c + CR 702.174k: Perch Protection keeps its gift-gated
@@ -19482,7 +19547,8 @@ fn ripples_of_potential_selects_from_proliferate_recipients() {
         Effect::PhaseOut {
             target: TargetFilter::TrackedSet {
                 id: TrackedSetId(0)
-            }
+            },
+            scope: EffectScope::Single,
         }
     );
     assert!(phase.sub_ability.is_none());
@@ -20540,14 +20606,14 @@ fn effect_its_controller_manifests_top_card() {
 }
 
 /// The all-player shuffle target normalizer owns the complete parser-marked
-/// hand-to-library wheel chain. It must neither retarget unrelated library
+/// zone-to-library wheel chain. It must neither retarget unrelated library
 /// moves nor overwrite a concrete/anaphoric player target.
 #[test]
-fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
-    fn move_to_library(origin: Zone, target: TargetFilter) -> Effect {
+fn all_player_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
+    fn move_to_library(origin: impl Into<Option<Zone>>, target: TargetFilter) -> Effect {
         Effect::ChangeZoneAll {
             actor: crate::types::ability::LibraryInstructionActor::Controller,
-            origin: Some(origin),
+            origin: origin.into(),
             destination: Zone::Library,
             target,
             enters_under: None,
@@ -20599,24 +20665,25 @@ fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
         }
     ));
 
-    let mut non_hand = all_player_chain(vec![
-        move_to_library(Zone::Graveyard, TargetFilter::Controller),
+    // A move that names no zone isn't part of an ordinary wheel.
+    let mut no_named_zone = all_player_chain(vec![
+        move_to_library(None, TargetFilter::Controller),
         Effect::Shuffle {
             target: TargetFilter::Controller,
         },
     ]);
-    normalize_all_player_library_shuffle_chain(&mut non_hand);
+    normalize_all_player_library_shuffle_chain(&mut no_named_zone);
     assert!(matches!(
-        &*non_hand.effect,
+        &*no_named_zone.effect,
         Effect::ChangeZoneAll {
             target: TargetFilter::Controller,
             ..
         }
     ));
     assert!(matches!(
-        &*non_hand
+        &*no_named_zone
             .sub_ability
-            .expect("shuffle after non-hand move")
+            .expect("shuffle after a move that names no zone")
             .effect,
         Effect::Shuffle {
             target: TargetFilter::Controller,
@@ -20658,6 +20725,12 @@ fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
             target: TargetFilter::Controller,
         },
     ]);
+    // "then draws seven cards" carries the "each player" subject onto the draw.
+    let mut draw = &mut multi_origin_wheel;
+    while let Some(next) = draw.sub_ability.as_deref_mut() {
+        draw = next;
+    }
+    draw.player_scope = Some(PlayerFilter::All);
     normalize_all_player_library_shuffle_chain(&mut multi_origin_wheel);
     assert!(matches!(
         &*multi_origin_wheel.effect,
@@ -22008,6 +22081,105 @@ fn controller_subject_shuffle_up_to_keeps_the_caster_shuffle() {
     }
 }
 
+/// CR 608.2c + CR 701.24d: "each player shuffles their [zones] into their library"
+/// binds every move and the shuffle to the player whose iteration is resolving,
+/// whichever zones it names.
+#[test]
+fn each_player_zone_shuffles_bind_every_step_to_that_player() {
+    for (zones, origins) in [
+        ("their graveyard", [Zone::Graveyard].as_slice()),
+        ("the cards from their graveyard", &[Zone::Graveyard]),
+        ("their hand", &[Zone::Hand]),
+        ("their hand and graveyard", &[Zone::Hand, Zone::Graveyard]),
+        ("their graveyard and hand", &[Zone::Graveyard, Zone::Hand]),
+    ] {
+        let def = parse_effect_chain(
+            &format!("Each player shuffles {zones} into their library."),
+            AbilityKind::Spell,
+        );
+        assert_eq!(def.player_scope, Some(PlayerFilter::All), "{zones}");
+        let mut step = &def;
+        for expected in origins {
+            assert!(
+                matches!(
+                    step.effect.as_ref(),
+                    Effect::ChangeZoneAll {
+                        origin: Some(origin),
+                        destination: Zone::Library,
+                        target: TargetFilter::ScopedPlayer,
+                        library_shuffle: LibraryShuffleMode::TerminalShuffle,
+                        ..
+                    } if origin == expected
+                ),
+                "{zones}: {def:#?}"
+            );
+            step = step.sub_ability.as_deref().expect("the next step");
+        }
+        assert!(
+            matches!(
+                step.effect.as_ref(),
+                Effect::Shuffle {
+                    target: TargetFilter::ScopedPlayer
+                }
+            ),
+            "{zones}: {def:#?}"
+        );
+    }
+}
+
+/// CR 608.2c + CR 109.5: after "each player shuffles their [zones] into their library",
+/// "then draws" is each player's own draw, while "you draw" is the controller's alone.
+#[test]
+fn a_draw_after_an_each_player_shuffle_keeps_its_own_subject() {
+    let each_player = (
+        Some(PlayerFilter::All),
+        SubAbilityLink::ContinuationStep,
+        TargetFilter::ScopedPlayer,
+    );
+    let caster = (
+        None,
+        SubAbilityLink::ContinuationStep,
+        TargetFilter::Controller,
+    );
+    // A separate sentence resolves once, after every player's shuffle.
+    let separate_sentence = (
+        None,
+        SubAbilityLink::SequentialSibling,
+        TargetFilter::ScopedPlayer,
+    );
+    for zones in ["graveyard", "hand", "hand and graveyard"] {
+        for (tail, count, expected) in [
+            (", then draws a card.", 1, &each_player),
+            (", then draws seven cards.", 7, &each_player),
+            (", then you draw a card.", 1, &caster),
+            (", then you draw seven cards.", 7, &caster),
+            (" and you draw a card.", 1, &caster),
+            (". Draw a card.", 1, &separate_sentence),
+            (". You draw a card.", 1, &separate_sentence),
+        ] {
+            let text = format!("Each player shuffles their {zones} into their library{tail}");
+            let def = parse_effect_chain(&text, AbilityKind::Spell);
+            let mut draw = &def;
+            while let Some(next) = draw.sub_ability.as_deref() {
+                draw = next;
+            }
+            let Effect::Draw {
+                count: drawn,
+                target,
+            } = draw.effect.as_ref()
+            else {
+                panic!("{text}: {def:#?}");
+            };
+            assert_eq!(*drawn, QuantityExpr::Fixed { value: count }, "{text}");
+            assert_eq!(
+                (draw.player_scope.clone(), draw.sub_link, target.clone()),
+                *expected,
+                "{text}"
+            );
+        }
+    }
+}
+
 /// CR 115.1 + CR 701.24a + CR 608.2c: whole-graveyard ("their graveyard") and
 /// owner ("its owner shuffles their graveyard") library moves keep their
 /// existing bindings — the sibling mass arm is untouched.
@@ -22048,40 +22220,6 @@ fn mass_and_owner_graveyard_shuffles_keep_their_bindings() {
             })
         ),
         "Gaea's Blessing trigger shuffle must stay on the controller: {gaea:#?}"
-    );
-
-    let nexus = parse_oracle_text(
-        "Each player shuffles their graveyard into their library.",
-        "Mnemonic Nexus",
-        &[],
-        &["Instant".to_string()],
-        &[],
-    );
-    let nexus_root = &nexus.abilities[0];
-    assert_eq!(nexus_root.player_scope, Some(PlayerFilter::All));
-    assert!(
-        matches!(
-            nexus_root.effect.as_ref(),
-            Effect::ChangeZoneAll {
-                origin: Some(Zone::Graveyard),
-                destination: Zone::Library,
-                library_shuffle: LibraryShuffleMode::TerminalShuffle,
-                ..
-            }
-        ),
-        "Mnemonic Nexus must keep one scoped mass move: {nexus:#?}"
-    );
-    assert!(
-        matches!(
-            nexus_root
-                .sub_ability
-                .as_deref()
-                .map(|shuffle| shuffle.effect.as_ref()),
-            Some(Effect::Shuffle {
-                target: TargetFilter::Controller
-            })
-        ),
-        "Mnemonic Nexus shuffle stays scoped, not anchored: {nexus:#?}"
     );
 
     for (card_name, oracle_text, card_type) in [
@@ -23535,9 +23673,9 @@ fn effect_target_creature_gains_keyword_uses_continuous_effect() {
 }
 
 /// Issue #4371 + CR 105.4 + CR 702.16: "gains protection from the color of
-/// your choice" must inject a color `Choose` ahead of the grant so the
-/// granting source carries a `ChosenAttribute::Color` for the layer applier
-/// to bake into `Protection(ChosenColor)`. Without the injected choice the
+/// your choice" must inject a color `Choose` ahead of the grant so the grant
+/// has an answer to latch into `Protection(ChosenColor)` when it is applied.
+/// Without the injected choice the
 /// grant reads a `None` chosen color and protects from nothing (the reported
 /// "doesn't resolve" bug). Mirrors the `try_parse_become_choice` structure.
 #[test]
@@ -29939,11 +30077,8 @@ fn strip_temporal_suffix_next_turns_upkeep() {
     );
 }
 
-/// CR 505.1 + CR 603.7a: "at the beginning of your next main phase" produces
-/// `AtNextPhaseForPlayer` — controller-scoped variant. The `player` field
-/// is a `PlayerId(0)` placeholder rewritten by
-/// `effects::delayed_trigger::resolve` at resolution time. Used by Mana
-/// Sculpt's delayed mana generation.
+/// CR 505.1: "at the beginning of your next main phase" in suffix position (Mana
+/// Sculpt) watches both main phases.
 #[test]
 fn strip_temporal_suffix_your_next_main_phase() {
     let (text, cond) = strip_temporal_suffix(
@@ -29953,14 +30088,9 @@ fn strip_temporal_suffix_your_next_main_phase() {
         text,
         "add an amount of {C} equal to the amount of mana spent to cast that spell"
     );
-    assert_eq!(
-        cond,
-        Some(DelayedTriggerCondition::AtNextPhaseForPlayer {
-            phase: Phase::PreCombatMain,
-            player: crate::types::player::PlayerId(0),
-            gate: crate::types::ability::TurnGate::None,
-            binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
-        })
+    assert_your_next_main_phase(
+        cond.as_ref().expect("a delayed condition"),
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
     );
 }
 
@@ -30078,6 +30208,54 @@ fn strip_temporal_suffix_their_next_step_names_owner_antecedent() {
     }
 }
 
+#[test]
+fn that_combat_duration_requires_a_sentence_boundary() {
+    assert!(names_that_combat_duration(
+        "attacks that combat if able. Draw a card."
+    ));
+    assert!(names_that_combat_duration("can't attack you that combat"));
+    assert!(!names_that_combat_duration("prevent that combat damage."));
+    assert!(!names_that_combat_duration("during that combat phase."));
+    assert!(!names_that_combat_duration("attacks this combat if able."));
+}
+
+// Synthetic: Illusionist's Gambit is the nearest printed removal, but has
+// no preceding publisher. A union of two sets cannot identify just the latter.
+#[test]
+fn earlier_publisher_prevents_mass_removal_tap_rebinding() {
+    let mut head = parse_effect_chain("Exile target creature.", AbilityKind::Spell);
+    assert!(publishes_tracked_set_from_resolution(&head.effect));
+    let mut remove = parse_effect_chain(
+        "Remove all attacking creatures from combat.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        remove.effect.as_ref(),
+        Effect::RemoveFromCombat {
+            scope: EffectScope::All,
+            ..
+        }
+    ));
+    remove.sub_ability = Some(Box::new(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
+            state: TapStateChange::Untap,
+        },
+    )));
+    head.sub_ability = Some(Box::new(remove));
+    lower::patch_population_head_tap_anaphor(&mut head);
+    let removal = head.sub_ability.as_deref().unwrap();
+    assert!(matches!(
+        removal.sub_ability.as_ref().unwrap().effect.as_ref(),
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
+}
+
 /// CR 506.1 + CR 608.2c: Noctis's "that combat" rider rides the delayed
 /// declare-attackers return; "this combat" names the current combat and stays
 /// a sibling.
@@ -30135,9 +30313,7 @@ fn strip_temporal_prefix_upkeep() {
     );
 }
 
-/// CR 505.1 + CR 603.7a: "At the beginning of your next main phase, …"
-/// prefix-position form used by Mana Drain. Mirrors the suffix-position
-/// arm in `strip_temporal_suffix`.
+/// CR 505.1: the prefix-position form used by Mana Drain.
 #[test]
 fn strip_temporal_prefix_your_next_main_phase() {
     let (text, cond) = strip_temporal_prefix(
@@ -30147,14 +30323,9 @@ fn strip_temporal_prefix_your_next_main_phase() {
         text,
         "add an amount of {C} equal to that spell's mana value"
     );
-    assert_eq!(
-        cond,
-        Some(DelayedTriggerCondition::AtNextPhaseForPlayer {
-            phase: Phase::PreCombatMain,
-            player: crate::types::player::PlayerId(0),
-            gate: crate::types::ability::TurnGate::None,
-            binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
-        })
+    assert_your_next_main_phase(
+        cond.as_ref().expect("a delayed condition"),
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
     );
 }
 
@@ -30462,7 +30633,7 @@ fn subject_first_multi_untap_chooses_at_resolution() {
 ///   the OUTER level (the Wizard gate evaluates at spell resolution per
 ///   CR 608.2c, not at delayed-trigger firing),
 /// - sub_ability's effect is `CreateDelayedTrigger` with
-///   `AtNextPhaseForPlayer { PreCombatMain, PlayerId(0) /* placeholder */ }`,
+///   a watch on either main phase of `Controller`,
 /// - delayed trigger's inner effect is `Mana { Colorless { count:
 ///   Ref(triggering-spell spent-mana) } }`.
 #[test]
@@ -30518,15 +30689,9 @@ fn mana_sculpt_full_parse_tree() {
             sub.effect
         );
     };
-    assert!(
-        matches!(
-            delayed_cond,
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase: Phase::PreCombatMain,
-                ..
-            }
-        ),
-        "expected AtNextPhaseForPlayer(PreCombatMain), got {delayed_cond:?}"
+    assert_your_next_main_phase(
+        delayed_cond,
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
     );
 
     // Inner delayed effect: Mana(Colorless, Ref(triggering-spell spent-mana)).
@@ -30565,7 +30730,7 @@ fn mana_sculpt_full_parse_tree() {
 /// Asserts:
 /// - primary effect is `Counter` targeting stack spell,
 /// - sub_ability's effect is `CreateDelayedTrigger` with
-///   `AtNextPhaseForPlayer { PreCombatMain, PlayerId(0) /* placeholder */ }`,
+///   a watch on either main phase of `Controller`,
 /// - delayed trigger's inner effect is `Mana { Colorless { count:
 ///   Ref(ObjectManaValue{CostPaidObject}) } }`.
 #[test]
@@ -30595,15 +30760,9 @@ fn mana_drain_full_parse_tree() {
             sub.effect
         );
     };
-    assert!(
-        matches!(
-            delayed_cond,
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase: Phase::PreCombatMain,
-                ..
-            }
-        ),
-        "expected AtNextPhaseForPlayer(PreCombatMain), got {delayed_cond:?}"
+    assert_your_next_main_phase(
+        delayed_cond,
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
     );
 
     // Inner delayed effect: Mana(Colorless, Ref(ObjectManaValue{Demonstrative})).
@@ -32085,7 +32244,7 @@ fn delayed_trigger_in_effect_chain() {
     ));
 }
 
-/// CR 610.3 + CR 725.1: Palace Jailer must exile immediately and retain the
+/// CR 610.3 + CR 726.1: Palace Jailer must exile immediately and retain the
 /// event-bounded return metadata needed by the immediate exile-link pipeline.
 #[test]
 fn palace_jailer_monarch_bounded_exile_preserves_return_provenance() {
@@ -32167,7 +32326,9 @@ fn effect_emblem_tamiyo_field_researcher_hand_free_cast() {
             "You get an emblem with \"You may cast spells from your hand without paying their mana costs.\"",
         );
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(triggers.is_empty());
             assert_eq!(statics.len(), 1);
             assert!(
@@ -32199,7 +32360,9 @@ fn effect_emblem_statics_declare_command_zone() {
     let e =
         parse_effect("You get an emblem with \"Instant and sorcery spells you cast have storm.\"");
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(triggers.is_empty(), "static-only emblem, got {triggers:?}");
             assert_eq!(statics.len(), 1);
             assert_eq!(
@@ -32246,7 +32409,9 @@ fn effect_emblem_statics_declare_command_zone() {
         "You get an emblem with \"As long as you control a Gideon planeswalker, you can't lose the game and your opponents can't win the game.\"",
     );
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(triggers.is_empty(), "static-only emblem, got {triggers:?}");
             let modes: Vec<&StaticMode> = statics.iter().map(|s| &s.mode).collect();
             assert_eq!(
@@ -32302,7 +32467,9 @@ fn effect_emblem_with_whenever_trigger_extracts_trigger_definition() {
             "You get an emblem with \"Whenever you cast a spell, this emblem deals 5 damage to any target.\"",
         );
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(
                 statics.is_empty(),
                 "trigger-only emblem should not install statics, got {statics:?}"
@@ -32399,7 +32566,9 @@ fn effect_emblem_with_static_still_parses_as_static() {
     // even after the trigger-first dispatch.
     let e = parse_effect("You get an emblem with \"Ninjas you control get +1/+1.\"");
     match e {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert_eq!(statics.len(), 1);
             assert!(triggers.is_empty());
         }
@@ -32419,7 +32588,10 @@ fn effect_koth_emblem_grants_activated_ability_to_mountains() {
     let e = parse_effect(
             "You get an emblem with \"Mountains you control have '{T}: This land deals 1 damage to any target.'\"",
         );
-    let Effect::CreateEmblem { statics, triggers } = e else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = e
+    else {
         panic!("expected CreateEmblem, got {e:?}");
     };
     assert!(
@@ -32473,7 +32645,10 @@ fn effect_teferi_who_slows_the_sunset_emblem_parses_two_sibling_statics() {
     let e = parse_effect(
         "You get an emblem with \"Untap all permanents you control during each opponent's untap step\" and \"You draw a card during each opponent's draw step.\"",
     );
-    let Effect::CreateEmblem { statics, triggers } = e else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = e
+    else {
         panic!("expected CreateEmblem, got {e:?}");
     };
     assert!(
@@ -34013,7 +34188,8 @@ fn phase_out_targeted() {
         matches!(
             e,
             Effect::PhaseOut {
-                target: TargetFilter::Typed(_)
+                target: TargetFilter::Typed(_),
+                scope: EffectScope::Single,
             }
         ),
         "Expected PhaseOut with typed target, got {:?}",
@@ -34040,7 +34216,8 @@ fn phase_in_targeted() {
         matches!(
             e,
             Effect::PhaseIn {
-                target: TargetFilter::Typed(_)
+                target: TargetFilter::Typed(_),
+                scope: EffectScope::Single,
             }
         ),
         "Expected PhaseIn with typed target, got {:?}",
@@ -34081,7 +34258,7 @@ fn self_disjunctive_delayed_trigger_binds_both_events_and_parent_target() {
     // not prune it before the source's later-turn untap / departure.
     assert_eq!(
         *lifetime,
-        DelayedTriggerLifetime::Persistent,
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
         "open-ended re-entry trigger must be Persistent, not pruned at cleanup"
     );
     assert_eq!(trigger.mode, TriggerMode::Untaps);
@@ -34095,7 +34272,8 @@ fn self_disjunctive_delayed_trigger_binds_both_events_and_parent_target() {
         matches!(
             effect.effect.as_ref(),
             Effect::PhaseIn {
-                target: TargetFilter::ParentTarget
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
             }
         ),
         "inner phase-in must bind ParentTarget, got {:?}",
@@ -34169,12 +34347,333 @@ fn phase_out_you_subject() {
         matches!(
             e,
             Effect::PhaseOut {
-                target: TargetFilter::Controller
+                target: TargetFilter::Controller,
+                scope: EffectScope::Single,
             }
         ),
         "Expected PhaseOut with Controller target, got {:?}",
         e
     );
+}
+
+/// CR 115.1 + CR 115.1a + CR 115.10a + CR 702.26a: mass vs targeted phase-out
+/// is carried by the typed scope, not inferred from the filter shape.
+#[test]
+fn phase_out_scope_mass_vs_targeted() {
+    // Clever Concealment — verbatim Oracle text: "Any number of target nonland
+    // permanents you control phase out" is explicitly targeted.
+    const CLEVER_CONCEALMENT: &str = "Convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature's color.)\nAny number of target nonland permanents you control phase out. (Treat them and anything attached to them as though they don't exist until your next turn.)";
+    let parsed = parse_oracle_text(
+        CLEVER_CONCEALMENT,
+        "Clever Concealment",
+        &["Convoke".to_string()],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert!(
+        !parsed.abilities.is_empty(),
+        "Clever Concealment must parse an ability"
+    );
+    let ability = &parsed.abilities[0];
+    assert_eq!(
+        ability.multi_target,
+        Some(MultiTargetSpec::unlimited(0)),
+        "any number of target nonland permanents is a 0.. unbounded target set"
+    );
+    assert_eq!(
+        *ability.effect,
+        Effect::PhaseOut {
+            target: TargetFilter::Typed(
+                TypedFilter::permanent()
+                    .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
+                    .controller(ControllerRef::You),
+            ),
+            scope: EffectScope::Single,
+        },
+        "Clever Concealment's targeted phrase must carry scope Single"
+    );
+
+    // Galadriel's Dismissal — verbatim Oracle text: the base form targets one
+    // creature; the kicked replacement is an untargeted population.
+    const GALADRIELS_DISMISSAL: &str = "Kicker {2}{W} (You may pay an additional {2}{W} as you cast this spell.)\nTarget creature phases out. If this spell was kicked, each creature target player controls phases out instead. (Treat phased-out creatures and anything attached to them as though they don't exist until their controller's next turn.)";
+    let parsed = parse_oracle_text(
+        GALADRIELS_DISMISSAL,
+        "Galadriel's Dismissal",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let ability = parsed
+        .abilities
+        .first()
+        .expect("Galadriel's Dismissal must parse");
+    assert_eq!(
+        *ability.effect,
+        Effect::PhaseOut {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: EffectScope::Single,
+        },
+        "target creature phases out is Single"
+    );
+    let kicked = ability
+        .sub_ability
+        .as_ref()
+        .expect("kicked replacement must chain as a sub-ability");
+    assert_eq!(
+        *kicked.effect,
+        Effect::PhaseOut {
+            target: TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::TargetPlayer),
+            ),
+            scope: EffectScope::All,
+        },
+        "kicked 'each creature target player controls phases out' is All"
+    );
+    // Same produced shape: the identical nonland-permanent payload is All when
+    // mass and Single when targeted.
+    let mass_clause = parse_effect("all nonland permanents you control phase out");
+    let nonland = TargetFilter::Typed(
+        TypedFilter::permanent()
+            .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
+            .controller(ControllerRef::You),
+    );
+    assert_eq!(
+        mass_clause,
+        Effect::PhaseOut {
+            target: nonland.clone(),
+            scope: EffectScope::All,
+        },
+        "mass nonland phrase carries the same payload with scope All"
+    );
+    let targeted_clause = parse_effect("target nonland permanent you control phases out");
+    assert_eq!(
+        targeted_clause,
+        Effect::PhaseOut {
+            target: nonland,
+            scope: EffectScope::Single,
+        }
+    );
+    // CR 115.10a: "each of ..." is not a population quantifier. Subject-first
+    // form (scope assigned through inject_subject_target / population_scope):
+    let each_of = parse_effect("each of those creatures phases out");
+    assert!(
+        matches!(
+            each_of,
+            Effect::PhaseOut {
+                scope: EffectScope::Single,
+                ..
+            }
+        ),
+        "each of ... must not be classified as All: {each_of:?}"
+    );
+    // Verb-first imperative form reaches the phase-out arm's
+    // `population_quantifier(tail)` scope selection: "all ..." takes the Ok
+    // branch (All) and "each of ..." takes the Err branch (Single).
+    let imperative_all = parse_effect("phase out all creatures you control");
+    assert!(
+        matches!(
+            imperative_all,
+            Effect::PhaseOut {
+                scope: EffectScope::All,
+                ..
+            }
+        ),
+        "verb-first 'phase out all ...' must be classified All: {imperative_all:?}"
+    );
+    let imperative_each_of = parse_effect("phase out each of those creatures");
+    assert!(
+        matches!(
+            imperative_each_of,
+            Effect::PhaseOut {
+                scope: EffectScope::Single,
+                ..
+            }
+        ),
+        "verb-first 'phase out each of ...' must stay Single: {imperative_each_of:?}"
+    );
+}
+
+/// CR 115.10a + CR 702.26a: single-slot rewrites skip an All population but
+/// still rewrite a Single target.
+#[test]
+fn phase_out_scope_gates_single_slot_rewrites() {
+    let payload = TargetFilter::Typed(TypedFilter::creature());
+    let parent_payload = TargetFilter::ParentTarget;
+    let phase_variants = |target: &TargetFilter, scope: EffectScope| {
+        [
+            Effect::PhaseOut {
+                target: target.clone(),
+                scope,
+            },
+            Effect::PhaseIn {
+                target: target.clone(),
+                scope,
+            },
+        ]
+    };
+
+    for original in phase_variants(&payload, EffectScope::All) {
+        let mut effect = original.clone();
+        replace_target_with_parent(&mut effect);
+        assert_eq!(effect, original, "replace_target_with_parent must skip All");
+    }
+    for original in phase_variants(&payload, EffectScope::Single) {
+        let mut effect = original.clone();
+        replace_target_with_parent(&mut effect);
+        let expected = match original {
+            Effect::PhaseOut { .. } => Effect::PhaseOut {
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
+            },
+            Effect::PhaseIn { .. } => Effect::PhaseIn {
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
+            },
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            effect, expected,
+            "replace_target_with_parent must rewrite Single"
+        );
+    }
+
+    for original in phase_variants(&parent_payload, EffectScope::All) {
+        let mut effect = original.clone();
+        rewrite_parent_targets_to_tracked_set(&mut effect, false);
+        assert_eq!(
+            effect, original,
+            "rewrite_parent_targets_to_tracked_set must skip All"
+        );
+    }
+    for original in phase_variants(&parent_payload, EffectScope::Single) {
+        let mut effect = original.clone();
+        rewrite_parent_targets_to_tracked_set(&mut effect, false);
+        let expected_target = TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        };
+        let expected = match original {
+            Effect::PhaseOut { .. } => Effect::PhaseOut {
+                target: expected_target,
+                scope: EffectScope::Single,
+            },
+            Effect::PhaseIn { .. } => Effect::PhaseIn {
+                target: expected_target,
+                scope: EffectScope::Single,
+            },
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            effect, expected,
+            "rewrite_parent_targets_to_tracked_set must rewrite Single"
+        );
+    }
+
+    for original in phase_variants(&payload, EffectScope::All) {
+        let mut effect = original.clone();
+        let mut hits = 0;
+        each_target_filter_mut(&mut effect, &mut |filter| {
+            hits += 1;
+            *filter = TargetFilter::ParentTarget;
+        });
+        assert_eq!(hits, 0, "each_target_filter_mut must skip All");
+        assert_eq!(effect, original);
+    }
+    for original in phase_variants(&payload, EffectScope::Single) {
+        let mut effect = original.clone();
+        let mut hits = 0;
+        each_target_filter_mut(&mut effect, &mut |filter| {
+            hits += 1;
+            *filter = TargetFilter::ParentTarget;
+        });
+        assert_eq!(hits, 1, "each_target_filter_mut must visit Single");
+        let expected = match original {
+            Effect::PhaseOut { .. } => Effect::PhaseOut {
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
+            },
+            Effect::PhaseIn { .. } => Effect::PhaseIn {
+                target: TargetFilter::ParentTarget,
+                scope: EffectScope::Single,
+            },
+            _ => unreachable!(),
+        };
+        assert_eq!(effect, expected);
+    }
+}
+
+/// CR 115.10a + CR 702.26a: the parser mass-population macro authority exposes
+/// All-scope PhaseOut/PhaseIn to every macro consumer and never Single.
+#[test]
+fn mass_population_filter_exposes_phase_out_scope_all() {
+    use crate::parser::oracle_ir::ast::parsed_clause;
+    use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClauseIrBuilder};
+
+    let filter = TargetFilter::Typed(TypedFilter::creature());
+    let make_clause = |effect: Effect| {
+        let mut builder = ClauseIrBuilder::new("");
+        builder
+            .clause(
+                "",
+                parsed_clause(effect),
+                None,
+                ClauseDisposition::Emit {
+                    intrinsic: None,
+                    followup: None,
+                },
+            )
+            .push();
+        builder.finish().pop().expect("single built clause")
+    };
+
+    for effect in [
+        Effect::PhaseOut {
+            target: filter.clone(),
+            scope: EffectScope::All,
+        },
+        Effect::PhaseIn {
+            target: filter.clone(),
+            scope: EffectScope::All,
+        },
+    ] {
+        assert_eq!(
+            super::mass_population_filter(&effect),
+            Some(&filter),
+            "macro authority must expose All {effect:?}"
+        );
+        assert_eq!(
+            super::clause_ir_mass_population(&make_clause(effect.clone())),
+            Some(filter.clone())
+        );
+        let mut mutated = effect;
+        *super::mass_population_filter_mut(&mut mutated).expect("All population slot") =
+            TargetFilter::None;
+        assert_eq!(
+            super::mass_population_filter(&mutated),
+            Some(&TargetFilter::None)
+        );
+    }
+    for effect in [
+        Effect::PhaseOut {
+            target: filter.clone(),
+            scope: EffectScope::Single,
+        },
+        Effect::PhaseIn {
+            target: filter.clone(),
+            scope: EffectScope::Single,
+        },
+    ] {
+        assert_eq!(
+            super::mass_population_filter(&effect),
+            None,
+            "macro authority must reject Single {effect:?}"
+        );
+        assert_eq!(
+            super::clause_ir_mass_population(&make_clause(effect.clone())),
+            None
+        );
+        let mut mutated = effect;
+        assert_eq!(super::mass_population_filter_mut(&mut mutated), None);
+    }
 }
 
 #[test]
@@ -36006,7 +36505,7 @@ fn inline_delayed_head_without_stated_duration_is_persistent() {
         assert_eq!(kind, expect_kind, "{name}");
         assert_eq!(
             condition.one_shot_lifetime(),
-            Some(DelayedTriggerLifetime::Persistent),
+            Some(crate::types::ability::DelayedTriggerLifetime::Persistent),
             "{name}: no stated duration — the trigger waits for its event on any turn"
         );
         let json = serde_json::to_value(condition).expect("condition serializes");
@@ -36247,7 +36746,7 @@ fn sole_delayed_trigger<'a>(
     *trigger
 }
 
-/// P1 — CR 608.2c + CR 603.7e + CR 712.14a: Golden Guardian's "return it"
+/// P1 — CR 608.2c + CR 603.7e + CR 712.11a: Golden Guardian's "return it"
 /// names the creature that died — the delayed trigger's own source — so it
 /// returns Golden Guardian itself, transformed, under the trigger controller's
 /// control.
@@ -36362,7 +36861,7 @@ fn self_departure_body_keeps_its_nearer_possessive_antecedent() {
                 condition,
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: TargetFilter::SelfRef,
-                    lifetime: DelayedTriggerLifetime::Persistent,
+                    lifetime: crate::types::ability::DelayedTriggerLifetime::Persistent,
                 }
             ),
             "{text}: got condition {condition:?}"
@@ -36409,7 +36908,7 @@ fn self_departure_pin_preserves_demonstrative_and_disjunctive_cards() {
                 condition,
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: TargetFilter::SelfRef,
-                    lifetime: DelayedTriggerLifetime::Persistent,
+                    lifetime: crate::types::ability::DelayedTriggerLifetime::Persistent,
                 }
             ),
             "{name}: got condition {condition:?}"
@@ -36508,7 +37007,7 @@ fn self_departure_pin_preserves_demonstrative_and_disjunctive_cards() {
             condition,
             DelayedTriggerCondition::WhenNextEvent {
                 or_trigger: Some(_),
-                lifetime: DelayedTriggerLifetime::Persistent,
+                lifetime: crate::types::ability::DelayedTriggerLifetime::Persistent,
                 ..
             }
         ),
@@ -36856,7 +37355,7 @@ fn lagrella_full_oracle_keeps_exile_tracking_entry_controller_and_counter_payloa
                     TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
                 ],
             },
-            lifetime: DelayedTriggerLifetime::Persistent,
+            lifetime: crate::types::ability::DelayedTriggerLifetime::Persistent,
         }
     );
     assert!(matches!(
@@ -39217,6 +39716,284 @@ fn dominating_licid_activation_is_not_optional() {
     );
 }
 
+/// CR 613.1f + CR 611.2a + CR 602.1: a Licid's "loses this ability" conjunct
+/// lowers to a layer-6 single-ability removal on the source, stamped with the
+/// activated ability's own printed slot, inside the same no-duration
+/// (`Permanent`) continuous effect that animates it into an Aura.
+///
+/// Whole-card parse, not a bare predicate: the printed slot is resolved by the
+/// post-assembly stamping pass in `oracle.rs`, which only runs over a parsed
+/// document. Before the fix the conjunct was silently dropped — the
+/// modification list began with `AddKeyword(Enchant)`.
+#[test]
+fn calming_licid_loses_this_ability_is_a_stamped_single_ability_removal() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{W}, {T}: This creature loses this ability and becomes an Aura enchantment with \
+         enchant creature. Attach it to target creature. You may pay {W} to end this effect.\n\
+         Enchanted creature can't attack.",
+        "Calming Licid",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let def = &parsed.abilities[0];
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = def.effect.as_ref()
+    else {
+        panic!("expected the animation GenericEffect, got {:?}", def.effect);
+    };
+    assert_eq!(
+        *duration,
+        Some(Duration::Permanent),
+        "CR 611.2a: no stated duration means until the end of the game"
+    );
+    let static_def = &static_abilities[0];
+    assert_eq!(
+        static_def.affected,
+        Some(TargetFilter::SelfRef),
+        "CR 613.1f: the Licid removes its OWN ability"
+    );
+    assert_eq!(
+        static_def.modifications.first(),
+        Some(&ContinuousModification::RemoveSourceAbility {
+            ability_index: Some(0),
+            ability: None
+        }),
+        "the removal must lead the modification list, stamped with this \
+         ability's printed slot, got {:?}",
+        static_def.modifications
+    );
+    // Reach-guard: the animation conjuncts the removal shares the clause with
+    // are still produced, so the assertion above is not reading a clause that
+    // replaced them.
+    assert!(
+        static_def.modifications.iter().any(
+            |m| matches!(m, ContinuousModification::AddSubtype { subtype } if subtype == "Aura")
+        ),
+        "reach: the Aura animation survives beside the removal, got {:?}",
+        static_def.modifications
+    );
+}
+
+/// CR 113.10 + CR 400.7j: a "loses this ability" tail must NOT make its chain
+/// `forward_result`.
+///
+/// `lower::sub_targets_moved_card` stamps `forward_result` when a sub-ability
+/// anchors on the card the parent instruction just moved, detecting that by a
+/// bare `SelfRef`. A removal clause's `SelfRef` is an EXPLICIT self-reference to
+/// the printed source (CR 602.1), not that anaphor, so stamping the flag would
+/// make `effects/mod.rs` rewrite the removal onto the conjured card — which has
+/// no such ability — and silently no-op. The predicate declines it per static.
+///
+/// Revert probe: drop the `static_names_its_own_printed_ability` conjunct in
+/// `sub_targets_moved_card` and `forward_result` comes back `true`.
+///
+/// Synthetic text: Great Fang Chroniclers prints "…onto the battlefield, then this creature
+/// loses this ability", a tail the clause chunker does not cut, so the sentence is split here;
+/// nearest printed card: Great Fang Chroniclers.
+#[test]
+fn loses_this_ability_tail_does_not_forward_the_conjured_card() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{3}{G}: Conjure a card named Muraganda Petroglyphs onto the battlefield. \
+         Then this creature loses this ability. Activate only as a sorcery.",
+        "Great Fang Chroniclers",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let def = &parsed.abilities[0];
+    assert!(
+        matches!(def.effect.as_ref(), Effect::Conjure { .. }),
+        "reach: the head clause is still the Conjure, got {:?}",
+        def.effect
+    );
+    assert!(
+        !def.forward_result,
+        "CR 400.7j: the removal tail names its own source, so the chain must \
+         not forward the conjured card to it"
+    );
+    let sub = def
+        .sub_ability
+        .as_ref()
+        .expect("reach: the removal tail is still a chained sub-ability");
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = sub.effect.as_ref()
+    else {
+        panic!("expected the removal GenericEffect, got {:?}", sub.effect);
+    };
+    assert_eq!(
+        static_abilities[0].affected,
+        Some(TargetFilter::SelfRef),
+        "the removal still names the source itself"
+    );
+}
+
+/// CR 205.1a + CR 611.2a: Flanking Licid's clause states a type-set exclusion
+/// ("… instead of a creature") the grammar cannot perform, so it gets no
+/// `RemoveSourceAbility`; a fully modelled Licid clause keeps it, permanently.
+///
+/// Revert probe: drop the strip in `build_continuous_clause` and Flanking
+/// Licid's clause carries the removal again.
+#[test]
+fn flanking_licid_type_exclusion_gets_no_removal() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{R}, {T}: Flanking Licid loses this ability and becomes a creature \
+         enchantment that reads \"Enchanted creature gains flanking\" instead of a \
+         creature. Move Flanking Licid onto target creature. You may pay {R} to \
+         end this effect.",
+        "Flanking Licid",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let def = &parsed.abilities[0];
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = def.effect.as_ref()
+    else {
+        panic!("expected the animation GenericEffect, got {:?}", def.effect);
+    };
+    let modifications = &static_abilities[0].modifications;
+    assert!(
+        modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetCardTypes { .. })),
+        "reach: the clause was produced with its animation, got {modifications:?}"
+    );
+    assert!(
+        !modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. })),
+        "a half-modelled clause gets no removal, got {modifications:?}"
+    );
+
+    // Paired positive on the same parser path: Calming Licid's verbatim clause.
+    let calming = crate::parser::oracle::parse_oracle_text(
+        "{W}, {T}: This creature loses this ability and becomes an Aura enchantment \
+         with enchant creature. Attach it to target creature. You may pay {W} to end \
+         this effect.\nEnchanted creature can't attack.",
+        "Calming Licid",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = calming.abilities[0].effect.as_ref()
+    else {
+        panic!(
+            "expected the animation GenericEffect, got {:?}",
+            calming.abilities[0].effect
+        );
+    };
+    assert!(
+        static_abilities[0]
+            .modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. })),
+        "Calming Licid's clause carries the removal, got {:?}",
+        static_abilities[0].modifications
+    );
+    assert_eq!(*duration, Some(Duration::Permanent));
+
+    // Synthetic paired positive (Great Fang Chroniclers' printed ", then" tail is not
+    // chunked, so it is split into two sentences here; nearest printed card: Great Fang
+    // Chroniclers), on a modification set with NO attachable subtype: the
+    // Great Fang Chroniclers tail lowers to a lone `RemoveSourceAbility`, so the
+    // `Permanent` below can only come from the CR 113.10 removal arm. (A Licid
+    // would be satisfied by the pre-existing animate-then-attach promotion
+    // instead, and would not guard this arm at all.)
+    let chroniclers = crate::parser::oracle::parse_oracle_text(
+        "{3}{G}: Conjure a card named Muraganda Petroglyphs onto the battlefield. \
+         Then this creature loses this ability. Activate only as a sorcery.",
+        "Great Fang Chroniclers",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let tail = chroniclers.abilities[0]
+        .sub_ability
+        .as_ref()
+        .expect("the removal tail");
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = tail.effect.as_ref()
+    else {
+        panic!("expected the removal GenericEffect, got {:?}", tail.effect);
+    };
+    assert_eq!(
+        static_abilities[0].modifications.len(),
+        1,
+        "reach: the clause carries ONLY the removal, so no other promotion arm \
+         can be the one under test, got {:?}",
+        static_abilities[0].modifications
+    );
+    assert_eq!(
+        *duration,
+        Some(Duration::Permanent),
+        "CR 611.2a: a fully-modelled removal clause stating no duration is promoted"
+    );
+}
+
+/// TRIPWIRE — delete this test together with
+/// `subject::predicate_states_unmodeled_type_exclusion` and the removal strip
+/// it feeds.
+///
+/// It asserts the GAP, not the behaviour: Flanking Licid's clause still lowers
+/// to `SetCardTypes{[Creature, Enchantment]}`, keeping the very Creature type
+/// "instead of a creature" removes (CR 205.1a), and the CR 612.1 text change
+/// still has no modification. The moment that lowering is fixed this test FAILS,
+/// which is the signal that the strip withholding `RemoveSourceAbility` from
+/// this clause has nothing left to catch and must be removed with it.
+///
+/// Without this row the strip would outlive its gap silently, withholding the
+/// removal from a clause that had become correct.
+#[test]
+fn flanking_licid_type_exclusion_gap_tripwire() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{R}, {T}: Flanking Licid loses this ability and becomes a creature \
+         enchantment that reads \"Enchanted creature gains flanking\" instead of a \
+         creature. Move Flanking Licid onto target creature. You may pay {R} to \
+         end this effect.",
+        "Flanking Licid",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = parsed.abilities[0].effect.as_ref()
+    else {
+        panic!(
+            "expected the animation GenericEffect, got {:?}",
+            parsed.abilities[0].effect
+        );
+    };
+    let kept_creature = static_abilities[0].modifications.iter().any(|m| {
+        matches!(
+            m,
+            ContinuousModification::SetCardTypes { core_types }
+                if core_types.contains(&crate::types::card_type::CoreType::Creature)
+        )
+    });
+    assert!(
+        kept_creature,
+        "GAP TRIPWIRE: the lowering no longer keeps the excluded Creature type, \
+         so the `instead of a <type>` exclusion is now modelled — delete \
+         `predicate_states_unmodeled_type_exclusion`, its removal strip in \
+         `build_continuous_clause`, and this test. Modifications: {:?}",
+        static_abilities[0].modifications
+    );
+}
+
 #[test]
 fn return_opponents_choice_from_your_graveyard_uses_zone_choice_chain() {
     let def = parse_effect_chain(
@@ -41572,6 +42349,7 @@ fn gollum_scheming_guide_guess_sequence_has_no_unimplemented() {
             matches!(
                 node.effect.as_ref(),
                 Effect::RemoveFromCombat {
+                    scope: EffectScope::Single,
                     target: TargetFilter::SelfRef
                 }
             )
@@ -47733,9 +48511,118 @@ fn parse_teferis_protection_end_to_end() {
         .as_ref()
         .expect("protection clause should chain to phase-out clause");
     assert!(
-        matches!(*third.effect, Effect::PhaseOut { .. }),
-        "expected PhaseOut clause, got {:?}",
+        matches!(
+            *third.effect,
+            Effect::PhaseOut {
+                target: TargetFilter::Typed(ref typed),
+                scope: EffectScope::All,
+            } if typed.type_filters == [TypeFilter::Permanent]
+                && typed.controller == Some(ControllerRef::You)
+                && typed.properties.is_empty()
+        ),
+        "expected mass PhaseOut{{All, Typed(Permanent, You)}} clause, got {:?}",
         third.effect
+    );
+}
+
+/// CR 119.7 + CR 119.8 + CR 611.2a + CR 608.2c: Flare of Fortitude's
+/// "Until end of turn, your life total can't change, and permanents you
+/// control gain hexproof and indestructible" splits into the complete life
+/// lock first, then the coordinated keyword grant, both carrying the shared
+/// until-end-of-turn window. Before the recovery fix the all-consuming
+/// life-lock parse rejected the whole body, so expansion declined and the
+/// fallback reading emitted only the keyword grant.
+#[test]
+fn flare_of_fortitude_leading_duration_keeps_life_lock_then_grant() {
+    let parsed = parse_oracle_text(
+        "You may sacrifice a nontoken white creature rather than pay this spell's mana cost.\n\
+         Until end of turn, your life total can't change, and permanents you control gain hexproof and indestructible.",
+        "Flare of Fortitude",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    assert_eq!(parsed.abilities.len(), 1, "{parsed:#?}");
+    let nodes = chain_nodes(&parsed.abilities[0]);
+    assert!(
+        nodes
+            .iter()
+            .all(|node| !matches!(*node.effect, Effect::Unimplemented { .. })),
+        "{nodes:#?}"
+    );
+    let [life_lock, grant] = nodes.as_slice() else {
+        panic!("expected life lock then keyword grant, got {nodes:#?}");
+    };
+    assert_eq!(life_lock.duration, Some(Duration::UntilEndOfTurn));
+    let Effect::GenericEffect {
+        static_abilities: life_lock_statics,
+        duration: life_lock_embedded_duration,
+        target: life_lock_target,
+        ..
+    } = life_lock.effect.as_ref()
+    else {
+        panic!(
+            "expected life-lock GenericEffect, got {:?}",
+            life_lock.effect
+        );
+    };
+    assert!(life_lock_target.is_none(), "{life_lock_target:?}");
+    assert_eq!(life_lock_embedded_duration, &Some(Duration::UntilEndOfTurn));
+    for expected_mode in [StaticMode::CantGainLife, StaticMode::CantLoseLife] {
+        let found = life_lock_statics.iter().any(|static_def| {
+            static_def.mode == expected_mode
+                && static_def.affected
+                    == Some(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::You),
+                    ))
+                && static_def.modifications.iter().any(|modification| {
+                    matches!(
+                        modification,
+                        ContinuousModification::AddStaticMode { mode } if *mode == expected_mode
+                    )
+                })
+        });
+        assert!(found, "missing {expected_mode:?} in {life_lock_statics:#?}");
+    }
+    assert_eq!(grant.duration, Some(Duration::UntilEndOfTurn));
+    let Effect::GenericEffect {
+        static_abilities: grant_statics,
+        duration: grant_embedded_duration,
+        ..
+    } = grant.effect.as_ref()
+    else {
+        panic!(
+            "expected keyword-grant GenericEffect, got {:?}",
+            grant.effect
+        );
+    };
+    assert_eq!(grant_embedded_duration, &Some(Duration::UntilEndOfTurn));
+    let expected_affected =
+        TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You));
+    let mut has_hexproof = false;
+    let mut has_indestructible = false;
+    for static_def in grant_statics {
+        assert_eq!(
+            static_def.affected,
+            Some(expected_affected.clone()),
+            "{static_def:#?}"
+        );
+        for modification in &static_def.modifications {
+            if let ContinuousModification::AddKeyword { keyword } = modification {
+                has_hexproof |= matches!(keyword, crate::types::keywords::Keyword::Hexproof);
+                has_indestructible |=
+                    matches!(keyword, crate::types::keywords::Keyword::Indestructible);
+            }
+        }
+    }
+    assert!(
+        has_hexproof && has_indestructible,
+        "expected Hexproof and Indestructible on Typed(Permanent, You), got {grant_statics:#?}"
     );
 }
 
@@ -58841,6 +59728,117 @@ fn one_sided_fight_guard_skips_pronoun_only_rider() {
 // ── RevealUntil tests ──
 
 #[test]
+fn reveal_until_inline_delivery_binds_each_exiled_creature() {
+    let spell = parse_effect_chain(
+        "Exile any number of target creatures controlled by different players. For each creature exiled this way, its controller reveals cards from the top of their library until they reveal a creature card, puts that card onto the battlefield, then puts the rest on the bottom of their library in a random order.",
+        AbilityKind::Spell,
+    );
+    let reveal = spell.sub_ability.as_deref().expect("repeat after exile");
+    assert_eq!(reveal.repeat_timing, RepeatForTiming::SimultaneousInstances);
+    assert!(matches!(
+        reveal.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::FilteredTrackedSetSize {
+                caused_by: Some(ThisWayCause::Exiled),
+                ..
+            }
+        })
+    ));
+    assert!(matches!(
+        &*reveal.effect,
+        Effect::RevealUntil {
+            player: TargetFilter::ParentTargetController,
+            filter: TargetFilter::Typed(typed),
+            count: QuantityExpr::Fixed { value: 1 },
+            kept_destination: Zone::Battlefield,
+            rest_destination: Zone::Library,
+            rest_order: DigRestOrder::Random,
+            ..
+        } if typed.type_filters == [TypeFilter::Creature] && typed.properties.is_empty()
+    ));
+    assert!(reveal.sub_ability.is_none());
+    assert!(reveal.effect.target_filter().is_none());
+    assert_eq!(
+        crate::types::ability::effect_parent_ref_slots(&reveal.effect),
+        [&TargetFilter::ParentTargetController]
+    );
+}
+
+#[test]
+fn reveal_until_inline_imperative_uses_the_same_destinations() {
+    let text = "reveal cards from the top of your library until you reveal an artifact card, then put that card onto the battlefield, then put the rest into your graveyard.";
+    let clause =
+        try_parse_reveal_until(TextPair::new(text, text), TargetFilter::Controller).unwrap();
+    assert!(matches!(
+        &clause.effect,
+        Effect::RevealUntil {
+            player: TargetFilter::Controller,
+            kept_destination: Zone::Battlefield,
+            rest_destination: Zone::Graveyard,
+            rest_order: DigRestOrder::Preserve,
+            ..
+        }
+    ));
+    assert!(crate::types::ability::effect_parent_ref_slots(&clause.effect).is_empty());
+}
+
+#[test]
+fn chaotic_transformation_keeps_an_explicit_shuffle_gap() {
+    let spell = parse_effect_chain(
+        "Exile up to one target artifact, up to one target creature, up to one target enchantment, up to one target planeswalker, and/or up to one target land. For each permanent exiled this way, its controller reveals cards from the top of their library until they reveal a card that shares a card type with it, puts that card onto the battlefield, then shuffles.",
+        AbilityKind::Spell,
+    );
+    let mut last = &spell;
+    while let Some(next) = last.sub_ability.as_deref() {
+        last = next;
+    }
+    assert!(matches!(
+        &*last.effect,
+        Effect::Unimplemented { name, .. } if name == "unconsumed_reveal_until_tail"
+    ));
+}
+
+#[test]
+fn reveal_until_inline_tail_requires_both_complete_instructions() {
+    for tail in [
+        "puts that card onto the battlefield, then shuffles",
+        "puts that card onto the battlefield, then puts the rest on the bottom of their library in a random order, then draws a card",
+        "deals damage to target player or planeswalker",
+        "a player draws a card",
+    ] {
+        let text = format!("Reveal cards from the top of your library until you reveal a creature card, {tail}.");
+        let lower = text.to_lowercase();
+        let clause = try_parse_reveal_until(TextPair::new(&text, &lower), TargetFilter::Controller)
+            .expect("active reveal");
+        assert_eq!(
+            clause.effect,
+            Effect::unimplemented("unconsumed_reveal_until_tail", text)
+        );
+    }
+}
+
+#[test]
+fn reveal_until_active_commas_keep_filter_lists_and_counts() {
+    for phrase in [
+        "a doctor card, a card with doctor's companion, or a vehicle card",
+        "a nonlegendary, nonland card with mana value 3 or less",
+        "an instant, sorcery, or enchantment card with converted mana cost less than the number of eyestalk counters on ~",
+        "two creature cards",
+    ] {
+        let text = format!("reveal cards from the top of your library until you reveal {phrase}.");
+        let clause = try_parse_reveal_until(TextPair::new(&text, &text), TargetFilter::Controller)
+            .expect("active reveal");
+        let (words, expected_count) = parse_reveal_until_count(phrase).unwrap();
+        let (_, words) = parse_reveal_until_active_filter_text(words).unwrap();
+        assert!(matches!(
+            clause.effect,
+            Effect::RevealUntil { filter, count, .. }
+                if filter == build_reveal_until_filter(words) && count == expected_count
+        ));
+    }
+}
+
+#[test]
 fn reveal_until_creature_to_hand_rest_to_library() {
     let def = parse_effect_chain(
             "Reveal cards from the top of your library until you reveal a creature card. Put that card into your hand and the rest on the bottom of your library in a random order.",
@@ -60253,98 +61251,102 @@ fn reveal_library_possessor_survives_the_owner_anchor() {
     }
 }
 
-/// CR 115.1c + CR 608.2d: Teferi, Temporal Pilgrim's −12 "target opponent
-/// chooses a permanent they control and returns it" needs a resolution-time
-/// choice by the announced opponent. Until that lowering lands, both the choice
-/// and the following quantified shuffle must be explicit gaps, with no
-/// announced permanent target or battlefield-wide ChangeZoneAll.
+/// CR 115.1 + CR 608.2d: "target {opponent|player} chooses a ‹permanent› they
+/// control and returns it" announces only the player, who picks the object at
+/// resolution.
+/// No printed card has this exact text; the nearest is Teferi, Temporal Pilgrim's −12.
 #[test]
-fn teferi_minus_twelve_resolution_choice_is_explicitly_unsupported() {
-    let parsed = crate::parser::parse_oracle_text(
-        "Whenever you draw a card, put a loyalty counter on Teferi.\n0: Draw a card.\n−2: Create a 2/2 blue Spirit creature token with vigilance and \"Whenever you draw a card, put a +1/+1 counter on this token.\"\n−12: Target opponent chooses a permanent they control and returns it to its owner's hand. Then they shuffle each nonland permanent they control into its owner's library.",
-        "Teferi, Temporal Pilgrim",
-        &[],
-        &["Planeswalker".to_string()],
-        &["Teferi".to_string()],
-    );
-    let minus_twelve = parsed
-        .abilities
-        .iter()
-        .find(|ability| {
-            ability
-                .description
-                .as_deref()
-                .is_some_and(|description| description.contains("−12"))
-        })
-        .expect("the −12 ability parsed");
-    assert!(
-        matches!(&*minus_twelve.effect, Effect::Unimplemented { .. }),
-        "the choice clause must be an explicit gap: {:?}",
-        minus_twelve.effect
-    );
-    let mut node = Some(minus_twelve);
-    let mut gaps: Vec<(&str, &str)> = Vec::new();
-    while let Some(ability) = node {
-        if let Effect::Unimplemented { name, description } = &*ability.effect {
-            gaps.push((name.as_str(), description.as_deref().unwrap_or("")));
+fn targeted_player_chooses_own_permanent_to_return() {
+    for (player_noun, player) in [
+        (
+            "opponent",
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+        ),
+        ("player", TargetFilter::Player),
+    ] {
+        for noun in ["permanent", "creature", "artifact"] {
+            let text = format!(
+                "Target {player_noun} chooses a {noun} they control and returns it to its owner's hand. Draw a card."
+            );
+            let def = parse_effect_chain(&text, AbilityKind::Spell);
+            assert_eq!(
+                def.effect.as_ref(),
+                &Effect::TargetOnly {
+                    target: player.clone()
+                },
+                "{text}"
+            );
+            let choice = def.sub_ability.as_deref().expect("resolution choice");
+            assert!(
+                matches!(
+                    choice.effect.as_ref(),
+                    Effect::ChooseObjectsIntoTrackedSet {
+                        chooser: TargetFilter::Player,
+                        filter: TargetFilter::Typed(TypedFilter {
+                            controller: Some(ControllerRef::You),
+                            ..
+                        }),
+                        min: 1,
+                        max: Some(1),
+                        ..
+                    }
+                ),
+                "{text}: {choice:#?}"
+            );
+            let bounce = choice.sub_ability.as_deref().expect("return");
+            assert!(
+                matches!(
+                    bounce.effect.as_ref(),
+                    Effect::BounceAll {
+                        target: TargetFilter::TrackedSet { .. },
+                        ..
+                    }
+                ),
+                "{text}: {bounce:#?}"
+            );
+            assert!(matches!(
+                bounce.sub_ability.as_deref().map(|d| d.effect.as_ref()),
+                Some(Effect::Draw { .. })
+            ));
         }
-        assert!(
-            !matches!(
-                &*ability.effect,
-                Effect::TargetOnly { .. } | Effect::ChangeZoneAll { .. } | Effect::Bounce { .. }
-            ),
-            "no announced permanent target, executable return, or mass shuffle may remain: {:?}",
-            ability.effect
-        );
-        node = ability.sub_ability.as_deref();
     }
-    assert_eq!(gaps.len(), 2, "two clause-specific gaps: {gaps:?}");
-    assert_eq!(gaps[0].0, "target-opponent permanent choice");
-    assert!(
-        gaps[0]
-            .1
-            .contains("chooses a permanent they control and returns it"),
-        "first gap names the choice-and-return: {gaps:?}"
-    );
-    assert_eq!(gaps[1].0, "shuffle");
-    assert!(
-        gaps[1]
-            .1
-            .contains("shuffle each nonland permanent they control"),
-        "second gap names the quantified shuffle: {gaps:?}"
-    );
 }
 
-/// CR 608.2c: the refusal drops only the unsupported choice-and-return
-/// instruction; a later independent instruction remains in the chain.
+/// CR 701.24d + CR 400.3: "each … they control" after an announced player is
+/// that player's population, moved to its owners' libraries.
+/// No printed card has this exact text; the nearest is Teferi, Temporal Pilgrim's −12.
 #[test]
-fn teferi_refusal_retains_a_later_independent_instruction() {
+fn announced_player_shuffles_their_population_into_owners_libraries() {
     let def = parse_effect_chain(
-        "Target opponent chooses a permanent they control and returns it to its owner's hand. Draw a card.",
+        "Choose target opponent. Then they shuffle each nonland permanent they control into its owner's library.",
         AbilityKind::Spell,
     );
+    let shuffle_move = def.sub_ability.as_deref().expect("mass move");
     assert!(
-        matches!(&*def.effect, Effect::Unimplemented { .. }),
-        "the choice-and-return is a gap: {:?}",
-        def.effect
+        matches!(
+            shuffle_move.effect.as_ref(),
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Library,
+                target: TargetFilter::Typed(TypedFilter {
+                    controller: Some(ControllerRef::DeclaredPlayer { .. }),
+                    ..
+                }),
+                ..
+            }
+        ),
+        "{shuffle_move:#?}"
     );
-    let later = def.sub_ability.as_deref().expect("later sibling retained");
-    assert!(
-        matches!(&*later.effect, Effect::Draw { .. }),
-        "the later independent Draw survives the refusal: {:?}",
-        later.effect
-    );
-    let mut node = Some(later);
-    while let Some(ability) = node {
-        assert!(
-            !matches!(&*ability.effect, Effect::Bounce { .. }),
-            "the executable return must be removed"
-        );
-        node = ability.sub_ability.as_deref();
-    }
+    assert!(matches!(
+        shuffle_move
+            .sub_ability
+            .as_deref()
+            .map(|d| d.effect.as_ref()),
+        Some(Effect::Shuffle { .. })
+    ));
 }
 
-/// CR 701.24c + CR 400.6: "each card not put onto the battlefield this way" is
+/// CR 701.24d + CR 400.6: "each card not put onto the battlefield this way" is
 /// a partial looked-at population. It must not widen to a battlefield-wide
 /// ChangeZoneAll; the clause fails closed.
 #[test]
@@ -71021,11 +72023,11 @@ fn cast_from_among_the_cards_exiled_this_way_binds_to_exiled_by_source() {
     assert_eq!(target, TargetFilter::ExiledBySource);
 }
 
-/// CR 712.8a + CR 712.11c: a type printed on BOTH sides of the anchor ("cast
+/// CR 712.6a + CR 712.8c: a type printed on BOTH sides of the anchor ("cast
 /// enchantment spells from among the creature cards exiled this way") gates
 /// two different things at two different stages — the suffix the card pool,
-/// judged on the card where it is (CR 712.8a), the prefix the spell, judged on
-/// the face being cast (CR 712.11c). One cast filter cannot carry both, so the
+/// judged on the card where it is (CR 712.6a), the prefix the spell, judged on
+/// the face being cast (CR 712.8c). One cast filter cannot carry both, so the
 /// clause is refused: it lowers to the `from_among_pool_and_spell_gate` gap,
 /// never to a cast grant, for both the "exiled this way" anchor and the
 /// "those nonland cards" anchor, with counted ("up to two") and uncounted
@@ -73337,7 +74339,7 @@ fn put_zone_change_lifts_with_counters_suffix() {
     }
 }
 
-/// CR 712.14a + CR 701.27 + CR 122.1 — Esper Origins class:
+/// CR 712.11a + CR 701.27 + CR 122.1 — Esper Origins class:
 /// "put it onto the battlefield transformed ... with a finality counter"
 /// must carry both the transformed entry flag and the counter replacement.
 #[test]
@@ -82427,10 +83429,10 @@ fn ents_fury_power_gate_binds_to_the_gated_target() {
     );
 }
 
-/// CR 508.1c + CR 611.2c: Teyo, Geometric Tactician's [−2] must lower to a
-/// duration-bound grant of the `AttackOnlyNeighbor` static onto the source,
-/// ending at the controller's next turn. Reverting the temporary-grant arm
-/// leaves this as `Effect::Unimplemented`, failing the `GenericEffect` match.
+/// CR 508.1c + CR 611.2a: Teyo, Geometric Tactician's [−2] must lower to a
+/// duration-bound grant of the `AttackOnlyNeighbor` static, ending at the
+/// controller's next turn. Reverting the temporary-grant arm leaves this as
+/// `Effect::Unimplemented`, failing the `GenericEffect` match.
 #[test]
 fn teyo_minus_two_grants_temporary_attack_only_neighbor() {
     let effect = parse_effect(
@@ -83192,7 +84194,7 @@ fn ogre_geargrabber_lose_control_binds_the_stolen_equipment() {
     };
     assert_eq!(
         *lifetime,
-        DelayedTriggerLifetime::Persistent,
+        crate::types::ability::DelayedTriggerLifetime::Persistent,
         "no stated duration: the watch waits for the next loss of control (CR 603.7b)"
     );
     assert_eq!(
@@ -85554,6 +86556,17 @@ fn they_binds_producer_population_across_mass_effect_family() {
         (
             "SetTapState{All}",
             "Whenever you cast a white spell, tap all creatures your opponents control. They gain defender until end of turn.",
+        ),
+        // Mass PhaseOut (scope: All) — the typed scope feeds the shared
+        // mass_population_filter authority (CR 115.10a + CR 702.26a).
+        // Synthetic probe (no printed card combines mass phase-out with a
+        // cross-item "they gain ..." rider): the mass clause is Teferi's
+        // Protection, the cross-item "those creatures" set continuation is
+        // Break of Day, and the mass phase-out + "they" anaphor is Teferi,
+        // Timeless Voyager (CR 115.10a + CR 608.2c).
+        (
+            "PhaseOut{All}",
+            "Whenever you cast a white spell, all permanents you control phase out. They gain vigilance until end of turn.",
         ),
     ] {
         let parsed = parse_oracle_text(text, "Mass Population Probe", &[], &["Creature".to_string()], &[]);
@@ -88364,6 +89377,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
@@ -88449,6 +89463,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -100106,6 +101121,28 @@ fn chain_reader_walk_finds_population_family_readers() {
     );
     assert!(!chain_references_chosen_card(&pump_all_plain));
 
+    // CR 115.10a + CR 607.2d: a scope-All phase-out carries its population
+    // filter through the shared macro authority and is seen by the reader walk.
+    let phase_out_with_reader = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::PhaseOut {
+            target: TargetFilter::ChosenCard,
+            scope: EffectScope::All,
+        },
+    );
+    assert!(
+        chain_references_chosen_card(&phase_out_with_reader),
+        "scope-All PhaseOut must expose its ChosenCard population reader"
+    );
+    let phase_out_plain = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::PhaseOut {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: EffectScope::All,
+        },
+    );
+    assert!(!chain_references_chosen_card(&phase_out_plain));
+
     // A reader behind a within-clause sub chain counts; a `ChosenTarget`
     // redirect axis does not (it is a different CR 607.2d reader shape).
     let head = AbilityDefinition::new(
@@ -102967,7 +104004,10 @@ fn emblem_clause_with_any_color_concession_lowers_to_create_emblem() {
             .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
         "no gap anywhere in the chain: {effects:?}"
     );
-    let Effect::CreateEmblem { statics, triggers } = &*chain.effect else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = &*chain.effect
+    else {
         panic!("expected CreateEmblem, got {:?}", chain.effect);
     };
     assert!(triggers.is_empty(), "no emblem triggers: {triggers:?}");
@@ -104547,11 +105587,12 @@ fn scoped_reveal_from_it_choice_by_scoped_player_declines_to_a_gap() {
         // Reach-guard: the `FromIt` arm claims the consumer text, so the gate —
         // not a missed arm — produced the decline.
         assert!(matches!(
-            super::sequence::parse_followup_continuation_ast_with_search_destination(
+            super::sequence::parse_followup_continuation_ast_with_provenance(
                 consumer,
                 &root.effect,
                 &mut ParseContext::default(),
                 false,
+                None,
             ),
             Some(ContinuationAst::RevealHandFilter {
                 binding: RevealChoiceBinding::FromIt,
@@ -104690,11 +105731,12 @@ fn assert_consumer_is_a_gap(root: &AbilityDefinition, gap: &str, consumer: &str)
 /// reveal, so the binder or the actor gate — not a missed arm — decided.
 fn assert_revealed_this_way_arm_claims(root: &AbilityDefinition, consumer: &str) {
     assert!(matches!(
-        super::sequence::parse_followup_continuation_ast_with_search_destination(
+        super::sequence::parse_followup_continuation_ast_with_provenance(
             consumer,
             &root.effect,
             &mut ParseContext::default(),
             false,
+            None,
         ),
         Some(ContinuationAst::RevealHandFilter {
             binding: RevealChoiceBinding::RevealedThisWay,
@@ -108754,8 +109796,11 @@ fn repeat_process_directive_unconditional_cap_is_a_counted_repeat() {
 /// Paired negative reach guard for the counted form above: a conditional cap keeps
 /// its loop predicate, and neither the bare directive nor "any number of times" is
 /// promoted to an unconditional fixed repeat. The bare directive is the structural
-/// `Bare` outcome (CR 608.2c: reached through its clause's gate); "any number of
-/// times" and "if you do" stay consume-only; "you may" stays the controller's choice.
+/// `Bare` outcome (CR 608.2c: reached through its clause's gate); the uncapped "if
+/// you do" form is `IfYouDo` (the directive carries that gate); "any number of times"
+/// and the capped "if you do" form stay consume-only; "you may" stays the
+/// controller's choice. The capped "if you do, repeat this process once" is synthetic
+/// (nearest printed card: Claim Jumper, "... repeat this process once").
 #[test]
 fn repeat_process_directive_conditional_or_uncapped_is_not_a_counted_repeat() {
     let mut ctx = ParseContext::default();
@@ -108771,8 +109816,20 @@ fn repeat_process_directive_conditional_or_uncapped_is_not_a_counted_repeat() {
         Some(RepeatProcessOutcome::Bare)
     ));
     for text in [
-        "repeat this process any number of times",
         "if you do, repeat this process",
+        "If you do, repeat this process.",
+    ] {
+        assert!(
+            matches!(
+                try_parse_repeat_process_directive(text, &mut ctx),
+                Some(RepeatProcessOutcome::IfYouDo)
+            ),
+            "{text}"
+        );
+    }
+    for text in [
+        "repeat this process any number of times",
+        "if you do, repeat this process once",
     ] {
         assert!(
             matches!(
@@ -109018,6 +110075,370 @@ fn repeat_directive_without_a_gate_or_with_successors_is_removed() {
     assert!(matches!(chain[2], Effect::Shuffle { .. }), "{mid:?}");
 }
 
+/// CR 608.2c: a directive carrying its own "if you do" is valid only as the tail of
+/// an OPTIONAL parent. Hand-built chains (synthetic; nearest printed card: Insatiable
+/// Frugivore): under a mandatory, ungated parent, or with a successor, it is replaced by
+/// a gap in its position.
+#[test]
+fn self_gated_repeat_directive_needs_an_optional_parent_and_the_tail() {
+    let directive = || {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::RuntimeHandled {
+                handler: RuntimeHandler::RepeatProcess,
+            },
+        )
+        .condition(AbilityCondition::effect_performed())
+    };
+    let step = || {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Shuffle {
+                target: TargetFilter::Controller,
+            },
+        )
+    };
+    let optional_step = || {
+        let mut def = step();
+        def.optional = true;
+        def
+    };
+
+    let mut tail = optional_step().sub_ability(directive());
+    assert!(bind_repeat_directives(&mut tail));
+    let chain = collect_chain_effects(&tail);
+    assert_eq!(chain.len(), 2, "{tail:?}");
+    assert!(chain[1].is_repeat_directive(), "{tail:?}");
+
+    let mut mandatory = step().sub_ability(directive());
+    assert!(!bind_repeat_directives(&mut mandatory));
+    let chain = collect_chain_effects(&mandatory);
+    assert_eq!(chain.len(), 2, "{mandatory:?}");
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{mandatory:?}"
+    );
+
+    // An optional parent alone is not enough: the directive must carry the gate.
+    let mut ungated_directive = directive();
+    ungated_directive.condition = None;
+    let mut ungated = optional_step().sub_ability(ungated_directive);
+    assert!(!bind_repeat_directives(&mut ungated));
+    let chain = collect_chain_effects(&ungated);
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{ungated:?}"
+    );
+
+    // Nor is any other condition on the directive the optional parent's "if you do".
+    let mut other_condition =
+        optional_step().sub_ability(directive().condition(AbilityCondition::IsYourTurn));
+    assert!(!bind_repeat_directives(&mut other_condition));
+    let chain = collect_chain_effects(&other_condition);
+    assert_eq!(chain.len(), 2, "{other_condition:?}");
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{other_condition:?}"
+    );
+
+    let mut mid = optional_step().sub_ability(directive().sub_ability(step()));
+    assert!(!bind_repeat_directives(&mut mid));
+    let chain = collect_chain_effects(&mid);
+    assert_eq!(chain.len(), 3, "{mid:?}");
+    assert!(
+        matches!(chain[1], Effect::Unimplemented { .. })
+            && chain[1].unimplemented_description() == Some("repeat this process"),
+        "{mid:?}"
+    );
+    assert!(matches!(chain[2], Effect::Shuffle { .. }), "{mid:?}");
+}
+
+/// CR 608.2c + CR 608.2d: Insatiable Frugivore (verbatim Oracle text). "You may exile
+/// three cards from your graveyard. If you do, repeat this process." parses to the
+/// optional exile with the repeat directive as its tail, gated on the exile having
+/// been performed, and the root loops on the directive being reached.
+#[test]
+fn insatiable_frugivore_repeats_on_a_directive_gated_by_if_you_do() {
+    let parsed = parse_oracle_text(
+        "When this creature enters, create a Food token, then you may exile three cards from your graveyard. If you do, repeat this process.\n{3}{B}, Sacrifice X Foods: Creatures you control get +X/+0 and gain menace until end of turn.",
+        "Insatiable Frugivore",
+        &[],
+        &["Creature".to_string()],
+        &["Rat".to_string(), "Berserker".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1, "{parsed:?}");
+    assert_eq!(parsed.abilities.len(), 1, "{parsed:?}");
+    assert_eq!(
+        parsed.triggers[0].valid_card,
+        Some(TargetFilter::SelfRef),
+        "{parsed:?}"
+    );
+    let Some(AbilityCost::Composite { costs }) = &parsed.abilities[0].cost else {
+        panic!("expected a composite cost: {parsed:?}");
+    };
+    let mana_costs: Vec<_> = costs
+        .iter()
+        .filter(|cost| matches!(cost, AbilityCost::Mana { .. }))
+        .collect();
+    assert_eq!(
+        mana_costs,
+        vec![&AbilityCost::Mana {
+            cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 3,
+            },
+        }],
+        "{parsed:?}"
+    );
+    let root = parsed.triggers[0].execute.as_deref().expect("the ETB body");
+    assert!(matches!(*root.effect, Effect::Token { .. }), "{root:?}");
+    assert!(!root.optional, "{root:?}");
+    assert_eq!(root.repeat_until, Some(repeat_directive_loop()), "{root:?}");
+
+    let exile = root.sub_ability.as_deref().expect("the exile");
+    assert!(
+        matches!(
+            *exile.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Exile,
+                up_to: false,
+                target: TargetFilter::Typed(_),
+                ..
+            }
+        ),
+        "{exile:?}"
+    );
+    assert!(exile.optional, "{exile:?}");
+    assert_eq!(exile.condition, None, "{exile:?}");
+    assert_eq!(
+        exile.multi_target,
+        Some(MultiTargetSpec::fixed(3, 3)),
+        "{exile:?}"
+    );
+    assert_eq!(exile.target_choice_timing, TargetChoiceTiming::Resolution);
+
+    let directive = exile.sub_ability.as_deref().expect("the directive");
+    assert!(directive.effect.is_repeat_directive(), "{directive:?}");
+    assert_eq!(
+        directive.condition,
+        Some(AbilityCondition::effect_performed()),
+        "{directive:?}"
+    );
+    assert!(directive.sub_ability.is_none(), "{directive:?}");
+
+    assert!(
+        !collect_chain_effects(root)
+            .into_iter()
+            .chain(collect_chain_effects(&parsed.abilities[0]))
+            .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+        "{parsed:?}"
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 608.2c + CR 608.2d fail closed: behind an instruction whose "if you do" gate is
+/// not verified for the repeat, the directive is the named
+/// `repeat_process_unverified_gate` gap: no directive and no loop.
+///
+/// Primal Surge is verbatim. The other rows are synthetic grammar probes (nearest
+/// printed card: Insatiable Frugivore; the "that many" count is Nefarious Lich's). The
+/// last row has no preceding instruction at all. Each of the others differs from the
+/// admitted control ("You may exile a card from your graveyard.", synthetic too) in one of
+/// these conjuncts of
+/// `is_performed_gate_antecedent_for_repeat`: the instruction is optional, its choice
+/// is made on resolution, its minimum is not zero ("any number of", "up to three"), its
+/// minimum is a fixed number ("that many"), it moves the card to exile, and it picks by
+/// a type phrase. "Up to three" has the shape `up_to: false` with a zero minimum, so the
+/// `up_to` conjunct has no row of its own. "Exile X cards" is not covered: the exile
+/// grammar drops that X, so the clause has no minimum to reject (no printed card pairs
+/// it with this directive).
+#[test]
+fn if_you_do_repeat_behind_an_unverified_antecedent_is_a_named_gap() {
+    type Antecedent = fn(&AbilityDefinition) -> bool;
+    /// An exile with the admitted effect shape and exactly these other properties.
+    fn is_exile(
+        def: &AbilityDefinition,
+        optional: bool,
+        timing: TargetChoiceTiming,
+        min: Option<QuantityExpr>,
+    ) -> bool {
+        matches!(
+            *def.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                up_to: false,
+                target: TargetFilter::Typed(_),
+                ..
+            }
+        ) && def.optional == optional
+            && def.target_choice_timing == timing
+            && def.multi_target.as_ref().map(|spec| &spec.min) == min.as_ref()
+    }
+
+    let control = parse_effect_chain(
+        "You may exile a card from your graveyard. If you do, repeat this process.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        is_exile(&control, true, TargetChoiceTiming::Resolution, None),
+        "{control:?}"
+    );
+    let effects = collect_chain_effects(&control);
+    assert_eq!(effects.len(), 2, "{control:?}");
+    assert!(effects[1].is_repeat_directive(), "{control:?}");
+    assert_eq!(
+        control.repeat_until,
+        Some(repeat_directive_loop()),
+        "{control:?}"
+    );
+
+    let rows: [(&str, usize, Antecedent); 9] = [
+        (
+            "Exile the top card of your library. If it's a permanent card, you may put it onto the battlefield. If you do, repeat this process.",
+            1,
+            |def| {
+                def.optional
+                    && matches!(
+                        *def.effect,
+                        Effect::ChangeZone {
+                            destination: Zone::Battlefield,
+                            ..
+                        }
+                    )
+            },
+        ),
+        (
+            "Exile a card from your graveyard. If you do, repeat this process.",
+            0,
+            |def| is_exile(def, false, TargetChoiceTiming::Resolution, None),
+        ),
+        (
+            "You may exile target card from your graveyard. If you do, repeat this process.",
+            0,
+            |def| is_exile(def, true, TargetChoiceTiming::Stack, None),
+        ),
+        (
+            "You may exile any number of cards from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                is_exile(
+                    def,
+                    true,
+                    TargetChoiceTiming::Resolution,
+                    Some(QuantityExpr::Fixed { value: 0 }),
+                )
+            },
+        ),
+        (
+            "You may exile up to three cards from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                is_exile(
+                    def,
+                    true,
+                    TargetChoiceTiming::Resolution,
+                    Some(QuantityExpr::Fixed { value: 0 }),
+                )
+            },
+        ),
+        (
+            "You may exile that many cards from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                is_exile(
+                    def,
+                    true,
+                    TargetChoiceTiming::Resolution,
+                    Some(QuantityExpr::Ref {
+                        qty: QuantityRef::EventContextAmount,
+                    }),
+                )
+            },
+        ),
+        (
+            "You may put a card from your graveyard onto the battlefield. If you do, repeat this process.",
+            0,
+            |def| {
+                matches!(
+                    *def.effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Battlefield,
+                        up_to: false,
+                        target: TargetFilter::Typed(_),
+                        ..
+                    }
+                ) && def.optional
+                    && def.target_choice_timing == TargetChoiceTiming::Resolution
+                    && def.multi_target.is_none()
+            },
+        ),
+        (
+            "You may exile this card from your graveyard. If you do, repeat this process.",
+            0,
+            |def| {
+                matches!(
+                    *def.effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Exile,
+                        up_to: false,
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                ) && def.optional
+                    && def.target_choice_timing == TargetChoiceTiming::Resolution
+                    && def.multi_target.is_none()
+            },
+        ),
+        // Synthetic (nearest printed card: Insatiable Frugivore): no preceding clause, so
+        // the root is the gap itself.
+        ("If you do, repeat this process.", 0, |def| {
+            matches!(*def.effect, Effect::Unimplemented { .. }) && def.sub_ability.is_none()
+        }),
+    ];
+    for (text, antecedent_index, is_antecedent) in rows {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let antecedent = (0..antecedent_index).fold(&def, |node, _| {
+            node.sub_ability.as_deref().expect("the antecedent node")
+        });
+        assert!(
+            is_antecedent(antecedent),
+            "reach guard: {text}: {antecedent:?}"
+        );
+        let effects = collect_chain_effects(&def);
+        if antecedent_index == 1 {
+            assert!(
+                matches!(effects[0], Effect::ExileTop { .. }),
+                "reach guard: {text}: {def:?}"
+            );
+        }
+        let gaps: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Unimplemented { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            gaps,
+            vec!["repeat_process_unverified_gate"],
+            "{text}: {def:?}"
+        );
+        assert!(
+            !effects.iter().any(|effect| effect.is_repeat_directive()),
+            "{text}: {def:?}"
+        );
+        assert_eq!(def.repeat_until, None, "{text}: {def:?}");
+    }
+}
+
 /// CR 608.2c: a "repeat this process" in an otherwise-branch is outside the
 /// supported "If C, do A and repeat this process" class (no printed card has one:
 /// the only "otherwise ... repeat this process" Oracle text is explore's reminder
@@ -109106,7 +110527,7 @@ fn bare_repeat_directive_needs_the_comma_joined_form() {
 /// Oracle text; no `Unimplemented` count is asserted).
 #[test]
 fn neighbouring_repeat_this_process_cards_gain_no_directive() {
-    let cards: [(&str, &str, &[&str], &[&str]); 5] = [
+    let cards: [(&str, &str, &[&str], &[&str]); 4] = [
         (
             "Crooked Scales",
             "{4}, {T}: Flip a coin. If you win the flip, destroy target creature an opponent controls. If you lose the flip, destroy target creature you control unless you pay {3} and repeat this process.",
@@ -109118,13 +110539,6 @@ fn neighbouring_repeat_this_process_cards_gain_no_directive() {
             "Exile the top card of your library. If it's a permanent card, you may put it onto the battlefield. If you do, repeat this process.",
             &["Sorcery"],
             &[],
-        ),
-        (
-            "Insatiable Frugivore",
-            "When this creature enters, create a Food token, then you may exile three cards from your graveyard. If you do, repeat this process.
-{3}{B}, Sacrifice X Foods: Creatures you control get +X/+0 and gain menace until end of turn.",
-            &["Creature"],
-            &["Rat", "Berserker"],
         ),
         (
             "Sphinx's Tutelage",
@@ -113012,6 +114426,7 @@ mod carried_player_reference_tests {
 
     fn search(target_player: TargetFilter) -> Effect {
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: TargetFilter::Any,
             count: QuantityExpr::Fixed { value: 1 },
@@ -123896,7 +125311,7 @@ fn teyo_grant_has_resolution_origin() {
     assert_eq!(grants.len(), 1);
     for (target, definition) in grants {
         assert!(matches!(definition.mode, StaticMode::AttackOnlyNeighbor));
-        assert_eq!(*target, Some(TargetFilter::SelfRef));
+        assert_eq!(*target, None);
         assert_eq!(definition.origin, DefinitionOrigin::Resolution);
     }
 }
@@ -124653,6 +126068,72 @@ fn parsed_sacrifice_selections(
         });
     }
     sacrifices
+}
+
+#[test]
+fn token_attack_requirement_shape() {
+    use crate::types::keywords::Keyword;
+    for (name, ty, text, count, keyword, duration, haste) in [
+        ("Furygale Flocking", "Sorcery", "This spell costs {1} less to cast for each instant and sorcery card in your graveyard.\nFor each opponent, create two 3/3 blue and red Elemental creature tokens with flying that attack that opponent this turn if able. They gain haste until end of turn.", 2, Some(Keyword::Flying), Duration::UntilEndOfTurn, Some(Duration::UntilEndOfTurn)),
+        ("City of the Daleks", "Plane", "Whenever you attack, target opponent loses X life, where X is the number of artifacts you control.\nWhenever chaos ensues, for each opponent, you create a 3/3 black Dalek artifact creature token with menace that attacks that opponent this turn if able. Those tokens gain haste. Sacrifice them at the beginning of the next end step.", 1, Some(Keyword::Menace), Duration::UntilEndOfTurn, Some(Duration::Permanent)),
+        ("For Each of You, a Gift", "Scheme", "When you set this scheme in motion, for each opponent, create a 3/3 black Horror creature token that attacks that player each combat if able.", 1, None, Duration::Permanent, None),
+        ("Rotted Ones, Lay Siege", "Scheme", "When you set this scheme in motion, for each opponent, create a 2/2 black Zombie creature token that attacks that player each combat if able.", 1, None, Duration::Permanent, None),
+    ] {
+        let face = parse_named_face(text, name, &[ty]);
+        // "If able" is the requirement itself, not a dropped condition.
+        assert!(face.parse_warnings.is_empty(), "{name}: {:?}", face.parse_warnings);
+        let def = face
+            .abilities
+            .iter()
+            .chain(face.triggers.iter().filter_map(|tr| tr.execute.as_deref()))
+            .find(|def| matches!(*def.effect, Effect::Token { .. }))
+            .expect(name);
+        let Effect::Token {
+            count: actual,
+            keywords,
+            attack_requirement: Some(req),
+            enters_attacking: false,
+            ..
+        } = &*def.effect else {
+            panic!("{name}: {:?}", def.effect)
+        };
+        assert_eq!(*actual, QuantityExpr::Fixed { value: count });
+        assert_eq!(req.defenders, PlayerFilter::Opponent);
+        assert_eq!(req.duration, duration);
+        assert!(def.repeat_for.is_none());
+        assert_eq!(keywords.as_slice(), keyword.as_slice());
+        if let Some(window) = haste {
+            let grant = def.sub_ability.as_deref().expect(name);
+            assert!(super::lower::effect_targets_last_created(&grant.effect));
+            let Effect::GenericEffect { static_abilities, duration, .. } = &*grant.effect else {
+                panic!("{name}: expected a collective grant")
+            };
+            assert_eq!(*duration, Some(window));
+            assert!(static_abilities.iter().any(|s| s.modifications.iter().any(|m| {
+                matches!(m, ContinuousModification::AddKeyword { keyword: Keyword::Haste })
+            })));
+        } else {
+            assert!(def.sub_ability.is_none());
+        }
+    }
+}
+
+#[test]
+fn unbound_or_incomplete_token_attack_is_a_gap() {
+    // Synthetic variations of Rotted Ones, Lay Siege.
+    for text in [
+        "Create a 2/2 black Zombie creature token that attacks that player each combat if able.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player next week if able.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player this turn if able twice more.",
+        "For each opponent, create a 2/2 black Zombie creature token that attacks that player each combat if able. Draw a card.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(
+            matches!(*def.effect, Effect::Unimplemented { .. }),
+            "{text}: {:?}",
+            def.effect
+        );
+    }
 }
 
 #[test]
@@ -127646,6 +129127,7 @@ fn destinationless_search_library_pending_tracked_set_provenance_positive_and_ne
             },
             reveal: true,
             target_player: None,
+            zone_selection: Default::default(),
             source_zones: vec![],
             selection_constraint: SearchSelectionConstraint::default(),
             split: None,
@@ -127670,6 +129152,7 @@ fn destinationless_search_library_pending_tracked_set_provenance_positive_and_ne
             count: QuantityExpr::Fixed { value: 1 },
             reveal: false,
             target_player: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             selection_constraint: SearchSelectionConstraint::default(),
             split: None,
@@ -127696,6 +129179,7 @@ fn destinationless_search_library_pending_tracked_set_provenance_positive_and_ne
             count: QuantityExpr::Fixed { value: 1 },
             reveal: false,
             target_player: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Graveyard, Zone::Library],
             selection_constraint: SearchSelectionConstraint::default(),
             split: None,
@@ -128711,7 +130195,7 @@ fn group_subject_itself_is_each_source_self_damage_on_printed_cards() {
     }
 }
 
-/// CR 714.2b: the group form printed as a Saga chapter ability. The whole card
+/// CR 715.2b: the group form printed as a Saga chapter ability. The whole card
 /// is parsed as a Saga so chapter III is the production trigger definition:
 /// each tapped creature deals damage to itself equal to its own power.
 #[test]
@@ -132644,6 +134128,71 @@ fn atemsis_loss_is_gated_on_the_revealed_mana_values() {
     assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
 }
 
+/// The `spell_filter` of every temporary cost change `text` grants.
+fn temporary_cost_filters(name: &str, core_type: &str, text: &str) -> Vec<Option<TargetFilter>> {
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    parsed_static_grants(&parsed)
+        .into_iter()
+        .filter_map(|(_, definition)| match &definition.mode {
+            StaticMode::ModifyCost { spell_filter, .. } => Some(spell_filter.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 601.2f + CR 105.2: a color clause after "this turn" stays in the filter.
+#[test]
+fn temporary_cost_change_reads_a_trailing_color_clause() {
+    let filters = temporary_cost_filters(
+        "Rowan, Scion of War",
+        "Creature",
+        "{T}: Spells you cast this turn that are black and/or red cost {X} less to cast, where X is the amount of life you lost this turn. Activate only as a sorcery.",
+    );
+    assert_eq!(
+        filters,
+        [Some(TargetFilter::Typed(TypedFilter::card().properties(
+            vec![FilterProp::AnyOf {
+                props: vec![
+                    FilterProp::HasColor {
+                        color: ManaColor::Black,
+                    },
+                    FilterProp::HasColor {
+                        color: ManaColor::Red,
+                    },
+                ],
+            }]
+        )))]
+    );
+}
+
+/// CR 601.2f: a quality the static authority cannot read leaves the sentence
+/// unimplemented. It must not become a change to every spell.
+/// "xyzzy" is made up: every printed quality in this wording is read. The
+/// nearest printed cards are Spellbinding Soprano and Rowan, Scion of War.
+#[test]
+fn temporary_cost_change_with_an_unreadable_quality_fails_closed() {
+    for text in [
+        "Whenever this creature attacks, xyzzy spells you cast this turn cost {1} less to cast.",
+        "{T}: Spells you cast this turn that are xyzzy cost {1} less to cast.",
+    ] {
+        let parsed = parse_oracle_text(text, "Probe", &[], &["Creature".to_string()], &[]);
+        let effects: Vec<&Effect> = all_card_defs(&parsed)
+            .into_iter()
+            .map(|def| &*def.effect)
+            .collect();
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+            "{text}: {effects:#?}"
+        );
+        assert!(
+            temporary_cost_filters("Probe", "Creature", text).is_empty(),
+            "{text}"
+        );
+    }
+}
+
 /// The `execute` body of the one trigger on `name` whose effect satisfies `is_body`.
 fn trigger_body(
     parsed: &crate::parser::oracle::ParsedAbilities,
@@ -132783,4 +134332,1984 @@ fn targeted_tap_and_for_each_sacrifice_keep_their_readings() {
         ),
         "{sacrifice:#?}"
     );
+}
+
+mod declared_player_generic_effect_binding_tests {
+    use super::*;
+    use crate::parser::oracle_ir::ast::parsed_clause;
+    use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClauseIr, ClauseIrBuilder};
+    use crate::types::keywords::{Keyword, ProtectionTarget};
+
+    fn generic_effect(
+        static_abilities: Vec<StaticDefinition>,
+        target: Option<TargetFilter>,
+    ) -> Effect {
+        Effect::GenericEffect {
+            static_abilities,
+            duration: None,
+            target,
+            end_cost: None,
+        }
+    }
+
+    fn protection_static(affected: TargetFilter) -> StaticDefinition {
+        StaticDefinition::continuous()
+            .affected(affected)
+            .modifications(vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::Protection(ProtectionTarget::Everything),
+            }])
+    }
+
+    fn parsed_chain(effects: impl IntoIterator<Item = Effect>) -> Vec<ClauseIr> {
+        let mut builder = ClauseIrBuilder::new("");
+        for effect in effects {
+            builder
+                .clause(
+                    "",
+                    parsed_clause(effect),
+                    None,
+                    ClauseDisposition::Emit {
+                        intrinsic: None,
+                        followup: None,
+                    },
+                )
+                .push();
+        }
+        builder.finish()
+    }
+
+    /// CR 608.2c + CR 115.1a: "Choose target opponent. They gain protection
+    /// from everything." (verbatim clauses from Teferi's Reproach, without the
+    /// not-yet-supported `Until that player's next turn,`; the duration form
+    /// uses only Teferi's Protection's already-supported leading duration)
+    /// binds the protection grant to the declared player group, not the raw
+    /// `ParentTargetController` anaphor.
+    #[test]
+    fn two_sentence_declaration_rebinds_protection_to_declared_group() {
+        let controller_duration = Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        });
+        for (text, expected_duration) in [
+            (
+                "Choose target opponent. They gain protection from everything.",
+                None,
+            ),
+            (
+                "Choose target opponent. Until your next turn, they gain protection from everything.",
+                controller_duration,
+            ),
+        ] {
+            let parsed = parse_oracle_text(text, "Row", &[], &["Instant".to_string()], &[]);
+            assert!(
+                parsed.parse_warnings.is_empty(),
+                "{text}: {:?}",
+                parsed.parse_warnings
+            );
+            assert_eq!(parsed.abilities.len(), 1, "{text}: {parsed:#?}");
+            let root = &parsed.abilities[0];
+            let Effect::TargetOnly { target } = &*root.effect else {
+                panic!(
+                    "{text}: expected the declaring TargetOnly root, got {:?}",
+                    root.effect
+                );
+            };
+            assert_eq!(
+                *target,
+                TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+                "{text}"
+            );
+            let group = root
+                .declares_chosen_group
+                .expect("reach guard: the declaring clause tags its group");
+            let sub = root
+                .sub_ability
+                .as_deref()
+                .expect("reach guard: the protection clause follows the declaration");
+            assert_eq!(sub.duration, expected_duration, "{text}");
+            let Effect::GenericEffect {
+                static_abilities,
+                duration,
+                target,
+                ..
+            } = &*sub.effect
+            else {
+                panic!(
+                    "{text}: expected the protection GenericEffect, got {:?}",
+                    sub.effect
+                );
+            };
+            assert!(target.is_none(), "{text}: {target:?}");
+            assert_eq!(*duration, expected_duration, "{text}");
+            assert_eq!(static_abilities.len(), 1, "{text}: {static_abilities:#?}");
+            assert_eq!(
+                static_abilities[0].affected,
+                Some(TargetFilter::DeclaredPlayer { group }),
+                "{text}"
+            );
+            assert!(
+                static_abilities[0]
+                    .modifications
+                    .iter()
+                    .any(|modification| matches!(
+                        modification,
+                        ContinuousModification::AddKeyword {
+                            keyword: Keyword::Protection(ProtectionTarget::Everything)
+                        }
+                    )),
+                "{text}: expected Protection(Everything) in {:?}",
+                static_abilities[0].modifications
+            );
+        }
+    }
+
+    /// CR 608.2c + CR 115.1 + CR 702.26a: the later "All nonland permanents
+    /// they control phase out." clause reads the same declared player group
+    /// across the protection GenericEffect, and phase 1's typed scope stays
+    /// `All`. Synthetic three-sentence chain from Teferi's Reproach's verbatim
+    /// clauses (without U2's leading `Until that player's next turn,`).
+    #[test]
+    fn three_sentence_declaration_keeps_group_across_protection_to_phase_out() {
+        let parsed = parse_oracle_text(
+            "Choose target opponent. They gain protection from everything. All nonland permanents they control phase out.",
+            "Row",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        assert_eq!(parsed.abilities.len(), 1, "{parsed:#?}");
+        let root = &parsed.abilities[0];
+        let Effect::TargetOnly { target } = &*root.effect else {
+            panic!(
+                "expected the declaring TargetOnly root, got {:?}",
+                root.effect
+            );
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+        );
+        let group = root
+            .declares_chosen_group
+            .expect("reach guard: the declaring clause tags its group");
+        let protection = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: the protection clause");
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = &*protection.effect
+        else {
+            panic!(
+                "reach guard: expected the protection GenericEffect, got {:?}",
+                protection.effect
+            );
+        };
+        assert_eq!(static_abilities.len(), 1, "{static_abilities:#?}");
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        let phase_out = protection
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: the phase-out clause");
+        let Effect::PhaseOut { target, scope } = &*phase_out.effect else {
+            panic!(
+                "reach guard: expected the PhaseOut clause, got {:?}",
+                phase_out.effect
+            );
+        };
+        assert_eq!(*scope, EffectScope::All);
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+                controller: Some(ControllerRef::DeclaredPlayer { group }),
+                properties: vec![],
+            })
+        );
+    }
+
+    /// CR 608.2c: standalone "They gain protection from everything." (synthetic
+    /// clause derived from Teferi's Reproach by removing its unsupported leading
+    /// duration; no printed card prints this sentence alone) has no declared
+    /// player antecedent, so the clause pass never invents a DeclaredPlayer.
+    #[test]
+    fn standalone_they_gain_protection_stays_parent_target() {
+        let parsed = parse_oracle_text(
+            "They gain protection from everything.",
+            "Row",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        assert!(parsed.triggers.is_empty());
+        assert!(parsed.statics.is_empty());
+        assert!(parsed.replacements.is_empty());
+        assert_eq!(parsed.abilities.len(), 1, "{parsed:#?}");
+        let root = &parsed.abilities[0];
+        assert!(root.declares_chosen_group.is_none());
+        let Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } = &*root.effect
+        else {
+            panic!(
+                "reach guard: expected the standalone GenericEffect, got {:?}",
+                root.effect
+            );
+        };
+        assert!(target.is_none(), "{target:?}");
+        assert_eq!(static_abilities.len(), 1, "{static_abilities:#?}");
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::ParentTarget)
+        );
+        assert!(
+            static_abilities[0]
+                .modifications
+                .iter()
+                .any(|modification| matches!(
+                    modification,
+                    ContinuousModification::AddKeyword {
+                        keyword: Keyword::Protection(ProtectionTarget::Everything)
+                    }
+                )),
+            "expected Protection(Everything) in {:?}",
+            static_abilities[0].modifications
+        );
+    }
+
+    /// CR 608.2c + CR 115.1a: the GenericEffect static `affected` pass rewrites
+    /// exactly the player-anaphor filters (`TriggeringPlayer` /
+    /// `ParentTargetController`) through the supplied reference closure, leaving
+    /// object filters (`Typed`, even when controller-scoped), `ParentTarget`,
+    /// and `SelfRef` untouched.
+    #[test]
+    fn replace_player_anaphor_rewrites_generic_effect_static_affected_player_anaphors() {
+        let group = ChosenGroupId(7);
+        let typed_parent_controller = TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::ParentTargetController),
+        );
+        let typed_declared = TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::DeclaredPlayer { group }),
+        );
+        let mut effect = generic_effect(
+            vec![
+                StaticDefinition::continuous().affected(TargetFilter::TriggeringPlayer),
+                StaticDefinition::continuous().affected(TargetFilter::ParentTargetController),
+                StaticDefinition::continuous().affected(TargetFilter::ParentTarget),
+                StaticDefinition::continuous().affected(TargetFilter::SelfRef),
+                StaticDefinition::continuous().affected(typed_parent_controller.clone()),
+                StaticDefinition::continuous().affected(typed_declared.clone()),
+            ],
+            Some(TargetFilter::ParentTargetController),
+        );
+        let mut calls = 0;
+        super::replace_player_anaphor(&mut effect, || {
+            calls += 1;
+            TargetFilter::DeclaredPlayer { group }
+        });
+        let Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } = &effect
+        else {
+            panic!("expected GenericEffect, got {effect:?}");
+        };
+        let affected: Vec<Option<TargetFilter>> = static_abilities
+            .iter()
+            .map(|static_def| static_def.affected.clone())
+            .collect();
+        assert_eq!(
+            affected,
+            vec![
+                Some(TargetFilter::DeclaredPlayer { group }),
+                Some(TargetFilter::DeclaredPlayer { group }),
+                Some(TargetFilter::ParentTarget),
+                Some(TargetFilter::SelfRef),
+                Some(typed_parent_controller),
+                Some(typed_declared),
+            ]
+        );
+        assert_eq!(*target, Some(TargetFilter::DeclaredPlayer { group }));
+        assert_eq!(calls, 3, "the closure runs for the target and two statics");
+
+        let mut no_target = generic_effect(
+            vec![StaticDefinition::continuous().affected(TargetFilter::ParentTargetController)],
+            None,
+        );
+        let mut no_target_calls = 0;
+        super::replace_player_anaphor(&mut no_target, || {
+            no_target_calls += 1;
+            TargetFilter::DeclaredPlayer { group }
+        });
+        let Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } = &no_target
+        else {
+            panic!("expected GenericEffect, got {no_target:?}");
+        };
+        assert!(target.is_none(), "{target:?}");
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        assert_eq!(no_target_calls, 1);
+    }
+
+    /// CR 608.2c: `clause_acts_only_on_declared_player` is true exactly for a
+    /// `GenericEffect` whose non-empty statics all affect the declared player
+    /// (`DeclaredPlayer`, or a `Typed` filter controlled by `DeclaredPlayer`,
+    /// through `Or`/`And`) and whose target is `None` or one such filter. The
+    /// two-static life-lock shape is the phase-3 target shape of Teferi's
+    /// Reproach's middle clause (Teferi's Protection shows the existing
+    /// two-static life-lock GenericEffect).
+    #[test]
+    fn clause_acts_only_on_declared_player_accepts_only_player_only_generic_effects() {
+        let group = ChosenGroupId(7);
+        let declared = TargetFilter::DeclaredPlayer { group };
+        let declared_typed = TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::DeclaredPlayer { group }),
+        );
+        let declared_object = TargetFilter::Typed(
+            TypedFilter::permanent().controller(ControllerRef::DeclaredPlayer { group }),
+        );
+        let life_lock_statics = || {
+            vec![
+                StaticDefinition::new(StaticMode::CantGainLife).affected(declared.clone()),
+                StaticDefinition::new(StaticMode::CantLoseLife).affected(declared.clone()),
+            ]
+        };
+
+        let positives = [
+            (
+                "single DeclaredPlayer static",
+                generic_effect(vec![protection_static(declared.clone())], None),
+            ),
+            (
+                "two life-lock statics",
+                generic_effect(life_lock_statics(), None),
+            ),
+            (
+                "Typed controlled by DeclaredPlayer",
+                generic_effect(
+                    vec![StaticDefinition::continuous().affected(declared_typed.clone())],
+                    None,
+                ),
+            ),
+            (
+                "Or of declared-player filters",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Or {
+                        filters: vec![declared.clone(), declared_typed.clone()],
+                    })],
+                    None,
+                ),
+            ),
+            (
+                "And of declared-player filters",
+                generic_effect(
+                    vec![protection_static(TargetFilter::And {
+                        filters: vec![declared_typed.clone(), declared.clone()],
+                    })],
+                    None,
+                ),
+            ),
+            (
+                "DeclaredPlayer target",
+                generic_effect(
+                    vec![protection_static(declared.clone())],
+                    Some(declared.clone()),
+                ),
+            ),
+            (
+                "Typed declared-player target",
+                generic_effect(
+                    vec![protection_static(declared.clone())],
+                    Some(declared_typed.clone()),
+                ),
+            ),
+            (
+                "object Typed controlled by DeclaredPlayer target",
+                generic_effect(
+                    vec![protection_static(declared.clone())],
+                    Some(declared_object),
+                ),
+            ),
+        ];
+        for (label, effect) in positives {
+            assert!(
+                super::clause_acts_only_on_declared_player(&effect),
+                "positive rejected: {label}: {effect:?}"
+            );
+        }
+
+        let all_players = TargetFilter::Typed(TypedFilter::default());
+        let negatives: Vec<(&str, Effect)> = vec![
+            ("empty statics", generic_effect(vec![], None)),
+            (
+                "missing affected",
+                generic_effect(vec![StaticDefinition::continuous()], None),
+            ),
+            (
+                "mixed statics",
+                generic_effect(
+                    vec![
+                        protection_static(declared.clone()),
+                        protection_static(all_players.clone()),
+                    ],
+                    None,
+                ),
+            ),
+            (
+                "ParentTarget static",
+                generic_effect(vec![protection_static(TargetFilter::ParentTarget)], None),
+            ),
+            (
+                "SelfRef static",
+                generic_effect(vec![protection_static(TargetFilter::SelfRef)], None),
+            ),
+            (
+                "Typed controller None",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Typed(
+                        TypedFilter::default(),
+                    ))],
+                    None,
+                ),
+            ),
+            (
+                "Typed controller You",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::You),
+                    ))],
+                    None,
+                ),
+            ),
+            (
+                "Typed controller Opponent",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::Opponent),
+                    ))],
+                    None,
+                ),
+            ),
+            (
+                "Typed controller ParentTargetController",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::ParentTargetController),
+                    ))],
+                    None,
+                ),
+            ),
+            (
+                "Not(DeclaredPlayer)",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Not {
+                        filter: Box::new(declared.clone()),
+                    })],
+                    None,
+                ),
+            ),
+            (
+                "Or with a non-declared leg",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Or {
+                        filters: vec![declared.clone(), TargetFilter::ParentTarget],
+                    })],
+                    None,
+                ),
+            ),
+            (
+                "And with a non-declared leg",
+                generic_effect(
+                    vec![protection_static(TargetFilter::And {
+                        filters: vec![declared_typed.clone(), all_players.clone()],
+                    })],
+                    None,
+                ),
+            ),
+            (
+                "empty Or",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Or { filters: vec![] })],
+                    None,
+                ),
+            ),
+            (
+                "empty And",
+                generic_effect(
+                    vec![protection_static(TargetFilter::And { filters: vec![] })],
+                    None,
+                ),
+            ),
+            (
+                "ParentTarget target",
+                generic_effect(
+                    vec![protection_static(declared.clone())],
+                    Some(TargetFilter::ParentTarget),
+                ),
+            ),
+            (
+                "non-GenericEffect PhaseOut",
+                Effect::PhaseOut {
+                    target: TargetFilter::Typed(
+                        TypedFilter::permanent()
+                            .controller(ControllerRef::DeclaredPlayer { group }),
+                    ),
+                    scope: EffectScope::All,
+                },
+            ),
+            (
+                "non-GenericEffect Draw",
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: declared.clone(),
+                },
+            ),
+        ];
+        for (label, effect) in negatives {
+            assert!(
+                !super::clause_acts_only_on_declared_player(&effect),
+                "negative accepted: {label}: {effect:?}"
+            );
+        }
+    }
+
+    /// CR 608.2c: a player-only GenericEffect (the protection grant and the
+    /// phase-3 life-lock shape) keeps the declaration walk alive to the nearest
+    /// earlier player declaration; a GenericEffect affecting other players
+    /// breaks the walk, and a later declaration is nearer than an earlier one.
+    #[test]
+    fn declaration_walk_continues_across_protection_and_life_lock_player_only_clauses() {
+        let group = ChosenGroupId(7);
+        let declaration = || Effect::TargetOnly {
+            target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+        };
+        let protection = || {
+            generic_effect(
+                vec![protection_static(TargetFilter::DeclaredPlayer { group })],
+                None,
+            )
+        };
+        let declared_life_lock = || {
+            generic_effect(
+                vec![
+                    StaticDefinition::new(StaticMode::CantGainLife)
+                        .affected(TargetFilter::DeclaredPlayer { group }),
+                    StaticDefinition::new(StaticMode::CantLoseLife)
+                        .affected(TargetFilter::DeclaredPlayer { group }),
+                ],
+                None,
+            )
+        };
+        let all_players_life_lock = || {
+            generic_effect(
+                vec![
+                    StaticDefinition::new(StaticMode::CantGainLife)
+                        .affected(TargetFilter::Typed(TypedFilter::default())),
+                    StaticDefinition::new(StaticMode::CantLoseLife)
+                        .affected(TargetFilter::Typed(TypedFilter::default())),
+                ],
+                None,
+            )
+        };
+
+        let clauses = parsed_chain([declaration(), protection(), declared_life_lock()]);
+        assert_eq!(clauses.len(), 3);
+        assert!(
+            super::clause_acts_only_on_declared_player(&clauses[1].parsed.effect),
+            "reach guard: the protection clause acts only on the declared player"
+        );
+        assert!(
+            super::clause_acts_only_on_declared_player(&clauses[2].parsed.effect),
+            "reach guard: the life-lock clause acts only on the declared player"
+        );
+        let found = super::chain_prior_player_declaration(&clauses)
+            .expect("the walk crosses both player-only GenericEffects");
+        assert!(
+            std::ptr::eq(found, &clauses[0]),
+            "the walk must return the declaring clause, not a player-only clause"
+        );
+
+        let all_player_clauses =
+            parsed_chain([declaration(), protection(), all_players_life_lock()]);
+        assert!(!super::clause_acts_only_on_declared_player(
+            &all_player_clauses[2].parsed.effect
+        ));
+        assert!(
+            super::chain_prior_player_declaration(&all_player_clauses).is_none(),
+            "an all-player GenericEffect breaks the declaration walk"
+        );
+
+        let mixed_clauses = parsed_chain([
+            declaration(),
+            protection(),
+            generic_effect(
+                vec![
+                    StaticDefinition::new(StaticMode::CantGainLife)
+                        .affected(TargetFilter::DeclaredPlayer { group }),
+                    StaticDefinition::new(StaticMode::CantLoseLife)
+                        .affected(TargetFilter::Typed(TypedFilter::default())),
+                ],
+                None,
+            ),
+        ]);
+        assert!(!super::clause_acts_only_on_declared_player(
+            &mixed_clauses[2].parsed.effect
+        ));
+        assert!(
+            super::chain_prior_player_declaration(&mixed_clauses).is_none(),
+            "a mixed player-only/all-player GenericEffect breaks the declaration walk"
+        );
+
+        let redeclared = parsed_chain([declaration(), protection(), declaration()]);
+        let found = super::chain_prior_player_declaration(&redeclared)
+            .expect("the later declaration is reached");
+        assert!(
+            std::ptr::eq(found, &redeclared[2]),
+            "nearest declaration wins"
+        );
+        assert!(!std::ptr::eq(found, &redeclared[0]));
+    }
+
+    fn generic_affected(def: &AbilityDefinition) -> Vec<Option<TargetFilter>> {
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = def.effect.as_ref()
+        else {
+            panic!("expected GenericEffect, got {:?}", def.effect);
+        };
+        static_abilities
+            .iter()
+            .map(|static_def| static_def.affected.clone())
+            .collect()
+    }
+
+    /// CR 608.2c + CR 614.1a + CR 614.6: the third production caller
+    /// (`lower.rs::rewrite_player_anaphor_targets_in_definition`, reached from
+    /// the Instead-override arm in assembly.rs) rewrites `GenericEffect` static
+    /// `affected` player anaphors to `ParentTarget` across the root, sub-ability,
+    /// and else-ability definitions, beside the existing target-slot rewrite.
+    /// Synthetic shape: no printed card combines an explicit-player-target
+    /// Instead base with a player-scoped GenericEffect static in the override
+    /// body; nearest printed cards are Careful Consideration ("Target player
+    /// draws four cards, then discards three cards. If you cast this spell
+    /// during your main phase, instead that player draws four cards, then
+    /// discards two cards.") and Flare of Faith ("Target creature gets +2/+2
+    /// until end of turn. If it's a Human, instead it gets +3/+3 and gains
+    /// indestructible until end of turn.").
+    #[test]
+    fn instead_override_rewrites_generic_effect_static_affected_to_parent_target() {
+        let group = ChosenGroupId(11);
+        let typed_parent_controller = TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::ParentTargetController),
+        );
+        let declared = TargetFilter::DeclaredPlayer { group };
+        let mut root = AbilityDefinition::new(
+            AbilityKind::Spell,
+            generic_effect(
+                vec![
+                    StaticDefinition::continuous().affected(TargetFilter::ParentTargetController),
+                    StaticDefinition::continuous().affected(typed_parent_controller.clone()),
+                    StaticDefinition::continuous().affected(declared.clone()),
+                    StaticDefinition::continuous().affected(TargetFilter::SelfRef),
+                ],
+                None,
+            ),
+        );
+        let mut sub = AbilityDefinition::new(
+            AbilityKind::Spell,
+            generic_effect(
+                vec![StaticDefinition::continuous().affected(TargetFilter::TriggeringPlayer)],
+                None,
+            ),
+        );
+        sub.sub_ability = Some(Box::new(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::ParentTargetController,
+            },
+        )));
+        root.sub_ability = Some(Box::new(sub));
+        root.else_ability = Some(Box::new(AbilityDefinition::new(
+            AbilityKind::Spell,
+            generic_effect(
+                vec![StaticDefinition::continuous().affected(TargetFilter::ParentTarget)],
+                None,
+            ),
+        )));
+
+        assert_eq!(
+            generic_affected(&root),
+            vec![
+                Some(TargetFilter::ParentTargetController),
+                Some(typed_parent_controller.clone()),
+                Some(declared.clone()),
+                Some(TargetFilter::SelfRef),
+            ],
+            "reach guard: all root statics exist before the rewrite"
+        );
+        let sub_ref = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: sub-ability");
+        let draw_ref = sub_ref
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: sub-sub Draw");
+        let else_ref = root
+            .else_ability
+            .as_deref()
+            .expect("reach guard: else-ability");
+        assert_eq!(
+            generic_affected(sub_ref),
+            vec![Some(TargetFilter::TriggeringPlayer)]
+        );
+        assert!(matches!(
+            draw_ref.effect.as_ref(),
+            Effect::Draw {
+                target: TargetFilter::ParentTargetController,
+                ..
+            }
+        ));
+        assert_eq!(
+            generic_affected(else_ref),
+            vec![Some(TargetFilter::ParentTarget)]
+        );
+
+        super::lower::rewrite_player_anaphor_targets_in_definition(&mut root);
+
+        assert_eq!(
+            generic_affected(&root),
+            vec![
+                Some(TargetFilter::ParentTarget),
+                Some(typed_parent_controller),
+                Some(declared),
+                Some(TargetFilter::SelfRef),
+            ],
+            "root: player anaphor rewritten; object/Typed/DeclaredPlayer/SelfRef preserved"
+        );
+        let sub_ref = root
+            .sub_ability
+            .as_deref()
+            .expect("sub-ability after rewrite");
+        let draw_ref = sub_ref
+            .sub_ability
+            .as_deref()
+            .expect("sub-sub Draw after rewrite");
+        let else_ref = root
+            .else_ability
+            .as_deref()
+            .expect("else-ability after rewrite");
+        assert_eq!(
+            generic_affected(sub_ref),
+            vec![Some(TargetFilter::ParentTarget)],
+            "the sub-ability recursion rewrites its TriggeringPlayer static"
+        );
+        assert!(
+            matches!(
+                draw_ref.effect.as_ref(),
+                Effect::Draw {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ),
+            "the existing target-slot rewrite still turns Draw.target into ParentTarget: {:?}",
+            draw_ref.effect
+        );
+        assert_eq!(
+            generic_affected(else_ref),
+            vec![Some(TargetFilter::ParentTarget)],
+            "the else-ability recursion preserves an existing ParentTarget"
+        );
+    }
+}
+
+mod life_lock_clause_and_splitter_tests {
+    use super::*;
+    use crate::types::keywords::{Keyword, ProtectionTarget};
+    use nom::Parser;
+
+    fn opponent_class_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+    }
+
+    fn you_class_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You))
+    }
+
+    fn all_players_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default())
+    }
+
+    fn generic_parts(
+        effect: &Effect,
+    ) -> (
+        &[StaticDefinition],
+        Option<&TargetFilter>,
+        Option<&Duration>,
+    ) {
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            target,
+            ..
+        } = effect
+        else {
+            panic!("expected GenericEffect, got {effect:?}");
+        };
+        (static_abilities, target.as_ref(), duration.as_ref())
+    }
+
+    fn assert_life_lock_statics(
+        static_abilities: &[StaticDefinition],
+        expected_affected: &TargetFilter,
+        label: &str,
+    ) {
+        assert_eq!(static_abilities.len(), 2, "{label}: {static_abilities:#?}");
+        for expected_mode in [StaticMode::CantGainLife, StaticMode::CantLoseLife] {
+            let found = static_abilities.iter().any(|static_def| {
+                static_def.mode == expected_mode
+                    && static_def.affected.as_ref() == Some(expected_affected)
+                    && static_def.modifications.iter().any(|modification| {
+                        matches!(
+                            modification,
+                            ContinuousModification::AddStaticMode { mode }
+                                if *mode == expected_mode
+                        )
+                    })
+            });
+            assert!(
+                found,
+                "{label}: missing {expected_mode:?} with affected {expected_affected:?}: {static_abilities:#?}"
+            );
+        }
+        for static_def in static_abilities {
+            assert_eq!(
+                static_def.affected.as_ref(),
+                Some(expected_affected),
+                "{label}: {static_def:#?}"
+            );
+        }
+    }
+
+    fn assert_chain_has_no_unimplemented(root: &AbilityDefinition, label: &str) {
+        let nodes = chain_nodes(root);
+        assert!(
+            nodes
+                .iter()
+                .all(|node| !matches!(*node.effect, Effect::Unimplemented { .. })),
+            "{label}: {nodes:#?}"
+        );
+    }
+
+    fn effect_has_life_lock_static(effect: &Effect) -> bool {
+        match effect {
+            Effect::GenericEffect {
+                static_abilities, ..
+            } => static_abilities.iter().any(|static_def| {
+                matches!(
+                    static_def.mode,
+                    StaticMode::CantGainLife | StaticMode::CantLoseLife
+                )
+            }),
+            _ => false,
+        }
+    }
+
+    fn has_life_lock_static(root: &AbilityDefinition) -> bool {
+        chain_nodes(root)
+            .iter()
+            .any(|node| effect_has_life_lock_static(&node.effect))
+    }
+
+    fn declared_ctx(group: ChosenGroupId) -> ParseContext {
+        ParseContext {
+            declared_player_scope: Some(ControllerRef::DeclaredPlayer { group }),
+            prior_player_declaration: true,
+            ..ParseContext::default()
+        }
+    }
+
+    /// CR 608.2c + CR 115.1a + CR 119.7 + CR 119.8: Teferi's Reproach's middle
+    /// sentence (verbatim, minus its not-yet-supported leading duration) splits
+    /// at the bare `and`; protection and the life lock both bind the declared
+    /// group, with the life lock carrying both statics on `DeclaredPlayer`.
+    #[test]
+    fn life_lock_declared_chain_splits_protection_and_binds_both_clauses() {
+        let root = parse_effect_chain(
+            "Choose target opponent. They gain protection from everything and their life total can't change.",
+            AbilityKind::Spell,
+        );
+        assert_chain_has_no_unimplemented(&root, "declared chain");
+        let Effect::TargetOnly { target } = &*root.effect else {
+            panic!("expected TargetOnly root, got {:?}", root.effect);
+        };
+        assert_eq!(*target, opponent_class_filter());
+        let group = root
+            .declares_chosen_group
+            .expect("reach guard: the declaration tags its group");
+        let protection = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: protection clause follows the declaration");
+        let (protection_statics, protection_target, protection_duration) =
+            generic_parts(&protection.effect);
+        assert!(protection_target.is_none(), "{protection_target:?}");
+        assert!(protection_duration.is_none(), "{protection_duration:?}");
+        assert_eq!(protection_statics.len(), 1, "{protection_statics:#?}");
+        assert_eq!(
+            protection_statics[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        assert!(protection_statics[0]
+            .modifications
+            .iter()
+            .any(|modification| matches!(
+                modification,
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Protection(ProtectionTarget::Everything)
+                }
+            )));
+        let life_lock = protection
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: life lock follows protection");
+        let (life_lock_statics, life_lock_target, life_lock_duration) =
+            generic_parts(&life_lock.effect);
+        assert!(life_lock_target.is_none(), "{life_lock_target:?}");
+        assert!(life_lock_duration.is_none(), "{life_lock_duration:?}");
+        assert_life_lock_statics(
+            life_lock_statics,
+            &TargetFilter::DeclaredPlayer { group },
+            "declared chain life lock",
+        );
+        assert!(life_lock.sub_ability.is_none());
+    }
+
+    /// CR 608.2c + CR 115.1a + CR 702.26a: the clause after the declared life
+    /// lock ("All nonland permanents they control phase out.") still sees the
+    /// declaring group; the life-lock GenericEffect carries the declaration
+    /// walk.
+    #[test]
+    fn life_lock_declared_chain_keeps_group_through_life_lock_to_phase_out() {
+        let root = parse_effect_chain(
+            "Choose target opponent. They gain protection from everything and their life total can't change. All nonland permanents they control phase out.",
+            AbilityKind::Spell,
+        );
+        assert_chain_has_no_unimplemented(&root, "declared three-clause chain");
+        let Effect::TargetOnly { target } = &*root.effect else {
+            panic!("expected TargetOnly root, got {:?}", root.effect);
+        };
+        assert_eq!(*target, opponent_class_filter());
+        let group = root
+            .declares_chosen_group
+            .expect("reach guard: declaration tags its group");
+        let protection = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: protection clause");
+        let (protection_statics, _, _) = generic_parts(&protection.effect);
+        assert_eq!(protection_statics.len(), 1, "{protection_statics:#?}");
+        assert_eq!(
+            protection_statics[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        let life_lock = protection
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: life-lock clause");
+        let (life_lock_statics, life_lock_target, _) = generic_parts(&life_lock.effect);
+        assert!(life_lock_target.is_none(), "{life_lock_target:?}");
+        assert_life_lock_statics(
+            life_lock_statics,
+            &TargetFilter::DeclaredPlayer { group },
+            "three-clause chain life lock",
+        );
+        let phase_out = life_lock
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: phase-out clause");
+        let Effect::PhaseOut { target, scope } = &*phase_out.effect else {
+            panic!("expected PhaseOut, got {:?}", phase_out.effect);
+        };
+        assert_eq!(*scope, EffectScope::All);
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+                controller: Some(ControllerRef::DeclaredPlayer { group }),
+                properties: vec![],
+            })
+        );
+    }
+
+    /// CR 608.2c + CR 115.1a: every anaphoric possessor form in a declared
+    /// chain binds the declaring group (including curly apostrophes and
+    /// "Choose target player.").
+    #[test]
+    fn life_lock_declared_possessors_bind_declared_group() {
+        let rows: [(&str, TargetFilter); 6] = [
+            (
+                "Choose target opponent. Their life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Choose target opponent. That player's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Choose target opponent. That opponent's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Choose target opponent. That player\u{2019}s life totals cannot change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Choose target opponent. That opponent\u{2019}s life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Choose target player. That player's life total can't change.",
+                TargetFilter::Player,
+            ),
+        ];
+        for (text, expected_target) in rows {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert_chain_has_no_unimplemented(&root, text);
+            let Effect::TargetOnly { target } = &*root.effect else {
+                panic!("{text}: expected TargetOnly root, got {:?}", root.effect);
+            };
+            assert_eq!(*target, expected_target, "{text}");
+            let group = root
+                .declares_chosen_group
+                .unwrap_or_else(|| panic!("{text}: declaration tags its group"));
+            let life_lock = root
+                .sub_ability
+                .as_deref()
+                .unwrap_or_else(|| panic!("{text}: life lock follows the declaration"));
+            let (statics, life_lock_target, _) = generic_parts(&life_lock.effect);
+            assert!(life_lock_target.is_none(), "{text}: {life_lock_target:?}");
+            assert_life_lock_statics(statics, &TargetFilter::DeclaredPlayer { group }, text);
+        }
+    }
+
+    /// CR 611.2a + CR 608.2c + CR 115.1a: with the already-supported "Until
+    /// your next turn," leading duration, the split protection and life-lock
+    /// clauses each carry the distributed controller duration and the declared
+    /// group, with no parse warnings.
+    #[test]
+    fn life_lock_declared_chain_distributes_supported_until_your_next_turn_window() {
+        let parsed = parse_oracle_text(
+            "Choose target opponent. Until your next turn, they gain protection from everything and their life total can't change.",
+            "Row",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        assert_eq!(parsed.abilities.len(), 1, "{parsed:#?}");
+        let root = &parsed.abilities[0];
+        let Effect::TargetOnly { target } = &*root.effect else {
+            panic!("expected TargetOnly root, got {:?}", root.effect);
+        };
+        assert_eq!(*target, opponent_class_filter());
+        let group = root
+            .declares_chosen_group
+            .expect("reach guard: declaration tags its group");
+        let printed = Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        });
+        let protection = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: protection clause");
+        assert_eq!(protection.duration, printed);
+        let (protection_statics, protection_target, protection_embedded_duration) =
+            generic_parts(&protection.effect);
+        assert!(protection_target.is_none(), "{protection_target:?}");
+        assert_eq!(protection_embedded_duration, printed.as_ref());
+        assert_eq!(protection_statics.len(), 1, "{protection_statics:#?}");
+        assert_eq!(
+            protection_statics[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        let life_lock = protection
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: life-lock clause");
+        assert_eq!(life_lock.duration, printed);
+        let (life_lock_statics, life_lock_target, life_lock_embedded_duration) =
+            generic_parts(&life_lock.effect);
+        assert!(life_lock_target.is_none(), "{life_lock_target:?}");
+        assert_eq!(life_lock_embedded_duration, printed.as_ref());
+        assert_life_lock_statics(
+            life_lock_statics,
+            &TargetFilter::DeclaredPlayer { group },
+            "until-your-next-turn chain life lock",
+        );
+        assert!(life_lock.sub_ability.is_none());
+    }
+
+    /// CR 115.1 + CR 115.1a + CR 119.7 + CR 119.8: targeted possessors
+    /// ("target player's"/"target opponent's", straight/curly) produce a
+    /// targeted GenericEffect (`target: Some(..)`, statics `ParentTarget`) and
+    /// carry the standard explicit-player-target group tag; class-wide
+    /// possessors keep `target: None` and no tag.
+    #[test]
+    fn life_lock_targeted_possessors_declare_player_target_with_parent_target_effect() {
+        let rows: [(&str, TargetFilter); 4] = [
+            (
+                "Target player's life total can't change.",
+                TargetFilter::Player,
+            ),
+            (
+                "Target player\u{2019}s life totals cannot change.",
+                TargetFilter::Player,
+            ),
+            (
+                "Target opponent's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "Target opponent\u{2019}s life totals can't change.",
+                opponent_class_filter(),
+            ),
+        ];
+        let expected_group = Some(ChosenGroupId::declared_player(0));
+        for (text, expected_target) in &rows {
+            let parsed = parse_oracle_text(text, "Row", &[], &["Instant".to_string()], &[]);
+            assert!(
+                parsed.parse_warnings.is_empty(),
+                "{text}: {:?}",
+                parsed.parse_warnings
+            );
+            assert_eq!(parsed.abilities.len(), 1, "{text}: {parsed:#?}");
+            let root = &parsed.abilities[0];
+            assert_eq!(root.declares_chosen_group, expected_group, "{text}");
+            let (statics, target, duration) = generic_parts(&root.effect);
+            assert_eq!(target, Some(expected_target), "{text}");
+            assert!(duration.is_none(), "{text}: {duration:?}");
+            assert!(root.duration.is_none(), "{text}");
+            assert_life_lock_statics(statics, &TargetFilter::ParentTarget, text);
+        }
+        for (text, expected_target) in &rows {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert_chain_has_no_unimplemented(&root, text);
+            assert_eq!(root.declares_chosen_group, expected_group, "{text}");
+            let (statics, target, duration) = generic_parts(&root.effect);
+            assert_eq!(target, Some(expected_target), "{text}");
+            assert!(duration.is_none(), "{text}: {duration:?}");
+            assert!(root.duration.is_none(), "{text}");
+            assert_life_lock_statics(statics, &TargetFilter::ParentTarget, text);
+        }
+        // Negative sibling: class-wide possessors declare no target and carry
+        // no explicit-player-target group tag.
+        for text in [
+            "Opponent's life total can't change.",
+            "An opponent's life total can't change.",
+        ] {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert_chain_has_no_unimplemented(&root, text);
+            assert!(root.declares_chosen_group.is_none(), "{text}");
+            let (statics, target, _) = generic_parts(&root.effect);
+            assert!(target.is_none(), "{text}: {target:?}");
+            assert_life_lock_statics(statics, &opponent_class_filter(), text);
+        }
+    }
+
+    /// CR 119.7 + CR 119.8 + CR 102.1 + CR 102.2: legacy/plural/curly class
+    /// possessors keep their class scopes; `your` is Typed(You), opponent-class
+    /// forms are Typed(Opponent), and each-player/players forms are all players.
+    #[test]
+    fn life_lock_legacy_and_plural_possessors_keep_class_scopes() {
+        let rows: [(&str, TargetFilter); 18] = [
+            ("your life total can't change.", you_class_filter()),
+            ("your life totals cannot change.", you_class_filter()),
+            (
+                "an opponent's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "an opponent\u{2019}s life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "each opponent's life totals can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "each opponent\u{2019}s life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "opponent's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "opponent\u{2019}s life totals cannot change.",
+                opponent_class_filter(),
+            ),
+            (
+                "your opponent's life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "your opponent\u{2019}s life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "your opponents' life totals can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "your opponents\u{2019} life totals can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "opponents' life total can't change.",
+                opponent_class_filter(),
+            ),
+            (
+                "opponents\u{2019} life totals cannot change.",
+                opponent_class_filter(),
+            ),
+            (
+                "each player's life total can't change.",
+                all_players_filter(),
+            ),
+            (
+                "each player\u{2019}s life totals cannot change.",
+                all_players_filter(),
+            ),
+            ("players' life totals can't change.", all_players_filter()),
+            (
+                "players\u{2019} life totals can't change.",
+                all_players_filter(),
+            ),
+        ];
+        for (text, expected_affected) in rows {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert_chain_has_no_unimplemented(&root, text);
+            assert!(root.declares_chosen_group.is_none(), "{text}");
+            assert!(root.duration.is_none(), "{text}");
+            let (statics, target, duration) = generic_parts(&root.effect);
+            assert!(target.is_none(), "{text}: {target:?}");
+            assert!(duration.is_none(), "{text}: {duration:?}");
+            assert_life_lock_statics(statics, &expected_affected, text);
+        }
+    }
+
+    /// A strict plural possessive view rejects a singular `'s` after a plural
+    /// stem; the malformed clauses never produce a life-lock effect or statics,
+    /// while the corrected rows parse.
+    #[test]
+    fn malformed_plural_possessive_marker_is_rejected() {
+        for text in [
+            "your opponents's life totals can't change.",
+            "players's life totals can't change.",
+        ] {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert!(
+                matches!(*root.effect, Effect::Unimplemented { .. }),
+                "{text}: expected a fail-closed root, got {:?}",
+                root.effect
+            );
+            assert!(!has_life_lock_static(&root), "{text}");
+        }
+        for (text, expected) in [
+            (
+                "your opponents' life totals can't change.",
+                opponent_class_filter(),
+            ),
+            ("players' life total can't change.", all_players_filter()),
+        ] {
+            let root = parse_effect_chain(text, AbilityKind::Spell);
+            assert_chain_has_no_unimplemented(&root, text);
+            let (statics, _, _) = generic_parts(&root.effect);
+            assert_life_lock_statics(statics, &expected, text);
+        }
+    }
+
+    /// CR 608.2c + CR 119.7 + CR 119.8: an anaphoric possessor with no
+    /// antecedent fails closed through the direct clause/chain entries; a
+    /// declared or relative antecedent binds it.
+    #[test]
+    fn life_lock_no_antecedent_fails_closed() {
+        let group = ChosenGroupId(7);
+        let declared = TargetFilter::DeclaredPlayer { group };
+        for text in [
+            "their life total can't change.",
+            "that player's life total can't change.",
+        ] {
+            let mut ctx = declared_ctx(group);
+            let clause = parse_effect_clause(text, &mut ctx);
+            let (statics, _, _) = generic_parts(&clause.effect);
+            assert_life_lock_statics(statics, &declared, text);
+        }
+        let mut relative_ctx = ParseContext {
+            relative_player_scope: Some(ControllerRef::TriggeringPlayer),
+            ..ParseContext::default()
+        };
+        let clause =
+            parse_effect_clause("that player's life total can't change.", &mut relative_ctx);
+        let (statics, _, _) = generic_parts(&clause.effect);
+        assert_life_lock_statics(statics, &TargetFilter::TriggeringPlayer, "relative scope");
+
+        for text in [
+            "their life total can't change.",
+            "that player's life total can't change.",
+            "that opponent's life total can't change.",
+        ] {
+            let mut ctx = ParseContext::default();
+            let clause = parse_effect_clause(text, &mut ctx);
+            assert!(
+                matches!(clause.effect, Effect::Unimplemented { .. }),
+                "{text}: must fail closed, got {:?}",
+                clause.effect
+            );
+            assert!(
+                !effect_has_life_lock_static(&clause.effect),
+                "{text}: must not emit life-lock statics"
+            );
+        }
+        let root = parse_effect_chain("Their life total can't change.", AbilityKind::Spell);
+        assert!(
+            matches!(*root.effect, Effect::Unimplemented { .. }),
+            "standalone chain root must fail closed: {:?}",
+            root.effect
+        );
+        assert!(!has_life_lock_static(&root));
+        // Positive reach guard through parse_effect_chain: a declared chain binds.
+        let declared_chain = parse_effect_chain(
+            "Choose target opponent. Their life total can't change.",
+            AbilityKind::Spell,
+        );
+        let chain_group = declared_chain
+            .declares_chosen_group
+            .expect("reach guard: declaration tags its group");
+        let sub = declared_chain
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: life lock follows the declaration");
+        let (statics, _, _) = generic_parts(&sub.effect);
+        assert_life_lock_statics(
+            statics,
+            &TargetFilter::DeclaredPlayer { group: chain_group },
+            "declared chain positive guard",
+        );
+    }
+
+    /// CR 608.2c + CR 611.2a: whole-clause consumption rejects trailing
+    /// instructions in the direct clause entry rather than silently swallowing
+    /// them; the clause shell's trailing-duration peel still yields a
+    /// legitimate declared life lock for "this turn".
+    #[test]
+    fn life_lock_whole_clause_consumption_keeps_trailing_instruction_unswallowed() {
+        let group = ChosenGroupId(7);
+        let declared = TargetFilter::DeclaredPlayer { group };
+        for positive in [
+            "their life total can't change.",
+            "their life total can't change",
+        ] {
+            let mut ctx = declared_ctx(group);
+            let clause = parse_effect_clause(positive, &mut ctx);
+            let (statics, _, _) = generic_parts(&clause.effect);
+            assert_life_lock_statics(statics, &declared, positive);
+        }
+        for text in [
+            "their life total can't change, and draw a card",
+            "their life total can't change, draw a card",
+            "their life total can't change and draw a card",
+        ] {
+            let mut ctx = declared_ctx(group);
+            let clause = parse_effect_clause(text, &mut ctx);
+            assert!(
+                matches!(clause.effect, Effect::Unimplemented { .. }),
+                "{text}: must not drop the tail into a life lock: {:?}",
+                clause.effect
+            );
+            assert!(!effect_has_life_lock_static(&clause.effect), "{text}");
+        }
+        let mut ctx = declared_ctx(group);
+        let clause = parse_effect_clause("their life total can't change this turn", &mut ctx);
+        assert_eq!(clause.duration, Some(Duration::UntilEndOfTurn));
+        let (statics, target, embedded_duration) = generic_parts(&clause.effect);
+        assert!(target.is_none(), "{target:?}");
+        assert_eq!(embedded_duration, Some(&Duration::UntilEndOfTurn));
+        assert_life_lock_statics(statics, &declared, "this turn");
+    }
+
+    /// CR 119.7 + CR 119.8 + CR 608.2c: the bare-`and` splitter recognizes a
+    /// life-lock conjunct on already-lowercase input (and via its lowercasing
+    /// wrapper), and rejects trailing tails and malformed markers.
+    #[test]
+    fn life_lock_conjunct_is_a_bare_and_clause_start() {
+        for accepted in [
+            "their life total can't change",
+            "their life totals cannot change",
+            "your life total can't change",
+            "your opponents' life totals can't change",
+            "players\u{2019} life totals can't change",
+            "Their Life Total Can't Change",
+        ] {
+            assert!(starts_bare_and_clause(accepted), "{accepted:?}");
+        }
+        for rejected in [
+            "their life total can't change and draw a card",
+            "their life total can't change this turn",
+            "their life total can't be changed",
+            "they lose 6 life",
+            "your opponents's life totals can't change",
+        ] {
+            assert!(!starts_bare_and_clause(rejected), "{rejected:?}");
+        }
+    }
+
+    /// CR 608.2c + CR 119.7 + CR 119.8: a coordinated bare-`and` life-lock
+    /// conjunct splits off with the `Comma` boundary, without an `and ` prefix
+    /// and preserving lowercase chunk text.
+    #[test]
+    fn life_lock_conjunct_splits_at_bare_and_with_comma_boundary() {
+        let chunks = split_clause_sequence(
+            "they gain protection from everything and their life total can't change",
+        );
+        let texts: Vec<&str> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "they gain protection from everything",
+                "their life total can't change",
+            ]
+        );
+        assert_eq!(chunks[0].boundary_after, Some(ClauseBoundary::Comma));
+        assert_eq!(chunks[1].boundary_after, None);
+        for chunk in &chunks {
+            assert!(
+                nom::bytes::complete::tag::<_, _, crate::parser::oracle_nom::error::OracleError<'_>>(
+                    "and "
+                )
+                .parse(chunk.text.as_str())
+                .is_err(),
+                "no leading and: {chunk:?}"
+            );
+            assert_eq!(chunk.text, chunk.text.to_lowercase(), "{chunk:?}");
+        }
+        let curly = split_clause_sequence(
+            "they gain protection from everything and that opponent\u{2019}s life total can't change",
+        );
+        let curly_texts: Vec<&str> = curly.iter().map(|chunk| chunk.text.as_str()).collect();
+        assert_eq!(
+            curly_texts,
+            vec![
+                "they gain protection from everything",
+                "that opponent\u{2019}s life total can't change",
+            ]
+        );
+        assert_eq!(curly[0].boundary_after, Some(ClauseBoundary::Comma));
+    }
+
+    /// CR 608.2c: a non-life-lock conjunction ("have vigilance") stays one
+    /// chunk; the paired positives prove the splitter still recognizes and
+    /// splits a genuine life-lock conjunct.
+    #[test]
+    fn non_life_lock_conjunct_does_not_split() {
+        let chunks = split_clause_sequence(
+            "creatures you control get +1/+1 and have vigilance until end of turn",
+        );
+        assert_eq!(chunks.len(), 1, "{chunks:#?}");
+        assert!(starts_bare_and_clause("their life total can't change"));
+        assert_eq!(
+            split_clause_sequence(
+                "they gain protection from everything and their life total can't change"
+            )
+            .len(),
+            2
+        );
+    }
+}
+
+/// CR 608.2c: in Pygmy Hippo "at the beginning of your next main phase this
+/// turn" follows "and", so it times only "you add", not the no-combat-damage
+/// instruction before it.
+#[test]
+fn pygmy_hippo_next_main_phase_does_not_delay_no_combat_damage() {
+    let parsed = parse_oracle_text(
+        "Whenever this creature attacks and isn't blocked, you may have defending player activate a mana ability of each land they control and lose all unspent mana. If you do, this creature assigns no combat damage this turn and at the beginning of your next main phase this turn, you add an amount of {C} equal to the amount of mana that player lost this way.",
+        "Pygmy Hippo",
+        &[],
+        &["Creature".to_string()],
+        &["Hippo".to_string()],
+    );
+    let mut effects = Vec::new();
+    let mut pending: Vec<_> = parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .collect();
+    while let Some(def) = pending.pop() {
+        effects.push(def.effect.as_ref());
+        pending.extend(def.sub_ability.as_deref());
+        pending.extend(def.else_ability.as_deref());
+    }
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::GenericEffect { static_abilities, .. }
+                if static_abilities.iter().any(|s| {
+                    s.mode == crate::types::statics::StaticMode::AssignNoCombatDamage
+                })
+        )),
+        "{effects:?}"
+    );
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Unimplemented { description: Some(text), .. }
+                if text.contains("add an amount of {C}")
+        )),
+        "{effects:?}"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::CreateDelayedTrigger { .. })),
+        "{effects:?}"
+    );
+}
+
+/// CR 505.1 + CR 505.1a: both main phases are watched for the ability's controller.
+fn assert_your_next_main_phase(
+    condition: &DelayedTriggerCondition,
+    expected: crate::types::ability::DelayedTriggerLifetime,
+) {
+    let DelayedTriggerCondition::WhenNextEvent {
+        trigger,
+        or_trigger: Some(or_trigger),
+        lifetime,
+    } = condition
+    else {
+        panic!("expected a two-phase WhenNextEvent, got {condition:?}");
+    };
+    assert_eq!(*lifetime, expected);
+    for (watch, phase) in [
+        (trigger, Phase::PreCombatMain),
+        (or_trigger, Phase::PostCombatMain),
+    ] {
+        assert_eq!(watch.mode, crate::types::triggers::TriggerMode::Phase);
+        assert_eq!(watch.phase, Some(phase));
+        assert_eq!(watch.valid_target, Some(TargetFilter::Controller));
+    }
+}
+
+/// CR 603.7b: "this turn" is a stated duration (Conduit of Emrakul).
+#[test]
+fn your_next_main_phase_this_turn_is_bounded_to_the_turn() {
+    let (text, cond) =
+        strip_temporal_suffix("add {C}{C} at the beginning of your next main phase this turn");
+    assert_eq!(text, "add {C}{C}");
+    assert_your_next_main_phase(
+        cond.as_ref().expect("a delayed condition"),
+        crate::types::ability::DelayedTriggerLifetime::ThisTurn,
+    );
+}
+
+/// CR 505.1a: "your next first main phase" (Plasm Capture) is the precombat main
+/// only, so it must not take the either-main-phase reading.
+#[test]
+fn your_next_first_main_phase_is_not_either_main_phase() {
+    let text =
+        "at the beginning of your next first main phase, add x mana in any combination of colors";
+    assert_eq!(strip_temporal_prefix(text), (text, None));
+}
+
+/// CR 701.20a + CR 700.6 + CR 608.2c: Jhoira, Weatherlight Corsair reveals
+/// until a historic permanent card, puts it onto the battlefield under her
+/// controller's control, and loses life equal to that permanent's mana value.
+/// The trailing "and lose life equal to ..." conjunct is a separate linked
+/// instruction, so it must not be swallowed by the RevealUntil destination
+/// clause.
+#[test]
+fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
+    let parsed = crate::parser::parse_oracle_text(
+        "Whenever Jhoira enters or attacks, target opponent reveals cards from the top of their library until they reveal a historic permanent card. You put that card onto the battlefield under your control and lose life equal to that permanent's mana value. That player puts the rest of the revealed cards on the bottom of their library in a random order.",
+        "Jhoira, Weatherlight Corsair",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Pirate".to_string()],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let trigger = parsed
+        .triggers
+        .first()
+        .expect("Jhoira's enters-or-attacks trigger");
+    assert_eq!(
+        trigger.mode,
+        crate::types::triggers::TriggerMode::EntersOrAttacks
+    );
+    let execute = trigger.execute.as_deref().expect("trigger effect");
+    let crate::types::ability::Effect::RevealUntil {
+        player,
+        filter,
+        kept_destination,
+        rest_destination,
+        rest_order,
+        enters_under,
+        ..
+    } = &*execute.effect
+    else {
+        panic!("expected RevealUntil, got {:?}", execute.effect);
+    };
+    assert!(
+        matches!(
+            player,
+            crate::types::ability::TargetFilter::Typed(tf)
+                if tf.controller == Some(crate::types::ability::ControllerRef::Opponent)
+        ),
+        "expected target opponent, got {player:?}"
+    );
+    assert!(
+        matches!(
+            filter,
+            crate::types::ability::TargetFilter::Typed(tf)
+                if tf.type_filters.contains(&crate::types::ability::TypeFilter::Permanent)
+                    && tf.properties.contains(&crate::types::ability::FilterProp::Historic)
+        ),
+        "expected a historic permanent card filter, got {filter:?}"
+    );
+    assert_eq!(*kept_destination, crate::types::zones::Zone::Battlefield);
+    assert_eq!(*rest_destination, crate::types::zones::Zone::Library);
+    assert_eq!(*rest_order, crate::types::ability::DigRestOrder::Random);
+    assert_eq!(
+        *enters_under,
+        Some(crate::types::ability::ControllerRef::You)
+    );
+    let sub = execute
+        .sub_ability
+        .as_deref()
+        .expect("lose-life continuation after RevealUntil");
+    let crate::types::ability::Effect::LoseLife { amount, .. } = &*sub.effect else {
+        panic!("expected LoseLife, got {:?}", sub.effect);
+    };
+    assert!(
+        matches!(
+            amount,
+            crate::types::ability::QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::ObjectManaValue {
+                    scope: crate::types::ability::ObjectScope::Demonstrative
+                }
+            }
+        ),
+        "expected that permanent's mana value, got {amount:?}"
+    );
+}
+
+// CR 707.10d: Both the suffix and the split sentence refer to the same population.
+#[test]
+fn precursor_copy_rider_before_and_after_sentence_splitting() {
+    let head = "that player copies that spell for each other Golem that spell could target";
+    let body = format!("{head}. Each copy targets a different one of those Golems.");
+    assert_eq!(
+        lower::strip_each_copy_targets_distinct_member_suffix(&body),
+        head
+    );
+    let mut ctx = ParseContext {
+        in_trigger: true,
+        ..Default::default()
+    };
+    let ir =
+        parse_effect_chain_ir_body(head, AbilityKind::Spell, &mut ctx, 0, None, None, |_, _| {
+            split_clause_sequence(&body)
+        });
+    assert_eq!(ir.clauses.len(), 1);
+    let clause = &ir.clauses[0];
+    assert!(matches!(
+        clause.parsed.effect,
+        Effect::CopySpell {
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ));
+    assert!(matches!(&clause.repeat_for, Some(QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(tf) }
+    }) if tf.type_filters == [TypeFilter::Subtype("Golem".into())]));
+}
+
+#[test]
+fn mixed_and_pronoun_copy_riders_remain_visible() {
+    for (name, kind, text) in [
+        ("Radiate", "Instant",
+         "Choose target instant or sorcery spell that targets only a single permanent or player. \
+          Copy that spell for each other permanent or player the spell could target. \
+          Each copy targets a different one of those permanents and players."),
+        ("Glimmervoid Basin", "Plane",
+         "Whenever a player casts an instant or sorcery spell with a single target, \
+          that player copies that spell for each other spell, permanent, card not on the \
+          battlefield, and/or player the spell could target. \
+          Each copy targets a different one of them.\n\
+          Whenever chaos ensues, choose target creature. Each player except that creature's \
+          controller creates a token that's a copy of that creature."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[kind.into()], &[]);
+        let mut defs = Vec::new();
+        collect_parsed_roots(&parsed, false, &mut defs);
+        let copy = defs
+            .into_iter()
+            .find(|def| matches!(*def.effect, Effect::CopySpell { .. }))
+            .unwrap();
+        assert!(copy.repeat_for.is_none());
+        let rider = copy.sub_ability.as_deref().unwrap();
+        assert_eq!(unimplemented_name(rider), Some("unbound_subject"));
+    }
+}
+
+/// "for each {E} paid this way" (Die Young, Aether Spike).
+mod for_each_energy_paid_this_way_tests {
+    use super::*;
+    use crate::parser::oracle_quantity::parse_for_each_clause;
+    use crate::types::ability::{PtValue, QuantityExpr, QuantityRef, TargetFilter};
+
+    const DIE_YOUNG: &str = "Choose target creature. You get {E}{E} (two energy counters), then you may pay any amount of {E}. The creature gets -1/-1 until end of turn for each {E} paid this way.";
+    const AETHER_SPIKE: &str = "Choose target spell. You get {E}{E} (two energy counters), then you may pay any amount of {E}. Counter that spell unless its controller pays {1} for each {E} paid this way.";
+
+    fn last_node(text: &str, name: &str) -> AbilityDefinition {
+        let parsed = parse_oracle_text(text, name, &[], &["Instant".to_string()], &[]);
+        let mut node = parsed.abilities.first().expect("spell ability");
+        loop {
+            assert!(!matches!(*node.effect, Effect::Unimplemented { .. }));
+            match node.sub_ability.as_deref() {
+                Some(sub) => node = sub,
+                None => return node.clone(),
+            }
+        }
+    }
+
+    fn paid() -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        }
+    }
+
+    #[test]
+    fn die_young_reads_the_energy_paid_on_the_chosen_creature() {
+        let node = last_node(DIE_YOUNG, "Die Young");
+        let Effect::Pump {
+            power,
+            toughness,
+            target,
+        } = &*node.effect
+        else {
+            panic!("expected Pump, got {:?}", node.effect);
+        };
+        let minus = PtValue::Quantity(QuantityExpr::Multiply {
+            factor: -1,
+            inner: Box::new(paid()),
+        });
+        assert_eq!(*power, minus);
+        assert_eq!(*toughness, minus);
+        assert_eq!(*target, TargetFilter::ParentTargetSlot { index: 0 });
+    }
+
+    /// The Die Young recipient binding leaves a gated clause alone, so the
+    /// fight-chain rekey still binds Joust's condition to the pumped creature.
+    #[test]
+    fn joust_gate_stays_on_the_creature_you_control() {
+        let parsed = parse_oracle_text(
+            "Choose target creature you control and target creature you don't control. The creature you control gets +2/+1 until end of turn if it's a Knight. Then those creatures fight each other.",
+            "Joust",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let mut node = parsed.abilities.first().expect("spell ability");
+        while !matches!(*node.effect, Effect::Pump { .. }) {
+            node = node.sub_ability.as_deref().expect("a pump node");
+        }
+        assert!(
+            matches!(
+                node.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject_slot: Some(0),
+                    ..
+                })
+            ),
+            "{:?}",
+            node.condition
+        );
+    }
+
+    #[test]
+    fn aether_spike_tax_reads_the_energy_paid() {
+        let node = last_node(AETHER_SPIKE, "Aether Spike");
+        let unless = node.unless_pay.as_ref().expect("unless tax");
+        let AbilityCost::ManaDynamic { quantity, .. } = &unless.cost else {
+            panic!("expected a dynamic mana tax, got {:?}", unless.cost);
+        };
+        assert_eq!(*quantity, paid());
+    }
+
+    #[test]
+    fn other_this_way_and_energy_clauses_keep_their_readings() {
+        assert_eq!(
+            parse_for_each_clause("{e} paid this way"),
+            Some(QuantityRef::EventContextAmount)
+        );
+        assert!(matches!(
+            parse_for_each_clause("{e} you've paid or lost this turn"),
+            Some(QuantityRef::EnergyPaidOrLostThisTurn)
+        ));
+        assert!(matches!(
+            parse_for_each_clause("card exiled this way"),
+            Some(QuantityRef::FilteredTrackedSetSize { .. })
+        ));
+    }
+}
+
+fn damage_recipients(name: &str, core_type: &str, text: &str) -> Vec<TargetFilter> {
+    printed_ability_nodes(name, core_type, text)
+        .iter()
+        .filter_map(|node| match node.effect.as_ref() {
+            Effect::DealDamage { target, .. } => Some(target.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 608.2c: in a resolving spell, "that permanent" / "that creature" names the
+/// announced target, not an event object. Three cards the fallback leaves alone:
+/// Guilty Conscience (a trigger naming its event object), Trial of Agony (two
+/// matching slots) and Ashuza's Breath (no slot). The last two are still
+/// misparsed and keep their census rows.
+#[test]
+fn spell_damage_anaphor_binds_the_declared_target_slot() {
+    for (name, core_type, text) in [
+        (
+            "Galvanic Discharge",
+            "Instant",
+            "Choose target creature or planeswalker. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Galvanic Discharge deals that much damage to that permanent.",
+        ),
+        (
+            "Harnessed Lightning",
+            "Instant",
+            "Choose target creature. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Harnessed Lightning deals that much damage to that creature.",
+        ),
+        (
+            "Judge Unworthy",
+            "Instant",
+            "Choose target attacking or blocking creature. Scry 3, then reveal the top card of your library. Judge Unworthy deals damage equal to that card's mana value to that creature.",
+        ),
+        (
+            "Spark of Creativity",
+            "Sorcery",
+            "Choose target creature. Exile the top card of your library. You may have Spark of Creativity deal damage to that creature equal to the exiled card's mana value. If you don't, you may play that card until end of turn.",
+        ),
+    ] {
+        assert_eq!(
+            damage_recipients(name, core_type, text),
+            vec![TargetFilter::ParentTargetSlot { index: 0 }],
+            "{name}"
+        );
+    }
+
+    for (name, core_type, text) in [
+        (
+            "Guilty Conscience",
+            "Enchantment",
+            "Enchant creature\nWhenever enchanted creature deals damage, this Aura deals that much damage to that creature.",
+        ),
+        (
+            "Trial of Agony",
+            "Sorcery",
+            "Choose two target creatures controlled by the same opponent. That player chooses one of those creatures. Trial of Agony deals 5 damage to that creature, and the other can't block this turn.",
+        ),
+        (
+            "Ashuza's Breath",
+            "Sorcery",
+            "For each creature, choose a number from 0 to 2 at random. Ashuza's Breath deals that much damage to that creature.",
+        ),
+    ] {
+        assert_eq!(
+            damage_recipients(name, core_type, text),
+            vec![TargetFilter::TriggeringSource],
+            "{name}"
+        );
+    }
+}
+
+/// Parser scope, not a rules limit: CR 608.2c lets a triggered ability's "that
+/// creature" name its own announced target too (Case of the Gateway Express,
+/// bound on the each-source path). This fallback stays out of trigger and
+/// delayed bodies, where `TriggeringSource` can be a real referent. The text is
+/// synthetic; the nearest printed cards are Case of the Gateway Express and, for
+/// a spell, Harnessed Lightning.
+#[test]
+fn damage_anaphor_slot_binding_is_limited_to_spell_instructions() {
+    use crate::parser::oracle_ir::context::SpellAnaphorBinding;
+
+    let text = "Choose target creature. You get {E}. ~ deals 2 damage to that creature.";
+    let recipient = |in_trigger, spell_anaphor_binding| {
+        let mut ctx = ParseContext {
+            in_trigger,
+            spell_anaphor_binding,
+            ..ParseContext::default()
+        };
+        let def = parse_effect_chain_with_context(text, AbilityKind::Spell, &mut ctx);
+        let mut node = Some(&def);
+        while let Some(current) = node {
+            if let Effect::DealDamage { target, .. } = current.effect.as_ref() {
+                return target.clone();
+            }
+            node = current.sub_ability.as_deref();
+        }
+        panic!("expected DealDamage, got {def:?}")
+    };
+
+    assert_eq!(
+        recipient(false, SpellAnaphorBinding::default()),
+        TargetFilter::ParentTargetSlot { index: 0 }
+    );
+    for observed in [
+        recipient(true, SpellAnaphorBinding::default()),
+        recipient(false, SpellAnaphorBinding::EventSource),
+    ] {
+        assert!(
+            !matches!(observed, TargetFilter::ParentTargetSlot { .. }),
+            "{observed:?}"
+        );
+    }
 }

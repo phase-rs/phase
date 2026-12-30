@@ -11,7 +11,7 @@ use crate::types::ability::{
     DoorLockOp, Duration, Effect, EffectScope, FaceDownProfile, ForceBlockAttackerRef,
     GuardReading, LibraryInstructionActor, LibraryPosition, ManaProduction, ManaSpendRestriction,
     ManaTargetRole, ModalSelectionConstraint, OutsideGameSourcePool, PlayerFilter, PtStat, PtValue,
-    QuantityExpr, SearchDestinationSplit, SearchSelectionConstraint,
+    QuantityExpr, SearchDestinationSplit, SearchSelectionConstraint, SearchZoneSelection,
     SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, SubAbilityLink,
     TargetFilter, ThisWayCause, TokenAttackDestination, UnloweredGuard,
 };
@@ -135,6 +135,8 @@ pub(crate) struct SubjectApplication {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct TokenDescription {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) attack_requirement: Option<crate::types::ability::TokenAttackRequirement>,
     pub(crate) name: String,
     pub(crate) power: Option<crate::types::ability::PtValue>,
     pub(crate) toughness: Option<crate::types::ability::PtValue>,
@@ -164,6 +166,18 @@ pub(crate) struct TokenDescription {
     pub(crate) enters_blocking: Option<TargetFilter>,
 }
 
+/// What an animation's own text says about the permanent's card types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub(crate) enum CardTypeStatement {
+    /// No card type is written; `Creature` may still be inferred from a P/T.
+    #[default]
+    Unstated,
+    /// CR 205.1b: the written types join the existing ones.
+    Retained,
+    /// CR 205.1a: the written types replace the existing ones.
+    Replaced,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub(crate) struct AnimationSpec {
     pub(crate) power: Option<i32>,
@@ -175,6 +189,7 @@ pub(crate) struct AnimationSpec {
     /// once where the list is split (`classify_animation_grant`).
     pub(crate) grants: Vec<AnimationGrant>,
     pub(crate) types: Vec<String>,
+    pub(crate) card_types: CardTypeStatement,
     pub(crate) supertypes: Vec<crate::types::card_type::Supertype>,
     pub(crate) remove_all_abilities: bool,
 }
@@ -263,7 +278,11 @@ pub(crate) enum SearchZoneList {
     /// Two or more searchable zones, deduplicated in canonical order
     /// (Graveyard, Hand, Library) — "search your graveyard, hand, and/or
     /// library for …".
-    Zones(Vec<Zone>),
+    Zones {
+        zones: Vec<Zone>,
+        /// CR 608.2d: whether the list is joined by "and/or".
+        selection: SearchZoneSelection,
+    },
     /// A zone list the engine can't represent: a list leg outside the zone
     /// vocabulary ("library, graveyard, and/or outside the game"), or a zone
     /// that can't be searched. Searching only the readable zones would drop the
@@ -527,13 +546,14 @@ pub(crate) enum ContinuationAst {
     CounterSpellZoneRedirect {
         destination: SpellStackToGraveyardReplacement,
     },
-    /// CR 707.10c: "You may choose new targets for the copy/copies." after a
-    /// CopySpell (possibly wrapped in a CreateDelayedTrigger) — patches
-    /// `retarget = MayChooseNewTargets` on the inner Effect::CopySpell.
+    /// CR 707.10c + CR 707.10e: Bind the target instruction to its copy.
     /// `all_copies` is the plural "the copies" form: it patches every copy the
     /// source ability makes (Increasing Vengeance's primary + conditional
     /// second copy), where the singular "the copy" form binds only the nearest.
-    CopyMayRetarget { all_copies: bool },
+    CopyRetarget {
+        permission: CopyRetargetPermission,
+        all_copies: bool,
+    },
     /// "create a ... token and suspect it" → chain Suspect { target: LastCreated }
     SuspectLastCreated,
     /// CR 701.15a + CR 701.15b: "The token(s) (is|are) goaded [duration]" after token
@@ -1221,7 +1241,7 @@ pub(crate) enum ImperativeFamilyAst {
     VentureIntoDungeon,
     /// CR 701.49d: "venture into the Undercity"
     VentureIntoUndercity,
-    /// CR 725: "take the initiative"
+    /// CR 727: "take the initiative"
     TakeTheInitiative,
     /// CR 701.31c: An ability instructs a player to planeswalk (TARDIS, Start
     /// the TARDIS, TARDIS Bay). Resolves to a no-op outside a Planechase game
@@ -1292,7 +1312,10 @@ pub(crate) enum ImperativeFamilyAst {
         flips: crate::types::ability::CoinFlipRun,
     },
     /// CR 506.4: Remove a creature from combat.
-    RemoveFromCombat(TargetFilter),
+    RemoveFromCombat {
+        target: TargetFilter,
+        scope: EffectScope,
+    },
     /// CR 508.7: reselect what an attacking creature is attacking.
     ReselectAttackTarget(TargetFilter),
     Shuffle(ShuffleImperativeAst),
@@ -1391,7 +1414,7 @@ impl ImperativeFamilyAst {
             | Self::WinTheGame
             | Self::RollDie { .. }
             | Self::FlipCoins { .. }
-            | Self::RemoveFromCombat(..)
+            | Self::RemoveFromCombat { .. }
             | Self::ReselectAttackTarget(..)
             | Self::Shuffle(..)
             | Self::Put(..)
@@ -1821,7 +1844,7 @@ pub(crate) enum TargetedImperativeAst {
     ControlNextTurn {
         target: TargetFilter,
         grant_extra_turn_after: bool,
-        /// CR 723.1 / CR 723.2: full-turn vs next-combat-phase control window.
+        /// CR 724.1 / CR 724.2: full-turn vs next-combat-phase control window.
         window: ControlWindow,
     },
     /// Earthbend: animate target land into a creature with haste (emits Earthbend event).
@@ -1889,6 +1912,8 @@ pub(crate) enum SearchCreationImperativeAst {
         /// CR 701.23a: Zones searched. `[Library]` for ordinary tutors;
         /// `[Graveyard, Hand, Library]` for God-Pharaoh's-Gift-class cards.
         source_zones: Vec<Zone>,
+        /// CR 608.2d: whether the searcher chooses among `source_zones`.
+        zone_selection: SearchZoneSelection,
     },
     SearchOutsideGame {
         filter: TargetFilter,
@@ -2318,7 +2343,7 @@ pub(crate) enum PutImperativeAst {
         enters_under: EntersUnderSpec,
         /// CR 603.6d: "enters tapped" — enters the battlefield tapped.
         enter_tapped: bool,
-        /// CR 712.14a: "transformed" — enters with its back face up.
+        /// CR 712.11a: "transformed" — enters with its back face up.
         enter_transformed: bool,
         /// CR 508.4: "tapped and attacking [<player_phrase>]" — the moved
         /// object enters the battlefield as an attacking creature (without

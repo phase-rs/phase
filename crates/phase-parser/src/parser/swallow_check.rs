@@ -696,12 +696,9 @@ fn mana_entry_counter_grant_is_only_if_marker(stripped: &str, evidence: &UnitEvi
 /// bottom") is deliberately not a carrier, and `Some(Exile)` is pinned out so a future
 /// parser change to that shape fails loudly instead of being silently accepted.
 ///
-/// Declined (the warning stays): Hinder (`Counter { None }` plus a sub-ability
-/// `ChangeZone`, "your choice of top or bottom"); the exile-it-instead ETB counter card
-/// and the artifact-or-creature-onto-the-battlefield-under-your-control counter card are
-/// declined by construction (no Library/Hand slot), not fixture-tested; and
-/// a second " instead" sentence after a populated redirect (e.g. "you gain 2 life
-/// instead", or a different "countered this way ... instead" clause).
+/// Declined (the warning stays): Desertion's move onto the battlefield, which has no
+/// Library/Hand slot, and a second unmodeled " instead" clause after a populated
+/// redirect.
 ///
 /// Deliberately NOT part of `effect_is_replacement_carrier`: that matcher also feeds
 /// the skip/enters-with/as-enters detector, where a Counter node proves nothing.
@@ -1445,9 +1442,12 @@ fn effect_has_internal_optionality(effect: &Effect) -> bool {
             ..
         } => end_cost.is_some() || static_abilities.iter().any(static_definition_has_optional),
         Effect::ChooseOneOf { branches, .. } => branches.iter().any(def_tree_has_optional),
+        Effect::Vote {
+            per_choice_effect, ..
+        } => per_choice_effect.iter().any(|slot| def_tree_has_optional(slot)),
         Effect::CreateDelayedTrigger { effect, .. } => def_tree_has_optional(effect),
         Effect::CreateBoon { trigger, .. } => trigger_tree_has_optional(trigger),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem { statics, triggers, .. } => {
             statics.iter().any(static_definition_has_optional)
                 || triggers.iter().any(trigger_tree_has_optional)
         }
@@ -2595,7 +2595,7 @@ fn any_ability_is_optional(parsed: &ParsedAbilities) -> bool {
                 | crate::types::ability::AdditionalCost::Kicker { .. }
                 | crate::types::ability::AdditionalCost::Choice(_))
         )
-        // CR 117.6 + 117.9 + 702.8 + 715.3a: Every variant of
+        // CR 601.2b + 118.9 + 702.8 + 716.3a: Every variant of
         // `SpellCastingOption` is an opt-in player choice — alternative
         // casts, free casts, flash permission, Adventure casts. Their
         // presence in `parsed.casting_options` IS the "you may" capture
@@ -3614,7 +3614,10 @@ fn detect_dynamic_qty(
     if evidence.any_effect(|e| {
         matches!(
             e,
-            Effect::EachDealsDamageEqualToPower { .. }
+            Effect::Token {
+                attack_requirement: Some(_),
+                ..
+            } | Effect::EachDealsDamageEqualToPower { .. }
                 | Effect::ProliferateTarget { .. }
                 | Effect::EachPlayerCopyChosen { .. }
                 | Effect::ChooseDrawnThisTurnPayOrTopdeck { .. }
@@ -5615,7 +5618,7 @@ fn detect_condition_if(
     //
     //   `ConditionMet`      — there is NO `ConditionMet` variant anywhere. Its only
     //                         matches were the SUBSTRING inside
-    //                         `TriggerCondition::SolveConditionMet`, a CR 719 Case
+    //                         `TriggerCondition::SolveConditionMet`, a CR 720 Case
     //                         solve-condition. So on every card carrying a Case, this
     //                         `Condition_If` expectation was silently discharged by an
     //                         unrelated rule's fact (15/15 pool hits). This is the
@@ -5672,6 +5675,10 @@ fn detect_condition_if(
                 | Effect::RollDie { .. }
                 | Effect::ForceBlock { .. }
                 | Effect::ForceAttack { .. }
+                | Effect::Token {
+                    attack_requirement: Some(_),
+                    ..
+                }
         )
     }) {
         return;
@@ -6544,7 +6551,7 @@ fn detect_duration_this_turn(
     if cleaned.contains("if damage is prevented this way") {
         return;
     }
-    // CR 719.2: Case solve conditions are synthesized into the Case
+    // CR 720.3a: Case solve conditions are synthesized into the Case
     // auto-solve trigger after Oracle parsing. When every "this turn"
     // occurrence lives on a "To solve" line, the phrase is a turn-history
     // condition, not an effect duration swallowed by the parser.
@@ -6880,7 +6887,7 @@ fn detect_duration_this_turn(
     //       CR 603.4  ParsedCondition::YouCastSpellCountAtLeast — "only if you've cast
     //                 another spell this turn" (Illusory Angel); the turn scope is
     //                 implicit in the per-turn cast counter.
-    //       CR 719.2  TriggerCondition::SolveConditionMet — a Case solve condition.
+    //       CR 720.3a TriggerCondition::SolveConditionMet — a Case solve condition.
     //       CR 119.3  PlayerFilter per-turn player-history filters.
     if evidence
         .any::<ParsedCondition>(|c| matches!(c, ParsedCondition::YouCastSpellCountAtLeast { .. }))
@@ -7835,6 +7842,7 @@ mod tests {
     };
     use crate::parser::oracle_ir::diagnostic::ClauseGap; // `pub enum` in oracle_ir::diagnostic
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
+    use crate::parser::oracle_vote::FATEFUL_TEMPEST;
     use crate::types::ability::{
         AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, BlockPairDirection,
         CardPlayMode, CardSelectionMode, CastFromZoneDriver, CastManaObjectScope,
@@ -9317,14 +9325,19 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
     }
 
-    /// The nine detector labels that pass `None` and are measured present in the phase-base
+    /// The eight detector labels that pass `None` and are measured present in the phase-base
     /// corpus. `ActivateLimit`, `ModalDynamicMaxDropped`, `CombatHistoryRelation` and
     /// `CastManaSourceQualifier` are deliberately absent: none has a corpus warning.
     /// Every printed `CombatHistoryRelation` clause is represented or fails closed,
     /// its filter-subject form included; all three `CastManaSourceQualifier` clauses
     /// are represented. No corpus fixture can reach these detectors. They are bought
     /// by the compiler instead — the constructor's new parameter makes omission a
-    /// compile error.
+    /// compile error. `Duration_NextTurn` is deliberately absent because its last
+    /// corpus witness, Teferi's Reproach, now parses `Until that player's next turn`
+    /// into the AST (`Duration::UntilNextTurnOf { player: PlayerScope::Target }`,
+    /// CR 611.2a) and no corpus card still emits the detector; the detector grammar
+    /// stays pinned by the existing duration tests
+    /// (`duration_next_turn_accepts_amplifire_upkeep_pt_set`) and the detector code.
     ///
     /// "Non-phrase" here means "no gap axis wired at the push site", NOT "no phrase is
     /// nameable". `Replacement` is in this set and its axis names phrases perfectly well —
@@ -9339,7 +9352,6 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         "APNAP",
         "ActivateOnlyDuring",
         "CombatPairingRelation",
-        "Duration_NextTurn",
         "Duration_ThisTurn",
         "Duration_UntilEndOfTurn",
         "Optional_MayHave",
@@ -9358,7 +9370,7 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     /// A detector with no gap axis wired at its push site passes `None`.
     ///
     /// The reach guard is a SET EQUALITY, not a count and not `!is_empty()`. An
-    /// `assert!(!observed.is_empty())` here would be satisfied by eight of the nine
+    /// `assert!(!observed.is_empty())` here would be satisfied by seven of the eight
     /// ceasing to fire, which is the "guarded assertion satisfied by the guarded paths
     /// ceasing to fire" shape this suite has shipped before. This is red the moment any
     /// one of them stops.
@@ -9368,27 +9380,30 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         // also fire a phrase-bearing detector; those records are filtered out below, so a
         // card carrying both is fine.
         //
-        // NOTE (merge): the set below stays at nine rather than main's ten:
-        // this branch's `try_parse_damage` compound-connector guard fails
-        // conjunction-tailed damage closed (Burns/Disorder class), so
-        // `DamageSubjectConjunction` has no firing witness while the guard
-        // stands. See the deliberately-absent note on the expected set.
+        // NOTE (merge): the set below stays at eight rather than main's ten: this
+        // branch's `try_parse_damage` compound-connector guard fails conjunction-tailed
+        // damage closed (Burns/Disorder class), so `DamageSubjectConjunction` has no
+        // firing witness while the guard stands (see its expected-set note), and
+        // `Duration_NextTurn` was removed because its last corpus witness (Teferi's
+        // Reproach) now carries its window in the AST (see its note below).
         //
         // The `Duration_UntilEndOfTurn` fixture is Savage Punch, not the former Dragon Egg
         // fixture: Dragon Egg's token grant now carries its duration in the AST (CR 602.1a
         // + CR 611.2a), so it no longer fires this detector and cannot reach it. The set
-        // below stays at nine — a detector that stops firing here needs a different corpus
-        // card, never a shrunken set (the `DamageSubjectConjunction` removal above is
-        // the branch's guard stance, not a stop-firing: see its note).
+        // below stays at eight — a detector that stops firing while another corpus card
+        // still witnesses it needs that card's fixture, never a shrunken set (the
+        // `DamageSubjectConjunction` removal above is the branch's guard stance, not a
+        // stop-firing: see its note; `Duration_NextTurn` is the measured no-witness
+        // removal, see its note below).
         //
-        // The `Duration_NextTurn` fixture is Teferi's Reproach, not the former Perch
-        // Protection fixture: Perch Protection's ", and until your next turn, …" conjunct
-        // now carries its window in the AST (CR 611.2a), so it no longer fires this
-        // detector.
+        // `Duration_NextTurn` has no fixture row: its last corpus witness, Teferi's
+        // Reproach, now carries its `Until that player's next turn` window in the AST
+        // (CR 611.2a), and a full-pool `coverage-report --warning-detector
+        // Duration_NextTurn --warning-full` drilldown measures zero remaining corpus
+        // witnesses. The detector grammar stays pinned by the duration tests above.
         let fixtures: &[(&str, &str, &[&str])] = &[
             ("Protection Racket", "At the beginning of your upkeep, repeat the following process for each opponent in turn order. Reveal the top card of your library. That player may pay life equal to that card's mana value. If they do, exile that card. Otherwise, put it into your hand.", &["Enchantment"]),
             ("Dementia Sliver", "All Slivers have \"{T}: Choose a card name. Target opponent reveals a card at random from their hand. If that card has the chosen name, that player discards it. Activate only during your turn.\"", &["Creature"]),
-            ("Teferi's Reproach", "Choose target opponent. Until that player's next turn, they gain protection from everything and their life total can't change. All nonland permanents they control phase out. (While they're phased out, they're treated as though they don't exist. They phase in before that player untaps during their next untap step.)\nExile Teferi's Reproach.", &["Instant"]),
             ("Jandor's Ring", "{2}, {T}, Discard the last card you drew this turn: Draw a card.", &["Artifact"]),
             ("Savage Punch", "Target creature you control fights target creature you don't control.\nFerocious — The creature you control gets +2/+2 until end of turn before it fights if you control a creature with power 4 or greater.", &["Sorcery"]),
             ("The Legend of Yangchen", "(As this Saga enters and after your draw step, add a lore counter.)\nI — Starting with you, each player chooses up to one permanent with mana value 3 or greater from among permanents your opponents control. Exile those permanents.\nII — You may have target opponent draw three cards. If you do, draw three cards.\nIII — Exile this Saga, then return it to the battlefield transformed under your control.", &["Enchantment"]),
@@ -9423,7 +9438,7 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
                 .iter()
                 .map(|d| (*d).to_string())
                 .collect::<BTreeSet<_>>(),
-            "observed non-phrase detector set differs from the corpus-measured nine; \
+            "observed non-phrase detector set differs from the corpus-measured eight; \
              observed = {observed:?}"
         );
 
@@ -10173,6 +10188,51 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
 
         assert!(!has_swallowed_detector(&parsed, "Optional_YouMay"));
+    }
+
+    #[test]
+    fn optional_you_may_accepts_play_permission_in_vote_slot_chain() {
+        let parsed = parse_named(FATEFUL_TEMPEST, "Fateful Tempest", &["Sorcery"]);
+        let Effect::Vote {
+            per_choice_effect, ..
+        } = &*parsed.abilities[0].effect
+        else {
+            panic!("expected a vote");
+        };
+        let permission = per_choice_effect[1]
+            .sub_ability
+            .as_deref()
+            .expect("play permission");
+        assert!(matches!(
+            *permission.effect,
+            Effect::CastFromZone {
+                target: TargetFilter::ExiledBySource,
+                mode: CardPlayMode::Play,
+                ..
+            }
+        ));
+        assert!(!has_swallowed_detector(&parsed, "Optional_YouMay"));
+    }
+
+    #[test]
+    fn optional_you_may_warns_when_vote_slot_loses_play_permission() {
+        let mut parsed = parse_named(FATEFUL_TEMPEST, "Fateful Tempest", &["Sorcery"]);
+        let Effect::Vote {
+            per_choice_effect, ..
+        } = &mut *parsed.abilities[0].effect
+        else {
+            panic!("expected a vote");
+        };
+        // Simulate swallowing just the rider while retaining both mandatory outcomes.
+        assert!(per_choice_effect[1].sub_ability.take().is_some());
+        let mut diagnostics = Vec::new();
+        super::detect_optional_you_may(
+            &FATEFUL_TEMPEST.to_lowercase(),
+            FATEFUL_TEMPEST,
+            &parsed,
+            &mut diagnostics,
+        );
+        assert_eq!(optional_you_may_count(&diagnostics), 1);
     }
 
     #[test]
@@ -12140,10 +12200,9 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
 
     /// CR 701.6a + CR 614.1a + CR 608.2c: the typed countered-spell redirect IS the
     /// "instead" replacement (Memory Lapse, Spell Crumple, Remand) — but only when it is
-    /// the sole " instead" clause. Declines: Hinder (`Counter{None}`), a second
-    /// unmodelled " instead" sentence, or an unmodelled same-sentence tail. The exile-it-instead
-    /// and onto-battlefield counter cards are declined by construction (no Library/Hand
-    /// slot), not fixture-tested.
+    /// the sole " instead" clause. Desertion's move onto the battlefield and any
+    /// additional unmodeled " instead" clause still warn. The exile-it-instead counter
+    /// cards are declined by construction (no Library/Hand slot), not fixture-tested.
     #[test]
     fn replacement_instead_accepts_countered_spell_zone_redirect() {
         fn counter_zone(
@@ -12202,20 +12261,20 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
             );
         }
 
-        // Hostile: Hinder has no modeled destination -> still warns.
-        let hinder = parse_named(
-            "Counter target spell. If that spell is countered this way, put that card on \
-             your choice of the top or bottom of its owner's library instead of into that \
-             player's graveyard.",
-            "Hinder",
+        // Hostile: Desertion's destination has no redirect slot -> still warns.
+        let desertion = parse_named(
+            "Counter target spell. If an artifact or creature spell is countered this way, put \
+             that card onto the battlefield under your control instead of into its owner's \
+             graveyard.",
+            "Desertion",
             &["Instant"],
         );
-        assert!(no_unimplemented(&hinder));
+        assert!(no_unimplemented(&desertion));
         assert!(
-            matches!(counter_zone(&hinder), Some(None)),
-            "Hinder: expected Counter with countered_spell_zone == None"
+            matches!(counter_zone(&desertion), Some(None)),
+            "Desertion: expected Counter with countered_spell_zone == None"
         );
-        assert!(has_swallowed_detector(&hinder, "Replacement_Instead"));
+        assert!(has_swallowed_detector(&desertion, "Replacement_Instead"));
 
         // Hostile: a second, unmodelled " instead" sentence must keep the warning even
         // though the redirect slot is populated.
@@ -15968,12 +16027,12 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
         )));
     }
 
-    /// CR 122.1 + CR 603.2 + CR 723.1: Construct a Cosmic Cube parses with zero
+    /// CR 122.1 + CR 603.2 + CR 724.1: Construct a Cosmic Cube parses with zero
     /// Unimplemented across the whole card. The second-draw trigger body (token +
     /// plan counter) is fully supported; the seventh-plan-counter sacrifice
     /// parses; and the reflexive "you control target opponent during their next
     /// turn" rider now lowers to `Effect::ControlNextTurn` via the shared
-    /// turn-control subsystem (CR 723) rather than staying `Unimplemented`. Shape
+    /// turn-control subsystem (CR 724) rather than staying `Unimplemented`. Shape
     /// gate paired with `tests/construct_cosmic_cube_second_draw_token.rs`.
     #[test]
     fn construct_second_draw_body_parses_token_and_plan_counter() {
@@ -15999,7 +16058,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             !def_tree_has_unimplemented(second_draw),
             "the token + plan-counter body must be fully supported"
         );
-        // CR 723.1: the entire card — including the reflexive control-opponent
+        // CR 724.1: the entire card — including the reflexive control-opponent
         // rider — now parses with zero Unimplemented effects.
         let total_unimpl: usize = parsed
             .triggers
@@ -16012,7 +16071,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             "every effect on Construct a Cosmic Cube must be supported (control-opponent rider now lowers to ControlNextTurn)"
         );
 
-        // CR 723.1: the reflexive rider lowers to `Effect::ControlNextTurn` —
+        // CR 724.1: the reflexive rider lowers to `Effect::ControlNextTurn` —
         // the discriminating shape assertion. Without the "their next turn"
         // possessive variant in the suffix combinator this would be Unimplemented.
         fn def_tree_has_control_next_turn(def: &AbilityDefinition) -> bool {

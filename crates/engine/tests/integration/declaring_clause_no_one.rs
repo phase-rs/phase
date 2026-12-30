@@ -344,6 +344,7 @@ fn classes(f: TargetFilter) -> Vec<(&'static str, Effect)> {
         (
             "Search",
             Effect::SearchLibrary {
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
                 filter: TargetFilter::Any,
                 count: q(1),

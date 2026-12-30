@@ -38,7 +38,7 @@ use crate::types::counter::CounterType;
 use crate::types::game_state::{
     ChainStep, DamageRow, DistributionScope, DistributionUnit, GameState, PtDirection,
     RetargetSlotAddress, StackEntryKind, TargetEffectDetail, TargetSelectionConstraint,
-    TargetSelectionProgress, TargetSelectionSlot,
+    TargetSelectionProgress, TargetSelectionSlot, UnavailableMode,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
@@ -114,7 +114,7 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
     resolved
 }
 
-/// CR 113.7a + CR 400.7: inherit only the source identity of a dice/coin result
+/// CR 113.7a + CR 400.7: inherit only the source identity of a dice, coin, or vote result
 /// branch (newly materialized, or announced at cast and bound to its coin), never
 /// its actor, targets, pins, or other context. A projection the branch already
 /// carries that names the same source incarnation is kept, so a choice published
@@ -130,7 +130,7 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
 /// `ExactLive` reads current characteristics when incarnation and expected zone
 /// match; a departed source reads its captured LKI, not a later same-ID object.
 ///
-/// The carrier is a proxy for the flipping/rolling node, not proof of syntactic
+/// The carrier is a proxy for the node producing the result, not proof of syntactic
 /// ancestry: a same-source replacement flip inherits the activation's stamp.
 /// Resolution-segment provenance updates do not update this carrier, and
 /// off-stack mana abilities read whatever carrier is installed.
@@ -143,9 +143,6 @@ pub fn build_resolved_from_def_with_targets_and_chain_root(
 /// retain their owning scope, including explicit emptiness; legacy missing scope
 /// is not reconstructed. Continuation die-result handoff follows
 /// [`crate::game::effects::drain_pending_continuation`].
-///
-/// This policy is dice/coin-only. Sibling branch builders in `vote.rs`,
-/// `reveal_from_hand.rs`, and `exile_top_card_contest.rs` are untouched.
 pub(crate) fn inherit_result_branch_source_identity(
     state: &GameState,
     branch: &mut ResolvedAbility,
@@ -1450,7 +1447,7 @@ pub fn compute_unavailable_modes(
     state: &GameState,
     source: ObjectIncarnationRef,
     modal: &ModalChoice,
-) -> Vec<usize> {
+) -> Vec<UnavailableMode> {
     let mut unavailable = Vec::new();
     for constraint in &modal.constraints {
         match constraint {
@@ -1460,7 +1457,7 @@ pub fn compute_unavailable_modes(
                         .modal_modes_chosen_this_turn
                         .contains(&(source, mode_idx))
                     {
-                        unavailable.push(mode_idx);
+                        unavailable.push(UnavailableMode::already_chosen(mode_idx));
                     }
                 }
             }
@@ -1470,7 +1467,7 @@ pub fn compute_unavailable_modes(
                         .modal_modes_chosen_this_game
                         .contains(&(source, mode_idx))
                     {
-                        unavailable.push(mode_idx);
+                        unavailable.push(UnavailableMode::already_chosen(mode_idx));
                     }
                 }
             }
@@ -1479,8 +1476,7 @@ pub fn compute_unavailable_modes(
             _ => {} // Other constraints (e.g. DifferentTargetPlayers) are handled elsewhere
         }
     }
-    unavailable.sort_unstable();
-    unavailable.dedup();
+    UnavailableMode::normalize(&mut unavailable);
     unavailable
 }
 
@@ -1521,7 +1517,7 @@ pub fn spell_modal_unavailable_modes(
     controller: PlayerId,
     modal: &ModalChoice,
     mode_abilities: &[AbilityDefinition],
-) -> Vec<usize> {
+) -> Vec<UnavailableMode> {
     let mut unavailable_modes =
         compute_unavailable_modes(state, live_modal_history_source(state, source_id), modal);
     let x_dependent_modal_targets = state
@@ -1577,7 +1573,7 @@ pub fn modal_has_legal_mode_selection(
     controller: PlayerId,
     modal: &ModalChoice,
     mode_abilities: &[AbilityDefinition],
-    unavailable_modes: &[usize],
+    unavailable_modes: &[UnavailableMode],
 ) -> bool {
     // CR 700.2: the instruction sets how many modes are chosen; "choose up to
     // N" admits choosing none.
@@ -1585,7 +1581,7 @@ pub fn modal_has_legal_mode_selection(
         return true;
     }
     let available: Vec<usize> = (0..modal.mode_count)
-        .filter(|idx| !unavailable_modes.contains(idx))
+        .filter(|&idx| !UnavailableMode::contains_index(unavailable_modes, idx))
         .collect();
     // CR 700.2a + CR 700.2d + CR 700.2i: `modal_choice_with_target_assignment_limit`
     // weighs only the selections the modal allows (`min_choices` or more modes
@@ -1670,7 +1666,7 @@ pub fn filter_modes_by_target_legality(
     controller: PlayerId,
     mode_abilities: &[AbilityDefinition],
     modal: &ModalChoice,
-    unavailable_modes: &mut Vec<usize>,
+    unavailable_modes: &mut Vec<UnavailableMode>,
 ) {
     filter_modal_targets(
         state,
@@ -1720,12 +1716,12 @@ fn filter_modal_targets(
     controller: PlayerId,
     mode_abilities: &[AbilityDefinition],
     modal: &ModalChoice,
-    unavailable: &mut Vec<usize>,
+    unavailable: &mut Vec<UnavailableMode>,
     mut classify: impl FnMut(usize, ModalTargetAssignment),
 ) {
     let constraints = target_constraints_from_modal(modal);
     for index in 0..modal.mode_count {
-        if unavailable.contains(&index) {
+        if UnavailableMode::contains_index(unavailable, index) {
             continue;
         }
         let Some(def) = mode_abilities.get(index) else {
@@ -1736,12 +1732,17 @@ fn filter_modal_targets(
         let resolved = build_resolved_from_def(def, source_id, controller);
         let assignment = modal_target_assignment(state, &resolved, &constraints);
         classify(index, assignment);
-        if assignment != ModalTargetAssignment::Available {
-            unavailable.push(index);
+        match assignment {
+            ModalTargetAssignment::Available => {}
+            ModalTargetAssignment::MissingRequiredTarget => {
+                unavailable.push(UnavailableMode::no_legal_target(index));
+            }
+            ModalTargetAssignment::Indeterminate => {
+                unavailable.push(UnavailableMode::unavailable(index));
+            }
         }
     }
-    unavailable.sort_unstable();
-    unavailable.dedup();
+    UnavailableMode::normalize(unavailable);
 }
 
 #[derive(PartialEq, Eq)]
@@ -1768,7 +1769,7 @@ pub(super) fn prepare_trigger_modal(
     trigger: &super::triggers::PendingTrigger,
     trigger_events: &[crate::types::events::GameEvent],
     modal: &ModalChoice,
-) -> Result<(ModalChoice, Vec<usize>), ModalPlacementRefusal> {
+) -> Result<(ModalChoice, Vec<UnavailableMode>), ModalPlacementRefusal> {
     let install_context = |state: &mut GameState| {
         super::triggers::push_trigger_event_context(
             state,
@@ -1882,7 +1883,7 @@ pub fn modal_choice_with_target_assignment_limit(
     controller: PlayerId,
     modal: &ModalChoice,
     mode_abilities: &[AbilityDefinition],
-    unavailable_modes: &[usize],
+    unavailable_modes: &[UnavailableMode],
 ) -> Option<ModalChoice> {
     let target_constraints = target_constraints_from_modal(modal);
     if target_constraints.is_empty() {
@@ -1919,12 +1920,16 @@ fn assignable_modal_index_sequences<'a>(
     controller: PlayerId,
     modal: &ModalChoice,
     mode_abilities: &'a [AbilityDefinition],
-    unavailable_modes: &'a [usize],
+    unavailable_modes: &'a [UnavailableMode],
     target_constraints: &'a [TargetSelectionConstraint],
 ) -> impl Iterator<Item = Vec<usize>> + 'a {
     generate_modal_index_sequences(modal)
         .into_iter()
-        .filter(move |indices| indices.iter().all(|idx| !unavailable_modes.contains(idx)))
+        .filter(move |indices| {
+            indices
+                .iter()
+                .all(|&idx| !UnavailableMode::contains_index(unavailable_modes, idx))
+        })
         .filter(move |indices| {
             modal_indices_have_legal_target_assignment(
                 state,
@@ -2000,7 +2005,7 @@ pub(crate) fn emit_face_dilemma_event(
     });
 }
 
-/// CR 601.2i + CR 602.2b + CR 733.1: record the dilemma in the per-turn history
+/// CR 601.2i + CR 602.2b + CR 734.1: record the dilemma in the per-turn history
 /// once the announcement reaches the stack, so an undone announcement records nothing.
 ///
 /// The same placement publishes `GameEvent::FaceDilemmaPlaced`, the log-only
@@ -2021,7 +2026,7 @@ pub(crate) fn record_face_dilemma_after_stack_placement(
 /// per-turn history entry of a dilemma `chooser` already faced. The entry is
 /// committed once the announcement that faced it ends: when it reaches the
 /// stack ([`record_face_dilemma_after_stack_placement`]) or when its
-/// controller departs mid-announcement, which is not an undone action (CR 733.1)
+/// controller departs mid-announcement, which is not an undone action (CR 734.1)
 /// so the choice the surviving chooser made still occurred. Narration
 /// (`FaceDilemmaPlaced`) stays placement-only.
 pub(crate) fn record_face_dilemma_history(state: &mut GameState, chooser: PlayerId) {
@@ -3857,13 +3862,13 @@ pub fn random_select_targets_for_ability(
 pub fn random_select_modal_indices(
     state: &mut GameState,
     modal: &ModalChoice,
-    unavailable_modes: &[usize],
+    unavailable_modes: &[UnavailableMode],
 ) -> Option<Vec<usize>> {
     use rand::seq::{IndexedRandom, SliceRandom}; // rand 0.9
     use rand::Rng; // random_bool for the "up to" stop coin flip
 
     let legal: Vec<usize> = (0..modal.mode_count)
-        .filter(|idx| !unavailable_modes.contains(idx))
+        .filter(|&idx| !UnavailableMode::contains_index(unavailable_modes, idx))
         .collect();
     if legal.is_empty() {
         // CR 603.3c: No legal mode — the ability is removed from the stack.
@@ -6270,6 +6275,18 @@ fn validate_targets_in_chain_inner(
             {
                 vec![OccurrenceVerdict::PassThrough; occurrence_count]
             }
+            // CR 115.10a + CR 608.2b: a trigger event's batch, held but not chosen
+            // as targets, is not validated as targets; the pool decides which are
+            // available when the choice is made. Targets announced for the node,
+            // or carried from an announcing parent, keep the check below.
+            None if crate::game::effects::choose_from_zone::chooses_from_parent_targets(
+                &validated.effect,
+            ) && !targets_are_inherited
+                && !validated.chosen_target_slots.is_unrecorded()
+                && validated.chosen_target_slots.slots().is_empty() =>
+            {
+                vec![OccurrenceVerdict::PassThrough; occurrence_count]
+            }
             // CR 303.4a + CR 608.2b: A plain Aura spell has no separate on-cast
             // effect — its resolving `Effect` is the `Effect::Unimplemented`
             // placeholder built in `casting.rs`, so `extract_target_filter_from_effect`
@@ -7941,6 +7958,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -8023,6 +8041,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -15480,6 +15499,26 @@ pub(crate) fn reseat_changed_fanout_targets<'a>(
 /// position it holds.
 struct DeclaredPositions(Vec<(Vec<ChainStep>, Vec<usize>)>);
 
+/// CR 707.10e: A specified destination must cover every declared position once.
+pub(crate) fn covers_declared_positions(
+    ability: &ResolvedAbility,
+    slots: &[RetargetSlotAddress],
+) -> bool {
+    let mut remaining = slots.to_vec();
+    for (path, positions) in DeclaredPositions::of(ability).0 {
+        for slot in positions {
+            let Some(index) = remaining
+                .iter()
+                .position(|address| address.path == path && address.slot == slot)
+            else {
+                return false;
+            };
+            remaining.swap_remove(index);
+        }
+    }
+    !slots.is_empty() && remaining.is_empty()
+}
+
 impl DeclaredPositions {
     fn of(root: &ResolvedAbility) -> Self {
         let mut nodes = Vec::new();
@@ -15730,6 +15769,40 @@ pub(crate) fn live_target_pin(
         TargetRef::Object(id) => state.objects.get(id).map(ObjectIncarnationRef::from_object),
         TargetRef::Player(_) => None,
     }
+}
+
+/// CR 115.7f: the announced division can't be changed, so a share stays with
+/// its position when that position's target changes. `moved` lists each changed
+/// position as its address, old target and new target. A division belongs to
+/// its own node's targets (`distribution_targets`), so only changes written at
+/// that node move its shares; another instruction's target that names the same
+/// object (CR 115.3) leaves them alone. All of a node's changes apply at once.
+pub(crate) fn move_distribution_shares(
+    ability: &mut ResolvedAbility,
+    moved: &[(RetargetSlotAddress, TargetRef, TargetRef)],
+) {
+    fn walk(
+        node: &mut ResolvedAbility,
+        path: &mut Vec<ChainStep>,
+        moved: &[(RetargetSlotAddress, TargetRef, TargetRef)],
+    ) {
+        if let Some(distribution) = node.distribution.as_mut() {
+            for (target, _) in distribution.iter_mut() {
+                if let Some((_, _, new)) = moved
+                    .iter()
+                    .find(|(address, old, _)| address.path == *path && old == target)
+                {
+                    *target = new.clone();
+                }
+            }
+        }
+        for (step, child) in node.child_links_mut() {
+            path.push(step);
+            walk(child, path, moved);
+            path.pop();
+        }
+    }
+    walk(ability, &mut Vec::new(), moved);
 }
 
 /// CR 115.7d + CR 115.7e + CR 400.7: for each written address (`addresses`,
@@ -17137,7 +17210,7 @@ pub fn pawprint_budget_satisfied(modal: &ModalChoice, indices: &[usize]) -> bool
 pub fn validate_modal_indices(
     modal: &ModalChoice,
     indices: &[usize],
-    unavailable_modes: &[usize],
+    unavailable_modes: &[UnavailableMode],
 ) -> Result<(), EngineError> {
     // Lower bound (min_choices) applies to both modal kinds.
     if indices.len() < modal.min_choices {
@@ -17176,7 +17249,7 @@ pub fn validate_modal_indices(
         }
         // CR 700.2a-b: Reject modes unavailable due to prior selections or
         // unsatisfied targeting requirements.
-        if unavailable_modes.contains(&idx) {
+        if UnavailableMode::contains_index(unavailable_modes, idx) {
             return Err(EngineError::InvalidAction(format!(
                 "Mode index {idx} is unavailable"
             )));
@@ -20982,6 +21055,7 @@ mod tests {
         let anchor_only = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(1),
@@ -20994,6 +21068,7 @@ mod tests {
         let anchor_and_selected = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![
                 TargetRef::Player(PlayerId(1)),
@@ -21060,6 +21135,7 @@ mod tests {
         let declared = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![
                 TargetRef::Player(PlayerId(2)),
@@ -21131,6 +21207,7 @@ mod tests {
         let declared = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: anchored_or.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![
                 TargetRef::Player(PlayerId(0)),
@@ -21797,6 +21874,50 @@ mod tests {
         );
     }
 
+    /// CR 115.10a + CR 608.2b: a trigger event's batch held by a "one of them"
+    /// choice is not a set of targets, so cards in a graveyard are neither pruned
+    /// nor a reason for the ability not to resolve. The same objects announced as
+    /// targets are still checked.
+    #[test]
+    fn a_bound_event_batch_is_not_validated_as_targets() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 2);
+        let batch: Vec<TargetRef> = (0..2)
+            .map(|card| {
+                TargetRef::Object(create_object(
+                    &mut state,
+                    CardId(card),
+                    PlayerId(0),
+                    "Milled".to_string(),
+                    Zone::Graveyard,
+                ))
+            })
+            .collect();
+        let effect: Effect = serde_json::from_value(serde_json::json!({
+            "type": "ChooseFromZone",
+            "count": 1,
+            "zone": "Graveyard",
+            "candidate_source": "ParentTargets"
+        }))
+        .expect("the choice");
+        let mut ability = ResolvedAbility::new(effect, batch.clone(), ObjectId(99), PlayerId(0));
+        ability.start_target_record_recursive();
+
+        let original = flatten_specified_targets_in_chain(&ability);
+        assert_eq!(original, batch, "reach: the batch enters the check");
+        let validated = validate_targets_in_chain(&state, &ability);
+        assert_eq!(validated.targets, batch);
+        assert!(!targeting::check_fizzle(
+            &original,
+            &flatten_specified_targets_in_chain(&validated)
+        ));
+
+        ability.chosen_target_slots =
+            crate::types::ability::ChosenTargetSlots::Recorded(vec![0, 1]);
+        assert!(validate_targets_in_chain(&state, &ability)
+            .targets
+            .is_empty());
+    }
+
     /// V10 — the MG1 sibling-negative. On the DEFERRED path
     /// (`Scry`/`Dig`/`Surveil`/`ChooseCard`/`SearchLibrary`/`RevealHand`/
     /// `Choose` heads) the producer does NOT push a snapshot: it routes through
@@ -22424,6 +22545,7 @@ mod tests {
                         target_player: None,
                         selection_constraint: SearchSelectionConstraint::None,
                         split: None,
+                        zone_selection: Default::default(),
                         source_zones: vec![crate::types::zones::Zone::Library],
                     },
                 )
@@ -23359,6 +23481,7 @@ mod tests {
         let mode_token = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Treasure".to_string(),
                 power: crate::types::ability::PtValue::Fixed(0),
@@ -23689,6 +23812,7 @@ mod tests {
                 target_player: Some(TargetFilter::Player),
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![crate::types::zones::Zone::Library],
             },
             vec![],
@@ -24140,6 +24264,7 @@ mod tests {
         // target-slot construction must offer only legal opponent players.
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Spirit".to_string(),
                 power: PtValue::Fixed(1),
@@ -24328,13 +24453,14 @@ mod tests {
             ..Default::default()
         };
 
+        let unavailable = [UnavailableMode::already_chosen(1)];
         // Mode 1 is unavailable — should be rejected.
-        let result = validate_modal_indices(&modal, &[1], &[1]);
+        let result = validate_modal_indices(&modal, &[1], &unavailable);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("unavailable"));
 
         // Mode 0 is available — should succeed.
-        assert!(validate_modal_indices(&modal, &[0], &[1]).is_ok());
+        assert!(validate_modal_indices(&modal, &[0], &unavailable).is_ok());
     }
 
     /// Two "target opponent" modes under "each mode must target a different
@@ -24438,13 +24564,17 @@ mod tests {
             Zone::Hand,
         );
         let verdict = |modal: &ModalChoice, unavailable: &[usize]| {
+            let unavailable: Vec<UnavailableMode> = unavailable
+                .iter()
+                .map(|&idx| UnavailableMode::no_legal_target(idx))
+                .collect();
             modal_has_legal_mode_selection(
                 &state,
                 source,
                 PlayerId(0),
                 modal,
                 &untargeted_spell_modes(modal.mode_count),
-                unavailable,
+                &unavailable,
             )
         };
 
@@ -24502,7 +24632,10 @@ mod tests {
     /// Whether any choice of up to three modes passes `validate_modal_indices`,
     /// the validation every real mode answer goes through. Ignores target
     /// constraints, so it is only a reference for unconstrained modals.
-    fn some_selection_passes_validation(modal: &ModalChoice, unavailable: &[usize]) -> bool {
+    fn some_selection_passes_validation(
+        modal: &ModalChoice,
+        unavailable: &[UnavailableMode],
+    ) -> bool {
         let mut sequences: Vec<Vec<usize>> = vec![Vec::new()];
         let mut frontier = sequences.clone();
         for _ in 0..3 {
@@ -24635,20 +24768,28 @@ mod tests {
                          modal: &ModalChoice,
                          modes: &[AbilityDefinition],
                          unavailable: &[usize]| {
-            modal_has_legal_mode_selection(state, source, PlayerId(0), modal, modes, unavailable)
+            let unavailable: Vec<UnavailableMode> = unavailable
+                .iter()
+                .map(|&idx| UnavailableMode::no_legal_target(idx))
+                .collect();
+            modal_has_legal_mode_selection(state, source, PlayerId(0), modal, modes, &unavailable)
         };
         let helper = |state: &GameState,
                       source: ObjectId,
                       modal: &ModalChoice,
                       modes: &[AbilityDefinition],
                       unavailable: &[usize]| {
+            let unavailable: Vec<UnavailableMode> = unavailable
+                .iter()
+                .map(|&idx| UnavailableMode::no_legal_target(idx))
+                .collect();
             modal_choice_with_target_assignment_limit(
                 state,
                 source,
                 PlayerId(0),
                 modal,
                 modes,
-                unavailable,
+                &unavailable,
             )
         };
 
@@ -24854,7 +24995,10 @@ mod tests {
 
         // Record mode 1 chosen.
         record_modal_mode_choices(&mut state, source, &modal, &[1]);
-        assert_eq!(compute_unavailable_modes(&state, source, &modal), vec![1]);
+        assert_eq!(
+            compute_unavailable_modes(&state, source, &modal),
+            vec![UnavailableMode::already_chosen(1)]
+        );
 
         // CR 400.7: a later incarnation of the same storage id is a new object.
         assert!(compute_unavailable_modes(
@@ -24889,7 +25033,10 @@ mod tests {
         assert!(state.modal_modes_chosen_this_game.contains(&(source, 2)));
         // Turn-scoped map should NOT be populated for game-scoped constraint.
         assert!(!state.modal_modes_chosen_this_turn.contains(&(source, 2)));
-        assert_eq!(compute_unavailable_modes(&state, source, &modal), vec![2]);
+        assert_eq!(
+            compute_unavailable_modes(&state, source, &modal),
+            vec![UnavailableMode::already_chosen(2)]
+        );
         // CR 400.7: the game-scoped history is per incarnation too.
         assert!(compute_unavailable_modes(
             &state,
@@ -26181,6 +26328,55 @@ mod tests {
             slots.is_empty(),
             "typed linked-exile filters are resolved from source links, not chosen as targets"
         );
+    }
+
+    /// CR 115.1 + CR 607.2a: "choose target creature card exiled with ~" declares
+    /// a target over the linked cards in exile, unlike the untargeted
+    /// linked-exile readers above. The resolution-timed form declares none.
+    #[test]
+    fn build_target_slots_surfaces_targeted_linked_exile_choice() {
+        let mut state = GameState::new_two_player(42);
+        let mut create = |card: u64, name: &str, zone, core| {
+            let id = create_object(&mut state, CardId(card), PlayerId(1), name.into(), zone);
+            let object = state.objects.get_mut(&id).unwrap();
+            object.card_types.core_types.push(core);
+            object.base_card_types = object.card_types.clone();
+            id
+        };
+        let source = create(1, "Source", Zone::Battlefield, CoreType::Artifact);
+        let linked = create(2, "Linked Creature", Zone::Exile, CoreType::Creature);
+        let linked_land = create(3, "Linked Land", Zone::Exile, CoreType::Land);
+        create(4, "Unlinked Creature", Zone::Exile, CoreType::Creature);
+        create(5, "Bystander", Zone::Battlefield, CoreType::Creature);
+        for exiled in [linked, linked_land] {
+            crate::game::exile_links::push_tracked_by_source(&mut state, exiled, source);
+        }
+        let choose = |exile_zone: Vec<FilterProp>, timing| {
+            let mut ability = ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::And {
+                        filters: vec![
+                            TargetFilter::Typed(TypedFilter::creature().properties(exile_zone)),
+                            TargetFilter::ExiledBySource,
+                        ],
+                    },
+                },
+                Vec::new(),
+                source,
+                PlayerId(0),
+            );
+            ability.target_choice_timing = timing;
+            build_target_slots(&state, &ability).expect("target slots should build")
+        };
+
+        // Naming exile twice (written and by the link) still offers a card once.
+        let in_exile = vec![FilterProp::InZone { zone: Zone::Exile }];
+        for zones in [vec![], in_exile] {
+            let slots = choose(zones, TargetChoiceTiming::Stack);
+            assert_eq!(slots.len(), 1);
+            assert_eq!(slots[0].legal_targets, vec![TargetRef::Object(linked)]);
+        }
+        assert!(choose(vec![], TargetChoiceTiming::Resolution).is_empty());
     }
 
     #[test]
@@ -28778,6 +28974,54 @@ mod tests {
         }
     }
 
+    /// CR 115.7f + CR 115.3: a share moves with a change at its own node,
+    /// all at once, and ignores a change at another instruction's target.
+    #[test]
+    fn distribution_shares_follow_their_own_node() {
+        let object = |id| TargetRef::Object(ObjectId(id));
+        let at = |path: &[ChainStep], slot| RetargetSlotAddress {
+            path: path.to_vec(),
+            slot,
+        };
+        let mut ability = ResolvedAbility::new(
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 4 },
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                damage_source: None,
+                excess: None,
+            },
+            vec![object(1), object(2), object(3)],
+            ObjectId(900),
+            PlayerId(0),
+        );
+        ability.distribution = Some(vec![(object(2), 1), (object(1), 3), (object(3), 0)]);
+        ability = ability.sub_ability(ResolvedAbility::new(
+            Effect::SetTapState {
+                target: TargetFilter::Typed(TypedFilter::permanent()),
+                scope: EffectScope::Single,
+                state: TapStateChange::Tap,
+            },
+            vec![object(3), object(4)],
+            ObjectId(900),
+            PlayerId(0),
+        ));
+
+        // Slots 0 and 1 swap; slot 2 is kept. The tap instruction's own target
+        // 3 changes to 5, which is no change to the damage's target 3.
+        move_distribution_shares(
+            &mut ability,
+            &[
+                (at(&[], 0), object(1), object(2)),
+                (at(&[], 1), object(2), object(1)),
+                (at(&[ChainStep::SubAbility], 0), object(3), object(5)),
+            ],
+        );
+        assert_eq!(
+            ability.distribution,
+            Some(vec![(object(1), 1), (object(2), 3), (object(3), 0)])
+        );
+    }
+
     /// CR 601.2d building-block (AST-shape) test: a division is announced only
     /// among the distributing effect's OWN targets, never sibling-effect targets
     /// elsewhere in the chain. `flatten_targets_in_chain` still returns the full
@@ -29327,6 +29571,7 @@ mod tests {
                 )),
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
             },
             vec![],
@@ -29923,6 +30168,7 @@ mod tests {
         // controller (no player slot from `owner`), while the count reads a
         // "target player controls" population — the count's slot must fire.
         let token_with_count = |count: QuantityExpr| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Warrior".to_string(),
             power: PtValue::Fixed(1),

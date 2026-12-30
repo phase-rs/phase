@@ -517,7 +517,7 @@ fn granted_blitz_and_impending_menu_drops_the_unaffordable_printed_cost() {
 // V5: Prototype
 // ---------------------------------------------------------------------------
 
-/// CR 702.160a + CR 718.3: Arcane Proxy {7} with Prototype {1}{U}{U} 2/1; exactly
+/// CR 702.160a + CR 719.3: Arcane Proxy {7} with Prototype {1}{U}{U} 2/1; exactly
 /// {1}{U}{U} is offered and the permanent is the 2/1 prototyped version.
 #[test]
 fn arcane_proxy_with_only_the_prototype_cost_is_offered_and_prototyped() {
@@ -555,7 +555,7 @@ fn arcane_proxy_with_two_blue_is_not_offered() {
 // V6: More Than Meets the Eye
 // ---------------------------------------------------------------------------
 
-/// CR 702.162a + CR 118.6a + CR 712.8c: Flamewar, Brash Veteran (printed {1}{B}{R})
+/// CR 702.162a + CR 118.6a + CR 712.6b: Flamewar, Brash Veteran (printed {1}{B}{R})
 /// with exactly {B}{R} is cast converted. The converted face has no mana cost, so
 /// the NoCost guard must not reject the MTMTE route.
 #[test]
@@ -621,7 +621,7 @@ fn gemrazer_with_a_non_human_host_is_offered_and_mutates_onto_it() {
 
     assert_eq!(variant, CastingVariant::Mutate);
     let state = runner.state();
-    // CR 730.2c: the merged permanent keeps the surviving creature's object id.
+    // CR 731.2c: the merged permanent keeps the surviving creature's object id.
     assert_eq!(state.objects[&host].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&host].merged_components.len(),
@@ -1267,13 +1267,14 @@ fn detectives_phoenix_bestow_beside_a_sacrificed_source_needs_evidence() {
         Some(CastingVariant::Bestow)
     );
     assert_eq!(mana_spent(&cast, phoenix), 1);
-    for (name, zone) in [
-        ("Force of Will", Zone::Exile),
-        ("Pyroblast", Zone::Exile),
-        ("Lotus Petal", Zone::Graveyard),
-    ] {
-        assert_eq!(zone_of(&cast, name), zone, "{name}");
-    }
+    assert_eq!(zone_of(&cast, "Force of Will"), Zone::Exile);
+    assert_eq!(zone_of(&cast, "Pyroblast"), Zone::Exile);
+    // CR 601.2g + CR 701.59a: Petal was sacrificed for mana before evidence
+    // was collected. The search may include it even though it adds zero.
+    assert!(matches!(
+        zone_of(&cast, "Lotus Petal"),
+        Zone::Graveyard | Zone::Exile
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -1591,7 +1592,7 @@ fn printed_cost_offer_beside_granted_warp_keeps_its_payment_mode() {
     }
 }
 
-/// CR 601.2g-h + CR 720.3a: a card that only its other face can be cast for is
+/// CR 601.2g-h + CR 721.3a: a card that only its other face can be cast for is
 /// classified by that face's cost. Stormshriek Feral ({4}{R}) with Lotus Petal can be
 /// cast only as Flush Out ({1}{R}): {R}{R} in the pool pays for it, {R} needs the Petal.
 #[test]
@@ -1610,7 +1611,7 @@ fn omen_only_offer_takes_its_payment_mode_from_the_omens_cost() {
     }
 }
 
-/// CR 715.3 + CR 118.9b: a creature face cast from hand elects its cost like any
+/// CR 716.3 + CR 118.9b: a creature face cast from hand elects its cost like any
 /// other cast. Bonecrusher Giant's mana cost and Tannuk's warp are both {2}{R}, so
 /// `Normal` must be the cast that stays and `Alternative` the one that is exiled.
 #[test]
@@ -1678,7 +1679,7 @@ fn choose_face(runner: &mut GameRunner, creature: bool) {
         .expect("the offered face is castable");
 }
 
-/// CR 715.3a + CR 601.2h: once the creature face is chosen, its cost menu holds only
+/// CR 716.3a + CR 601.2h: once the creature face is chosen, its cost menu holds only
 /// costs that face can be cast for. Rimrock Knight ({1}{R}) under Tannuk is castable
 /// for {R} as Boulder Rush (Tannuk is a legal target), which must not make the warp
 /// cost {2}{R} look payable.
@@ -1730,7 +1731,7 @@ fn rimrock_knight_creature_face_offers_only_costs_it_can_pay() {
     }
 }
 
-/// CR 715.2a + CR 601.2f: the face prompt and the cost menu price the creature face
+/// CR 716.2a + CR 601.2f: the face prompt and the cost menu price the creature face
 /// alike. Beluna Grandsquall ("Permanent spells you cast that have an Adventure cost
 /// {1} less to cast.") makes Rimrock Knight cost {R} and its warp cost {1}{R}.
 #[test]
@@ -1782,10 +1783,10 @@ fn warp_creature_face_into_exile(runner: &mut GameRunner, card: ObjectId) {
     assert_eq!(zone_after_end_step(runner, card), Zone::Exile);
 }
 
-/// CR 702.185a + CR 715.3: "Its owner may cast this card after the current turn has
+/// CR 702.185a + CR 716.3: "Its owner may cast this card after the current turn has
 /// ended", as the creature or as its Adventure. Bonecrusher Giant is warped and
 /// exiled, then cast as Stomp for exactly {1}{R}; the card Stomp exiles as it
-/// resolves can be cast only as the creature (CR 715.3d).
+/// resolves can be cast only as the creature (CR 716.3d).
 #[test]
 fn warped_bonecrusher_giant_is_cast_from_exile_as_stomp() {
     let (mut runner, giant) =
@@ -1809,7 +1810,7 @@ fn warped_bonecrusher_giant_is_cast_from_exile_as_stomp() {
         WaitingFor::TargetSelection { .. }
     ));
 
-    // CR 733.1: backing out leaves the warped card in exile, still castable.
+    // CR 734.1: backing out leaves the warped card in exile, still castable.
     runner.act(GameAction::CancelCast).expect("cancelled");
     let exiled = &runner.state().objects[&giant];
     assert_eq!(
@@ -1847,7 +1848,7 @@ fn warped_bonecrusher_giant_is_cast_from_exile_as_stomp() {
     assert_eq!(runner.state().objects[&giant].zone, Zone::Battlefield);
 }
 
-/// CR 702.185a + CR 715.3a: with {2}{R} the exiled Giant can be cast either way, and
+/// CR 702.185a + CR 716.3a: with {2}{R} the exiled Giant can be cast either way, and
 /// the creature is cast for its mana cost, to stay. Stomp is an instant, so it is
 /// also castable on the opponent's turn, when the creature is not.
 #[test]
@@ -1877,9 +1878,9 @@ fn warped_bonecrusher_giant_offers_each_face_when_it_is_castable() {
     assert_eq!(zone_after_end_step(&mut runner, giant), Zone::Battlefield);
 }
 
-/// CR 702.185a + CR 720.3: the same permission casts an omen card as its Omen.
+/// CR 702.185a + CR 721.3: the same permission casts an omen card as its Omen.
 /// Stormshriek Feral ({4}{R}) is warped and exiled, then cast as Flush Out for
-/// {1}{R}, which shuffles it into its owner's library (CR 720.3d).
+/// {1}{R}, which shuffles it into its owner's library (CR 721.3d).
 #[test]
 fn warped_stormshriek_feral_is_cast_from_exile_as_its_omen() {
     let (mut runner, feral) =

@@ -5,7 +5,9 @@ import i18n from "i18next";
 import { AdapterError, type EngineAdapter, type GameState, type WaitingFor } from "../../../adapter/types";
 import type { DownloadResult } from "../../../services/fileDownload";
 import { useGameStore } from "../../../stores/gameStore";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { useUiStore } from "../../../stores/uiStore";
+import { FlowHelpNudge } from "../FlowHelpNudge";
 import { HelpSheet } from "../HelpSheet";
 
 const { downloadCurrentReplay } = vi.hoisted(() => ({ downloadCurrentReplay: vi.fn() }));
@@ -193,5 +195,104 @@ describe("HelpSheet prompt summary for a watcher", () => {
 
     expect(screen.getByText("Choose whether to keep this opening hand or take a mulligan.")).toBeInTheDocument();
     expect(screen.queryByText("Waiting for another player to decide their opening hand.")).not.toBeInTheDocument();
+  });
+});
+
+describe("HelpSheet focus return", () => {
+  afterEach(() => {
+    cleanup();
+    useUiStore.setState({ helpSheetOpen: false });
+    usePreferencesStore.setState({ dismissedFlowHelpNudge: false });
+  });
+
+  it("leaves focus in a field that took it while Help was open when Escape closes Help", () => {
+    useUiStore.setState({ helpSheetOpen: false });
+    render(
+      <>
+        <div data-focus-fallback="" tabIndex={-1} />
+        <button type="button">Opener</button>
+        <input aria-label="Card name" />
+        <HelpSheet />
+      </>,
+    );
+    screen.getByRole("button", { name: "Opener" }).focus();
+    act(() => useUiStore.setState({ helpSheetOpen: true }));
+    const field = screen.getByRole("textbox", { name: "Card name" });
+    field.focus();
+
+    fireEvent.keyDown(field, { key: "Escape" });
+
+    expect(useUiStore.getState().helpSheetOpen).toBe(false);
+    expect(field).toHaveFocus();
+  });
+
+  it("returns focus to a usable opener, not to the fallback", () => {
+    useUiStore.setState({ helpSheetOpen: false });
+    render(
+      <div data-focus-fallback="" tabIndex={-1}>
+        <button type="button">Opener</button>
+        <HelpSheet />
+      </div>,
+    );
+    const opener = screen.getByRole("button", { name: "Opener" });
+    opener.focus();
+    act(() => useUiStore.setState({ helpSheetOpen: true }));
+    const search = screen.getByRole("dialog", { name: "Help & Shortcuts" }).querySelector("input")!;
+    search.focus();
+
+    fireEvent.keyDown(search, { key: "Escape" });
+
+    expect(opener).toHaveFocus();
+  });
+
+  it.each<[string, (opener: HTMLElement) => void]>([
+    ["disabled", (opener) => { (opener as HTMLButtonElement).disabled = true; }],
+    ["hidden", (opener) => { opener.hidden = true; }],
+  ])("falls back when the opener becomes %s while Help is open", (_state, hideOpener) => {
+    useUiStore.setState({ helpSheetOpen: false });
+    const view = render(
+      <div data-focus-fallback="" tabIndex={-1}>
+        <button type="button">Opener</button>
+        <HelpSheet />
+      </div>,
+    );
+    const fallback = view.container.querySelector<HTMLElement>("[data-focus-fallback]")!;
+    const opener = screen.getByRole("button", { name: "Opener" });
+    opener.focus();
+
+    act(() => useUiStore.setState({ helpSheetOpen: true }));
+    const search = screen.getByRole("dialog", { name: "Help & Shortcuts" }).querySelector("input")!;
+    search.focus();
+    hideOpener(opener);
+
+    fireEvent.keyDown(search, { key: "Escape" });
+
+    expect(fallback).toHaveFocus();
+  });
+
+  it("falls back to the page focus target when the opener leaves as Help opens", () => {
+    useUiStore.setState({ helpSheetOpen: false });
+    usePreferencesStore.setState({ dismissedFlowHelpNudge: false });
+    const Harness = () => {
+      const dismissed = usePreferencesStore((s) => s.dismissedFlowHelpNudge);
+      const helpOpen = useUiStore((s) => s.helpSheetOpen);
+      return (
+        <div data-focus-fallback="" tabIndex={-1}>
+          {!dismissed && !helpOpen && <FlowHelpNudge />}
+          <HelpSheet />
+        </div>
+      );
+    };
+    const view = render(<Harness />);
+    const fallback = view.container.querySelector<HTMLElement>("[data-focus-fallback]")!;
+    const learn = screen.getByRole("button", { name: "Learn Flow" });
+    learn.focus();
+
+    fireEvent.click(learn);
+    expect(screen.getByRole("dialog", { name: "Help & Shortcuts" })).toBeInTheDocument();
+    expect(learn).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close help" }));
+    expect(fallback).toHaveFocus();
   });
 });

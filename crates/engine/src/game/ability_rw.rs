@@ -116,6 +116,7 @@ use crate::types::ability::{
     TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
     ZoneChoiceCandidateSource, ZoneRef,
 };
+use crate::types::ability::{CopyRetargetPermission, CopyTargetReferent};
 use crate::types::ability::{RelativeTurnOrderAnchor, TurnOrderAnchor};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -1129,9 +1130,8 @@ fn feeds(reads: KindSet, writes: KindSet, context: FeedContext<'_>) -> bool {
         || (reads.journal_cast && writes.journal_cast)
         || (reads.stack_shape && writes.stack_shape)
         || (reads.tap_state && writes.tap_state)
-        // CR 500 / CR 506.4c / CR 614.10: sequencing writes only conflict with a
-        // sequencing READ. No profiled read produces `turn_structure` today, so
-        // this row is dormant — but a future sequencing read fails closed here.
+        // CR 500 / CR 506.4 / CR 614.10: sequencing writes only conflict with a
+        // sequencing READ.
         || (reads.turn_structure && writes.turn_structure)
     {
         return true;
@@ -2086,6 +2086,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::SourceAttackedThisCombat
         | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
         | TriggerCondition::SourceIsFaceDown
@@ -2118,6 +2119,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::ActivatedAbilityIsNonMana
         | TriggerCondition::LoyaltyCountersRemovedAtLeast { .. }
         | TriggerCondition::FirstTimeObjectTappedThisTurn
+        | TriggerCondition::TappedByAttackDeclaration
         // Both first-time siblings are terminal here: neither carries a legacy
         // player-filter/quantity ref, so the D5 legacy-batch-prompt flag is
         // identical either way (the read-vs-no-read divergence is only in
@@ -2129,7 +2131,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::ChoseRingBearer
         | TriggerCondition::FirstCombatPhaseOfTurn
         | TriggerCondition::HasMaxSpeed
-        // CR 725.1: no `legacy_player_scope` classifier exists, and both scopes
+        // CR 726.1: no `legacy_player_scope` classifier exists, and both scopes
         // the parser can emit (`Controller`, `ScopedPlayer`) have non-legacy
         // `ControllerRef` analogues, so the monarch subject axis stays here.
         | TriggerCondition::IsMonarch { .. }
@@ -2289,7 +2291,7 @@ fn legacy_static_condition(x: &StaticCondition) -> bool {
         | StaticCondition::DayNightIs { .. }
         | StaticCondition::CastVariantPaid { .. }
         | StaticCondition::ClassLevelGE { .. }
-        // CR 725.1: no `legacy_player_scope` classifier exists; see the
+        // CR 726.1: no `legacy_player_scope` classifier exists; see the
         // `legacy_trigger_condition` sibling arm for the same reasoning.
         | StaticCondition::IsMonarch { .. }
         // CR 508.5: same current-family subject scopes as the monarch's.
@@ -2336,6 +2338,7 @@ fn legacy_duration(x: &Duration) -> bool {
         | Duration::Permanent
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilNextStepOf { .. } => false,
     }
@@ -2729,6 +2732,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         } => legacy_controller_ref(controller),
         FilterProp::Attacking { defender: c , .. }
         | FilterProp::AttackedThisTurn { defender: c }
+        | FilterProp::CastFromZone { zone: _, owner: c }
         | FilterProp::HasAttachment { controller: c, .. }
         | FilterProp::HasAnyAttachmentOf { controller: c, .. }
         | FilterProp::NameMatchesAnyPermanent { controller: c } => {
@@ -2739,6 +2743,8 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         // CR 607.2d / CR 607.2m (by analogy): player-anchor labels are live
         // per-player state, not one of the frozen-12 event-context refs.
         FilterProp::ControllerChoseLabel { .. } => false,
+        // CR 404.2: reads live pile order, not an event-context ref.
+        FilterProp::TopmostInGraveyard { .. } => false,
         // CR 608.2i: the controller look-back predicate reads live turn-history
         // (damage ledger, life-lost tallies) via its inner PlayerFilter — not one
         // of the frozen-12 event-context refs. Mirrors ControllerChoseLabel.
@@ -2762,7 +2768,6 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -2824,6 +2829,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -3050,6 +3056,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         } => member_bound_controller_ref(controller),
         FilterProp::Attacking { defender: c , .. }
         | FilterProp::AttackedThisTurn { defender: c }
+        | FilterProp::CastFromZone { zone: _, owner: c }
         | FilterProp::HasAttachment { controller: c, .. }
         | FilterProp::HasAnyAttachmentOf { controller: c, .. }
         | FilterProp::NameMatchesAnyPermanent { controller: c } => {
@@ -3060,6 +3067,8 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         // CR 607.2d / CR 607.2m (by analogy): this reads durable per-player anchor
         // state keyed by controller, not per-source member-bound storage.
         FilterProp::ControllerChoseLabel { .. } => false,
+        // CR 404.2: reads the owner's pile, not per-source member-bound storage.
+        FilterProp::TopmostInGraveyard { .. } => false,
         // CR 607.2a: this consults the resolving source's linked-exile set, so
         // normalized siblings with different sources are not one shared function.
         FilterProp::SameNameAsExiledBySource => true,
@@ -3112,7 +3121,6 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -3173,6 +3181,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -3212,6 +3221,15 @@ fn legacy_static_definition(s: &StaticDefinition) -> bool {
 fn legacy_continuous_modification(m: &ContinuousModification) -> bool {
     match m {
         ContinuousModification::GrantAbility { definition } => legacy_definition(definition),
+        // CR 113.10: the announcement-bound definition of the removed ability nests a
+        // whole `AbilityDefinition`, so a frozen event-context tag can sit
+        // inside it exactly as it can inside a grant. Walked for that reason.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability,
+        } => {
+            ability.as_deref().is_some_and(legacy_definition)
+        }
         ContinuousModification::GrantStaticAbility { definition } => {
             legacy_static_definition(definition)
         }
@@ -3273,7 +3291,7 @@ fn legacy_continuous_modification(m: &ContinuousModification) -> bool {
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
-        // CR 613.1b + CR 725.5: designation-anchored control carries no
+        // CR 613.1b + CR 726.5: designation-anchored control carries no
         // frozen event-context tag (scalar designation payload only).
         | ContinuousModification::ChangeControllerToDesignation { .. }
         | ContinuousModification::SetBasicLandType { .. }
@@ -3380,8 +3398,8 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::TargetOnly { target }
         | Effect::Suspect { target, .. }
         | Effect::Unsuspect { target, .. }
-        | Effect::PhaseOut { target }
-        | Effect::PhaseIn { target }
+        | Effect::PhaseOut { target, .. }
+        | Effect::PhaseIn { target, .. }
         // Both scopes' `target` (announced or population filter) can carry a tag;
         // `scope` itself is a tag-free enum.
         | Effect::BecomePrepared { target, .. }
@@ -3395,7 +3413,7 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::GoadAll { target }
         | Effect::Detain { target }
         | Effect::SetRoomDoorLock { target, .. }
-        | Effect::RemoveFromCombat { target }
+        | Effect::RemoveFromCombat { target, .. }
         | Effect::BecomeBlocked { target }
         | Effect::ReselectAttackTarget { target }
         | Effect::ApplyPerpetual { target, .. }
@@ -3408,7 +3426,7 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::ReassembleContraptionOnSprocket { target, .. }
         | Effect::ApplySticker { target, .. }
         | Effect::RememberCard { target, .. }
-        // CR 725.1 + CR 115.1: "target opponent becomes the monarch".
+        // CR 726.1 + CR 115.1: "target opponent becomes the monarch".
         | Effect::BecomeMonarch { target }
         | Effect::GrantCastingPermission { target, .. }
         | Effect::DiscardCard { target, .. }
@@ -3896,7 +3914,7 @@ fn legacy_effect(x: &Effect) -> bool {
             // so the termination permission contributes nothing to this walk.
             end_cost: _,
         } => odur(duration) || otf(target) || static_abilities.iter().any(legacy_static_definition),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem { statics, triggers, .. } => {
             statics.iter().any(legacy_static_definition)
                 || triggers.iter().any(legacy_trigger_definition)
         }
@@ -3917,6 +3935,7 @@ fn legacy_effect(x: &Effect) -> bool {
 
         // ---- Token creation / counters with enter-with-counters ----
         Effect::Token {
+            attack_requirement,
             count,
             power,
             toughness,
@@ -3928,6 +3947,9 @@ fn legacy_effect(x: &Effect) -> bool {
             ..
         } => {
             legacy_quantity_expr(count)
+                || attack_requirement.as_ref().is_some_and(|req| {
+                    legacy_player_filter(&req.defenders) || legacy_duration(&req.duration)
+                })
                 || pt(power)
                 || pt(toughness)
                 || legacy_target_filter(owner)
@@ -4553,6 +4575,14 @@ fn board_value_aggregate_read(filter: &TargetFilter, value: StateKind) -> RwProf
     p
 }
 
+/// CR 608.2h: a battlefield population can depend on counters, P/T and filter thresholds.
+fn battlefield_population_reads(target: &TargetFilter) -> RwProfile {
+    let mut p = board_value_aggregate_read(target, StateKind::ObjectCounters);
+    p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
+    p.merge(filter_threshold_quantity_reads(target));
+    p
+}
+
 /// CR 608.2h: the reads a filter's membership test makes through its own
 /// operands, wherever the filter grammar nests them — inside `AnyOf` / `Not`
 /// props, inside the `TargetFilter`s other props box, and across the player axis
@@ -4627,8 +4657,9 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
+        | FilterProp::CastFromZone { zone: _, owner: _ }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -4714,6 +4745,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -4940,6 +4972,7 @@ fn walk_ability(
         cost_paid_objects: _,  // concrete cost-paid membership records
         effect_context_object: _,
         amassed_army_object: _,
+        sacrificed_object: _,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: _,
@@ -5269,9 +5302,10 @@ fn rw_duration(x: &Duration) -> RwProfile {
         // module has no read/write walker for (delayed-trigger conditions are
         // not walked either).
         | Duration::UntilEvent { .. }
-        // CR 611.2a + CR 500.7: a turn identity, not player scope or
-        // condition — reads the global `current_extra_turn`, neither
-        // member-bound nor event-live.
+        // CR 611.2a + CR 500.7 + CR 500.8: a turn or combat identity, not
+        // player scope or condition — reads the global `current_extra_turn`
+        // or `current_added_combat`, neither member-bound nor event-live.
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::Permanent => RwProfile::empty(),
         Duration::UntilNextTurnOf { player, .. }
@@ -6145,6 +6179,7 @@ fn rw_effect(
             (p, None)
         }
         Effect::SearchLibrary {
+            zone_selection: _,
             source_zones: _,
             filter: _,
             count,
@@ -6346,7 +6381,7 @@ fn rw_effect(
             p.merge(rw_target_filter(partner_filter));
             (p, None)
         }
-        Effect::PhaseOut { target } => obj_membership_scope(target, chain_root),
+        Effect::PhaseOut { target, scope: _ } => obj_membership_scope(target, chain_root),
         Effect::MadnessCast { cost: _ } => {
             let mut p = ext_write(StateKind::SetMembership);
             p.writes_external.set(StateKind::StackShape);
@@ -6357,6 +6392,7 @@ fn rw_effect(
 
         // ---- Creation (SetMembership, fresh ids) ----
         Effect::Token {
+            attack_requirement,
             name: _,
             power,
             toughness,
@@ -6396,6 +6432,10 @@ fn rw_effect(
             }
             p.merge(rw_pt_value(power));
             p.merge(rw_pt_value(toughness));
+            if let Some(req) = attack_requirement {
+                p.merge(rw_player_filter(&req.defenders));
+                p.merge(rw_duration(&req.duration));
+            }
             p.merge(rw_token_attack_destination(attack_destination));
             // CR 509.1h: the blocking rider assigns a blocker in combat — a
             // turn-structure write on the resolved attacker, like
@@ -6697,7 +6737,7 @@ fn rw_effect(
         // ---- Stack (StackShape) ----
         Effect::CopySpell {
             target,
-            retarget: _,
+            retarget,
             copier: _,
             additional_modifications: _,
             starting_loyalty_from_casualty_sacrifice: _,
@@ -6710,6 +6750,19 @@ fn rw_effect(
             // copies commute (Pyromancer Ascension / Ominous Lockbox / Curse of
             // Echoes / Locus of Enlightenment).
             let mut p = ext_write(StateKind::StackShape);
+            match retarget {
+                CopyRetargetPermission::KeepOriginalTargets
+                | CopyRetargetPermission::MayChooseNewTargets
+                | CopyRetargetPermission::RetargetEachCopyToIterationMember => {}
+                // CR 707.10e: Read the event spell and live destination population.
+                CopyRetargetPermission::Specified {
+                    referent: CopyTargetReferent::SourcePermanent | CopyTargetReferent::LastCreated,
+                } => {
+                    p.merge(reads_event_live());
+                    p.merge(member_bound_read());
+                    p.reads_board = KindSet::ALL;
+                }
+            }
             if !matches!(
                 target,
                 TargetFilter::SelfRef
@@ -6871,10 +6924,7 @@ fn rw_effect(
             target,
             scope: crate::types::ability::EffectScope::All,
         } => {
-            let mut p = board_value_aggregate_read(target, StateKind::ObjectCounters);
-            p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
-            p.merge(filter_threshold_quantity_reads(target));
-            (p, None)
+            (battlefield_population_reads(target), None)
         }
 
         // ---- Choice wrappers (union descent, §2) ----
@@ -6971,7 +7021,7 @@ fn rw_effect(
         // event-context ref there retains the batch prompt (CR 603.10a).
         Effect::Goad { target }
         | Effect::GoadAll { target }
-        // Scope-invariant by design (CR 722.3a): the mass form is a write to each
+        // Scope-invariant by design (CR 723.3a): the mass form is a write to each
         // population member, and the `Other` kind conflicts with every read, so
         // both scopes are fail-closed alike.
         | Effect::BecomePrepared { target, scope: _ }
@@ -7028,7 +7078,7 @@ fn rw_effect(
         // orders it against same-event writers of that scheme instead of
         // auto-ordering.
         Effect::SetSchemeInMotion { target: _ } => (reads_event_live(), None),
-        // CR 725.1 + CR 725.3: the designation write, plus the chosen-target
+        // CR 726.1 + CR 726.3: the designation write, plus the chosen-target
         // write axis — "target opponent becomes the monarch" writes to a player
         // named by a CR 115.1 target slot, exactly like `Effect::ExtraTurn`.
         Effect::BecomeMonarch { target } => {
@@ -7089,13 +7139,16 @@ fn rw_effect(
             p.merge(rw_quantity_expr(count));
             (p, None)
         }
-        // §L13 (CR 506.4c): removing a creature from combat is idempotent (a
-        // no-op on an already-removed creature) and observed by no profiled read —
-        // a turn/combat-structure write, NOT the maximal-conservative fallback
-        // that falsely conflicted (Gustcloak Savior / Lost in the Woods / Time
-        // Bends to My Will).
-        Effect::RemoveFromCombat { target } => {
+        // §L13 (CR 506.4): removing a creature from combat is idempotent (a
+        // no-op on an already-removed creature) — a turn/combat-structure write,
+        // NOT the maximal-conservative fallback that falsely conflicted (Gustcloak
+        // Savior / Lost in the Woods / Time Bends to My Will).
+        Effect::RemoveFromCombat { target, scope } => {
             let mut p = ext_write(StateKind::TurnStructure);
+            // CR 608.2h: a mass removal tests the live population at resolution.
+            if *scope == crate::types::ability::EffectScope::All {
+                p.merge(battlefield_population_reads(target));
+            }
             flag_legacy_write_target(&mut p, target);
             (p, None)
         }
@@ -7929,7 +7982,7 @@ fn rw_ability_condition(x: &AbilityCondition) -> RwProfile {
         AbilityCondition::ChosenLabelIs { label: _ } => RwProfile::empty(),
         // Both `AbilityUseCountThisTurn` tallies read a per-turn journal: the
         // `Resolved` tally reads `ability_resolutions_this_turn` keyed by
-        // `(source_id, ability_index)`, while the `Activated` tally reads
+        // `AbilityResolutionKey`, while the `Activated` tally reads
         // `activated_abilities_this_turn` keyed by the per-acquisition
         // `AbilityUsageKey` (CR 602.5c). Neither field selects a
         // different KIND or SCOPE of state, so the profile is unchanged by the
@@ -8018,7 +8071,7 @@ fn rw_ability_condition(x: &AbilityCondition) -> RwProfile {
 
 fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
     match x {
-        // CR 725.1: the monarch designation itself is global state with no
+        // CR 726.1: the monarch designation itself is global state with no
         // member/event binding; the read profile is entirely determined by the
         // subject scope, classified through the shared `PlayerScope` walker.
         TriggerCondition::IsMonarch { player } => rw_player_scope(player),
@@ -8144,6 +8197,9 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         TriggerCondition::Not { condition } => rw_trigger_condition(condition),
         TriggerCondition::EventTime { condition } => rw_trigger_condition(condition),
         TriggerCondition::AttackersDeclaredCount { .. } => RwProfile::empty(),
+        // CR 720.3b: a solved permanent stays solved until it leaves the
+        // battlefield, so no sibling's resolution can change this read.
+        TriggerCondition::SourceIsSolved => RwProfile::empty(),
         TriggerCondition::Descended
         | TriggerCondition::EchoDue
         | TriggerCondition::MinCoAttackers { .. }
@@ -8158,6 +8214,9 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         | TriggerCondition::ActivatedAbilityIsNonMana
         | TriggerCondition::LoyaltyCountersRemovedAtLeast { minimum: _ }
         | TriggerCondition::FirstTimeObjectTappedThisTurn
+        // CR 508.1f: the triggering event's recorded origin is fixed and nothing
+        // writes it.
+        | TriggerCondition::TappedByAttackDeclaration
         | TriggerCondition::WasType { .. }
         | TriggerCondition::AttackedThisTurn
         | TriggerCondition::FirstCombatPhaseOfTurn
@@ -8197,7 +8256,7 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
 
 fn rw_static_condition(x: &StaticCondition) -> RwProfile {
     match x {
-        // CR 725.1: see the `rw_trigger_condition` sibling — the read profile is
+        // CR 726.1: see the `rw_trigger_condition` sibling — the read profile is
         // entirely determined by the monarch subject scope.
         StaticCondition::IsMonarch { player } => rw_player_scope(player),
         // CR 508.5: see the `TriggerCondition::IsDefendingPlayer` arm — the
@@ -8728,11 +8787,15 @@ fn rw_controller_ref(x: &ControllerRef) -> RwProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::ability::{
         AbilityKind, AggregateFunction, ChoiceType, CombatHistoryScope, Comparator, CountScope,
         LetterQuery, PropertyAggregate, PtValue, ReciprocalZoneChoiceRole, TargetSelectionMode,
         ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
     };
+    use crate::types::mana::{ManaType, ManaUnit};
+    use crate::types::phase::Phase;
 
     use crate::game::test_fixtures::mana_fixture_roles;
 
@@ -9312,6 +9375,15 @@ mod tests {
             format!("{:?}", ability_rw_profile(&divided))
         );
     }
+    /// CR 603.3b + CR 720.3b: the solved gate of a Case's Solved triggered
+    /// ability must not make two copies' triggers order-dependent.
+    #[test]
+    fn solved_trigger_gate_is_order_inert() {
+        let gate = TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::SourceIsSolved),
+        };
+        assert!(trigger_condition_rw_profile(&gate).source_independent());
+    }
     fn cond(mut a: ResolvedAbility, c: AbilityCondition) -> ResolvedAbility {
         a.condition = Some(c);
         a
@@ -9395,6 +9467,7 @@ mod tests {
     }
     fn token(types: &[&str], count: QuantityExpr) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "t".into(),
             power: PtValue::Fixed(1),
@@ -11321,6 +11394,27 @@ mod tests {
         );
     }
 
+    // CR 707.10e: A board change can invalidate the copy.
+    #[test]
+    fn ivy_copy_reads_live_legality() {
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let ivy = s.add_real_card(P0, "Ivy, Gleeful Spellthief", Zone::Battlefield, db);
+        let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        s.with_mana_pool(P0, vec![ManaUnit::new(ManaType::Green, ivy, false, vec![])]);
+        let mut r = s.build();
+        r.cast(growth).target_object(bears).commit();
+        let trigger = r.state().stack.last().unwrap();
+        assert_eq!(trigger.source_id, ivy);
+        let mut profile = ability_rw_profile(trigger.ability().unwrap());
+        assert!(profile.reads_event_live && profile.reads_member_bound());
+        assert!(profile.writes_external.stack_shape && !profile.writes_external.set_membership);
+        profile.merge(ext_write(StateKind::SetMembership));
+        assert!(profiles_conflict(&profile, &se()));
+    }
+
     /// §L9 (CR 707.10 + CR 115.7): a `CopySpell` targeting `TriggeringSource` /
     /// `ParentTarget` reads the original BY ID, not the mutable stack top — so
     /// independent copies commute (Pyromancer Ascension / Curse of Echoes /
@@ -11465,14 +11559,15 @@ mod tests {
         );
     }
 
-    /// §L13 (CR 506.4c + CR 614.10): removing from combat / skipping a step or turn
-    /// is an idempotent SEQUENCING write (`TurnStructure`) observed by no profiled
-    /// read — not the maximal-conservative fallback (Gustcloak Savior / Lost in the
-    /// Woods / Time Bends). `TurnStructure` only self-conflicts.
+    /// §L13 (CR 506.4 + CR 614.10): removing from combat / skipping a step or turn
+    /// is an idempotent SEQUENCING write (`TurnStructure`) — not the
+    /// maximal-conservative fallback (Gustcloak Savior / Lost in the Woods / Time
+    /// Bends). `TurnStructure` only self-conflicts.
     #[test]
     fn l13_remove_from_combat_and_skips_are_turn_structure() {
         for eff in [
             Effect::RemoveFromCombat {
+                scope: crate::types::ability::EffectScope::Single,
                 target: TargetFilter::Any,
             },
             Effect::SkipNextStep {
@@ -11496,10 +11591,17 @@ mod tests {
                 "{eff:?} is not the conservative fallback"
             );
         }
+        let mass = ability_rw_profile(&ra(Effect::RemoveFromCombat {
+            target: creature(),
+            scope: crate::types::ability::EffectScope::All,
+        }));
+        assert!(mass.writes_external.turn_structure);
+        assert!(mass.reads_board.object_pt && mass.reads_board.object_counters);
         // POS: RemoveFromCombat (TurnStructure write) × a live board ObjectPt read ⇒
         // TurnStructure feeds no ObjectPt read ⇒ clean.
         let pos = cond(
             ra(Effect::RemoveFromCombat {
+                scope: crate::types::ability::EffectScope::Single,
                 target: TargetFilter::Any,
             }),
             AbilityCondition::TargetMatchesFilter {
@@ -11513,8 +11615,8 @@ mod tests {
             !conflicts(&pos, &batch()),
             "TurnStructure write × board ObjectPt read ⇒ clean"
         );
-        // NEG: the dormant self-conflict row — a (hand-built) TurnStructure READ ×
-        // a TurnStructure write DOES feed (fail-closed for any future sequencing read).
+        // NEG: the self-conflict row — a (hand-built) TurnStructure READ × a
+        // TurnStructure write DOES feed.
         let mut self_conflict = RwProfile::empty();
         self_conflict.reads_board.set(StateKind::TurnStructure);
         self_conflict.writes_external.set(StateKind::TurnStructure);
@@ -11525,6 +11627,7 @@ mod tests {
         // NEG: the attacked-player referent READS combat (`state.combat.attackers`), so a
         // RemoveFromCombat write alongside it DOES feed ⇒ conflict.
         let mut referent_vs_removal = ability_rw_profile(&ra(Effect::RemoveFromCombat {
+            scope: crate::types::ability::EffectScope::Single,
             target: TargetFilter::Any,
         }));
         referent_vs_removal.merge(rw_target_filter(
@@ -11792,6 +11895,7 @@ mod tests {
     }
     fn search_own() -> Effect {
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: creature(),
             count: qfix(1),

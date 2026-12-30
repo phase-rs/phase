@@ -61,7 +61,7 @@ pub enum CompanionSlot {
     /// (CR 702.139a + CR 400.11a), when the format has one.
     SideboardOnly,
     /// Commander family: a dedicated slot outside the deck. Commander games
-    /// use no sideboard (CR 903.5e), and the card enters only through the
+    /// use no sideboard (CR 903.5f), and the card enters only through the
     /// companion special action (CR 702.139d).
     CommanderFamily,
     /// Limited: the designation names one card of the player's pool. Whenever
@@ -2219,7 +2219,7 @@ fn built_in_axes_no_looser_than_rules(config: &FormatConfig) -> Result<(), Strin
 
     // sideboard_policy: NoLooserThan over Forbidden < Limited(n) <=
     // Limited(m>=n) < Unlimited. Fallback Forbidden is the bottom, so this
-    // is migratable now. CR 100.4 / CR 100.4a / CR 903.5e.
+    // is migratable now. CR 100.4 / CR 100.4a / CR 903.5f.
     if !config
         .sideboard_policy
         .permits_no_more_than(rules.sideboard_policy)
@@ -2509,7 +2509,7 @@ impl<'de> Deserialize<'de> for SelectedFormat {
 pub const INDIVIDUAL_POISON_LOSS_THRESHOLD: u8 = 10;
 
 impl GameFormat {
-    /// CR 717.2b and CR 123.2b apply to both Limited construction formats.
+    /// CR 718.2b and CR 123.2b apply to both Limited construction formats.
     pub fn uses_limited_construction(self) -> bool {
         matches!(self, Self::Limited | Self::CommanderDraft)
     }
@@ -2703,7 +2703,7 @@ impl GameFormat {
     /// the formats whose own rules positively restrict nothing
     /// ([`CardPool::Unrestricted`]) offer it alongside the AFR trio on a
     /// normal venture (CR 701.49a) and as an alternative to Undercity on an
-    /// initiative venture (CR 726.2); every other format offers only the
+    /// initiative venture (CR 727.2); every other format offers only the
     /// printed pool. Derived from [`Self::card_pool`] — never re-list the
     /// formats here.
     pub fn offers_baldurs_gate_wilderness(self) -> bool {
@@ -2728,11 +2728,11 @@ impl GameFormat {
             | GameFormat::Pauper
             | GameFormat::Freeform => SideboardPolicy::Limited(15),
             GameFormat::Commander
-            // CR 903.5e via the shared commander validator: no sideboard.
+            // CR 903.5f via the shared commander validator: no sideboard.
             | GameFormat::TwoHeadedGiantCommander
-            // CR 904.13a + CR 903.5e: Commander decks, no sideboard.
+            // CR 904.13a + CR 903.5f: Commander decks, no sideboard.
             | GameFormat::ArchenemyCommander
-            // CR 903.5e via the shared commander validator: no sideboard.
+            // CR 903.5f via the shared commander validator: no sideboard.
             | GameFormat::PlanechaseCommander
             | GameFormat::PauperCommander
             | GameFormat::DuelCommander
@@ -5240,7 +5240,7 @@ impl FormatConfig {
     /// citation. Everything else composes the parents' verified rules:
     /// CR 810.1 (two teams of two — exactly four seats), CR 810.4/810.8c
     /// (shared life total and loss), CR 810.8d (15 shared poison),
-    /// CR 903.5a/903.5b (exactly 100, singleton), CR 903.5e (no sideboard),
+    /// CR 903.5a/903.5b (exactly 100, singleton), CR 903.5f (no sideboard),
     /// CR 903.6 (command zone), CR 903.8 (commander tax), and CR 903.10a
     /// (21 commander damage per player — the dealt head loses, and the team
     /// loses with it per CR 810.8a).
@@ -5333,7 +5333,7 @@ impl FormatConfig {
     /// against a heroes team sharing 60 (CR 904.13b), poison individual at
     /// 10 each (CR 904.13c), scheme deck of at least ten singleton schemes
     /// (CR 904.13d), and Commander deck construction throughout — exactly
-    /// 100 singleton (CR 903.5a/903.5b), no sideboard (CR 903.5e), command
+    /// 100 singleton (CR 903.5a/903.5b), no sideboard (CR 903.5f), command
     /// zone (CR 903.6), commander tax (CR 903.8), 21 commander damage per
     /// player (CR 903.10a — a hero reaching 21 loses and the team loses
     /// with them per CR 810.8a-via-904.13b). The archenemy plays first
@@ -7570,7 +7570,7 @@ mod tests {
         assert_eq!(config.max_players, 4);
         // Played consensus (no CR rule): 60 shared life per team.
         assert_eq!(config.starting_life, 60);
-        // CR 903.5a / CR 903.5b / CR 903.5e / CR 903.6 / CR 903.10a.
+        // CR 903.5a / CR 903.5b / CR 903.5f / CR 903.6 / CR 903.10a.
         assert_eq!(config.deck_size, DeckSizeRule::Exactly(100));
         assert!(config.singleton);
         assert_eq!(config.sideboard_policy, SideboardPolicy::Forbidden);
@@ -7712,7 +7712,7 @@ mod tests {
         assert_eq!(config.max_players, 6);
         // CR 904.13b: 60 for the archenemy, shared 60 for the heroes.
         assert_eq!(config.starting_life, 60);
-        // CR 903.5a / CR 903.5b / CR 903.5e / CR 903.6 / CR 903.10a.
+        // CR 903.5a / CR 903.5b / CR 903.5f / CR 903.6 / CR 903.10a.
         assert_eq!(config.deck_size, DeckSizeRule::Exactly(100));
         assert!(config.singleton);
         assert_eq!(config.sideboard_policy, SideboardPolicy::Forbidden);

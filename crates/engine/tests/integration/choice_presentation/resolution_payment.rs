@@ -432,6 +432,52 @@ fn compound_draws_keep_the_price() {
     payment(&r, P0, P0, source, "{1}", Value::Null);
 }
 
+// CR 707.2 + CR 707.10f + CR 708.2: the copy enters as a nameless token.
+#[test]
+fn nameless_spell_copy_keeps_its_arrival_in_the_payment_offer() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let ambusher = card(&mut s, P0, "Culvert Ambusher", Zone::Hand);
+    let double = card(&mut s, P1, "See Double", Zone::Hand);
+    let mentor = card(&mut s, P1, "Mentor of the Meek", Zone::Battlefield);
+    card(&mut s, P1, "Plains", Zone::Battlefield);
+    card(&mut s, P1, "Island", Zone::Library);
+    mana(&mut s, ManaType::Green, 3);
+    s.with_mana_pool(
+        P1,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut r = build(s);
+    r.act(GameAction::PlayFaceDown {
+        object_id: ambusher,
+        card_id: r.state().objects[&ambusher].card_id,
+    })
+    .unwrap();
+    pass(&mut r);
+    r.cast(double).modes(&[0]).target_object(ambusher).commit();
+    pass(&mut r);
+    pass(&mut r);
+    let copy = r.state().stack.back().unwrap().id;
+    assert_ne!(copy, ambusher);
+    resolve_trigger(&mut r, mentor);
+    let token = &r.state().objects[&copy];
+    assert_eq!(token.zone, Zone::Battlefield);
+    assert!(token.is_token && !token.face_down && token.name.is_empty());
+    let view = payment(&r, P1, P1, mentor, "{1}", draw());
+    assert_eq!(
+        view["trigger_events"],
+        json!([{
+            "event": arrival(json!({"type":"Unknown"})),
+            "object_id":copy, "player":P1
+        }])
+    );
+    decide(&mut r, false);
+    assert!(r.state().active_optional_effect_frame().is_none());
+    assert_eq!(r.state().stack.back().unwrap().id, ambusher);
+}
+
 #[test]
 fn entry_and_triggering_caster() {
     for (name, owner) in [
@@ -453,10 +499,13 @@ fn entry_and_triggering_caster() {
                 assert_eq!(r.state().objects[&spell].zone, Zone::Battlefield);
             } else {
                 assert_eq!(r.state().stack.back().unwrap().source_id, spell);
-                assert!(v["trigger_events"][0]["label"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Memnite"));
+                let cast = |player: PlayerId| {
+                    json!({
+                        "event":{"type":"SpellCast","data":{"spell":"Memnite"}},
+                        "object_id":spell,"player":player
+                    })
+                };
+                assert_eq!(v["trigger_events"], json!([cast(P0)]));
                 let mut changed = r.state().clone();
                 let f = changed.active_optional_effect_frame_mut().unwrap();
                 let event = f.trigger_event.clone().unwrap();
@@ -487,21 +536,29 @@ fn entry_and_triggering_caster() {
                 assert_eq!(events.as_array().unwrap().len(), 2);
                 assert_eq!(events[0], v["trigger_events"][0]);
                 assert_eq!(events[1]["player"], json!(P1));
-                assert_ne!(events[0]["label"], events[1]["label"]);
-                changed
-                    .active_optional_effect_frame_mut()
-                    .unwrap()
-                    .trigger_events[1] = GameEvent::CardDrawn {
-                    player_id: P1,
-                    object_id: r.state().library_of(P0)[0],
-                    nth_in_turn: 1,
-                    nth_in_step: 1,
-                };
-                let hidden = wire(&changed, Some(P0));
-                assert_eq!(
-                    hidden["derived"]["choice_presentation"]["trigger_events"],
-                    json!([])
-                );
+                assert_eq!(events[1], cast(P1));
+                // P1's draw disappears. P0's survives filtering but has no display.
+                for (player_id, visible_count) in [(P1, 1), (P0, 2)] {
+                    let f = changed.active_optional_effect_frame_mut().unwrap();
+                    f.trigger_events[1] = GameEvent::CardDrawn {
+                        player_id,
+                        object_id: r.state().library_of(P0)[0],
+                        nth_in_turn: 1,
+                        nth_in_step: 1,
+                    };
+                    let batch = &changed
+                        .active_optional_effect_frame()
+                        .unwrap()
+                        .trigger_events;
+                    let visible =
+                        engine::game::visibility::filter_events_for_viewer(batch, &changed, P0);
+                    assert_eq!(visible.len(), visible_count);
+                    assert_eq!(
+                        wire(&changed, Some(P0))["derived"]["choice_presentation"]
+                            ["trigger_events"],
+                        json!([])
+                    );
+                }
             }
             let top = r.state().library_of(P0)[0];
             assert_eq!(tapped(&r, &lands), 0);
@@ -762,7 +819,7 @@ fn first_main_transformations() {
 #[test]
 fn copied_transform_payment() {
     let (mut r, source, _) = first_main(BRIGID, P0, Some(|_, _| {}));
-    // CR 707.10 + CR 701.27f: both payments are independent, but the
+    // CR 707.10 + CR 701.27g: both payments are independent, but the
     // original cannot transform the permanent again after the copy does.
     let forests: Vec<_> = r
         .state()
@@ -805,7 +862,7 @@ fn copied_transform_payment() {
 
 #[test]
 fn copied_transform_same_face_generation_guard() {
-    // Projection control for CR 701.27f. Change only the generation so a
+    // Projection control for CR 701.27g. Change only the generation so a
     // copied stack stamp cannot pass by matching the face or object ID.
     let (mut r, source, _) = first_main(
         BRIGID,

@@ -534,8 +534,8 @@ pub struct PolicyPenalties {
     #[serde(default = "default_untap_untapped_penalty")]
     pub untap_untapped_penalty: f64,
     /// Penalty for non-lethal removal aimed at a tapped opponent creature during
-    /// the pre-combat main phase — a tapped creature can't block, so there is no
-    /// urgency advantage over waiting. Consumed by `AntiSelfHarmPolicy`.
+    /// the pre-combat main phase — unless a static lets it block while tapped, it
+    /// can't block, so there is no urgency advantage over waiting. Consumed by `AntiSelfHarmPolicy`.
     #[serde(default = "default_tapped_removal_no_urgency_penalty")]
     pub tapped_removal_no_urgency_penalty: f64,
     /// CR 119.4: Per-point cost of a self-inflicted pay-life activation cost,
@@ -609,7 +609,7 @@ pub struct PolicyPenalties {
     /// `SelfCostValuePolicy`.
     #[serde(default = "default_self_cost_counter_replacement_prevented_penalty")]
     pub self_cost_counter_replacement_prevented_penalty: f64,
-    /// CR 732.2a: bonus for declaring a count within a bounded offer's `deliverable_capacity`,
+    /// CR 733.2a: bonus for declaring a count within a bounded offer's `deliverable_capacity`,
     /// committed board progress whose eliminations the cascade predicted.
     /// Game-deciding ⇒ the default lands in the `critical` band (5.0, 15.0]. Consumed by
     /// `LoopShortcutPolicy`; fed through `PolicyVerdict::score`, which auto-bands and clamps to
@@ -985,17 +985,10 @@ fn default_self_cost_counter_replacement_prevented_penalty() -> f64 {
     3.0
 }
 
-/// 8.0 = mid-`critical` band. Sized for the HEURISTIC branch, which adds the tactical score RAW:
-/// it turns the measured 0.5-vs-0.4 coinflip on a GUARANTEED win into ~88% declare at VeryEasy
-/// (T = 4.0) and ~98% at Easy (T = 2.0). That is the branch where nothing else can differentiate
-/// the two candidates.
-///
-/// On the SEARCH branch (Medium and up) the score is multiplied by `tactical_weight`: 0.1 at a
-/// quiesced `LoopShortcut` node, or 0.35 if an opponent's object is on the stack (the offer is
-/// raised at a priority window, which does not imply an empty stack). So this becomes a
-/// +0.8..+2.8 move-ordering / tie-break nudge on top of the beam's own continuation value, which
-/// already sees the CR 104.2a crown. It is deliberately NOT sized to dominate that value, and
-/// deliberately NOT saturated to `CRITICAL_MAX`: a VeryEasy AI is allowed to miss a free win.
+/// 8.0 = mid-`critical` band. A proposer answers its own offer by the best admitted score on
+/// every difficulty (`search.rs`'s `proposer_loop_answer`), so any positive bonus makes a
+/// winning declare outrank the neutral decline there; the magnitude matters only where the
+/// scorer folds the policy into a wider score (beam interior nodes, rollout priors).
 ///
 /// The symmetric losing case is a `Reject` (`-inf`), which is temperature- AND weight-IMMUNE
 /// (`-inf * 0.1 == -inf * 0.35 == -inf`; `exp(-inf / T) == 0` for every T > 0) — no difficulty

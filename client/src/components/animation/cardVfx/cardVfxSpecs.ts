@@ -21,6 +21,8 @@ import {
   type SweepSpec,
 } from "./cardFlightSpecs.ts";
 import type { CounterChange } from "./tallyEffects.ts";
+import type { CardPose } from "./cardAnchors.ts";
+import type { PresentingBounds } from "../../../utils/visibleRect.ts";
 
 /** A permanent broken apart where it lies. */
 export interface CardShatterSpec {
@@ -153,6 +155,37 @@ export interface CoveredSpec {
   objectId: ObjectId;
 }
 
+/** What a started pile card calls back, and what it must keep off. */
+export interface PileCardHooks {
+  /** Its first frame is on the canvas. */
+  onFirstFrame(): void;
+  /** The layer dropped it, before or after that frame. */
+  onLost(): void;
+  /** It has played to its end. */
+  onDone(): void;
+  cancelled(): boolean;
+  /** Viewport boxes it may not paint in, where any lie within its reach. */
+  keepClear?: () => readonly PresentingBounds[];
+}
+
+/** Breaks or dissolves the card at `pose` (viewport px); false when the layer
+ *  can no longer draw it. */
+export type StartPileCard = (pose: CardPose, hooks: PileCardHooks) => boolean;
+
+/** The one card shown leaving a pile. It breaks beside the pile, where no
+ *  permanent lies, so the layer only prepares it and its owner starts it. */
+export interface PileCardSpec {
+  kind: "pileCard";
+  look: "shatter" | "exile" | "sacrifice";
+  /** The pile's card, whose surface the copy repeats. */
+  source: HTMLElement;
+  face: AnimationImageSnapshot | null;
+  pace: number;
+  owningStepMs: number;
+  /** The face is loaded. The owner calls one of the two, once. */
+  ready(start: StartPileCard, discard: () => void): void;
+}
+
 /** Everything the card VFX layer presents, by `kind`. */
 export type CardVfxSpec =
   | CardFlightSpec
@@ -163,7 +196,8 @@ export type CardVfxSpec =
   | CounterRippleSpec
   | LifeChangeSpec
   | CounterChangeSpec
-  | CoveredSpec;
+  | CoveredSpec
+  | PileCardSpec;
 
 
 // CR 701.8a / CR 701.21a: a destroyed or sacrificed permanent moves to its

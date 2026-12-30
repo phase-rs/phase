@@ -112,6 +112,10 @@ pub fn resolve(
     // `compound_zone_change_chain_unifies_tracked_set` regression. Mirrors
     // `change_zone::resolve`, which likewise delegates publishing to the
     // chain processor.
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        top_cards.iter().copied(),
+    );
     for object_id in top_cards {
         // CR 614.6: exile the top card via the zone-change pipeline so a
         // board-wide `Moved` exile redirect is consulted (none target Exile today
@@ -140,7 +144,7 @@ pub fn resolve(
         if face_down {
             request = request.face_down_in_exile();
         }
-        let result = zone_pipeline::move_object(state, request, events);
+        let result = zone_pipeline::move_object_with_prepared_exit_layers(state, request, events);
         if let zone_pipeline::ZoneMoveResult::NeedsChoice(player) = result {
             state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
                 player, state,

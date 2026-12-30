@@ -367,13 +367,13 @@ fn upkeep_spell_draw_setup(
     if state.phase != Phase::Upkeep {
         return None;
     }
-    // CR 722.3c: a prepared copy casts the source's second face.
+    // CR 723.3c: a prepared copy casts the source's second face.
     let object = match action {
         GameAction::CastPreparedCopy { source } => state.objects.get(source)?,
         action => cast_object_for_action(state, action, ai_player)?,
     };
     let back = object.back_face.as_ref();
-    // CR 720.3d: an Omen shuffles into its owner's library as it resolves.
+    // CR 721.3d: an Omen shuffles into its owner's library as it resolves.
     let omen = back.is_some_and(|face| face.card_types.subtypes.iter().any(|s| s == "Omen"));
     object
         .abilities
@@ -754,7 +754,7 @@ fn condition_reads_a_hand(condition: &ParsedCondition) -> bool {
         | ParsedCondition::PlayerCountAtLeast { .. }
         | ParsedCondition::HasCityBlessing
         | ParsedCondition::HasEnduringStory
-        // CR 725.1: reads the monarch designation, not a hand.
+        // CR 726.1: reads the monarch designation, not a hand.
         | ParsedCondition::IsMonarch
         | ParsedCondition::CompletedDungeon { .. }
         | ParsedCondition::HasMaxSpeed
@@ -1033,13 +1033,22 @@ fn phase_opens_with_triggers(state: &GameState, player: PlayerId, phase: Phase) 
         || state
             .delayed_triggers
             .iter()
-            .any(|delayed| match delayed.condition {
-                DelayedTriggerCondition::AtNextPhase { phase: at } => at == phase,
+            .any(|delayed| match &delayed.condition {
+                DelayedTriggerCondition::AtNextPhase { phase: at } => *at == phase,
                 DelayedTriggerCondition::AtNextPhaseForPlayer {
                     phase: at,
                     player: for_player,
                     ..
-                } => at == phase && for_player == player,
+                } => *at == phase && *for_player == player,
+                DelayedTriggerCondition::WhenNextEvent {
+                    trigger,
+                    or_trigger,
+                    ..
+                } => std::iter::once(trigger).chain(or_trigger).any(|watch| {
+                    watch.mode == TriggerMode::Phase
+                        && watch.phase == Some(phase)
+                        && watch.valid_target == Some(TargetFilter::SpecificPlayer { id: player })
+                }),
                 DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
                 | DelayedTriggerCondition::AtBeginningOfGrantedTurn { .. }
                 | DelayedTriggerCondition::WhenLeavesPlay { .. }
@@ -1047,8 +1056,7 @@ fn phase_opens_with_triggers(state: &GameState, player: PlayerId, phase: Phase) 
                 | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
                 | DelayedTriggerCondition::WhenEntersBattlefield { .. }
                 | DelayedTriggerCondition::WhenDiesOrExiled { .. }
-                | DelayedTriggerCondition::WheneverEvent { .. }
-                | DelayedTriggerCondition::WhenNextEvent { .. } => false,
+                | DelayedTriggerCondition::WheneverEvent { .. } => false,
             })
 }
 
@@ -1064,7 +1072,7 @@ fn phase_opens_with_triggers(state: &GameState, player: PlayerId, phase: Phase) 
 /// counted; today they only add mana, which the main phase does not need earlier.
 ///
 /// Sagas are read by subtype alone, a superset of those `turns::add_lore_counters_to_sagas`
-/// counts (CR 714.3c also requires a chapter ability) — coarse in the safe direction.
+/// counts (CR 715.3c also requires a chapter ability) — coarse in the safe direction.
 /// Attractions are read through the engine's own `is_attraction_permanent`.
 fn main_phase_opens_with_events(state: &GameState, player: PlayerId) -> bool {
     state.archenemy == Some(player)

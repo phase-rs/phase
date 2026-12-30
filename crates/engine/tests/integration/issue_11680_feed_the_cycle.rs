@@ -993,7 +993,7 @@ fn assert_in_mana_payment(runner: &GameRunner, context: &str) {
 /// CR 601.2g + CR 601.2h + CR 701.61a: the forage exile is a cost, and mana
 /// abilities are activated before costs are paid. P0 has {B}{B} floating, an
 /// untapped Crypt of Agadeem and three black creature cards (Diregraf Ghouls)
-/// in the graveyard. After choosing forage and submitting the Ghouls, the cast
+/// in the graveyard. After choosing forage, the cast
 /// is in its mana-ability window with the Ghouls still in the graveyard, so
 /// Crypt's counted ability spends the {B}{B} for {B}{B}{B}. The commit then
 /// pays {1}{B}, exiles the Ghouls, publishes one Forage, and leaves {B}.
@@ -1040,29 +1040,7 @@ fn forage_exile_waits_for_crypt_of_agadeem_in_the_mana_window() {
             .expect("the forage branch must be selectable")
             .events,
     );
-    let WaitingFor::PayCost {
-        kind:
-            PayCostKind::ExileFromZone {
-                zone: ExileCostSourceZone::Graveyard,
-            },
-        ..
-    } = runner.state().waiting_for
-    else {
-        panic!(
-            "expected the forage exile prompt, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    events.extend(
-        runner
-            .act(GameAction::SelectCards {
-                cards: ghouls.clone(),
-            })
-            .expect("choosing the three Ghouls must be accepted")
-            .events,
-    );
-
-    assert_in_mana_payment(&runner, "after the exile selection");
+    assert_in_mana_payment(&runner, "before choosing exile cards");
     assert!(
         ghouls
             .iter()
@@ -1105,9 +1083,35 @@ fn forage_exile_waits_for_crypt_of_agadeem_in_the_mana_window() {
     );
     assert!(runner.state().objects[&crypt].tapped);
 
+    events.extend(
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pay {1}{B}")
+            .events,
+    );
+    assert_eq!(forage_event_count(&events), 0);
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::ExileFromZone {
+                zone: ExileCostSourceZone::Graveyard,
+            },
+        count: 3,
+        min_count: 3,
+        ref choices,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected the forage exile prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(choices, &ghouls);
     let commit = runner
-        .act(GameAction::PassPriority)
-        .expect("the payment commit pays {1}{B} and exiles the Ghouls");
+        .act(GameAction::SelectCards {
+            cards: ghouls.clone(),
+        })
+        .expect("exile the Ghouls");
     events.extend(commit.events.iter().cloned());
 
     assert_cast_committed(&runner, spell);
@@ -1155,23 +1159,7 @@ fn battlefield_exile_cost_waits_for_its_own_mana_ability() {
 
     manual_cast(&mut runner, spell);
     choose_target(&mut runner, bears);
-    let WaitingFor::PayCost {
-        kind: PayCostKind::ExilePermanent { .. },
-        ref choices,
-        ..
-    } = runner.state().waiting_for
-    else {
-        panic!(
-            "expected the exile-a-creature prompt, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert!(choices.contains(&elves), "the Elves can pay the exile cost");
-    runner
-        .act(GameAction::SelectCards { cards: vec![elves] })
-        .expect("choosing the Elves must be accepted");
-
-    assert_in_mana_payment(&runner, "after the exile selection");
+    assert_in_mana_payment(&runner, "before choosing exile cards");
     assert_eq!(
         runner.state().objects[&elves].zone,
         Zone::Battlefield,
@@ -1183,10 +1171,25 @@ fn battlefield_exile_cost_waits_for_its_own_mana_ability() {
             ability_index: 0,
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("the chosen Elves can still tap for mana");
+        .expect("the Elves can still tap for mana");
     runner
         .act(GameAction::PassPriority)
         .expect("the commit pays {1}{B}{B} and exiles the Elves");
+    let WaitingFor::PayCost {
+        kind: PayCostKind::ExilePermanent { .. },
+        ref choices,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected the exile-a-creature prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(choices, &[elves]);
+    runner
+        .act(GameAction::SelectCards { cards: vec![elves] })
+        .expect("choosing the Elves must be accepted");
 
     assert_cast_committed(&runner, spell);
     assert_eq!(
@@ -1200,13 +1203,10 @@ fn battlefield_exile_cost_waits_for_its_own_mana_ability() {
 /// Verbatim Oracle text (Scryfall, `{2}{R}` 1/4 Creature — Dwarf Sorcerer).
 const RUBBLE_ROUSER: &str = "When this creature enters, you may discard a card. If you do, draw a card.\n{T}, Exile a card from your graveyard: Add {R}. When you do, this creature deals 1 damage to each opponent.";
 
-/// CR 118.3 + CR 601.2g-h: cards chosen for the forage exile are held for it
-/// until the commit. They are still in the graveyard during the mana-ability
-/// window, but Rubble Rouser's mana ability can't exile them for its own cost:
-/// its prompt offers only the fourth card. The commit then exiles the held
-/// three for the forage, publishes one Forage, and the cast completes.
+/// CR 118.3 + CR 601.2g: Rubble Rouser can use any of four cards before
+/// the caster chooses three for forage. Its card cannot pay both costs.
 #[test]
-fn held_forage_cards_cannot_pay_a_mana_abilitys_exile_cost() {
+fn forage_cannot_reuse_the_card_exiled_for_mana() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
@@ -1247,15 +1247,7 @@ fn held_forage_cards_cannot_pay_a_mana_abilitys_exile_cost() {
                 .events,
         );
     }
-    events.extend(
-        runner
-            .act(GameAction::SelectCards {
-                cards: fodder.clone(),
-            })
-            .expect("choosing three cards must be accepted")
-            .events,
-    );
-    assert_in_mana_payment(&runner, "after the exile selection");
+    assert_in_mana_payment(&runner, "before choosing exile cards");
 
     events.extend(
         runner
@@ -1273,13 +1265,10 @@ fn held_forage_cards_cannot_pay_a_mana_abilitys_exile_cost() {
         guard += 1;
         assert!(guard < 8, "stuck at {:?}", runner.state().waiting_for);
         let action = match runner.state().waiting_for.clone() {
-            WaitingFor::PayCost { choices, .. } => {
-                assert!(
-                    fodder.iter().all(|id| !choices.contains(id)),
-                    "CR 118.3: cards held for the forage can't pay Rubble Rouser's cost: \
-                     {choices:?}"
-                );
-                assert_eq!(choices, vec![spare]);
+            WaitingFor::PayCost {
+                choices, count: 1, ..
+            } => {
+                assert_eq!(choices, graveyard);
                 offered_spare = true;
                 GameAction::SelectCards { cards: vec![spare] }
             }
@@ -1301,13 +1290,31 @@ fn held_forage_cards_cannot_pay_a_mana_abilitys_exile_cost() {
         fodder
             .iter()
             .all(|id| runner.state().objects[id].zone == Zone::Graveyard),
-        "CR 601.2g: the held cards stay in the graveyard until the commit"
+        "CR 601.2g: the remaining cards stay in the graveyard until the commit"
     );
     assert_eq!(forage_event_count(&events), 0);
 
+    events.extend(
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pay {1}{B}")
+            .events,
+    );
+    assert_eq!(forage_event_count(&events), 0);
+    let WaitingFor::PayCost { ref choices, .. } = runner.state().waiting_for else {
+        panic!("expected forage")
+    };
+    assert_eq!(choices, &fodder);
+    assert!(runner
+        .act(GameAction::SelectCards {
+            cards: vec![spare, fodder[0], fodder[1]]
+        })
+        .is_err());
     let commit = runner
-        .act(GameAction::PassPriority)
-        .expect("the commit pays {1}{B} and exiles the held cards");
+        .act(GameAction::SelectCards {
+            cards: fodder.clone(),
+        })
+        .expect("exile the three remaining cards");
     assert_cast_committed(&runner, spell);
     assert!(fodder
         .iter()
@@ -1483,8 +1490,7 @@ fn force_of_will_board(
     }
 }
 
-/// Begins a manual Force of Will pitch cast targeting `bolt` and selecting
-/// `counterspell` from hand, returning the resulting `WaitingFor`.
+/// Announce the pitch alternative and stop at mana, or pay immediately at zero.
 fn start_manual_force_pitch(
     runner: &mut GameRunner,
     force: ObjectId,
@@ -1501,17 +1507,19 @@ fn start_manual_force_pitch(
         })
         .expect("announcing manual Force of Will must succeed");
 
-    // Step through target selection, alternative-cost choice, and pitch-card
-    // selection without skipping the final waiting state.
-    let mut selection_events = None;
+    // A taxed spell stops at mana. A free spell goes straight to the pitch.
+    let mut events = Vec::new();
     for _ in 0..8 {
         match runner.state().waiting_for.clone() {
             WaitingFor::TargetSelection { .. } => {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(bolt)),
-                    })
-                    .expect("Force of Will must target Lightning Bolt");
+                events.extend(
+                    runner
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(bolt)),
+                        })
+                        .expect("Force of Will must target Lightning Bolt")
+                        .events,
+                );
             }
             WaitingFor::OptionalCostChoice {
                 cost: AdditionalCost::Choice(branches),
@@ -1521,10 +1529,14 @@ fn start_manual_force_pitch(
                     .iter()
                     .position(|branch| !matches!(branch, AbilityCost::Mana { .. }))
                     .expect("Force of Will must offer its pitch alternative cost");
-                runner
-                    .act(GameAction::DecideOptionalCost { index: alt_idx })
-                    .expect("choosing Force of Will's pitch alternative cost must succeed");
+                events.extend(
+                    runner
+                        .act(GameAction::DecideOptionalCost { index: alt_idx })
+                        .expect("choosing Force of Will's pitch alternative cost must succeed")
+                        .events,
+                );
             }
+            WaitingFor::ManaPayment { .. } => return (runner.state().waiting_for.clone(), events),
             WaitingFor::PayCost {
                 kind:
                     PayCostKind::ExileFromZone {
@@ -1533,11 +1545,8 @@ fn start_manual_force_pitch(
                 choices,
                 ..
             } => {
-                assert!(
-                    choices.contains(&counterspell),
-                    "Counterspell must be offered as blue pitch card: {choices:?}"
-                );
-                selection_events = Some(
+                assert_eq!(choices, [counterspell]);
+                events.extend(
                     runner
                         .act(GameAction::SelectCards {
                             cards: vec![counterspell],
@@ -1545,18 +1554,16 @@ fn start_manual_force_pitch(
                         .expect("selecting Counterspell from hand must succeed")
                         .events,
                 );
-                break;
+                return (runner.state().waiting_for.clone(), events);
             }
             other => panic!("unexpected prompt during manual Force of Will pitch: {other:?}"),
         }
     }
-    let events =
-        selection_events.expect("manual Force of Will pitch must prompt for a blue card in hand");
-    (runner.state().waiting_for.clone(), events)
+    panic!("manual Force of Will did not reach payment")
 }
 
 /// CR 400.2 + CR 601.2g + CR 601.2h: While a pitched hand card waits for a
-/// deferred exile commit (Force of Will under Trinisphere), the card is still
+/// queued exile payment (Force of Will under Trinisphere), the card is still
 /// in hand (a hidden zone). Neither its ID nor its identity may appear in an
 /// opponent's (or spectator's) serialized projection, including if the caster
 /// cancels; completing the cast exiles it publicly.
@@ -1705,6 +1712,23 @@ fn pitched_hand_card_stays_hidden_from_opponent_until_commit_and_on_cancel() {
         runner
             .act(GameAction::PassPriority)
             .expect("committing Force of Will with {3} paid must succeed");
+        let WaitingFor::PayCost {
+            ref choices,
+            kind:
+                PayCostKind::ExileFromZone {
+                    zone: ExileCostSourceZone::Hand,
+                },
+            ..
+        } = runner.state().waiting_for
+        else {
+            panic!("expected pitch choice")
+        };
+        assert_eq!(choices, &[counterspell]);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![counterspell],
+            })
+            .unwrap();
 
         assert_cast_committed(&runner, force);
         assert_eq!(runner.state().objects[&counterspell].zone, Zone::Exile);
@@ -1722,7 +1746,7 @@ fn pitched_hand_card_stays_hidden_from_opponent_until_commit_and_on_cancel() {
 /// CR 118.9d + CR 601.2h + CR 701.61a: Escaping Feed the Cycle via Underworld
 /// Breach with six Swamps in the graveyard, no Food, and {1}{B} floating owes
 /// both forage (exile 3) and escape (exile 3). The second exile prompt must
-/// offer only the three unreserved Swamps, reject any already-held Swamp, exile
+/// offer only the three unreserved Swamps, reject any already-exiled Swamp, exile
 /// six distinct cards at commit, emit one Forage event, and commit the spell.
 #[test]
 fn escape_feed_the_cycle_reserves_first_three_cards_and_exiles_six_distinct() {
@@ -1781,6 +1805,9 @@ fn escape_feed_the_cycle_reserves_first_three_cards_and_exiles_six_distinct() {
                 .events,
         );
     }
+    assert!(swamps
+        .iter()
+        .all(|id| runner.state().objects[id].zone == Zone::Graveyard));
 
     // First exile prompt (forage): all 6 Swamps are eligible.
     let WaitingFor::PayCost {
@@ -1837,7 +1864,7 @@ fn escape_feed_the_cycle_reserves_first_three_cards_and_exiles_six_distinct() {
     );
     assert!(
         first_three.iter().all(|id| !second_choices.contains(id)),
-        "CR 118.3: already-held cards must not be re-offered: {second_choices:?}"
+        "CR 118.3: already-exiled cards must not be re-offered: {second_choices:?}"
     );
     assert!(
         last_three.iter().all(|id| second_choices.contains(id)),
@@ -1846,11 +1873,11 @@ fn escape_feed_the_cycle_reserves_first_three_cards_and_exiles_six_distinct() {
     assert!(
         first_three
             .iter()
-            .all(|id| runner.state().objects[id].zone == Zone::Graveyard),
-        "CR 601.2g: the first three Swamps remain held in the graveyard until commit"
+            .all(|id| runner.state().objects[id].zone == Zone::Exile),
+        "CR 601.2h: the first three Swamps have paid the first cost"
     );
 
-    // Attempting to submit the already-held Swamps must be rejected.
+    // Attempting to submit the already-exiled Swamps must be rejected.
     assert!(
         runner
             .act(GameAction::SelectCards {
@@ -2009,34 +2036,13 @@ fn escape_gather_courage_preserves_convoke_and_leaves_forest_untapped() {
         choose_target(&mut runner, bears);
     }
 
-    let WaitingFor::PayCost {
-        kind:
-            PayCostKind::ExileFromZone {
-                zone: ExileCostSourceZone::Graveyard,
-            },
-        count: 3,
-        min_count: 3,
-        ..
-    } = runner.state().waiting_for
-    else {
-        panic!(
-            "expected escape 3-card exile prompt, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    runner
-        .act(GameAction::SelectCards {
-            cards: fodder.clone(),
-        })
-        .expect("selecting three escape cards must advance to convoke payment");
-
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::ManaPayment {
             player: P0,
             convoke_mode: Some(ConvokeMode::Convoke),
         },
-        "CR 702.51a: deferred-exile escape cast must preserve ConvokeMode::Convoke"
+        "CR 702.51a: queued escape cast must preserve ConvokeMode::Convoke"
     );
     let convoke_action = GameAction::TapForConvoke {
         object_id: bears,
@@ -2052,6 +2058,28 @@ fn escape_gather_courage_preserves_convoke_and_leaves_forest_untapped() {
     runner
         .act(GameAction::PassPriority)
         .expect("committing convoked escaped Gather Courage must succeed");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::ExileFromZone {
+                zone: ExileCostSourceZone::Graveyard,
+            },
+        count: 3,
+        min_count: 3,
+        ref choices,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected escape 3-card exile prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(choices, &fodder);
+    runner
+        .act(GameAction::SelectCards {
+            cards: fodder.clone(),
+        })
+        .expect("selecting three escape cards finishes the convoked spell");
 
     assert_cast_committed(&runner, spell);
     assert!(
@@ -2154,8 +2182,8 @@ const PHYREXIAN_ALTAR: &str = "Sacrifice a creature: Add one mana of any color."
 /// Verbatim Oracle text (Scryfall, `{7}{U}{U}{U}` Enchantment).
 const OMNISCIENCE: &str = "You may cast spells from your hand without paying their mana costs.";
 
-/// CR 118.10 + CR 601.2g + CR 601.2h: A creature held for Necrotic Fumes's
-/// deferred exile cost cannot be sacrificed to its own mana ability (Wild
+/// CR 118.10 + CR 601.2g + CR 601.2h: The only creature available for
+/// Necrotic Fumes’s exile cost cannot be sacrificed to its own mana ability (Wild
 /// Cantor) during the mana-ability window. Rejecting the sacrifice leaves Wild
 /// Cantor on the battlefield so Necrotic Fumes commits by exiling it.
 #[test]
@@ -2178,25 +2206,7 @@ fn held_creature_cannot_be_sacrificed_for_mana_ability_during_necrotic_fumes() {
 
     manual_cast(&mut runner, spell);
     choose_target(&mut runner, bears);
-    let WaitingFor::PayCost {
-        kind: PayCostKind::ExilePermanent { .. },
-        ref choices,
-        ..
-    } = runner.state().waiting_for
-    else {
-        panic!(
-            "expected exile-a-creature prompt, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert!(choices.contains(&cantor));
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![cantor],
-        })
-        .expect("choosing Wild Cantor for Necrotic Fumes must succeed");
-
-    assert_in_mana_payment(&runner, "after choosing Wild Cantor");
+    assert_in_mana_payment(&runner, "before choosing Wild Cantor");
     assert_eq!(
         runner.state().objects[&cantor].zone,
         Zone::Battlefield,
@@ -2225,6 +2235,24 @@ fn held_creature_cannot_be_sacrificed_for_mana_ability_during_necrotic_fumes() {
     runner
         .act(GameAction::PassPriority)
         .expect("committing Necrotic Fumes with the reserved Wild Cantor must succeed");
+    let WaitingFor::PayCost {
+        kind: PayCostKind::ExilePermanent { .. },
+        ref choices,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected exile-a-creature prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(choices, &[cantor]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![cantor],
+        })
+        .expect("choosing Wild Cantor for Necrotic Fumes must succeed");
+
     assert_cast_committed(&runner, spell);
     assert_eq!(
         runner.state().objects[&cantor].zone,
@@ -2234,12 +2262,11 @@ fn held_creature_cannot_be_sacrificed_for_mana_ability_during_necrotic_fumes() {
     assert_eq!(runner.state().players[0].mana_pool.total(), 0);
 }
 
-/// CR 118.10 + CR 601.2g + CR 601.2h: Sibling non-self sacrifice prompt
-/// (Phyrexian Altar) during Necrotic Fumes's mana window must exclude the
-/// creature held for deferred exile and reject direct submission of it, while
-/// still allowing an unreserved creature to be sacrificed for mana.
+/// CR 118.10 + CR 601.2g: Phyrexian Altar may sacrifice either Bear.
+/// The later exile prompt must exclude the sacrificed one and reject it
+/// even if submitted directly.
 #[test]
-fn held_creature_excluded_from_non_self_sacrifice_mana_ability_prompt() {
+fn battlefield_exile_excludes_the_creature_sacrificed_for_mana() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
@@ -2260,10 +2287,7 @@ fn held_creature_excluded_from_non_self_sacrifice_mana_ability_prompt() {
 
     manual_cast(&mut runner, spell);
     choose_target(&mut runner, bears);
-    runner
-        .act(GameAction::SelectCards { cards: vec![held] })
-        .expect("choosing Held Bear for Necrotic Fumes must succeed");
-    assert_in_mana_payment(&runner, "after choosing Held Bear");
+    assert_in_mana_payment(&runner, "before choosing a Bear");
 
     runner
         .act(GameAction::ActivateAbility {
@@ -2278,17 +2302,7 @@ fn held_creature_excluded_from_non_self_sacrifice_mana_ability_prompt() {
             runner.state().waiting_for
         );
     };
-    assert!(
-        !choices.contains(&held),
-        "CR 118.10: Phyrexian Altar must not offer the creature held for exile: {choices:?}"
-    );
-    assert_eq!(choices, &vec![spare]);
-    assert!(
-        runner
-            .act(GameAction::SelectCards { cards: vec![held] })
-            .is_err(),
-        "CR 118.10: directly submitting the held creature to Phyrexian Altar must be rejected"
-    );
+    assert_eq!(choices, &[held, spare]);
     runner
         .act(GameAction::SelectCards { cards: vec![spare] })
         .expect("sacrificing Spare Bear to Phyrexian Altar must succeed");
@@ -2308,6 +2322,16 @@ fn held_creature_excluded_from_non_self_sacrifice_mana_ability_prompt() {
     runner
         .act(GameAction::PassPriority)
         .expect("committing Necrotic Fumes with mana from Phyrexian Altar must succeed");
+    let WaitingFor::PayCost { ref choices, .. } = runner.state().waiting_for else {
+        panic!("expected exile")
+    };
+    assert_eq!(choices, &vec![held]);
+    assert!(runner
+        .act(GameAction::SelectCards { cards: vec![spare] })
+        .is_err());
+    runner
+        .act(GameAction::SelectCards { cards: vec![held] })
+        .expect("choosing Held Bear for Necrotic Fumes must succeed");
     assert_cast_committed(&runner, spell);
     assert_eq!(runner.state().objects[&held].zone, Zone::Exile);
     assert_eq!(runner.state().players[0].mana_pool.total(), 0);
@@ -2697,15 +2721,11 @@ fn manual_zero_mana_food_forage_commits_without_mana_payment_window() {
     }
 }
 
-/// CR 118.10 + CR 601.2g + CR 601.2h: A Wild Cantor held for Necrotic Fumes's
-/// deferred exile must also be excluded from auto-tap planning (`Auto` mode)
-/// and from bulk-mana sibling batching (`batch_eligible_siblings`) when a
-/// second Wild Cantor is activated during `ManaPayment`.
+/// CR 118.10 + CR 601.2g: auto-tap and a manual bulk mana choice must
+/// leave a Wild Cantor for the queued battlefield exile.
 #[test]
 fn held_cantor_excluded_from_auto_tap_and_bulk_mana_siblings() {
-    // (1) Auto-tap with two Swamps and two Wild Cantors: holding the lower-ID
-    // Wild Cantor #1 for Necrotic Fumes's exile must auto-sacrifice Wild Cantor
-    // #2 for the generic {1} and commit by exiling Wild Cantor #1.
+    // (1) Auto-tap must leave one of two Cantors for exile.
     {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -2717,10 +2737,12 @@ fn held_cantor_excluded_from_auto_tap_and_bulk_mana_siblings() {
                 shards: vec![ManaCostShard::Black, ManaCostShard::Black],
             })
             .id();
-        let cantor1 = scenario
+        // Auto-tap breaks a tie in battlefield order. Put the mana
+        // source first now that no exile selection precedes auto-tap.
+        let cantor2 = scenario
             .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR)
             .id();
-        let cantor2 = scenario
+        let cantor1 = scenario
             .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR)
             .id();
         let _swamp1 = scenario.add_basic_land(P0, ManaColor::Black);
@@ -2748,9 +2770,7 @@ fn held_cantor_excluded_from_auto_tap_and_bulk_mana_siblings() {
         );
     }
 
-    // (2) Manual mode bulk-mana sibling batching: holding Wild Cantor #1 for
-    // Necrotic Fumes and activating Wild Cantor #2 during `ManaPayment` must
-    // exclude Wild Cantor #1 from `ChooseManaColor`'s `batch_siblings`.
+    // (2) Once Cantor #2 pays for mana, #1 must be left for exile.
     {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -2773,11 +2793,6 @@ fn held_cantor_excluded_from_auto_tap_and_bulk_mana_siblings() {
 
         manual_cast(&mut runner, spell);
         choose_target(&mut runner, bears);
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![cantor1],
-            })
-            .expect("choosing Wild Cantor #1 must enter ManaPayment");
         assert_in_mana_payment(&runner, "before activating Wild Cantor #2");
 
         runner
@@ -2816,6 +2831,11 @@ fn held_cantor_excluded_from_auto_tap_and_bulk_mana_siblings() {
         runner
             .act(GameAction::PassPriority)
             .expect("committing Necrotic Fumes must exile Wild Cantor #1");
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![cantor1],
+            })
+            .expect("choose Wild Cantor #1 after paying mana");
         assert_cast_committed(&runner, spell);
         assert_eq!(runner.state().objects[&cantor1].zone, Zone::Exile);
     }
@@ -3019,7 +3039,7 @@ fn drive_sonic_seizure(
 /// — the chosen land for retrace, paid in CR 601.2h's first group, then one
 /// card at random, paid in its second group. With only a Swamp in hand, the one card can't pay both: the cast is
 /// not offered, and announcing it anyway discards nothing and never reaches
-/// the stack (CR 733.1). With a Swamp and a second card, the land pays retrace
+/// the stack (CR 734.1). With a Swamp and a second card, the land pays retrace
 /// and the random discard takes the other card: each is discarded exactly
 /// once, and the cast commits.
 #[test]
@@ -4282,11 +4302,10 @@ fn escaped_corpse_explosion_deals_the_printed_exile_power() {
     }
 }
 
-/// CR 400.2 + CR 402.3: after Gitaxian Probe showed P1 P0's hand, P0 pitches
-/// the known Counterspell to Force of Will under Trinisphere. Until the commit,
-/// neither P1 nor a spectator gains any new reference to Counterspell, in the
-/// projection or in the selection's events, while P0 keeps its selection;
-/// cancelling leaves P1 with what it knew before.
+/// CR 400.2 + CR 402.3: after Gitaxian Probe shows P1 both blue cards,
+/// only P0 sees their identities in the pitch prompt. Neither the mana
+/// window nor the pitch prompt adds a reference for P1 or a spectator,
+/// and cancellation preserves P1's prior knowledge.
 #[test]
 fn known_pitched_card_selection_stays_private_until_commit() {
     let mut scenario = GameScenario::new();
@@ -4297,9 +4316,7 @@ fn known_pitched_card_selection_stays_private_until_commit() {
     let force = real_card(&mut scenario, P0, "Force of Will", Zone::Hand);
     let counterspell = real_card(&mut scenario, P0, "Counterspell", Zone::Hand);
     let brainstorm = real_card(&mut scenario, P0, "Brainstorm", Zone::Hand);
-    for _ in 0..3 {
-        real_card(&mut scenario, P0, "Island", Zone::Battlefield);
-    }
+    let islands = [(); 3].map(|_| real_card(&mut scenario, P0, "Island", Zone::Battlefield));
     real_card(&mut scenario, P1, "Island", Zone::Library);
     scenario.with_mana_pool(P1, mana(&[(ManaType::Blue, 4), (ManaType::Red, 3)]));
     let mut runner = scenario.build();
@@ -4362,13 +4379,35 @@ fn known_pitched_card_selection_stays_private_until_commit() {
         find_json_paths_with_object_id(&value, card, "$", &mut paths);
         paths.into_iter().collect::<std::collections::BTreeSet<_>>()
     };
-    let opponent_baseline = filter_state_for_viewer(runner.state(), P1);
-    let baseline = paths_of(&opponent_baseline, counterspell);
-    let brainstorm_baseline = paths_of(&opponent_baseline, brainstorm);
-    let spectator_baseline = paths_of(
-        &filter_state_for_unseated_viewer(runner.state()),
-        counterspell,
-    );
+    let cards = [counterspell, brainstorm];
+    let baselines = [
+        filter_state_for_viewer(runner.state(), P1),
+        filter_state_for_unseated_viewer(runner.state()),
+    ]
+    .map(|view| cards.map(|id| paths_of(&view, id)));
+    let assert_private = |runner: &GameRunner, events: &[GameEvent]| {
+        let views = [
+            filter_state_for_viewer(runner.state(), P1),
+            filter_state_for_unseated_viewer(runner.state()),
+        ];
+        for (label, viewer, view, before) in [
+            ("opponent", P1, &views[0], &baselines[0]),
+            ("spectator", PlayerId(u8::MAX), &views[1], &baselines[1]),
+        ] {
+            let public_events =
+                serde_json::to_value(filter_events_for_viewer(events, runner.state(), viewer))
+                    .expect("serialize filtered events");
+            for (id, baseline) in cards.into_iter().zip(before) {
+                let added: Vec<_> = paths_of(view, id).difference(baseline).cloned().collect();
+                assert!(added.is_empty(), "{label}: {id:?} leaked at {added:?}");
+                assert!(
+                    !json_contains_object_id(&public_events, id),
+                    "{label}: events name {id:?}: {public_events}"
+                );
+            }
+        }
+        assert_eq!(names_both(runner), known, "P1 still knows both cards");
+    };
 
     let (waiting, selection_events) =
         start_manual_force_pitch(&mut runner, force, bolt, counterspell);
@@ -4376,65 +4415,69 @@ fn known_pitched_card_selection_stays_private_until_commit() {
         matches!(waiting, WaitingFor::ManaPayment { player: P0, .. }),
         "Trinisphere's {{3}} must open the mana window, got {waiting:?}"
     );
-    let own: Vec<ObjectId> = filter_state_for_viewer(runner.state(), P0)
+    let own = runner
+        .state()
         .pending_cast
         .as_deref()
-        .map(|pending| {
-            pending
-                .deferred_exiled_objects
-                .iter()
-                .flat_map(|exile| exile.object_ids.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    assert_eq!(own, vec![counterspell], "P0 keeps its selection");
-    assert_eq!(names_both(&runner), known, "P1 still knows both cards");
-    for (label, projected, before) in [
+        .expect("pending pitch");
+    assert!(own.unpaid_spell_costs.iter().any(|leg| matches!(
+        leg.cost,
+        AbilityCost::Exile {
+            zone: Some(Zone::Hand),
+            count: 1,
+            ..
+        }
+    )));
+    assert!(own.ability.cost_paid_object.is_none() && own.ability.cost_paid_objects.is_empty());
+    assert_private(&runner, &selection_events);
+
+    for source_id in islands {
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("tap Island for Trinisphere");
+    }
+    let payment = runner
+        .act(GameAction::PassPriority)
+        .expect("pay Trinisphere's three mana");
+    for (label, view, expected) in [
+        ("caster", filter_state_for_viewer(runner.state(), P0), cards),
         (
             "opponent",
             filter_state_for_viewer(runner.state(), P1),
-            &baseline,
+            [ObjectId(0); 2],
         ),
         (
             "spectator",
             filter_state_for_unseated_viewer(runner.state()),
-            &spectator_baseline,
+            [ObjectId(0); 2],
         ),
     ] {
-        let added: Vec<_> = paths_of(&projected, counterspell)
-            .difference(before)
-            .cloned()
-            .collect();
-        assert!(added.is_empty(), "{label}: selection leaked at {added:?}");
+        let WaitingFor::PayCost {
+            player: P0,
+            kind:
+                PayCostKind::ExileFromZone {
+                    zone: ExileCostSourceZone::Hand,
+                },
+            choices,
+            count: 1,
+            min_count: 1,
+            ..
+        } = view.waiting_for
+        else {
+            panic!("{label}: expected a one-card pitch prompt")
+        };
+        assert_eq!(choices, expected, "{label}: pitch candidates");
     }
-    let selection_for_p1 = serde_json::to_value(filter_events_for_viewer(
-        &selection_events,
-        runner.state(),
-        P1,
-    ))
-    .expect("serialize events");
-    assert!(
-        !json_contains_object_id(&selection_for_p1, counterspell),
-        "the selection's events name Counterspell to P1: {selection_for_p1}"
-    );
+    assert_private(&runner, &payment.events);
 
     let cancel = runner
         .act(GameAction::CancelCast)
         .expect("cancelling Force of Will must succeed");
-    let cancel_for_p1 =
-        serde_json::to_value(filter_events_for_viewer(&cancel.events, runner.state(), P1))
-            .expect("serialize events");
-    assert!(
-        !json_contains_object_id(&cancel_for_p1, counterspell),
-        "the cancel's events name Counterspell to P1: {cancel_for_p1}"
-    );
-    let after = filter_state_for_viewer(runner.state(), P1);
-    assert!(
-        paths_of(&after, counterspell).is_subset(&baseline)
-            && paths_of(&after, brainstorm).is_subset(&brainstorm_baseline),
-        "after the cancel P1 knows only what it knew before"
-    );
-    assert_eq!(names_both(&runner), known, "P1 still knows both cards");
+    assert_private(&runner, &cancel.events);
 }
 
 /// Casts `spell`, choosing Conspiracy Unraveler's collect evidence 10
@@ -4850,4 +4893,340 @@ fn noctis_reliquary_life_counts_the_defiler_once() {
     );
     assert_eq!(runner.state().players[0].life, 4);
     assert_eq!(runner.state().objects[&reliquary].zone, Zone::Graveyard);
+}
+
+// CR 601.2b + CR 601.2g + CR 601.2h: announce both disjunctions before
+// activating mana abilities. No branch has been paid at the mana prompt.
+fn announce_manual_branch(branch: usize, mode: Option<usize>) -> Board {
+    let mut board = board(3, true, 3);
+    let runner = &mut board.runner;
+    manual_cast(runner, board.spell);
+    choose_target(runner, board.victims[0]);
+    for index in std::iter::once(branch).chain(mode) {
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::OptionalCostChoice {cost: AdditionalCost::Choice(options), ..} if options.len() == 2)
+        );
+        let answer = runner
+            .act(GameAction::DecideOptionalCost { index })
+            .unwrap();
+        assert_eq!(forage_event_count(&answer.events), 0);
+    }
+    board
+}
+
+#[test]
+fn announce_forage_exile_before_mana_then_choose_cards() {
+    let Board {
+        mut runner,
+        spell,
+        fodder,
+        ..
+    } = announce_manual_branch(0, Some(0));
+    assert_in_mana_payment(&runner, "after announcing exile");
+    assert!(fodder
+        .iter()
+        .all(|id| runner.state().objects[id].zone == Zone::Graveyard));
+    let mana = runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(forage_event_count(&mana.events), 0);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayCost {
+            kind: PayCostKind::ExileFromZone { .. },
+            count: 3,
+            min_count: 3,
+            ..
+        }
+    ));
+    let paid = runner
+        .act(GameAction::SelectCards {
+            cards: fodder.clone(),
+        })
+        .unwrap();
+    assert_eq!(forage_event_count(&paid.events), 1);
+    assert!(fodder
+        .iter()
+        .all(|id| runner.state().objects[id].zone == Zone::Exile));
+    assert_cast_committed(&runner, spell);
+    assert_eq!(
+        runner.state().objects[&spell].additional_cost_payment_count,
+        1
+    );
+}
+
+#[test]
+fn announce_forage_food_before_mana_then_sacrifice() {
+    let Board {
+        mut runner,
+        spell,
+        food,
+        ..
+    } = announce_manual_branch(0, Some(1));
+    let food = food.unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            ..
+        }
+    ));
+    let selection = runner
+        .act(GameAction::SelectCards { cards: vec![food] })
+        .unwrap();
+    assert_eq!(forage_event_count(&selection.events), 0);
+    assert_in_mana_payment(&runner, "after declaring the Food sacrifice");
+    assert_eq!(runner.state().objects[&food].zone, Zone::Battlefield);
+    let paid = runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(forage_event_count(&paid.events), 1);
+    assert_eq!(runner.state().objects[&food].zone, Zone::Graveyard);
+    assert_cast_committed(&runner, spell);
+    assert_eq!(
+        runner.state().objects[&spell].additional_cost_payment_count,
+        1
+    );
+}
+
+#[test]
+fn announce_extra_black_before_mana_without_forage() {
+    let Board {
+        mut runner,
+        spell,
+        food,
+        fodder,
+        ..
+    } = announce_manual_branch(1, None);
+    assert_in_mana_payment(&runner, "after announcing the extra black mana");
+    assert_eq!(runner.state().players[0].mana_pool.total(), 3);
+    let paid = runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(forage_event_count(&paid.events), 0);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    assert_eq!(
+        runner.state().objects[&food.unwrap()].zone,
+        Zone::Battlefield
+    );
+    assert!(fodder
+        .iter()
+        .all(|id| runner.state().objects[id].zone == Zone::Graveyard));
+    assert_cast_committed(&runner, spell);
+    assert_eq!(
+        runner.state().objects[&spell].additional_cost_payment_count,
+        1
+    );
+}
+
+// CR 601.2h + CR 702.81a + CR 702.153a: after Molt Tender consumes the
+// original creature, Corpse Lunge needs a discarded Dryad Arbor or a
+// casualty sacrifice.
+fn lunge_payments(lands: &[&str], casualty: Option<&str>) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let target = s.add_creature(P1, "Colossal Dreadmaw", 6, 6).id();
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    let spent = s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let sacrifice = casualty.map(|name| {
+        s.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+        s.add_real_card(P0, name, Zone::Battlefield, db)
+    });
+    s.with_mana_pool(P0, mana(&[(ManaType::Black, 2)]));
+    let hand: Vec<_> = lands
+        .iter()
+        .map(|name| s.add_real_card(P0, name, Zone::Hand, db))
+        .collect();
+    let cost = ManaCost::Cost {
+        generic: 2,
+        shards: vec![ManaCostShard::Black],
+    };
+    let spell = if hand.is_empty() {
+        s.add_spell_to_hand_from_oracle(P0, "Corpse Lunge", true, CORPSE_LUNGE)
+            .with_mana_cost(cost)
+            .id()
+    } else {
+        s.add_spell_to_graveyard(P0, "Corpse Lunge", true)
+            .from_oracle_text(CORPSE_LUNGE)
+            .with_mana_cost(cost)
+            .id()
+    };
+    let mut r = if hand.is_empty() {
+        s.build()
+    } else {
+        build_with_wrenn_and_six_emblem(s)
+    };
+    let mut events = manual_cast(&mut r, spell);
+    for step in 0..4 {
+        let action = match &r.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            },
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            } => GameAction::SelectCards {
+                cards: vec![sacrifice.unwrap()],
+            },
+            WaitingFor::ManaPayment { .. } => break,
+            _ => panic!(
+                "unexpected declaration step {step} {}",
+                r.waiting_for_kind()
+            ),
+        };
+        events.extend(r.act(action).unwrap().events);
+    }
+    assert_in_mana_payment(&r, "Corpse Lunge");
+    let pending = r.state().pending_cast.as_ref().unwrap();
+    assert_eq!(
+        pending.deferred_sacrificed_permanents.len(),
+        usize::from(sacrifice.is_some())
+    );
+    assert_eq!(
+        pending.unpaid_spell_costs.len(),
+        1 + usize::from(!hand.is_empty())
+    );
+    events.extend(crate::support::tender_mana(
+        &mut r,
+        tender,
+        spent,
+        ManaType::Black,
+    ));
+    events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    let creature = sacrifice.or_else(|| hand.first().copied()).unwrap();
+    let mut exile_count = 0;
+    let mut prompts = 0;
+    for _ in 0..2 {
+        let cards = match &r.state().waiting_for {
+            WaitingFor::PayCost {
+                kind: PayCostKind::Discard,
+                choices,
+                count: 1,
+                ..
+            } => {
+                assert_eq!(choices, &hand);
+                prompts += 1;
+                vec![hand[0]]
+            }
+            WaitingFor::PayCost {
+                kind:
+                    PayCostKind::ExileFromZone {
+                        zone: ExileCostSourceZone::Graveyard,
+                    },
+                choices,
+                count: 1,
+                ..
+            } => {
+                assert_eq!(choices, &[creature]);
+                exile_count += 1;
+                vec![creature]
+            }
+            WaitingFor::Priority { .. } => break,
+            _ => panic!("unexpected settlement {}", r.waiting_for_kind()),
+        };
+        events.extend(r.act(GameAction::SelectCards { cards }).unwrap().events);
+    }
+    assert_eq!(prompts, usize::from(hand.len() > 1));
+    assert_eq!(exile_count, 1);
+    assert_eq!(r.state().objects[&spell].zone, Zone::Stack);
+    assert_eq!(r.state().objects[&creature].zone, Zone::Exile);
+    if let Some(&land) = hand.first() {
+        assert_eq!(discards_of(&events, land), 1);
+    }
+    if let Some(&other) = hand.get(1) {
+        assert_eq!(r.state().objects[&other].zone, Zone::Hand);
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == spell))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn filtered_exile_uses_casualty_without_discard() {
+    lunge_payments(&[], Some("Grizzly Bears"));
+}
+
+#[test]
+fn retraced_filtered_exile_uses_discarded_creature_land() {
+    for hand in [&["Dryad Arbor"][..], &["Dryad Arbor", "Island"]] {
+        lunge_payments(hand, None);
+    }
+}
+
+#[test]
+fn retraced_filtered_exile_uses_casualty_beside_land_discard() {
+    for hand in [&["Island"][..], &["Island", "Swamp"]] {
+        lunge_payments(hand, Some("Grizzly Bears"));
+    }
+}
+
+// CR 601.2h + CR 701.59a: Spite sacrifices every permanent and
+// discards the hand. The sacrificed Sphere supplies the missing two.
+#[test]
+fn determined_sacrifices_and_whole_hand_beside_evidence() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let island = s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let unraveler = s.add_real_card(P0, "Conspiracy Unraveler", Zone::Battlefield, db);
+    let sphere = s.add_real_card(P0, "Sphere of Resistance", Zone::Battlefield, db);
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    let spent = s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let crusher = s.add_real_card(P0, "Ulamog's Crusher", Zone::Graveyard, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let spell = s.add_real_card(P0, "Kaervek's Spite", Zone::Hand, db);
+    let mut r = s.build();
+    let mut events = manual_cast(&mut r, spell);
+    for step in 0..2 {
+        let action = match r.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            _ => panic!(
+                "unexpected Spite declaration step {step} {}",
+                r.waiting_for_kind()
+            ),
+        };
+        events.extend(r.act(action).unwrap().events);
+    }
+    events.extend(crate::support::tender_mana(
+        &mut r,
+        tender,
+        spent,
+        ManaType::Black,
+    ));
+    events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    assert!(matches!(&r.state().waiting_for, WaitingFor::PayCost {
+        kind: PayCostKind::Sacrifice, count: 4, choices, ..
+    } if choices.len() == 4));
+    events.extend(
+        r.act(GameAction::SelectCards {
+            cards: vec![tender, sphere, unraveler, island],
+        })
+        .unwrap()
+        .events,
+    );
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::CollectEvidenceChoice {
+        minimum_mana_value: 10, cards, ..
+    } if cards.contains(&sphere) && cards.contains(&crusher))
+    );
+    events.extend(
+        r.act(GameAction::SelectCards {
+            cards: vec![crusher, sphere],
+        })
+        .unwrap()
+        .events,
+    );
+    assert_cast_committed(&r, spell);
+    for card in [spent, crusher, sphere] {
+        assert_eq!(r.state().objects[&card].zone, Zone::Exile);
+    }
+    for card in [tender, unraveler, island] {
+        assert_eq!(r.state().objects[&card].zone, Zone::Graveyard);
+    }
+    assert_eq!(discards_of(&events, bears), 1);
+    assert_eq!(r.state().objects[&bears].zone, Zone::Graveyard);
 }

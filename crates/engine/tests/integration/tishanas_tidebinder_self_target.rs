@@ -891,7 +891,9 @@ fn ertai_alone_offers_only_the_destroy_mode() {
     );
     assert_eq!(
         unavailable_modes,
-        &vec![0],
+        &vec![engine::types::game_state::UnavailableMode::no_legal_target(
+            0
+        )],
         "CR 115.5 + CR 603.3c: the counter mode's only candidate is the trigger itself"
     );
 

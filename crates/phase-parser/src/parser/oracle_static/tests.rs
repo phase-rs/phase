@@ -206,6 +206,7 @@ fn dynamic_power_value(modification: &ContinuousModification) -> Option<&Quantit
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -6098,8 +6099,8 @@ fn compound_subject_animation_replacement_predicate() {
         CM::RemoveAllSubtypes {
             set: SubtypeSet::Creature,
         },
-        CM::AddType {
-            core_type: CoreType::Creature,
+        CM::SetCardTypes {
+            core_types: vec![CoreType::Creature],
         },
         CM::AddSubtype {
             subtype: "Zombie".to_string(),
@@ -6854,7 +6855,7 @@ fn static_this_spell_cost_less_self_scoped_in_castable_zones() {
     );
 }
 
-/// CR 601.2f + CR 715.2: Hearth Elemental's variable reduction must retain the
+/// CR 601.2f + CR 716.2: Hearth Elemental's variable reduction must retain the
 /// instant/sorcery/Adventure graveyard predicate and function from hand.
 #[test]
 fn static_hearth_elemental_cost_reduction_includes_adventures() {
@@ -8064,11 +8065,12 @@ fn static_spells_cost_less_for_each_card_type_shared_with_exiled() {
 
 // CR 118.7b/c/d: "This effect reduces only the amount of colored mana you pay"
 // is a card-level override of the default spillover, so it must survive parsing
-// as a `CostReductionReach` on the emitted reducer. Covers all seven printed
+// as a `CostReductionReach` on the emitted reducer. Covers the six printed
 // cards in the class that lower to `ModifyCost` (the Defiler cycle carries the
 // same rider but lowers to `DefilerCostReduction`, tested in `oracle_tests`),
 // plus the counterexample that established the default (Aang, Master of
-// Elements #6405).
+// Elements #6405). Head of the Class prints the rider too, but its reduction is
+// unparsed.
 #[test]
 fn colored_only_rider_sets_the_cost_reduction_reach() {
     use crate::types::statics::CostReductionReach;
@@ -8092,8 +8094,6 @@ fn colored_only_rider_sets_the_cost_reduction_reach() {
         "Legendary spells you cast cost {R}{G} less to cast. This effect reduces only the amount of colored mana you pay.",
         // Edgewalker (its reminder text gives the worked example {1}{W} → {1}).
         "Cleric spells you cast cost {W}{B} less to cast. This effect reduces only the amount of colored mana you pay.",
-        // Head of the Class.
-        "The first spell you cast during each of your turns that targets a creature costs {W}{B} less to cast. This effect reduces only the amount of colored mana you pay.",
         // Nekrataal Avatar.
         "Creature spells you cast cost {B} less to cast. This effect reduces only the amount of colored mana you pay.",
         // Ragemonger (reminder text: {2}{R} → {2}).
@@ -10064,6 +10064,41 @@ fn static_block_shadow_does_not_match_plain_shadow_grant() {
 }
 
 #[test]
+fn static_tapped_creatures_can_block_keeps_subject_scope() {
+    // CR 509.1a + CR 609.4: Masako the Humorless, then Siege Elemental.
+    for (line, affected) in [
+        (
+            "Tapped creatures you control can block as though they were untapped.",
+            TypedFilter::creature()
+                .controller(ControllerRef::You)
+                .properties(vec![FilterProp::Tapped]),
+        ),
+        (
+            "Tapped creatures can block.",
+            TypedFilter::creature().properties(vec![FilterProp::Tapped]),
+        ),
+    ] {
+        let def = parse_static_line(line).unwrap();
+        assert_eq!(def.mode, StaticMode::CanBlockWhileTapped, "{line}");
+        assert_eq!(def.affected, Some(TargetFilter::Typed(affected)), "{line}");
+        assert!(def.condition.is_none(), "{line}");
+    }
+}
+
+#[test]
+fn static_other_block_lines_do_not_lift_tapped_status() {
+    for (line, mode) in [
+        ("Untapped creatures can't block.", StaticMode::CantBlock),
+        (
+            "~ can block creatures with shadow as though it had shadow.",
+            StaticMode::CanBlockShadow,
+        ),
+    ] {
+        assert_eq!(parse_static_line(line).unwrap().mode, mode, "{line}");
+    }
+}
+
+#[test]
 fn static_can_attack_despite_defender_self_conditional() {
     // CR 702.3b + CR 611.3a: ~ subject + "as long as" condition
     // (Bristlepack Sentry pattern).
@@ -11550,7 +11585,7 @@ fn cant_untap_gate_rejects_every_unenforceable_leaf_at_any_depth() {
         StaticCondition::CastingAsVariant {
             variant: crate::types::game_state_kinds::CastingVariant::Flashback,
         },
-        // CR 725.1: scoped-player designation with no binding authority here.
+        // CR 726.1: scoped-player designation with no binding authority here.
         StaticCondition::IsMonarch {
             player: PlayerScope::ScopedPlayer,
         },
@@ -11606,7 +11641,7 @@ fn cant_untap_gate_passes_through_every_enforceable_leaf() {
         StaticCondition::Not {
             condition: Box::new(StaticCondition::HasEnduringStory),
         },
-        // CR 725.1: controller-scoped designations DO bind.
+        // CR 726.1: controller-scoped designations DO bind.
         StaticCondition::IsMonarch {
             player: PlayerScope::Controller,
         },
@@ -19550,7 +19585,7 @@ fn rogue_class_level_three_play_permission_is_level_gated() {
         &["Enchantment".to_string()],
         &["Class".to_string()],
     );
-    // CR 716.2a: a Class level's abilities apply only at that level or above.
+    // CR 717.2a: a Class level's abilities apply only at that level or above.
     assert!(
         parsed
             .statics
@@ -24641,6 +24676,7 @@ fn self_animation_card_type_replacement_preserves_other_modifications() {
         "in addition to its other types",
         "that's still a planeswalker",
         "that's still an enchantment",
+        "3/4 ninja creature and they're still lands",
     ] {
         assert_eq!(
             super::type_change::maybe_replace_card_types(mixed.clone(), retention),
@@ -25767,7 +25803,7 @@ fn control_enchanted_creature() {
     assert_eq!(def2.mode, StaticMode::Continuous);
 }
 
-/// CR 303.4e + CR 613.1b + CR 725.5: "The monarch controls enchanted
+/// CR 303.4e + CR 613.1b + CR 726.5: "The monarch controls enchanted
 /// creature" (Fealty to the Realm pattern) — structural twin of the Control
 /// Magic arm: same affected filter, designation-anchored modification.
 #[test]
@@ -30902,7 +30938,7 @@ fn static_spells_from_exile_have_convoke() {
 // --- Group C': "The first <qualifier> spell you cast [from <zone>] each turn
 // has [keyword]" once-per-turn keyword grants (cluster-04). ---
 
-/// CR 611.2f: assert a `CastWithKeyword` static's condition is the
+/// CR 611.3a: assert a `CastWithKeyword` static's condition is the
 /// `SpellsCast(filter) == 0` first-spell gate, optionally wrapped in an
 /// `And` with `DuringYourTurn`. Returns the inner spell filter for further
 /// assertions.
@@ -31039,7 +31075,7 @@ fn static_wild_magic_sorcerer_first_spell_from_exile_each_turn_has_cascade() {
 
 #[test]
 fn static_maelstrom_nexus_first_spell_each_turn_has_cascade() {
-    // CR 611.2f: Maelstrom Nexus — bare "the first spell you cast each turn" now
+    // CR 611.3a: Maelstrom Nexus — bare "the first spell you cast each turn" now
     // carries the once-per-turn gate (was condition-null = every spell).
     let def = parse_static_line("The first spell you cast each turn has cascade.").unwrap();
     assert_eq!(
@@ -31085,13 +31121,10 @@ fn static_current_curriculum_first_merfolk_spell_each_turn_has_convoke() {
     );
 }
 
+/// CR 202.3 + CR 611.3a: TARDIS Bay prints its mana value after the timing phrase.
+/// It limits both the spell that gains cascade and the spells the ordinal counts.
 #[test]
-fn static_tardis_bay_post_timing_mv_qualifier_declined_to_existing() {
-    // CR 601.2f: TARDIS Bay — "with mana value 2 or greater" sits AFTER the timing
-    // phrase ("during each of your turns"), which the shared first-spell parser
-    // discards. The keyword-grant trailing-residue guard therefore declines the
-    // gated form and falls through to the existing gateless static (no regression,
-    // no MV-blind gate). Tracked coverage gap, like Rain of Riches.
+fn static_tardis_bay_reads_the_mana_value_after_the_timing_phrase() {
     let def = parse_static_line(
         "The first spell you cast during each of your turns with mana value 2 or greater has cascade.",
     )
@@ -31102,20 +31135,430 @@ fn static_tardis_bay_post_timing_mv_qualifier_declined_to_existing() {
             keyword: Keyword::Cascade,
         }
     );
-    assert_eq!(
-        def.condition, None,
-        "post-timing MV residue must fall through to the gateless static, not emit an MV-blind gate"
+    let mana_value = FilterProp::Cmc {
+        comparator: Comparator::GE,
+        value: QuantityExpr::Fixed { value: 2 },
+    };
+    let Some(TargetFilter::Typed(affected)) = &def.affected else {
+        panic!("expected Typed affected, got {:?}", def.affected);
+    };
+    assert_eq!(affected.controller, Some(ControllerRef::You));
+    assert_eq!(affected.properties, std::slice::from_ref(&mana_value));
+    let counted = assert_first_spell_gate(
+        def.condition.as_ref().expect("expected first-spell gate"),
+        true,
+    );
+    let TargetFilter::Typed(counted) = counted else {
+        panic!("expected Typed counted filter, got {counted:?}");
+    };
+    assert_eq!(counted.properties, [mana_value]);
+}
+
+/// The cast history holds neither the source of a spell's mana nor its targets, so
+/// these printed lines are unparsed. Yume's second sentence has no reader.
+#[test]
+fn unreadable_first_spell_lines_are_visible_gaps() {
+    let parse = |name: &str, types: &[&str], text: &str| {
+        crate::parser::oracle::parse_oracle_text(
+            text,
+            name,
+            &[],
+            &types.iter().map(|t| (*t).to_string()).collect::<Vec<_>>(),
+            &[],
+        )
+    };
+    let assert_gap = |parsed: &crate::parser::oracle::ParsedAbilities, line: &str| {
+        assert!(parsed.statics.is_empty(), "{line}: {:?}", parsed.statics);
+        assert!(
+            parsed.abilities.iter().any(|ability| matches!(
+                &*ability.effect,
+                Effect::Unimplemented { name, description: Some(description) }
+                    if name == "static_structure" && description.contains(line)
+            )),
+            "{line}: {:?}",
+            parsed.abilities
+        );
+    };
+
+    let rain = parse(
+        "Rain of Riches",
+        &["Enchantment"],
+        "When this enchantment enters, create two Treasure tokens.\nThe first spell you cast each turn that mana from a Treasure was spent to cast has cascade.",
+    );
+    assert_gap(
+        &rain,
+        "The first spell you cast each turn that mana from a Treasure was spent to cast has cascade",
+    );
+    assert_eq!(rain.triggers.len(), 1, "{:?}", rain.triggers);
+
+    let class = parse(
+        "Head of the Class",
+        &["Creature"],
+        "The first spell you cast during each of your turns that targets a creature costs {W}{B} less to cast. This effect reduces only the amount of colored mana you pay.\nRepartee \u{2014} Whenever you cast an instant or sorcery spell that targets a creature, this creature perpetually gets +1/+1.",
+    );
+    assert_gap(
+        &class,
+        "The first spell you cast during each of your turns that targets a creature costs {W}{B} less to cast",
+    );
+    assert_eq!(class.triggers.len(), 1, "{:?}", class.triggers);
+
+    let yume = parse(
+        "Yume, Chronicler of Valor",
+        &["Creature"],
+        "The first spell you cast during each of your turns has assist. When you cast that spell, if another player spent mana to cast it, you and that player each draw a card.",
+    );
+    assert_gap(
+        &yume,
+        "The first spell you cast during each of your turns has assist",
     );
 }
 
+/// Qualifiers that no reader knows, or that the cast history cannot answer.
+const REFUSED_NTH_SPELL_QUALIFIERS: [&str; 6] = [
+    "with frob",
+    "that targets a creature",
+    "with a single target",
+    "of the chosen type",
+    "of the chosen color",
+    "with mana value x or less",
+];
+
+/// The qualifier on each side of the timing phrase.
+fn first_spell_subjects(qualifier: &str) -> [String; 2] {
+    [
+        format!("the first spell you cast {qualifier} each turn"),
+        format!("the first spell you cast each turn {qualifier}"),
+    ]
+}
+
 #[test]
-fn static_rain_of_riches_treasure_qualifier_declined_to_existing() {
-    // CR 601.2f: Rain of Riches — "that mana from a Treasure was spent to cast" is
-    // unrepresentable and sits in the post-timing discarded region. The trailing-
-    // residue guard declines the gated form (no Treasure-blind gate); the existing
-    // gateless static is preserved (unchanged-broken, not regressed).
+fn nth_qualified_spell_reader_reads_the_whole_subject() {
+    for subject in [
+        "the first spell you cast each turn",
+        "the first spell you cast from exile each turn",
+        "the first spell you cast each turn from exile",
+        "the first kicked spell you cast each turn",
+        "the first historic spell you cast each turn",
+        "the first spell you cast with mana value 3 or less each turn",
+        "the first spell you cast each turn with mana value 3 or less",
+        "the first spell you cast from exile each turn with mana value 3 or less",
+        "the first non-lemur creature spell with flying you cast during each of your turns",
+        "the first spell each opponent casts each turn",
+    ] {
+        assert!(
+            matches!(
+                parse_nth_qualified_spell_filter(subject),
+                NthQualifiedSpell::Supported { ordinal: 1, .. }
+            ),
+            "{subject}"
+        );
+    }
+
+    let refused_sides = REFUSED_NTH_SPELL_QUALIFIERS
+        .iter()
+        .flat_map(|qualifier| first_spell_subjects(qualifier));
+    for subject in refused_sides.chain(
+        [
+            "the first creature spell of the chosen type you cast each turn",
+            "the first spell of the chosen color you cast each turn",
+            "the first spell you cast each turn that mana from a treasure was spent to cast",
+            "the first spell you cast during each of your turns that targets a creature",
+            "the first spell you cast this game",
+            "the first spell you cast",
+            "the first two spells you cast each turn",
+            "the first spell you cast each turn. frob",
+            "as long as you control a creature, the first spell you cast each turn",
+            "dualcast \u{2014} the second spell you cast each turn",
+            "the first arcane instant or legendary sorcery spell you cast each turn",
+        ]
+        .map(String::from),
+    ) {
+        assert!(
+            matches!(
+                parse_nth_qualified_spell_filter(&subject),
+                NthQualifiedSpell::UnsupportedQualifier
+            ),
+            "{subject}"
+        );
+    }
+
+    for subject in [
+        "creature spells you cast",
+        "commander creatures you own have \"the first dragon spell you cast each turn costs {2} less to cast.\"",
+        "the first time you cast a spell each turn",
+    ] {
+        assert!(
+            matches!(
+                parse_nth_qualified_spell_filter(subject),
+                NthQualifiedSpell::NotApplicable
+            ),
+            "{subject}"
+        );
+    }
+}
+
+/// CR 205.3k: a spell type before "instant or sorcery" describes both. No printed
+/// static has this subject. The reading matches the cast-trigger reader's, where
+/// Lucky Clover prints it.
+#[test]
+fn nth_qualified_spell_reader_shares_a_spell_subtype_across_instant_or_sorcery() {
+    let super::grammar::NthQualifiedSpell::Supported { filter, .. } =
+        super::grammar::parse_nth_qualified_spell_filter(
+            "the first adventure instant or sorcery spell you cast each turn",
+        )
+    else {
+        panic!("expected a supported subject");
+    };
+    assert_eq!(
+        filter,
+        TargetFilter::Or {
+            filters: [TypeFilter::Instant, TypeFilter::Sorcery]
+                .map(|card_type| TargetFilter::Typed(
+                    TypedFilter::new(card_type).subtype("Adventure".to_string())
+                ))
+                .to_vec(),
+        }
+    );
+}
+
+/// Every form an ordinal spell subject is printed in, or could be. A qualifier the
+/// reader refuses gives no spell static. A readable one gives each static the form
+/// prints, on the same filter and behind the first-spell count.
+#[test]
+fn nth_spell_statics_refuse_unread_qualifiers_in_every_form() {
+    type Statics = fn(&str) -> Vec<StaticDefinition>;
+    type Modes = fn(&TargetFilter) -> Vec<StaticMode>;
+    fn cost(generic: u32, filter: &TargetFilter) -> StaticMode {
+        StaticMode::ModifyCost {
+            mode: CostModifyMode::Reduce,
+            amount: ManaCost::generic(generic),
+            spell_filter: Some(filter.clone()),
+            dynamic_count: None,
+            reach: CostReductionReach::SpillsToGeneric,
+        }
+    }
+    let cascade: Modes = |_| {
+        vec![StaticMode::CastWithKeyword {
+            keyword: Keyword::Cascade,
+        }]
+    };
+    let labelled: Statics = |line| {
+        crate::parser::oracle::parse_oracle_text(
+            line,
+            "Alisaie Leveilleur",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        )
+        .statics
+    };
+    // The static a quoted grant gives, in place of the grant. A refused quoted line
+    // stays inside it as an unimplemented ability, which is no static.
+    fn spell_statics(parsed: Vec<StaticDefinition>) -> Vec<StaticDefinition> {
+        parsed
+            .into_iter()
+            .filter_map(|def| match def.modifications.as_slice() {
+                [ContinuousModification::GrantStaticAbility { definition }] => {
+                    Some((**definition).clone())
+                }
+                [ContinuousModification::GrantAbility { definition }]
+                    if matches!(*definition.effect, Effect::Unimplemented { .. }) =>
+                {
+                    None
+                }
+                _ => Some(def),
+            })
+            .collect()
+    }
+
+    let creature_gate = parse_static_condition("you control a creature");
+    assert!(creature_gate.is_some());
+    // The line, its parser, the modes it prints, and the gate before the subject.
+    let forms: [(&str, Statics, Modes, Option<StaticCondition>); 9] = [
+        ("{S} has cascade.", parse_static_line_multi, cascade, None),
+        (
+            "{S} has \"Cascade, cascade.\"",
+            parse_static_line_multi,
+            |_| {
+                vec![
+                    StaticMode::CastWithKeyword {
+                        keyword: Keyword::Cascade,
+                    };
+                    2
+                ]
+            },
+            None,
+        ),
+        (
+            "{S} costs {1} less to cast.",
+            parse_static_line_multi,
+            |filter| vec![cost(1, filter)],
+            None,
+        ),
+        (
+            "{S} costs {1} less to cast and can be cast as though it had flash.",
+            parse_static_line_multi,
+            |filter| vec![cost(1, filter), StaticMode::CastWithFlash],
+            None,
+        ),
+        (
+            "You may cast {S} as though it had flash.",
+            parse_static_line_multi,
+            |_| vec![StaticMode::CastWithFlash],
+            None,
+        ),
+        (
+            "Commander creatures you own have \"{S} costs {2} less to cast.\"",
+            parse_static_line_multi,
+            |filter| vec![cost(2, filter)],
+            None,
+        ),
+        (
+            "During your turn, {S} has cascade.",
+            parse_static_line_multi,
+            cascade,
+            Some(StaticCondition::DuringYourTurn),
+        ),
+        (
+            "As long as you control a creature, {S} has cascade.",
+            parse_static_line_multi,
+            cascade,
+            creature_gate,
+        ),
+        (
+            "Dualcast \u{2014} {S} costs {2} less to cast.",
+            labelled,
+            |filter| vec![cost(2, filter)],
+            None,
+        ),
+    ];
+    let readable = [
+        (
+            "with mana value 3 or less",
+            FilterProp::Cmc {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 3 },
+            },
+        ),
+        ("from exile", FilterProp::InZone { zone: Zone::Exile }),
+    ];
+    for (form, parse, modes, leading) in &forms {
+        let statics = |subject: &str| spell_statics(parse(&form.replace("{S}", subject)));
+        for subject in REFUSED_NTH_SPELL_QUALIFIERS
+            .iter()
+            .flat_map(|qualifier| first_spell_subjects(qualifier))
+        {
+            assert_eq!(statics(&subject), [], "{form} / {subject}");
+        }
+        for (qualifier, prop) in &readable {
+            let filter = TargetFilter::Typed(TypedFilter::default().properties(vec![prop.clone()]));
+            let count = StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::SpellsCast {
+                        scope: CountScope::Controller,
+                        filter: Some(filter.clone()),
+                        window: TurnWindow::ThisTurn,
+                    },
+                },
+                comparator: Comparator::EQ,
+                rhs: QuantityExpr::Fixed { value: 0 },
+            };
+            let condition = match leading {
+                Some(gate) => StaticCondition::And {
+                    conditions: vec![gate.clone(), count],
+                },
+                None => count,
+            };
+            for subject in first_spell_subjects(qualifier) {
+                let parsed = statics(&subject);
+                assert_eq!(
+                    parsed.iter().map(|def| &def.mode).collect::<Vec<_>>(),
+                    modes(&filter).iter().collect::<Vec<_>>(),
+                    "{form} / {subject}"
+                );
+                for def in &parsed {
+                    assert_eq!(
+                        def.condition.as_ref(),
+                        Some(&condition),
+                        "{form} / {subject}"
+                    );
+                    // A cost static keeps the qualifier in `spell_filter`.
+                    let affected = match def.mode {
+                        StaticMode::ModifyCost { .. } => TypedFilter::card(),
+                        _ => TypedFilter::default().properties(vec![prop.clone()]),
+                    };
+                    assert_eq!(
+                        def.affected,
+                        Some(TargetFilter::Typed(affected.controller(ControllerRef::You))),
+                        "{form} / {subject}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A quoted first-spell static stays inside its grant, on the printed recipients
+/// (Acolyte of Bahamut).
+#[test]
+fn a_quoted_first_spell_cost_static_keeps_its_grant() {
+    let recipients = parse_static_line_multi("Commander creatures you own have flying.");
+    let granted = parse_static_line_multi(
+        "Commander creatures you own have \"The first spell you cast from exile each turn \
+         costs {2} less to cast.\"",
+    );
+    let ([flying], [grant]) = (recipients.as_slice(), granted.as_slice()) else {
+        panic!("{recipients:?} / {granted:?}");
+    };
+    assert_eq!(grant.affected, flying.affected);
+    assert_eq!(grant.condition, None);
+    let [ContinuousModification::GrantStaticAbility { definition }] =
+        grant.modifications.as_slice()
+    else {
+        panic!("{grant:?}");
+    };
+    assert!(matches!(definition.mode, StaticMode::ModifyCost { .. }));
+}
+
+/// CR 601.2f: the reduction and the count use one filter. The cost reader has its own
+/// origin step, which must not add the zone a second time.
+#[test]
+fn first_spell_cost_origin_is_read_once() {
+    for (origin, prop) in [
+        ("from exile", FilterProp::InZone { zone: Zone::Exile }),
+        (
+            "from your graveyard",
+            FilterProp::InZone {
+                zone: Zone::Graveyard,
+            },
+        ),
+    ] {
+        for subject in first_spell_subjects(origin) {
+            let def = parse_static_line(&format!("{subject} costs {{1}} less to cast."))
+                .unwrap_or_else(|| panic!("{subject}"));
+            let StaticMode::ModifyCost {
+                spell_filter: Some(spell_filter),
+                ..
+            } = &def.mode
+            else {
+                panic!("{subject}: {:?}", def.mode);
+            };
+            let counted = assert_first_spell_gate(def.condition.as_ref().unwrap(), false);
+            assert_eq!(spell_filter, &counted, "{subject}");
+            assert_eq!(
+                counted,
+                TargetFilter::Typed(TypedFilter::default().properties(vec![prop.clone()])),
+                "{subject}"
+            );
+        }
+    }
+}
+
+/// CR 611.3a: a leading gate and the first-spell count both apply.
+#[test]
+fn leading_condition_keeps_first_spell_keyword_gate() {
     let def = parse_static_line(
-        "The first spell you cast each turn that mana from a Treasure was spent to cast has cascade.",
+        "As long as you control a creature, the first spell you cast each turn has cascade.",
     )
     .unwrap();
     assert_eq!(
@@ -31124,10 +31567,36 @@ fn static_rain_of_riches_treasure_qualifier_declined_to_existing() {
             keyword: Keyword::Cascade,
         }
     );
+    let Some(StaticCondition::And { conditions }) = &def.condition else {
+        panic!("expected both gates, got {:?}", def.condition);
+    };
+    assert_eq!(conditions.len(), 2, "{conditions:?}");
     assert_eq!(
-        def.condition, None,
-        "unrepresentable Treasure qualifier must fall through to the gateless static"
+        Some(&conditions[0]),
+        parse_static_condition("you control a creature").as_ref()
     );
+    assert_first_spell_gate(&conditions[1], false);
+}
+
+/// CR 109.5: a grant counts its controller's spells, so an opponent's first spell
+/// gives none. Heartwood Storyteller Avatar's cost form counts the caster's.
+#[test]
+fn opponent_first_spell_gives_a_cost_change_but_no_keyword() {
+    let subject = "The first noncreature spell each opponent casts each turn";
+    assert_eq!(
+        parse_static_line_multi(&format!("{subject} has cascade.")),
+        []
+    );
+    let [cost] = parse_static_line_multi(&format!("{subject} costs {{1}} more to cast."))
+        .try_into()
+        .expect("one cost static");
+    assert!(matches!(
+        cost.mode,
+        StaticMode::ModifyCost {
+            mode: CostModifyMode::Raise,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -31137,6 +31606,7 @@ fn nth_qualified_spell_filter_bare_historic_supported() {
         "the first historic spell you cast each turn",
     );
     let super::grammar::NthQualifiedSpell::Supported {
+        caster: ControllerRef::You,
         filter,
         timing,
         ordinal,
@@ -31165,6 +31635,7 @@ fn nth_qualified_spell_filter_second_spell_gates_on_one_prior_cast() {
     let result =
         super::grammar::parse_nth_qualified_spell_filter("the second spell you cast each turn");
     let super::grammar::NthQualifiedSpell::Supported {
+        caster: ControllerRef::You,
         filter,
         timing,
         ordinal,
@@ -31200,36 +31671,6 @@ fn nth_qualified_spell_filter_second_spell_gates_on_one_prior_cast() {
     ));
     // The second spell ⇒ one qualifying spell already cast this turn.
     assert_eq!(rhs, QuantityExpr::Fixed { value: 1 });
-}
-
-#[test]
-fn nth_qualified_spell_subject_residue_rejected() {
-    // CR 601.2f: a subject with non-empty post-timing residue is NOT fully
-    // consumed; a clean "...each turn" subject is.
-    assert!(
-        !super::grammar::nth_qualified_spell_subject_fully_consumed(
-            "the first spell you cast each turn that mana from a treasure was spent to cast"
-        ),
-        "Treasure residue must report not-fully-consumed"
-    );
-    assert!(
-        !super::grammar::nth_qualified_spell_subject_fully_consumed(
-            "the first spell you cast during each of your turns with mana value 2 or greater"
-        ),
-        "post-timing MV residue must report not-fully-consumed"
-    );
-    assert!(
-        super::grammar::nth_qualified_spell_subject_fully_consumed(
-            "the first spell you cast each turn"
-        ),
-        "clean subject must report fully-consumed"
-    );
-    assert!(
-        super::grammar::nth_qualified_spell_subject_fully_consumed(
-            "the first spell you cast from exile each turn"
-        ),
-        "clean from-exile subject must report fully-consumed"
-    );
 }
 
 #[test]
@@ -33348,7 +33789,7 @@ fn restrict_search_to_top_does_not_claim_plain_search_effect() {
     );
 }
 
-// --- CR 723.1a + CR 723.5: search-scoped player control ---
+// --- CR 724.1a + CR 724.5: search-scoped player control ---
 
 #[test]
 fn control_players_during_own_library_search_parses_scoped_static() {
@@ -40038,6 +40479,65 @@ fn scan_loss_enumeration_recognizes_land_types() {
     );
 }
 
+/// CR 613.1f + CR 602.1: "lose(s) this ability" is the singular object of the
+/// same lose-verb head, and lowers to `RemoveSourceAbility` with the printed
+/// slot left unbound for the post-assembly stamp.
+///
+/// Cards: the thirteen Licids, where it heads the compound predicate. Great
+/// Fang Chroniclers prints "…, then this creature loses this ability", whose
+/// intra-sentence tail is not yet chunked, so it does not reach this arm.
+#[test]
+fn lose_this_ability_lowers_to_a_single_printed_ability_removal() {
+    assert_eq!(
+        scan_loss_enumeration("lose this ability"),
+        vec![LossMember::ThisAbility]
+    );
+    assert_eq!(
+        parse_continuous_modifications("lose this ability"),
+        vec![ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: None
+        }],
+    );
+    // Licid shape: the removal heads the compound, the animation follows.
+    let licid = parse_continuous_modifications(
+        "lose this ability and becomes an Aura enchantment with enchant creature",
+    );
+    assert!(
+        licid.contains(&ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: None
+        }),
+        "the removal conjunct must survive the compound, got {licid:?}"
+    );
+    assert!(
+        licid.len() > 1,
+        "reach: the animation conjuncts are still produced, got {licid:?}"
+    );
+}
+
+/// The singular arm must not swallow the total one, nor the keyword one.
+/// Paired negatives for `lose_this_ability_lowers_to_a_single_printed_ability_removal`.
+#[test]
+fn lose_this_ability_does_not_displace_the_total_or_keyword_removals() {
+    // CR 613.1f: "loses all abilities" stays the total wipe.
+    let all = parse_continuous_modifications("loses all abilities");
+    assert_eq!(all, vec![ContinuousModification::RemoveAllAbilities]);
+    assert!(!all
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. })));
+    // CR 702: "loses flying" stays a keyword removal.
+    let keyword = parse_continuous_modifications("loses flying");
+    assert_eq!(
+        keyword,
+        vec![ContinuousModification::RemoveKeyword {
+            keyword: crate::types::keywords::Keyword::Flying
+        }]
+    );
+    // A bare "this ability" with no lose verb is not a removal.
+    assert!(scan_loss_enumeration("has this ability").is_empty());
+}
+
 /// Lithoform Blight: "Enchanted land loses all land types and abilities and
 /// has "{T}: Add {C}" and "{T}, Pay 1 life: Add one mana of any color.""
 /// CR 205.3i (land-type removal) + CR 613.1d (Layer 4) / CR 613.1f (Layer 6,
@@ -40505,7 +41005,7 @@ fn static_self_dynamic_pump_for_each_other_creature_on_battlefield_with_keyword(
     );
 }
 
-/// CR 701.27g + CR 613.4c: Mutagen Connoisseur's "for each transformed
+/// CR 701.27h + CR 613.4c: Mutagen Connoisseur's "for each transformed
 /// permanent you control" must lower through the production static parser to a
 /// dynamic object count over `FilterProp::Transformed`, not a flat +1/+0 pump.
 #[test]
@@ -47897,7 +48397,7 @@ fn static_first_creature_spell_during_your_turns_costs_less_and_has_flash() {
 #[test]
 fn nth_qualified_spell_grant_declines_unsupported_timing() {
     assert!(nth_qualified_spell_grant(
-        "the first creature spell you cast each turn",
+        parse_nth_qualified_spell_filter("the first creature spell you cast each turn"),
         StaticMode::CastWithFlash,
         None,
         "",
@@ -47905,7 +48405,9 @@ fn nth_qualified_spell_grant_declines_unsupported_timing() {
     .is_some());
     // No printed first-spell flash card uses this timing (nearest: The Blue Spirit, "each turn"); it pins that the builder declines the opponent-turn axis.
     assert!(nth_qualified_spell_grant(
-        "the first creature spell you cast during each opponent's turn",
+        parse_nth_qualified_spell_filter(
+            "the first creature spell you cast during each opponent's turn",
+        ),
         StaticMode::CastWithFlash,
         None,
         "",
@@ -48319,6 +48821,104 @@ fn burden_of_proof_otherwise_branch_cannot_block_detectives() {
     );
 }
 
+/// Bonds of Faith, verbatim Oracle text (Scryfall).
+const BONDS_OF_FAITH_ORACLE: &str = "Enchant creature\nEnchanted creature gets +2/+2 as long as it's a Human. Otherwise, it can't attack or block.";
+
+/// CR 508.1c + CR 509.1b + CR 611.3a: Bonds of Faith's Otherwise sentence is
+/// entirely a restriction. Both restrictions are the Aura's own statics, gated on
+/// the enchanted creature not being a Human. Before the fix the sentence was read
+/// as part of the condition, which left one +2/+2 static that always applied.
+#[test]
+fn bonds_of_faith_otherwise_branch_cannot_attack_or_block() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        BONDS_OF_FAITH_ORACLE,
+        "Bonds of Faith",
+        &["Enchant".to_string()],
+        &["Enchantment".to_string()],
+        &["Aura".to_string()],
+    );
+    let line = "Enchanted creature gets +2/+2 as long as it's a Human. Otherwise, it can't attack or block.";
+    let enchanted_creature =
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EnchantedBy]));
+    // CR 205.3m: Human is a creature type; "it" is the enchanted creature.
+    let human = StaticCondition::RecipientMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter::default().subtype("Human".to_string())),
+    };
+    let not_human = StaticCondition::Not {
+        condition: Box::new(human.clone()),
+    };
+    let expected = [
+        (
+            StaticMode::Continuous,
+            human,
+            vec![
+                ContinuousModification::AddPower { value: 2 },
+                ContinuousModification::AddToughness { value: 2 },
+            ],
+        ),
+        (StaticMode::CantAttack, not_human.clone(), vec![]),
+        (StaticMode::CantBlock, not_human, vec![]),
+    ];
+    assert_eq!(parsed.statics.len(), expected.len(), "{:?}", parsed.statics);
+    for (def, (mode, condition, modifications)) in parsed.statics.iter().zip(expected) {
+        assert_eq!(def.mode, mode);
+        assert_eq!(def.condition, Some(condition));
+        assert_eq!(def.modifications, modifications);
+        assert_eq!(def.affected, Some(enchanted_creature.clone()));
+        assert_eq!(def.description.as_deref(), Some(line));
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no clause may be swallowed; warnings = {:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 611.3a: PATTERN 3b reads the Otherwise sentence by re-entering the attached
+/// predicate function. A companion's own condition is conjoined with the
+/// complement gate, and a sentence that function cannot read declines the block.
+#[test]
+fn attached_otherwise_tail_keeps_its_own_condition_or_declines() {
+    // Synthetic: no printed attached-subject Otherwise sentence has a condition of
+    // its own. Nearest printed card, Hunter's Blowgun: "Equipped creature has
+    // deathtouch during your turn. Otherwise, it has reach."
+    let conjoined = super::grammar::parse_enchanted_equipped_predicate(
+        "has deathtouch during your turn. Otherwise, it has reach as long as you control a Mountain.",
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EquippedBy])),
+        "probe",
+    );
+    assert_eq!(conjoined.len(), 2, "{conjoined:?}");
+    assert_eq!(add_keyword_mods(&conjoined[1]), vec![Keyword::Reach]);
+    assert_eq!(
+        conjoined[1].condition,
+        Some(StaticCondition::And {
+            conditions: vec![
+                parse_static_condition("you control a Mountain").expect("the tail's own gate"),
+                StaticCondition::Not {
+                    condition: Box::new(StaticCondition::DuringYourTurn),
+                },
+            ],
+        })
+    );
+
+    // Armament of Nyx, verbatim: its Otherwise sentence is a prevention effect that
+    // no attached arm reads. The head must not be returned alone behind a parsed
+    // condition, because that would hide the lost sentence.
+    let armament = super::grammar::parse_enchanted_equipped_predicate(
+        "has double strike as long as it's an enchantment. Otherwise, prevent all damage that would be dealt by enchanted creature.",
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EnchantedBy])),
+        "probe",
+    );
+    assert_eq!(armament.len(), 1, "{armament:?}");
+    assert!(
+        armament[0]
+            .condition
+            .as_ref()
+            .is_some_and(StaticCondition::contains_unrecognized),
+        "the unread sentence stays a visible gap, got {armament:?}"
+    );
+}
+
 fn outside_your_hand() -> FilterProp {
     // CR 109.5 + CR 400.3: not (in hand AND owned by the controller), via
     // De Morgan — AnyOf[Not(InZone(Hand)), Not(Owned(You))].
@@ -48370,6 +48970,125 @@ fn cost_mod_cast_origin_not_hand_is_the_negation_of_your_hand_origin() {
     }
 }
 
+/// CR 109.5 + CR 400.3: "your graveyard" is the cards you own there.
+fn in_your_graveyard() -> Vec<FilterProp> {
+    vec![
+        FilterProp::Owned {
+            controller: ControllerRef::You,
+        },
+        FilterProp::InZone {
+            zone: Zone::Graveyard,
+        },
+    ]
+}
+
+fn cost_mod_spell_filter(line: &str) -> Option<TargetFilter> {
+    let def = parse_static_line(line).unwrap_or_else(|| panic!("{line} should parse"));
+    let StaticMode::ModifyCost { spell_filter, .. } = def.mode else {
+        panic!("expected ModifyCost for {line}");
+    };
+    spell_filter
+}
+
+fn card_filter(properties: Vec<FilterProp>) -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::card().properties(properties))
+}
+
+/// Printed: Emet-Selch of the Third Seat, Green Goblin ({2}); Gravebreaker
+/// Lamia, Patrician Geist ({1}).
+#[test]
+fn cost_mod_cast_origin_your_graveyard_names_the_owner() {
+    for line in [
+        "Spells you cast from your graveyard cost {1} less to cast.",
+        "Spells you cast from your graveyard cost {2} less to cast.",
+    ] {
+        assert_eq!(
+            cost_mod_spell_filter(line),
+            Some(card_filter(in_your_graveyard())),
+            "{line}"
+        );
+    }
+}
+
+/// Printed: Doc Aurlock, Grizzled Genius. The exile zone is shared, so "your"
+/// covers only the graveyard half.
+///
+/// The typed subject line is parser-shape-only: no printed card types the subject
+/// of this clause. Nearest printed card: Doc Aurlock.
+#[test]
+fn cost_mod_cast_origin_graveyard_or_exile_owns_only_the_graveyard_half() {
+    let origins = TargetFilter::Or {
+        filters: vec![
+            card_filter(in_your_graveyard()),
+            card_filter(vec![FilterProp::InZone { zone: Zone::Exile }]),
+        ],
+    };
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Spells you cast from your graveyard or from exile cost {2} less to cast."
+        ),
+        Some(origins.clone())
+    );
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Creature spells you cast from your graveyard or from exile cost {2} less to cast."
+        ),
+        Some(TargetFilter::And {
+            filters: vec![TargetFilter::Typed(TypedFilter::creature()), origins],
+        })
+    );
+}
+
+/// Origins that name no owner keep their filters.
+#[test]
+fn cost_mod_cast_origin_without_a_possessive_is_unchanged() {
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Spells your opponents cast from graveyards or from exile cost {2} more to cast."
+        ),
+        Some(card_filter(vec![FilterProp::InAnyZone {
+            zones: vec![Zone::Graveyard, Zone::Exile],
+        }]))
+    );
+    assert_eq!(
+        cost_mod_spell_filter("Spells you cast from exile cost {1} less to cast."),
+        Some(card_filter(vec![FilterProp::InZone { zone: Zone::Exile }]))
+    );
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Spells you cast from anywhere other than your hand cost {1} less to cast."
+        ),
+        Some(card_filter(vec![outside_your_hand()]))
+    );
+    // Captain Eberhart: a "from" phrase that names no zone.
+    for line in [
+        "Spells cast from among cards you drew this turn cost {1} less to cast.",
+        "Spells cast from among cards your opponents drew this turn cost {1} more to cast.",
+    ] {
+        assert_eq!(cost_mod_spell_filter(line), None, "{line}");
+    }
+}
+
+/// CR 601.2f: a zone the grammar can't read declines the line instead of
+/// dropping its qualifier.
+///
+/// Declined lines are parser-shape-only: no printed card carries them.
+/// Nearest printed card: Gravebreaker Lamia.
+#[test]
+fn cost_mod_unreadable_cast_origin_declines() {
+    // Positive reach guard: the printed wording of the same sentence parses.
+    assert_eq!(
+        cost_mod_spell_filter("Spells you cast from your graveyard cost {1} less to cast."),
+        Some(card_filter(in_your_graveyard()))
+    );
+    for line in [
+        "Spells you cast from their graveyard cost {1} less to cast.",
+        "Spells you cast from your graveyard or hand cost {1} less to cast.",
+    ] {
+        assert_eq!(parse_static_line(line), None, "{line}");
+    }
+}
+
 /// The exclusion composes with a type restriction instead of replacing it, and
 /// the positive-zone form keeps its own reading (printed: Gravebreaker Lamia,
 /// "Spells you cast from your graveyard cost {1} less to cast.").
@@ -48399,12 +49118,7 @@ fn cost_mod_cast_origin_composes_with_type_and_keeps_positive_zones() {
     let Some(TargetFilter::Typed(tf)) = spell_filter else {
         panic!("expected a Typed filter, got {spell_filter:?}");
     };
-    assert_eq!(
-        tf.properties,
-        vec![FilterProp::InZone {
-            zone: Zone::Graveyard
-        }]
-    );
+    assert_eq!(tf.properties, in_your_graveyard());
 }
 
 /// An origin exclusion other than the "your hand" form is not modelled: the
@@ -48799,7 +49513,7 @@ fn parenthesized_own_cast_zone_rule_rejects_other_shapes() {
     }
 }
 
-/// CR 715.3a: the full Dark Tutor face text parses to its zone rule and its
+/// CR 716.3a: the full Dark Tutor face text parses to its zone rule and its
 /// spell ability; the parenthesis is not dropped as reminder text.
 #[test]
 fn dark_tutor_face_carries_its_cast_zone_rule() {

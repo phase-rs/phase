@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::stack;
 use crate::game::zone_pipeline::{
     self, BatchMoveResult, MoveActors, PausedMoveOwner, SimultaneousMoveResult,
     StagedChangeZoneOutcome, ZoneMoveRequest, ZoneMoveResult,
@@ -10,10 +11,9 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    change_zone_settled_facts, BatchCompletion, CastingVariant, ChangeZoneArrangementPlan,
-    ChangeZoneBatchTail, ChangeZoneCountPolicy, GameState, OwnExileLinkSettlement,
-    ParkedBatchOwner, PausedZonePublication, PendingPlayerScopeChoice, StackEntryKind, WaitingFor,
-    ZoneChangeAnnouncement,
+    change_zone_settled_facts, BatchCompletion, ChangeZoneArrangementPlan, ChangeZoneBatchTail,
+    ChangeZoneCountPolicy, GameState, OwnExileLinkSettlement, ParkedBatchOwner,
+    PausedZonePublication, PendingPlayerScopeChoice, WaitingFor, ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -94,42 +94,9 @@ fn untargeted_battlefield_pool(
         .collect()
 }
 
-/// Finds a spell's casting variant while it is on the stack or resolving.
-///
-/// Resolving spells leave `GameState::stack` before their chained instructions
-/// run, so the resolution carrier is also an authoritative source.
-fn stack_spell_casting_variant(
-    state: &GameState,
-    obj_id: crate::types::identifiers::ObjectId,
-) -> Option<CastingVariant> {
-    state
-        .stack
-        .iter()
-        .find_map(|entry| match &entry.kind {
-            StackEntryKind::Spell {
-                casting_variant, ..
-            } if entry.id == obj_id => Some(*casting_variant),
-            _ => None,
-        })
-        .or_else(|| {
-            // CR 608.2m + CR 608.2n: resolving spells are popped from the live
-            // stack before their effect chain runs, but their casting variant stays
-            // authoritative in the resolution carrier until the chain completes.
-            state
-                .resolving_stack_entry
-                .as_ref()
-                .and_then(|entry| match &entry.kind {
-                    StackEntryKind::Spell {
-                        casting_variant, ..
-                    } if entry.id == obj_id => Some(*casting_variant),
-                    _ => None,
-                })
-        })
-}
-
 /// CR 400.3 + CR 112.1: the moves that return `targets` to `destination`. An object
-/// on the battlefield or in a graveyard moves there; a spell on the stack moves to
-/// a hand, or to exile when its casting variant says so. Anything else is skipped.
+/// on the battlefield or in a graveyard can be returned. A spell on the stack
+/// can be returned to hand.
 fn return_requests(
     state: &GameState,
     source_id: ObjectId,
@@ -147,13 +114,9 @@ fn return_requests(
             let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard)) {
                 Some(destination)
             } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
-                stack_spell_casting_variant(state, obj_id).map(|casting_variant| {
-                    if casting_variant.exiles_when_leaving_stack_for_any_reason() {
-                        Zone::Exile
-                    } else {
-                        destination
-                    }
-                })
+                stack::stack_spell_casting_variant(state, obj_id)
+                    .is_some()
+                    .then_some(destination)
             } else {
                 None
             };
@@ -1342,7 +1305,7 @@ mod tests {
     use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::card_type::CoreType;
-    use crate::types::game_state::{CastingVariant, StackEntry};
+    use crate::types::game_state::{CastingVariant, StackEntry, StackEntryKind};
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
 
@@ -1781,38 +1744,6 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [card, creature],
                 "commander: {commander}"
-            );
-        }
-
-        // CR 702.34a: a spell cast with flashback is exiled instead of returned.
-        for (casting_variant, joins) in [
-            (CastingVariant::Normal, true),
-            (CastingVariant::Flashback, false),
-        ] {
-            let mut state = state.clone();
-            let spell = create_object(
-                &mut state,
-                CardId(4),
-                PlayerId(1),
-                "Spell".to_string(),
-                Zone::Stack,
-            );
-            state.stack.push_back(StackEntry {
-                id: spell,
-                source_id: spell,
-                controller: PlayerId(1),
-                kind: StackEntryKind::Spell {
-                    card_id: CardId(4),
-                    ability: None,
-                    casting_variant,
-                    actual_mana_spent: 0,
-                },
-            });
-            let head = list(AETHER_TRADEWINDS, source, spell);
-            assert_eq!(
-                prepare_joined_return_run(&state, &head).is_some(),
-                joins,
-                "{casting_variant:?}"
             );
         }
     }

@@ -1207,7 +1207,7 @@ fn mutate_over(runner: &mut GameRunner, gemrazer: ObjectId, host: ObjectId) {
     assert!(host.merged_components.contains(&gemrazer));
 }
 
-/// CR 702.140e + CR 730.2c: a mutated Mare is the same permanent and keeps its
+/// CR 702.140e + CR 731.2c: a mutated Mare is the same permanent and keeps its
 /// linked abilities, so it keeps the color it chose.
 #[test]
 fn mutated_mare_keeps_its_choice() {
@@ -1224,7 +1224,7 @@ fn mutated_mare_keeps_its_choice() {
     );
 }
 
-/// CR 730.2c + CR 607.5: the choice survives a second mutate, also while another
+/// CR 731.2c + CR 607.5: the choice survives a second mutate, also while another
 /// copy effect hides the merged abilities.
 #[test]
 fn twice_mutated_mare_keeps_its_choice() {
@@ -1431,7 +1431,7 @@ fn voice_of_all_protection_is_unchanged() {
     );
 }
 
-/// CR 732.2a: a loop shortcut is certified only if applying its recorded commands
+/// CR 733.2a: a loop shortcut is certified only if applying its recorded commands
 /// gives the state that playing it out gave. The journaled birth of a token copy
 /// does not carry the color its controller chose, so that comparison must see it.
 #[test]

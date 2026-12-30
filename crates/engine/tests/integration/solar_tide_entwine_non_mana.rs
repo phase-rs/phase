@@ -186,7 +186,7 @@ fn solar_tide_entwine_refused_with_too_few_lands() {
 
     // Choosing both modes requires sacrificing 2 lands (CR 702.42a).
     // Since P0 controls only 1 land, this cost cannot be paid (CR 601.2h).
-    // The cast is illegal and reversed under CR 733.1.
+    // The cast is illegal and reversed under CR 734.1.
     runner
         .act(engine::types::actions::GameAction::SelectModes {
             indices: vec![0, 1],

@@ -2075,7 +2075,7 @@ fn ascent_of_the_worthy_first_chapter_offers_the_controllers_creatures_at_resolu
     scenario.add_creature(P1, "Opposing creature", 3, 3);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
-    // CR 714.3c: a lore counter is added as the precombat main phase begins, and
+    // CR 715.3c: a lore counter is added as the precombat main phase begins, and
     // chapter I triggers.
     runner.advance_to_phase(Phase::PreCombatMain);
     answer_resolution_choice(

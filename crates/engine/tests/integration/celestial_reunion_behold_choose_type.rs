@@ -348,7 +348,7 @@ fn ai_legal_actions_mirror_feasible_options() {
 /// type was chosen must rewind that choice. The type is recorded as a
 /// `ChosenAttribute::CreatureType` on the spell object during cost payment; if it
 /// survives the rewind, the `already_chosen` guard in
-/// `pay_additional_cost_with_source` skips the `CostTypeChoice` prompt on the
+/// `pay_cost_leg` skips the `CostTypeChoice` prompt on the
 /// NEXT cast and silently reuses the stale type.
 ///
 /// Discriminating on two independent axes, BOTH of which fail if the

@@ -789,6 +789,7 @@ mod tests {
 
     fn search_for_land() -> Effect {
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
             count: QuantityExpr::Fixed { value: 1 },
@@ -3148,6 +3149,7 @@ mod tests {
     /// so it classifies `Unmodeled`. Benefit-signed.
     fn create_token_rider() -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Servo".to_string(),
             power: engine::types::ability::PtValue::Fixed(1),

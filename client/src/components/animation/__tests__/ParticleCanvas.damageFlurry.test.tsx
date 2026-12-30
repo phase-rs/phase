@@ -8,8 +8,8 @@ import { createCardVfxPresenter } from "../../../animation/presenters/cardVfx.ts
 import type { ClassicPresenter } from "../../../animation/presenters/types.ts";
 import { usePreventionCues } from "../../../animation/preventionCues.ts";
 import { stepLandings } from "../../../animation/stepLandings.ts";
-import { GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS } from "../../../animation/types.ts";
-import { stepsOf } from "../../../test/preventedDamageBatches.ts";
+import { GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS, type AnimationStep } from "../../../animation/types.ts";
+import { batch, stepsOf } from "../../../test/preventedDamageBatches.ts";
 import { ParticleCanvas, type ParticleCanvasHandle } from "../ParticleCanvas.tsx";
 import { COMBAT_COLOR, DAMAGE_COLOR, damageFlurryProjectileCount, WHITE } from "../particleEffects.ts";
 import type { RGB } from "../particleSystem.ts";
@@ -101,10 +101,10 @@ const flurry = (totalDamage: number) =>
   paintFrames((handle) => handle.damageFlurry([FROM], TO, HITS, totalDamage, DELAY));
 
 /** The same flurry through the choreography, with the real particle canvas behind it. */
-function presented(name: string) {
+function presented(steps: AnimationStep[][], objectPosition: (sourceId: number) => typeof FROM = () => FROM, reduceMotion = false) {
   let cues: number[] = [];
   const painted = paintFrames((handle) => {
-    const effect = stepsOf(name).flat().flatMap(({ effects }) => effects)
+    const effect = steps.flat().flatMap(({ effects }) => effects)
       .find(({ event }) => event.type === "GroupedDamageFlurry")!;
     const timers: (() => void)[] = [];
     let layerImpact: (() => void) | undefined;
@@ -116,12 +116,12 @@ function presented(name: string) {
       snapshotSeq: 1,
       pace: 1,
       vfxQuality: "full",
-      reduceMotion: false,
+      reduceMotion,
       classic: {
         particles: handle,
         damageTargetPosition: () => TO,
         playerHudPosition: () => TO,
-        objectPosition: () => FROM,
+        objectPosition,
         spawnFloat() {},
         showVignette() {},
         clearVignette() {},
@@ -155,6 +155,18 @@ function expectTravelOnly(painted: Mark[]) {
   expect(heads).toHaveLength(damageFlurryProjectileCount(HITS));
   expect(impact(painted)).toEqual([]);
   expect(painted.filter((mark) => mark.kind === "stroke" || mark.color === key(DAMAGE_COLOR))).toEqual([]);
+}
+
+function expectMixedTravel(steps: AnimationStep[][], landed: ReadonlySet<number>) {
+  const { painted } = presented(steps, (sourceId) => ({
+    x: FROM.x,
+    y: landed.has(sourceId) ? FROM.y : 2 * TO.y - FROM.y,
+  }));
+
+  const heads = painted.filter((mark) => mark.at === DELAY - 100 && mark.color === key(WHITE));
+  expect(heads).toHaveLength(damageFlurryProjectileCount(HITS));
+  const sides = heads.map(({ geometry: [, y, size] }) => Math.sign(y + size / 2 - TO.y));
+  expect(new Set(sides)).toEqual(new Set([-1, 1]));
 }
 
 beforeEach(() => {
@@ -209,14 +221,38 @@ describe("ParticleCanvas damage flurry", () => {
   });
 
   it("shows a fully prevented flurry as travel and one shield", () => {
-    const { painted, cues } = presented("fog_swarm");
+    const { painted, cues } = presented(stepsOf("fog_swarm"));
 
     expect(cues).toEqual([HITS]);
     expectTravelOnly(painted);
   });
 
+  it("launches a mixed flurry from both landed and stopped sources within one projectile budget", () => {
+    const name = "elves_mending_hands";
+    const total = batch(name).responses[0]!.events.find((event) => event.type === "CombatDamageDealtToPlayer")!;
+    const landed = new Set(total.data.source_amounts!.map(([sourceId]) => sourceId));
+    expectMixedTravel(stepsOf(name), landed);
+  });
+
+  it("launches from both outcomes without an aggregate combat damage event", () => {
+    const name = "elves_mending_hands";
+    const events = batch(name).responses[0]!.events.filter((event) => event.type !== "CombatDamageDealtToPlayer");
+    const landed = new Set(events.flatMap((event) =>
+      event.type === "DamageDealt" && event.data.amount > 0 ? [event.data.source_id] : [],
+    ));
+
+    // Without declared attack order, the four stopped swings follow the eight landed hits.
+    expectMixedTravel(stepsOf(name, { responses: [{ combat: null, events }] }), landed);
+  });
+
+  it("keeps the mixed flurry shield without trails or a landing burst under reduced motion", () => {
+    const { painted, cues } = presented(stepsOf("elves_mending_hands"), undefined, true);
+    expect(cues).toEqual([4]);
+    expect(painted).toEqual([]);
+  });
+
   it("bursts a partial flurry for what landed, with one shield for the rest", () => {
-    const { painted, cues } = presented("elves_mending_hands");
+    const { painted, cues } = presented(stepsOf("elves_mending_hands"));
 
     expect(cues).toEqual([4]);
     expect(impact(painted)).toEqual(impact(flurry(8)));

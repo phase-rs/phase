@@ -19,12 +19,12 @@ import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useLocalizedCardContent } from "../../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../card/CardTextReference.tsx";
-import { useOwnSeat } from "../../hooks/useOwnSeat.ts";
+import { useTriggerContext } from "../../hooks/useTriggerContext.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { getWaitingForObjectChoiceIds } from "../../viewmodel/gameStateView.ts";
 import { formatStackAbilityKind } from "../../utils/formatStackAbilityKind.ts";
@@ -180,7 +180,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const { t } = useTranslation(["game", "common"]);
   const held = heldState !== undefined;
   const isMobile = useIsMobile();
-  const ownSeat = useOwnSeat();
+  const { ownSeat, contextLabels: formatContexts } = useTriggerContext(t);
   const click = useClickPointerType();
   const calloutOpenAtPointerDown = useRef(false);
   /** Set by a touch or pen press, spent by the focus that press gives the card. */
@@ -411,7 +411,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   //
   // There is deliberately NO last-resort literal here. This line used to end in
   // `|| "Unknown"` for the rule-defined sourceless abilities this engine
-  // constructs (CR 725.2 monarch, CR 726.2 initiative, CR 728.1 rad counters,
+  // constructs (CR 726.2 monarch, CR 727.2 initiative, CR 729.1 rad counters,
   // and CR 702.179d speed). CR 113.7 defines an ability's source; CR 113.8
   // instead defines its controller. (CR 901.8 separately gives Planechase's
   // planeswalking ability no source.) "Unknown" is game-facing text no rule
@@ -524,7 +524,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       ?.filter((fact) => fact.type !== "XValue" && !(manaOffChipRow && fact.type === "ManaSpent"))
       .map((fact) => formatPaidFact(fact, t)) ??
     [];
-  const contextLabels = details?.trigger_context?.map((context) => context.label) ?? [];
+  const contextLabels = formatContexts(details?.trigger_context);
   const stormCopyCount = details?.provenance?.type === "Storm"
     ? details.provenance.data.copy_count
     : undefined;
@@ -539,8 +539,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // engine fields.
   const liveController = details?.controller ?? entry.controller;
   const seatColor = useSeatColor(liveController);
-  // Subscribe for lobby-name updates; the store helper owns display-name fallback.
-  useMultiplayerStore((s) => s.playerNames);
   const controllerName = getPlayerDisplayName(liveController, ownSeat, ownSeat === undefined ? "seat" : "opponent");
 
   // Targeting: whether the engine is currently asking THIS seat to choose an

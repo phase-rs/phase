@@ -1234,7 +1234,7 @@ fn tibalt_mana() -> Vec<ManaUnit> {
 
 /// Three-player main phase with the real Valki // Tibalt card in `owner`'s hand
 /// and `setup` applied; the card database is rehydrated so the modal back face
-/// is castable (CR 712.11b).
+/// is castable (CR 712.8b).
 fn tibalt_scenario(
     owner: PlayerId,
     setup: impl FnOnce(&mut GameScenario),
@@ -1252,7 +1252,7 @@ fn tibalt_scenario(
     (runner, card)
 }
 
-/// CR 712.11b: cast the modal back face.
+/// CR 712.8b: cast the modal back face.
 fn cast_tibalt(runner: &mut GameRunner, card: ObjectId) -> CastOutcome {
     runner.cast(card).modal_back_face(true).resolve()
 }
@@ -1383,6 +1383,19 @@ fn tibalt_back_face_cast_creates_one_emblem_owned_by_caster() {
     assert_eq!(emblem.zone, Zone::Command);
     assert_eq!(emblem.owner, P0);
     assert_eq!(emblem.controller, P0);
+    let mut announcements = outcome.events().iter().filter_map(|event| match event {
+        GameEvent::EmblemCreated {
+            player_id,
+            object_id,
+        } => Some((*player_id, *object_id)),
+        _ => None,
+    });
+    assert_eq!(announcements.next(), Some((P0, emblem.id)));
+    assert_eq!(
+        announcements.next(),
+        None,
+        "no duplicate emblem announcement"
+    );
     assert_eq!(emblem.static_definitions.len(), 1);
     let permission = &emblem.static_definitions[0];
     assert_eq!(
@@ -1427,7 +1440,7 @@ fn tibalt_back_face_cast_creates_one_emblem_owned_by_caster() {
     );
 }
 
-/// Reach-guard (CR 712.8f): casting the front face consults only Valki's
+/// Reach-guard (CR 712.6e): casting the front face consults only Valki's
 /// abilities — its ETB trigger fires and no emblem is created.
 #[test]
 fn valki_front_face_cast_creates_no_emblem() {
