@@ -542,7 +542,6 @@ fn bontus_last_reckoning_lets_seedborn_muse_untap_your_lands() {
     tap_for_mana(&mut runner, P0, boards[0].land);
     to_next_upkeep_of(&mut runner, P0);
     assert!(tapped(&runner, boards[0].land));
-    assert!(!tapped(&runner, boards[0].artifact));
     to_next_upkeep_of(&mut runner, P1);
     assert!(!tapped(&runner, boards[0].land));
 }

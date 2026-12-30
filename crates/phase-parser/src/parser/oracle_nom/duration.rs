@@ -137,11 +137,12 @@ impl NextTurnWindowPossessor {
     }
 }
 
-/// CR 109.4: the possessor axis of a "during <possessor> next turn" window.
+/// CR 109.4: the possessor axis of a "during <possessor> next turn" or "during
+/// <possessor> next untap step" window.
 ///
 /// **Deliberately TARGETED possessives only** — not
-/// [`parse_controller_possessive_pronoun`]'s "your"/"their". This grammar is
-/// reached through the POSITIONAL wrappers (`strip_leading_duration` /
+/// [`parse_controller_possessive_pronoun`]'s "your"/"their". The "next turn"
+/// grammar is reached through the POSITIONAL wrappers (`strip_leading_duration` /
 /// `strip_trailing_duration`), which peel a duration phrase off ANY clause, so a
 /// phrase added here is taken away from every other clause-level grammar that
 /// owns it. "during their next turn" is owned by the CR 724.1 control-next-turn

@@ -1309,8 +1309,9 @@ pub(crate) fn top_of_library_look_owners(
 /// `state.transient_continuous_effects` for an effect that grants
 /// `AddStaticMode { mode }` and whose typed/filter `affected` matches
 /// `object_id`. The untap step reads `CantUntap` through
-/// `turns::group_untap_holds` instead, which also asks whose step it is. Honors the same
-/// `ForAsLongAs` duration and explicit `condition` gates as the player sibling.
+/// `turns::group_untap_holds` instead, which also asks whose step it is. This query
+/// honors the same `ForAsLongAs` duration and explicit `condition` gates as the
+/// player sibling.
 ///
 /// `SpecificObject { id }` affecteds are intentionally NOT matched here: those
 /// are an exact-id lookup that callers already cover directly. This query exists
