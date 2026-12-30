@@ -43716,8 +43716,8 @@ fn evaluate_condition_for_reader(
         //
         // An ability with no `ability_index` stamp (synthesized/runtime-only
         // abilities such as prowess and firebending) has no entry in either
-        // ledger and evaluates as `count == 0`, which no `n >= 1` print matches
-        // under `EQ`/`GE`. Fail-closed by construction rather than by a guard.
+        // ledger, and the missing-index branch below returns false. That guard
+        // is needed: a count of 0 would satisfy `LE`.
         AbilityCondition::AbilityUseCountThisTurn {
             tally,
             comparator,

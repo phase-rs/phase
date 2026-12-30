@@ -5655,9 +5655,20 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // CR 608.2c: an independent sentence after an if/otherwise choice
             // resolves after either branch (for example, Wedding Announcement's
             // three-counter transform also follows its Human-token branch).
-            if chain.sub_link == SubAbilityLink::SequentialSibling {
+            if chain.sub_link == SubAbilityLink::SequentialSibling && prev.else_ability.is_some() {
+                let else_only = follows_else_branch_only(&prev, &chain);
                 if let Some(else_chain) = prev.else_ability.as_mut() {
                     append_to_deepest_sub_ability(else_chain, Some(Box::new(chain.clone())));
+                }
+                if else_only {
+                    // Later independent sentences still follow the true branch too.
+                    match first_independent_instruction(&chain) {
+                        Some(rest) => chain = rest,
+                        None => {
+                            chain = prev;
+                            continue;
+                        }
+                    }
                 }
             }
             if prev.sub_ability.is_some() {
@@ -6381,6 +6392,40 @@ fn instruction_last_step_mut(def: &mut AbilityDefinition) -> &mut AbilityDefinit
     cursor
 }
 
+/// CR 608.2c + CR 603.12: whether `def`'s gate reads the action of the
+/// sentence right before it ("When you do", "If you do", "If you don't").
+fn reads_preceding_action(def: &AbilityDefinition) -> bool {
+    def.condition.as_ref().is_some_and(|condition| {
+        condition.has_when_you_do_marker() || condition.reads_optional_effect_performed()
+    })
+}
+
+/// CR 608.2c: whether `next`, printed after a two-branch instruction, belongs
+/// to the `else_ability` branch alone.
+fn follows_else_branch_only(head: &AbilityDefinition, next: &AbilityDefinition) -> bool {
+    // CR 614.1a: under an "instead" override `else_ability` holds the EARLIER
+    // printed instruction, so the next sentence does not belong to it alone.
+    !head
+        .condition
+        .as_ref()
+        .is_some_and(AbilityCondition::is_instead_override)
+        && reads_preceding_action(next)
+}
+
+/// CR 608.2c: the first later sentence of `chain` that does not read the
+/// preceding action, with everything after it.
+fn first_independent_instruction(chain: &AbilityDefinition) -> Option<AbilityDefinition> {
+    let mut node = chain.sub_ability.as_deref();
+    while let Some(current) = node {
+        if current.sub_link == SubAbilityLink::SequentialSibling && !reads_preceding_action(current)
+        {
+            return Some(current.clone());
+        }
+        node = current.sub_ability.as_deref();
+    }
+    None
+}
+
 /// R3 — CR 120.1 + CR 208.1 + CR 608.2c: a "Then it deals damage equal to
 /// its power to <fresh opponent>" tail appended after a `ConditionInstead`
 /// override is the same one-sided-fight anaphor as the non-nested Ambuscade
@@ -6647,12 +6692,43 @@ mod arena_tests {
     #[cfg(feature = "cli")]
     use crate::types::ability::OpponentMayScope;
     use crate::types::ability::{
-        AttachmentReferent, CastVariantPaid, DelayedTriggerCondition, FilterProp,
+        AbilityUseTally, AttachmentReferent, CastVariantPaid, DelayedTriggerCondition, FilterProp,
         LibraryInstructionActor, ObjectScope, ReplacementDefinition, TargetFilter, TypeFilter,
     };
     use crate::types::phase::Phase;
     use crate::types::replacements::ReplacementEvent;
     use crate::types::zones::EtbTapState;
+
+    /// CR 614.1a + CR 608.2c: under an "instead" override `else_ability` holds
+    /// the instruction printed EARLIER, so a following "If you do" stays on the
+    /// override branch. Under a plain gate it holds the "Otherwise" branch, which
+    /// the following "If you do" belongs to alone.
+    ///
+    /// Synthetic: no printed card puts an "if you do" sentence after an "instead"
+    /// override. The nearest is Torch the Tower ("If this spell was bargained,
+    /// instead it deals 3 damage to that permanent and you scry 1.").
+    #[test]
+    fn follows_else_branch_only_excludes_instead_overrides() {
+        let mut head = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Scry {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        );
+        let mut next = head.clone();
+        next.condition = Some(AbilityCondition::effect_performed());
+
+        head.condition = Some(AbilityCondition::AbilityUseCountThisTurn {
+            tally: AbilityUseTally::Resolved,
+            comparator: Comparator::LE,
+            n: 2,
+        });
+        assert!(follows_else_branch_only(&head, &next));
+
+        head.condition = Some(AbilityCondition::AdditionalCostPaidInstead);
+        assert!(!follows_else_branch_only(&head, &next));
+    }
 
     /// CR 603.4 + CR 603.7c + CR 603.7e + CR 400.7: the production assembly
     /// path keeps a pure source-zone Boolean tree on the delayed payload, while

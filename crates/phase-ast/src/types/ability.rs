@@ -44705,10 +44705,11 @@ pub enum AbilityCondition {
     ///   Initiates of the Ebon Hand).
     ///
     /// `comparator` is the second printed axis: the resolved family compares
-    /// `EQ` ("the second time"), the activated family `GE` ("four or more
-    /// times"). Both serde-elide their historical defaults, so every card that
-    /// parsed to the former `NthResolutionThisTurn { n }` is byte-identical
-    /// apart from the variant tag, which `serde(alias)` still accepts.
+    /// `EQ` ("the second time") or `LE` ("the first or second time", Rose Room
+    /// Treasurer), the activated family `GE` ("four or more times"). Both
+    /// serde-elide their historical defaults, so every card that parsed to the
+    /// former `NthResolutionThisTurn { n }` is byte-identical apart from the
+    /// variant tag, which `serde(alias)` still accepts.
     #[serde(alias = "NthResolutionThisTurn")]
     AbilityUseCountThisTurn {
         #[serde(default, skip_serializing_if = "AbilityUseTally::is_resolved")]

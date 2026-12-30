@@ -10659,11 +10659,11 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     s.departed_activated_abilities_this_game
         .retain(|key, _| keep_departed_game.contains(key));
     // CR 608.2c: AbilityUseCountThisTurn{n} is a one-shot branch SELECTOR (an effect
-    // branch fires when the per-ability resolution count == n), NOT a repetition-
-    // blocking legality gate. Clearing it is sound: a board-divergent Nth branch is
-    // caught by objects_content_eq, and a resource-only Nth branch is a one-time bonus
-    // the warmup-skipping steady-cycle measurement never re-counts. Projected out as
-    // pure pumped history.
+    // branch fires when the per-ability resolution count satisfies the printed
+    // comparison with n), NOT a repetition-blocking legality gate. Clearing it is
+    // sound: a board-divergent Nth branch is caught by objects_content_eq, and a
+    // resource-only Nth branch is a one-time bonus the warmup-skipping steady-cycle
+    // measurement never re-counts. Projected out as pure pumped history.
     s.ability_resolutions_this_turn.clear();
     // CR 733.2a + CR 104.4b: the "added mana with this ability this turn" ledger is pumped
     // HISTORY, not a repetition-blocking gate, so it is CLEARED. Unlike the constraint-keyed
