@@ -7599,12 +7599,12 @@ mod tests {
     /// A reveal is answerable today, and the answer is the reveal action.
     ///
     /// The exhibit behind `local.prompt-family-display-acks-unsupported`, which
-    /// is a *fidelity* entry rather than a coverage one. `RevealChoice` — the
-    /// engine's pause for a CR 701.20a reveal — classifies as
-    /// `ExactCandidates`, so the generic projection
-    /// serves it: the engine materializes one candidate per revealable card and
-    /// the adapter renders them as labelled options. Both halves of that entry
-    /// are pinned here.
+    /// is a *fidelity* entry rather than a coverage one. A `RevealChoice` over
+    /// already revealed cards classifies as `ExactCandidates` (a selection that
+    /// is itself the reveal, as for Blackmail, classifies as `Select`), so the
+    /// generic projection serves it: the engine materializes one candidate per
+    /// revealable card and the adapter renders them as labelled options. Both
+    /// halves of that entry are pinned here.
     ///
     /// 1. The prompt is `ChooseFromSelection`, not `ChooseCards` — the residual
     ///    gap, since only the `Select` schema is reclassified as cards

@@ -328,13 +328,8 @@ fn noggin_whack_discards_both_chosen_cards() {
     let cards = give_hand(&mut board, P1, 1);
     let mut runner = board.build();
     runner.cast(noggin_whack).target_player(P1).resolve();
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::ChooseFromZoneChoice { .. }
-    ) {
-        assert_eq!(controller_prompt(&runner, 1), cards);
-        select(&mut runner, &cards);
-    }
+    assert_eq!(controller_prompt(&runner, 1), cards);
+    select(&mut runner, &cards);
     assert_settled(&runner);
     assert_eq!(zone(&runner, cards[0]), Zone::Graveyard);
 }
